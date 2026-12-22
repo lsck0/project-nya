@@ -51,7 +51,7 @@ path = "tests/backend/main.rs"
 # The test targets `./ci full` alone runs, in release: the simulation and fuzz tiers, and every target spawning
 # `NYA_BIN`; every other target is fast, PROJECT_SPEC, Development.
 [package.metadata.ci]
-full = ["determinism", "fuzz", "simulation"]
+full = ["determinism", "fuzz", "golden", "simulation"]
 
 [[test]]
 name = "checklist"
@@ -72,6 +72,10 @@ path = "tests/diagnostics.rs"
 [[test]]
 name = "frontend"
 path = "tests/frontend/main.rs"
+
+[[test]]
+name = "golden"
+path = "tests/golden.rs"
 
 [[test]]
 name = "harness"

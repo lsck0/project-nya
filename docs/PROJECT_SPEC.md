@@ -207,6 +207,9 @@ tests/
   properties.rs             parse, print, format and grammar agreement
   diagnostics/              one .nl and one .expected per diagnostic code, N0001 on, R-145
   diagnostics.rs
+  golden/language.md        the golden document: every feature and use case of nya as cases, each its files and its
+                            expected outcome, in LANGUAGE_SPEC's order, Decisions, 2026-12-22, the golden document
+  golden.rs                 its runner: the cases of TODO.md's phase and earlier run and compare, later ones counted
   checklist.rs              R-378: every stage has its layout asserts, bench, tests, fuzz target, spans, log, view
   requirements.toml         each R-id to the tests that hold it; a tick is valid only when they all pass
   semantics/                one fixture per illegal behaviour, run under the interpreter's reference mode
@@ -1097,7 +1100,7 @@ print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <c
 A test target's tier is read, never judged: the `[[test]]` targets of the root `Cargo.toml` that `[package.metadata.ci]
 full` names are the full tier, which only `./ci full` runs, in release: the simulation tier, `tests/simulation/` and
 `tests/determinism.rs`, the fuzz tier, `tests/fuzz/`, and every target holding a test that spawns `NYA_BIN` or
-`nya-sim`. Every other target and every crate's unit tests are the fast tier, unit, property and golden tests, which
+`nya-sim`, `tests/golden.rs` among them, whose run cases spawn `NYA_BIN`. Every other target and every crate's unit tests are the fast tier, unit, property and golden tests, which
 both modes run on the development build. The tier check, part of `cargo xtask trace`, fails a name in that list that
 is no target, and a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target is fast; a new target is fast unless
 its change adds it to the list. `./ci` passes its mode to every test as `NYA_CI`, `fast` or `full`, a test run without
@@ -1207,6 +1210,12 @@ fails an `#[ignore]` test.
 | `empty_context`       | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248 |
 | `type_substitution`   | P3         | the interpreter                                           |
 | `print_line_function` | P5         | R-209's `io.print_line` macro                             |
+
+The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
+tagged with the phase that delivers it, and its runner, `tests/golden.rs::golden_document_cases_of_the_phase_pass`,
+runs every case of the current phase of `TODO.md` and of each earlier phase, printing one `golden: FAIL <case>
+<field> expected <x> got <y>` line per difference and `golden: <n> run, <m> passed, <k> waiting for a later phase`.
+Each phase's exit gate requires every case of that phase to pass, and so every case of the phases before it.
 
 Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each checked by `./ci`:
 
@@ -3894,3 +3903,24 @@ confirmed it. Requirement ids point to where the rule lives now.
   `context.network` is R-224's at P7, so its single-threaded part could land at P7 beside `std/file`; `std/platform`,
   R-308, needs P8's runners, R-287, and stays at P8. Rejected: command lines at P6 (R-234 and R-224 would move with
   them, which the decision did not ask).
+- 2026-12-22, the golden document, by the designer: one document, `tests/golden/language.md`, holds every feature and
+  use case of nya as a golden case, 2736 cases over LANGUAGE_SPEC's 32 sections in its order, and golden-tests the
+  compiler. Its format: a `##` heading per section and a `###` heading per case, at most one plain sentence under it;
+  a metadata line `<!-- case: <id> | requires: R-001, R-002 | phase: P1a | kind: run -->`, the id unique and snake
+  case, the phase the latest Phases-table row among the requirements, the kind `run`, `check`, `error`, `build` or
+  `command`; source blocks fenced `nya`, `nc` or `c` with `path=` under the project; one `expected` block with
+  `command: nya <args>`, `exit:`, and sections `stdout:`, `stderr:` and `artifacts:` of `| ` lines and `diagnostics:`
+  of `- <severity> [<code>] [<file>:<line>:<column>] [<message>]` lines. An empty section means no output, a section
+  left out is not compared, and a diagnostic compares only the parts it names, its code only where the specs fix it.
+  Its runner, `tests/golden.rs`, a target of the full tier since a run case spawns `NYA_BIN`, parses the document,
+  failing on a malformed line by its number, and runs each case whose phase is at or before `TODO.md`'s: `run` as
+  `$NYA_BIN run main.nl -format json` in `target/tmp/golden/<case>`, `check` and `error` as `nya check main.nl -format
+  json`, `build` as its command line or `nya build main.nl` with `-format json`, and `command` as written, `-format
+  json` added when it lists diagnostics, each through `cli::run` on the simulated platform with std from `NYA_STD`;
+  under `-format json` stdout and stderr are the `output` events with nya's own standard error, and the diagnostics
+  the `diagnostic` events. Cases of later phases are counted, never run. Each phase's gate requires every case of that
+  phase to pass, Development; the test is listed under R-145, the golden runner, at P0. The clauses the cases found
+  open are TODO.md's Questions. Rejected: one golden file per case (the document reads as the language's whole
+  behaviour in one place, and one file keeps ids and order checked together), comparing nya's short rendering of
+  diagnostics (its text is R-140's, not fixed per case), and running later phases' cases expected to fail (a gate
+  would then need a failure list beside the document).

@@ -144,6 +144,7 @@ dump = "codegen"
 cpu_hours = 2
 
 [gate.P0.tests]
+"tests/golden.rs::golden_document_cases_of_the_phase_pass" = "2114cbdcbde501603297de36d03da534"
 "tests/frontend/check.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer" = "5ca2df48e89ab5f5788db0443dfb83f8"
 "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count" = "e9830e9a70493cba714c000ecba95d86"
 "tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic" = "3b02720b7d432ea8a9bb65788d1796ac"

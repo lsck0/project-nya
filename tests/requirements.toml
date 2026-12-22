@@ -25,7 +25,10 @@ tests = [
 ]
 
 [R-145]
-tests = [{ test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" }]
+tests = [
+    { test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" },
+    { test = "tests/golden.rs::golden_document_cases_of_the_phase_pass", phase = "P0" },
+]
 
 [R-337]
 tests = [
