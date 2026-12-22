@@ -60,9 +60,37 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
 - 2026-12-22, the cargo-fuzz package and `cargo xtask fuzz-smoke`: the manifest's own `[workspace]`, the toolchain
   check through the devenv, every wrapper each run, the 10 s hang limit and the outputs under `target/fuzz/`;
   PROJECT_SPEC, Decisions.
+- 2026-12-22, week 4's `std`: the operator set before P1a and the shifts waiting on R-116's `$U`, `@precedence` on
+  every overload, `.none` on `range`, `compare` and `equal`, R-269's literal, `compare_` intrinsics returning `b8`,
+  the checker skipping `PRECEDENCE`'s value, `std/meta.nl` opening with its scope line alone, `std/io`'s `write`
+  import, `std/` in the marker scan, the `print_line_function` temporary; PROJECT_SPEC, Decisions.
 
 ## Questions
 
+- P1a's Plan text, PROJECT_SPEC Phases, lists `<< >>` among the unsigned operators declared in the one-type form
+  `@intrinsic("u32.add") const u32.(_ + _): fn(left: u32, right: u32) -> u32;`, but R-116 has `std` attach the shifts
+  over a `$U` that requires `Unsigned`, the right operand any unsigned integer and never joining the left. Options: (a)
+  move the shifts to P5 with generics and `Unsigned`, dropping them from P1a's list; (b) keep them at P1a as one
+  intrinsic per left and right type pair, `u32.(_ << _): fn(left: u32, right: u64) -> u32`, 25 per symbol, replaced by
+  the generic attachment at P5 as a temporary row; (c) keep them at P1a with both operands of one type, contradicting
+  R-116 until P5. Recommendation: (b), since it keeps R-116's typing from the first shift and costs only declarations.
+  Week 4's `std/core.nl` declares no shift meanwhile.
+- `io.print_line` drops `write`'s results until it can branch, so a broken pipe, another write failure and a short
+  write pass silently and exit 0, where Decisions E1 has a broken pipe exit 141 quietly and other write failures exit
+  74 at exit, R-178. Options: (a) P1a's `print_line` loops over short writes with `loop` and `switch` and traps on a
+  failure, E1's exits joining with `std/process` at P7; (b) all of it at P5 with R-209's macro, which removes the
+  `print_line_function` temporary; (c) all of it at P7 with R-178's exit codes, a temporary row until then.
+  Recommendation: (a) then (c): the short-write loop and a failure that never passes silently from P1a, E1's exact
+  codes at P7 where their exit criterion lives.
+- The frozen gate `lang::r401_lang_items_found_by_mark_and_only_in_std`, tests/frontend/lang.rs, checks a decoy file
+  declaring `const String := struct { length: u8; };` at file scope and expects 0 diagnostics. R-258 puts `String` in
+  the prelude whatever `std/core.nl` writes, and makes a file-scope binding of a prelude name R-210's shadowing error,
+  so that decoy is 1 error by the language and `std` cannot make both hold. Options: (a) rename the gate's decoy to a
+  name outside the prelude, a file-local `const Text := struct { length: u8; };`, keeping what the test means, a
+  literal typed by the marked item and never by a lookalike; (b) exempt `String` or every `@lang` item from R-258's
+  shadowing rule, which reverses R-258 for a name every file sees; (c) keep the gate and drop `String` from the
+  prelude, contradicting R-258 and R-107. Recommendation: (a), the gate edited once by the designer, since gate tests
+  are frozen to the agent. Week 4's `std/core.nl` keeps `String` `pub` as R-258 asks meanwhile.
 - The removed modes in frozen gate tests. `tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic` matches
   `CiMode::Sample` and `CiMode::Nightly`, and five gate tests set `SeededTest::seeds_nightly`, so `harness::sim` keeps
   both variants and the field though no value of `NYA_CI` selects them since the designer's 2026-12-22 modes. Options:

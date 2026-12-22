@@ -17,7 +17,7 @@ const PROJECT_SPEC_PATH = "docs/PROJECT_SPEC.md"
 const NYA_SIM_PATH = "crates/cli/src/bin/nya-sim.rs"
 # A short-format compiler message, `<file>:<line>:<column>: error[E0277]: <message>`, its code optional.
 const CLIPPY_FINDING = '^(?<location>[^\s:]+:\d+:\d+): (?:error|warning)(?:\[\w+\])?: (?<message>.*)$'
-const MARKER_ROOTS = [crates tests xtask]
+const MARKER_ROOTS = [crates tests xtask std]
 const MARKER_PATTERN = '\b(TODO|FIXME|XXX|HACK)\b|temporary\([^)]*\)|#\[ignore'
 # The name of the file that holds where work stands is no marker.
 const MARKER_FILE_NAME = "TODO.md"

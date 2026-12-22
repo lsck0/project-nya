@@ -200,6 +200,7 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   SDL_shadercross/          SPIR-V to HLSL and DXIL for windows, statically linked into nya; DXC is not shipped, R-094
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
+  frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   determinism.rs            one seed, one event sequence
   incremental.rs            the query-counter invariant of R-381
   properties.rs             parse, print, format and grammar agreement
@@ -1166,16 +1167,17 @@ phase that brings it. A reviewer fails a change holding a shortcut.
 
 A temporary the Plan orders is no shortcut: it is a row of the table below, marked at each place in code with
 `// temporary(<name>): until P<n>`, and `./ci` fails a marker that no row names, a row whose phase has passed, and any
-other `TODO`, `FIXME`, `XXX` or `HACK` under `crates/`, `tests/` or `xtask/`. `[workspace.lints]` denies
+other `TODO`, `FIXME`, `XXX` or `HACK` under `crates/`, `tests/`, `xtask/` or `std/`. `[workspace.lints]` denies
 `clippy::todo`, `clippy::unimplemented` and `clippy::unwrap_used`, `clippy.toml` allowing unwrap in tests, and `./ci`
 fails an `#[ignore]` test.
 
-| temporary            | removed at | by                                                        |
-| :------------------- | :--------- | :-------------------------------------------------------- |
-| `system_cc_link`     | P8         | lld in `nya`, R-011                                       |
-| `orc_target_process` | P10        | `std/hot`'s executor, gated by the protocol differential  |
-| `empty_context`      | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248 |
-| `type_substitution`  | P3         | the interpreter                                           |
+| temporary             | removed at | by                                                        |
+| :-------------------- | :--------- | :-------------------------------------------------------- |
+| `system_cc_link`      | P8         | lld in `nya`, R-011                                       |
+| `orc_target_process`  | P10        | `std/hot`'s executor, gated by the protocol differential  |
+| `empty_context`       | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248 |
+| `type_substitution`   | P3         | the interpreter                                           |
+| `print_line_function` | P5         | R-209's `io.print_line` macro                             |
 
 Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each checked by `./ci`:
 
@@ -3756,3 +3758,27 @@ confirmed it. Requirement ids point to where the rule lives now.
   sequence of paired choices, six long, gets sizes 3 and 1 and never deletes a whole pair), R-339's 10 s clause beside
   its 10k reruns (a wall bound makes one input's result depend on the machine and its load, against the one result per
   input above; a caller short of time passes a smaller `replays_max`).
+
+- 2026-12-22, week 4's `std`, decided by the agent under the principles of R-031, R-044, R-116, R-247, R-258, R-269 and
+  R-401 and the Plan's P1a operator list: `std/core.nl` declares as intrinsics `+ - *` and `== != < <= > >=` on every
+  integer scalar, `u8` to `u128` and `s8` to `s128`, `/ % & ^ |` on the unsigned ones, `==` and `!=` on `b8`, and
+  `T.(_)` from each integer type that widens into `T`, `<source>.convert.<target>`. Week 4's `std/core.nl` declares no
+  shift; when and how the shifts land is a question in `TODO.md`. The wrapping operators and prefix `-` and `~` land at
+  P2 with the rest of R-116. Each `compare_` intrinsic returns `b8`, R-030's boolean and the type of a comparison, and
+  lowers as its opcode, whose result is `b1`, then the `b1` to `b8` widening of R-031, as COMPILER_SPEC's Intrinsics row
+  now says. Every operator declaration states its group with `@precedence`, since declarations have no order, R-198, and
+  the one-group check then compares equal marks. `PRECEDENCE` is LANGUAGE_SPEC's literal of R-269 whole: `range`,
+  `compare` and `equal` are `.none`, so neither `a..b..c` nor a comparison chains, and every other group takes the
+  default `.left`. `std/core` imports `std/meta` for the `meta.precedence_groups` its `PRECEDENCE` item names; the
+  syntax pass reads that literal, which counts the import as used, R-124, and nothing evaluates it, so the checker
+  neither resolves nor types this one item's value, as COMPILER_SPEC's `precedence` row now says, and `std/meta.nl`
+  opens with its scope line alone until `meta.element` joins at P1a. `std/io.nl` imports `write` as
+  `@c_import(.{ library = "c" })`, R-057's own form for the C library, and `print_line`, the temporary
+  `print_line_function` until P5 as the Plan orders, writes `text.start` and `text.count`, then `"\n"`. Week 4 has no
+  branch, so it drops each `s64` result: E1's exits, 141 on a broken pipe and 74 on another write failure, and a retry
+  after a short write are not reached yet, and when they land is a question in `TODO.md`. Rejected: one `@precedence`
+  per symbol (which overload is first has no meaning), a declaration of `meta.precedence_groups` (the item is never
+  evaluated, and P1a's `meta.element` is the one `meta` primitive before P5), compare intrinsics returning `b1` (a
+  comparison would then not be R-030's boolean). `std/` joins the marker scan of Development, since its files are
+  sources the compiler ships and reads, held to the rule of the compiler's own.
+
