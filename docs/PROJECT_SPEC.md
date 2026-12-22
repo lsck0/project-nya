@@ -3528,4 +3528,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   trace. Each thread's ring holds 2^20 events and 2^20 text bytes, overwriting its oldest, and a session records at most
   256 threads, the range of an event's `u8` thread; the crash funnel writes the last 4096 events across the session's
   threads, merged by time. Rejected: counters filtered by the log level (a `-compiler_log error` trace and its
-  compiler-stats would hold no counters), an unbounded ring (a long `nya watch` grows without end).
+- 2026-12-22, the lexer's edges, decided by the agent under the principles of R-122, R-262, R-257, R-195 and R-336, the
+  lexer keeping every byte in a token and leaving every judgement to a later stage: a `.` joins a `0x` number before a
+  decimal digit, as in any number, or before hexadecimal digits ending in `p` or `P`, as R-262's own `0x1.FFFFFEp127`
+  needs, so `0xFF.abs()` lexes as `0xFF`, `.` and `abs` like `5.abs()`, R-262's text saying so; a member `.` is one
+  whose previous token is not whitespace or a comment; a name touching `"` is one prefixed-literal token, a reserved
+  word never a prefix, so `scope"std/io"` stays `scope` and a string; a string without its closing `"` runs to the
+  file's end and a character literal to its line's end, each an unterminated error token; a non-ASCII character outside
+  a literal or comment is one error token, and a byte that starts no UTF-8 sequence one more; a source past `u32::MAX`
+  bytes is one `too_large` token. Week 1's `check` reports `N0001` from the tokens when the first token that is not a
+  comment is not `scope` and a name followed by `;` or `(`, the fix inserting `scope <stem>;` below the comments,
+  `certain` only when the stem is an identifier, and inserting `;` when only that is missing. A `diagnostic` event's
+  `notes` are `{kind, text}` objects, `kind` being `note` or `help`, a help heading the edits in `human`. Rejected: a
+  per-byte error token for each non-ASCII byte (splits one character into several errors), a string ending at its line's
+  end (R-106 does not say a string is one line), a `.` joining a `0x` number before any hexadecimal digit (`0xFF.abs()`
+  one malformed literal). The `lex` fuzz target gets its body with the lexer; its `cargo fuzz` wrapper,
+  `fuzz/fuzz_targets/lex.rs`, lands with week 3's `fuzz/` package and `cargo xtask fuzz-smoke`, the item that brings
+  both, since `./ci` runs `fuzz-smoke` once `fuzz/` exists.

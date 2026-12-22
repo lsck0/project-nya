@@ -13,6 +13,7 @@ autobenches = false
 
 [dev-dependencies]
 cli.workspace = true
+frontend.workspace = true
 fuzz.workspace = true
 harness.workspace = true
 serde_json.workspace = true
@@ -50,6 +51,14 @@ path = "tests/harness/main.rs"
 name = "fuzz"
 path = "tests/fuzz/main.rs"
 
+[[test]]
+name = "properties"
+path = "tests/properties.rs"
+
+[[test]]
+name = "simulation"
+path = "tests/simulation/main.rs"
+
 [workspace.package]
 edition = "2024"
 license = "MIT"
@@ -67,6 +76,7 @@ unwrap_used = "deny"
 [workspace.dependencies]
 harness = { path = "crates/harness" }
 cli = { path = "crates/cli" }
+frontend = { path = "crates/frontend" }
 fuzz = { path = "crates/fuzz" }
 crossbeam-deque = "=0.8.8"
 getrandom = "=0.4.4"

@@ -5,6 +5,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+frontend.workspace = true
 harness.workspace = true
 
 [lints]

@@ -1,5 +1,17 @@
 # The budgets per stage and component, PROJECT_SPEC, Development: a regression fails ./ci.
 
+[stage.lex]
+sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]
+bench = "compile_frontend::lex"
+gate = "compile_frontend::lex"
+instructions = 0
+fuzz = "lex"
+tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::lex_lossless", simulation = "tests/simulation/main.rs::lex_schedules" }
+probes = ["lex"]
+log = ["lex.file"]
+counters = ["lex.tokens", "lex.bytes"]
+dump = "tokens"
+
 [gate.P0]
 cpu_hours = 2
 
