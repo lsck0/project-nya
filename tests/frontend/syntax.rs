@@ -1,12 +1,13 @@
-//! The lexer through its public entry, R-122, R-262, R-106, and the missing scope line it reports, N0001; through
-//! `nya check`, the lexical structure and the scope line, R-122, R-262, R-238, and the parser's rule that declarations
-//! and statements end with `;` unless a block ends them, R-027; the fixity spacing decides, R-257, through programs
-//! built and run and `nya check`.
+//! The lexer and the parser through their public entries, R-122, R-262, R-106, R-269, R-270, R-027, and the missing
+//! scope line it reports, N0001; through `nya check`, the lexical structure and the scope line, R-122, R-262, R-238,
+//! and the parser's rule that declarations and statements end with `;` unless a block ends them, R-027; the fixity
+//! spacing decides, R-257, through programs built and run and `nya check`.
 
 use std::path::Path;
 
 use frontend::diagnostic::{Applicability, Code, FileId};
-use frontend::syntax::{TokenIndex, TokenKind, Tokens, lex, scope_line_missing};
+use frontend::format::print;
+use frontend::syntax::{NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, lex, parse, scope_line_missing};
 use harness::sim::Seed;
 
 use crate::check::{
@@ -492,4 +493,680 @@ const value := fn(game: Game, now: u32) -> u32 {\n    return game.last.or(now) +
         (Some(16), Some(column)),
         "the error is at the field name `and`: {span}"
     );
+}
+
+/// Snippets of LANGUAGE_SPEC's examples, every grammar form of the core: each parses with no error but N0001.
+pub const CORPUS: &[&str] = &[
+    r#"// std/job.nl
+scope job(workers_max: u64 = 8) requires workers_max > 0;
+
+const thread := scope "std/thread";
+
+@opaque
+pub const Pool := struct { workers: thread.Thread[workers_max]; };
+
+// an importer
+const job := scope "std/job"(.{ workers_max = 32 });
+"#,
+    r#"const Direction := enum u8 {
+    north;
+    east;
+    south;
+    west;
+};
+
+const Shape := union {
+    circle: Circle;
+    rectangle: Rectangle;
+    triangle: struct { base: f32; height: f32; };
+    point;
+};
+
+const Shape.kind_name := fn(shape: Shape) -> String {
+    return switch shape {
+        case .circle(.{ radius }) if radius < 1 { "dot" }
+        case .circle(_) { "circle" }
+        case .rectangle(.{ width, height }) if width == height { "square" }
+        case .rectangle(_), .triangle(_) { "polygon" }
+        case .point { "point" }
+    };
+};
+"#,
+    r#"pub const Option := union(T: type) {
+    none;
+    @implicit some: T;
+};
+
+pub const type.(?_) := fn(T: type) -> type {
+    return Option(T);
+};
+
+pub const Option.(_?) := fn(option: Option($T)) -> Branch(T, void) {
+    return switch option {
+        case .some(value) { .proceed(value) }
+        case .none { .stop(.{}) }
+    };
+};
+
+const number_parse := fn(digits: String) -> Result(u32, union { empty; not_a_digit: u8; }) {
+    if digits.count == 0 {
+        return .error(.empty);
+    }
+    let mut total: u32 = 0;
+    for byte in digits.bytes() {
+        let .some(digit) := digit_value(byte) else {
+            return .error(.not_a_digit(byte));
+        };
+        total = total * 10 + digit;
+    }
+    return total;
+};
+"#,
+    r#"const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+
+const Entity.weight := fn(entity: *Entity) -> u32 {
+    return entity.health;
+};
+
+const weight_max := fn(items: Slice(*$T)) -> u32
+requires T: Weighted
+{
+    return (items |> iter.map(fn(item) item.weight()) |> iter.max()).or(0);
+};
+"#,
+    r#"const Score := distinct u8 requires value <= SCORE_MAX;
+
+const Tank := struct {
+    capacity: u32;
+    level: u32 = 0;
+} requires level <= capacity and (capacity > 0 or level == 0);
+
+let mut health: u32 = HEALTH_MAX requires health <= HEALTH_MAX;
+health -= 30;
+
+const clamp := fn(value: s32, low: s32, high: s32) -> clamped: s32
+requires low <= high and low <= clamped and clamped <= high
+{
+    return math.max(low, math.min(value, high));
+};
+
+const divide := fn(dividend: u64, divisor: u64) -> (quotient: u64, remainder: u64)
+requires divisor > 0 and quotient * divisor + remainder == dividend and remainder < divisor
+{
+    return (dividend / divisor, dividend % divisor);
+};
+"#,
+    r#"const squares_fill := fn(squares: Slice(*mut u64), first: u64, tally: thread.Mutex(u64)) {
+    for index in 0..squares.count {
+        squares[index] = (first + index) * (first + index);
+    }
+    tally.locked(fn[squares](total) { *total += squares.count; });
+};
+
+const threads_tour := fn() -> Result(void, error.Error) {
+    let tally := thread.Mutex.create(u64, 0)!;
+    defer tally.destroy();
+
+    let mut squares: u64[64] = .{};
+    let (low, high) := slice.split_at_mut(squares[..], 32);
+    thread.scope(fn[low, high, tally](workers) -> Result(void, error.Error) {
+        workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low, tally]() {
+            squares_fill(low, 0, tally);
+        })!;
+        workers.spawn(.{ name = "high", context = context.for_thread(.{}) }, fn[high, tally]() {
+            squares_fill(high, 32, tally);
+        })!;
+    })!;
+};
+"#,
+    r#"const build := scope "std/build"; // `build.target` and `build.mode`, R-197
+
+const cycles_read := fn() -> u64 {
+    return switch build.target.arch {
+        case .x86_64 {
+            let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
+            let high_wide: u64 = high;
+            (high_wide << 32) | low
+        }
+        case .aarch64 {
+            asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
+        }
+        case _ {
+                        context.profiler.now()
+        }
+    };
+};
+"#,
+    r#"const Expr.evaluate := fn(expr: *Expr) -> f64
+limit depth TREE_DEPTH_MAX
+{
+    return switch *expr {
+        case .number(value) { value }
+        case .negate(inner) { -inner.evaluate() }
+        case .add(.{ left, right }) { left.evaluate() + right.evaluate() }
+        case .multiply(.{ left, right }) { left.evaluate() * right.evaluate() }
+    };
+};
+
+const triangle := fn(count: u64, total: u64) -> u64 {
+    if count == 0 {
+        return total;
+    }
+    return tail triangle(count - 1, total + count);
+};
+
+let mut remaining: u32 = 10;
+while remaining > 0 limit iterations QUEUE_COUNT_MAX {
+    remaining -= 1;
+}
+"#,
+    r#"// Trimmed from `std/core`.
+pub const Array := struct(T: type, count: u64) {
+    items: meta.storage(T, count);
+};
+
+pub const Slice := struct(P: type) {
+    start: P = meta.dangling(P);
+    count: u64 = 0;
+};
+
+// Any integer indexes; a negative one fails the bound like one past the end.
+pub const Array.(_[_]) := fn(array: *Array($T, $count), index: $I) -> *T
+requires I: Integer
+{
+    let at := convert.checked(u64, index).or(count);
+    if at >= count {
+        meta.trap(.bounds, f"index {index} past count {count}");
+    }
+    return meta.element(meta.storage_start(&array.items), at);
+};
+
+pub const Array.(_[_]) := fn(array: *mut Array($T, $count), index: $I) -> *mut T
+requires I: Integer
+{ ... };
+
+@precedence(.range)
+pub const (_ .. _) := fn(start: $T, end: T) -> Range(T)
+requires T: Addable
+{
+    return .{ start, end };
+};
+
+@precedence(.range)
+pub const (_ ..= _) := fn(start: $T, end: T) -> RangeInclusive(T)
+requires T: Addable
+{
+    return .{ start, end };
+};
+"#,
+    r#"for value in &mut fixed {
+    *value *= 2;
+}
+
+// `GRID` is a constant, yet `for` stays a run time loop; only `unroll for` unrolls.
+let mut open_rows: u32 = 0;
+for row in GRID {
+    for tile in row {
+        if tile == '#' {
+            continue row;
+        }
+    }
+    open_rows += 1;
+}
+
+let mut polls: u32 = 0;
+for:outer _ in 0..4 {
+    while true limit none {
+        polls += 1;
+        if polls % 3 == 0 {
+            break outer;
+        }
+    }
+}
+"#,
+    r#"// Trimmed from `std/core`: the walk is what the walked value's `walk` returns, and the loop's label is fresh.
+pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta.LoopBody) -> meta.Code {
+    return quote {
+        let mut walk := $walked.walk();
+        loop limit none {
+            switch walk.next() {
+                case .some($binding) { $body }
+                case .none { break; }
+            }
+        }
+    };
+};
+
+const TreeNode.walk := fn(root: *TreeNode) -> NodeWalk {
+    let mut walk: NodeWalk = .{ count = 1 };
+    walk.pending[0] = root;
+    return walk;
+};
+
+for (place, entity) in ROSTER[..] |> iter.enumerate() {
+    io.print_fields("place", .{ place, name = entity.name });
+}
+party.retain(fn(entity) entity.health >= 20);
+let nodes := root.walk() |> iter.count();
+"#,
+    r#"const Price.(_ + _) := fn(left: Price, right: Price) -> Price {
+    return .{ cents = left.cents + right.cents };
+};
+
+const Price.(_ * _) := fn(price: Price, count: s64) -> Price {
+    return .{ cents = price.cents * count };
+};
+
+const (_ * _) := fn(count: s64, price: Price) -> Price {
+    return price * count;
+};
+
+const (_ in _) := fn(value: $T, span: *Span(T)) -> b8
+requires T: Ordered
+{
+    return value >= span.start and value < span.end;
+};
+
+total += 3 * price;
+slice.sort_by(releases[..], (_ < _));
+"#,
+    r#"const Board.(_[_]) := fn(board: *Board, cell: Cell) -> Tile {
+    return board.tiles[cell.row][cell.column];
+};
+
+const Board.(_[_] = _) := fn(board: *mut Board, cell: Cell, tile: Tile) {
+    board.tiles[cell.row][cell.column] = tile;
+};
+
+board[.{ row = 1, column = 2 }] = .wall;
+"#,
+    r#"// Trimmed from `std/core`. `{_}` is a block operand; `meta.Code` is lazy, spliced where the template places it.
+// `else _` takes a block or another `if`, so `else if` chains and `else 2` fails the build.
+pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code
+requires (otherwise.kind == .block or otherwise.word == "if")
+{
+    return quote { switch $condition { case true { $then } case false { $otherwise } } };
+};
+
+// The right side is lazy, so it runs only when the left is true.
+@precedence(.and)
+pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
+    return quote { switch $left { case true { $right } case false { false } } };
+};
+"#,
+    r#"// Trimmed from `std/core`.
+pub const PRECEDENCE := meta.precedence_groups(.{
+    .multiply = .{ higher_than = .{ .add } },
+    .add = .{ higher_than = .{ .shift } },
+    .shift = .{ higher_than = .{ .range } },
+    .range = .{ higher_than = .{ .annotation }, associativity = .none },
+    .annotation = .{ higher_than = .{ .pipe } },
+    .pipe = .{ higher_than = .{ .compare } },
+    .compare = .{ higher_than = .{ .equal }, associativity = .none },
+    .equal = .{ higher_than = .{ .test }, associativity = .none },
+    .test = .{ higher_than = .{ .not } },
+    .bit_and = .{ higher_than = .{ .bit_xor } },
+    .bit_xor = .{ higher_than = .{ .bit_or } },
+    .bit_or = .{ higher_than = .{ .not } },
+    .not = .{ higher_than = .{ .and, .or } },
+    .and = .{},
+    .or = .{},
+});
+
+// Close within a relative and an absolute tolerance, as Python's `math.isclose`, so `~=` holds near zero and at scale.
+@precedence(.compare)
+const f32.(_ ~= _) := fn(left: f32, right: f32) -> b8 {
+    return math.close(left, right);
+};
+
+let close := 0.1 + 0.2 ~= 0.3;
+let empty := xs |> iter.count() == 0;
+let lines := (rows |> iter.collect(memory))!;
+let first := x!.bytes();
+x = -1;
+"#,
+    r#"#context.State
+const TourState := struct {
+    clicks: u32 = 0;
+    best_score: u32 = 0;
+};
+
+#context.Field.{ name = "counters" }
+const Counters := struct {
+    frames: u64 = 0;
+};
+
+const click := fn() {
+    context.state.clicks += 1;
+};
+
+with context.allocator = memory {
+    let mut socket := Socket.create(3);
+    defer socket.close();
+}
+"#,
+    r#"const Bounds := struct {
+    minimum: f32;
+    maximum: f32;
+};
+
+const Settings := struct {
+    #Bounds.{ minimum = 0, maximum = 1 }
+    volume: f32 = 0.8;
+
+    fullscreen: b8 = false;
+};
+
+#Command.{ name = "quit" }
+const command_quit := fn() -> noreturn {
+    process.exit(0);
+};
+
+const COMMANDS := meta.tagged(Command);
+"#,
+    r#"const Settings.clamp := fn(settings: *mut Settings) {
+    unroll for field in meta.fields(Settings) {
+        if let .some(range) := meta.tag_find(field, Bounds) {
+            let value := meta.field_get(*settings, field);
+            meta.field_set(settings, field, math.clamp(value, range.minimum..=range.maximum));
+        }
+    }
+};
+
+const debugging_tour := fn() {
+    let distance: f32 = 4.5;
+    let visible := distance < 10;
+    debug.print(meta.locals());
+    io.print_fields("debugging", .{ function = meta.function().name, module = meta.module().name, visible });
+};
+"#,
+    r#"scope build;
+
+const .{ build, iter, meta } := scope "std";
+
+const LAYERS: String[_] = .{ "std", "base", "simulation", "game" };
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    build.grant(builder, "src/game", .{ "std/file", "std/thread" });
+    build.grant(builder, "src/simulation", .{});
+    for message in build.messages(builder, game) {
+        switch message {
+            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
+            case _ {}
+        }
+    }
+};
+
+@check
+const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
+        return (meta.imports(checked)
+        |> iter.filter(fn(edge) layer_index(edge.target) > layer_index(edge.source))
+        |> iter.map(fn(edge) meta.Diagnostic.error(edge.location, "import of a higher layer"))
+        |> iter.collect(meta.arena())).or(.{});
+};
+"#,
+    r#"// A callback looked up by name becomes a registry: a name read from a save file or the console picks the function.
+const EFFECTS: registry.Entry(fn(entity: *mut Entity))[_] = .{
+    .{ name = "heal", function = heal },
+    .{ name = "poison", function = poison },
+};
+
+const effect_apply := fn(name: String, entity: *mut Entity) {
+    if let .some(effect) := EFFECTS[..].find(name) {
+        effect.function(entity);
+    }
+};
+"#,
+    r#"#test(.{ cases = 2000, seed = 0x6D61696C626F78 })
+const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
+    let mut queue: Mailbox(u64, MAILBOX_CAPACITY) = .{};
+    let mut model: u64[OPERATIONS] = .{};
+    let mut model_head: u64 = 0;
+    let mut model_count: u64 = 0;
+    for operation in operations {
+        switch operation {
+            case .push(message) {
+                let is_pushed := queue.push(message) is .value(_);
+                assert is_pushed == (model_count < MAILBOX_CAPACITY);
+                if is_pushed {
+                    model[model_head + model_count] = message;
+                    model_count += 1;
+                }
+            }
+            case .pop {
+                if let .some(message) := queue.pop() {
+                    assert message == model[model_head];
+                    model_head += 1;
+                    model_count -= 1;
+                } else {
+                    assert model_count == 0;
+                }
+            }
+        }
+        assert queue.count == model_count;
+    }
+};
+"#,
+    r#"@gpu.layout(.std140)
+const Camera := struct {
+    view_projection: f32x4x4;
+};
+
+@shader(.vertex)
+const mesh_vertex := fn(vertex: Vertex, @gpu.uniform(0) camera: *Camera) -> VertexOut {
+    let position: f32x4 = .{ vertex.position, 1 };
+    return .{ position = camera.view_projection * position, normal = vertex.normal, color = vertex.color };
+};
+
+// Compiled while compiling, every result a constant.
+const MESH_VERTEX_SPIRV := gpu.spirv(mesh_vertex);
+const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
+"#,
+    r#"// A route is a function tagged with its method and path, checked against its parameters while compiling.
+#http.Route.{ method = .get, path = "/todos/{id}", response = Todo, statuses = .{ .ok, .not_found } }
+const todo_get := fn(exchange: *mut http.Exchange, id: TodoId) -> Result(http.Status, error.Error) {
+    let .some(row) := todo_store().todos.find(exchange.memory, id)! else {
+        return exchange.problem(.not_found, "no todo has that id");
+    };
+    let answered := row.as_todo();
+    exchange.response.json(&answered)!;
+    return .ok;
+};
+
+// Two routes on one method and path fail the build, and dispatch is a `switch` with a direct call per handler.
+const ROUTES := meta.tagged_in(meta.module(), http.Route);
+const TODOS_ROUTER := http.router("todos", ROUTES);
+"#,
+];
+
+#[test]
+fn parse_hello_gives_a_scope_line_and_two_declarations() {
+    let tree = parse(HELLO, FileId(0), "main");
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
+    assert_eq!(kinds, [NodeKind::ScopeLine, NodeKind::Declaration, NodeKind::Declaration]);
+    assert_eq!(print(&tree, HELLO).as_deref(), Ok(HELLO));
+    let items = tree.items(HELLO);
+    assert_eq!(items.len() as u32, tree.count() - 1, "every node but the root is one item");
+    assert!(items.iter().any(|item| item.kind == NodeKind::Call && item.text == b"io"));
+}
+
+/// The stem of the file a snippet would be, the name its scope line states, R-238, else `main`.
+pub fn stem_stated(snippet: &str) -> &str {
+    let line = snippet.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//")).unwrap_or("");
+    let name = line.strip_prefix("scope ").unwrap_or("");
+    let end =
+        name.find(|character: char| !(character.is_ascii_alphanumeric() || character == '_')).unwrap_or(name.len());
+    if end == 0 { "main" } else { &name[..end] }
+}
+
+#[test]
+fn parse_spec_corpus_without_errors_and_print_it_back() {
+    for (index, snippet) in CORPUS.iter().enumerate() {
+        let tree = parse(snippet.as_bytes(), FileId(0), stem_stated(snippet));
+        let errors: Vec<String> = tree
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code != Code::MissingScopeLine)
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect();
+        assert!(errors.is_empty(), "snippet {index}: {errors:?}");
+        assert!(!tree.kinds.contains(&NodeKind::Error), "snippet {index} has an error node");
+        assert_eq!(print(&tree, snippet.as_bytes()).as_deref(), Ok(snippet.as_bytes()), "snippet {index}");
+    }
+}
+
+#[test]
+fn parse_reports_the_missing_scope_line_through_its_tree() {
+    let tree = parse(b"//! doc\nconst x := 1;\n", FileId(0), "lonely");
+    let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::MissingScopeLine]);
+    assert_eq!(tree.diagnostics[0].edits[0].text, "scope lonely;\n\n");
+}
+
+#[test]
+fn parse_never_fails_and_keeps_every_byte() {
+    let inputs: [&[u8]; 6] = [b"", b"\xff\xfe", b"scope", b"}{)(][", b"scope main;\nconst x := fn( {\n", b"\"open"];
+    for input in inputs {
+        let tree = parse(input, FileId(0), "main");
+        assert_eq!(print(&tree, input).as_deref(), Ok(input));
+        let eof = tree.tokens.count() - 1;
+        assert!(tree.last_token.iter().skip(1).all(|&last| last < eof), "no node covers Eof in {input:?}");
+    }
+}
+
+#[test]
+fn parse_reports_nesting_past_256_levels_once_and_prints_it_back() {
+    let fits = format!("scope main;\nconst x := a{};\n", ".b".repeat(256));
+    assert!(parse(fits.as_bytes(), FileId(0), "main").diagnostics.is_empty(), "256 members are 256 levels");
+    for depth in [257, 5000] {
+        for body in [
+            format!("a{}", ".b".repeat(depth)),
+            format!("f{}", "()".repeat(depth)),
+            format!("{}1{}", "(".repeat(depth), ")".repeat(depth)),
+        ] {
+            let source = format!("scope main;\nconst x := {body};\nconst y := 1;\n");
+            let tree = parse(source.as_bytes(), FileId(0), "main");
+            let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+            assert_eq!(codes, [Code::NestingTooDeep], "{depth} levels of {:?}", &body[..4]);
+            assert_eq!(print(&tree, source.as_bytes()).as_deref(), Ok(source.as_bytes()));
+            assert_eq!(tree.children(SyntaxTree::ROOT).count(), 3, "the scope line and both declarations stay");
+        }
+    }
+}
+
+#[test]
+fn parse_keeps_the_next_line_after_a_missing_semicolon() {
+    let source = b"scope main;\nlet a := 1 b\nlet c := 2;\n";
+    let tree = parse(source, FileId(0), "main");
+    let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::UnexpectedToken]);
+    let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
+    assert_eq!(kinds, [NodeKind::ScopeLine, NodeKind::Declaration, NodeKind::Error, NodeKind::Declaration]);
+}
+
+#[test]
+fn parse_reports_a_scope_line_below_a_declaration_once() {
+    let source = b"// c\nconst a := 1;\nscope main;\n";
+    let tree = parse(source, FileId(0), "main");
+    let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::MissingScopeLine]);
+    let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
+    assert_eq!(kinds, [NodeKind::Declaration, NodeKind::ScopeLine]);
+    assert!(frontend::format::format(source, FileId(0), "main").is_ok(), "the file still formats");
+}
+
+/// The source with every `certain` edit of every diagnostic applied, the last edit first.
+fn certain_edits_apply(source: &[u8], tree: &SyntaxTree) -> Vec<u8> {
+    let mut edits: Vec<_> = tree
+        .diagnostics
+        .iter()
+        .flat_map(|diagnostic| &diagnostic.edits)
+        .filter(|edit| edit.applicability == Applicability::Certain)
+        .collect();
+    edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
+    let mut fixed = source.to_vec();
+    for edit in edits.iter().rev() {
+        fixed.splice(edit.span.start as usize..edit.span.end as usize, edit.text.bytes());
+    }
+    fixed
+}
+
+#[test]
+fn n0001_moves_a_scope_line_standing_below_so_the_fixed_file_parses_clean() {
+    let cases: [(&[u8], &[u8]); 6] = [
+        (b"@single\nscope g1;\n", b"scope g1;\n@single\n"),
+        (b"const a := 1;\nscope g1;\n", b"scope g1;\nconst a := 1;\n"),
+        (b"// c\nconst a := 1;\n\nscope g1;\n@single\n", b"// c\nscope g1;\n@single\nconst a := 1;\n\n"),
+        (b"const a := 1; scope g1;\n", b"scope g1;\nconst a := 1; \n"),
+        (b"const f := fn() {\n    scope g1;\n};\n", b"scope g1;\nconst f := fn() {\n};\n"),
+        (b"const a := 1;\nscope g1(n: u32);", b"scope g1(n: u32);\nconst a := 1;\n"),
+    ];
+    for (source, expected) in cases {
+        let tree = parse(source, FileId(0), "g1");
+        let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+        assert_eq!(codes, [Code::MissingScopeLine], "{}", String::from_utf8_lossy(source));
+        let fixed = certain_edits_apply(source, &tree);
+        assert_eq!(String::from_utf8_lossy(&fixed), String::from_utf8_lossy(expected));
+        let reparsed = parse(&fixed, FileId(0), "g1");
+        assert!(reparsed.diagnostics.is_empty(), "{:?} after fixing {source:?}", reparsed.diagnostics);
+    }
+}
+
+#[test]
+fn n0001_inserts_only_a_suggested_line_when_a_scope_line_below_cannot_move() {
+    let source = b"@mark(1)\nscope g1;\n";
+    let tree = parse(source, FileId(0), "g1");
+    let missing = tree.diagnostics.iter().find(|diagnostic| diagnostic.code == Code::MissingScopeLine);
+    let edits = &missing.expect("N0001 reports the file").edits;
+    assert_eq!(edits.len(), 1);
+    assert_eq!((edits[0].applicability, edits[0].text.as_str()), (Applicability::Suggested, "scope g1;\n\n"));
+}
+
+#[test]
+fn parse_leaves_a_scope_name_other_than_the_stem_to_std_check() {
+    let tree = parse(b"scope wrong;\n", FileId(0), "t");
+    assert!(tree.diagnostics.is_empty(), "R-238 makes the stated name a `std/check` check, not the parser's");
+    let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
+    assert_eq!(kinds, [NodeKind::ScopeLine]);
+}
+
+#[test]
+fn parse_reports_doc_comments_above_the_scope_line_once_with_a_fix_each() {
+    let tree = parse(b"/// one\n// plain\n/// two\n//! file\nscope t;\n", FileId(0), "t");
+    let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::DocCommentAboveScopeLine]);
+    let edits: Vec<(u32, u32, &str)> =
+        tree.diagnostics[0].edits.iter().map(|edit| (edit.span.start, edit.span.end, edit.text.as_str())).collect();
+    assert_eq!(edits, [(0, 3, "//!"), (17, 20, "//!")]);
+    assert!(parse(b"//! file\n// plain\nscope t;\n", FileId(0), "t").diagnostics.is_empty());
+    let missing = parse(b"/// one\nconst x := 1;\n", FileId(0), "t");
+    let codes: Vec<Code> = missing.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::MissingScopeLine], "N0001 alone reports a file without its scope line");
+}
+
+#[test]
+fn parse_reports_a_requires_after_a_limit_and_keeps_the_tree_whole() {
+    let source = b"scope main;\nconst f := fn() limit depth 8 requires x {};\n";
+    let tree = parse(source, FileId(0), "main");
+    let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::UnexpectedToken]);
+    assert_eq!(print(&tree, source).as_deref(), Ok(&source[..]));
+    let ordered = b"scope main;\nconst f := fn() requires x limit depth 8 {};\n";
+    assert!(parse(ordered, FileId(0), "main").diagnostics.is_empty());
+}
+
+#[test]
+fn parse_reports_touching_form_operands_and_empty_list_items() {
+    for source in
+        [&b"scope main;\nf a'c';\n"[..], b"scope main;\nconst x := f(a, ,);\n", b"scope main;\nconst x := f(,);\n"]
+    {
+        let tree = parse(source, FileId(0), "main");
+        let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+        assert_eq!(codes, [Code::UnexpectedToken], "{:?}", String::from_utf8_lossy(source));
+        assert_eq!(print(&tree, source).as_deref(), Ok(source));
+    }
+    assert!(parse(b"scope main;\nf a 'c';\n", FileId(0), "main").diagnostics.is_empty(), "spaced, `a` is a word");
 }

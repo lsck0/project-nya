@@ -48,7 +48,7 @@ tests = ["tests/cli/main.rs"]
 infrastructure = true
 sources = ["crates/fuzz/src/**"]
 bench = "compile_frontend::mutate"
-instructions = 837270076
+instructions = 826950461
 tests = ["tests/fuzz/main.rs"]
 
 [component.cli]                 # Line budgets: CLI and driver
@@ -177,6 +177,30 @@ target_ms = 60
 
 [speed.hot_reload_session_start]
 target_ms = 100
+
+[stage.parse]
+sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]
+bench = "compile_frontend::parse"
+gate = "compile_frontend::parse"
+instructions = 9746731
+fuzz = "parse"
+tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::parse_print_parse_equal", simulation = "tests/simulation/main.rs::parse_schedules" }
+probes = ["parse"]
+log = ["parse.file"]
+counters = ["parse.nodes", "parse.diagnostics"]
+dump = "syntax"
+
+[stage.format]
+sources = ["crates/frontend/src/format.rs"]
+bench = "compile_frontend::format"
+gate = "compile_frontend::format"
+instructions = 43064444
+fuzz = "parse"
+tests = { unit = "crates/frontend/src/format.rs", property = "tests/properties.rs::format_idempotent", simulation = "tests/simulation/main.rs::format_schedules" }
+probes = ["format"]
+log = ["format.file"]
+counters = ["format.bytes", "format.lines"]
+dump = "format"
 
 [gate.P0]
 cpu_hours = 2

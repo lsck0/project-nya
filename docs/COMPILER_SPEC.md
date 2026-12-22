@@ -160,13 +160,17 @@ open lower every body, 35% more work. Lowering is 1.2% of debug build CPU, so lo
 stay in the arrays, so the tree is lossless and `nya format` never refuses a file for a comment it cannot place.
 A number literal is one token of R-262's wide shape, one byte-class test per byte as an identifier, and its exact value
 is parsed once per distinct spelling, when the checker first needs it, and interned with the spelling.
-Nodes are `kinds: Vec<NodeKind>`, `main_token: Vec<u32>` and `data: Vec<[u32; 2]>`, with variable-length children in
-`extra`, a list being a `[start, end]` pair there. A node is a `NodeIndex(u32)`. Node 0 is the root and never a child,
-so 0 in a child slot means absent, and the one item walker never visits it. Nesting deeper than 256 is an error node,
-so the parser and every recursive walk of the tree are bounded; an error node never covers `Eof`. Parsing a file
-allocates eight vectors, token arrays sized from the byte count, about one token per 2.5 bytes, node arrays and `extra`
-from the lexed token count, and nothing per node. The parser's scratch is one reused per-thread stack, not a bump arena,
-which measured no faster. Doc comments attach to the declaration that follows them through the token stream.
+Nodes are `kinds: Vec<NodeKind>`, `main_token: Vec<u32>` and `last_token: Vec<u32>`, a node's first and last
+significant token, and `data: Vec<[u32; 2]>`, with variable-length children in `extra`, a list being a `[start, end]`
+pair there: 17 bytes per node, the 13 measured below and 4 for `last_token`, since an error node and a node's own
+closing tokens, `)`, `}` and `;`, lie past its last child, so its end cannot be derived from its children. A node is a
+`NodeIndex(u32)`. Node 0 is the root and never a child, so 0 in a child slot means absent, and the one item walker
+never visits it. Nesting deeper than 256 is an error node, so the parser and every recursive walk of the tree are
+bounded; an error node never covers `Eof`. Parsing a file allocates eight vectors, the two token arrays sized from the
+byte count, about one token per 2.5 bytes, the four node arrays and `extra` from the lexed token count, and the
+diagnostics, and nothing per node. The parser's scratch is reused per thread, not a bump arena, which measured no
+faster: two vectors, the indices of the significant tokens and the one stack lists build on. Doc comments attach to the
+declaration that follows them through the token stream.
 
 The flat tree replaces the prototype's pointer tree outright, and `CheckedBody` below holds parallel arrays; rowan's
 green trees are not used. The parser, the formatter, the documentation writer and the language server read one

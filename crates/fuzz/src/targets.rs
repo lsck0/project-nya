@@ -47,6 +47,10 @@ pub enum LanguageItemOracle {
     /// `widen`, `types.converts` and `types.subtype`.
     Interpreted,
 }
+/// No panic; the tree prints back to the input byte for byte, and a file that formats formats again to itself.
+pub fn parse(bytes: &[u8]) {
+    frontend::format::parse_target(bytes)
+}
 
 /// Each native mirror of a language item equals its hand-written oracle and, from P5, its interpreted `std` body, R-401:
 /// `language_item_against` with each oracle.

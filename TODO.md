@@ -6,26 +6,36 @@ designer_days: 0
 
 ## Now
 
-P0, week 1. Landed: the skeleton, P0's gate commit, `sim.rs` and `jobs.rs` (simulated platform, thread and simulated
-executors, job context hooks), `trace.rs`, `log.rs` and `crash.rs` (trace rings, logger, crash funnel; every job
-enters its spawner's trace session), the lexer with the diagnostic renderer's first cut, and the CLI: `cli::run`, the
-command table of R-001 with R-178's flags and `-help`, `version`, `check` with `N0001`, `N0002` and `-compiler_dump
-tokens`, and `crates/cli/build.rs` recording R-010's metadata; `crates/fuzz`'s seeded byte mutator and
-`harness::jobs::watched_run`, which turns a hung call into a finding; the benches (`benches/inputs.rs` with `lex`,
-`trace_ring`, `command_parse` and `mutate`, the divan and gungraun benches), `cargo xtask bench` with `--check` and the
-ratchet, `cargo xtask structure`, and every row of `budgets.toml` measured. `./ci` passes; `r010_*`, the three
-`r337_*`, both `r378_trace_sequence_*`, `r378_job_graph_*`, `r378_mutator_million_inputs_never_panic`,
-`r378_bench_check_fails_planted_regression` and `r378_budgets_name_reference_machine_and_tools` pass, the other 10
-listed gate tests are `ci: open`. R-010 and R-337 stay unticked: P0 closes only part of each.
+P0, in week 1 with week 2's parser, formatter and generator landed ahead (below). Landed: the skeleton, P0's gate
+commit, `sim.rs` and `jobs.rs` (simulated platform, thread and simulated executors, job context hooks), `trace.rs`,
+`log.rs` and `crash.rs` (trace rings, logger, crash funnel; every job enters its spawner's trace session), the lexer
+with the diagnostic renderer's first cut, and the CLI: `cli::run`, the command table of R-001 with R-178's flags and
+`-help`, `version`, `check` and `-compiler_dump`, and `crates/cli/build.rs` recording R-010's metadata; `crates/fuzz`'s
+seeded byte mutator and `harness::jobs::watched_run`, which turns a hung call into a finding; the benches
+(`benches/inputs.rs`, the divan and gungraun benches), `cargo xtask bench` with `--check` and the ratchet, `cargo xtask
+structure`, and every row of `budgets.toml` measured. R-010 and R-337 stay unticked: P0 closes only part of each.
+
+Week 2's parser, formatter and generator landed ahead of its other items (bullets 2, 3, 6 and 7): `syntax::parse` beside
+the lexer, the P1a core with chains flat, forms by the leading word and `{_}` block operands, never failing, `N0003` to
+`N0006` beside `N0001`; `format::print`, the lossless reprint, and `format::format`, R-004's layout with R-262's number
+spellings, which keeps a statement with a syntax error as written and formats the rest, so it refuses only an output
+whose diagnostics, tree, tokens or comments would differ, a formatter fault; `crates/fuzz/src/generate.rs`, the
+choice-sequence generator the property tests and the reducer use. `nya check` parses on the executor and reports the
+tree's diagnostics, and dumps `tokens`, `syntax` and `format`. The `parse` fuzz target calls
+`frontend::format::parse_target`, wrapped by `fuzz/fuzz_targets/parse.rs`; `[stage.parse]` and `[stage.format]` have
+their benches, budgets of 9 746 731 and 43 064 444 instructions, each its row's first count, measured by `cargo xtask
+bench` on the final commit, unit, property and simulation tests (`parse_schedules`, `format_schedules`). Measured
+2026-12-22 on this machine, the reference machine, one thread, release, divan's median over hello and the bench's
+generated 2 483-line program of 39 bytes a line, a fresh single-thread executor's start included: lex and parse 306 µs,
+8.1 million lines/s, 6.9 million at the budget's 46 bytes a line, inside COMPILER_SPEC's `lex and parse` target of 5
+million; format, its parse and the reparse that checks it included, 1.34 ms, 1.85 million lines/s, a stage with no row
+in that table. An earlier figure of 645 µs, 3.9 million, was taken while other builds loaded the machine and is
+withdrawn.
 
 Week 1's command, `cargo test --test determinism --test checklist -- --skip hello`, passes all but the tests that need
-weeks 2 to 4: `r378_checklist_passes_over_every_crate` fails only on the missing `parse`, `load`, `check` and `codegen`
-stage rows, and `r106_literal_has_a_zero_byte_after_its_count` needs `nya run`, week 4. Checked by hand: `nya version`,
-`nya check` on a file without a scope line prints `N0001` and exits 1, `-compiler_trace out/trace.json` writes balanced
-Chrome trace JSON, `-compiler_fault lex` exits 4 with a crash report and its replay line.
-
-The devenv landed: every tool and LLVM, clang and lld 23.1.7 with static archives come from `devenv.nix`, `./ci` runs
-inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
+weeks 2 to 4: `r378_checklist_passes_over_every_crate` fails only on the missing `load`, `check` and `codegen` stage
+rows, and `r106_literal_has_a_zero_byte_after_its_count` needs `nya run`, week 4. The devenv brings every tool and LLVM,
+clang and lld 23.1.7 with static archives; `./ci` runs inside `devenv shell`.
 
 Landed on 2026-12-22 from reviewed branches: `cargo xtask lines` with the 24 component rows; `./ci fast` and `./ci
 full` with `cargo xtask parent` and `cargo xtask trace`, `./ci` re-entering `fence devenv shell` from any shell and
@@ -55,18 +65,24 @@ Decisions.
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
   The row fails the checklist on one item until `check.rs` and `lower.rs` land: `-compiler_dump codegen` gives no dump
   event, since `nya check` over hello reaches no IR before the lowering; `Module::items` is the dump's data, and `check`
-  adds `codegen` to its dump stages when it lowers. The `codegen` target's `cargo fuzz` wrapper lands with week 3's
-  `fuzz/` package, as `lex`'s does. Open around it: `lower.rs` with `check.rs`; `nya
-  build` and `nya run` calling `modules_generate` and `executable_link`; the diagnostic code a `LinkError` becomes when
-  `nya build` reports it, COMPILER_SPEC's failed spawn naming the tool, held until then by `codegen_schedules`
+  adds `codegen` to its dump stages when it lowers. The `codegen` target's `cargo fuzz` wrapper is still to land beside
+  `lex.rs` and `parse.rs` in `fuzz/fuzz_targets/`. Open around it: `lower.rs` with `check.rs`; `nya build` and `nya
+  run` calling `modules_generate` and `executable_link`; the diagnostic code a `LinkError` becomes when `nya build`
+  reports it, COMPILER_SPEC's failed spawn naming the tool, held until then by `codegen_schedules`
   checking the error names `cc`; `check` lowering and generating every success; FastISel fallbacks counted, R-294; the
   trap kind reaching the crash handler, R-158.
-- `r378_checklist_passes_over_every_crate` stays open through week 1: the `parse`, `load`, `check` and `codegen` stage
-  rows arrive in weeks 2 to 4.
+- `r378_checklist_passes_over_every_crate` stays open until the `load`, `check` and `codegen` stage rows pass,
+  weeks 3 and 4.
+- Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line; the
+  property that the hand parser and tree-sitter agree; `generate.rs` feeding the `parse` and `format` bench inputs, a
+  budget change by dated decision, since the inputs change.
+- `tests/diagnostics/` goldens: `N0001` can land now, `r145_runner_reads_every_golden` is open only for want of it;
+  `N0003` to `N0006` with week 3's runner; `N0002`'s by P2, R-145, the runner rendering on a fault-free
+  platform, so it needs a way to fail a read.
+- `nya format` itself at P1a, calling `format::format` and writing in place; R-004 and R-262 tick there.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
-- `N0002`'s golden by P2, R-145: the golden runner renders on a fault-free platform, so it needs a way to fail a read.
-- A panic in a `ThreadExecutor` worker prints through the default hook before `catch` reports it, since the hook's
-  catch depth is per thread; the worker's job catch should count as a catch.
+- A panic in a `ThreadExecutor` worker prints through the default hook before `catch` reports it, since the hook's catch
+  depth is per thread; the worker's job catch should count as a catch.
 - The `mutate` bench calls `Mutator::batch` and the lex target directly, 16 batches of 4096 inputs, without
   `watched_run`, whose watchdog wakes as the scheduler lets it; `mutation_run` itself has no instruction gate.
 - `RealEnvironment::variable` reads a variable that is not UTF-8 as absent; decide whether it should be an error, as
@@ -158,6 +174,14 @@ Decisions.
   microsecond precision, `rebuild_ms` on `pending`, `caller`, and `threads` on `held` by index in start order, a held
   event written once the patch waited 1000 ms; R-336, COMPILER_SPEC, Hot reload (compiler side), PROJECT_SPEC,
   Decisions.
+- 2026-12-22, the parser's edges (recovery to the line's end; a nesting level per operand that holds others and per
+  suffix; `N0003` to `N0005`; touching form operands, empty list items and a `requires` after a `limit` as `N0003`;
+  R-238's `///` rule as `N0006`, the stem rule left to `std/check` at P5; R-257's list as written with the file's ends
+  as space; R-270's leading word read narrowly while the question below waits; a misplaced scope line and N0001's fix
+  moving it; the `last_token` column written into COMPILER_SPEC's layout; `check`'s `syntax` and `format` dumps;
+  capacities), the formatter's (statements with errors kept as written, the file's blank lines at both ends kept, lists,
+  pipelines, clause lines, R-262's number spellings, the reparse check) and the generator's (continue choices, replay
+  modulo the bound): PROJECT_SPEC, Decisions.
 
 - 2026-12-22, the `std/meta` names P5's reflection gate reads: `meta.marks`, `meta.parameters`, `meta.result`, a
   field's `padding`, `meta.body`'s `statements` and `expressions` with `type`, `span`, `callee` and `converted_to`, a
@@ -166,6 +190,40 @@ Decisions.
   stale tagged-set error at its `build.add_scope`, R-260; PROJECT_SPEC, Decisions.
 
 ## Questions
+
+- The leading word that opens a form, R-270. R-270 gives it only by example, `retry` in `retry 3 { send() }`, and
+  COMPILER_SPEC, Pipeline, the same way; R-121's `assert condition;` is a form with no block. Options: (a) a name where
+  a statement or an operand starts that a spaced operand or a `{` follows, so `retry 3 {`, `go {` and `assert x > 0;`
+  open forms, while `retry(3)`, `x - 1` and `f(a)` do not, and `f (a);`, `x -1` and `print x` do; (b) only a name whose
+  form reaches a `{` block at depth zero before its statement's `;`, so `f (a);` stays a call, but `assert condition;`
+  no longer parses as a form and needs its own rule; (c) a name declared as a leading word, which needs imports and
+  breaks R-270's "parsing needs no types or imports". Recommendation: (a), the narrowest reading under which the specs'
+  own forms parse, R-270 then reading "a form opens at a leading word, a name where a statement or an operand starts
+  that a spaced operand or a `{` follows". It is public syntax, so it waits for the designer; the parser does (a)
+  meanwhile and LANGUAGE_SPEC keeps R-270's text as it was.
+
+- Fixity at `{`, `;` and `}`, R-257. R-257 lists `[ ( ,` as space on an operator's left and `] ) , ;` on its right, so
+  `{-x}` reads `-` as infix, an error with no left operand, `x;-y` has `-` infix between `;` and `y`, and `{ x!}` has
+  `!` infix. Options: (a) keep R-257's list; (b) add what no operand ends with on the left, `{` and `;`, and what no
+  operand starts with on the right, `}`, while `}` on the left and `{` on the right stay unspaced, a block being an
+  operand there, so `a+{b}` stays infix. Recommendation: (b), the list's own principle, R-257's sentence then reading
+  "What no operand ends with, `[`, `(`, `{`, `,` and `;`, counts as space on an operator's left, and what no operand
+  starts with, `]`, `)`, `}`, `,` and `;`, on its right". It changes how source parses, so it waits, and the parser
+  follows (a), R-257 as written, meanwhile; the file's two ends count as space, no character standing there to touch.
+
+- Ranges in formatted code. R-004 spaces every infix operator on both sides and R-257 says so of `nya format`, so the
+  formatter writes `0 .. 4` and `s[1 .. 3]`; LANGUAGE_SPEC's own examples write `0..4` and R-257 itself `[1..3]`.
+  Options: (a) keep R-004's text, every infix spaced, ranges included, and the examples change on formatting; (b) exempt
+  `..` and `..=` from the infix spacing, written touching when both operands are, so the examples stay as they are.
+  Recommendation: (b), a range reading as one value, as Rust's and Swift's styles write it; it changes R-004's text, so
+  it waits for the designer, and the formatter does (a) meanwhile.
+- A list whose last item holds a block. R-004 breaks a list one item per line once it does not fit, and names rustfmt as
+  its model, which keeps a trailing closure on the call's line instead. Options: (a) R-004 as written, `run(a, fn() {`
+  ... `});` breaking into `run(`, `a,`, `fn() {` ... `},` and `);`, every callback one level further in; (b) a list
+  whose only line break lies in its last item, a trailing block or function or a lone `.{ }` literal, keeps its first
+  line and overflows into that item, `run(a, fn() {` ... `});`, R-004 amended to say so. Recommendation: (b), as rustfmt
+  and most formatters lay out a trailing closure, since (a) indents every callback body twice; it changes R-004's text,
+  so it waits for the designer, and the formatter does (a) meanwhile.
 
 
 - User templates at P1b. Three clauses of P1b's R-268 and R-271 show only through a template that splices an operand
@@ -971,6 +1029,18 @@ them), the language server group's four native macro and p99 tests (the harness 
 `check::r277_dynamic_array_*`, are left out of the gate commit, since `./ci` fails an unlisted failing test; they wait
 on branch `wip/p5-gate-macros-prefixed-literals-and-std-core-templates` for the Result question. R-080's budget
 error in `nya lsp` moved from P3's row to P5's, its exit criterion, Decisions.
+2026-12-22: landed `wip/parse-format`, the parser beside the lexer and the formatter, after four reviews. The parser's
+codes are `N0003` to `N0006` after `N0002`; `check` parses on the executor with its `syntax` and `format` dumps; the
+`parse` target and both benches with budgets measured on the final commit; `format_schedules`, and `parse_schedules`
+inside a trace session, so its faulted reads fault; nesting counted per level, 256 of each shape parsing and the 257th
+one `N0004`; recovery stopping at the line's end; a misplaced scope line reported once; the tree walk one step per node,
+safe on a broken tree; R-262's number spellings; no per-node allocation. `nya format` never refuses a file for its
+syntax errors, a statement holding one kept as written; the blank lines a file starts and ends with are kept. Fixity
+follows R-257's list as written, `{`, `;` and `}` asked under Questions; R-270's leading word read narrowly and asked
+under Questions; R-238's stated-name check left to `std/check` at P5, the parser reporting only `N0001` and `///` above
+the scope line, `N0006`; touching form operands, empty list items and `requires` after `limit` reported;
+`crates/fuzz/src/generate.rs` replaces the property tests' generator; `fuzz/fuzz_targets/parse.rs` runs in `cargo xtask
+fuzz-smoke`. `./ci fast` and `./ci full` pass, the listed gate tests still `ci: open`.
 
 2026-12-22: landed week 3's `fuzz/` package: `fuzz/fuzz_targets/lex.rs` over `fuzz::targets::lex` and `cargo xtask
 fuzz-smoke`, which `./ci` now runs; `parse.rs` lands with the `parse` target's body.
@@ -1015,8 +1085,9 @@ one `platform_real_captured`), one `fuzz::executors::LoweringBug` for every plan
 test of a nested part, `tests/backend/ir/opcode.rs`, by its module path. P3's later clauses are split into P5 to P10
 by a dated decision; P3's CPU hours and the open clauses are under Questions. `./ci fast` prints `ci: PASS` with every
 new fast-tier test `ci: open`; the 30 full-tier ones were run and all fail.
-2026-12-22: landed week 2's name interner from `wip/intern`, `crates/harness/src/intern.rs`, its `[stage.intern]` row and its
-throughput against a `Mutex<HashMap>`; the names are freed with their interner, and its gate counts interning only.
+2026-12-22: landed week 2's name interner from `wip/intern`, `crates/harness/src/intern.rs`, its `[stage.intern]` row
+and its throughput against a `Mutex<HashMap>`; the names are freed with their interner, and its gate counts interning
+only.
 2026-12-22: applied the designer's answers to the golden document gaps: every theme but public syntax is written into
 the three specs, one Decisions entry per theme, and into `tests/golden/language.md`; the format gained `| ...`, `~ `
 patterns, `stdin:`, `files:`, `counts:`, setup fields and blocks and `phase: std`, parsed by `tests/golden.rs`. The 29

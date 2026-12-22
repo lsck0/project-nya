@@ -4784,6 +4784,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   so that clause moves from P3's row to P5's beside R-081. Plan. Rejected: the test at P3 (the server cannot evaluate
   a constant before P5), the test unlisted (an untraced exit criterion).
 
+
 - 2026-12-22, the names, signatures and modules of `std` the specs did not spell, by the designer: each of the 112 gaps
   takes its own recommendation, written into the requirement it extends. `math.sum_wrap(values: Slice(*$T)) -> T
   requires T: Integer`, R-032; a range index of `Array(b1, N)` gives `bits.BitSlice`, R-239;
@@ -5093,3 +5094,87 @@ confirmed it. Requirement ids point to where the rule lives now.
   `s17_pointer_order_within_allocation` move to P3 naming R-247; `s22_r001_fix_misspelt_name` moves to P2;
   `s32_html_literal_builds_safe_text` and `s32_string_as_sql_query_is_error` are added as `phase: std`. Rejected:
   leaving a part in no row or two (a case's phase is then not fixed).
+- 2026-12-22, the parser's edges, decided by the agent under the principles of R-007, R-027, R-067, R-238, R-257, R-269,
+  R-270, R-309 and COMPILER_SPEC's data layout, the parser never failing and one mistake giving one diagnostic: nodes
+  are stored children first, the root reserved at index 0, each with its first and last significant token in the columns
+  `main_token` and `last_token`, COMPILER_SPEC's layout paragraph naming the column, 17 bytes per node, and the
+  scratch's two vectors, its two data words being either its children or a `[start, end)` range of `extra`, 0 an absent
+  child at a fixed slot. Fixity follows R-257's list as written, `[ ( ,` on an operator's left and `] ) , ;` on its
+  right, and the file's two ends, where no character stands to touch; so `{-x}` is an infix `-` without a left operand,
+  `N0003`, while whether `{`, `;` and `}` join the list waits for the designer under TODO.md, Questions. R-270 shows the
+  leading word only by example, which waits for the designer under TODO.md, Questions; meanwhile the parser reads one as
+  a name where a statement or an operand starts that a spaced operand or a `{` follows, the narrowest reading under
+  which the specs' own forms parse, `retry 3 { send() }` and R-121's `assert condition;`, a form without a block, so
+  `retry(3)` and `x - 1` open none. Inside a form, a name standing where an operator would, followed by an operand, is
+  the next word, so `while count < limit {` reads `limit` as a variable and `while x > 0 limit iterations 8 {` as a
+  word, as R-270 says; a form's operand touching the operand before it, `f a'c'`, is `N0003`, since spacing it would
+  make the first a word. A parenthesised group holding only holes `_`, `{_}`, operator symbols and reserved words is an
+  operator name. Recovery: a missing `;` is `N0003`, unexpected token, with a `;` inserted after the previous token, and
+  when the next token is on the same line the rest of the statement is skipped as one error node, up to its `;` or the
+  first token of a later line outside brackets, so the next line's statement survives; a list skips to its next `,` or
+  its closer, an empty item between commas or before the first is `N0003`, a `switch` skips to its next `case`, a stray
+  `}` or `;` is one error node; a function's `requires` after its `limit` ends its clauses, R-067 putting `limit` after
+  `requires`, and is `N0003` there; a lexer error token is `N0005`, invalid token, and no `N0003` is reported at a
+  position already reported or next to an error token. Nesting: a level is an operand that holds others, `(`, `[a] {`,
+  `{`, `.{`, `fn`, `mut`, `$`, a form and the like, and each suffix, a call, an index, a member or a literal after its
+  type, so 256 levels of each shape parse and the 257th is one `N0004` per file, the innermost operand with the rest of
+  its group up to the group's closer or a `;` one error node; the tree's walk takes one step per node, never needing a
+  depth bound. A missing scope line is one `N0001` even when only its `;` is missing, and a scope line below the file's
+  start, which that `N0001` reports, parses as a scope line with no further diagnostic; the fix moves it up, with the
+  `@single` and `@override_syntax` marks after it and its line when nothing else stands there, so the fixed file has no
+  `N0001`, R-141, and inserting `scope <stem>;` is only suggested while a `scope name` the move cannot take stands
+  below. Of R-238's first-line rules the parser reports, beside a missing scope line, `///` comments above it, `N0006`,
+  one per file, whose fixes turn each into `//!`; a file without its scope line gets `N0001` alone. A stated name other
+  than the file's stem stays R-246's `std/check` check, R-238, at P5. `nya check` parses the file on the executor and
+  reports the tree's diagnostics; `-compiler_dump syntax` writes one event per node but the root, `-compiler_dump
+  format` lays the file out as `nya format` would, writing nothing, one event per line, and none for a file the
+  formatter refuses. The arrays start at 3/5 of a node and of an `extra` word per token, measured 2026-12-22 at 0.51 and
+  0.49 over LANGUAGE_SPEC's examples and 0.60 and 0.59 over the property tests' generated programs. The `parse` fuzz
+  target calls `frontend::format::parse_target`, which checks the lossless print, and that every input formats and
+  formats again to itself. Rejected: a precedence-resolved tree (R-269 resolves chains in the checker), a parse that
+  stops at the first error, a missing `;` that skips to the next `;` (one forgotten `;` would swallow the next
+  statement), a depth counted per recursion frame (a block level cost two, so 128 blocks failed), and a node's end
+  derived from its last child, as Zig's AST does (an error node and a node's own `)`, `}` and `;` lie past it).
+- 2026-12-22, the formatter's edges, decided by the agent under the principles of R-004, R-257, R-262 and R-272,
+  formatting changing only whitespace, trailing commas and number spellings, and PROJECT_SPEC's P1a row, the tree being
+  lossless so `nya format` never refuses a file: a statement, a child of the file, a block or a struct's members, that
+  holds an error node, or stands on either side of a diagnostic's position, is kept as written, its tokens, commas and
+  the space inside it, and the space at its two edges when the source has no line break there, while the rest of the
+  file is formatted around it; the scope line's own `N0001` and `N0006` mark nothing, the structure being
+  whole; after a statement kept as written, the file's end stays as written, so an unterminated string running to the
+  end gains no line break. After formatting, the output is parsed again with the file's stem, and its diagnostics'
+  codes, node kinds, data words and `extra`, which hold no token position and so are equal exactly when the structure
+  is, its significant tokens but commas, numbers compared by their canonical spelling, and its comments are compared
+  with the input's; a difference refuses to write, a formatter fault R-004's comment rule covers, which the `parse` fuzz
+  target and the property tests treat as a failure. A number of R-262's forms is written with hex digits uppercase and
+  its base prefix and exponent lowercase, any other number token as written. A list, `( )`, `[ ]` or `.{ }`, stays on
+  one line when it and the rest of its line fit in 120 columns, the trailing comma dropped; otherwise, a line break
+  inside it included, it breaks one item per line with a trailing comma, R-004; a one-element tuple keeps its comma. A
+  chain with `|>` stays on one line when it fits, else breaks before each `|>` one level in. A comment, or a blank line
+  where a broken list or chain keeps one, after the opener or a `,`, before the closer or a `|>`, breaks it; after a
+  `|>` and before a `,` the rules fix the line, so a blank line there is dropped. A function's `requires` and `limit`
+  stand at its line's level, each on its own line, its body's `{` on the line after them; every other clause follows
+  what it constrains after one space. Prefix and postfix operators, `.`, and the inside of `( )` and `[ ]` touch, but a
+  number literal without a `.` keeps the space after a member `.` before a digit, `888. 731`, which touching would lex
+  as one number; a non-empty `{ }` has a space inside each brace. A comment on a code line follows its token after its
+  spacing as written, one space where there was none, except after a symbol, which keeps touching `//` since a lone `:`
+  lexes otherwise. Indentation is four spaces per bracket whose content starts on a new line, and a line that continues
+  an expression, not starting a statement, a clause or a comment, sits one level further in. Blank lines, the blank
+  lines a file starts and ends with included, and every other line break are kept as written; whitespace at a line's end
+  is dropped, and a file with content ends in a line break. Width counts characters. Rejected: refusing a file with
+  syntax errors (PROJECT_SPEC's P1a row has `nya format` never refuse one), formatting inside a statement with an error
+  (a recovery that depends on spacing could change the tree), a formatter that rebuilds the text from the tree (it would
+  lose what R-004 keeps as written), joining every line that fits (R-004 keeps line breaks the rules do not fix), and a
+  list overflowing into a block of its last item, `run(a, fn() {` ... `});` (R-004 breaks a list that does not fit;
+  TODO.md, Questions, asks the designer).
+
+- 2026-12-22, the program generator, decided by the agent under the principles of COMPILER_SPEC, Fuzzing, and the
+  reducer's decision: `crates/fuzz/src/generate.rs` makes every decision one choice below a bound, recorded when drawn
+  from a seed, and replays a sequence by reading 0, the smallest option, past its end and a choice at or past its bound
+  modulo the bound, so every sequence gives a valid program; a run of declarations, statements, operators or list items
+  is one continue choice before each item rather than a count, so deleting an item's choices deletes the item, and the
+  reducer shrinks a generated program to the smallest that keeps a planted failure. Its programs cover the P1a core the
+  property tests need: declarations, functions with `requires` and `limit`, structs, `let`, assignments, `return`, `if`
+  and `else`, `for`, `switch`, calls, literals, lists and chains with `|>`, spacing and line breaks drawn only where
+  they change no token or form. Rejected: a count choice before each run (a deletion shifts every later choice, so the
+  reducer stalls), rejecting an out-of-bound choice (most deletions then replay to nothing).

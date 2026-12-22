@@ -352,6 +352,52 @@ fn check_dumps_one_event_per_token() {
     assert_eq!(cli::run(&arguments(&["version", "-compiler_dump", "tokens"]), &platform), EXIT_USAGE);
 }
 
+/// The `dump` events of one `nya check` of `source` at `/project/main.nl` dumping `stage`, and its exit code.
+fn check_dumps(source: &[u8], stage: &str) -> (u8, Vec<serde_json::Value>) {
+    let (platform, console) = platform_simulated();
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let code = cli::run(&arguments(&["check", SOURCE_PATH, "-compiler_dump", stage, "-format", "json"]), &platform);
+    (code, json_events(&console).into_iter().filter(|event| event["event"] == "dump").collect())
+}
+
+#[test]
+fn check_dumps_one_event_per_syntax_node() {
+    let source = b"scope main;\nconst x := f(a, 1);\n";
+    let (code, dumps) = check_dumps(source, "syntax");
+    assert_eq!(code, 0);
+    let tree = frontend::syntax::parse(source, frontend::diagnostic::FileId(0), "main");
+    assert_eq!(dumps.len() as u32, tree.count() - 1, "one dump event per node but the root");
+    assert!(dumps.iter().all(|dump| dump["stage"] == "syntax"));
+    assert_eq!((dumps[0]["kind"].as_str(), dumps[0]["depth"].as_u64()), (Some("scope_line"), Some(0)));
+    assert!(dumps.iter().any(|dump| dump["kind"] == "call" && dump["text"] == "f"));
+}
+
+#[test]
+fn check_dumps_the_formatted_lines_with_an_erroneous_statement_as_written() {
+    let (code, dumps) = check_dumps(b"scope main;\nconst x:=f(a,1);\n", "format");
+    assert_eq!(code, 0);
+    let texts: Vec<&str> = dumps.iter().filter_map(|dump| dump["text"].as_str()).collect();
+    assert_eq!(texts, ["scope main;", "const x := f(a, 1);"]);
+    assert!(dumps.iter().all(|dump| dump["stage"] == "format" && dump["level"] == 0));
+    let (code, dumps) = check_dumps(b"scope main;\nconst y:=1;\nconst x :=  (;\n", "format");
+    let texts: Vec<&str> = dumps.iter().filter_map(|dump| dump["text"].as_str()).collect();
+    assert_eq!(code, 1);
+    assert_eq!(texts, ["scope main;", "const y := 1;", "const x :=  (;"], "the statement with the error is as written");
+}
+
+#[test]
+fn check_reports_the_parser_diagnostics() {
+    let (platform, console) = platform_simulated();
+    platform.files.write(Path::new(SOURCE_PATH), b"scope main;\nlet a := 1 b\nlet c := (;\n").expect("writes");
+    assert_eq!(cli::run(&arguments(&["check", SOURCE_PATH, "-format", "json"]), &platform), 1);
+    let codes: Vec<serde_json::Value> = json_events(&console)
+        .into_iter()
+        .filter(|event| event["event"] == "diagnostic")
+        .map(|event| event["code"].clone())
+        .collect();
+    assert_eq!(codes, ["N0003", "N0003"]);
+}
+
 #[test]
 fn compiler_trace_writes_chrome_json_through_the_platform() {
     let (platform, _) = platform_simulated();

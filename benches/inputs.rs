@@ -47,6 +47,8 @@ pub struct Input {
 
 pub const INPUTS: &[Input] = &[
     Input { name: "lex", run: lex, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
+    Input { name: "parse", run: parse, prepare: None, items: lines_count(HELLO) + lines_count(&PROGRAM) },
+    Input { name: "format", run: format, prepare: None, items: lines_count(HELLO) + lines_count(&PROGRAM) },
     Input { name: "trace_ring", run: trace_ring, prepare: None, items: TRACE_EVENT_COUNT },
     Input { name: "command_parse", run: command_parse, prepare: None, items: COMMAND_LINES.len() as u64 },
     Input { name: "mutate", run: mutate, prepare: None, items: MUTATION_COUNT },
@@ -92,44 +94,69 @@ const fn lines_count(source: &[u8]) -> u64 {
 
 // ---------------------------------------------------------------------------------------------------------------- lex
 
-/// The generated input's body lines, the 1 240 lines the first budgets were measured on, COMPILER_SPEC, Benchmarks
-/// and budgets.
-const GENERATED_LINES: usize = 1240;
-const GENERATED_HEADER: &[u8] = b"scope generated;\n\nconst io := scope \"std/io\";\n\n";
-/// The body's lines in turn, each `#` a digit of the line's number, so no two lines are equal.
-const GENERATED_TEMPLATES: &[&[u8]] = &[
-    b"const value_#### := fn(left: i64, right: i64) -> i64 {\n",
-    b"    let sum := left + right * 0x2a - 1_000;\n",
-    b"    let text := \"line #### says \\\"hello\\\"\\n\";\n",
-    b"    // the comment of line ####, kept as trivia\n",
-    b"    if sum >= 3.25e2 && right != left { io.print_line(text); };\n",
-    b"    return sum % 7 + 'c' as i64;\n",
-    b"};\n",
-    b"\n",
-];
+/// A generated input: its header, then `lines` body lines taken from the templates in turn, each `#` a digit of the
+/// line's number, so no two lines are equal.
+struct Generated {
+    header: &'static [u8],
+    templates: &'static [&'static [u8]],
+    lines: usize,
+}
+
+/// The lexer's input, the 1 240 body lines the first budgets were measured on, COMPILER_SPEC, Benchmarks and budgets.
+const LEX_INPUT: Generated = Generated {
+    header: b"scope generated;\n\nconst io := scope \"std/io\";\n\n",
+    templates: &[
+        b"const value_#### := fn(left: i64, right: i64) -> i64 {\n",
+        b"    let sum := left + right * 0x2a - 1_000;\n",
+        b"    let text := \"line #### says \\\"hello\\\"\\n\";\n",
+        b"    // the comment of line ####, kept as trivia\n",
+        b"    if sum >= 3.25e2 && right != left { io.print_line(text); };\n",
+        b"    return sum % 7 + 'c' as i64;\n",
+        b"};\n",
+        b"\n",
+    ],
+    lines: 1240,
+};
+
+/// The parser's and the formatter's input, a valid program of 2 479 body lines ending in a declaration's `};`,
+/// formatted as `nya format` writes it.
+const PROGRAM_INPUT: Generated = Generated {
+    header: b"scope generated;\n\nconst io := scope \"std/io\";\n\n",
+    templates: &[
+        b"const value_#### := fn(left: i64, right: i64) -> i64 {\n",
+        b"    let sum := left + right * 0x2A - 1_000;\n",
+        b"    let text := \"line #### says \\\"hello\\\"\\n\";\n",
+        b"    // the comment of line ####, kept as trivia\n",
+        b"    if sum >= 3.25e2 and right != left { io.print_line(text); }\n",
+        b"    return sum % 7 + i64.('c') |> clamp(0, 9_999);\n",
+        b"};\n",
+        b"\n",
+    ],
+    lines: 2479,
+};
 const PLACEHOLDER: u8 = b'#';
 const PLACEHOLDER_DIGITS: [usize; 4] = [1000, 100, 10, 1];
 
-const fn generated_length() -> usize {
-    let mut length = GENERATED_HEADER.len();
+const fn generated_length(input: &Generated) -> usize {
+    let mut length = input.header.len();
     let mut line = 0;
-    while line < GENERATED_LINES {
-        length += GENERATED_TEMPLATES[line % GENERATED_TEMPLATES.len()].len();
+    while line < input.lines {
+        length += input.templates[line % input.templates.len()].len();
         line += 1;
     }
     length
 }
 
-const fn generated() -> [u8; generated_length()] {
-    let mut bytes = [0; generated_length()];
+const fn generated<const LENGTH: usize>(input: &Generated) -> [u8; LENGTH] {
+    let mut bytes = [0; LENGTH];
     let mut position = 0;
-    while position < GENERATED_HEADER.len() {
-        bytes[position] = GENERATED_HEADER[position];
+    while position < input.header.len() {
+        bytes[position] = input.header[position];
         position += 1;
     }
     let mut line = 0;
-    while line < GENERATED_LINES {
-        let template = GENERATED_TEMPLATES[line % GENERATED_TEMPLATES.len()];
+    while line < input.lines {
+        let template = input.templates[line % input.templates.len()];
         let mut index = 0;
         let mut digit = 0;
         while index < template.len() {
@@ -147,13 +174,46 @@ const fn generated() -> [u8; generated_length()] {
     bytes
 }
 
-static GENERATED: [u8; generated_length()] = generated();
+static GENERATED: [u8; generated_length(&LEX_INPUT)] = generated(&LEX_INPUT);
+static PROGRAM: [u8; generated_length(&PROGRAM_INPUT)] = generated(&PROGRAM_INPUT);
 
 /// Lexes hello and the generated input.
 pub fn lex() {
     ThreadExecutor::new(1).run(Box::new(|_| {
         black_box(frontend::syntax::lex(black_box(HELLO)));
         black_box(frontend::syntax::lex(black_box(&GENERATED)));
+    }));
+}
+
+// -------------------------------------------------------------------------------------------------------------- parse
+
+/// Parses hello, `examples/hello/main.nl`, and the generated program, each without a diagnostic under its file's stem.
+pub fn parse() {
+    ThreadExecutor::new(1).run(Box::new(|_| {
+        for (source, stem) in [(HELLO, "main"), (&PROGRAM[..], "generated")] {
+            let tree = frontend::syntax::parse(black_box(source), FileId(0), stem);
+            if !tree.diagnostics.is_empty() {
+                panic!("the parse input reports {:?}", tree.diagnostics);
+            }
+            black_box(tree);
+        }
+    }));
+}
+
+// ------------------------------------------------------------------------------------------------------------- format
+
+/// Formats hello and the generated program, each to itself.
+pub fn format() {
+    ThreadExecutor::new(1).run(Box::new(|_| {
+        for (source, stem) in [(HELLO, "main"), (&PROGRAM[..], "generated")] {
+            match frontend::format::format(black_box(source), FileId(0), stem) {
+                Ok(output) if output == source => {
+                    black_box(output);
+                }
+                Ok(_) => panic!("the format input is not formatted as `nya format` writes it"),
+                Err(refusal) => panic!("the format input is refused: {refusal}"),
+            }
+        }
     }));
 }
 

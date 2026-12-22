@@ -132,9 +132,18 @@ impl Severity {
 #[repr(u16)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Code {
+    /// A file whose first line that is not a comment is no scope line, its fix inserting `scope <file stem>;`, R-238.
     MissingScopeLine = 1,
     /// A source file that exists and cannot be read, carrying the OS error, R-380.
     ReadFailed = 2,
+    /// A token the grammar does not take where it stands, a missing `;` with its suggested insert among them, R-027.
+    UnexpectedToken = 3,
+    /// Nesting past `syntax::NESTING_MAX`, once per file, COMPILER_SPEC, Pipeline and data structures.
+    NestingTooDeep = 4,
+    /// A token the lexer could not read: a stray byte, invalid UTF-8 or a token past its size bound, R-122, R-262.
+    InvalidToken = 5,
+    /// A `///` comment above the scope line, where only `//!` and `//` stand, its fix making it `//!`, R-238.
+    DocCommentAboveScopeLine = 6,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -146,6 +155,10 @@ pub struct CodeEntry {
 pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::MissingScopeLine, summary: "missing scope line" },
     CodeEntry { code: Code::ReadFailed, summary: "file read failed" },
+    CodeEntry { code: Code::UnexpectedToken, summary: "unexpected token" },
+    CodeEntry { code: Code::NestingTooDeep, summary: "nesting too deep" },
+    CodeEntry { code: Code::InvalidToken, summary: "invalid token" },
+    CodeEntry { code: Code::DocCommentAboveScopeLine, summary: "doc comment above the scope line" },
 ];
 
 impl Code {

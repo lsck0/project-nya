@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, diagnostic_event};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
-use frontend::syntax::{self, Tokens};
+use frontend::format::{self, Refusal};
+use frontend::syntax;
 use harness::crash::{self, Crash, CrashContext};
 use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
 use harness::log::Level;
@@ -222,7 +223,7 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" => &["tokens"],
+        "check" => &["tokens", "syntax", "format"],
         _ => &[],
     }
 }
@@ -250,7 +251,8 @@ fn command_run(invocation: &Invocation, platform: &Platform, executor: &dyn Exec
     }
 }
 
-/// `nya check <file>`: reads the file, lexes it on the executor and reports a missing scope line, R-238.
+/// `nya check <file>`: reads the file, parses it on the executor and reports its syntax errors and a missing scope
+/// line, R-238. `-compiler_dump format` also lays the file out as `nya format` would, writing nothing.
 fn check(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, output: &Output<'_>) -> Outcome {
     let _span = harness::probe!("check");
     let Some(path_text) = invocation.positionals.first() else {
@@ -278,32 +280,59 @@ fn check(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, 
             return diagnostics_report(&diagnostics, &files, output);
         }
     };
-    let tokens = lex_on(executor, source.clone());
-    if invocation.text("compiler_dump") == Some("tokens") {
-        for item in tokens.items(&source) {
-            output.event(&dump_event("tokens", item.fields(), &item.line()));
-        }
-    }
     let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    let diagnostics: Vec<Diagnostic> =
-        syntax::scope_line_missing(&tokens, &source, FileId(0), &stem).into_iter().collect();
+    let dump = invocation.text("compiler_dump");
+    let format_wanted = dump == Some("format");
+    let job_source = source.clone();
+    let (tree, formatted) = job_run(executor, move || {
+        let tree = syntax::parse(&job_source, FileId(0), &stem);
+        let formatted = format_wanted.then(|| format::tree_format(&tree, &job_source, &stem));
+        (tree, formatted)
+    });
+    match dump {
+        Some("tokens") => {
+            for item in tree.tokens.items(&source) {
+                output.event(&dump_event("tokens", item.fields(), &item.line()));
+            }
+        }
+        Some("syntax") => {
+            for item in tree.items(&source) {
+                output.event(&dump_event("syntax", item.fields(), &item.line()));
+            }
+        }
+        _ => {}
+    }
+    match formatted {
+        Some(Ok(formatted)) => {
+            for line in format::lines(&formatted) {
+                output.event(&dump_event("format", line.fields(), &line.line()));
+            }
+        }
+        Some(Err(refusal)) => format_refusal_log(&refusal),
+        None => {}
+    }
     let lines = LineIndex::new(&source);
     let files = [SourceView { path: path_text, source: &source, lines: &lines }];
-    diagnostics_report(&diagnostics, &files, output)
+    diagnostics_report(&tree.diagnostics, &files, output)
 }
 
-/// Lexes `source` as one job on the executor, so its probe and a fault there run where every stage's jobs run.
-fn lex_on(executor: &dyn Executor, source: Arc<Vec<u8>>) -> Tokens {
-    let slot: Arc<Mutex<Option<Tokens>>> = Arc::default();
+/// A file the formatter leaves as written dumps no line; its diagnostics say why.
+fn format_refusal_log(refusal: &Refusal) {
+    harness::log!(Level::Info, "check.format_refused", text = &refusal.to_string());
+}
+
+/// Runs `work` as one job on the executor, so its probes and a fault there run where every stage's jobs run.
+fn job_run<Output: Send + 'static>(executor: &dyn Executor, work: impl FnOnce() -> Output + Send + 'static) -> Output {
+    let slot: Arc<Mutex<Option<Output>>> = Arc::new(Mutex::new(None));
     let job_slot = slot.clone();
     executor.run(Box::new(move |_: &Spawner| {
-        let tokens = syntax::lex(&source);
-        *job_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(tokens);
+        let output = work();
+        *job_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(output);
     }));
-    let tokens = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-    match tokens {
-        Some(tokens) => tokens,
-        None => panic!("the executor returned before the lex job ran, breaking `Executor::run`"),
+    let output = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match output {
+        Some(output) => output,
+        None => panic!("the executor returned before the job ran, breaking `Executor::run`"),
     }
 }
 

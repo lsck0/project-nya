@@ -19,6 +19,8 @@ fn input_prepare(name: &str) -> inputs::Measured {
 
 #[library_benchmark]
 #[bench::lex(args = ("lex"), setup = input_prepare)]
+#[bench::parse(args = ("parse"), setup = input_prepare)]
+#[bench::format(args = ("format"), setup = input_prepare)]
 #[bench::trace_ring(args = ("trace_ring"), setup = input_prepare)]
 #[bench::command_parse(args = ("command_parse"), setup = input_prepare)]
 #[bench::mutate(args = ("mutate"), setup = input_prepare)]

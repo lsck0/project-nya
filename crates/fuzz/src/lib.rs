@@ -6,6 +6,7 @@ pub mod differential;
 #[cfg(feature = "backend")]
 pub mod executors;
 pub mod fuzz;
+pub mod generate;
 #[cfg(feature = "backend")]
 pub mod generate_ir;
 pub mod model;

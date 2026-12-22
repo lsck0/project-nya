@@ -1,13 +1,19 @@
 //! `nya format` through `cli::run`, R-004: the one fixed style, what it keeps as written, `+check`, files whose imports
 //! do not check, no options, the spelling of numbers, R-262, and every infix operator spaced on both sides, R-257, the
-//! prefix, postfix and nullary `..` kept touching what spacing gave them.
+//! prefix, postfix and nullary `..` kept touching what spacing gave them; through its public entry, the spec's examples
+//! format to a fixed point with their trees and comments unchanged, and a statement with syntax errors is left as
+//! written and the rest formatted around it.
 
 use std::path::Path;
 use std::sync::Arc;
 
+use frontend::diagnostic::FileId;
+use frontend::format::{format, lines};
+use frontend::syntax::parse;
 use harness::sim::{Platform, Seed, SimulatedConsole};
 
 use super::check::{check_run, function_source, platform_with_std};
+use super::syntax::{CORPUS, stem_stated};
 
 const SOURCE_PATH: &str = "/project/main.nl";
 const EXIT_DIFFERENCE: u8 = 1;
@@ -313,4 +319,103 @@ fn r257_format_spaces_every_infix_operator_on_both_sides() {
         expected,
         "infix runs spaced, the postfix `1..`, prefix `..3` and nullary `..` unchanged"
     );
+}
+
+#[test]
+fn format_spec_corpus_to_a_fixed_point() {
+    for (index, snippet) in CORPUS.iter().enumerate() {
+        let stem = stem_stated(snippet);
+        let output = match format(snippet.as_bytes(), FileId(0), stem) {
+            Ok(output) => output,
+            Err(refusal) => panic!("snippet {index} is refused: {refusal}"),
+        };
+        assert_eq!(format(&output, FileId(0), stem).as_ref(), Ok(&output), "snippet {index} formats again");
+        assert!(lines(&output).all(|line| line.text.len() <= 120 || !line.text.contains(&b',')));
+        assert!(!output.windows(2).any(|pair| pair == b" \n"), "snippet {index} has trailing whitespace");
+        assert_eq!(output.last(), Some(&b'\n'));
+    }
+}
+
+#[test]
+fn format_keeps_a_formatted_file_as_it_is() {
+    let source = "//! hello\nscope main;\n\nconst io := scope \"std/io\";\n\n// The entry.\nconst main := fn() {\n    \
+                  io.print_line(\"hello, world\"); // greet\n};\n";
+    assert_eq!(format(source.as_bytes(), FileId(0), "main").as_deref(), Ok(source.as_bytes()));
+}
+
+#[test]
+fn format_lays_out_the_core_forms() {
+    let source = "scope main;\nconst Stack:=struct(T:type,capacity:u64){items:T[capacity] =.{};count:u64=0;}requires \
+                  capacity>0;\nconst Stack.push:=fn(stack: *mut Stack($T,$capacity),item:T)requires stack.count<capacity{\n\
+                  stack.items[stack.count]=item;\nstack.count+=1;\n};\n";
+    let expected = "scope main;\nconst Stack := struct(T: type, capacity: u64) { items: T[capacity] = .{}; count: u64 = 0; } \
+                    requires capacity > 0;\nconst Stack.push := fn(stack: *mut Stack($T, $capacity), item: T)\nrequires \
+                    stack.count < capacity\n{\n    stack.items[stack.count] = item;\n    stack.count += 1;\n};\n";
+    match format(source.as_bytes(), FileId(0), "main") {
+        Ok(output) => assert_eq!(String::from_utf8_lossy(&output), expected),
+        Err(refusal) => panic!("refused: {refusal}"),
+    }
+}
+
+#[test]
+fn format_keeps_a_statement_with_syntax_errors_as_written() {
+    let source = b"scope main;\nconst a:=1;\nconst x := f(;\n";
+    assert!(parse(source, FileId(0), "main").has_errors());
+    let expected: &[u8] = b"scope main;\nconst a := 1;\nconst x := f(;\n";
+    assert_eq!(format(source, FileId(0), "main").as_deref(), Ok(expected));
+    assert_eq!(format(expected, FileId(0), "main").as_deref(), Ok(expected));
+}
+
+#[test]
+fn format_keeps_the_blank_lines_a_file_starts_and_ends_with() {
+    let source = b"\n\nscope t;\nconst x:=1;\n\n\n";
+    let expected: &[u8] = b"\n\nscope t;\nconst x := 1;\n\n\n";
+    assert_eq!(format(source, FileId(0), "t").as_deref(), Ok(expected));
+}
+
+#[test]
+fn format_never_refuses_a_file_that_does_not_parse() {
+    for source in
+        [&b"scope main;\nconst f := fn() limit depth 8 requires x {};\n"[..], b"scope main;\nf a'c';\n", b"}}}((("]
+    {
+        let output = format(source, FileId(0), "main").map_err(|refusal| refusal.to_string());
+        let again =
+            output.as_deref().map(|output| format(output, FileId(0), "main").map_err(|refusal| refusal.to_string()));
+        assert!(matches!(&again, Ok(Ok(_))), "{:?} formats: {again:?}", String::from_utf8_lossy(source));
+        assert_eq!(again.ok().and_then(Result::ok), output.ok(), "formatting again keeps it");
+    }
+}
+
+#[test]
+fn format_writes_numbers_in_their_canonical_spelling() {
+    let source = b"scope main;\nconst x := 0XffP3 + 1E9 + 0B1 + 12km;\n";
+    let expected: &[u8] = b"scope main;\nconst x := 0xFFp3 + 1e9 + 0b1 + 12km;\n";
+    assert_eq!(format(source, FileId(0), "main").as_deref(), Ok(expected));
+}
+
+#[test]
+fn format_breaks_a_list_whose_last_item_holds_a_block() {
+    let source = b"scope main;\nconst x := run(a, fn() {\n    go();\n});\n";
+    let expected: &[u8] = b"scope main;\nconst x := run(\n    a,\n    fn() {\n        go();\n    },\n);\n";
+    assert_eq!(format(source, FileId(0), "main").as_deref(), Ok(expected));
+    assert_eq!(format(expected, FileId(0), "main").as_deref(), Ok(expected));
+}
+
+#[test]
+fn format_keeps_what_would_lex_otherwise_apart() {
+    let cases: [(&[u8], &[u8]); 3] = [
+        (b"scope main;\nconst a := 888. 731;\n", b"scope main;\nconst a := 888. 731;\n"),
+        (b"scope main;\nconst a := pair.1.2;\n", b"scope main;\nconst a := pair.1.2;\n"),
+        (b"scope main;\nconst a := x;// note\n", b"scope main;\nconst a := x; // note\n"),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(format(source, FileId(0), "main").as_deref(), Ok(expected), "{:?}", String::from_utf8_lossy(source));
+    }
+}
+
+#[test]
+fn format_drops_a_blank_line_after_a_pipe_and_joins_what_fits() {
+    let source = b"scope main;\nconst x := a |>\n\nb;\n";
+    let expected: &[u8] = b"scope main;\nconst x := a |> b;\n";
+    assert_eq!(format(source, FileId(0), "main").as_deref(), Ok(expected));
 }

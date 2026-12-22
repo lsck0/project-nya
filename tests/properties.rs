@@ -1,11 +1,16 @@
-//! Properties over seeded inputs, the lexer lossless and every generated program formatting idempotently, R-004, and
-//! the tree-sitter grammar of R-007 knowing no operator and no form of `std`; compile time values have one canonical encoding, R-289.
+//! Properties over seeded inputs: the lexer and the parser are lossless, a print parses to the same tree, and
+//! formatting reaches a fixed point that keeps the tree, on generated programs, mutated ones and any bytes; every
+//! generated program formats idempotently, R-004, and the tree-sitter grammar of R-007 knows no operator and no form
+//! of `std`; compile time values have one canonical encoding, R-289.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use frontend::syntax::{TokenKind, lex};
+use frontend::diagnostic::FileId;
+use frontend::format::{format, print};
+use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
+use fuzz::generate::program_generate;
 use fuzz::model::first_light_case;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole,
@@ -67,6 +72,23 @@ const PIECES: &[&[u8]] = &[
     b"\xe2\x82",
     b"\0",
     b"`",
+    b"const",
+    b"let",
+    b"fn",
+    b"if",
+    b"else",
+    b"for",
+    b"in",
+    b"switch",
+    b"case",
+    b"struct",
+    b"requires",
+    b"limit",
+    b"return",
+    b"|>",
+    b"=",
+    b"_",
+    b"mut",
 ];
 
 fn input_draw(random: &mut Random) -> Vec<u8> {
@@ -101,6 +123,95 @@ fn lex_lossless() {
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);
         lossless_check(&input_draw(&mut random))
+    });
+}
+
+#[test]
+fn parse_lossless() {
+    let test = SeededTest { target: "properties", name: "parse_lossless", seeds_full: 10_000 };
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let input = if random.below(4) == 0 { program_generate(&mut random).text } else { input_draw(&mut random) };
+        frontend::format::lossless_check(&input).map_err(|problem| format!("{problem} for input {input:?}"))
+    });
+}
+
+#[test]
+fn parse_print_parse_equal() {
+    let test = SeededTest { target: "properties", name: "parse_print_parse_equal", seeds_full: 2_000 };
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let input = if random.below(2) == 0 { program_generate(&mut random).text } else { input_draw(&mut random) };
+        let tree = parse(&input, FileId(0), "main");
+        let printed = print(&tree, &input)?;
+        let again: SyntaxTree = parse(&printed, FileId(0), "main");
+        if again != tree {
+            return Err(format!("the print of {input:?} parses to another tree"));
+        }
+        Ok(())
+    });
+}
+
+/// Formats `input`, which must not be refused, and checks the output formats to itself.
+fn format_stable(input: &[u8]) -> Result<(), String> {
+    let shown = || format!("{input:?}");
+    let output = format(input, FileId(0), "main").map_err(|refusal| format!("{refusal}: {}", shown()))?;
+    let again = format(&output, FileId(0), "main").map_err(|refusal| format!("{refusal} again: {}", shown()))?;
+    if again != output {
+        let once = String::from_utf8_lossy(&output).into_owned();
+        let twice = String::from_utf8_lossy(&again).into_owned();
+        let line = once.lines().zip(twice.lines()).position(|(left, right)| left != right).unwrap_or(0);
+        let context = |text: &str| text.lines().skip(line.saturating_sub(2)).take(5).collect::<Vec<_>>().join("\n");
+        return Err(format!(
+            "formatting {} twice differs at line {line}:\n{}\n----\n{}",
+            shown(),
+            context(&once),
+            context(&twice)
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn format_idempotent() {
+    let test = SeededTest { target: "properties", name: "format_idempotent", seeds_full: 2_000 };
+    seeded_run(&test, |seed: Seed| {
+        let input = program_generate(&mut Random::from_seed(seed)).text;
+        let tree = parse(&input, FileId(0), "main");
+        let messages: Vec<&str> = tree.diagnostics.iter().map(|item| item.message.as_str()).collect();
+        if !messages.is_empty() {
+            return Err(format!("the generated program reports {messages:?}:\n{}", String::from_utf8_lossy(&input)));
+        }
+        format_stable(&input)
+    });
+}
+
+/// A generated program with one seeded mutation: a byte range deleted, or a token-shaped piece inserted.
+fn program_mutated(random: &mut Random) -> Vec<u8> {
+    let mut program = program_generate(random).text;
+    let at = random.below(program.len() as u64 + 1) as usize;
+    if random.below(2) == 0 {
+        let end = (at + random.below(8) as usize + 1).min(program.len());
+        program.drain(at..end);
+    } else {
+        let piece = PIECES[random.below(PIECES.len() as u64) as usize];
+        program.splice(at..at, piece.iter().copied());
+    }
+    program
+}
+
+/// Any input formats, a statement with a syntax error kept as written, and its output formats to itself, R-004.
+#[test]
+fn format_never_refuses_and_is_idempotent_on_any_input() {
+    let test = SeededTest {
+        target: "properties",
+        name: "format_never_refuses_and_is_idempotent_on_any_input",
+        seeds_full: 10_000,
+    };
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let input = if random.below(2) == 0 { program_mutated(&mut random) } else { input_draw(&mut random) };
+        format_stable(&input)
     });
 }
 

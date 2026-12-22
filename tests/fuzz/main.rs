@@ -3,6 +3,7 @@
 mod differential;
 mod executors;
 mod fuzz;
+mod generate;
 mod generate_ir;
 mod model;
 mod oracle;

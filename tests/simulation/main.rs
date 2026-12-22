@@ -20,7 +20,9 @@ use editor::{
     MAIN_PATH, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session, platform_with,
     span_count,
 };
-use frontend::syntax::{Tokens, lex};
+use frontend::diagnostic::FileId;
+use frontend::format::{Refusal, format};
+use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use harness::intern::{NameId, NameInterner};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
@@ -73,23 +75,8 @@ fn corpus_write(platform: &Platform) -> Vec<(PathBuf, Vec<u8>)> {
         .collect()
 }
 
-/// The lexer over every file, read through the platform's `FileSystem`, one job per file on a `SimulatedExecutor`,
-/// inside a trace session, so each read is a fault point.
 fn lex_run(platform: &Platform, schedule: Seed, paths: Vec<PathBuf>) -> Vec<Result<(Vec<u8>, Tokens), String>> {
-    let files: Arc<dyn FileSystem> = platform.files.clone();
-    let work = Arc::new(move |path: PathBuf| {
-        let bytes = files.read(Path::new(&path)).map_err(|error| error.to_string())?;
-        let tokens = lex(&bytes);
-        Ok((bytes, tokens))
-    });
-    let session =
-        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-    let outputs = map(&SimulatedExecutor::new(schedule), paths, work)
-        .into_iter()
-        .map(|result| result.map_err(|crash| crash.message).and_then(|output| output))
-        .collect();
-    session.end();
-    outputs
+    stage_run(platform, schedule, paths, |bytes, _| lex(bytes))
 }
 
 #[test]
@@ -204,6 +191,181 @@ fn intern_schedules() {
             let spellings: Vec<&str> = first.spellings.iter().map(|(name, _)| name.as_str()).collect();
             if faults == Faults::NONE && spellings != reference_spellings {
                 return Err(format!("schedule {seed:?} interns other names than the reference"));
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Program-shaped words for the parser's files: whole declarations, some cut short by a faulted read.
+const PARSE_WORDS: &[&str] = &[
+    "const x := f(a, b);\n",
+    "let mut total: u64 = 0;\n",
+    "const g := fn(item: u32) -> u32 {\n    return item * 2;\n};\n",
+    "if a < b { go(); } else { stop(); }\n",
+    "switch shape { case .a(x) { x } case _ {} }\n",
+    "for value in values |> iter.map(fn(v) v + 1) {\n    total += value;\n}\n",
+    "// note\n",
+    "const S := struct { a: u32; } requires a > 0;\n",
+    "x = -1;\n",
+    "(",
+    "}",
+];
+
+/// Whole declarations without a syntax error, so most of the formatter's files format.
+const FORMAT_WORDS: &[&str] = &[
+    "const x := f(a,b);\n",
+    "let mut total: u64=0;\n",
+    "const g := fn(item: u32)->u32 {\nreturn item*2;\n};\n",
+    "const h := fn() {\nif a<b { go(); } else { stop(); }\n};\n",
+    "const n := 0XffP3 + 1E9;\n",
+    "// note\n",
+    "\n",
+    "const S := struct { a: u32; }\nrequires a > 0;\n",
+    "const p := .{x=1,y = 2};\n",
+];
+
+/// Seeded files of `words` under `/project`, each starting with its scope line.
+fn words_corpus_write(platform: &Platform, words: &[&str], stream: u64) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut random = Random::from_seed(CORPUS_SEED.stream(stream));
+    (0..FILE_COUNT)
+        .map(|index| {
+            let path = PathBuf::from(format!("/project/file_{index}.nl"));
+            let length = random.below(FILE_LENGTH_MAX + 1);
+            let mut bytes = format!("scope file_{index};\n").into_bytes();
+            while (bytes.len() as u64) < length {
+                bytes.extend_from_slice(words[random.below(words.len() as u64) as usize].as_bytes());
+            }
+            platform.files.write(&path, &bytes).expect("the simulated file system writes");
+            (path, bytes)
+        })
+        .collect()
+}
+
+fn parse_corpus_write(platform: &Platform) -> Vec<(PathBuf, Vec<u8>)> {
+    words_corpus_write(platform, PARSE_WORDS, 1)
+}
+
+fn format_corpus_write(platform: &Platform) -> Vec<(PathBuf, Vec<u8>)> {
+    words_corpus_write(platform, FORMAT_WORDS, 2)
+}
+
+/// `stage` over every file, read through the platform's `FileSystem`, one job per file on a `SimulatedExecutor`,
+/// inside a trace session, so each read is a fault point; each output beside the bytes read.
+fn stage_run<Output: Send + 'static>(
+    platform: &Platform,
+    schedule: Seed,
+    paths: Vec<PathBuf>,
+    stage: fn(&[u8], &str) -> Output,
+) -> Vec<Result<(Vec<u8>, Output), String>> {
+    let files: Arc<dyn FileSystem> = platform.files.clone();
+    let work = Arc::new(move |path: PathBuf| {
+        let bytes = files.read(Path::new(&path)).map_err(|error| error.to_string())?;
+        let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let output = stage(&bytes, &stem);
+        Ok((bytes, output))
+    });
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let outputs = map(&SimulatedExecutor::new(schedule), paths, work)
+        .into_iter()
+        .map(|result| result.map_err(|crash| crash.message).and_then(|output| output))
+        .collect();
+    session.end();
+    outputs
+}
+
+fn file_parse(bytes: &[u8], stem: &str) -> SyntaxTree {
+    parse(bytes, FileId(0), stem)
+}
+
+fn file_format(bytes: &[u8], stem: &str) -> Result<Vec<u8>, Refusal> {
+    format(bytes, FileId(0), stem)
+}
+
+fn parse_run(platform: &Platform, schedule: Seed, paths: Vec<PathBuf>) -> Vec<Result<(Vec<u8>, SyntaxTree), String>> {
+    stage_run(platform, schedule, paths, file_parse)
+}
+
+#[test]
+fn parse_schedules() {
+    let reference_platform = Platform::simulated(Seed(0), Faults::NONE);
+    let corpus = parse_corpus_write(&reference_platform);
+    let paths: Vec<PathBuf> = corpus.iter().map(|(path, _)| path.clone()).collect();
+    let stem = |index: usize| format!("file_{index}");
+    let reference: Vec<SyntaxTree> =
+        corpus.iter().enumerate().map(|(index, (_, bytes))| parse(bytes, FileId(0), &stem(index))).collect();
+    let test = SeededTest { target: "simulation", name: "parse_schedules", seeds_full: 100 };
+    seeded_run(&test, |seed| {
+        let outputs = parse_run(&reference_platform, seed, paths.clone());
+        for (index, output) in outputs.iter().enumerate() {
+            match output {
+                Ok((_, tree)) if *tree == reference[index] => {}
+                _ => return Err(format!("file {index} parses differently under schedule {seed:?}")),
+            }
+        }
+        let faulted = Platform::simulated(seed, Faults::STANDARD);
+        parse_corpus_write(&faulted);
+        for (index, output) in parse_run(&faulted, seed, paths.clone()).into_iter().enumerate() {
+            let Ok((bytes, tree)) = output else { continue };
+            if !corpus[index].1.starts_with(&bytes) {
+                return Err(format!("file {index} reads bytes that are not a prefix of its own under {seed:?}"));
+            }
+            let expected = if bytes.len() == corpus[index].1.len() {
+                reference[index].clone()
+            } else {
+                parse(&bytes, FileId(0), &stem(index))
+            };
+            if tree != expected {
+                return Err(format!("file {index} parses differently after a faulted read under {seed:?}"));
+            }
+            if frontend::format::print(&tree, &bytes).as_deref() != Ok(&bytes[..]) {
+                return Err(format!("file {index} does not print back after a faulted read under {seed:?}"));
+            }
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn format_schedules() {
+    let reference_platform = Platform::simulated(Seed(0), Faults::NONE);
+    let corpus = format_corpus_write(&reference_platform);
+    let paths: Vec<PathBuf> = corpus.iter().map(|(path, _)| path.clone()).collect();
+    let stem = |index: usize| format!("file_{index}");
+    let reference: Vec<Result<Vec<u8>, Refusal>> =
+        corpus.iter().enumerate().map(|(index, (_, bytes))| file_format(bytes, &stem(index))).collect();
+    let refused: Vec<String> =
+        reference.iter().filter_map(|output| output.as_ref().err()).map(|refusal| refusal.to_string()).collect();
+    assert!(refused.is_empty(), "every file formats: {refused:?}");
+    let test = SeededTest { target: "simulation", name: "format_schedules", seeds_full: 100 };
+    seeded_run(&test, |seed| {
+        let outputs = stage_run(&reference_platform, seed, paths.clone(), file_format);
+        for (index, output) in outputs.iter().enumerate() {
+            match output {
+                Ok((_, formatted)) if *formatted == reference[index] => {}
+                _ => return Err(format!("file {index} formats differently under schedule {seed:?}")),
+            }
+        }
+        let faulted = Platform::simulated(seed, Faults::STANDARD);
+        format_corpus_write(&faulted);
+        for (index, output) in stage_run(&faulted, seed, paths.clone(), file_format).into_iter().enumerate() {
+            let Ok((bytes, formatted)) = output else { continue };
+            if !corpus[index].1.starts_with(&bytes) {
+                return Err(format!("file {index} reads bytes that are not a prefix of its own under {seed:?}"));
+            }
+            let expected = if bytes.len() == corpus[index].1.len() {
+                reference[index].clone()
+            } else {
+                file_format(&bytes, &stem(index))
+            };
+            if formatted != expected {
+                return Err(format!("file {index} formats differently after a faulted read under {seed:?}"));
+            }
+            if let Ok(output) = &formatted
+                && file_format(output, &stem(index)).as_ref() != Ok(output)
+            {
+                return Err(format!("file {index} formats again to something else under {seed:?}"));
             }
         }
         Ok(())

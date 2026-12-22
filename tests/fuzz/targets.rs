@@ -100,6 +100,59 @@ fn r042_interpret_target_holds_on_seeded_inputs() {
 }
 
 #[test]
+fn parse_target_holds_on_edge_inputs() {
+    for input in LEX_INPUTS {
+        fuzz::targets::parse(input);
+    }
+    let deep = [
+        format!("scope main;\nconst x := {}1{};\n", "f(".repeat(300), ")".repeat(300)),
+        format!("scope main;\nconst x := a{};\n", ".b".repeat(5000)),
+        format!("scope main;\n{}{}", "{".repeat(300), "}".repeat(299)),
+        "scope main;\nconst x := 0XffP3 + f(a,\n// note\nb);\n".to_owned(),
+    ];
+    for input in deep {
+        fuzz::targets::parse(input.as_bytes());
+    }
+}
+
+/// Inputs fuzzing found: a `requires` after a `limit`, which stored the clauses out of source order; form operands
+/// touching, which spacing turned into words; a token running to the end or a line break at the edge of a statement
+/// kept as written; a `:` touching a comment; a number before a member `.` and a digit; an empty list item; a blank
+/// line after a `|>`.
+#[test]
+fn parse_target_holds_on_found_inputs() {
+    let found: [&[u8]; 12] = [
+        b"scope main;\nconst f := fn() limit depth 8 requires x {};\n",
+        b"scope main;\nf a'c';\n",
+        b"unroll aunion'c'true1isis;",
+        b"scope main;\nf a 'c'0xff;\n",
+        b"\"unterminated",
+        b"scope main;\nconst x := 1 2 ;\n}  ",
+        b"let|>:=-@lang:// note",
+        b"__case@limit\xfflimit\r\n[/// note",
+        b"scope main;\nconst a := 888. 731;\n",
+        b"const 0x1.8p3pair.1.2;",
+        b"scope main;\nconst x := f(items!, ,);\n",
+        b"scope main;\nconst x := f(a |>\n\nb, c, entity_health_threshold, entity_health_threshold, total, x);\n",
+    ];
+    for input in found {
+        fuzz::targets::parse(input);
+    }
+}
+
+#[test]
+fn parse_target_holds_on_every_single_byte_and_every_prefix_of_hello() {
+    for byte in 0..=u8::MAX {
+        fuzz::targets::parse(&[byte]);
+        fuzz::targets::parse(&[b's', b'c', byte, b'(', byte]);
+    }
+    let hello = RealFileSystem::new().read(Path::new(HELLO_PATH)).expect("hello reads");
+    for end in 0..=hello.len() {
+        fuzz::targets::parse(&hello[..end]);
+    }
+}
+
+#[test]
 fn language_item_target_is_not_supported_until_week_4() {
     let payload = catch_unwind(|| fuzz::targets::language_item(b"")).err();
     let phase = payload.as_ref().and_then(|payload| payload.downcast_ref::<NotSupported>());
