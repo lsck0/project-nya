@@ -156,9 +156,6 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   for `std/core`, and hygiene is the one P1b property a user's template exercises that the prelude's cannot. P1b's gate
   holds no test of the three clauses meanwhile; the others are rebuilt over `if`, `if let`, `while`, `while let`,
   `let ... else` and `for`.
-- Nightly's hour of fuzzing and its larger seed budgets have no mode now; `cargo-mutants` and `fuzz-smoke` moved to
-  `./ci full`. Options: (a) drop them; (b) run them in the `./ci full` run of each gate only.
-  Recommended: (b), so a gate still sees the long run.
 - P3's exit criteria name three spikes, `first_light` on `wasm64-web` under headless Chromium and Firefox, a compute
   shader through `spirv-val`, naga, SPIRV-Cross and lavapipe, R-090, and SDL3's `.ni` offsets against clang's, but
   the devenv pins none of the browsers, `spirv-val`, the SPIRV-Cross command, lavapipe or SDL3's headers, and the

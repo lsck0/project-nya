@@ -319,6 +319,13 @@ def --wrapped main [...arguments: string] {
     $env.NYA_CI = $mode
     let header = todo_header
     let current = $header.phase
+    # A phase gate's run, PROJECT_SPEC, Development: `./ci full` while the header's `gate:` names the current phase
+    # runs the gate's seed and input budgets and the hour of fuzzing; a `gate:` naming another phase is stale.
+    hide-env --ignore-errors NYA_GATE
+    if $mode == full and ($header.gate? | default "") == $current {
+        $env.NYA_GATE = "1"
+        print $"ci: gate ($current), the gate's seed and input budgets and an hour of fuzzing run"
+    }
     let tests = listed_tests
     let commands = xtask_commands
     let targets = test_targets

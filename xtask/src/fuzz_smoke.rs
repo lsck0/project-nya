@@ -1,6 +1,6 @@
 //! `cargo xtask fuzz-smoke`, COMPILER_SPEC, Fuzzing: every wrapper under `fuzz/fuzz_targets/` at once through
 //! cargo-fuzz on the pinned nightly through the devenv's `cargo-fuzz-nightly`, one libFuzzer process and so one core
-//! each, for a fixed budget of wall time. Build output, corpora, crash inputs and logs go under the target directory's
+//! each, for a fixed budget of wall time, longer at a phase gate's `./ci full`. Build output, corpora, crash inputs and logs go under the target directory's
 //! `fuzz/`; `examples/` and `std/` seed each corpus. A failure is `ci: FAIL fuzz-smoke <target> <message>`, its message
 //! naming the input and the replay command.
 
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use harness::sim::{Environment, RealEnvironment};
+use harness::sim::{Environment, RealEnvironment, ci_gate};
 
 use crate::Failures;
 
@@ -28,8 +28,9 @@ const SEED_CORPUS_PATHS: &[&str] = &["examples", "std"];
 /// ours wins, so the directory stays empty and is removed after the run.
 const CARGO_FUZZ_ARTIFACTS_PATH: &str = "fuzz/artifacts";
 const SANITIZER: &str = "address";
-/// Each wrapper's run, PROJECT_SPEC, Development.
+/// Each wrapper's run, PROJECT_SPEC, Development: 30 s, and the hour of fuzzing at a phase gate.
 const RUN_SECONDS: u64 = 30;
+const GATE_RUN_SECONDS: u64 = 3600;
 /// An input running longer is a hang, the limit `tests/fuzz/fuzz.rs` gives the in-tree mutator.
 const INPUT_SECONDS_LIMIT: u64 = 10;
 /// A run still going this long past its budget and one input's limit is killed: libFuzzer itself hangs.
@@ -63,14 +64,15 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
             Err(message) => failures.push(STEP, target, message),
         }
     }
+    let seconds = if ci_gate(&environment) { GATE_RUN_SECONDS } else { RUN_SECONDS };
     let mut runs = Vec::new();
     for target in built {
-        match target_spawn(target, &host, &directory) {
+        match target_spawn(target, &host, &directory, seconds) {
             Ok(run) => runs.push(run),
             Err(message) => failures.push(STEP, target, message),
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(RUN_SECONDS + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
+    let deadline = Instant::now() + Duration::from_secs(seconds + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
     for (target, outcome) in runs_wait(runs, deadline) {
         match outcome {
             Ok(summary) => stdout_write(&format!("{STEP} {target}: {summary}\n"))?,
@@ -191,7 +193,7 @@ fn target_build(target: &str, host: &str, directory: &Path) -> Result<(), String
     Err(format!("does not build: {reason}"))
 }
 
-fn target_spawn(target: &str, host: &str, directory: &Path) -> Result<Run, String> {
+fn target_spawn(target: &str, host: &str, directory: &Path, seconds: u64) -> Result<Run, String> {
     let corpus = directory.join("corpus").join(target);
     let artifacts = directory.join("artifacts").join(target);
     let logs = directory.join("logs");
@@ -206,7 +208,7 @@ fn target_spawn(target: &str, host: &str, directory: &Path) -> Result<Run, Strin
     command.args(SEED_CORPUS_PATHS.iter().filter(|path| Path::new(path).is_dir()));
     command
         .arg("--")
-        .arg(format!("-max_total_time={RUN_SECONDS}"))
+        .arg(format!("-max_total_time={seconds}"))
         .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
         .arg(format!("-artifact_prefix={}/", artifacts.display()))
         .stdin(Stdio::null())
