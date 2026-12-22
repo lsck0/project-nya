@@ -924,11 +924,13 @@ items of a week land in the order listed; no item needs anything of a later week
 ### Week 2: syntax and properties
 
 - `crates/harness/src/intern.rs`: the sharded name interner of Interned ids and arenas, returning `NameId(u32)`. Its
-  names live in append-only chunks of doubling size, each an `OnceLock<Box<[OnceLock<&str>]>>` allocated once and never
-  moved, so a read is two acquire loads and takes no lock, in safe code; a `Vec` behind an `RwLock` or a `Mutex` per
-  shard is the shape to avoid, since 8 threads then parse no faster than one. A shard's `hashbrown::HashTable` from name
-  to id sits behind the shard's `Mutex`, taken only on a miss of the per-thread cache; reading an id's name takes no
-  lock; measured 3.6 times faster at 8 threads in a prototype (design repo: `experiments/mini-a/crates/harness`).
+  names live in append-only chunks of doubling size, each an `OnceLock<Box<[OnceLock<Box<str>>]>>` allocated once and
+  never moved, its slot owning its name's bytes, so a read is two acquire loads and takes no lock, in safe code; a `Vec`
+  behind an `RwLock` or a `Mutex` per shard is the shape to avoid, since 8 threads then parse no faster than one. A
+  shard's `hashbrown::HashTable` from name to id sits behind the shard's `Mutex`, taken only on a miss of the per-thread
+  cache; reading an id's name takes no lock; measured 3.6 times faster at 8 threads in a prototype (design repo:
+  `experiments/mini-a/crates/harness`). Its infrastructure row `[stage.intern]` gates the bench
+  `compile_frontend::intern`.
 - `crates/frontend/src/syntax.rs`, the parser beside week 1's lexer: nodes as kind, main token and two data words,
   children in `extra`. It parses the P1a core with chains kept flat and `{_}` block operands, and never fails,
   returning the tree and its diagnostics. `check` moves from the lexer to it, and its `[stage.parse]` row brings the
@@ -4538,6 +4540,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   the frozen text of those six gate tests. A gate test written from now on names `seeds_full` alone or calls
   `SeededTest::new`.
 
+
 - 2026-12-22, the last rewrite of a watch session and the speed rows, decided by the agent under the principles of
   Determinism and of R-016, for P4's gate tests: `nya watch` ends, when its program does, only once the executable
   rewrite of its last applied revision is written, so the executable on disk holds every applied edit when the command
@@ -4649,4 +4652,39 @@ confirmed it. Requirement ids point to where the rule lives now.
   model of a program by safe point intervals is `ProgramModel`, beside the step-driven `SimulatedProgram` of the
   agent link. Rejected: one schema per group (R-336 has one module render every event from one schema), and R-016's
   and R-017's later clauses at P4 (their mechanisms land later).
-
+- 2026-12-22, the name interner's edges, decided by the agent under the principles of COMPILER_SPEC, Interned ids and
+  arenas, and R-003: a slot of the never-moving chunks is a `OnceLock<Box<str>>` owning its name's bytes, copied once on
+  the shard miss that inserts the name, so the `&str` a read returns borrows the interner and every name is freed when
+  its interner drops, for one allocation per distinct name, on the shard miss, never per occurrence; names are immortal
+  for their session, and a process runs many sessions: fuzz targets parsing each input, seeded runs, `nya-sim` replays
+  and `nya watch`. The hash is xxh3-64; 64 shards, each on its own 128-byte line, picked by hash bits 32 to 37, which
+  neither `hashbrown`'s bucket nor its control byte reads. Ids are dense from 0 in first-come order, drawn from one
+  atomic count inside the shard's lock; chunk 0 holds 1024 slots and chunk `k` the `1024 << (k - 1)` from `1024 << (k -
+  1)`, 23 chunks spanning every `u32`, and the name past 2^32 panics. A shard's table and a thread's cache hold a name's
+  hash and id, 16 bytes, and compare the name read from its slot. A thread's cache serves one interner at a time and is
+  emptied when the thread interns into another. Counters `intern.cache_hits`, `intern.cache_misses`, `intern.names` and
+  `intern.bytes`, whose sum is the names' peak since they never shrink while the interner lives, accumulate per thread
+  and reach the trace as the thread leaves its session, which the trace's every switch of a thread's session does first:
+  a session's end, a nested session's begin, a job's end on a thread it moved into another session; counts made outside
+  every session reach none, so a session's counters never depend on what its thread ran before, and the hot path records
+  no event; the interner has no probe, being no stage and too hot for a span per name. `NameInterner::statistics`, its
+  row of R-003's memory table, counts names, name bytes, the shards' tables, the chunks and the tables of the thread
+  caches serving it, which move their bytes to the interner they serve next and give them back as their thread ends, an
+  atomic total written only when a cache's table grows. Its gate is the infrastructure row `[stage.intern]`,
+  `crates/harness/src/intern.rs` also being in the harness row, since a row names one bench: `compile_frontend::intern`
+  interns 65 536 seeded draws from a vocabulary of 4096 names, half from its first tenth, reading each back, on one
+  thread; the vocabulary and the draws are built once by the input's `prepare`, which gungraun's setup and divan call
+  outside the measured region, so of its 17 119 981 instructions the executor, the fresh interner and the loop take
+  660 886, 3.9%. Measured 2026-12-22 on the reference machine under `fence`, load average 27 on 32 threads, 2^23 draws
+  of that shape split over the threads into a fresh interner, best of 7 in each of three runs: 66.7 M names/s on one
+  thread against 36.4 M for a `Mutex<HashMap>`, 1.8 times, and 333.8 M against 14.6 M on 8 threads, 23 times, the
+  interner scaling 5.0 times; the leaked per-thread arenas this replaced measured 50.1 M and 366.5 M under the same
+  load. Rejected: names in per-thread `bumpalo::Bump`s leaked for a `&'static str` (a `Bump` is not `Sync`, so safe code
+  can hand out its bytes only by leaking it, and every dropped interner's names would stay for the process), one arena
+  per shard (its references cannot outlive the shard's guard in safe code), ids encoding the shard (sparse side tables),
+  a counter event per call (a trace write per identifier), counts recorded at each job's end by a job context hook the
+  first interner registered (a job creating the first interner lost its counts, and counts made before a session reached
+  the next one on that thread), per-thread memory reported only through counters (R-003's table would miss up to a cache
+  per thread), the interner's bench as the harness row's (one bench per row, and the trace ring's count would hide an
+  interning regression), the input generated inside the counted function (it took 44% of the count, so a 10% interning
+  regression moved the gate by 5.6%).

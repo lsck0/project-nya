@@ -242,11 +242,15 @@ core and is not used; salsa's interned storage costs 37% more instructions than 
 ingredient lookup per `data(id)`, and a structural type 25 times the memory and 80 times the cycles per compare.
 
 A reader never locks: a `Vec` that grows moves, so names live in chunks of doubling size, each an
-`OnceLock<Box<[OnceLock<&str>]>>` allocated once and never moved, in safe code. `./ci full` gates the parallel parse
-speedup at 8 threads as `speedup_8` in `benches/budgets.toml`, written by its first run on the reference machine less
-10% and ratcheted as instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`):
-`RwLock` reads made parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster,
-3.6 times the one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
+`OnceLock<Box<[OnceLock<Box<str>>]>>` allocated once and never moved, in safe code. The `&str` a read returns borrows
+the interner: a slot is a `OnceLock<Box<str>>` owning its name's bytes, copied once on the shard miss inserting the
+name, so a name lives as long as its interner, immortal for the session as every interned kind is, and is freed with it,
+however many sessions a process runs. The interner's memory in the budget table of R-003 counts its shards' tables, its
+chunks, the names' bytes and the thread caches serving it. `./ci full` gates the parallel parse speedup at 8 threads as
+`speedup_8` in `benches/budgets.toml`, written by its first run on the reference machine less 10% and ratcheted as
+instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`): `RwLock` reads made
+parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster, 3.6 times the
+one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
 
 The `TypeId` pool interns lock-free as well, since the checker interns from every thread: a type's key is hashed once,
 its slot in a shard claimed by compare-and-swap in the same never-moving chunks, and a thread losing the race takes the

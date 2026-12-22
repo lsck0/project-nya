@@ -31,7 +31,7 @@ pub type Job = Box<dyn FnOnce(&Spawner) + Send>;
 /// Worker threads' stacks: a 10 000-deep query chain overflows 8 MB.
 pub const WORKER_STACK_BYTES: usize = 64 << 20;
 
-fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
+pub(crate) fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

@@ -21,6 +21,7 @@ use editor::{
     span_count,
 };
 use frontend::syntax::{Tokens, lex};
+use harness::intern::{NameId, NameInterner};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
@@ -49,6 +50,9 @@ const LINK_FAULT_STREAM: u64 = 0x6c69_6e6b;
 const SHUTTLE_TARGET_DIRECTORY: &str = "target/shuttle";
 /// The schedule test the `--cfg shuttle` build alone holds.
 const SHUTTLE_TEST: &str = "r003_shuttle_readers_on_clones";
+const INTERN_FILE_COUNT: u64 = 24;
+const INTERN_FILE_WORDS_MAX: u64 = 400;
+const INTERN_VOCABULARY_SIZE: u64 = 300;
 const WORDS: &[&str] =
     &["scope", "const", "x", ":=", "1.5e-3", "\"text\\n\"", ";", "\n", " ", "// note", "fn", "(", ")"];
 
@@ -113,6 +117,93 @@ fn lex_schedules() {
             let expected = if bytes.len() == corpus[index].1.len() { &reference[index] } else { &lex(&bytes) };
             if tokens != *expected {
                 return Err(format!("file {index} lexes differently after a faulted read under {seed:?}"));
+            }
+        }
+        Ok(())
+    });
+}
+
+/// Seeded files of names separated by spaces and newlines, the same for every platform they are written to.
+fn names_corpus_write(platform: &Platform) -> Vec<PathBuf> {
+    let mut random = Random::from_seed(CORPUS_SEED);
+    (0..INTERN_FILE_COUNT)
+        .map(|index| {
+            let path = PathBuf::from(format!("/project/names_{index}.nl"));
+            let mut text = String::new();
+            for _ in 0..random.below(INTERN_FILE_WORDS_MAX + 1) {
+                let word = random.below(INTERN_VOCABULARY_SIZE);
+                text.push_str(&format!("name_{word}{}", if word.is_multiple_of(7) { "_ü" } else { "" }));
+                text.push(if random.below(8) == 0 { '\n' } else { ' ' });
+            }
+            platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+            path
+        })
+        .collect()
+}
+
+/// One schedule's interning: each file's words and their ids, or its read error, and the interner's spellings with
+/// their ids.
+struct InternOutput {
+    files: Vec<Result<Vec<(String, NameId)>, String>>,
+    spellings: Vec<(String, NameId)>,
+}
+
+/// Every file read through the platform's `FileSystem` and its words interned, one job per file on a
+/// `SimulatedExecutor` of `schedule`.
+fn intern_run(platform: &Platform, schedule: Seed, paths: Vec<PathBuf>) -> InternOutput {
+    let files: Arc<dyn FileSystem> = platform.files.clone();
+    let interner = Arc::new(NameInterner::new());
+    let job_interner = interner.clone();
+    let work = Arc::new(move |path: PathBuf| {
+        let bytes = files.read(Path::new(&path)).map_err(|error| error.to_string())?;
+        let text = String::from_utf8_lossy(&bytes);
+        Ok(text.split_whitespace().map(|word| (word.to_owned(), job_interner.intern(word))).collect())
+    });
+    let files = map(&SimulatedExecutor::new(schedule), paths, work)
+        .into_iter()
+        .map(|result| result.map_err(|crash| crash.message).and_then(|output| output))
+        .collect();
+    let spellings = interner.names_by_spelling().into_iter().map(|(name, id)| (name.to_owned(), id)).collect();
+    InternOutput { files, spellings }
+}
+
+/// Each word's id reads back the word, and the spellings are exactly the words read, each with one id.
+fn intern_output_check(output: &InternOutput) -> Result<(), String> {
+    let mut words: Vec<(&str, NameId)> = Vec::new();
+    for words_of_file in output.files.iter().flatten() {
+        words.extend(words_of_file.iter().map(|(word, id)| (word.as_str(), *id)));
+    }
+    words.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    words.dedup_by(|right, left| left.0 == right.0 && left.1 == right.1);
+    let spellings: Vec<(&str, NameId)> = output.spellings.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+    if words != spellings {
+        return Err("the interned spellings are not the words read, each with one id".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn intern_schedules() {
+    let reference_platform = Platform::simulated(Seed(0), Faults::NONE);
+    let paths = names_corpus_write(&reference_platform);
+    let reference = intern_run(&reference_platform, Seed(0), paths.clone());
+    intern_output_check(&reference).expect("the reference run interns every word once");
+    let reference_spellings: Vec<&str> = reference.spellings.iter().map(|(name, _)| name.as_str()).collect();
+    let test = SeededTest { target: "simulation", name: "intern_schedules", seeds_full: 100 };
+    seeded_run(&test, |seed| {
+        for faults in [Faults::NONE, Faults::STANDARD] {
+            let [first, second] = [0, 1].map(|_| {
+                let platform = Platform::simulated(seed, faults);
+                names_corpus_write(&platform);
+                intern_run(&platform, seed, paths.clone())
+            });
+            intern_output_check(&first)?;
+            if first.spellings != second.spellings || first.files != second.files {
+                return Err(format!("schedule {seed:?} maps ids to names differently in two runs"));
+            }
+            let spellings: Vec<&str> = first.spellings.iter().map(|(name, _)| name.as_str()).collect();
+            if faults == Faults::NONE && spellings != reference_spellings {
+                return Err(format!("schedule {seed:?} interns other names than the reference"));
             }
         }
         Ok(())

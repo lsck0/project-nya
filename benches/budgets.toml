@@ -28,7 +28,14 @@ infrastructure = true
 sources = ["crates/harness/src/**"]
 bench = "compile_frontend::trace_ring"
 instructions = 195075498
-tests = ["tests/determinism.rs", "tests/harness/main.rs"]
+tests = ["tests/determinism.rs", "tests/harness/main.rs", "tests/simulation/main.rs::intern_schedules"]
+
+[stage.intern]
+infrastructure = true
+sources = ["crates/harness/src/intern.rs"]
+bench = "compile_frontend::intern"
+instructions = 17119981
+tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::intern_schedules"]
 
 [stage.driver]
 infrastructure = true

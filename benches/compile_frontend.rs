@@ -17,6 +17,9 @@ fn input(bencher: Bencher, name: &str) {
     let Some(input) = inputs::INPUTS.iter().find(|input| input.name == name) else {
         panic!("{name} is no input of benches/inputs.rs");
     };
+    if let Some(prepare) = input.prepare {
+        prepare();
+    }
     bencher.counter(ItemsCount::new(input.items)).bench(input.run);
 }
 

@@ -4,7 +4,7 @@
 
 use std::hint::black_box;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use backend::codegen_llvm::{CodegenOptions, modules_generate};
 use backend::link::executable_link;
@@ -13,6 +13,7 @@ use frontend::diagnostic::{
 };
 use fuzz::fuzz::Mutator;
 use fuzz::generate_ir::{hello_module, module_random};
+use harness::intern::NameInterner;
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
@@ -21,19 +22,23 @@ use harness::trace::{SessionOptions, session_begin};
 pub struct Input {
     pub name: &'static str,
     pub run: fn(),
+    /// Builds what `run` reads but does not count, called before it is measured.
+    #[allow(dead_code, reason = "tests/checklist.rs runs the inputs unprepared, each building what it reads on use")]
+    pub prepare: Option<fn()>,
     /// What one run processes, divan's throughput: lines for a stage over source, IR functions for codegen, whose
-    /// input is IR, events, command lines or mutations otherwise.
+    /// input is IR, events, command lines, mutations or names otherwise.
     #[allow(dead_code, reason = "benches/compile_frontend_ir.rs runs the inputs without their throughput")]
     pub items: u64,
 }
 
 pub const INPUTS: &[Input] = &[
-    Input { name: "lex", run: lex, items: lines_count(HELLO) + lines_count(&GENERATED) },
-    Input { name: "trace_ring", run: trace_ring, items: TRACE_EVENT_COUNT },
-    Input { name: "command_parse", run: command_parse, items: COMMAND_LINES.len() as u64 },
-    Input { name: "mutate", run: mutate, items: MUTATION_COUNT },
-    Input { name: "codegen", run: codegen, items: CODEGEN_FUNCTION_COUNT },
-    Input { name: "render", run: render, items: RENDER_DIAGNOSTICS },
+    Input { name: "lex", run: lex, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
+    Input { name: "trace_ring", run: trace_ring, prepare: None, items: TRACE_EVENT_COUNT },
+    Input { name: "command_parse", run: command_parse, prepare: None, items: COMMAND_LINES.len() as u64 },
+    Input { name: "mutate", run: mutate, prepare: None, items: MUTATION_COUNT },
+    Input { name: "codegen", run: codegen, prepare: None, items: CODEGEN_FUNCTION_COUNT },
+    Input { name: "render", run: render, prepare: None, items: RENDER_DIAGNOSTICS },
+    Input { name: "intern", run: intern, prepare: Some(intern_prepare), items: INTERN_DRAW_COUNT },
 ];
 
 const HELLO: &[u8] = include_bytes!("../examples/hello/main.nl");
@@ -273,6 +278,54 @@ pub fn render() {
         for diagnostic in &diagnostics {
             black_box(render_human(black_box(diagnostic), &files));
             black_box(render_terminal(black_box(diagnostic), &files));
+        }
+    }));
+}
+
+// ------------------------------------------------------------------------------------------------------------- intern
+
+const INTERN_VOCABULARY_SIZE: u64 = 4096;
+const INTERN_DRAW_COUNT: u64 = 65_536;
+const INTERN_SEED: Seed = Seed(0x696e_7465);
+
+/// The names `intern` interns, built once per process and outside what it counts: a vocabulary of names of 1 to 16
+/// letters and a `_<index>` keeping them distinct, and `INTERN_DRAW_COUNT` seeded draws from it, half of them from its
+/// first tenth, as identifiers repeat in source.
+struct InternStream {
+    vocabulary: Vec<String>,
+    draws: Vec<u32>,
+}
+
+static INTERN_STREAM: LazyLock<InternStream> = LazyLock::new(|| {
+    let mut random = Random::from_seed(INTERN_SEED);
+    let vocabulary: Vec<String> = (0..INTERN_VOCABULARY_SIZE)
+        .map(|index| {
+            let stem: String = (0..=random.below(16)).map(|_| char::from(b'a' + random.below(26) as u8)).collect();
+            format!("{stem}_{index}")
+        })
+        .collect();
+    let common = INTERN_VOCABULARY_SIZE / 10;
+    let draws = (0..INTERN_DRAW_COUNT)
+        .map(|_| {
+            let bound = if random.below(2) == 0 { common } else { INTERN_VOCABULARY_SIZE };
+            random.below(bound) as u32
+        })
+        .collect();
+    InternStream { vocabulary, draws }
+});
+
+fn intern_prepare() {
+    LazyLock::force(&INTERN_STREAM);
+}
+
+/// Interns the seeded draws into a fresh interner, reading each id's name back.
+pub fn intern() {
+    let stream: &'static InternStream = &INTERN_STREAM;
+    ThreadExecutor::new(1).run(Box::new(move |_| {
+        let interner = NameInterner::new();
+        for &draw in &stream.draws {
+            let id = interner.intern(black_box(&stream.vocabulary[draw as usize]));
+            black_box(interner.name(id));
         }
     }));
 }

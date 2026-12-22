@@ -1,0 +1,443 @@
+//! The sharded name interner of COMPILER_SPEC, Interned ids and arenas: `NameId(u32)` handed out first come, first
+//! served, and a name read back from its id in two acquire loads, taking no lock.
+//!
+//! An id indexes append-only chunks of doubling size, each allocated once and never moved, so a reader never waits on
+//! a writer. Interning looks in the calling thread's cache first, kept across files and jobs; only a miss locks the one
+//! shard the name's hash picks, whose table keeps every name's hash beside its id. A name's bytes are copied once, on
+//! the shard miss that inserts it, into a slot the interner owns: a name lives as long as its interner, which is its
+//! session, R-003, and is freed with it.
+//!
+//! A thread batches its counts, `intern.cache_hits`, `intern.cache_misses`, `intern.names` and `intern.bytes`, the
+//! names' bytes, which never shrink while the interner lives, so their sum is its peak; the trace records them into the
+//! thread's session just before the thread leaves it, as a session or a job on another thread ends, and drops those
+//! made outside every session. The memory the thread caches hold for an interner is in its `statistics` as well, R-003.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use hashbrown::HashTable;
+use xxhash_rust::xxh3::xxh3_64;
+
+use crate::jobs::lock;
+use crate::log::Level;
+
+/// A name's id, dense from 0 in the order its interner first saw each name. It has no `Ord`: ids differ between runs
+/// whose threads interleave differently, so nothing is ordered by one, COMPILER_SPEC, Interned ids and arenas.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NameId(pub u32);
+
+impl NameId {
+    /// The id as an index into a side table of names.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+const SHARD_COUNT: usize = 64;
+/// The hash bits picking a shard sit above those `hashbrown` takes for a bucket and below the 7 of its control byte.
+const SHARD_SHIFT: u32 = 32;
+const FIRST_CHUNK_BITS: u32 = 10;
+const FIRST_CHUNK_SLOTS: usize = 1 << FIRST_CHUNK_BITS;
+/// Chunk 0 holds ids 0 to 1023 and chunk `k > 0` the `1024 << (k - 1)` ids from `1024 << (k - 1)`, so 23 chunks span
+/// every `u32`.
+const CHUNK_COUNT: usize = (u32::BITS - FIRST_CHUNK_BITS + 1) as usize;
+/// The ids a `u32` holds, every one of which the chunks can take.
+const NAME_COUNT_MAX: u64 = 1 << u32::BITS;
+
+/// A name's bytes, set once by the thread inserting it.
+type Slot = OnceLock<Box<str>>;
+
+/// A name's hash and id, a shard's table entry and a thread cache's; the name itself is read from the id's slot.
+#[derive(Clone, Copy)]
+struct Entry {
+    hash: u64,
+    id: NameId,
+}
+
+struct Shard {
+    table: HashTable<Entry>,
+    name_bytes: u64,
+}
+
+/// A shard on cache lines of its own, so two threads locking neighbouring shards never share a line.
+#[repr(align(128))]
+struct ShardLock(Mutex<Shard>);
+
+const _: () = assert!(size_of::<NameId>() == 4);
+const _: () = assert!(size_of::<Entry>() == 16);
+const _: () = assert!(size_of::<Slot>() == 24);
+const _: () = assert!(align_of::<ShardLock>() == 128);
+const _: () = assert!(CHUNK_COUNT == 23);
+const _: () = assert!(SHARD_COUNT.is_power_of_two() && SHARD_COUNT.ilog2() + SHARD_SHIFT <= 57);
+
+/// The chunk holding `id` and the id's slot in it.
+fn chunk_locate(id: NameId) -> (usize, usize) {
+    let chunk = (u32::BITS - (id.0 >> FIRST_CHUNK_BITS).leading_zeros()) as usize;
+    (chunk, id.index() - chunk_start(chunk))
+}
+
+/// The first id of `chunk`; past chunk 0 it equals the chunk's slot count.
+fn chunk_start(chunk: usize) -> usize {
+    if chunk == 0 { 0 } else { FIRST_CHUNK_SLOTS << (chunk - 1) }
+}
+
+fn chunk_slots(chunk: usize) -> usize {
+    if chunk == 0 { FIRST_CHUNK_SLOTS } else { chunk_start(chunk) }
+}
+
+fn chunk_allocate(chunk: usize) -> Box<[Slot]> {
+    let slots = chunk_slots(chunk);
+    crate::log!(Level::Debug, "intern.chunk", chunk as u64, slots as u64);
+    (0..slots).map(|_| OnceLock::new()).collect()
+}
+
+fn shard_index(hash: u64) -> usize {
+    (hash >> SHARD_SHIFT) as usize & (SHARD_COUNT - 1)
+}
+
+/// What a name interner holds, for the memory budget table, R-003.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct InternStatistics {
+    /// The distinct names interned.
+    pub names: u64,
+    /// The names' bytes, each name once, in an allocation of its own.
+    pub name_bytes: u64,
+    /// The shards' tables: entries and control bytes.
+    pub table_bytes: u64,
+    /// The chunks allocated so far, every slot counted whether set or not.
+    pub chunk_bytes: u64,
+    /// The tables of the thread caches serving this interner now, on every thread still running.
+    pub cache_bytes: u64,
+}
+
+/// Names to `NameId`s and back, shared by every thread of a session; dropping it frees every name it holds.
+pub struct NameInterner {
+    /// The bytes of the thread caches serving this interner; its address also tells this interner's caches from
+    /// another's.
+    cache_bytes: Arc<AtomicU64>,
+    /// The ids handed out, and those being handed out by a thread still inside its shard's lock.
+    name_count: AtomicU64,
+    chunks: [OnceLock<Box<[Slot]>>; CHUNK_COUNT],
+    shards: [ShardLock; SHARD_COUNT],
+}
+
+const _: fn() = || {
+    fn shared<Value: Send + Sync>() {}
+    shared::<NameInterner>();
+};
+
+impl Default for NameInterner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NameInterner {
+    /// An empty interner.
+    pub fn new() -> Self {
+        Self {
+            cache_bytes: Arc::default(),
+            name_count: AtomicU64::new(0),
+            chunks: [const { OnceLock::new() }; CHUNK_COUNT],
+            shards: std::array::from_fn(|_| ShardLock(Mutex::new(Shard { table: HashTable::new(), name_bytes: 0 }))),
+        }
+    }
+
+    /// The id of `name`, the same for every call with an equal name on any thread. Panics once 2^32 distinct names
+    /// took every id.
+    pub fn intern(&self, name: &str) -> NameId {
+        let hash = xxh3_64(name.as_bytes());
+        if let Some(Some(id)) = cache_with(|cache| cache.find(self, hash, name)) {
+            return id;
+        }
+        let (entry, inserted_bytes) = self.shard_intern(hash, name);
+        cache_with(|cache| cache.insert(&self.cache_bytes, entry, inserted_bytes));
+        entry.id
+    }
+
+    /// The name of an id this interner returned, without a lock. Panics on an id it never returned.
+    pub fn name(&self, id: NameId) -> &str {
+        match self.name_get(id) {
+            Some(name) => name,
+            None => panic!("NameId {} was never returned by this interner", id.0),
+        }
+    }
+
+    /// The name of `id`, `None` for an id this interner has not returned.
+    pub fn name_get(&self, id: NameId) -> Option<&str> {
+        let (chunk, slot) = chunk_locate(id);
+        self.chunks[chunk].get()?.get(slot)?.get().map(|name| &**name)
+    }
+
+    /// The distinct names interned, counting those another thread is inserting at this moment, so the count may run
+    /// ahead of the slots set: `name_get` checks each slot's own `OnceLock`, and the count orders nothing.
+    pub fn name_count(&self) -> u64 {
+        self.name_count.load(Ordering::Relaxed).min(NAME_COUNT_MAX)
+    }
+
+    /// Every name read back with its id, ordered by spelling, the stable key; for dumps and tests.
+    pub fn names_by_spelling(&self) -> Vec<(&str, NameId)> {
+        let mut names: Vec<(&str, NameId)> = (0..self.name_count())
+            .filter_map(|index| {
+                let id = NameId(index as u32);
+                self.name_get(id).map(|name| (name, id))
+            })
+            .collect();
+        names.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        names
+    }
+
+    /// What this interner holds now, its row of R-003's memory table.
+    pub fn statistics(&self) -> InternStatistics {
+        let mut statistics = InternStatistics {
+            names: self.name_count(),
+            name_bytes: 0,
+            table_bytes: 0,
+            chunk_bytes: 0,
+            cache_bytes: self.cache_bytes.load(Ordering::Relaxed),
+        };
+        for shard in &self.shards {
+            let shard = lock(&shard.0);
+            statistics.name_bytes += shard.name_bytes;
+            statistics.table_bytes += shard.table.allocation_size() as u64;
+        }
+        for (chunk, slots) in self.chunks.iter().enumerate() {
+            if slots.get().is_some() {
+                statistics.chunk_bytes += (chunk_slots(chunk) * size_of::<Slot>()) as u64;
+            }
+        }
+        statistics
+    }
+
+    /// Whether `entry` is the one of `name`, whose hash is `hash`; its slot is set before any table holds it.
+    fn entry_is(&self, entry: &Entry, hash: u64, name: &str) -> bool {
+        entry.hash == hash && self.name_get(entry.id) == Some(name)
+    }
+
+    /// The shard's entry for `name`, inserting it with the next id when the shard has none; an insertion's bytes come
+    /// back beside the entry for the thread's counts.
+    fn shard_intern(&self, hash: u64, name: &str) -> (Entry, Option<u64>) {
+        let mut shard = lock(&self.shards[shard_index(hash)].0);
+        if let Some(entry) = shard.table.find(hash, |entry| self.entry_is(entry, hash, name)) {
+            return (*entry, None);
+        }
+        let id = self.id_allocate();
+        let (chunk, slot) = chunk_locate(id);
+        let written = self.chunks[chunk].get_or_init(|| chunk_allocate(chunk))[slot].set(Box::from(name));
+        assert!(written.is_ok(), "NameId {} was handed out twice", id.0);
+        let entry = Entry { hash, id };
+        shard.table.insert_unique(hash, entry, |entry| entry.hash);
+        shard.name_bytes += name.len() as u64;
+        (entry, Some(name.len() as u64))
+    }
+
+    fn id_allocate(&self) -> NameId {
+        let index = self.name_count.fetch_add(1, Ordering::Relaxed);
+        match u32::try_from(index) {
+            Ok(index) => NameId(index),
+            Err(_) => panic!("the name interner is full: all {NAME_COUNT_MAX} NameIds are taken"),
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------ per thread
+
+/// The counts a thread made in its current trace session, or outside every session, and has not yet recorded.
+#[derive(Clone, Copy, Default)]
+struct ThreadCounts {
+    cache_hits: u64,
+    cache_misses: u64,
+    names: u64,
+    bytes: u64,
+}
+
+/// A thread's names of one interner, so a name it has seen takes no lock; it is emptied when the thread interns into
+/// another interner, which keeps its capacity for that one. Its table's bytes are counted in the memory of the
+/// interner it serves.
+struct ThreadCache {
+    /// The cache bytes of the interner served, `None` before the thread first interns.
+    serving: Option<Arc<AtomicU64>>,
+    table: HashTable<Entry>,
+    counts: ThreadCounts,
+}
+
+impl ThreadCache {
+    const fn new() -> Self {
+        Self {
+            serving: None,
+            table: HashTable::new(),
+            counts: ThreadCounts { cache_hits: 0, cache_misses: 0, names: 0, bytes: 0 },
+        }
+    }
+
+    fn serves(&self, cache_bytes: &Arc<AtomicU64>) -> bool {
+        self.serving.as_ref().is_some_and(|serving| Arc::ptr_eq(serving, cache_bytes))
+    }
+
+    fn find(&mut self, interner: &NameInterner, hash: u64, name: &str) -> Option<NameId> {
+        if !self.serves(&interner.cache_bytes) {
+            return None;
+        }
+        let id = self.table.find(hash, |entry| interner.entry_is(entry, hash, name))?.id;
+        self.counts.cache_hits += 1;
+        Some(id)
+    }
+
+    /// Adds an entry `find` missed, moving the table's bytes to `cache_bytes` when it served another interner.
+    fn insert(&mut self, cache_bytes: &Arc<AtomicU64>, entry: Entry, inserted_bytes: Option<u64>) {
+        let bytes_before = self.table.allocation_size() as u64;
+        if !self.serves(cache_bytes) {
+            self.table.clear();
+            if let Some(served) = self.serving.replace(cache_bytes.clone()) {
+                served.fetch_sub(bytes_before, Ordering::Relaxed);
+            }
+            cache_bytes.fetch_add(bytes_before, Ordering::Relaxed);
+        }
+        self.table.insert_unique(entry.hash, entry, |entry| entry.hash);
+        let bytes_after = self.table.allocation_size() as u64;
+        if bytes_after != bytes_before {
+            cache_bytes.fetch_add(bytes_after - bytes_before, Ordering::Relaxed);
+        }
+        self.counts.cache_misses += 1;
+        if let Some(bytes) = inserted_bytes {
+            self.counts.names += 1;
+            self.counts.bytes += bytes;
+        }
+    }
+}
+
+impl Drop for ThreadCache {
+    fn drop(&mut self) {
+        if let Some(served) = &self.serving {
+            served.fetch_sub(self.table.allocation_size() as u64, Ordering::Relaxed);
+        }
+    }
+}
+
+thread_local! {
+    static CACHE: RefCell<ThreadCache> = const { RefCell::new(ThreadCache::new()) };
+}
+
+/// Runs `work` on the calling thread's cache; `None` while the thread is being torn down and its cache is gone.
+fn cache_with<Output>(work: impl FnOnce(&mut ThreadCache) -> Output) -> Option<Output> {
+    CACHE.try_with(|cache| work(&mut cache.borrow_mut())).ok()
+}
+
+/// Records the calling thread's interning counts since its last record into its trace session, each counter only when
+/// it moved, and drops them outside a session; the trace calls it before the thread's session changes.
+pub(crate) fn counters_record() {
+    let Some(counts) = cache_with(|cache| std::mem::take(&mut cache.counts)) else {
+        return;
+    };
+    if counts.cache_hits > 0 {
+        crate::counter!("intern.cache_hits", counts.cache_hits);
+    }
+    if counts.cache_misses > 0 {
+        crate::counter!("intern.cache_misses", counts.cache_misses);
+    }
+    if counts.names > 0 {
+        crate::counter!("intern.names", counts.names);
+        crate::counter!("intern.bytes", counts.bytes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_locate_puts_each_boundary_id_in_its_chunk() {
+        assert_eq!(chunk_locate(NameId(0)), (0, 0));
+        assert_eq!(chunk_locate(NameId(1023)), (0, 1023));
+        assert_eq!(chunk_locate(NameId(1024)), (1, 0));
+        assert_eq!(chunk_locate(NameId(2047)), (1, 1023));
+        assert_eq!(chunk_locate(NameId(2048)), (2, 0));
+        assert_eq!(chunk_locate(NameId(u32::MAX)), (CHUNK_COUNT - 1, (1 << 31) - 1));
+    }
+
+    #[test]
+    fn chunks_follow_each_other_and_span_every_u32() {
+        let mut next = 0u64;
+        for chunk in 0..CHUNK_COUNT {
+            assert_eq!(chunk_start(chunk) as u64, next, "chunk {chunk}");
+            let last = next + chunk_slots(chunk) as u64 - 1;
+            assert_eq!(chunk_locate(NameId(last as u32)), (chunk, chunk_slots(chunk) - 1));
+            next += chunk_slots(chunk) as u64;
+        }
+        assert_eq!(next, NAME_COUNT_MAX);
+    }
+
+    #[test]
+    fn shard_index_reads_bits_neither_bucket_nor_control_byte_reads() {
+        assert_eq!(shard_index(u64::MAX >> 32), 0);
+        assert_eq!(shard_index(0xfe00_0000_0000_0000), 0);
+        assert_eq!(shard_index(5 << SHARD_SHIFT), 5);
+    }
+
+    #[test]
+    fn thread_cache_empties_when_another_interner_uses_it() {
+        let first = NameInterner::new();
+        let second = NameInterner::new();
+        let a = first.intern("a");
+        let b = second.intern("b");
+        assert_eq!(second.intern("a"), NameId(1));
+        assert_eq!(first.intern("b"), NameId(1));
+        assert_eq!(first.intern("a"), a);
+        assert_eq!(second.intern("b"), b);
+        assert_eq!(cache_with(|cache| cache.serves(&second.cache_bytes)), Some(true));
+    }
+
+    #[test]
+    fn thread_cache_of_a_dropped_interner_serves_no_new_one() {
+        let first = NameInterner::new();
+        first.intern("a");
+        first.intern("b");
+        drop(first);
+        let second = NameInterner::new();
+        assert_eq!(second.intern("b"), NameId(0));
+        assert_eq!(second.name(NameId(0)), "b");
+        assert_eq!(second.name_get(NameId(1)), None);
+    }
+
+    #[test]
+    fn statistics_follow_the_thread_cache_to_the_interner_it_serves() {
+        let first = NameInterner::new();
+        let second = NameInterner::new();
+        for index in 0..100 {
+            first.intern(&format!("name_{index}"));
+        }
+        let cache_bytes = cache_with(|cache| cache.table.allocation_size() as u64);
+        assert!(cache_bytes.is_some_and(|bytes| bytes > 0));
+        assert_eq!(Some(first.statistics().cache_bytes), cache_bytes);
+        second.intern("other");
+        assert_eq!(first.statistics().cache_bytes, 0);
+        assert_eq!(Some(second.statistics().cache_bytes), cache_with(|cache| cache.table.allocation_size() as u64));
+    }
+
+    #[test]
+    fn statistics_count_names_bytes_and_one_chunk() {
+        let interner = NameInterner::new();
+        for name in ["alpha", "beta", "alpha", ""] {
+            interner.intern(name);
+        }
+        let statistics = interner.statistics();
+        assert_eq!(statistics.names, 3);
+        assert_eq!(statistics.name_bytes, 9);
+        assert!(statistics.table_bytes > 0);
+        assert_eq!(statistics.chunk_bytes, (FIRST_CHUNK_SLOTS * size_of::<Slot>()) as u64);
+        assert_eq!(statistics.cache_bytes, cache_with(|cache| cache.table.allocation_size() as u64).unwrap_or(0));
+    }
+
+    #[test]
+    fn counters_record_takes_the_thread_counts_once() {
+        let interner = NameInterner::new();
+        counters_record();
+        interner.intern("counted");
+        interner.intern("counted");
+        let counts = cache_with(|cache| cache.counts).map(|counts| (counts.cache_hits, counts.cache_misses));
+        assert_eq!(counts, Some((1, 1)));
+        counters_record();
+        assert_eq!(cache_with(|cache| cache.counts.cache_hits + cache.counts.cache_misses), Some(0));
+    }
+}

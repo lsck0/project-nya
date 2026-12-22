@@ -332,9 +332,16 @@ pub fn session_begin(options: SessionOptions) -> Session {
         log_level: options.log_level,
         rings: Mutex::new(Vec::new()),
     });
-    let slot = ThreadSlot { session: Arc::clone(&shared), ring: None };
-    let previous = CURRENT.with(|current| current.replace(Some(slot)));
+    let previous = current_replace(Some(ThreadSlot { session: Arc::clone(&shared), ring: None }));
     Session { shared, previous: Some(previous), thread_bound: PhantomData }
+}
+
+/// Makes `slot` the calling thread's session and returns the one it replaces, first recording into that one the
+/// counts the thread batches outside its ring, the interner's, so a count reaches only the session it was made in and
+/// counts made outside every session reach none.
+fn current_replace(slot: Option<ThreadSlot>) -> Option<ThreadSlot> {
+    crate::intern::counters_record();
+    CURRENT.with(|current| current.replace(slot))
 }
 
 impl Session {
@@ -345,7 +352,7 @@ impl Session {
 
     fn detach(&mut self) {
         if let Some(previous) = self.previous.take() {
-            CURRENT.with(|current| current.replace(previous));
+            current_replace(previous);
         }
     }
 }
@@ -379,13 +386,13 @@ pub(crate) fn inherited_enter(inherited: &Inherited) -> InheritedGuard {
         return InheritedGuard { previous: None };
     }
     let slot = ThreadSlot { session: Arc::clone(session), ring: None };
-    InheritedGuard { previous: Some(CURRENT.with(|current| current.replace(Some(slot)))) }
+    InheritedGuard { previous: Some(current_replace(Some(slot))) }
 }
 
 impl Drop for InheritedGuard {
     fn drop(&mut self) {
         if let Some(previous) = self.previous.take() {
-            CURRENT.with(|current| current.replace(previous));
+            current_replace(previous);
         }
     }
 }

@@ -8,12 +8,15 @@ mod inputs;
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
 
-/// The row's input, found while gungraun sets the bench up, outside the counted instructions.
+/// The row's input, found and prepared while gungraun sets the bench up, outside the counted instructions.
 fn input_find(name: &str) -> fn() {
-    match inputs::INPUTS.iter().find(|input| input.name == name) {
-        Some(input) => input.run,
-        None => panic!("{name} is no input of benches/inputs.rs"),
+    let Some(input) = inputs::INPUTS.iter().find(|input| input.name == name) else {
+        panic!("{name} is no input of benches/inputs.rs");
+    };
+    if let Some(prepare) = input.prepare {
+        prepare();
     }
+    input.run
 }
 
 #[library_benchmark]
@@ -23,6 +26,7 @@ fn input_find(name: &str) -> fn() {
 #[bench::mutate(input_find("mutate"))]
 #[bench::codegen(input_find("codegen"))]
 #[bench::render(input_find("render"))]
+#[bench::intern(input_find("intern"))]
 fn input(run: fn()) {
     run();
 }

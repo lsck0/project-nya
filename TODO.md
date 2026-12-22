@@ -38,6 +38,15 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 `r106_literal_*` for `nya build` and `nya run`, `r145` for `N0001`'s golden, `r378_checklist_*` for the `parse`,
 `load` and `check` rows and `-compiler_dump codegen`.
 
+Week 2, landed ahead of week 1's last items: `crates/harness/src/intern.rs`, the sharded name interner, `NameId(u32)`
+dense first come, names in never-moving chunks read without a lock, each slot owning its name's bytes so a dropped
+interner frees them, its memory for R-003's table in `NameInterner::statistics`, thread caches included; tested at 1, 2
+and 8 threads, against a first-seen model, and over 100 `SimulatedExecutor` schedules with and without faults. Its row
+`[stage.intern]` gates `compile_frontend::intern` at 17 119 981 instructions, its input built outside the count.
+Measured 2026-12-22 on the reference machine under `fence`, load average 27, 2^23 names over 4096, best of 7: 66.7 M
+names/s on one thread against 36.4 M for a `Mutex<HashMap>`, 333.8 M against 14.6 M on 8 threads; PROJECT_SPEC,
+Decisions.
+
 ## Next
 
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
@@ -79,6 +88,10 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   inside a trace session, the `version` event and the summary's lines; PROJECT_SPEC, Decisions.
 - 2026-12-22, trace levels and ring sizes: spans and counters at every level, rings of 2^20 events and bytes
   per thread, at most 256 threads a session; PROJECT_SPEC, Decisions.
+- 2026-12-22, the name interner's edges: slots owning their names' bytes, freed with the interner, 64 shards on hash
+  bits 32 to 37, dense first-come ids, counters recorded as a thread leaves its session, thread caches in its
+  statistics, its own infrastructure row `[stage.intern]` with its input built outside the count; PROJECT_SPEC,
+  Decisions, and COMPILER_SPEC, Interned ids and arenas.
 - 2026-12-22, the lexer's edges, the scope line from tokens and the `lex` fuzz wrapper waiting for week 3: PROJECT_SPEC,
   Decisions.
 - 2026-12-22, the line counter: what a code line is per language, `cfg(test)` items, a crate root no row names going
@@ -2029,3 +2042,5 @@ one `platform_real_captured`), one `fuzz::executors::LoweringBug` for every plan
 test of a nested part, `tests/backend/ir/opcode.rs`, by its module path. P3's later clauses are split into P5 to P10
 by a dated decision; P3's CPU hours and the open clauses are under Questions. `./ci fast` prints `ci: PASS` with every
 new fast-tier test `ci: open`; the 30 full-tier ones were run and all fail.
+2026-12-22: landed week 2's name interner from `wip/intern`, `crates/harness/src/intern.rs`, its `[stage.intern]` row and its
+throughput against a `Mutex<HashMap>`; the names are freed with their interner, and its gate counts interning only.

@@ -690,6 +690,7 @@ version = "0.0.0"
 dependencies = [
  "crossbeam-deque",
  "getrandom 0.4.4",
+ "hashbrown 0.17.2",
  "serde_json",
  "xxhash-rust",
 ]
