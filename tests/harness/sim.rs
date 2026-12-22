@@ -7,8 +7,8 @@ use std::sync::Arc;
 use harness::log::Level;
 use harness::sim::{
     Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random, Seed,
-    SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, seeded_run,
-    seeds_pick, splitmix64_next, wall_time_clause_runs,
+    SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate,
+    directory_copy, seeded_run, seeds_pick, splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 

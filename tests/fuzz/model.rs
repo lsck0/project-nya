@@ -20,7 +20,6 @@ const OBJECT_EXECUTABLE_NAME: &str = "object";
 const TRAP_EXIT_CODE: i32 = 101;
 /// The `first_light`-shaped seeds P1a's exit criterion runs, R-346, and the seeds a planted bug is searched over.
 const FIRST_LIGHT_SEEDS: u64 = 10_000;
-const FIRST_LIGHT_SEEDS_NIGHTLY: u64 = 100_000;
 /// The words of P1a's core the generated programs hold together, as `first_light_case` names them: structs,
 /// functions, calls, `switch`, `loop`, places through `meta.element`, and `@c_import` calls.
 const FIRST_LIGHT_CORE_WORDS: &[&str] = &["struct", "fn", "switch", "loop", "element", "c_import"];
@@ -148,7 +147,6 @@ fn r346_model_c_twin_and_build_agree_on_10k_first_light_seeds() {
         target: "fuzz",
         name: "r346_model_c_twin_and_build_agree_on_10k_first_light_seeds",
         seeds_full: FIRST_LIGHT_SEEDS,
-        seeds_nightly: FIRST_LIGHT_SEEDS_NIGHTLY,
     };
     seeded_run(&test, |seed| {
         let case = first_light_case(seed);

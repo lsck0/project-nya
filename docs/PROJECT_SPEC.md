@@ -4495,3 +4495,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   command table names, so no flag is added; the release build of the step stays so that line replays the shipped build.
   A file under `tests/` that spawns `nya-sim` belongs to the full tier, as the tier check already holds. Rejected: a
   `nya-sim -seeds <n>` run (a public flag the specs do not name, a second budget beside the tests' own).
+
+- 2026-12-22, the removed modes in P1a's gate tests, by the designer, as the removed modes entry above: the P1a gate
+  tests that landed beside it naming `seeds_nightly` or `CiMode` are edited the same way and rehashed,
+  `r007_parse_differential_accepts_alike_on_generated_and_mutated_source` running its million mutated inputs through
+  `ci_budget(1_000_000, ...)` and dropping `seeds_nightly`, and
+  `r004_generated_programs_format_idempotently_over_10k_seeds`,
+  `r346_model_c_twin_and_build_agree_on_10k_first_light_seeds`,
+  `r015_parallel_build_byte_identical_across_threads_and_schedules` and
+  `r057_scalar_c_signatures_agree_with_clang_built_c_both_ways` dropping `seeds_nightly`, each keeping its `seeds_full`.
+  Reverses the frozen text of those five gate tests.

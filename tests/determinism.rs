@@ -445,7 +445,6 @@ fn r015_parallel_build_byte_identical_across_threads_and_schedules() {
         target: "determinism",
         name: "r015_parallel_build_byte_identical_across_threads_and_schedules",
         seeds_full: 10,
-        seeds_nightly: 100,
     };
     seeded_run(&test, |seed| {
         let seed_text = seed.0.to_string();

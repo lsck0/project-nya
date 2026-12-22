@@ -323,7 +323,6 @@ fn r057_scalar_c_signatures_agree_with_clang_built_c_both_ways() {
         target: "c_abi",
         name: "r057_scalar_c_signatures_agree_with_clang_built_c_both_ways",
         seeds_full: 1000,
-        seeds_nightly: 100_000,
     };
     seeded_run(&test, |seed| scalar_case(&platform, &directory, seed));
 }

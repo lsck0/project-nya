@@ -371,7 +371,6 @@ fn r004_generated_programs_format_idempotently_over_10k_seeds() {
         target: "properties",
         name: "r004_generated_programs_format_idempotently_over_10k_seeds",
         seeds_full: 10_000,
-        seeds_nightly: 100_000,
     };
     seeded_run(&test, |seed| {
         let source = first_light_case(seed).source;

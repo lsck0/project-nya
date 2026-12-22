@@ -8,8 +8,7 @@ use fuzz::model::first_light_case;
 use fuzz::targets::Plant;
 use fuzz::targets::{OverloadVerdict, Resolution};
 use harness::crash::NotSupported;
-use harness::sim::{
-    CiMode, FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, ci_mode, seeded_run, seeds_pick,
+use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, ci_budget, seeded_run, seeds_pick,
 };
 
 const HELLO_PATH: &str = "examples/hello/main.nl";
@@ -126,18 +125,13 @@ fn r007_parse_differential_accepts_alike_on_generated_and_mutated_source() {
         target: "fuzz",
         name: "r007_parse_differential_accepts_alike_on_generated_and_mutated_source",
         seeds_full: 10_000,
-        seeds_nightly: 100_000,
     };
     seeded_run(&test, |seed| {
         fuzz::targets::parse_differential(&first_light_case(seed).source);
         Ok(())
     });
     let platform = Platform::real();
-    let inputs = match ci_mode(platform.environment.as_ref()) {
-        CiMode::Sample => 100_000,
-        CiMode::Full => 1_000_000,
-        CiMode::Nightly => 10_000_000,
-    };
+    let inputs = ci_budget(1_000_000, platform.environment.as_ref());
     let files = RealFileSystem::new();
     let mut corpus = Vec::new();
     for directory in GRAMMAR_GROUND {
