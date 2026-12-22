@@ -132,15 +132,6 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 
 ## Questions
 
-- The frozen gate `lang::r401_lang_items_found_by_mark_and_only_in_std`, tests/frontend/lang.rs, checks a decoy file
-  declaring `const String := struct { length: u8; };` at file scope and expects 0 diagnostics. R-258 puts `String` in
-  the prelude whatever `std/core.nl` writes, and makes a file-scope binding of a prelude name R-210's shadowing error,
-  so that decoy is 1 error by the language and `std` cannot make both hold. Options: (a) rename the gate's decoy to a
-  name outside the prelude, a file-local `const Text := struct { length: u8; };`, keeping what the test means, a
-  literal typed by the marked item and never by a lookalike; (b) exempt `String` or every `@lang` item from R-258's
-  shadowing rule, which reverses R-258 for a name every file sees; (c) keep the gate and drop `String` from the
-  prelude, contradicting R-258 and R-107. Recommendation: (a), the gate edited once by the designer, since gate tests
-  are frozen to the agent. Week 4's `std/core.nl` keeps `String` `pub` as R-258 asks meanwhile.
 - The removed modes in frozen gate tests. `tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic` matches
   `CiMode::Sample` and `CiMode::Nightly`, and six gate tests set `SeededTest::seeds_nightly`, P1b's
   `expand::r271_hygiene_alpha_equivalent_under_caller_renames` among them, as do P1b's

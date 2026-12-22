@@ -4420,3 +4420,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   of week 4's `std` entry, where week 4's `print_line` dropped the results with no temporary naming it. Rejected: the
   short-write loop and a trap on a failure from P1a, E1's codes at P7 (a P1a failure would trap where E1 exits 74, a
   behaviour P7 replaces), all of it at P5 with R-209's macro (R-178's exit codes and `std/process` are P7's).
+
+- 2026-12-22, the frozen gate `r401_lang_items_found_by_mark_and_only_in_std`, by the designer, who approves editing it
+  once: its decoy `const String := struct { length: u8; };` becomes `const Text := struct { length: u8; };`, a
+  file-local name outside the prelude, and `tests/frontend/lang.rs` is rehashed. The test still means what it meant, a
+  literal typed by the marked item and never by a lookalike, while R-258 puts `String` in the prelude and R-210 makes a
+  file-scope binding of a prelude name a shadowing error, so the old decoy was 1 error by the language. Reverses the
+  frozen text of that one gate test. Rejected: exempting `String` or every `@lang` item from R-258's shadowing rule
+  (reverses R-258 for a name every file sees), dropping `String` from the prelude (contradicts R-258 and R-107).
