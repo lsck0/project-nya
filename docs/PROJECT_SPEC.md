@@ -4460,3 +4460,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   `benches/budgets.toml` (a committed budget file would make every later run a gate run until edited back, where the
   header's phase makes a stale line inert), a per-test gate budget beside `seeds_full` (every seeded gate test rehashed
   for one number the harness can hold once), dropping the long run (a gate would never see it).
+
+- 2026-12-22, the removed modes in the harness, by the designer: `CiMode` with its `Sample` and `Nightly` variants,
+  `ci_mode` and `SeededTest::seeds_nightly` leave `crates/harness/src/sim.rs` and every use, and the frozen gate tests
+  naming them are edited and rehashed: `r378_mutator_million_inputs_never_panic` runs R-378's million inputs as full's
+  budget through `ci_budget(1_000_000, ...)`, ten million in a gate's run, and `r378_trace_sequence_equal_for_one_seed`,
+  `r378_trace_sequence_equal_for_1000_seeds`, `r378_job_graph_one_result_under_100_schedules` and
+  `r401_language_item_mirror_equals_oracle` drop `seeds_nightly`, each keeping its `seeds_full`. Reverses the frozen
+  text of those five gate tests, which named modes no value of `NYA_CI` selects since the designer's two modes of the
+  same day. Rejected: keeping them unreachable (dead variants a gate test matches on), running `seeds_nightly` and the
+  10M-input arm in every `./ci full` (the long run belongs to a gate's run).

@@ -20,7 +20,6 @@ fn generated_modules_verify_and_repeat_from_their_seed() {
         target: "fuzz",
         name: "generate_ir::generated_modules_verify_and_repeat_from_their_seed",
         seeds_full: 500,
-        seeds_nightly: 50_000,
     };
     seeded_run(&test, |seed| {
         let function_count = seed.0 % FUNCTION_COUNT_MAX + 1;

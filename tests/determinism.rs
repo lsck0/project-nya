@@ -148,23 +148,13 @@ fn trace_case(seed: Seed) -> Result<(), String> {
 
 #[test]
 fn r378_trace_sequence_equal_for_one_seed() {
-    let test = SeededTest {
-        target: "determinism",
-        name: "r378_trace_sequence_equal_for_one_seed",
-        seeds_full: 1,
-        seeds_nightly: 1,
-    };
+    let test = SeededTest { target: "determinism", name: "r378_trace_sequence_equal_for_one_seed", seeds_full: 1 };
     seeded_run(&test, trace_case);
 }
 
 #[test]
 fn r378_trace_sequence_equal_for_1000_seeds() {
-    let test = SeededTest {
-        target: "determinism",
-        name: "r378_trace_sequence_equal_for_1000_seeds",
-        seeds_full: 1000,
-        seeds_nightly: 10_000,
-    };
+    let test = SeededTest { target: "determinism", name: "r378_trace_sequence_equal_for_1000_seeds", seeds_full: 1000 };
     seeded_run(&test, trace_case);
 }
 
@@ -261,12 +251,8 @@ fn job_graph_run(executor: &dyn Executor) -> (Vec<u64>, Vec<usize>) {
 fn r378_job_graph_one_result_under_100_schedules() {
     let reference = job_graph_run(&ThreadExecutor::new(1)).0;
     let mut orders = Vec::new();
-    let test = SeededTest {
-        target: "determinism",
-        name: "r378_job_graph_one_result_under_100_schedules",
-        seeds_full: 100,
-        seeds_nightly: 10_000,
-    };
+    let test =
+        SeededTest { target: "determinism", name: "r378_job_graph_one_result_under_100_schedules", seeds_full: 100 };
     seeded_run(&test, |seed| {
         let (values, order) = job_graph_run(&SimulatedExecutor::new(seed));
         let (values_again, order_again) = job_graph_run(&SimulatedExecutor::new(seed));

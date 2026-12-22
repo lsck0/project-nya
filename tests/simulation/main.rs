@@ -92,7 +92,7 @@ fn lex_schedules() {
     let corpus = corpus_write(&reference_platform);
     let paths: Vec<PathBuf> = corpus.iter().map(|(path, _)| path.clone()).collect();
     let reference: Vec<Tokens> = corpus.iter().map(|(_, bytes)| lex(bytes)).collect();
-    let test = SeededTest { target: "simulation", name: "lex_schedules", seeds_full: 100, seeds_nightly: 10_000 };
+    let test = SeededTest { target: "simulation", name: "lex_schedules", seeds_full: 100 };
     seeded_run(&test, |seed| {
         let outputs = lex_run(&reference_platform, seed, paths.clone());
         for (index, output) in outputs.iter().enumerate() {
@@ -293,7 +293,7 @@ fn codegen_schedules() {
     let options = CodegenOptions::host();
     let reference = objects_bytes(modules_generate(&ThreadExecutor::new(1), corpus.clone(), &options))
         .expect("the corpus generates");
-    let test = SeededTest { target: "simulation", name: "codegen_schedules", seeds_full: 40, seeds_nightly: 2_000 };
+    let test = SeededTest { target: "simulation", name: "codegen_schedules", seeds_full: 40 };
     seeded_run(&test, |seed| {
         let objects = objects_bytes(modules_generate(&SimulatedExecutor::new(seed), corpus.clone(), &options))?;
         if objects != reference {

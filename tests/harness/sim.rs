@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use harness::log::Level;
 use harness::sim::{
-    CiMode, Clock, Console, Faults, FileSystem, GATE_BUDGET_FACTOR, Platform, ProcessCommand, Random, Seed, SeededTest,
-    SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, ci_mode, directory_copy, seeded_run,
-    seeds_pick,
+    Clock, Console, Faults, FileSystem, GATE_BUDGET_FACTOR, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, seeded_run, seeds_pick,
     splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
@@ -201,19 +199,12 @@ fn simulated_console_captures_both_streams() {
 }
 
 #[test]
-fn ci_mode_reads_both_modes_as_the_fixed_budget() {
-    for pairs in [&[][..], &[("NYA_CI", "fast")], &[("NYA_CI", "full")]] {
-        assert_eq!(ci_mode(&variables(pairs)), CiMode::Full, "{pairs:?}");
-    }
-}
-
-#[test]
-fn ci_mode_and_ci_full_refuse_the_removed_modes() {
+fn ci_full_and_ci_gate_refuse_the_removed_modes() {
     for removed in ["sample", "nightly", ""] {
         let environment = variables(&[("NYA_CI", removed)]);
         let outcomes = [
-            std::panic::catch_unwind(|| ci_mode(&environment)).map(|_| ()),
             std::panic::catch_unwind(|| ci_full(&environment)).map(|_| ()),
+            std::panic::catch_unwind(|| ci_gate(&environment)).map(|_| ()),
         ];
         for outcome in outcomes {
             let payload = outcome.expect_err("a value other than fast and full panics");
@@ -232,7 +223,7 @@ fn ci_full_reads_only_full() {
 
 #[test]
 fn seeds_pick_runs_the_fixed_budget_or_nya_seed() {
-    let test = SeededTest { target: "harness", name: "seeds_pick_case", seeds_full: 1000, seeds_nightly: 5000 };
+    let test = SeededTest { target: "harness", name: "seeds_pick_case", seeds_full: 1000 };
     let budget: Vec<Seed> = (0..1000).map(Seed).collect();
     assert_eq!(seeds_pick(&test, &variables(&[])), budget);
     assert_eq!(seeds_pick(&test, &variables(&[("NYA_CI", "fast")])), budget);
@@ -286,7 +277,7 @@ fn wall_time_clause_runs_only_in_full_on_the_reference_machine() {
 
 #[test]
 fn seeded_run_panics_with_the_replay_line() {
-    let test = SeededTest { target: "harness", name: "seeded_run_case", seeds_full: 3, seeds_nightly: 3 };
+    let test = SeededTest { target: "harness", name: "seeded_run_case", seeds_full: 3 };
     let outcome = std::panic::catch_unwind(|| seeded_run(&test, |seed| Err(format!("case {} fails", seed.0))));
     let payload = outcome.expect_err("a failing case panics");
     let message = payload.downcast_ref::<String>().expect("the panic carries its message");

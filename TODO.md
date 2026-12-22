@@ -132,17 +132,6 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 
 ## Questions
 
-- The removed modes in frozen gate tests. `tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic` matches
-  `CiMode::Sample` and `CiMode::Nightly`, and six gate tests set `SeededTest::seeds_nightly`, P1b's
-  `expand::r271_hygiene_alpha_equivalent_under_caller_renames` among them, as do P1b's
-  `r269_fold_target_equals_precedence_climbing_for_10k_seeds` and
-  `r271_hygiene_target_alpha_equivalent_under_caller_renames_for_10k_seeds` through `tests/fuzz/targets.rs`'s
-  `compared_run`, and `r271_generated_template_programs_run_as_their_core_expansion_for_1k_seeds`, all rehashed with
-  the field's removal, so `harness::sim` keeps both variants and the field though no value of `NYA_CI` selects them
-  since the designer's 2026-12-22 modes. Options:
-  (a) a dated decision rehashing those gate tests with the variants and the field removed; (b) keep them, unreachable;
-  (c) let `./ci full` run `seeds_nightly` and the 10M-input arm, in release. Recommended: (a), the budget of `full`
-  being the million inputs R-378 names.
 - User templates at P1b. Three clauses of P1b's R-268 and R-271 show only through a template that splices an operand
   twice or names a free name, and no prelude template of R-275 is known to: an eager operand spliced twice still runs
   once, R-268; a template's free name resolves where it is defined, so a caller's local of that name never reaches it,

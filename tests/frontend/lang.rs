@@ -10,12 +10,8 @@ const INPUT_LENGTH_MAX: u64 = 64;
 
 #[test]
 fn r401_language_item_mirror_equals_oracle() {
-    let test = SeededTest {
-        target: "frontend",
-        name: "lang::r401_language_item_mirror_equals_oracle",
-        seeds_full: 10_000,
-        seeds_nightly: 1_000_000,
-    };
+    let test =
+        SeededTest { target: "frontend", name: "lang::r401_language_item_mirror_equals_oracle", seeds_full: 10_000 };
     seeded_run(&test, |seed| {
         let mut random = Random::from_seed(seed);
         let length = random.below(INPUT_LENGTH_MAX + 1);

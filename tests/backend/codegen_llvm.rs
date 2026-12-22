@@ -175,12 +175,7 @@ fn random_ir_case(seed: Seed) -> Result<(), String> {
 
 #[test]
 fn codegen_random_ir_never_panics() {
-    let test = SeededTest {
-        target: "backend",
-        name: "codegen_llvm::codegen_random_ir_never_panics",
-        seeds_full: 300,
-        seeds_nightly: 20_000,
-    };
+    let test = SeededTest { target: "backend", name: "codegen_llvm::codegen_random_ir_never_panics", seeds_full: 300 };
     seeded_run(&test, random_ir_case);
 }
 

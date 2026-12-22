@@ -97,7 +97,7 @@ fn lossless_check(input: &[u8]) -> Result<(), String> {
 
 #[test]
 fn lex_lossless() {
-    let test = SeededTest { target: "properties", name: "lex_lossless", seeds_full: 10_000, seeds_nightly: 1_000_000 };
+    let test = SeededTest { target: "properties", name: "lex_lossless", seeds_full: 10_000 };
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);
         lossless_check(&input_draw(&mut random))

@@ -768,25 +768,12 @@ impl Platform {
 
 // ----------------------------------------------------------------------------------------------------- seeded tests
 
-/// The seed and input budget a test runs, PROJECT_SPEC, Development. Both modes of `./ci`, `NYA_CI=fast` and
-/// `NYA_CI=full`, and a run without `NYA_CI` run the fixed budget, `Full`. `Sample` and `Nightly` name the modes the
-/// designer removed on 2026-12-22; no value of `NYA_CI` selects them, and they stay while the frozen gate test
-/// `r378_mutator_million_inputs_never_panic` names them, TODO.md, Questions.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CiMode {
-    Full,
-    Sample,
-    Nightly,
-}
-
-/// A seeded test: its target and name print in the replay line, `seeds_full` is the budget it runs.
-/// `seeds_nightly`, the budget of the removed nightly mode, is run by no mode and stays while frozen gate tests set
-/// it, TODO.md, Questions.
+/// A seeded test: its target and name print in the replay line, `seeds_full` is the fixed budget both modes of
+/// `./ci` run, `ci_budget` multiplying it at a phase gate.
 pub struct SeededTest {
     pub target: &'static str,
     pub name: &'static str,
     pub seeds_full: u64,
-    pub seeds_nightly: u64,
 }
 
 impl SeededTest {
@@ -799,14 +786,6 @@ impl SeededTest {
 
 fn ci_misconfigured(value: &str) -> ! {
     panic!("NYA_CI is `{value}`, and it is one of fast and full")
-}
-
-/// Panics on a value of `NYA_CI` other than `fast` or `full`, a misconfigured run.
-pub fn ci_mode(environment: &dyn Environment) -> CiMode {
-    match environment.variable("NYA_CI").as_deref() {
-        None | Some("fast" | "full") => CiMode::Full,
-        Some(other) => ci_misconfigured(other),
-    }
 }
 
 /// Whether the run is `./ci full`, `NYA_CI=full`; unset reads `fast`. Panics on any other value, a misconfigured run.

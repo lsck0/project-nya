@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 
 use fuzz::fuzz::{MutationReport, MutationRun, mutation_run};
 use harness::sim::{
-    CiMode, FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedClock, ci_mode, wall_time_clause_runs,
+    FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedClock, ci_budget, wall_time_clause_runs,
 };
 
 const CORPUS_PATHS: &[&str] = &["examples/hello/main.nl"];
@@ -17,11 +17,7 @@ const INPUT_NS_LIMIT: u64 = 10_000_000_000;
 #[test]
 fn r378_mutator_million_inputs_never_panic() {
     let platform = Platform::real();
-    let inputs = match ci_mode(platform.environment.as_ref()) {
-        CiMode::Sample => 100_000,
-        CiMode::Full => 1_000_000,
-        CiMode::Nightly => 10_000_000,
-    };
+    let inputs = ci_budget(1_000_000, platform.environment.as_ref());
     let files = RealFileSystem::new();
     let corpus = CORPUS_PATHS.iter().map(|path| files.read(Path::new(path)).expect("the corpus reads")).collect();
     let report = mutation_run(
