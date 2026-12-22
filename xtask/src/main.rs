@@ -12,6 +12,7 @@ use gungraun_runner as _;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
+mod fuzz_smoke;
 mod lines;
 mod parent;
 mod trace;
@@ -25,6 +26,7 @@ type CommandRun = fn(&[String]) -> Result<(), Failures>;
 const COMMANDS: &[(&str, CommandRun)] = &[
     ("bench", bench_run),
     ("commands", commands_print),
+    ("fuzz-smoke", fuzz_smoke::fuzz_smoke_run),
     ("hash", hash_run),
     ("lines", lines::lines_run),
     ("parent", parent::parent_run),

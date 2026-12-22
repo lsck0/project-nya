@@ -2,3 +2,6 @@ target/
 out/
 editors/nvim/parser/
 .devenv/
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/

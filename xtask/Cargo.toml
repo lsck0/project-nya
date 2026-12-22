@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 gungraun-runner.workspace = true
+harness.workspace = true
 proc-macro2.workspace = true
 serde_json.workspace = true
 syn.workspace = true

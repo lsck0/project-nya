@@ -32,8 +32,6 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - `r378_checklist_passes_over_every_crate` stays open through week 1: the `parse`, `load`, `check` and `codegen` stage
   rows arrive in weeks 2 to 4.
-- The `lex` fuzz target's `cargo fuzz` wrapper, `fuzz/fuzz_targets/lex.rs`, with week 3's `fuzz/` package and
-  `cargo xtask fuzz-smoke`.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
 - `N0002`'s golden by P2, R-145: the golden runner renders on a fault-free platform, so it needs a way to fail a read.
 - A panic in a `ThreadExecutor` worker prints through the default hook before `catch` reports it, since the hook's
@@ -59,6 +57,9 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
   tests reported and twice the timebox failing the run until `timebox_decision:` dates the decision, the traceability
   checks with full-tier ticks left to `./ci full`, and the poison-flag rule left to P1a's backend test; PROJECT_SPEC,
   Decisions.
+- 2026-12-22, the cargo-fuzz package and `cargo xtask fuzz-smoke`: the manifest's own `[workspace]`, the toolchain
+  check through the devenv, every wrapper each run, the 10 s hang limit and the outputs under `target/fuzz/`;
+  PROJECT_SPEC, Decisions.
 
 ## Questions
 
@@ -84,6 +85,9 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
   Recommended: (a), no syntax added.
 
 ## Last stop
+
+2026-12-22: landed week 3's `fuzz/` package: `fuzz/fuzz_targets/lex.rs` over `fuzz::targets::lex` and `cargo xtask
+fuzz-smoke`, which `./ci` now runs; `parse.rs` lands with the `parse` target's body.
 
 2026-12-22: ran week 1's command; the checklist named `crates/cli/build.rs` in no row, so the driver row now lists it.
 `./ci` passes with 10 listed gate tests `ci: open`. `r145_runner_reads_every_golden` is open only for want of

@@ -110,6 +110,7 @@ xtask/                      cargo xtask bench, fuzz-smoke, lines, hash, trace, p
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
+  src/fuzz_smoke.rs         cargo xtask fuzz-smoke: every fuzz/fuzz_targets/ wrapper at once on the pinned nightly
   clippy.toml               the disallowed lists left out, Deterministic simulation with seeds and faults
 fuzz/                       the cargo-fuzz package nya-fuzz, outside the workspace: each fuzz_targets/<target>.rs
                             calls fuzz::targets::<target> through a path dependency on crates/fuzz, and a target
@@ -3721,3 +3722,26 @@ confirmed it. Requirement ids point to where the rule lives now.
   and fails `ci: FAIL tools llvm LLVM_SYS_231_PREFIX unset` without it, never from `PATH`. Rejected: failing outside the
   devenv (the gate would depend on the caller's shell), probing `llvm-config` on `PATH` (it may name another LLVM than
   the one the build links).
+
+
+- 2026-12-22, the cargo-fuzz package and `cargo xtask fuzz-smoke`, decided by the agent under the principles of
+  COMPILER_SPEC, Fuzzing, and Development: `fuzz/Cargo.toml` holds an empty `[workspace]` table, so no enclosing
+  manifest claims it, a worktree inside the checkout among them, and pins `libfuzzer-sys` exactly, outside the root's
+  `[workspace.dependencies]`, which it cannot read; each wrapper is a `[[bin]]` of its own name, and `fuzz-smoke` fails
+  a wrapper without one and one without its wrapper. `fuzz-smoke` runs cargo-fuzz through the devenv's
+  `cargo-fuzz-nightly`, checks that the nightly's `rustc`, which the devenv names in `NYA_FUZZ_RUSTC`, prints
+  `1.103.0-nightly`, passes the host triple as `--target` and `--sanitizer address`, keeps cargo-fuzz's release build
+  with debug assertions, builds every wrapper, then starts them together, each one libFuzzer process for 30 s, every
+  wrapper in every run since `./ci` has no sample mode. An input running past 10 s is a hang, the limit `tests/fuzz/fuzz.rs`
+  gives the in-tree mutator, and a run 60 s past its budget and that limit is killed. Build output, the growing corpus,
+  the inputs libFuzzer writes and each run's log go under the target directory, `target/fuzz/`, build output's place,
+  with `examples/` and `std/` read as seed corpora; no corpus is committed. A finding's line names libFuzzer's or the
+  sanitizer's summary, the panic's place and message, the input and its replay, `cargo-fuzz-nightly run --target-dir
+  target/fuzz/build <target> <input>`. cargo-fuzz passes its own
+  `-artifact_prefix=fuzz/artifacts/<target>/` before ours and creates that directory; ours wins, so `fuzz-smoke` removes
+  it, and `fuzz/artifacts/`, after each run while empty, and `.gitignore` covers what a by-hand run writes there.
+  Rejected: `rustc +nightly-2026-12-19` and `cargo +nightly-2026-12-19` (the devenv has no rustup), a
+  `rust-toolchain.toml` in `fuzz/` (cargo-fuzz runs from the root, whose toolchain file wins), corpora under
+  `fuzz/` (generated files in the source tree), libFuzzer's 1200 s default hang limit (a hang would outlast the smoke
+  run).
+

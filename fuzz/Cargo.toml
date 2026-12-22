@@ -1,0 +1,25 @@
+[package]
+name = "nya-fuzz"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Its own workspace, so no enclosing manifest claims it.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+fuzz = { path = "../crates/fuzz" }
+libfuzzer-sys = "=0.4.13"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[bin]]
+name = "lex"
+path = "fuzz_targets/lex.rs"
+test = false
+doc = false
+bench = false

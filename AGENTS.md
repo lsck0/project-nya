@@ -117,7 +117,10 @@ Each week's command is listed here; week 1's from the start, each later one adde
   among them; the hello test stays `ci: open` until week 4.
 - A failing seed replays from the line `./ci` printed: `NYA_SEED=<n> cargo test --test <t> <name>`, `cargo run
   --package cli --features simulation --bin nya-sim -- -replay <n>` for a simulation, or `-compiler_seed <n>` on
-  `$NYA_BIN`, which `./ci fast` builds in debug and `./ci full` in release; fix it with that seed as a test.
+  `$NYA_BIN`, which `./ci fast` builds in debug and `./ci full` in release; fix it with that seed as a test. A
+  `fuzz-smoke` finding replays from the `cargo-fuzz-nightly run --target-dir target/fuzz/build <target> <input>` its
+  line prints; fix it with that input as a test. The same command without the input fuzzes one target by hand, through
+  `fence`.
 
 ## Conventions
 

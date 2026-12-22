@@ -89,6 +89,8 @@ in
 
   env = {
     LLVM_SYS_231_PREFIX = "${llvmPrefix}";
+    # The fuzzing nightly's rustc, whose version `cargo xtask fuzz-smoke` checks; cargo-fuzz-nightly runs it.
+    NYA_FUZZ_RUSTC = "${fuzzNightly}/bin/rustc";
     # Nix's linker wrapper keeps rustc's response file instead of expanding it into an oversized argument list.
     NIX_LD_USE_RESPONSE_FILE = "1";
   };
