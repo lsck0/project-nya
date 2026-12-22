@@ -948,9 +948,9 @@ The items land in dependency order, each adding the queries it serves; the hello
   pointers, R-057, string literals in read-only data, R-106, and the `@lang` and `@intrinsic` marks, R-401, R-247;
   untyped integer literals into the integer scalars through `lang.rs`'s native literal mirror, R-310, R-401, held by
   the `language_item` target against its hand-written oracle in `crates/fuzz/src/targets.rs`, run by
-  `tests/frontend/lang.rs`; integer operators and `T.(x)` between the integer types, R-044, as `@intrinsic` overloads
-  declared in `std/core.nl`, which also carries `PRECEDENCE`, the groups P1b's pre-pass reads. Without `T.(x)` a `u64`
-  cannot reach an `s64` print. `lang.rs` checks the items hello reaches, `void`, `noreturn` and `string`, against their
+  `tests/frontend/lang.rs`; integer operators and `T.(x)` over the integer types that widen into `T`, R-044, as `@intrinsic`
+  overloads declared in `std/core.nl`, which also carries `PRECEDENCE`, the groups P1b's pre-pass reads; every other
+  integer conversion is a `std/convert` call, R-031. `lang.rs` checks the items hello reaches, `void`, `noreturn` and `string`, against their
   rows; `check.rs` and `lang.rs` are the `[stage.check]` row, fuzzed by `check` and `language_item`, each wrapper in
   `fuzz/fuzz_targets/` landing with its body; it adds the `declaration_signature` and `body_check` queries to
   `database.rs`.
@@ -1112,7 +1112,7 @@ one version the language will have is the edition of R-293, at v1.
 
 Agents write most of the code, and an agent team regresses on every change once its suite is loose. So an agent task is
 well-formed only when it carries a mechanical verifier: a failing test, a seed, a golden file or an oracle comparison,
-stated in `AGENTS.md`. At most 3 agents or heavy processes run at once. The oracle works per file, R-191, so ports
+stated in `AGENTS.md`. Agents run in any number; every heavy build or test runs through `fence`. The oracle works per file, R-191, so ports
 parallelise as a C compiler's agents did under GCC's per-file oracle. CI prints one grep-able line per failure, has a
 deterministic 10% sample mode for agent runs, and reports each change's line budget diff, so a reimplementation of
 existing code shows as a budget diff.
@@ -3515,3 +3515,9 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-22, editor directory, by the designer: the editor support directory is `editors/`, renamed from `editor/`,
   so `editors/tree-sitter-nya/` and `editors/nvim/`; every path in the three specs follows it. `std/editor`, the
   ported nyangine editor, keeps its name.
+- 2026-12-22, agent count, by the designer: agents run in any number, workflows of thousands included; every heavy
+  build or test still runs through `fence`. Reverses the cap of 3 agents or heavy processes at once.
+- 2026-12-22, `T.(x)` at P0, by the designer: week 4's `T.(x)` between integers covers only the types that widen into
+  `T`, as R-044 states; a narrowing or sign change such as `u64` to `s64` waits for `std/convert`, R-031. Reverses week
+  4's "between the integer types" and its claim that a `u64` must reach an `s64` print, which hello does not need.
+  Rejected: every integer pair as a checked exact `T.(x)` (a second conversion form beside `std/convert`).

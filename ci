@@ -72,7 +72,7 @@ def step_fmt [] {
     if $result.exit_code == 0 { return 0 }
     let files = $result.stdout | lines | parse --regex 'Diff in (?<file>\S+)' | get file | uniq
     if ($files | is-empty) { fail fmt "workspace" ($result.stderr | lines | first) } else {
-        $files | each {|file| fail fmt ($file | path relative-to $env.PWD) "is not formatted" } | math sum
+        $files | each {|file| fail fmt ($file | path relative-to $env.PWD) "is not formatted" } | append 0 | math sum
     }
 }
 
@@ -81,7 +81,7 @@ def step_clippy [] {
     if $result.exit_code == 0 { return 0 }
     let findings = $result.stderr | lines | parse --regex '^(?<location>[^\s:]+:\d+:\d+): (?:error|warning): (?<message>.*)$'
     if ($findings | is-empty) { fail clippy "workspace" "failed without a finding, command_run cargo clippy" } else {
-        $findings | each {|finding| fail clippy $finding.location $finding.message } | math sum
+        $findings | each {|finding| fail clippy $finding.location $finding.message } | append 0 | math sum
     }
 }
 
@@ -101,7 +101,7 @@ def step_test [current: string, tests: list] {
     if $workspace.exit_code != 0 {
         let failed = $workspace.stdout | lines | parse --regex '^test (?<name>\S+) \.\.\. FAILED' | get name
         $failures += if ($failed | is-empty) { fail test "workspace" "cargo test --workspace failed to build or run" } else {
-            $failed | each {|name| fail test $name "failed" } | math sum
+            $failed | each {|name| fail test $name "failed" } | append 0 | math sum
         }
     }
     for test in $tests {
@@ -156,7 +156,7 @@ def step_markers [current: string] {
                 fail markers $place $"temporary\(($temporary.0.name)\) is removed at ($row.0.phase)"
             } else { 0 }
         }
-    } | math sum
+    } | append 0 | math sum
 }
 
 def step_tools [] {
@@ -167,7 +167,7 @@ def step_tools [] {
         let result = command_run ...$probe.command
         let found = ($result.stdout + $result.stderr) | parse --regex $probe.pattern | get --optional 0.capture0 | default "none"
         if $found == $tool.version { 0 } else { fail tools $tool.name $"($found) found, ($tool.version) required" }
-    } | math sum
+    } | append 0 | math sum
 }
 
 def days_remaining [header: record] {

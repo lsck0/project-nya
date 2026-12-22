@@ -134,7 +134,7 @@ Each week's command is listed here; week 1's from the start, each later one adde
   on instruction counts; wall-time clauses run only in `./ci nightly` on the reference machine, at each gate,
   PROJECT_SPEC, Development.
 - The five honesty rules of PROJECT_SPEC, Development, hold for every change, and `./ci` checks them.
-- Parallel work: at most 3 agents or heavy processes at once. The interpreter and the lowering are written by separate
+- Parallel work: agents unbounded, each heavy build or test through `fence`. The interpreter and the lowering are written by separate
   agents, each briefed with the requirement ids, their text and the opcode table, never the other's code.
 
 ## Machine

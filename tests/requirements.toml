@@ -6,3 +6,47 @@
 #     { test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" },
 #     { test = "tests/diagnostics.rs::r145_every_code_has_golden", phase = "P2" },
 # ]
+
+[R-010]
+tests = [{ test = "tests/cli/commands.rs::r010_version_prints_commit_and_dirty_flag", phase = "P0" }]
+
+[R-044]
+tests = [{ test = "tests/frontend/check.rs::r044_integer_conversion_between_integer_types_checks", phase = "P0" }]
+
+[R-057]
+tests = [{ test = "tests/frontend/check.rs::r057_scalar_c_import_calls_check", phase = "P0" }]
+
+[R-106]
+tests = [
+    { test = "tests/determinism.rs::r106_hello_build_byte_identical_across_thread_counts", phase = "P0" },
+    { test = "tests/determinism.rs::r106_hello_run_prints_hello_at_each_thread_count", phase = "P0" },
+    { test = "tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count", phase = "P0" },
+    { test = "tests/frontend/check.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer", phase = "P0" },
+]
+
+[R-145]
+tests = [{ test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" }]
+
+[R-337]
+tests = [
+    { test = "tests/cli/commands.rs::r337_declared_commands_exit_2_until_their_phase", phase = "P0" },
+    { test = "tests/cli/commands.rs::r337_usage_errors_exit_2", phase = "P0" },
+    { test = "tests/cli/commands.rs::r337_compiler_fault_exits_4_with_crash_report", phase = "P0" },
+]
+
+[R-378]
+tests = [
+    { test = "tests/checklist.rs::r378_checklist_passes_over_every_crate", phase = "P0" },
+    { test = "tests/checklist.rs::r378_bench_check_fails_planted_regression", phase = "P0" },
+    { test = "tests/checklist.rs::r378_budgets_name_reference_machine_and_tools", phase = "P0" },
+    { test = "tests/determinism.rs::r378_trace_sequence_equal_for_one_seed", phase = "P0" },
+    { test = "tests/determinism.rs::r378_trace_sequence_equal_for_1000_seeds", phase = "P0" },
+    { test = "tests/determinism.rs::r378_job_graph_one_result_under_100_schedules", phase = "P0" },
+    { test = "tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic", phase = "P0" },
+]
+
+[R-401]
+tests = [
+    { test = "tests/frontend/lang.rs::r401_language_item_mirror_equals_oracle", phase = "P0" },
+    { test = "tests/frontend/lang.rs::r401_lang_items_found_by_mark_and_only_in_std", phase = "P0" },
+]

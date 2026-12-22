@@ -1,0 +1,26 @@
+# The budgets per stage and component, PROJECT_SPEC, Development: a regression fails ./ci.
+
+[gate.P0]
+cpu_hours = 2
+
+[gate.P0.tests]
+"tests/frontend/check.rs::r106_string_literal_is_utf8_with_escapes_and_alone_takes_a_pointer" = "5ca2df48e89ab5f5788db0443dfb83f8"
+"tests/determinism.rs::r106_literal_has_a_zero_byte_after_its_count" = "e9830e9a70493cba714c000ecba95d86"
+"tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic" = "3b02720b7d432ea8a9bb65788d1796ac"
+"tests/frontend/lang.rs::r401_language_item_mirror_equals_oracle" = "0dab5e4921d0718b72a9c7abd710fcff"
+"tests/frontend/lang.rs::r401_lang_items_found_by_mark_and_only_in_std" = "bba793af4d3560026b652d5766f23ecd"
+"tests/frontend/check.rs::r057_scalar_c_import_calls_check" = "7d38d9247e0d2b70bbe8f4367b7a406e"
+"tests/frontend/check.rs::r044_integer_conversion_between_integer_types_checks" = "183869327f54fe75882880630cb34062"
+"tests/diagnostics.rs::r145_runner_reads_every_golden" = "7dcf01353a1ebe89ad9b5f7663dcbc28"
+"tests/determinism.rs::r378_trace_sequence_equal_for_one_seed" = "9a3cc60f6b4e7d0bedfb64e8c2468064"
+"tests/determinism.rs::r378_trace_sequence_equal_for_1000_seeds" = "014aa26199f833d1601d456766a6e3e2"
+"tests/determinism.rs::r378_job_graph_one_result_under_100_schedules" = "4fc44b15ec74cef6862934f6199277c3"
+"tests/determinism.rs::r106_hello_run_prints_hello_at_each_thread_count" = "30366cb89b3593c9d5e5bb33fed0d691"
+"tests/determinism.rs::r106_hello_build_byte_identical_across_thread_counts" = "905cb65d823633301dfc2eebd5242b9b"
+"tests/cli/commands.rs::r337_usage_errors_exit_2" = "a06d484f104dce2c552ad7a92c363791"
+"tests/cli/commands.rs::r337_declared_commands_exit_2_until_their_phase" = "d4a869dd013d9f8ef9b3e535eb6d564e"
+"tests/cli/commands.rs::r337_compiler_fault_exits_4_with_crash_report" = "58cd57da2aa6446c7541812962846675"
+"tests/cli/commands.rs::r010_version_prints_commit_and_dirty_flag" = "83aafd043da57b4a8283f812f7a1512c"
+"tests/checklist.rs::r378_checklist_passes_over_every_crate" = "533f9017f0a2c0057f3d09a48a84300b"
+"tests/checklist.rs::r378_budgets_name_reference_machine_and_tools" = "19526eb99b17940c47c2c4a8fdcde7cb"
+"tests/checklist.rs::r378_bench_check_fails_planted_regression" = "cf7bb6df66ee5a22ee7717106dadd0c2"
