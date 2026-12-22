@@ -12,14 +12,21 @@ use gungraun_runner as _;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
+mod lines;
+
 const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 const PROJECT_SPEC_PATH: &str = "docs/PROJECT_SPEC.md";
 
 type CommandRun = fn(&[String]) -> Result<(), Failures>;
 
-const COMMANDS: &[(&str, CommandRun)] =
-    &[("bench", bench_run), ("commands", commands_print), ("hash", hash_run), ("structure", structure_run)];
+const COMMANDS: &[(&str, CommandRun)] = &[
+    ("bench", bench_run),
+    ("commands", commands_print),
+    ("hash", hash_run),
+    ("lines", lines::lines_run),
+    ("structure", structure_run),
+];
 
 // ---------------------------------------------------------------------------------------------------------- failures
 

@@ -3610,3 +3610,27 @@ confirmed it. Requirement ids point to where the rule lives now.
   no `target-cpu=native`. Measured: `release` clean in 6.87 s, after an edit 3.22 s with fat LTO against 1.90 s with
   thin; fat kept. The programs `nya` builds still link through lld 23.1.7. COMPILER_SPEC, Source layout. Reverses
   `ld.lld` as the linker of the compiler's own builds.
+
+
+- 2026-12-22, the line counter, decided by the agent under the principles of COMPILER_SPEC, Line budgets: a line is code
+  when it holds a character outside comments and whitespace, string contents included, so a line inside a multi-line
+  string counts and a line of only a comment does not; comments are `//`, `/* */` nested, and doc comments in Rust, `//`
+  and `/* */` in C and C++, `--` and `--[==[ ]==]` in Lua, `;` in query files, and strings, raw strings and character
+  literals hide them. A Rust item, associated item or foreign item is a `#[cfg(test)]` item when an outer `cfg` of it
+  holds only under `test`: `test`, an `all` with such an argument, an `any` whose arguments all are; a file whose inner
+  `cfg` is such does not count at all and needs no row, as a module declared under such a `cfg` does not. A crate root,
+  `src/lib.rs`, that no row names goes, as `build.rs` does, to the first row of `benches/budgets.toml` naming a path of
+  its crate, a crate root holding module lines and re-exports being code of the crate; any other counted file in no row,
+  or in two, fails `cargo xtask lines`, as does a file that does not parse. The rows' paths are globs, `**` any number
+  of directories and `*` any part of one name, each under a counted tree, and the rows are named `cli`, `harness`,
+  `syntax`, `formatter`, `scopes`, `type_checker`, `overload_resolution`, `expansion`, `interpreter`, `queries`,
+  `diagnostics`, `ir`, `llvm_backend`, `spirv_backend`, `linking`, `bind`, `nya_native`, `debug_info`, `debug_adapter`,
+  `hot_reload`, `language_server`, `documentation`, `generator` and `neovim`, in the table's order, each under its own
+  `[component.<name>]` header line, since that order decides where a crate root goes, a row written as a dotted or
+  quoted key failing and a header inside a comment or a value not counting. Only regular files are counted, in the tree
+  and in `HEAD` alike: a symbolic link with a counted extension or to a directory, and a nested git repository, under a
+  counted tree fail. The change's line budget diff of Development is `cargo xtask lines` printing
+  `ci: lines <component> <before> to <after> of <budget>` for each component whose count differs from `HEAD`'s, beside
+  one `lines <component> <count> of <budget>` line per component. Rejected: counting with `tokei` itself (it is no
+  pinned dependency, and over this workspace's sources it disagrees with a line-by-line reading by up to 10 lines a
+  file), leaving a crate root in no component (its lines would escape every budget).

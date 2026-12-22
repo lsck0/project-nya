@@ -51,6 +51,8 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
   per thread, at most 256 threads a session; PROJECT_SPEC, Decisions.
 - 2026-12-22, the lexer's edges, the scope line from tokens and the `lex` fuzz wrapper waiting for week 3: PROJECT_SPEC,
   Decisions.
+- 2026-12-22, the line counter: what a code line is per language, `cfg(test)` items, a crate root no row names going
+  to its crate's first row, the rows' names and globs, the diff against `HEAD`; PROJECT_SPEC, Decisions.
 
 ## Questions
 

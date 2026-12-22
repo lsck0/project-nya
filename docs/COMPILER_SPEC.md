@@ -1720,17 +1720,18 @@ and P4 sets the peak from it:
 
 The compiler stays small by rule: each component has a line budget, counted by `cargo xtask lines` as `tokei` counts
 code: no comment, doc comment or blank line, no `#[cfg(test)]` item, nothing under `tests/`, `benches/`, `fuzz/`,
-`xtask/`, `std/`, `editors/tree-sitter-nya/`, `editors/nvim/test/` or the `ci` script; Rust and C++ under `crates/`, a crate's
-`build.rs` in the first row listing a path of its crate, and Lua and query files under `editors/nvim/` count. The
-budgets are kept in `benches/budgets.toml` beside the speed budgets, one `[component.<name>]` per row below with the
-row's paths as its map from source path to component. A change that pushes a component past its budget fails CI until a
-dated decision raises it. The v1 budgets, for a Rust compiler over LLVM and its own SPIR-V writer, are the review's
-table scaled to 100k lines, less the 2.5k the type checker no longer spends on move, destroy and alias checks, plus the
-rows for the LLVM facade and `nya bind` added 2026-12-20, which raised the total to 100.5k. Moving control flow, arrays
-and slices into `std` and adding expansion raise it to 102.5k, and moving every target, shaders, bare metal and the
-debugger into v1 raises it to 110.5k. Writing the five research notes of 2026-12-20 into the spec raises it to 130k, the
-generator's typed model of 2026-12-22, R-346, to 131.5k, and its re-derivation of 2026-12-22, which added the formatter,
-Neovim and path map rows, to 143.5k and 1k. Each raise is a dated decision in Decisions.
+`xtask/`, `std/`, `editors/tree-sitter-nya/`, `editors/nvim/test/` or the `ci` script; Rust and C++ under `crates/`, a
+crate's `build.rs`, and its root `src/lib.rs` when no row names it, in the first row listing a path of its crate, and
+Lua and query files under `editors/nvim/` count. The budgets are kept in `benches/budgets.toml` beside the speed
+budgets, one `[component.<name>]` per row below with the row's paths as its map from source path to component. A change
+that pushes a component past its budget fails CI until a dated decision raises it. The v1 budgets, for a Rust compiler
+over LLVM and its own SPIR-V writer, are the review's table scaled to 100k lines, less the 2.5k the type checker no
+longer spends on move, destroy and alias checks, plus the rows for the LLVM facade and `nya bind` added 2026-12-20,
+which raised the total to 100.5k. Moving control flow, arrays and slices into `std` and adding expansion raise it to
+102.5k, and moving every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. Writing the five
+research notes of 2026-12-20 into the spec raises it to 130k, the generator's typed model of 2026-12-22, R-346, to
+131.5k, and its re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k. Each
+raise is a dated decision in Decisions.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
