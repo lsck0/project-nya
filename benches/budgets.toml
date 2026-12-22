@@ -41,7 +41,7 @@ tests = ["tests/cli/main.rs"]
 infrastructure = true
 sources = ["crates/fuzz/src/**"]
 bench = "compile_frontend::mutate"
-instructions = 862389293
+instructions = 837270076
 tests = ["tests/fuzz/main.rs"]
 
 [gate.P0]
