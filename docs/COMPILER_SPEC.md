@@ -847,7 +847,7 @@ address comparison, lowering to `compare_eq` on `ptr`, R-110. A new name is a ro
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
 | `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order` among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213, R-247, R-267, R-277 |
-| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310 |
+| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Use`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310 |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
 | GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil` and the shader builtins                     | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094 |
@@ -1218,6 +1218,27 @@ recursion, registry callbacks, `@c_import`, pointers except to bound resources, 
 parameters with `@gpu` marks. The backend emits `OpName` and `OpMemberName` for every type, field and variable it
 knows, so naga's WGSL keeps nya's names instead of `type_3` and `global_1`.
 
+A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation
+of SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:
+
+| SPIR-V instruction, and the nya operation lowering to it               | bound                                                    |
+|------------------------------------------------------------------------|----------------------------------------------------------|
+| `OpFAdd`, `OpFSub`, `OpFMul`, `OpFConvert`: `+`, `-`, `*`, conversions | correctly rounded                                        |
+| `OpFDiv`: `/`                                                          | 2.5 ULP for a divisor of magnitude in 2^-126 to 2^126    |
+| `Fma`                                                                  | inherited from `OpFMul` then `OpFAdd`                    |
+| `InverseSqrt`                                                          | 2 ULP                                                    |
+| `Sqrt`: `math.sqrt`                                                    | inherited from `1.0 / InverseSqrt(x)`                    |
+| `Exp`, `Exp2`                                                          | 3 + 2 * \|x\| ULP                                        |
+| `Log`, `Log2`                                                          | 3 ULP outside 0.5 to 2.0, absolute error 2^-21 inside it |
+| `Pow`                                                                  | inherited from `Exp2(y * Log2(x))`                       |
+| `Sin`, `Cos`: `math.sin`, `math.cos`                                   | absolute error 2^-11 over -pi to pi                      |
+| `Tan`: `math.tan`                                                      | inherited from `Sin(x) / Cos(x)`                         |
+| `Dot`, `Length`, `Normalize`, `Cross`                                  | inherited from the instructions they are written in      |
+
+An operation `std/math` writes in nya over these instructions takes the bound they give. A device that preserves
+denormals gives the CPU run's bits for the correctly rounded rows, R-090; the golden document has no device, so
+`tests/shaders.rs` holds these comparisons.
+
 SPIR-V is the one format the compiler writes, R-094. Direct3D formats come from SDL_shadercross, vendored and
 statically linked into `nya`, and WGSL from the `naga` crate, both reached from `std/gpu` as compiler intrinsics. Users
 install nothing. No v1 os runs Metal, so there is no MSL output and no `gpu.msl`; SPIRV-Cross is never an output path
@@ -1318,12 +1339,15 @@ at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot
 - [ ] **R-352** The compiler side of R-018's revisions, whose events and messages LANGUAGE_SPEC.md states: every save
       that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
       each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch`
-      event's fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads.
-      A deleted function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant
+      event's fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads. A
+      deleted function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant
       data stays mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and
       trace frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC
       registers per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite,
       but crash reports, trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10.
+      The event is `{"nya":1,"event":"watch","kind":"applied","revision":15,"running":14,"symbols":[...],"ms":3}`, each
+      symbol an object of `name`, `file` and `line`, with `caller`, `field` or `thread` where a rule of R-018 names one,
+      and the human line of R-336 renders from it; fixtures compare the JSON.
 - [ ] **R-353** The agent's socket is owner-only: a Unix socket under `out/` with mode 0600, on Windows a named pipe
       with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
       connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
@@ -1996,8 +2020,9 @@ build-dependency of `crates/fuzz`, whose `build.rs` runs the pinned `tree-sitter
 for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; SDL_shadercross with the SPIRV-Cross it builds on, vendored in C
 and C++ and statically linked; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner` 0.20.1, for benchmarks;
 `libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind `--cfg shuttle`;
-`serde_json` 1.0.157 for JSON output; and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git
-client over TLS, so cloning needs no system git or OpenSSL. `gix` takes `default-features = false` and
+`serde_json` 1.0.157 for JSON output; `regex` 1.13.2, the version the tree already holds, for the golden runner's `~ `
+pattern lines, a dev-dependency of `nya-tests` alone; and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286:
+a pure-Rust git client over TLS, so cloning needs no system git or OpenSSL. `gix` takes `default-features = false` and
 `blocking-http-transport-reqwest-rust-tls`, `sha1` and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the
 faster of its two and the one it maintains first, at about 15 s of a cold build of `nya` and none after. Certificates
 come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of
@@ -2184,7 +2209,7 @@ const main := fn(builder: *mut build.Builder) {
 @check
 const layering_check := fn(program: *meta.Program) -> Slice(*meta.Diagnostic) {
     return meta.imports(program)
-        |> iter.filter(fn(edge) layer_index(edge.target) > layer_index(edge.source))
+        |> iter.filter(fn(edge) layer_index(edge.target.path) > layer_index(edge.source.path))
         |> iter.map(fn(edge) meta.Diagnostic.error(edge.location, "import of a higher layer"))
         |> iter.collect(meta.arena());
 };
