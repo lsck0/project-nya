@@ -777,10 +777,9 @@ pub struct SeededTest {
 }
 
 impl SeededTest {
-    /// A seeded test of `seeds_full` seeds; a test written after the nightly mode's removal names no nightly budget,
-    /// and the field it leaves, run by no mode, takes the full one.
+    /// A seeded test of `seeds_full` seeds.
     pub const fn new(target: &'static str, name: &'static str, seeds_full: u64) -> Self {
-        Self { target, name, seeds_full, seeds_nightly: seeds_full }
+        Self { target, name, seeds_full }
     }
 }
 

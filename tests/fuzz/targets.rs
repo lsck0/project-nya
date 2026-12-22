@@ -8,8 +8,7 @@ use fuzz::model::first_light_case;
 use fuzz::targets::Plant;
 use fuzz::targets::{OverloadVerdict, Resolution};
 use harness::crash::NotSupported;
-use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, ci_budget, seeded_run, seeds_pick,
-};
+use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, ci_budget, seeded_run, seeds_pick};
 
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const PARSE_DIFFERENTIAL_SEED: Seed = Seed(0x7061_7273);
