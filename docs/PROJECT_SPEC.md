@@ -1132,8 +1132,10 @@ Red on the parent, `cargo xtask parent`, runs in a worktree at `target/parent`, 
 it as a regression. A test is added when no test of the parent in its target has the last segment of its name and none
 has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test the change adds
 under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over the parent's tree,
-and one that passes there is reported as vacuous, `ci: vacuous <test>`, without failing the run; a unit test inside a
-source file changes with its code and has no parent to run against. `./ci fast` checks the fast tier's tests, `./ci
+and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`, when the change also
+touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of
+tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file changes with its code
+and has no parent to run against. `./ci fast` checks the fast tier's tests, `./ci
 full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask
 trace`: every id `tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a
 `#[test]` function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds
@@ -1262,7 +1264,9 @@ Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each ch
   worktree the red-on-parent check builds. A phase writes all its gate tests in that commit, P0's hello at 1, 2 and the
   host's thread count of week 4 among them.
 - A change adding a test for a fix or feature runs that test against the parent commit; one that passes there is
-  reported as vacuous.
+  vacuous, and fails the run when the change also touches sources outside `tests/`, a fix or feature whose test never
+  failed, while a change of tests alone, a test tier or a characterization test over code that already works, has it
+  reported.
 - `cargo-mutants` runs in `./ci full` over the checker, resolver, expansion and lowering from P2; each crate's surviving
   mutant share is a budget in `benches/budgets.toml` and may not rise.
 - `tests/requirements.toml` maps each R-id to the tests that hold it; a tick, `- [x]`, is valid only when every listed
@@ -4428,3 +4432,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   file-scope binding of a prelude name a shadowing error, so the old decoy was 1 error by the language. Reverses the
   frozen text of that one gate test. Rejected: exempting `String` or every `@lang` item from R-258's shadowing rule
   (reverses R-258 for a name every file sees), dropping `String` from the prelude (contradicts R-258 and R-107).
+
+- 2026-12-22, vacuous tests, by the designer: `./ci` fails a change that adds a vacuous test, one passing on the parent,
+  only when the change also touches sources outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or
+  `editors/`, the code a test exercises; a change of tests alone keeps the report `ci: vacuous <test>`. `cargo xtask
+  parent` reads the paths the change touches against the parent, tracked and untracked, and honesty rule 2 of
+  Development says so. Reverses honesty rule 2's report-only reading of week 1, under which a fix or feature whose test
+  never failed passed. Rejected: keeping the report alone (a fix with a test that never failed passes), failing every
+  vacuous test (a test tier, a property test over the lexer or a characterization test before a refactor would turn red
+  over code that already works).

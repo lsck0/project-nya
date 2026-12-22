@@ -2,9 +2,10 @@
 //! holds the change, else `HEAD^`; it is checked out in a worktree under `target/` and built with the trunk's
 //! `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed test of the current phase that fails on the change
 //! and passes on the parent is a regression. A test the change adds under `tests/` runs against the parent's code,
-//! the change's `tests/` and test targets laid over the parent's tree, and one that passes there is reported as
-//! vacuous, `ci: vacuous <test>`, without failing the run; a unit test inside a source file changes with its code, so
-//! it has no parent to run against. `./ci fast` checks the tests outside the full tier on the development build, `./ci
+//! the change's `tests/` and test targets laid over the parent's tree, and one that passes there is vacuous: it fails
+//! the run when the change also touches a source outside `tests/`, a fix or feature whose test never failed, and is
+//! reported, `ci: vacuous <test>`, when the change touches only tests; a unit test inside a source file changes with
+//! its code, so it has no parent to run against. `./ci fast` checks the tests outside the full tier on the development build, `./ci
 //! full` every test, the full tier's in release against the parent's own release `nya`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +24,9 @@ const PARENT_BIN_PATH: &str = "target/parent-bin/nya";
 const NYA_MAIN_PATH: &str = "crates/cli/src/main.rs";
 const TESTS_PATH: &str = "tests";
 const MANIFEST_PATH: &str = "Cargo.toml";
+/// The roots of the sources a test exercises: a change touching a file under one of them is a fix or feature, so a
+/// vacuous test it adds fails the run, honesty rule 2.
+const SOURCE_ROOTS: &[&str] = &["crates", "std", "xtask", "fuzz", "editors"];
 
 // ---------------------------------------------------------------------------------------------------- classification
 
@@ -78,24 +82,35 @@ pub fn tests_added(
         .collect()
 }
 
-/// Fails each regression, a candidate that passed on the parent, and returns the report line of each vacuous test,
-/// an added one that passed there, which honesty rule 2 reports without failing the run.
+/// Whether a changed path lies under a source root, outside `tests/`.
+pub fn sources_changed(paths: &[String]) -> bool {
+    paths.iter().any(|path| SOURCE_ROOTS.iter().any(|root| Path::new(path).starts_with(root)))
+}
+
+/// Fails each regression, a candidate that passed on the parent, and each vacuous test, an added one that passed
+/// there, when the change touches sources; a change of tests alone gets the report line of each vacuous test, which
+/// honesty rule 2 prints without failing the run.
 pub fn verdicts_push(
     parent: &str,
     regressions: &[(String, TestFunction)],
     regressions_passed: &BTreeSet<TestFunction>,
     added: &[TestFunction],
     added_passed: &BTreeSet<TestFunction>,
+    sources_changed: bool,
     failures: &mut Failures,
 ) -> Vec<String> {
     for (id, _) in regressions.iter().filter(|(_, test)| regressions_passed.contains(test)) {
         failures.push("parent", id, format!("passes on the parent {parent} and fails on the change"));
     }
-    added
-        .iter()
-        .filter(|test| added_passed.contains(test))
-        .map(|test| format!("ci: vacuous {test} passes on the parent {parent}"))
-        .collect()
+    let vacuous = added.iter().filter(|test| added_passed.contains(test));
+    if sources_changed {
+        for test in vacuous {
+            let message = format!("is vacuous, passing on the parent {parent}, and the change touches sources");
+            failures.push("parent", test, message);
+        }
+        return Vec::new();
+    }
+    vacuous.map(|test| format!("ci: vacuous {test} passes on the parent {parent}")).collect()
 }
 
 /// The names `cargo test` reported as `ok` in its output.
@@ -141,6 +156,13 @@ fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, Stri
     let listing = git(&["ls-tree", "-r", "--name-only", "-z", parent, "--", TESTS_PATH], root)?;
     let paths: Vec<String> = listing.split('\0').filter(|path| !path.is_empty()).map(str::to_owned).collect();
     Ok(tests_found(&targets, &rust_files(&paths, show)))
+}
+
+/// The paths the change touches against the parent: tracked files that differ from it and untracked ones.
+fn changed_paths(root: &Path, parent: &str) -> Result<Vec<String>, Failures> {
+    let tracked = git(&["diff", "--name-only", "-z", parent], root)?;
+    let untracked = git(&["ls-files", "--others", "--exclude-standard", "-z"], root)?;
+    Ok(tracked.split('\0').chain(untracked.split('\0')).filter(|path| !path.is_empty()).map(str::to_owned).collect())
 }
 
 /// Checks the parent out at `target/parent` of the root, adding the worktree or resetting the one there.
@@ -302,11 +324,15 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
     let regressed: Vec<&TestFunction> = regressions.iter().map(|(_, test)| test).collect();
     let regressions_passed = on_parent.tests_run(&regressed, &targets)?;
     let mut added_passed = BTreeSet::new();
+    let mut sources = false;
     if !added.is_empty() {
         change_tests_overlay(root, &worktree, &paths)?;
         added_passed = on_parent.tests_run(&added.iter().collect::<Vec<_>>(), &targets)?;
+        sources = sources_changed(&changed_paths(root, &parent)?);
     }
-    for line in verdicts_push(short, &regressions, &regressions_passed, &added, &added_passed, &mut failures) {
+    let verdicts =
+        verdicts_push(short, &regressions, &regressions_passed, &added, &added_passed, sources, &mut failures);
+    for line in verdicts {
         line_print(&line);
     }
     failures.into_result()
@@ -403,20 +429,33 @@ mod tests {
             ("tests/cli/commands.rs::r010_b".to_owned(), function("cli", "commands::r010_b")),
         ];
         let added = [function("cli", "commands::fresh"), function("cli", "commands::red")];
+        let regressions_passed = BTreeSet::from([function("cli", "commands::r010_a")]);
+        let added_passed = BTreeSet::from([function("cli", "commands::fresh")]);
+        let regression =
+            "ci: FAIL parent tests/cli/commands.rs::r010_a passes on the parent abc123 and fails on the change";
         let mut failures = Failures::default();
-        let vacuous = verdicts_push(
-            "abc123",
-            &regressions,
-            &BTreeSet::from([function("cli", "commands::r010_a")]),
-            &added,
-            &BTreeSet::from([function("cli", "commands::fresh")]),
-            &mut failures,
-        );
-        assert_eq!(
-            failures.lines,
-            ["ci: FAIL parent tests/cli/commands.rs::r010_a passes on the parent abc123 and fails on the change"]
-        );
+        let vacuous =
+            verdicts_push("abc123", &regressions, &regressions_passed, &added, &added_passed, false, &mut failures);
+        assert_eq!(failures.lines, [regression]);
         assert_eq!(vacuous, ["ci: vacuous cli::commands::fresh passes on the parent abc123"]);
+        let mut failures = Failures::default();
+        let vacuous =
+            verdicts_push("abc123", &regressions, &regressions_passed, &added, &added_passed, true, &mut failures);
+        let fresh = "ci: FAIL parent cli::commands::fresh is vacuous, passing on the parent abc123, and the change touches \
+                     sources";
+        assert_eq!(failures.lines, [regression, fresh]);
+        assert!(vacuous.is_empty(), "{vacuous:?}");
+    }
+
+    #[test]
+    fn sources_changed_reads_only_paths_under_a_source_root() {
+        let paths = |list: &[&str]| list.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
+        assert!(!sources_changed(&paths(&[])));
+        assert!(!sources_changed(&paths(&["tests/lex.rs", "docs/PROJECT_SPEC.md", "TODO.md", "benches/budgets.toml"])));
+        assert!(!sources_changed(&paths(&["cratesque/lib.rs", "tests/crates/lib.rs"])));
+        for source in ["crates/frontend/src/syntax.rs", "std/io.nl", "xtask/src/parent.rs", "fuzz/Cargo.toml"] {
+            assert!(sources_changed(&paths(&["tests/lex.rs", source])), "{source}");
+        }
     }
 
     /// A scratch repository under the workspace's `target/`, removed when dropped.
