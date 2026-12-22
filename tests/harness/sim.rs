@@ -7,8 +7,8 @@ use std::sync::Arc;
 use harness::log::Level;
 use harness::sim::{
     CiMode, Clock, Console, Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, SimulatedFileSystem, ci_full, ci_mode, seeded_run, seeds_pick, splitmix64_next,
-    wall_time_clause_runs,
+    SimulatedEnvironment, SimulatedFileSystem, ci_full, ci_mode, directory_copy, seeded_run, seeds_pick,
+    splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -148,6 +148,23 @@ fn simulated_file_system_lists_directories_sorted() {
     files.remove_file(Path::new("/p/b.nl")).expect("the file is removed");
     assert!(!files.exists(Path::new("/p/b.nl")));
     assert_eq!(files.remove_file(Path::new("/p/b.nl")).map_err(|error| error.kind()), Err(io::ErrorKind::NotFound));
+}
+
+#[test]
+fn directory_copy_copies_every_file_under_the_directory() {
+    let from = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    for (path, bytes) in [("/p/b.nl", b"b" as &[u8]), ("/p/a/x.nl", b"x"), ("/p/a/y/z.nl", b"z"), ("/q/c.nl", b"c")] {
+        from.write(Path::new(path), bytes).expect("the write succeeds");
+    }
+    let to = SimulatedFileSystem::new(Seed(1), Faults::NONE);
+    directory_copy(&from, Path::new("/p"), &to, Path::new("/t")).expect("the copy succeeds");
+    assert_eq!(to.read_dir(Path::new("/t")).expect("/t lists"), [PathBuf::from("/t/a"), PathBuf::from("/t/b.nl")]);
+    assert_eq!(to.read(Path::new("/t/b.nl")).expect("b reads"), b"b");
+    assert_eq!(to.read(Path::new("/t/a/x.nl")).expect("x reads"), b"x");
+    assert_eq!(to.read(Path::new("/t/a/y/z.nl")).expect("z reads"), b"z");
+    assert!(!to.exists(Path::new("/t/c.nl")), "a file outside the directory is not copied");
+    let missing = directory_copy(&from, Path::new("/r"), &to, Path::new("/t")).map_err(|error| error.kind());
+    assert_eq!(missing, Err(io::ErrorKind::NotFound));
 }
 
 #[test]

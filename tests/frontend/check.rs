@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
+use harness::sim::{Faults, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment, directory_copy};
 
 pub const STD_PATH: &str = "/toolchain/std";
 const STD_SOURCE_DIRECTORY: &str = "std";
@@ -14,12 +14,13 @@ pub fn platform_with_std(seed: Seed) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
-    let files = RealFileSystem::new();
-    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
-        let name = path.file_name().expect("a std file has a name");
-        let bytes = files.read(&path).expect("a std file reads");
-        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
-    }
+    directory_copy(
+        &RealFileSystem::new(),
+        Path::new(STD_SOURCE_DIRECTORY),
+        platform.files.as_ref(),
+        Path::new(STD_PATH),
+    )
+    .expect("std/ copies onto the simulated file system");
     platform
 }
 

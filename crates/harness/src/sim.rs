@@ -132,6 +132,24 @@ pub trait FileSystem: Send + Sync {
     fn fault_points_reseed(&self, _seed: Seed) {}
 }
 
+/// Copies every file under `from_directory` of `from` to the same relative path under `to_directory` of `to`, an
+/// entry that does not read as a file listed as a directory.
+pub fn directory_copy(
+    from: &dyn FileSystem,
+    from_directory: &Path,
+    to: &dyn FileSystem,
+    to_directory: &Path,
+) -> io::Result<()> {
+    for path in from.read_dir(from_directory)? {
+        let Some(name) = path.file_name() else { continue };
+        match from.read(&path) {
+            Ok(bytes) => to.write(&to_directory.join(name), &bytes)?,
+            Err(_) => directory_copy(from, &path, to, &to_directory.join(name))?,
+        }
+    }
+    Ok(())
+}
+
 /// Monotonic time in nanoseconds since the clock's creation.
 pub trait Clock: Send + Sync {
     fn now_ns(&self) -> u64;
