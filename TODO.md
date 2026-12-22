@@ -18,6 +18,12 @@ ratchet, `cargo xtask structure`, and every row of `budgets.toml` measured. `./c
 `r378_bench_check_fails_planted_regression` and `r378_budgets_name_reference_machine_and_tools` pass, the other 10
 listed gate tests are `ci: open`. R-010 and R-337 stay unticked: P0 closes only part of each.
 
+Week 1's command, `cargo test --test determinism --test checklist -- --skip hello`, passes all but the tests that need
+weeks 2 to 4: `r378_checklist_passes_over_every_crate` fails only on the missing `parse`, `load`, `check` and `codegen`
+stage rows, and `r106_literal_has_a_zero_byte_after_its_count` needs `nya run`, week 4. Checked by hand: `nya version`,
+`nya check` on a file without a scope line prints `N0001` and exits 1, `-compiler_trace out/trace.json` writes balanced
+Chrome trace JSON, `-compiler_fault lex` exits 4 with a crash report and its replay line.
+
 ## Next
 
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
@@ -47,7 +53,6 @@ listed gate tests are `ci: open`. R-010 and R-337 stay unticked: P0 closes only 
 
 ## Last stop
 
-2026-12-22: landed the CLI, `crates/fuzz` with `watched_run`, and the benches with the bench gate on `master`, each as
-one commit. Integration moved the `command_parse` bench onto the landed `cli::commands::parse`, and the `mutate` bench
-onto `Mutator` and the lex target; the first `./ci` wrote the driver's and the generator's budgets. Next is
-`tests/checklist.rs`.
+2026-12-22: ran week 1's command; the checklist named `crates/cli/build.rs` in no row, so the driver row now lists it.
+`./ci` passes with 10 listed gate tests `ci: open`. `r145_runner_reads_every_golden` is open only for want of
+`tests/diagnostics/N0001.nl` and its blessed `.expected`, which can land now. Next is the dotfiles request of week 1.
