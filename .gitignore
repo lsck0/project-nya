@@ -5,3 +5,4 @@ editors/nvim/parser/
 fuzz/corpus/
 fuzz/artifacts/
 fuzz/coverage/
+editors/tree-sitter-nya/src/

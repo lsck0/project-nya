@@ -1,0 +1,361 @@
+================================================================================
+switch with patterns and guards
+================================================================================
+
+scope t;
+const f := fn() {
+    switch shape {
+        case .circle(r) if r > 0 { area(r); }
+        case .square, .rect { other(); }
+        case _ {}
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (switch_expression
+          (identifier)
+          (case_arm
+            (call_expression
+              (implicit_member
+                (identifier))
+              (arguments
+                (identifier)))
+            (operator_chain
+              (identifier)
+              (operator)
+              (number))
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments
+                    (identifier))))))
+          (case_arm
+            (implicit_member
+              (identifier))
+            (implicit_member
+              (identifier))
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments)))))
+          (case_arm
+            (identifier)
+            (block)))))))
+
+================================================================================
+loop with a label and limit
+================================================================================
+
+scope t;
+const f := fn() {
+    loop:spin limit iterations 10 {
+        break spin 1;
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (loop_expression
+          (label
+            (identifier))
+          (limit_clause
+            (limit_entry
+              (identifier)
+              (number)))
+          (block
+            (break_statement
+              (identifier)
+              (number))))))))
+
+================================================================================
+labeled block
+================================================================================
+
+scope t;
+const f := fn() {
+    let v := block:found {
+        break found 3;
+    };
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (let_declaration
+          (identifier)
+          (labeled_block
+            (label
+              (identifier))
+            (block
+              (break_statement
+                (identifier)
+                (number)))))))))
+
+================================================================================
+return, break and continue
+================================================================================
+
+scope t;
+const f := fn() {
+    return;
+    return 1 + 2;
+    break;
+    continue;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (return_statement)
+        (return_statement
+          (operator_chain
+            (number)
+            (operator)
+            (number)))
+        (break_statement)
+        (continue_statement)))))
+
+================================================================================
+defer statements
+================================================================================
+
+scope t;
+const f := fn() {
+    defer close(file);
+    defer(.error) rollback();
+    defer { a(); b(); }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (defer_statement
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments
+                (identifier)))))
+        (defer_statement
+          (arguments
+            (implicit_member
+              (identifier)))
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments))))
+        (defer_statement
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))))))
+
+================================================================================
+asm block
+================================================================================
+
+scope t;
+const f := fn() {
+    asm(.x86_64)[in rcx = counter, out low: u32 = eax, inout c, clobber rdx, memory] { "rdpmc" }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (asm_expression
+          (arguments
+            (implicit_member
+              (identifier)))
+          (asm_operands
+            (asm_operand
+              (identifier)
+              (identifier))
+            (asm_operand
+              (identifier)
+              (identifier)
+              (identifier))
+            (asm_operand
+              (identifier))
+            (asm_operand
+              (identifier))
+            (asm_operand
+              (identifier)))
+          (block
+            (string)))))))
+
+================================================================================
+quote block
+================================================================================
+
+scope t;
+const m := fn() { return quote { x + 1; }; };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (return_statement
+          (quote_expression
+            (block
+              (expression_statement
+                (operator_chain
+                  (identifier)
+                  (operator)
+                  (number))))))))))
+
+================================================================================
+capture block
+================================================================================
+
+scope t;
+const f := fn() {
+    spawn([mut a, b] { a = b; });
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (expression_statement
+          (call_expression
+            (identifier)
+            (arguments
+              (capture_block
+                (captures
+                  (capture
+                    (identifier))
+                  (capture
+                    (identifier)))
+                (block
+                  (assignment
+                    (identifier)
+                    (identifier)))))))))))
+
+================================================================================
+marked block
+================================================================================
+
+scope t;
+const f := fn() {
+    @trace("step") {
+        step();
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (marked_block
+          (mark
+            (identifier)
+            (arguments
+              (string)))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))))))
+
+================================================================================
+block statement and trailing value
+================================================================================
+
+scope t;
+const f := fn() -> u32 {
+    {
+        a();
+    }
+    return { b() };
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (identifier)
+      (block
+        (block
+          (expression_statement
+            (call_expression
+              (identifier)
+              (arguments))))
+        (return_statement
+          (block
+            (call_expression
+              (identifier)
+              (arguments))))))))

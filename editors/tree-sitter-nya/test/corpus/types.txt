@@ -1,0 +1,269 @@
+================================================================================
+struct with parameters, defaults and marks
+================================================================================
+
+scope t;
+const Pair := struct(T: type) {
+    @align(8)
+    first: T;
+    second: T = 0;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (struct_type
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (field_declaration
+        (mark
+          (identifier)
+          (arguments
+            (number)))
+        (identifier)
+        (identifier))
+      (field_declaration
+        (identifier)
+        (identifier)
+        (number)))))
+
+================================================================================
+union with a tag integer
+================================================================================
+
+scope t;
+const Shape := union u8 {
+    circle: f32;
+    square: (w: f32, h: f32);
+    none;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (union_type
+      (identifier)
+      (variant_declaration
+        (identifier)
+        (identifier))
+      (variant_declaration
+        (identifier)
+        (tuple_expression
+          (tuple_field
+            (identifier)
+            (identifier))
+          (tuple_field
+            (identifier)
+            (identifier))))
+      (variant_declaration
+        (identifier)))))
+
+================================================================================
+enum, open and backed
+================================================================================
+
+scope t;
+const Direction := enum open u8 {
+    north;
+    south = 2;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (enum_type
+      (identifier)
+      (enumerator
+        (identifier))
+      (enumerator
+        (identifier)
+        (number)))))
+
+================================================================================
+distinct type
+================================================================================
+
+scope t;
+const Meters := distinct f64;
+const Id := distinct(T: type) u32;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (distinct_type
+      (identifier)))
+  (const_declaration
+    (identifier)
+    (distinct_type
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (identifier))))
+
+================================================================================
+scope literal and import
+================================================================================
+
+scope t;
+const inner := scope {
+    const a := 1;
+};
+const io := scope "std/io";
+const v := scope "std/vector"(f32);
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (scope_literal
+      (const_declaration
+        (identifier)
+        (number))))
+  (const_declaration
+    (identifier)
+    (import_expression
+      (string)))
+  (const_declaration
+    (identifier)
+    (call_expression
+      (import_expression
+        (string))
+      (arguments
+        (identifier)))))
+
+================================================================================
+scope as a type
+================================================================================
+
+scope t;
+const f := fn(s: scope) {};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (scope_type)))
+      (block))))
+
+================================================================================
+function types and braceless bodies
+================================================================================
+
+scope t;
+const Callback := fn(i32) -> i32;
+const by_id := fn(hit) hit.id;
+const above := fn[threshold](entity) entity.health > threshold;
+const named := fn(x: i32) -> result: i32 { return x; };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)))
+      (identifier)))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)))
+      (member_expression
+        (identifier)
+        (identifier))))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (captures
+        (capture
+          (identifier)))
+      (parameters
+        (parameter
+          (identifier)))
+      (operator_chain
+        (member_expression
+          (identifier)
+          (identifier))
+        (operator)
+        (identifier))))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (identifier)
+      (identifier)
+      (block
+        (return_statement
+          (identifier))))))
+
+================================================================================
+function with captures and defaults
+================================================================================
+
+scope t;
+const make := fn() {
+    let g := fn[mut count](step: u32 = 1) { count += step; };
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (let_declaration
+          (identifier)
+          (function_literal
+            (captures
+              (capture
+                (identifier)))
+            (parameters
+              (parameter
+                (identifier)
+                (identifier)
+                (number)))
+            (block
+              (assignment
+                (identifier)
+                (identifier)))))))))

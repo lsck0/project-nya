@@ -175,6 +175,8 @@ crates/
     runner.rs               the runner per target: qemu-user, qemu-system, Wine, adb, a headless browser, R-287
     bin/nya-sim.rs          the simulation driver, behind the `simulation` feature
   fuzz/
+    build.rs                behind `tree_sitter`, the pinned `tree-sitter generate` and `cc`'s compile of the
+                            grammar's `parser.c`, R-007
     src/generate.rs         seeded program generator for property tests
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
@@ -197,7 +199,10 @@ games/
   gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
 editors/                    editor support
   tree-sitter-nya/          the grammar, R-007
+    test/corpus/            the `tree-sitter test` corpus, one file per family of constructs
+    test/highlight/         `tree-sitter test`'s highlight assertions over the one query of R-402
   nvim/                     the Neovim plugin with all language support, loaded from the checkout, R-402
+    queries/nya/            the grammar's highlight, injection, fold and text object queries, the one copy, R-402
 vendor/                     the headers, stubs and libraries nya ships to every host, R-011, R-013, R-094
   <name>/SOURCE             each set's upstream version and licence, checked by the tests, R-302
   musl/ mingw-w64/          C headers for static linux and for windows
@@ -3730,6 +3735,53 @@ confirmed it. Requirement ids point to where the rule lives now.
   command's line only once it lands (a wrong flag would pass until then), a read failure as an environment failure, exit
   3 (Failure modes 8 and R-380 make it a diagnostic), faults on every simulated read (the 1000-seed trace test could
   never read its own trace), a summary line on every run (`nya version` would print two lines).
+
+- 2026-12-22, the tree-sitter grammar's edges, decided by the agent under the principles of R-007, R-122, R-195, R-257,
+  R-262 and R-270, the grammar accepting what the hand parser reads before the fold and judging nothing a later stage
+  judges: the scope line is optional and stands only first, since a `.nc` data file has none and a missing one is the
+  parser's `N0001`. The marks right after the scope line named `single` or `override_syntax`, the two R-073 places after
+  it, are the scope's, children of the file beside the scope line, so `scope job;` and `@single` alone parse; any other
+  mark there, `@c_import(...)`, and every mark after a declaration is the next declaration's, whose misplaced `@single`
+  is the checker's to judge. R-122's reserved words, `limit` among them, are the grammar's global `reserved` set, so
+  none is ever a name, and the empty `member` set lets any word be a field name after `.`, R-257, in a member and an
+  implicit member. A mark's `@` and its first name are one token, and each later name touches its `.`, so `@ inline`,
+  `@ single` and `@gpu. layout` are error nodes as in the parser, and any word may follow the `@`, `@not`, R-073; the
+  scope's two marks are the strings `@single` and `@override_syntax`, which a longer name, as `@singleton`, outlexes
+  into a declaration's mark. The flat summary `tree_sitter_parse` gives the parser differential starts a mark's name
+  after its `@`, so it compares with the parser's `@` and name tokens. `else` and `in` are the reserved words a form
+  takes as words. A symbol run is one `operator` node over the symbol characters, `$` joining between two as in `<$>`,
+  R-192, `:` leading before a symbol character and `..` taking dots; a lone `=` is never one. A form opens at a leading
+  name only where a statement or a whole value starts, and at a reserved one, `if`, `for`, `while`, `unroll`, `tail` and
+  `with`, `std/core`'s form of R-267 as in `with context.clock = &mut simulated {`; inside a form only R-270's list
+  nests, `if`, `for`, `while`, `unroll` and `tail` as a form taking the rest of the outer one, so `else if` nests, and
+  `switch` and `loop` as themselves, so `} else switch x {` holds a `switch_expression`. A name after a block continues
+  the form when it stands on the closing `}`'s line, its token taking the blanks before it, so `let x := if a { 1 } else
+  { 2 };` reads `else` as the form's and never a `let ... else`; such a `word` node's range therefore starts at the
+  first blank after the `}`, and the flat summary starts it at its first non-blank byte, so it compares with the hand
+  parser's word. The highlight query captures a form's reserved words, and `else` and `in` after a block by their text,
+  and leaves every other word of a form to semantic tokens, R-007. Type parameters touch their keyword,
+  `struct(T: type)`, as a mark's arguments touch the mark, `@align(8)`, and `defer`'s condition `defer`,
+  `defer(.error)`, so `distinct (A, B)` keeps a tuple as its base. The grammar declares no `links` and no loader yet:
+  `crates/fuzz`'s `build.rs` generates and compiles `parser.c` behind the `tree_sitter` feature, regenerating when
+  `src/` is missing, older than `grammar.js` or stamped by another CLI version than the pin, which it reads from the
+  `tree_sitter = "..."` line under `[tools]` of `benches/budgets.toml` by hand, since `toml` is no dependency of
+  `crates/fuzz`; it reruns only when `grammar.js`, the CLI's binary or `PATH` changes, never on the `src/` it writes
+  itself, so a generate does not recompile `parser.c` on the next build. The `tree-sitter` crate joins `crates/fuzz`
+  with the loader the question in `TODO.md` settles.
+  `tests/properties.rs::grammar_passes_its_corpus_and_highlight_assertions` runs the pinned CLI's `generate` and `test`
+  over a copy of the grammar, its corpus and its highlight query under the test's `CARGO_TARGET_TMPDIR`, so it never
+  writes the checkout; it is week 2's test of the grammar's own corpus and listed under no requirement, R-007's clauses
+  being P1a's r007 gate tests, which parse every source file. Measured
+  2026-12-22: CLI 0.26.9 generates `src/parser.c` at ABI 15, its `LANGUAGE_VERSION`, and the `tree-sitter` 0.27.3
+  runtime, `LANGUAGE_VERSION` 15 and `MIN_COMPATIBLE_LANGUAGE_VERSION` 13, loads it: a scratch crate outside the
+  repository, depending on `tree-sitter` 0.27.3 and `cc` 1.15.0, compiled that `parser.c`, took `Parser::set_language`
+  without an error, read the language's ABI as 15, and parsed `examples/hello/main.nl` without an error node, so the pin
+  holds, COMPILER_SPEC, Dependencies. Rejected: a required scope line (every `.nc` file an error node), keywords kept
+  contextual (`let if := 3;` would parse), `$` as its own token in a run (R-192 names `<$>`), a mark's name as its own
+  token after the `@` (a token after `@` can either touch it or be told apart from the scope's marks by its name through
+  the keyword table, never both, so `@ name` would parse where the parser rejects it). What the grammar's tokens cannot
+  read without looking past their end, `/` before `//` in a run and a reserved word after a block, and whether R-270's
+  `while count < limit {}` keeps `limit` a name, are questions in `TODO.md`.
 
 - 2026-12-22, the bench gate's edges, decided by the agent under the principles of COMPILER_SPEC, Benchmarks and
   budgets, and of Development: `benches/compile_frontend_ir.rs` lifts `disallowed-methods` and `disallowed-macros` by

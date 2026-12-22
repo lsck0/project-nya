@@ -1,0 +1,327 @@
+================================================================================
+flat operator chain
+================================================================================
+
+scope t;
+const a := 1 + 2 * 3 - 4 / 5 % 6;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (number)
+      (operator)
+      (number)
+      (operator)
+      (number)
+      (operator)
+      (number)
+      (operator)
+      (number)
+      (operator)
+      (number))))
+
+================================================================================
+symbol runs and word operators
+================================================================================
+
+scope t;
+const a := x <$> y |> f and not b or c is .some(_) and i in list;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (identifier)
+      (operator)
+      (identifier)
+      (operator)
+      (identifier)
+      (word_operator)
+      (word_operator)
+      (identifier)
+      (word_operator)
+      (identifier)
+      (word_operator)
+      (call_expression
+        (implicit_member
+          (identifier))
+        (arguments
+          (identifier)))
+      (word_operator)
+      (identifier)
+      (word_operator)
+      (identifier))))
+
+================================================================================
+prefix and postfix operators
+================================================================================
+
+scope t;
+const a := -x! + &mut y;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (operator)
+      (identifier)
+      (operator)
+      (operator)
+      (operator)
+      (identifier))))
+
+================================================================================
+range operators
+================================================================================
+
+scope t;
+const a := xs[..];
+const b := xs[1..];
+const c := ..=n;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (index_expression
+      (identifier)
+      (operator_chain
+        (operator))))
+  (const_declaration
+    (identifier)
+    (index_expression
+      (identifier)
+      (operator_chain
+        (number)
+        (operator))))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (operator)
+      (identifier))))
+
+================================================================================
+colon operator run
+================================================================================
+
+scope t;
+const a := x :> y;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (identifier)
+      (operator)
+      (identifier))))
+
+================================================================================
+attached operator
+================================================================================
+
+scope t;
+const a := Kilometers.(12);
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (attached_operator
+      (identifier)
+      (parenthesized_expression
+        (number)))))
+
+================================================================================
+operator names
+================================================================================
+
+scope t;
+const plus := (_ + _);
+const for_loop := (for _ in _ {_});
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (parenthesized_expression
+      (operator_chain
+        (identifier)
+        (operator)
+        (identifier))))
+  (const_declaration
+    (identifier)
+    (parenthesized_expression
+      (form
+        (identifier)
+        (word)
+        (identifier)
+        (block
+          (identifier))))))
+
+================================================================================
+calls, indexing and members
+================================================================================
+
+scope t;
+const a := io.print_line(xs[0], f(1)(2));
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (call_expression
+      (member_expression
+        (identifier)
+        (identifier))
+      (arguments
+        (index_expression
+          (identifier)
+          (number))
+        (call_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (number)))
+          (arguments
+            (number)))))))
+
+================================================================================
+assignment statements
+================================================================================
+
+scope t;
+const f := fn() {
+    x = 1;
+    y += 2;
+    z <<= 3;
+    a.b[c] = d;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (assignment
+          (identifier)
+          (number))
+        (assignment
+          (identifier)
+          (number))
+        (assignment
+          (identifier)
+          (number))
+        (assignment
+          (index_expression
+            (member_expression
+              (identifier)
+              (identifier))
+            (identifier))
+          (identifier))))))
+
+================================================================================
+comment between operators
+================================================================================
+
+scope t;
+const a := 1 // one
+    + 2;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (number)
+      (comment)
+      (operator)
+      (number))))
+
+================================================================================
+keywords as field names
+================================================================================
+
+scope t;
+const a := game.last.or(now).limit.struct;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (member_expression
+      (member_expression
+        (call_expression
+          (member_expression
+            (member_expression
+              (identifier)
+              (identifier))
+            (identifier))
+          (arguments
+            (identifier)))
+        (identifier))
+      (identifier))))
+
+================================================================================
+reserved words after a dot, in a member and an implicit member
+================================================================================
+
+scope t;
+const a := game.if.else;
+const b := .return;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (member_expression
+      (member_expression
+        (identifier)
+        (identifier))
+      (identifier)))
+  (const_declaration
+    (identifier)
+    (implicit_member
+      (identifier))))

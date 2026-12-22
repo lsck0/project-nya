@@ -5,8 +5,12 @@
       "camelcase": "Nya",
       "scope": "source.nya",
       "path": ".",
-      "file-types": ["nl"],
-      "highlights": "queries/highlights.scm"
+      "file-types": [
+        "nl",
+        "ni",
+        "nc"
+      ],
+      "highlights": "../nvim/queries/nya/highlights.scm"
     }
   ],
   "metadata": {

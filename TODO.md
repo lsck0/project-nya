@@ -57,8 +57,20 @@ Measured 2026-12-22 on the reference machine under `fence`, load average 27, 2^2
 names/s on one thread against 36.4 M for a `Mutex<HashMap>`, 333.8 M against 14.6 M on 8 threads; PROJECT_SPEC,
 Decisions.
 
+Week 2's grammar item, PROJECT_SPEC, Week 2: `editors/tree-sitter-nya/grammar.js` follows R-007, R-122 and R-262, the
+first line `scope name;` with the scope's `@single` and `@override_syntax` after it, `;` everywhere, flat chains and
+`word {block}` forms; its corpus under `test/corpus/` and its highlight assertions under `test/highlight/` pass,
+the one highlight query is `editors/nvim/queries/nya/highlights.scm`, and `crates/fuzz/build.rs` generates and
+compiles `parser.c` behind `tree_sitter`. `tests/properties.rs::grammar_passes_its_corpus_and_highlight_assertions`,
+week 2's test over a copy of the grammar, passes; R-007's gate tests landed with P1a's gate commit, and this corpus test
+stays unlisted beside them. Open: the loader and its summary, waiting on the `unsafe` question, and the lexing and
+`limit` questions.
+
 ## Next
 
+- The grammar's loader once the `unsafe` question below is settled: the `tree-sitter` crate 0.27.3 as `crates/fuzz`'s
+  dependency, `tree_sitter_parse`, and its flat summary of named node kinds and byte ranges, a form's word after a
+  block starting at its first non-blank byte, which `tests/properties.rs` compares with the hand parser's tree.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
@@ -182,6 +194,9 @@ Decisions.
   capacities), the formatter's (statements with errors kept as written, the file's blank lines at both ends kept, lists,
   pipelines, clause lines, R-262's number spellings, the reparse check) and the generator's (continue choices, replay
   modulo the bound): PROJECT_SPEC, Decisions.
+- 2026-12-22, the tree-sitter grammar's edges: an optional scope line, R-122's words as the `reserved` set with any
+  word after `.`, symbol runs with `$` between two, R-270's nesting list, an after-block word's blanks trimmed by the
+  differential's summary, touching type parameters; PROJECT_SPEC, Decisions.
 
 - 2026-12-22, the `std/meta` names P5's reflection gate reads: `meta.marks`, `meta.parameters`, `meta.result`, a
   field's `padding`, `meta.body`'s `statements` and `expressions` with `type`, `span`, `callee` and `converted_to`, a
@@ -1009,6 +1024,48 @@ Decisions.
   its connection is refused. P5's gate reads it as cold, said in the summary. Options: (a) cold, saying so; (b) an
   error, exit 3. Recommended: (a), the check's answer not depending on the server.
 
+- 2026-12-22, loading the grammar into `crates/fuzz`: COMPILER_SPEC, Dependencies, has the `tree-sitter` 0.27.3 crate
+  load the generated `parser.c`, which needs an `unsafe extern "C" { fn tree_sitter_nya() }` and the `unsafe`
+  `LanguageFn::from_raw`; `crates/fuzz` is `unsafe_code = "forbid"`, which rejects even a `safe fn` in an
+  `unsafe extern` block, and Decisions keeps every `unsafe` in `crates/nya_native`. The runtime itself loads the parser,
+  as measured in PROJECT_SPEC, Decisions, the tree-sitter grammar's edges, so the pin holds. Options: (a)
+  `crates/nya_native` gets a `tree_sitter` feature holding the one `extern` and `from_raw`, returning a safe
+  `tree_sitter::Language`, its LLVM parts behind a feature of their own so a fuzz build without the backend stays
+  without LLVM, and `crates/fuzz`'s `build.rs` moves there with it; (b) `crates/fuzz` alone allows `unsafe_code` for one
+  module, which Decisions rejected as a convention; (c) the differential reads the pinned CLI's
+  `tree-sitter parse --cst` through `Processes`, slower and no longer the crate. Recommended: (a), the one-native-crate
+  rule kept and the loader beside the other C shims. Until then `crates/fuzz`'s `build.rs` builds `parser.c` behind
+  `tree_sitter`, and `tree_sitter_parse` waits.
+- 2026-12-22, what the grammar's tokens cannot see past their end: a tree-sitter regex token has no lookahead, and
+  `src/` is generated and ignored, so no committed `scanner.c` can live there, and two rules need an external scanner
+  the specs leave out.
+  R-257 makes a symbol run one token, but a run cannot stop before a `//` comment, so `/` joins a run only before
+  another symbol character: `x +/ y` gives the operators `+` and `/`, where the hand lexer gives one `+/`, while
+  `x +// c` keeps `+` and a comment. R-270 continues a form after a block only with a name, but the after-block
+  token, taking the blanks before it so a newline ends the form, cannot leave out reserved words: `if a { b(); }
+  return 1;` on one line reads `return` as the `if` form's word, and `while a { b(); } let c := 1;` gives an error
+  node. Options: (a) an external `scanner.c` kept beside `grammar.js`, outside the ignored `src/`, which
+  `crates/fuzz`'s `build.rs`, `tests/properties.rs` and `:Nya parser` copy into `src/` before `tree-sitter generate`
+  and compile with `parser.c`; it reads a run whole up to a `//`, and the name after a block up to a newline and
+  outside the reserved list, so a word's range also starts at its first letter; COMPILER_SPEC, Dependencies, and
+  R-402 then name it; (b) two dated exceptions: the grammar splits a run before a `/` that no symbol character follows,
+  and reads a reserved word after a block on the `}`'s line as a word, the differential skipping inputs with either,
+  which `nya format` never writes. Recommended: (a), one file closing both and able to carry option (b) of the
+  `if a { b } c = 1;` question below, the differential then comparing tokens exactly. Until then the grammar does (b).
+- 2026-12-22, whether `limit` is reserved: R-122 lists it among the core's reserved words, while R-270 reads it as a
+  variable in `while count < limit {}` and makes `iterations` in `while … limit iterations 8 {` a word of the form. The
+  grammar follows R-122's text and reserves `limit`, so `const limit: u32;` is an error node in its corpus; an LR lexer
+  would take `limit` for the clause keyword wherever a clause may follow anyway, so `while count < limit {` gives an
+  error node either way. Options: (a) `limit` reserved as R-122 says, R-270's example renamed to
+  `while count < bound {}`, and `limit iterations 8` read as a limit clause in a form as in a `loop`; (b) `limit`
+  contextual as R-270 says, the grammar reading it as a name through the scanner of the question above. Recommended:
+  (a), one rule in both specs and one line in the grammar.
+- 2026-12-22, R-270's example `if a { b } c = 1;`: the text says a name after a block continues the form on the
+  closing `}`'s line, and the example, on one line, says the form ends before `c`. The grammar follows the text, since
+  its tokens cannot look past `c` for the `=`; the hand parser can do either. Options: (a) the example is written on
+  two lines, `if a { b }` and `c = 1;`; (b) a same-line name continues the form only when no `=` or compound
+  assignment follows it, which the grammar then reads through an external scanner. Recommended: (a).
+
 ## Last stop
 
 2026-12-22: landed P4's gate commit, `test(p4): add the p4 gate tests and the public api they call`: 91 tests listed
@@ -1044,6 +1101,19 @@ fuzz-smoke`. `./ci fast` and `./ci full` pass, the listed gate tests still `ci: 
 
 2026-12-22: landed week 3's `fuzz/` package: `fuzz/fuzz_targets/lex.rs` over `fuzz::targets::lex` and `cargo xtask
 fuzz-smoke`, which `./ci` now runs; `parse.rs` lands with the `parse` target's body.
+
+2026-12-22, week 2's grammar item, after review: `limit` reserved as R-122 says, its corpus case an `:error` one; a
+mark's `@` and first name one token, so `@ name` is an error node as in the parser; `crates/fuzz/build.rs` reads the
+CLI pin by hand, `toml` no longer its build-dependency, and reruns only on `grammar.js`, the CLI and `PATH`; the grammar
+test runs over a copy under `CARGO_TARGET_TMPDIR`, unlisted beside P1a's r007 gate tests; the 0.27.3 runtime's load
+of the generated parser re-measured and recorded in Decisions; 74 corpus cases and 9 highlight assertions pass.
+
+2026-12-22, week 2's grammar item: `editors/tree-sitter-nya/grammar.js` rewritten to R-007, R-122's words its
+`reserved` set, its query moved to `editors/nvim/queries/nya/highlights.scm`, a 67-case corpus under `test/corpus/`,
+`src/` ignored, `crates/fuzz/build.rs` checking the pinned CLI and generating and compiling `parser.c` behind
+`tree_sitter`, and `tests/properties.rs` running the corpus and parsing `examples/`. The loader into `crates/fuzz` and
+its summary wait on the first question above, and the lexing gaps and `limit` on the next two; the hand lexer reads
+`<$>` as three tokens where R-192 names one run, for the parser item to settle.
 
 2026-12-22: ran week 1's command; the checklist named `crates/cli/build.rs` in no row, so the driver row now lists it.
 `./ci` passes with 10 listed gate tests `ci: open`. `r145_runner_reads_every_golden` is open only for want of

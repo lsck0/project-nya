@@ -2032,8 +2032,8 @@ faster of its two and the one it maintains first, at about 15 s of a cold build 
 come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of
 `crates/fuzz` behind its `tree_sitter` feature, for the parser differential, R-007, and `crates/fuzz`'s `build.rs` runs
 the pinned `tree-sitter generate` and compiles `editors/tree-sitter-nya/src/parser.c` through `cc`, its build-dependency;
-`nya-tests` reaches the grammar through `crates/fuzz`; week 2 confirms that it loads the `src/parser.c` the
-pinned 0.26.9 CLI generates, or the pin moves by a dated decision. `toml` 1.2.3, checked on crates.io 2026-12-22, is a
+`nya-tests` reaches the grammar through `crates/fuzz`; 0.27.3 loads the pinned CLI's ABI 15 `src/parser.c`, measured
+in PROJECT_SPEC, Decisions, or the pin moves by a dated decision. `toml` 1.2.3, checked on crates.io 2026-12-22, is a
 dependency of `xtask` and a dev-dependency of `nya-tests` only, and the `sources` globs are matched by
 `xtask/src/lines.rs`'s own `**` and `*` matcher. `syn` with `full` and `visit`, over `proc-macro2`, is a dependency of
 `xtask` only, for `cargo xtask hash` and `cargo xtask structure`, pinned at the versions crates.io listed the day the

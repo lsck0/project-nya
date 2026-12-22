@@ -1,0 +1,411 @@
+================================================================================
+scope line
+================================================================================
+
+scope main;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier)))
+
+================================================================================
+scope line with parameters and a clause
+================================================================================
+
+scope vector(T: type) requires T: Number;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (identifier)))
+    (requires_clause
+      (type_requirement
+        (identifier)
+        (identifier)))))
+
+================================================================================
+scope mark alone after the scope line
+================================================================================
+
+scope job;
+@single
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (mark
+    (identifier)))
+
+================================================================================
+scope marks, then the first declaration's mark
+================================================================================
+
+scope operators;
+@single
+@override_syntax
+@inline
+const add := fn(a: u32, b: u32) -> u32 { return a; };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (mark
+    (identifier))
+  (mark
+    (identifier))
+  (const_declaration
+    (mark
+      (identifier))
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (identifier))
+        (parameter
+          (identifier)
+          (identifier)))
+      (identifier)
+      (block
+        (return_statement
+          (identifier))))))
+
+================================================================================
+a scope mark's name only as a whole word, and a scope mark's name after a declaration
+================================================================================
+
+scope job;
+@singleton
+const a := 1;
+@single
+const b := 2;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (mark
+      (identifier))
+    (identifier)
+    (number))
+  (const_declaration
+    (mark
+      (identifier))
+    (identifier)
+    (number)))
+
+================================================================================
+data file without a scope line
+================================================================================
+
+const width := 640;
+const height: u32 = 480;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (const_declaration
+    (identifier)
+    (number))
+  (const_declaration
+    (identifier)
+    (identifier)
+    (number)))
+
+================================================================================
+constant with a type and no value
+================================================================================
+
+scope t;
+const bound: u32;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (identifier)))
+
+================================================================================
+public constant with marks and tags
+================================================================================
+
+scope t;
+@inline
+#test(.{ cases = 10 })
+pub const add := fn(a: i32, b: i32) -> i32 { return a + b; };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (mark
+      (identifier))
+    (tag
+      (call_expression
+        (identifier)
+        (arguments
+          (struct_literal
+            (field_initializer
+              (identifier)
+              (number))))))
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (identifier))
+        (parameter
+          (identifier)
+          (identifier)))
+      (identifier)
+      (block
+        (return_statement
+          (operator_chain
+            (identifier)
+            (operator)
+            (identifier)))))))
+
+================================================================================
+mark with a dotted name and arguments
+================================================================================
+
+scope t;
+@c.import("stdio.h")
+const c := scope {};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (mark
+      (identifier)
+      (identifier)
+      (arguments
+        (string)))
+    (identifier)
+    (scope_literal)))
+
+================================================================================
+let declarations
+================================================================================
+
+scope t;
+const f := fn() {
+    let a := 1;
+    let mut b: u32 = 2;
+    let c: u32;
+    let .{ x, y } := point;
+    let .some(value) := option else { return; };
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (let_declaration
+          (identifier)
+          (number))
+        (let_declaration
+          (identifier)
+          (identifier)
+          (number))
+        (let_declaration
+          (identifier)
+          (identifier))
+        (let_declaration
+          (struct_literal
+            (identifier)
+            (identifier))
+          (identifier))
+        (let_declaration
+          (call_expression
+            (implicit_member
+              (identifier))
+            (arguments
+              (identifier)))
+          (identifier)
+          (block
+            (return_statement)))))))
+
+================================================================================
+requires and limit clauses
+================================================================================
+
+scope t;
+const f := fn(n: u64) -> u64 requires n > 0 limit calls 10 and iterations {
+    return n;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (identifier)
+      (requires_clause
+        (operator_chain
+          (identifier)
+          (operator)
+          (number)))
+      (limit_clause
+        (limit_entry
+          (identifier)
+          (number))
+        (limit_entry
+          (identifier)))
+      (block
+        (return_statement
+          (identifier))))))
+
+================================================================================
+type requirement chain
+================================================================================
+
+scope t;
+const g := fn(x: $T) -> T requires T: Number and T: Plain { return x; };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (dollar_identifier
+            (identifier))))
+      (identifier)
+      (requires_clause
+        (operator_chain
+          (type_requirement
+            (identifier)
+            (identifier))
+          (word_operator)
+          (type_requirement
+            (identifier)
+            (identifier))))
+      (block
+        (return_statement
+          (identifier))))))
+
+================================================================================
+doc, file and line comments
+================================================================================
+
+//! The file.
+scope t;
+
+/// The answer.
+const answer := 42; // trailing
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (file_comment)
+  (scope_line
+    (identifier))
+  (doc_comment)
+  (const_declaration
+    (identifier)
+    (number))
+  (comment))
+
+================================================================================
+reserved word as a let pattern
+:error
+================================================================================
+
+scope t;
+const f := fn() {
+    let if := 3;
+};
+
+--------------------------------------------------------------------------------
+
+================================================================================
+reserved word as a constant name
+:error
+================================================================================
+
+scope t;
+const return := 1;
+
+--------------------------------------------------------------------------------
+
+================================================================================
+limit as a constant name
+:error
+================================================================================
+
+scope t;
+const limit: u32;
+
+--------------------------------------------------------------------------------
+
+================================================================================
+a mark's name apart from its at sign
+:error
+================================================================================
+
+scope t;
+@ inline
+const a := 1;
+
+--------------------------------------------------------------------------------
+
+================================================================================
+a scope mark's name apart from its at sign
+:error
+================================================================================
+
+scope job;
+@ single
+
+--------------------------------------------------------------------------------
+
+================================================================================
+a dotted mark's name apart from its dot
+:error
+================================================================================
+
+scope t;
+@gpu. layout(.std140)
+const a := 1;
+
+--------------------------------------------------------------------------------

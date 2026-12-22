@@ -1,0 +1,425 @@
+================================================================================
+if else
+================================================================================
+
+scope t;
+const f := fn() {
+    if a {
+        b();
+    } else if c {
+        d();
+    } else {
+        e();
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))
+          (word)
+          (form
+            (identifier)
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments))))
+            (word)
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments))))))))))
+
+================================================================================
+name after a block on the next line starts a statement
+================================================================================
+
+scope t;
+const f := fn() {
+    if a {}
+    b();
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (identifier)
+          (block))
+        (expression_statement
+          (call_expression
+            (identifier)
+            (arguments)))))))
+
+================================================================================
+for in with a label
+================================================================================
+
+scope t;
+const f := fn() {
+    for:outer item in items {
+        continue outer;
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (label
+            (identifier))
+          (identifier)
+          (word)
+          (identifier)
+          (block
+            (continue_statement
+              (identifier))))))))
+
+================================================================================
+while with a let chain
+================================================================================
+
+scope t;
+const f := fn() {
+    while let .some(x) := it.next() and x > 0 {
+        break;
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (operator_chain
+            (let_condition
+              (call_expression
+                (implicit_member
+                  (identifier))
+                (arguments
+                  (identifier)))
+              (call_expression
+                (member_expression
+                  (identifier)
+                  (identifier))
+                (arguments)))
+            (word_operator)
+            (identifier)
+            (operator)
+            (number))
+          (block
+            (break_statement)))))))
+
+================================================================================
+user form without a block
+================================================================================
+
+scope t;
+const f := fn() {
+    assert x == 1;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (expression_statement
+          (form
+            (word)
+            (operator_chain
+              (identifier)
+              (operator)
+              (number))))))))
+
+================================================================================
+user form with words and blocks
+================================================================================
+
+scope t;
+const f := fn() {
+    timed "frame" {
+        draw();
+    } then report;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (expression_statement
+          (form
+            (word)
+            (string)
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments))))
+            (word)
+            (identifier)))))))
+
+================================================================================
+with assignment
+================================================================================
+
+scope t;
+const f := fn() {
+    with context.clock = &mut simulated {
+        run();
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (assignment
+            (member_expression
+              (identifier)
+              (identifier))
+            (operator_chain
+              (operator)
+              (identifier)))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))))))
+
+================================================================================
+unroll and tail
+================================================================================
+
+scope t;
+const f := fn() {
+    unroll i in 0..4 {
+        step(i);
+    }
+    tail return_to(next);
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (identifier)
+          (word)
+          (operator_chain
+            (number)
+            (operator)
+            (number))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments
+                  (identifier))))))
+        (expression_statement
+          (form
+            (call_expression
+              (identifier)
+              (arguments
+                (identifier)))))))))
+
+================================================================================
+form as a value
+================================================================================
+
+scope t;
+const f := fn() {
+    let a := if b { 1 } else { 2 };
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (let_declaration
+          (identifier)
+          (form
+            (identifier)
+            (block
+              (number))
+            (word)
+            (block
+              (number))))))))
+
+================================================================================
+form with a limit clause
+================================================================================
+
+scope t;
+const f := fn() {
+    while running limit iterations 1000 {
+        tick();
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (identifier)
+          (limit_clause
+            (limit_entry
+              (identifier)
+              (number)))
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments)))))))))
+
+================================================================================
+switch and loop nested after else
+================================================================================
+
+scope t;
+const f := fn() {
+    if a {
+        b();
+    } else switch x {
+        case 1 {
+            c();
+        }
+    }
+    if a {
+        b();
+    } else loop {
+        c();
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))
+          (word)
+          (switch_expression
+            (identifier)
+            (case_arm
+              (number)
+              (block
+                (expression_statement
+                  (call_expression
+                    (identifier)
+                    (arguments)))))))
+        (form
+          (identifier)
+          (block
+            (expression_statement
+              (call_expression
+                (identifier)
+                (arguments))))
+          (word)
+          (loop_expression
+            (block
+              (expression_statement
+                (call_expression
+                  (identifier)
+                  (arguments))))))))))
+
+================================================================================
+with nests no form
+:error
+================================================================================
+
+scope t;
+const f := fn() {
+    if a {
+        b();
+    } else with x {
+        c();
+    }
+};
+
+--------------------------------------------------------------------------------
+
+

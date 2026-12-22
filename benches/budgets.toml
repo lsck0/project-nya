@@ -46,7 +46,7 @@ tests = ["tests/cli/main.rs"]
 
 [stage.generator]
 infrastructure = true
-sources = ["crates/fuzz/src/**"]
+sources = ["crates/fuzz/src/**", "crates/fuzz/build.rs"]
 bench = "compile_frontend::mutate"
 instructions = 826950461
 tests = ["tests/fuzz/main.rs"]

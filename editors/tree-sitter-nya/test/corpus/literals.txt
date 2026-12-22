@@ -1,0 +1,287 @@
+================================================================================
+decimal and hexadecimal numbers
+================================================================================
+
+scope t;
+const a := .{ 1_000_000, 0, 0.5, 1e9, 2.5e-3, 0x1.FFFFFEp127, 0x1p-126, 0xFF_FF, 0o755, 0b1010, 12km };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (struct_literal
+      (number)
+      (number)
+      (number)
+      (number)
+      (number)
+      (number)
+      (number)
+      (number)
+      (number)
+      (number)
+      (number))))
+
+================================================================================
+member call on a hexadecimal integer
+================================================================================
+
+scope t;
+const a := 0xFF.abs();
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (call_expression
+      (member_expression
+        (number)
+        (identifier))
+      (arguments))))
+
+================================================================================
+range from a number
+================================================================================
+
+scope t;
+const a := 0..5;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (number)
+      (operator)
+      (number))))
+
+================================================================================
+tuple fields after a member dot
+================================================================================
+
+scope t;
+const a := pair.1.2;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (member_expression
+      (member_expression
+        (identifier)
+        (number))
+      (number))))
+
+================================================================================
+strings and escapes
+================================================================================
+
+scope t;
+const a := "tab\t quote\" brace { unicode \u{1F600}";
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (string
+      (escape_sequence)
+      (escape_sequence)
+      (escape_sequence))))
+
+================================================================================
+character literals
+================================================================================
+
+scope t;
+const a := .{ 'a', '\n', '\'' };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (struct_literal
+      (character)
+      (character)
+      (character))))
+
+================================================================================
+prefixed literal with holes
+================================================================================
+
+scope t;
+const a := f"x = {x}, {{literal}}, {point.{ x = 1 }.x}";
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (prefixed_literal
+      (identifier)
+      (literal_text)
+      (hole)
+      (literal_text)
+      (hole))))
+
+================================================================================
+raw prefixed literal
+================================================================================
+
+scope t;
+const a := sql"select * from t where name = \"a\"";
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (prefixed_literal
+      (identifier)
+      (literal_text))))
+
+================================================================================
+booleans
+================================================================================
+
+scope t;
+const a := (true, false);
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (tuple_expression
+      (boolean)
+      (boolean))))
+
+================================================================================
+struct literal and typed literal
+================================================================================
+
+scope t;
+const a := .{ x = 1, .y = 2, 3 };
+const b := Point.{ x = 1, y = 2 };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (struct_literal
+      (field_initializer
+        (identifier)
+        (number))
+      (field_initializer
+        (implicit_member
+          (identifier))
+        (number))
+      (number)))
+  (const_declaration
+    (identifier)
+    (typed_literal
+      (identifier)
+      (field_initializer
+        (identifier)
+        (number))
+      (field_initializer
+        (identifier)
+        (number)))))
+
+================================================================================
+implicit member
+================================================================================
+
+scope t;
+const a := .north;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (implicit_member
+      (identifier))))
+
+================================================================================
+dollar identifier
+================================================================================
+
+scope t;
+const id := fn(x: $T) -> T { return x; };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)
+          (dollar_identifier
+            (identifier))))
+      (identifier)
+      (block
+        (return_statement
+          (identifier))))))
+
+================================================================================
+tuple expression and tuple type
+================================================================================
+
+scope t;
+const a: (x: f32, y: f32) = (1.0, 2.0);
+const b := (1,);
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (tuple_expression
+      (tuple_field
+        (identifier)
+        (identifier))
+      (tuple_field
+        (identifier)
+        (identifier)))
+    (tuple_expression
+      (number)
+      (number)))
+  (const_declaration
+    (identifier)
+    (tuple_expression
+      (number))))
