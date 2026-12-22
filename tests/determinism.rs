@@ -1,10 +1,14 @@
 //! One seed, one event sequence; one program, one executable at any thread count. P0's and P1a's determinism gates.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use harness::jobs::{Executor, Job, SimulatedExecutor, Spawner, ThreadExecutor};
-use harness::sim::{Faults, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, seeded_run};
+use harness::sim::{
+    Faults, FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole,
+    SimulatedEnvironment, seeded_run,
+};
 
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const HELLO_EXECUTABLE_PATH: &str = "examples/hello/out/bin/main";
@@ -17,6 +21,32 @@ const TRACE_TIME_FIELDS: &[&str] = &["ts", "dur"];
 const JOB_GRAPH_NODE_COUNT: usize = 64;
 const JOB_GRAPH_DEPENDENCY_COUNT_MAX: u64 = 3;
 const JOB_GRAPH_SEED: Seed = Seed(0x6a6f_6273);
+const STD_PATH: &str = "/toolchain/std";
+const STD_SOURCE_DIRECTORY: &str = "std";
+const CYCLE_SOURCE_PATH: &str = "/project/main.nl";
+/// Three structs holding each other by value in a ring, the one real cycle of R-198, each in its own file so the
+/// schedule decides which layout query meets it first.
+const CYCLE_FILES: &[(&str, &[u8])] = &[
+    (
+        "/project/main.nl",
+        b"scope main;\n\nconst beta := scope \"beta\";\n\npub const Alpha := struct {\n    next: beta.Beta;\n};\n",
+    ),
+    (
+        "/project/beta.nl",
+        b"scope beta;\n\nconst gamma := scope \"gamma\";\n\npub const Beta := struct {\n    next: gamma.Gamma;\n};\n",
+    ),
+    (
+        "/project/gamma.nl",
+        b"scope gamma;\n\nconst main := scope \"main\";\n\npub const Gamma := struct {\n    next: main.Alpha;\n};\n",
+    ),
+];
+/// The ring's steps from the one with the smallest stable key, R-198: a declaration's key is its scope and name,
+/// COMPILER_SPEC, Interned ids and arenas, so `beta.Beta` leads `gamma.Gamma` and `main.Alpha`, though `main.nl` is
+/// the file checked and loaded first, and the ring runs on from it.
+const CYCLE_STEPS: &[&str] = &["Beta", "Gamma", "Alpha"];
+/// The cycle diagnostic rendered `-format human` without colour, checked in; `NYA_BLESS=1 cargo test --test
+/// determinism r198` rewrites it from schedule seed 0, as `tests/diagnostics.rs` blesses its goldens.
+const CYCLE_GOLDEN_PATH: &str = "tests/determinism/cycle.expected";
 
 fn arguments(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
@@ -436,6 +466,228 @@ fn r015_parallel_build_byte_identical_across_threads_and_schedules() {
         let executable = build(&["-compiler_seed", &seed_text])?;
         if executable != reference {
             return Err("the executable under this schedule seed differs from the one at one thread".to_owned());
+        }
+        Ok(())
+    });
+}
+
+const PARALLEL_SOURCE_PATH: &str = "target/determinism/parallel_check/main.nl";
+const PARALLEL_TRACE_PATH: &str = "target/determinism/parallel_check/trace.json";
+const BODY_CHECK_FUNCTION_COUNT: usize = 1024;
+const PARALLEL_WORKERS: usize = 4;
+/// The line, counted from 1, of the program's one error: a `String` returned as a `u32`.
+const PARALLEL_ERROR_LINE: u64 = 12;
+
+/// `BODY_CHECK_FUNCTION_COUNT` functions calling the two overloads of `step`, and `label`'s one error.
+fn parallel_source() -> String {
+    let mut source = String::from(
+        "scope main;\n\nconst step := fn(value: u32) -> u32 {\n    return value + 1;\n};\n\n\
+         const step := fn(value: u32, by: u32) -> u32 {\n    return value + by;\n};\n\n\
+         const label := fn() -> u32 {\n    return \"label\";\n};\n",
+    );
+    for index in 0..BODY_CHECK_FUNCTION_COUNT {
+        source.push_str(&format!(
+            "\nconst count_{index} := fn(value: u32) -> u32 {{\n    return step(step(value), {index});\n}};\n"
+        ));
+    }
+    source
+}
+
+/// `nya check -format json` over the parallel program at `threads` workers: its exit code, its diagnostic events, and
+/// the thread of every `body_check` span the trace holds.
+fn parallel_check(threads: usize) -> (u8, Vec<serde_json::Value>, Vec<u64>) {
+    let (platform, console) = platform_real_captured();
+    let threads_text = threads.to_string();
+    let arguments = arguments(&[
+        "check",
+        PARALLEL_SOURCE_PATH,
+        "-format",
+        "json",
+        "-compiler_threads",
+        &threads_text,
+        "-compiler_trace",
+        PARALLEL_TRACE_PATH,
+    ]);
+    let code = cli::run(&arguments, &platform);
+    let diagnostics = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "diagnostic")
+        .collect();
+    let trace = platform.files.read(Path::new(PARALLEL_TRACE_PATH)).expect("the check writes its trace");
+    let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    let threads = trace["traceEvents"]
+        .as_array()
+        .expect("the trace has a traceEvents array")
+        .iter()
+        .filter(|event| event["ph"] == "B" && event["name"] == "body_check")
+        .map(|event| event["tid"].as_u64().expect("a trace event names its thread"))
+        .collect();
+    (code, diagnostics, threads)
+}
+
+#[test]
+fn r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count() {
+    let (platform, _) = platform_real_captured();
+    platform.files.write(Path::new(PARALLEL_SOURCE_PATH), parallel_source().as_bytes()).expect("the program writes");
+    let (code, reference, one_thread) = parallel_check(1);
+    assert_eq!(code, 1, "the check fails on `label`'s one error");
+    assert_eq!(reference.len(), 1, "one diagnostic: {reference:?}");
+    let spans = reference[0]["spans"].as_array().expect("a diagnostic lists its spans");
+    let primary = spans.iter().find(|span| span["primary"] == true).expect("a diagnostic has a primary span");
+    assert_eq!(primary["line"].as_u64(), Some(PARALLEL_ERROR_LINE), "the error is at `label`");
+    assert_eq!(
+        one_thread.len(),
+        BODY_CHECK_FUNCTION_COUNT + 3,
+        "every body checks once: both `step`s, `label`, each count"
+    );
+    let one_thread_ids: BTreeSet<u64> = one_thread.iter().copied().collect();
+    assert_eq!(one_thread_ids.len(), 1, "one worker checks every body on one thread");
+    let mut counts = vec![2, PARALLEL_WORKERS, platform.environment.thread_count()];
+    counts.dedup();
+    for threads in counts {
+        let (code, diagnostics, spans) = parallel_check(threads);
+        assert_eq!((code, &diagnostics), (1, &reference), "the diagnostics at {threads} threads equal one thread's");
+        assert_eq!(spans.len(), one_thread.len(), "every body checks once at {threads} threads");
+        if threads == PARALLEL_WORKERS {
+            let ids: BTreeSet<u64> = spans.iter().copied().collect();
+            assert!(ids.len() > 1, "bodies check on more than one of {threads} threads: {ids:?}");
+        }
+    }
+}
+
+const NEGATIVE_ZERO_SOURCE_PATH: &str = "target/determinism/negative_zero/main.nl";
+const NEGATIVE_ZERO_SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const sign := fn(zero: f64) -> String {
+    if 1.0 / zero < 0.0 {
+        return "negative";
+    }
+    return "positive";
+};
+
+const answer := fn(holds: b8) -> String {
+    if holds {
+        return "true";
+    }
+    return "false";
+};
+
+const main := fn() {
+    io.print_line(sign(-0.0));
+    io.print_line(sign(-(-0.0)));
+    io.print_line(sign(0.0 * -2));
+    io.print_line(sign(-0.0 * 2));
+    io.print_line(sign(-0.0 + -0.0));
+    io.print_line(sign(-0.0 - 0.0));
+    io.print_line(sign(-0.0 + 0.0));
+    io.print_line(sign(1.0 - 1.0));
+    io.print_line(sign(-0));
+    io.print_line(answer(-0.0 == 0.0));
+    io.print_line(answer(-0.0 < 0.0));
+};
+"#;
+const NEGATIVE_ZERO_OUTPUT: &str =
+    "negative\npositive\nnegative\nnegative\nnegative\nnegative\npositive\npositive\npositive\ntrue\nfalse\n";
+
+#[test]
+fn r261_untyped_float_fold_keeps_the_sign_of_zero() {
+    let (platform, console) = platform_real_captured();
+    platform
+        .files
+        .write(Path::new(NEGATIVE_ZERO_SOURCE_PATH), NEGATIVE_ZERO_SOURCE.as_bytes())
+        .expect("the program writes");
+    let code = cli::run(&arguments(&["run", NEGATIVE_ZERO_SOURCE_PATH, "-format", "json"]), &platform);
+    assert_eq!(code, 0);
+    let output = String::from_utf8(console.output()).expect("json lines are UTF-8");
+    let text: String = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "output" && event["stream"] == "stdout")
+        .filter_map(|event| event["text"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(text, NEGATIVE_ZERO_OUTPUT, "each fold gives the zero IEEE 754 rounding to nearest gives");
+}
+
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and the cycle's files.
+fn platform_cycle(console: Arc<SimulatedConsole>) -> Platform {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let platform = Platform { environment: Arc::new(environment), console, ..platform };
+    let files = RealFileSystem::new();
+    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
+        let name = path.file_name().expect("a std file has a name");
+        let bytes = files.read(&path).expect("a std file reads");
+        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
+    }
+    for (path, source) in CYCLE_FILES {
+        platform.files.write(Path::new(path), source).expect("the simulated file system writes");
+    }
+    platform
+}
+
+/// `nya check -format <format>` over the cycle under one schedule seed: the exit code and what the console got.
+fn cycle_check(seed: Seed, format: &str) -> (u8, String) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = platform_cycle(console.clone());
+    let seed_text = seed.0.to_string();
+    let code =
+        cli::run(&arguments(&["check", CYCLE_SOURCE_PATH, "-format", format, "-compiler_seed", &seed_text]), &platform);
+    (code, String::from_utf8_lossy(&console.output()).into_owned())
+}
+
+/// The diagnostic events of a `-format json` run.
+fn diagnostic_events(output: &str) -> Vec<serde_json::Value> {
+    output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "diagnostic")
+        .collect()
+}
+
+/// Where each step first stands in what a diagnostic says, in reading order: its message, its spans' labels and its
+/// notes; `None` for a step it never names.
+fn step_positions(diagnostic: &serde_json::Value) -> Vec<Option<usize>> {
+    let mut said = diagnostic["message"].as_str().unwrap_or_default().to_owned();
+    for span in diagnostic["spans"].as_array().into_iter().flatten() {
+        said.push('\n');
+        said.push_str(span["label"].as_str().unwrap_or_default());
+    }
+    for note in diagnostic["notes"].as_array().into_iter().flatten() {
+        said.push('\n');
+        said.push_str(note["text"].as_str().unwrap_or_default());
+    }
+    CYCLE_STEPS.iter().map(|step| said.find(step)).collect()
+}
+
+#[test]
+fn r198_cycle_diagnostic_identical_under_100_schedule_seeds() {
+    let (code, json) = cycle_check(Seed(0), "json");
+    let diagnostics = diagnostic_events(&json);
+    assert_eq!((code, diagnostics.len()), (1, 1), "the ring is one cycle, reported once: {diagnostics:?}");
+    let positions = step_positions(&diagnostics[0]);
+    assert!(
+        positions.iter().all(Option::is_some) && positions.is_sorted(),
+        "the cycle diagnostic names {CYCLE_STEPS:?} in that order, from the smallest stable key: {}",
+        diagnostics[0]
+    );
+    let platform = Platform::real();
+    let files = RealFileSystem::new();
+    let (code, rendered) = cycle_check(Seed(0), "human");
+    assert_eq!(code, 1, "the human run reports the cycle: {rendered}");
+    if platform.environment.variable("NYA_BLESS").is_some_and(|value| value == "1") {
+        files.write(Path::new(CYCLE_GOLDEN_PATH), rendered.as_bytes()).expect("the golden writes");
+    }
+    let golden = files.read(Path::new(CYCLE_GOLDEN_PATH)).expect("the cycle's golden is checked in");
+    let golden = String::from_utf8(golden).expect("the golden is UTF-8");
+    assert_eq!(rendered, golden, "schedule 0 renders the checked-in golden {CYCLE_GOLDEN_PATH}");
+    let test = SeededTest::new("determinism", "r198_cycle_diagnostic_identical_under_100_schedule_seeds", 100);
+    seeded_run(&test, |seed| {
+        let (code, rendered) = cycle_check(seed, "human");
+        if code != 1 || rendered != golden {
+            return Err(format!("schedule {} exits {code} with\n{rendered}\nnot the golden\n{golden}", seed.0));
         }
         Ok(())
     });

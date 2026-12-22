@@ -1591,6 +1591,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `memo_identity`              | generated program             | memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics, R-071 |
 | `language_item` | generated types and literals | each `mirror` of Language items equals its oracle: the hand-written one from the phase the native lands, the interpreted `std` body from P5, R-401 |
 | `overload`                   | generated overload sets       | the brute-force resolver's answer, a unique fit or an error naming candidates, R-346 |
+| `implicit_relations`         | generated type pairs and values | `types.subtype` holding implies `types.converts` holds, and `widen` twice equals `widen` once, the native mirrors from P2, the `std` bodies through the interpreter from P5, R-279, R-401 |
 | `build_loop`                 | generated program, job orders | message order equals canonical order         |
 | `incremental`                | program plus edit script      | incremental equals fresh                     |
 | `fold`                       | chains over random group graphs | equals precedence climbing over the graph  |
@@ -1611,7 +1612,7 @@ each such binary's `required-features` naming them, so a target that reaches no 
 2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `./ci full` runs `cargo xtask fuzz-smoke`,
 every wrapper at once, one core each, 30 s of wall in all, counted as one heavy process, so none bitrots, the fate of
 rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s, and `codegen`
-makes 20, unmeasured until the next `./ci full` fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`,
+makes 20 and `implicit_relations` 21, unmeasured until the next `./ci full` fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`,
 1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out
 of build scripts, reached only through the devenv script `cargo-fuzz-nightly`; everything else builds on the devenv's
 stable 1.100.1, edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most

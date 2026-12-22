@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenOptions, modules_generate};
 use backend::link::executable_link;
+use frontend::diagnostic::{
+    Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
+};
 use fuzz::fuzz::Mutator;
 use fuzz::generate_ir::{hello_module, module_random};
 use harness::jobs::{Executor, ThreadExecutor};
@@ -20,7 +23,7 @@ pub struct Input {
     pub run: fn(),
     /// What one run processes, divan's throughput: lines for a stage over source, IR functions for codegen, whose
     /// input is IR, events, command lines or mutations otherwise.
-    #[allow(dead_code, reason = "tests/checklist.rs runs the inputs without their throughput")]
+    #[allow(dead_code, reason = "benches/compile_frontend_ir.rs runs the inputs without their throughput")]
     pub items: u64,
 }
 
@@ -30,6 +33,7 @@ pub const INPUTS: &[Input] = &[
     Input { name: "command_parse", run: command_parse, items: COMMAND_LINES.len() as u64 },
     Input { name: "mutate", run: mutate, items: MUTATION_COUNT },
     Input { name: "codegen", run: codegen, items: CODEGEN_FUNCTION_COUNT },
+    Input { name: "render", run: render, items: RENDER_DIAGNOSTICS },
 ];
 
 const HELLO: &[u8] = include_bytes!("../examples/hello/main.nl");
@@ -228,4 +232,47 @@ pub fn codegen() {
         Path::new(CODEGEN_EXECUTABLE_PATH),
     );
     black_box(linked.is_err());
+}
+
+// ------------------------------------------------------------------------------------------------------------- render
+
+/// The diagnostics of R-140's renderer clause, 10k in under 10 ms.
+const RENDER_DIAGNOSTICS: u64 = 10_000;
+const RENDER_MAIN: &[u8] = b"scope main;\n\nconst report := scope \"report\";\n\nconst main := fn() {\n    let count := report.shuot(\"hello\");\n};\n";
+const RENDER_REPORT: &[u8] = b"scope report;\n\npub const shout := fn(text: String) -> u32 {\n    return 1;\n};\n";
+
+/// The byte offset of the first `needle` in `source`.
+fn render_offset(source: &[u8], needle: &[u8]) -> u32 {
+    let offset = source.windows(needle.len()).position(|window| window == needle);
+    u32::try_from(offset.unwrap_or_else(|| panic!("the render input holds its needle"))).unwrap_or(u32::MAX)
+}
+
+/// Renders 10k diagnostics, each a primary span, a secondary one in another file, a note and a help heading a
+/// `certain` edit, in the human form plain and for a terminal, R-140; the diagnostics are built before the count's
+/// loop.
+pub fn render() {
+    let name = render_offset(RENDER_MAIN, b"shuot");
+    let declared = render_offset(RENDER_REPORT, b"shout");
+    let diagnostics: Vec<Diagnostic> = (0..RENDER_DIAGNOSTICS)
+        .map(|index| {
+            Diagnostic::error(Code::MissingScopeLine, format!("diagnostic {index} of the renderer's budget"))
+                .with_primary(Span::new(FileId(0), name, name + 5), "not found in `report`")
+                .with_secondary(Span::new(FileId(1), declared, declared + 5), "a function of a close name")
+                .with_note("candidates:\n    report.shout: fn(text: String) -> u32")
+                .with_help("use the closest name")
+                .with_edit(Applicability::Certain, Span::new(FileId(0), name, name + 5), "shout")
+        })
+        .collect();
+    ThreadExecutor::new(1).run(Box::new(move |_| {
+        let main_lines = LineIndex::new(RENDER_MAIN);
+        let report_lines = LineIndex::new(RENDER_REPORT);
+        let files = [
+            SourceView { path: "/project/main.nl", source: RENDER_MAIN, lines: &main_lines },
+            SourceView { path: "/project/report.nl", source: RENDER_REPORT, lines: &report_lines },
+        ];
+        for diagnostic in &diagnostics {
+            black_box(render_human(black_box(diagnostic), &files));
+            black_box(render_terminal(black_box(diagnostic), &files));
+        }
+    }));
 }

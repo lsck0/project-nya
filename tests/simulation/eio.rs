@@ -1,0 +1,138 @@
+//! Failing reads, R-380: the simulated file system fails 30% of the reads a run makes with `EIO`, and a further 10%
+//! read short, over 200 seeds; a file that exists and does not read is one diagnostic naming its path and the OS error,
+//! however often it is imported; a failed import binds its names to `Error`, so nothing cascades, and the run never
+//! crashes.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use harness::sim::{
+    Faults, FileSystem, Platform, RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, seeded_run,
+};
+
+const STD_PATH: &str = "/toolchain/std";
+const STD_SOURCE_DIRECTORY: &str = "std";
+const MAIN_PATH: &str = "/project/main.nl";
+/// `std/tally` is imported twice, under two names, so a failing read of it is still one diagnostic.
+const MAIN: &[u8] = b"scope main;\n\nconst io := scope \"std/io\";\nconst tally := scope \"std/tally\";\nconst counting := scope \"std/tally\";\n\nconst main := fn() {\n    io.print_line(\"one\");\n    io.print_line(\"two\");\n    let total := tally.add(1, 2);\n    let doubled := counting.add(total, total);\n};\n";
+const TALLY_PATH: &str = "/toolchain/std/tally.nl";
+const IO_PATH: &str = "/toolchain/std/io.nl";
+/// The prelude, R-258, which every file reaches.
+const CORE_PATH: &str = "/toolchain/std/core.nl";
+const TALLY: &[u8] =
+    b"scope tally;\n\npub const add := fn(left: u32, right: u32) -> u32 {\n    return left + right;\n};\n";
+/// The fault rates of the suite: 30% of reads give `EIO`, 10% of the rest read short, nothing else is injected.
+const FAULTS: Faults =
+    Faults { read_slow_per_mille: 0, read_error_per_mille: 300, read_short_per_mille: 100, file_missing_per_mille: 0 };
+
+/// The simulated file system of a run, recording the outcome of every read: `None` for a read that gave the file,
+/// the error's text for one that failed.
+struct RecordedReads {
+    inner: Arc<dyn FileSystem>,
+    reads: Mutex<Vec<(PathBuf, Option<String>)>>,
+}
+
+impl FileSystem for RecordedReads {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let result = self.inner.read(path);
+        let outcome = result.as_ref().err().map(|error| (error.kind(), error.to_string()));
+        let failure = match outcome {
+            Some((io::ErrorKind::NotFound, _)) | None => None,
+            Some((_, text)) => Some(text),
+        };
+        if result.is_ok() || failure.is_some() {
+            self.reads.lock().unwrap_or_else(PoisonError::into_inner).push((path.to_path_buf(), failure));
+        }
+        result
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.inner.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.inner.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn fault_points_reseed(&self, seed: Seed) {
+        self.inner.fault_points_reseed(seed);
+    }
+}
+
+/// A simulated platform of `seed` under [`FAULTS`] holding the checkout's `std/`, `std/tally.nl` and the program,
+/// `NYA_STD` naming the toolchain's `std/`, its reads recorded.
+fn platform_faulty(seed: Seed, console: Arc<SimulatedConsole>) -> (Platform, Arc<RecordedReads>) {
+    let platform = Platform::simulated(seed, FAULTS);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let checkout = RealFileSystem::new();
+    for path in checkout.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
+        let name = path.file_name().expect("a std file has a name");
+        let bytes = checkout.read(&path).expect("a std file reads");
+        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
+    }
+    platform.files.write(Path::new(TALLY_PATH), TALLY).expect("the simulated file system writes");
+    platform.files.write(Path::new(MAIN_PATH), MAIN).expect("the simulated file system writes");
+    let files = Arc::new(RecordedReads { inner: platform.files.clone(), reads: Mutex::new(Vec::new()) });
+    let platform = Platform { files: files.clone(), environment: Arc::new(environment), console, ..platform };
+    (platform, files)
+}
+
+#[test]
+fn r380_failed_reads_are_one_diagnostic_per_path_with_the_os_error() {
+    let test = SeededTest::new("simulation", "r380_failed_reads_are_one_diagnostic_per_path_with_the_os_error", 200);
+    seeded_run(&test, |seed| {
+        let console = Arc::new(SimulatedConsole::new());
+        let (platform, files) = platform_faulty(seed, console.clone());
+        let code = cli::run(&["check", MAIN_PATH, "-format", "json"].map(str::to_owned), &platform);
+        let reads = files.reads.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        // A run whose program reads goes on to read each file the program imports and the prelude.
+        let main_read = reads.iter().any(|(path, failure)| path == Path::new(MAIN_PATH) && failure.is_none());
+        let reached: &[&str] = if main_read { &[MAIN_PATH, IO_PATH, TALLY_PATH, CORE_PATH] } else { &[MAIN_PATH] };
+        for path in reached {
+            if !reads.iter().any(|(read, _)| read == Path::new(path)) {
+                return Err(format!("the run never read {path}: {reads:?}"));
+            }
+        }
+        // Each path that failed a read, with the OS error of its first failed read.
+        let mut failing: BTreeMap<PathBuf, String> = BTreeMap::new();
+        for (path, failure) in reads {
+            if let Some(text) = failure {
+                failing.entry(path).or_insert(text);
+            }
+        }
+        let diagnostics: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| event["event"] == "diagnostic")
+            .collect();
+        let expected_code = if failing.is_empty() { 0 } else { 1 };
+        if code != expected_code || diagnostics.len() != failing.len() {
+            return Err(format!("failing {failing:?}: exit {code}, diagnostics {diagnostics:?}"));
+        }
+        for (path, os_error) in &failing {
+            let path = path.display().to_string();
+            let named: Vec<&serde_json::Value> = diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic["message"].as_str().is_some_and(|message| message.contains(&path)))
+                .collect();
+            let [diagnostic] = named.as_slice() else {
+                return Err(format!("{path} is not named by exactly one diagnostic: {diagnostics:?}"));
+            };
+            let message = diagnostic["message"].as_str().unwrap_or_default();
+            if diagnostic["code"] != "N0002" || !message.contains(os_error.as_str()) {
+                return Err(format!("{path}'s diagnostic is not N0002 with `{os_error}`: {diagnostic}"));
+            }
+        }
+        Ok(())
+    });
+}

@@ -5,8 +5,11 @@ use std::path::Path;
 
 use fuzz::fuzz::{MutationRun, mutation_run};
 use fuzz::model::first_light_case;
+use fuzz::targets::{OverloadVerdict, Resolution};
 use harness::crash::NotSupported;
-use harness::sim::{CiMode, FileSystem, Platform, RealFileSystem, Seed, SeededTest, ci_mode, seeded_run};
+use harness::sim::{
+    CiMode, FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, ci_mode, seeded_run, seeds_pick,
+};
 
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const PARSE_DIFFERENTIAL_SEED: Seed = Seed(0x7061_7273);
@@ -15,6 +18,12 @@ const GRAMMAR_GROUND: &[&str] = &["std", "examples"];
 /// Generated programs that seed the mutated half of the parser differential beside the grammar's ground.
 const PARSE_DIFFERENTIAL_GENERATED_CORPUS: u64 = 64;
 const PARSE_DIFFERENTIAL_INPUT_NS_LIMIT: u64 = 10_000_000_000;
+/// The bytes of one `overload` input, enough choices for a set and an expression of 8 nodes.
+const OVERLOAD_INPUT_BYTES: u64 = 256;
+/// The seeds over which the target must reach both outcomes, a solution and an error.
+const OVERLOAD_OUTCOME_SEEDS: u64 = 1_000;
+/// The most nodes a generated overload expression holds, P2's harness column.
+const OVERLOAD_NODES_MAX: u32 = 8;
 
 const LEX_INPUTS: &[&[u8]] = &[
     b"",
@@ -125,4 +134,133 @@ fn r007_parse_differential_accepts_alike_on_generated_and_mutated_source() {
     assert_eq!(report.inputs, inputs);
     let messages: Vec<&str> = report.findings.iter().map(|finding| finding.message.as_str()).collect();
     assert!(messages.is_empty(), "the hand parser and tree-sitter disagree: {messages:?}");
+}
+
+/// The `overload` input of `seed`: up to `OVERLOAD_INPUT_BYTES` seeded bytes.
+fn overload_input(seed: Seed) -> Vec<u8> {
+    let mut random = Random::from_seed(seed);
+    let length = random.below(OVERLOAD_INPUT_BYTES + 1);
+    (0..length).map(|_| random.next_u64().to_le_bytes()[0]).collect()
+}
+
+/// A two-pass resolver flipping one choice: the first call node's next candidate, a solution where it erred, an error
+/// where it chose nothing.
+fn choice_flip(resolution: Resolution) -> Resolution {
+    match resolution {
+        Resolution::Solution { mut choice } if !choice.is_empty() => {
+            choice[0] = choice[0].wrapping_add(1);
+            Resolution::Solution { choice }
+        }
+        Resolution::Solution { .. } => Resolution::Error,
+        Resolution::Error => Resolution::Solution { choice: vec![0] },
+    }
+}
+
+/// The target's agreed resolution over `input`, equal to the comparison's, and a flipped choice reported as a
+/// disagreement.
+fn overload_case(input: &[u8]) -> Result<Resolution, String> {
+    let agreed = fuzz::targets::overload(input).two_pass;
+    let compared = fuzz::targets::overload_compare(input, |resolution| resolution).map(|verdict| verdict.two_pass);
+    if compared.as_ref() != Ok(&agreed) {
+        return Err(format!("the target agreed on {agreed:?}, its comparison gave {compared:?}"));
+    }
+    if let Ok(flipped) = fuzz::targets::overload_compare(input, choice_flip) {
+        return Err(format!("a flipped choice of {agreed:?} passed as {flipped:?}"));
+    }
+    Ok(agreed)
+}
+
+#[test]
+fn r346_overload_brute_force_and_two_pass_agree_for_100k_seeds() {
+    let test = SeededTest::new("fuzz", "r346_overload_brute_force_and_two_pass_agree_for_100k_seeds", 100_000);
+    seeded_run(&test, |seed| overload_case(&overload_input(seed)).map(|_| ()));
+}
+
+#[test]
+fn r346_overload_target_reaches_a_solution_and_an_error() {
+    let mut solutions = 0;
+    let mut errors = 0;
+    for seed in 0..OVERLOAD_OUTCOME_SEEDS {
+        match overload_case(&overload_input(Seed(seed))) {
+            Ok(Resolution::Solution { .. }) => solutions += 1,
+            Ok(Resolution::Error) => errors += 1,
+            Err(message) => panic!("seed {seed}: {message}"),
+        }
+    }
+    assert!(
+        solutions > 0 && errors > 0,
+        "{solutions} solutions and {errors} errors over {OVERLOAD_OUTCOME_SEEDS} seeds"
+    );
+}
+
+#[test]
+fn r346_overload_target_holds_on_edge_inputs() {
+    let inputs: [&[u8]; 4] = [b"", &[0; 256], &[0xff; 256], b"scope main;\n"];
+    for input in inputs {
+        if let Err(message) = overload_case(input) {
+            panic!("{input:?}: {message}");
+        }
+    }
+}
+
+/// Which shapes a run of the `overload` target generated: an agreed solution, an agreed error, an expression of
+/// `OVERLOAD_NODES_MAX` nodes, a widening join, a literal class deciding a node and a conversion-tier pick.
+#[derive(Default, PartialEq, Eq, Debug)]
+struct Coverage {
+    solution: bool,
+    error: bool,
+    nodes_max: bool,
+    widening: bool,
+    literal_class: bool,
+    conversion_tier: bool,
+}
+
+impl Coverage {
+    fn every() -> Self {
+        Self {
+            solution: true,
+            error: true,
+            nodes_max: true,
+            widening: true,
+            literal_class: true,
+            conversion_tier: true,
+        }
+    }
+
+    fn record(&mut self, verdict: &OverloadVerdict) {
+        match verdict.two_pass {
+            Resolution::Solution { .. } => self.solution = true,
+            Resolution::Error => self.error = true,
+        }
+        self.nodes_max |= verdict.nodes == OVERLOAD_NODES_MAX;
+        self.widening |= verdict.widening;
+        self.literal_class |= verdict.literal_class;
+        self.conversion_tier |= verdict.conversion_tier;
+    }
+}
+
+#[test]
+fn r346_brute_force_and_two_pass_resolvers_agree_for_100k_seeds() {
+    let test = SeededTest::new("fuzz", "r346_brute_force_and_two_pass_resolvers_agree_for_100k_seeds", 100_000);
+    let mut covered = Coverage::default();
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let bytes: Vec<u8> = (0..OVERLOAD_INPUT_BYTES).map(|_| random.next_u64().to_le_bytes()[0]).collect();
+        let verdict = fuzz::targets::overload(&bytes);
+        if verdict.brute_force != verdict.two_pass {
+            return Err(format!(
+                "the brute force gives {:?}, the two-pass resolver {:?}",
+                verdict.brute_force, verdict.two_pass
+            ));
+        }
+        if !(1..=OVERLOAD_NODES_MAX).contains(&verdict.nodes) {
+            return Err(format!("an expression of {} nodes, outside 1 to {OVERLOAD_NODES_MAX}", verdict.nodes));
+        }
+        covered.record(&verdict);
+        Ok(())
+    });
+    let all = seeds_pick(&test, Platform::real().environment.as_ref()).len() as u64 == test.seeds_full;
+    if all {
+        assert_eq!(covered, Coverage::every(), "the run generates every shape the brute force covers");
+    }
 }

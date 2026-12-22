@@ -939,3 +939,322 @@ fn r001_develop_corpus_writes_the_line_count_in_core_programs_that_check() {
     }
     assert!(corpora[0] != corpora[1], "seeds {CORPUS_SEEDS:?} wrote one corpus");
 }
+
+/// The exit status of a program that trapped, R-121.
+const EXIT_TRAP: u8 = 101;
+
+/// The head of every run program below: `report` writes `line` when `holds` and `wrong` otherwise.
+const REPORT_HEAD: &str = r#"scope main;
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+
+const report := fn(holds: b8, line: String) {
+    if holds {
+        write(1, line.start, line.count);
+    } else {
+        write(1, "wrong\n", 6);
+    }
+};
+"#;
+
+/// The program `REPORT_HEAD` followed by `rest`.
+fn reporting(rest: &str) -> String {
+    format!("{REPORT_HEAD}\n{rest}")
+}
+
+/// What `nya run -format json` of one program did: its exit code and its standard output and error.
+struct RunResult {
+    code: u8,
+    stdout: String,
+    stderr: String,
+}
+
+/// Writes `source` to `target/cli/<name>/main.nl` on the real platform and runs it; returns that path and the result.
+fn run_program(name: &str, source: &str) -> (String, RunResult) {
+    let path = format!("target/cli/{name}/main.nl");
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
+    let code = cli::run(&arguments(&["run", &path, "-format", "json"]), &platform);
+    let output = String::from_utf8(console.output()).expect("json lines are UTF-8");
+    let stream = |name: &str| -> String {
+        output
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| event["event"] == "output" && event["stream"] == name)
+            .filter_map(|event| event["text"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let result = RunResult { code, stdout: stream("stdout"), stderr: stream("stderr") };
+    (path, result)
+}
+
+/// The 1-based line of `source` holding `needle` and the 1-based columns its first occurrence spans there.
+fn needle_place(source: &str, needle: &str) -> (u64, std::ops::RangeInclusive<u64>) {
+    let (index, line) =
+        source.lines().enumerate().find(|(_, line)| line.contains(needle)).expect("the needle is there");
+    let start = line.find(needle).expect("the needle is on its line") + 1;
+    let number = |value: usize| u64::try_from(value).expect("fits u64");
+    (number(index + 1), number(start)..=number(start + needle.len() - 1))
+}
+
+/// Asserts `name`'s program `source` traps with `kind`: exit status 101 and the first line on standard error
+/// `trap: <kind> at <place>`, R-121; returns the program's path and that place.
+fn assert_trap_kind(name: &str, source: &str, kind: &str) -> (String, String) {
+    let (path, result) = run_program(name, source);
+    assert_eq!(result.code, EXIT_TRAP, "{name} traps: {}", result.stderr);
+    let first = result.stderr.lines().next().unwrap_or_default();
+    let (said, place) = first.split_once(" at ").unwrap_or_default();
+    assert_eq!(said, format!("trap: {kind}"), "{name} traps with kind `{kind}`: {first}");
+    (path, place.to_owned())
+}
+
+/// Asserts `name`'s program `source` traps with `kind` in the expression `needle`, written in the program: the place
+/// of `assert_trap_kind` is `path:line:column`, the column inside `needle`.
+fn assert_traps(name: &str, source: &str, kind: &str, needle: &str) {
+    let (path, place) = assert_trap_kind(name, source, kind);
+    let first = format!("trap: {kind} at {place}");
+    let mut parts = place.rsplitn(3, ':');
+    let column: u64 = parts.next().and_then(|text| text.parse().ok()).unwrap_or_default();
+    let line: u64 = parts.next().and_then(|text| text.parse().ok()).unwrap_or_default();
+    let file = parts.next().unwrap_or_default();
+    let (expected_line, columns) = needle_place(source, needle);
+    assert!(file.ends_with(&path), "{name} names its file: {first}");
+    assert_eq!(line, expected_line, "{name} traps on the line of `{needle}`: {first}");
+    assert!(columns.contains(&column), "{name} traps inside `{needle}`, columns {columns:?}: {first}");
+}
+
+const OPERATORS: &str = r#"const main := fn() {
+    let small: u8 = 250;
+    let zero: u8 = 0;
+    let big: u32 = 4000000000;
+    report(small +% 10 == 4, "add wraps\n");
+    report(zero -% 1 == 255, "sub wraps\n");
+    report(big *% 2 == 3705032704, "mul wraps\n");
+    report(big / 3 == 1333333333, "unsigned divide\n");
+    report(big % 7 == 3, "unsigned remainder\n");
+};
+"#;
+const OPERATORS_OUTPUT: &str = "add wraps\nsub wraps\nmul wraps\nunsigned divide\nunsigned remainder\n";
+
+#[test]
+fn r116_wrapping_operators_and_unsigned_division_compute_at_run_time() {
+    let (_, result) = run_program("r116_operators", &reporting(OPERATORS));
+    assert_eq!((result.code, result.stdout.as_str()), (0, OPERATORS_OUTPUT), "wrapping and unsigned division");
+}
+
+#[test]
+fn r116_division_by_zero_and_a_negated_minimum_trap() {
+    let cases = [
+        (
+            "r116_trap_division",
+            "const apply := fn(left: u32, right: u32) -> u32 {\n    return left / right;\n};\n\nconst main := fn() {\n    let result := apply(10, 0);\n};\n",
+            "division",
+            "left / right",
+        ),
+        (
+            "r116_trap_remainder",
+            "const apply := fn(left: u32, right: u32) -> u32 {\n    return left % right;\n};\n\nconst main := fn() {\n    let result := apply(10, 0);\n};\n",
+            "division",
+            "left % right",
+        ),
+        (
+            "r116_trap_negate",
+            "const apply := fn(value: s32) -> s32 {\n    return -value;\n};\n\nconst main := fn() {\n    let result := apply(s32.minimum);\n};\n",
+            "overflow",
+            "-value",
+        ),
+    ];
+    for (name, body, kind, needle) in cases {
+        let source = format!("scope main;\n\n{body}");
+        assert_traps(name, &source, kind, needle);
+    }
+}
+
+const COMPOUND: &str = r#"const Log := struct {
+    steps: u32;
+};
+
+const Cells := struct {
+    first: u32;
+};
+
+const place := fn(log: *mut Log, cells: *mut Cells) -> *mut u32 {
+    log.steps = log.steps * 10 + 1;
+    return &mut cells.first;
+};
+
+const amount := fn(log: *mut Log) -> u32 {
+    log.steps = log.steps * 10 + 2;
+    return 5;
+};
+
+const main := fn() {
+    let mut log: Log = .{ steps = 0 };
+    let mut cells: Cells = .{ first = 1 };
+    *place(&mut log, &mut cells) += amount(&mut log);
+    report(log.steps == 12, "place once, before the value\n");
+    report(cells.first == 6, "added\n");
+};
+"#;
+
+#[test]
+fn r116_compound_assignment_evaluates_its_place_once_before_its_value() {
+    let (_, result) = run_program("r116_compound", &reporting(COMPOUND));
+    assert_eq!(
+        (result.code, result.stdout.as_str()),
+        (0, "place once, before the value\nadded\n"),
+        "`a op= b` evaluates `a` once, then `b`"
+    );
+}
+
+const MATH: &str = r#"const math := scope "std/math";
+
+const main := fn() {
+    let offset: s32 = -7;
+    let two: s32 = 2;
+    let seven: s32 = 7;
+    let eight: s32 = 8;
+    let minimum: s64 = s64.minimum;
+    let minus_one: s64 = -1;
+    report(math.div_truncate(offset, two) == -3, "div_truncate\n");
+    report(math.div_floor(offset, two) == -4, "div_floor\n");
+    report(math.div_euclid(offset, two) == -4, "div_euclid\n");
+    report(math.rem_truncate(offset, two) == -1, "rem_truncate\n");
+    report(math.rem_floor(offset, two) == 1, "rem_floor\n");
+    report(math.rem_euclid(offset, two) == 1, "rem_euclid\n");
+    report(math.div_ceil(seven, two) == 4, "div_ceil\n");
+    report(math.div_exact(eight, two) == 4, "div_exact\n");
+    report(math.rem_truncate(minimum, minus_one) == 0, "rem_truncate of the minimum\n");
+    report(math.rem_floor(minimum, minus_one) == 0, "rem_floor of the minimum\n");
+    report(math.rem_euclid(minimum, minus_one) == 0, "rem_euclid of the minimum\n");
+    report(math.bits(offset) == 4294967289, "bits\n");
+};
+"#;
+const MATH_OUTPUT: &str = "div_truncate\ndiv_floor\ndiv_euclid\nrem_truncate\nrem_floor\nrem_euclid\ndiv_ceil\ndiv_exact\n\
+rem_truncate of the minimum\nrem_floor of the minimum\nrem_euclid of the minimum\nbits\n";
+
+#[test]
+fn r116_math_names_every_rounding_and_its_edges() {
+    let (_, result) = run_program("r116_math", &reporting(MATH));
+    assert_eq!((result.code, result.stdout.as_str()), (0, MATH_OUTPUT), "the `math` divisions, remainders and bits");
+    for function in ["div_truncate", "div_floor", "div_ceil", "div_exact", "div_euclid"] {
+        let source = format!(
+            "scope main;\n\nconst math := scope \"std/math\";\n\nconst apply := fn(left: s64, right: s64) -> s64 {{\n    return math.{function}(left, right);\n}};\n\nconst main := fn() {{\n    let result := apply(s64.minimum, -1);\n}};\n"
+        );
+        assert_trap_kind(&format!("r116_trap_{function}"), &source, "overflow");
+    }
+}
+
+const SHIFTS: &str = r#"const math := scope "std/math";
+
+const main := fn() {
+    let high: u8 = 129;
+    let width: u64 = 31;
+    let unit: u32 = 1;
+    let three: u32 = 3;
+    let offset: s32 = -7;
+    report(high << 1 == 2, "shift discards\n");
+    report(unit << width == 2147483648, "shift by u64\n");
+    report(math.shl_exact(unit, three) == 8, "shl_exact\n");
+    report(math.shift_right_arithmetic(offset, unit) == -4, "shift_right_arithmetic\n");
+};
+"#;
+
+#[test]
+fn r116_shifts_discard_and_trap_past_the_width() {
+    let (_, result) = run_program("r116_shifts", &reporting(SHIFTS));
+    assert_eq!(
+        (result.code, result.stdout.as_str()),
+        (0, "shift discards\nshift by u64\nshl_exact\nshift_right_arithmetic\n"),
+        "discarding shifts, a `u64` amount on a `u32` and the `math` shifts"
+    );
+    let past = "scope main;\n\nconst apply := fn(value: u32, amount: u64) -> u32 {\n    return value << amount;\n};\n\nconst main := fn() {\n    let result := apply(1, 32);\n};\n";
+    assert_traps("r116_trap_shift", past, "shift", "value << amount");
+    let exact = "scope main;\n\nconst math := scope \"std/math\";\n\nconst apply := fn(value: u32, amount: u32) -> u32 {\n    return math.shl_exact(value, amount);\n};\n\nconst main := fn() {\n    let result := apply(2147483648, 1);\n};\n";
+    assert_trap_kind("r116_trap_shl_exact", exact, "overflow");
+}
+
+const FLOATS: &str = r#"const apply := fn(zero: f64, one: f64) {
+    report(one / zero == f64.infinity, "infinity\n");
+    let nan := zero / zero;
+    report(nan != nan, "nan\n");
+    let negative := -zero;
+    report(negative == 0.0 and one / negative == -f64.infinity, "negative zero\n");
+    report(one > zero and zero < one and one >= one and zero <= zero, "compare\n");
+};
+
+const main := fn() {
+    apply(0.0, 1.0);
+};
+"#;
+
+#[test]
+fn r116_float_division_and_negation_follow_ieee_754() {
+    let (_, result) = run_program("r116_floats", &reporting(FLOATS));
+    assert_eq!(
+        (result.code, result.stdout.as_str()),
+        (0, "infinity\nnan\nnegative zero\ncompare\n"),
+        "an infinity, a NaN and `-0.0`"
+    );
+}
+
+const FAMILY: &str = r#"const Row := struct {
+    base: u64;
+};
+
+const Grid := struct {
+    base: u64;
+};
+
+const Grid.(_[_]) := fn(grid: *Grid, row: u64) -> Row {
+    return .{ base = grid.base + row };
+};
+
+const Row.(_[_]) := fn(row: *Row, column: u64) -> u64 {
+    return row.base + column;
+};
+
+const Grid.(_[_][_]) := fn(grid: *Grid, row: u64, column: u64) -> u64 {
+    return grid.base + row + column + 100;
+};
+
+const Board := struct {
+    base: u64;
+};
+
+const Board.(_[_]) := fn(board: *Board, row: u64) -> Row {
+    return .{ base = board.base + row };
+};
+
+const Board.(_[_][_]) := fn(board: *Board, row: u64, column: u8) -> u64 {
+    return board.base + row + 100;
+};
+
+const main := fn() {
+    let grid: Grid = .{ base = 1 };
+    report(grid[1][2] == 104, "one composite call\n");
+    let board: Board = .{ base = 1 };
+    let column: u64 = 2;
+    report(board[1][column] == 4, "a composite whose signature does not fit leaves the parts\n");
+    report((grid[1])[2] == 4, "parentheses break the shape\n");
+    let table: u64[3][2] = .{ .{ 1, 2 }, .{ 3, 4 }, .{ 5, 6 } };
+    report(table[2][1] == 6, "an array of arrays\n");
+    let row := table[1..][0];
+    report(row[1] == 4, "a slice, then an index\n");
+};
+"#;
+
+#[test]
+fn r270_family_longest_fitting_name_wins_and_otherwise_the_parts_apply() {
+    let (_, result) = run_program("r270_family", &reporting(FAMILY));
+    assert_eq!(
+        (result.code, result.stdout.as_str()),
+        (
+            0,
+            "one composite call\na composite whose signature does not fit leaves the parts\nparentheses break the shape\n\
+             an array of arrays\na slice, then an index\n"
+        ),
+        "the composite answers `grid[1][2]`, its parts the rest"
+    );
+}

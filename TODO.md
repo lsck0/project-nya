@@ -65,6 +65,9 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 
 ## Spec gaps decided by the agent
 
+- 2026-12-22, P2's query-counter gate: a body edit executes `file_parse`, `file_summary` and `file_diagnostics` once
+  each and no other query of the table outside its body's; the language server's jobs run on the seed's
+  `SimulatedExecutor` on a simulated platform; PROJECT_SPEC, Decisions.
 - 2026-12-22, week 4's nya IR, code generation and link: the module's symbol table, the flat function arrays and
   constant records, aggregates as addresses, an aggregate argument by address and only an aggregate result waiting for
   P1a, the bitwise rows over integers and `b1`, the module-name and symbol rules, the context added by codegen, traps
@@ -110,14 +113,6 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 
 ## Questions
 
-- P1a's Plan text, PROJECT_SPEC Phases, lists `<< >>` among the unsigned operators declared in the one-type form
-  `@intrinsic("u32.add") const u32.(_ + _): fn(left: u32, right: u32) -> u32;`, but R-116 has `std` attach the shifts
-  over a `$U` that requires `Unsigned`, the right operand any unsigned integer and never joining the left. Options: (a)
-  move the shifts to P5 with generics and `Unsigned`, dropping them from P1a's list; (b) keep them at P1a as one
-  intrinsic per left and right type pair, `u32.(_ << _): fn(left: u32, right: u64) -> u32`, 25 per symbol, replaced by
-  the generic attachment at P5 as a temporary row; (c) keep them at P1a with both operands of one type, contradicting
-  R-116 until P5. Recommendation: (b), since it keeps R-116's typing from the first shift and costs only declarations.
-  Week 4's `std/core.nl` declares no shift meanwhile.
 - `io.print_line` drops `write`'s results until it can branch, so a broken pipe, another write failure and a short
   write pass silently and exit 0, where Decisions E1 has a broken pipe exit 141 quietly and other write failures exit
   74 at exit, R-178. Options: (a) P1a's `print_line` loops over short writes with `loop` and `switch` and traps on a
@@ -1622,6 +1617,142 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   so `benches/budgets.toml` has `[gate.P1a.tests]` but no `[gate.P1a]` `cpu_hours`. Options: (a) 2, as P0; (b) 4, for
   the 10k-seed model, twin and build differential, the 10k format seeds and the parallel builds; (c) the first green
   gate run's measurement. Recommended: (b), checked against (c) at the gate.
+- P2's Plan row places R-144 whole, but the one warning the specs give before P5, R-067's for a recursive function
+  without `limit`, needs R-054's cycles of the exact call graph, R-053, which land at P5, and R-054 at P9; every other
+  warning, `@deprecated` (R-233), `std/check`'s (R-246) and the package warnings (R-291), lands at P5 or later. The
+  gate test `r144_warning_passes_check_fails_strict_and_is_silenced_only_by_its_form` uses a directly recursive
+  function. Options: (a) P2 warns on a function calling itself directly, the rest of the cycle check at P5; (b) move
+  R-144 to P5; (c) keep R-144 at P2 with `+strict` over errors only. Recommended: (a), the self-call needing no call
+  graph.
+- R-141 at P2 includes three fixes P2 cannot reach: "a missing shape attachment as its signature", shapes being R-223
+  at P6; a missing `case`, which needs R-046's coverage of a closed enum at P6; and "the copying call for a container
+  that does not convert", the containers, `T[]` and `std/list` of R-277, landing at P5. P2's gate has no test of the
+  three. Options: (a) R-141 (but the shape attachment, the missing case and the container copy) at P2, the first two
+  at P6 and the copy at P5; (b) keep R-141 whole at P2 and wait. Recommended: (a).
+- R-272's "an arm, a binding or a temporary a template generates never warns" has nothing to hold it at P2: the one
+  warning before P5 is R-067's recursion warning, which nothing `for`, `if` or `if let` generates can raise, so a gate
+  test of it passes as soon as those forms check, vacuously. Options: (a) R-272 (diagnostics but the never-warn
+  clause) at P2, the clause at P6 with R-046's exhaustiveness and the first warnings a generated arm could raise; (b)
+  keep it at P2 untested. Recommended: (a).
+- R-140's `source` other than `compiler`, with a vendored package's `[path]` prefix and 1 KiB cap: the renderer holds
+  both already, but nothing before P5 emits a diagnostic from `std`, a project's compile time code or a package, R-175,
+  R-246, so P2's gate cannot test that clause through `nya check`. Options: (a) R-140 (rest but `nya explain`'s texts
+  and `source` other than `compiler`) at P2, the clause at P5; (b) keep it at P2 tested on the renderer alone, which
+  passes today. Recommended: (a).
+- The frozen P0 gate `tests/diagnostics.rs::r145_runner_reads_every_golden` renders each golden through
+  `golden_render` on a bare simulated platform, no `std/` and no `NYA_STD`, so once a golden needs the prelude, every
+  code past N0002, it renders a missing-prelude error and fails. P2's gate leaves it as frozen and checks every golden
+  through its own runner, `r145_every_golden_renders_its_expected_with_std`, on a platform holding `std/` with the
+  `.read_fails` of N0002 honoured. Options: (a) the designer approves `golden_render` placing `std/` and honouring
+  `.read_fails`, the gate's body and hash unchanged; (b) retire the P0 runner by a dated decision once P2's passes; (c)
+  keep both, the P0 one failing from the first prelude code. Recommended: (a).
+- R-381 counts `function_code` where nothing lowers. R-381, its Live invariants line and P2's exit criterion ("10k
+  LSP session seeds ... every body edit executes `body_check` and `function_code` once each") count a body edit's
+  `function_code` in the language server's sessions, but COMPILER_SPEC, Pipeline and data structures, has the
+  check-only path `nya lsp` reads lower nothing, so a conforming server never runs it. Options: (a) count
+  `function_code` once per body edit in a session that lowers, a `nya watch` or build session of the simulated session
+  suite, and 0 in `nya lsp`; (b) the LSP invariant asserts `function_code` 0 and R-381's "once" moves to P4's `nya
+  watch` criterion; (c) the language server lowers each edited body to hash its IR, the Live invariants' IR hashes,
+  which the measured "an LSP open lowering every body, 35% more work" argues against. Recommended: (a), keeping both
+  texts' intent. P2's gate counts `body_check` and `declaration_signature` meanwhile, and `function_code` only as 0
+  after an inserted line, true under every option.
+- The memory budget table's surface. R-003 reports the type pool's and every interned kind's count and bytes in the
+  memory budget table, COMPILER_SPEC, Speed and memory budgets, but no spec names where that table is printed: a
+  `-compiler_dump` stage, trace counters, or `cargo xtask bench`. Options: (a) trace counters `intern.<kind>.count` and
+  `intern.<kind>.bytes` at a session's end, the counters R-378 already exports; (b) a `-compiler_dump memory` view; (c)
+  a `memory` section of `cargo xtask bench`'s report beside the instruction counts. Recommended: (a), read by the
+  memory rows of `benches/budgets.toml` and testable in a session. P2's gate has no test of the clause until then.
+- R-014's instruction-count half at P2. Its gate needs `[stage]` rows for the frontend and the body check over the 1M
+  corpus with a measured `instructions`, and no row may hold an unmeasured number. Options: (a) the rows land with the
+  first frontend that checks the corpus, their `instructions` measured by `cargo xtask bench --save`, and the gate
+  test names them; (b) the rows land now with the gate, failing as open until measured. Recommended: (a).
+- Where P2's gate declares the language server's entry point. File system structure places the LSP in
+  `crates/lsp/src/language_server.rs`, R-005, and Week 1 has `lsp` join at P2 "with its first stage", so no crate holds
+  code without a `[stage]` row; a stage row names a measured `instructions`, a bench and a fuzz target that P2's gate
+  commit cannot have, and `r378_checklist_passes_over_every_crate` fails a crate holding code without one. The gate
+  declares `cli::language_server` in `crates/cli/src/lib.rs`, under the driver's row, meanwhile. Options: (a) the gate
+  keeps `cli::language_server`, `nya lsp`'s entry, and it calls into `crates/lsp` once the crate lands with its stage
+  row, the gate tests unchanged; (b) `crates/lsp` lands with the gate commit and an open `[stage.language_server]` row
+  the checklist excepts until measured, a checklist change; (c) the layout row moves the entry point to
+  `crates/cli/src/lib.rs`. Recommended: (a), the frozen tests calling the command's entry as they call `cli::run`.
+- Two-session query counts and opens that repeat a file's text. P2's gate counts an edit's queries as the trace of a
+  session ending after it less that of one ending before it; the client opens every file of the program, std's
+  included, and waits for each publish, so nothing is left at priority one, COMPILER_SPEC, LSP and the tool surface.
+  The counts are exact only if no query is cancelled mid-execution, and an open bumping the revision while an earlier
+  file's priority-one work runs would cancel it, its span beginning twice. No spec says whether `didOpen` with the
+  text the loader read sets an input. Options: (a) an open or change whose text equals the input's sets nothing and
+  bumps no revision, salsa's equal-value set skipped; (b) the trace marks a cancelled query's span, and the counters
+  skip it; (c) the client opens only `main.nl` and the counts exclude std's and other files' queries by a span
+  argument naming the file. Recommended: (a), which also saves an editor's reopen a revision.
+- The `shuttle` gate of R-003. P2's harness column names "salsa's `shuttle` feature under `--cfg shuttle` for readers
+  on clones", but no spec names how `./ci` builds and runs a `--cfg shuttle` target, which tests run under it, or what
+  readers on clones run at P2, the executor's threads staying off shuttle until P4. Options: (a) `./ci full` runs
+  `RUSTFLAGS="--cfg shuttle" cargo test --test simulation shuttle_` into `target/shuttle/`, salsa's `shuttle` feature
+  and `shuttle` 0.9.12 behind `[target.'cfg(shuttle)'.dependencies]`, its one test
+  `r003_readers_on_clones_under_shuttle` running hovers on database clones against a change for 300 schedules of
+  `check_random_with_seed` and comparing them with a fresh database; (b) a gate test spawning that `cargo test`
+  itself, as the checklist spawns `cargo xtask`. Recommended: (a), with the cancelling-writer case left to output
+  hashes until salsa's poison fix lands, as COMPILER_SPEC, Deterministic simulation with seeds and faults, says. P2's
+  gate has no test of it until then.
+
+- `cargo-mutants`' reach at P2. P2's harness column runs it "over the checker and resolver", PROJECT_SPEC
+  Development "over the checker, resolver, expansion and lowering from P2". P2's gate test
+  `checklist::r346_ci_full_fails_a_surviving_mutant_share_over_its_budget` asks `[mutants.frontend]`'s `files` to hold
+  `check.rs` and `resolve.rs` and allows more. Options: (a) Development's list from P2, `expand.rs` and
+  `crates/backend/src/lower.rs` joining, the backend's share a `[mutants.backend]` row; (b) the checker and resolver at
+  P2, expansion and lowering joining at P3 with the interpreter's differential, Development's text dated so; (c) P2's
+  row widened to Development's list. Recommendation: (a), since Development states the rule and lowering exists from
+  week 4.
+- `benches/compile_body`. LANGUAGE_SPEC's budget table measures the body check by `benches/compile_body`, and
+  PROJECT_SPEC's layout gives a stage its own bench file in time, but the frozen P0 gate
+  `checklist::r378_checklist_passes_over_every_crate` accepts only a `compile_frontend::<input>` bench in a `[stage]`
+  row. P2's gate tests read the `check` row's input by name after any `<file>::`, so either holds them. Options: (a) a
+  dated decision rehashing the P0 gate to accept `compile_<file>::<input>`, the `check` row naming
+  `compile_body::check`; (b) `compile_body` stays the name of the measurement and the row keeps
+  `compile_frontend::check`; (c) a second, non-stage budget section for `compile_body` beside `[stage]`.
+  Recommendation: (a), the layout's own rule.
+- Floats at P2. P2's row holds R-116 (but the shifts) and R-261 whole, and their gate tests check float operators,
+  IEEE 754 division and negation at run time and an untyped float literal defaulting to `f64`, but R-043, "`f32` and
+  `f64` exist with the rules of R-030 and R-031", is P3's; P2's gate commit moved R-031's, R-261's float folds and
+  R-282's float clauses to P3 by a dated decision, following R-043's text. Options: (a) `f32` and `f64` as types with
+  their operators land at P2 with R-116, R-043 at P3 keeping the conversions and the rest; (b) every float clause moves
+  to P3, the R-116 float tests and `r261_untyped_literal_defaults_to_s32_and_f64_where_nothing_decides` retagged P3.
+  Recommendation: (b), one phase for floats, as R-043 reads.
+- R-222's "`nya check` lists every attachment of a type" names no flag or output. Options: (a) `nya check -attachments
+  <type>` printing one `attachment` event per attachment, R-336, with its stable symbol, declaring scope, visibility
+  and span; (b) the clause reads as `nya query symbols '<Type>.*'`, R-340, at P2, and R-222 is reworded to say so.
+  Recommendation: (b), no new public flag. P2's gate has no test of the clause until then.
+- Completion on a `distinct` of a struct, R-033, R-146: R-033 gives the distinct the base's layout and inherits its
+  attached functions and operators, but says nothing of field access. Options: (a) the base's fields are the
+  distinct's, read and completed as on the base; (b) a distinct has no fields of its own, reaching them only through a
+  conversion to the base. Recommendation: (a), the layout being the base's. P2's gate asserts only the inherited and
+  own attachments meanwhile.
+- R-336 names no summary field for `nya query`'s `attached` or `cold` database, R-351, nor for a `stale` answer,
+  R-340. Options: (a) the summary's `database` is `"attached"` or `"cold"`, and an answer from a last good tree carries
+  `stale: true`; (b) both said in the summary's message text only. Recommendation: (a), machine-readable. P2's gate
+  accepts either meanwhile.
+- The renderer's bench row. `benches/inputs.rs` gains the `render` input and `benches/compile_frontend_ir.rs` its
+  `#[bench::render]`, but `crates/frontend/src/diagnostic.rs` sits in `[stage.lex]` and no row measures it, AGENTS.md
+  reserving `infrastructure = true` for the harness, the driver and the generator. Options: (a) a `[stage.render]`
+  infrastructure row, `instructions = 0` until `render_terminal` lands; (b) a full stage row with fuzz, probes and
+  dump; (c) a second bench under `[stage.lex]`. Recommendation: (a). The input stays unmeasured until a row names it.
+- P2's gate CPU hours. Development has each later gate's CPU hours "written with its gate tests and reviewed with
+  them", and no spec states P2's; `[gate.P2]` has no `cpu_hours` yet. Options: (a) the designer states a figure now;
+  (b) the first passing `./ci full` at P2's gate measures it and records it there by a dated decision. Recommendation:
+  (b), since P2's 100k overload, 10k mutation, 10k session and 1M-line runs have no measurement yet.
+- Overlapping P2 gate tests from parallel groups, each listed: R-003's salsa-macro fence
+  (`r003_structure_finds_salsa_macros_only_in_database_rs`, `r003_salsa_macros_only_in_the_database_module`), R-014's
+  1M lines (`simulation/main.rs::r014_frontend_over_1m_lines_...`, `frontend/check.rs::r014_frontend_over_a_million_...`),
+  R-346's 100k agreement (`r346_overload_brute_force_and_two_pass_agree_for_100k_seeds`,
+  `r346_brute_force_and_two_pass_resolvers_agree_for_100k_seeds`), R-381's sessions (`simulation/main.rs` and
+  `simulation/session.rs`) and R-309's suite (`frontend/diagnostic.rs` and `diagnostics.rs`). Options: (a) keep both of
+  each pair; (b) a dated decision retires the narrower of each pair, rehashing the gate. Recommendation: (b) once P2's
+  implementation shows which body is the stronger, the full run otherwise paying each seed budget twice. The shuttle
+  Question above is answered in part by `r003_salsa_readers_on_clones_under_shuttle`, which takes its option (b).
+- Seed budgets read in every mode. New P2 tests set `seeds_full` to their whole budget, `r401_native_widen_...` 1M,
+  and `seeds_pick` reads `seeds_full` in both modes, so `./ci fast` would pay it once the native mirrors exist.
+  Options: (a) the designer's "nightly budgets at each gate's full run" applied by fast running a fixed slice; (b) fast
+  skips these targets, as it skips the full tier. Recommendation: (a), in the change removing `seeds_nightly`.
 
 ## Last stop
 
@@ -1653,3 +1784,9 @@ results, the `String` decoy in the r401 gate, the removed modes in frozen gates)
 2026-12-22: added the golden language document, `tests/golden/language.md`, 2736 cases over the 32 sections of
 LANGUAGE_SPEC, and its runner `tests/golden.rs`, the full tier; P0's two cases run, `nya version` passes and the `@lang`
 mark outside std waits for `check.rs`, so the listed test is `ci: open`. The fragments' gaps are under Questions.
+2026-12-22: assembled P2's gate commit from the seven reviewed groups: 165 gate tests over 45 requirements, listed in
+`tests/requirements.toml` and hashed under `[gate.P2.tests]` (P3, P5 and P6 for the clauses moved by the dated
+decision), the `overload` target's one API, `cli::language_server` as `nya lsp`'s one entry, `[mutants.frontend]` and
+`[diagnostics]` in `benches/budgets.toml`. Every new test is `ci: open`; the shifts Question closed by the designer's
+answer. New Questions: floats at P2, R-222's listing, a distinct's fields, the query summary's fields, the render row,
+P2's CPU hours, overlapping tests and seed budgets.

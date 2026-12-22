@@ -22,6 +22,7 @@ fn input_find(name: &str) -> fn() {
 #[bench::command_parse(input_find("command_parse"))]
 #[bench::mutate(input_find("mutate"))]
 #[bench::codegen(input_find("codegen"))]
+#[bench::render(input_find("render"))]
 fn input(run: fn()) {
     run();
 }

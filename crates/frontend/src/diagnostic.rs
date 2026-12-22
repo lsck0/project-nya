@@ -537,6 +537,12 @@ pub fn render_human(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String
     output
 }
 
+/// `-format human` for a terminal, R-140: [`render_human`]'s text with colour added by SGR escapes, so that stripping
+/// them gives the plain form byte for byte.
+pub fn render_terminal(_diagnostic: &Diagnostic, _files: &[SourceView<'_>]) -> String {
+    harness::not_supported("P2")
+}
+
 /// `-format short`, R-336: `file:line:column: severity[code]: message`, each secondary span an indented `note:` line.
 pub fn render_short(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String {
     let mut output = String::new();

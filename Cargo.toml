@@ -27,9 +27,14 @@ frontend.workspace = true
 fuzz = { workspace = true, features = ["backend"] }
 gungraun.workspace = true
 harness.workspace = true
+lsp-server.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 xxhash-rust.workspace = true
+
+# The shuttle scheduler under `--cfg shuttle` alone, COMPILER_SPEC, Deterministic simulation.
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle.workspace = true
 
 [lints]
 workspace = true
@@ -51,7 +56,7 @@ path = "tests/backend/main.rs"
 # The test targets `./ci full` alone runs, in release: the simulation and fuzz tiers, and every target spawning
 # `NYA_BIN`; every other target is fast, PROJECT_SPEC, Development.
 [package.metadata.ci]
-full = ["cli", "determinism", "fuzz", "golden", "simulation"]
+full = ["cli", "determinism", "fuzz", "golden", "lsp", "simulation"]
 
 [[test]]
 name = "c_abi"
@@ -74,6 +79,10 @@ name = "diagnostics"
 path = "tests/diagnostics.rs"
 
 [[test]]
+name = "documentation"
+path = "tests/documentation/main.rs"
+
+[[test]]
 name = "frontend"
 path = "tests/frontend/main.rs"
 
@@ -90,6 +99,13 @@ name = "fuzz"
 path = "tests/fuzz/main.rs"
 
 [[test]]
+name = "incremental"
+path = "tests/incremental.rs"
+[[test]]
+name = "lsp"
+path = "tests/lsp/main.rs"
+
+[[test]]
 name = "properties"
 path = "tests/properties.rs"
 
@@ -104,6 +120,7 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(shuttle)"] }
 
 [workspace.lints.clippy]
 iter_over_hash_type = "deny"
@@ -133,7 +150,9 @@ llvm-sys = "=231.0.6"
 mimalloc = "=0.1.52"
 gungraun = "=0.20.1"
 gungraun-runner = "=0.20.1"
+lsp-server = "=0.10.0"
 serde_json = "=1.0.157"
+shuttle = "=0.9.12"
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 syn = { version = "=3.0.10", features = ["full", "visit"] }
 toml = "=1.2.3"

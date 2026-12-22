@@ -1,16 +1,23 @@
-//! The diagnostic renderer's three forms over a line index, R-140, R-336, and checker diagnostics through `nya check`
-//! in each form, a secondary span in another file and a fix under its help among them, R-140.
+//! The diagnostic renderer's three forms over a line index, R-140, R-336, its 10k diagnostics in colour under 10 ms,
+//! and the checker's diagnostics through `nya check` in each form: candidate lists, a secondary span in another file
+//! and its rendering, a fix under its help, colour on a terminal, R-140, certain and suggested edits, `nya fix` and the
+//! language server's code actions, R-141, and the one-mutation suite, R-309, its pass rate held to
+//! `benches/budgets.toml`.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, Position, SourceView, Span, render_human, render_json,
-    render_short,
+    render_short, render_terminal,
 };
-use harness::sim::{Console, Platform, Seed, SimulatedConsole};
+use fuzz::fuzz::{DiagnosticMutationKind, diagnostic_mutation};
+use harness::log::Level;
+use harness::sim::{
+    Clock, Console, FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedConsole, wall_time_clause_runs,
+};
 
-use super::check::{platform_with_std, primary_span};
+use super::check::{check_run, platform_with_std, primary_of, primary_span};
 
 const SOURCE: &[u8] = b"//! doc\nconst x := 1;\n";
 const PATH: &str = "tests/diagnostics/N0001.nl";
@@ -35,6 +42,46 @@ fn render_forms_agree_on_location() {
     let event: serde_json::Value = serde_json::from_str(&render_json(&diagnostic, &files)).expect("one JSON line");
     assert_eq!(event["spans"][0]["line"].as_u64(), Some(2));
     assert_eq!(event["spans"][0]["file"].as_str(), Some(PATH));
+}
+
+/// The diagnostics the renderer's budget clause renders, R-140.
+const RENDERED_COUNT: u32 = 10_000;
+const RENDERED_MAIN: &[u8] = b"scope main;\n\nconst report := scope \"report\";\n\nconst main := fn() {\n    let count := report.shuot(\"hello\");\n};\n";
+const RENDERED_REPORT: &[u8] = b"scope report;\n\npub const shout := fn(text: String) -> u32 {\n    return 1;\n};\n";
+
+/// The `index`th of the rendered diagnostics: a primary span in `main.nl`, a secondary one in `report.nl`, a note, and
+/// a help heading a `certain` edit; each one's message differs.
+fn rendered_diagnostic(index: u32) -> Diagnostic {
+    let name = offset_of(RENDERED_MAIN, "shuot") as u32;
+    let declared = offset_of(RENDERED_REPORT, "shout") as u32;
+    Diagnostic::error(Code::MissingScopeLine, format!("diagnostic {index} of the renderer's budget"))
+        .with_primary(Span::new(FileId(0), name, name + 5), "not found in `report`")
+        .with_secondary(Span::new(FileId(1), declared, declared + 5), "a function of a close name")
+        .with_note("candidates:\n    report.shout: fn(text: String) -> u32")
+        .with_help("use the closest name")
+        .with_edit(Applicability::Certain, Span::new(FileId(0), name, name + 5), "shout")
+}
+
+#[test]
+fn r140_renderer_renders_10k_diagnostics_in_colour_under_10_ms() {
+    let main_lines = LineIndex::new(RENDERED_MAIN);
+    let report_lines = LineIndex::new(RENDERED_REPORT);
+    let files = [
+        SourceView { path: "/project/main.nl", source: RENDERED_MAIN, lines: &main_lines },
+        SourceView { path: "/project/report.nl", source: RENDERED_REPORT, lines: &report_lines },
+    ];
+    let diagnostics: Vec<Diagnostic> = (0..RENDERED_COUNT).map(rendered_diagnostic).collect();
+    let clock = RealClock::new();
+    let start = clock.now_ns();
+    let coloured: Vec<String> = diagnostics.iter().map(|diagnostic| render_terminal(diagnostic, &files)).collect();
+    let elapsed_ns = clock.now_ns() - start;
+    for (diagnostic, coloured) in diagnostics.iter().zip(&coloured) {
+        assert!(coloured.contains("\u{1b}["), "colour on a terminal: {coloured}");
+        assert_eq!(colour_stripped(coloured), render_human(diagnostic, &files), "the plain form with colour added");
+    }
+    if wall_time_clause_runs("r140_renderer_renders_10k_diagnostics_in_colour_under_10_ms", &Platform::real()) {
+        assert!(elapsed_ns < 10_000_000, "10k diagnostics rendered in {elapsed_ns} ns, over 10 ms");
+    }
 }
 
 #[test]
@@ -236,4 +283,607 @@ fn r140_a_fix_comes_with_its_help_in_every_form() {
     assert_eq!(code, 1);
     assert!(human.contains(&format!("\nhelp: {}\n", helps[0])), "the human form heads the fix with its help: {human}");
     assert!(human.contains("3 | const mode: u32 = 0o755;\n"), "the human form shows the fixed line: {human}");
+}
+
+// ------------------------------------------------------------------------------------------- the checker's diagnostics
+
+const MAIN_PATH: &str = "/project/main.nl";
+
+/// The texts of a diagnostic's notes and help, one a line.
+fn notes_text(diagnostic: &serde_json::Value) -> String {
+    let notes = diagnostic["notes"].as_array().expect("a diagnostic carries notes");
+    notes.iter().map(|note| note["text"].as_str().expect("a note has text")).collect::<Vec<_>>().join("\n")
+}
+
+/// The byte offset of the first `needle` in `source`.
+fn offset_of(source: &[u8], needle: &str) -> u64 {
+    source.windows(needle.len()).position(|window| window == needle.as_bytes()).expect("the needle is in the source")
+        as u64
+}
+
+/// The `certain` edits of every diagnostic, each `(byte_start, byte_end, text)`, all in `MAIN_PATH`.
+fn certain_edits(diagnostics: &[serde_json::Value]) -> Vec<(u64, u64, String)> {
+    edits_of(diagnostics, "certain")
+}
+
+/// The edits of `applicability` of every diagnostic, each `(byte_start, byte_end, text)`, all in `MAIN_PATH`.
+fn edits_of(diagnostics: &[serde_json::Value], applicability: &str) -> Vec<(u64, u64, String)> {
+    let mut edits = Vec::new();
+    for diagnostic in diagnostics {
+        for edit in diagnostic["edits"].as_array().expect("a diagnostic carries edits") {
+            if edit["applicability"] != applicability {
+                continue;
+            }
+            assert_eq!(edit["span"]["file"], MAIN_PATH, "the edit is in the checked file: {edit}");
+            let start = edit["span"]["byte_start"].as_u64().expect("an edit's start");
+            let end = edit["span"]["byte_end"].as_u64().expect("an edit's end");
+            edits.push((start, end, edit["text"].as_str().expect("an edit's text").to_owned()));
+        }
+    }
+    edits
+}
+
+/// `source` with `edits` applied, the last first so each range still names the bytes it was made for.
+fn edits_apply(source: &[u8], edits: &[(u64, u64, String)]) -> Vec<u8> {
+    let mut sorted = edits.to_vec();
+    sorted.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+    let mut applied = source.to_vec();
+    for (start, end, text) in sorted {
+        applied.splice(start as usize..end as usize, text.bytes());
+    }
+    applied
+}
+
+/// Whether a diagnostic's notes hold a help note, which heads its edits, R-140, R-141.
+fn has_help(diagnostic: &serde_json::Value) -> bool {
+    diagnostic["notes"].as_array().is_some_and(|notes| notes.iter().any(|note| note["kind"] == "help"))
+}
+
+#[test]
+fn r140_unresolved_field_lists_candidates_of_its_kind_closest_first() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst Hero := struct {\n    marker_abbb: u32;\n    marker_aabb: u32;\n    marker_aaab: u32;\n};\n\nconst marker_aaac := fn() -> u32 {\n    return 0;\n};\n\nconst marked := fn(hero: Hero) -> u32 {\n    return hero.marker_aaaa;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved field: {diagnostics:?}");
+    let primary = primary_of(&diagnostics[0]);
+    assert_eq!(primary["text"], "marker_aaaa", "the error is at the field name: {primary}");
+    assert_eq!(primary["line"].as_u64(), Some(14));
+    let notes = notes_text(&diagnostics[0]);
+    let positions: Vec<Option<usize>> =
+        ["marker_aaab", "marker_aabb", "marker_abbb"].iter().map(|name| notes.find(name)).collect();
+    assert!(positions.iter().all(Option::is_some), "every field of `Hero` is a candidate: {notes}");
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "closest first: {notes}");
+    assert!(!notes.contains("marker_aaac"), "a function is no candidate for a field: {notes}");
+}
+
+#[test]
+fn r140_candidate_list_caps_at_32_with_the_count_beyond() {
+    let platform = platform_with_std(Seed(0));
+    let names: Vec<String> = "abcdefgh"
+        .chars()
+        .flat_map(|first| "abcde".chars().map(move |second| format!("slot_{first}{second}")))
+        .collect();
+    assert_eq!(names.len(), 40);
+    let fields: String = names.iter().map(|name| format!("    {name}: u32;\n")).collect();
+    let source = format!(
+        "scope main;\n\nconst Bag := struct {{\n{fields}}};\n\nconst first := fn(bag: Bag) -> u32 {{\n    return bag.slot_zz;\n}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved field: {diagnostics:?}");
+    let notes = notes_text(&diagnostics[0]);
+    let listed = names.iter().filter(|name| notes.contains(name.as_str())).count();
+    assert_eq!(listed, 32, "32 of the 40 fields are listed: {notes}");
+    // The count follows the list: in the rest of the note holding the candidates, after the line of the last one, or
+    // in the note after it when the list ends its note.
+    let texts: Vec<&str> = diagnostics[0]["notes"]
+        .as_array()
+        .expect("a diagnostic carries notes")
+        .iter()
+        .map(|note| note["text"].as_str().expect("a note has text"))
+        .collect();
+    let holds_candidate = |line: &str| names.iter().any(|name| line.contains(name.as_str()));
+    let list_note = texts.iter().position(|text| text.lines().any(holds_candidate)).expect("a note lists them");
+    assert!(
+        texts[list_note + 1..].iter().all(|text| !text.lines().any(holds_candidate)),
+        "one note lists every candidate: {texts:?}"
+    );
+    let lines: Vec<&str> = texts[list_note].lines().collect();
+    let last = lines.iter().rposition(|line| holds_candidate(line)).expect("the list's last line");
+    let after = lines[last + 1..].join("\n");
+    let beyond =
+        if after.trim().is_empty() { texts.get(list_note + 1).copied().unwrap_or_default() } else { after.as_str() };
+    let numbers: Vec<&str> =
+        beyond.split(|character: char| !character.is_ascii_digit()).filter(|number| !number.is_empty()).collect();
+    assert_eq!(numbers, vec!["8"], "the 8 fields beyond the cap are counted after the list: {texts:?}");
+}
+
+/// A second project file declaring a function, so a test pins no `std` source.
+const REPORT_PATH: &str = "/project/report.nl";
+const REPORT: &[u8] =
+    b"scope report;\n\n/// Counts a shouted text.\npub const shout := fn(text: String) -> u32 {\n    return 1;\n};\n";
+
+/// `platform_with_std` with `REPORT` written at `REPORT_PATH`.
+fn platform_with_report() -> Platform {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(REPORT_PATH), REPORT).expect("the simulated file system writes");
+    platform
+}
+
+#[test]
+fn r140_unresolved_function_candidate_prints_its_type_in_source_syntax() {
+    let platform = platform_with_report();
+    let source = b"scope main;\n\nconst report := scope \"report\";\n\nconst main := fn() {\n    let count := report.shuot(\"hello\");\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved name: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["text"], "shuot");
+    let notes = notes_text(&diagnostics[0]);
+    assert!(
+        notes.lines().any(|line| line.trim() == "report.shout: fn(text: String) -> u32"),
+        "the candidate with its scope path and its type in source syntax, ready to paste: {notes}"
+    );
+}
+
+/// The position of each of `names` in `notes`, every one present.
+fn positions_in(notes: &str, names: &[&str]) -> Vec<usize> {
+    names.iter().map(|name| notes.find(name).unwrap_or_else(|| panic!("`{name}` is a candidate: {notes}"))).collect()
+}
+
+#[test]
+fn r140_unresolved_variant_lists_the_variants_closest_first() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst Mode := enum u8 {\n    idle;\n    paused;\n    running;\n    stopped;\n};\n\nconst start := fn() -> Mode {\n    return .runing;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved variant: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["text"], "runing");
+    let notes = notes_text(&diagnostics[0]);
+    let [running, idle, paused, stopped] = positions_in(&notes, &["running", "idle", "paused", "stopped"])[..] else {
+        unreachable!("four names give four positions")
+    };
+    assert!(running < idle.min(paused) && idle.max(paused) < stopped, "closest first: {notes}");
+}
+
+#[test]
+fn r140_unresolved_overload_lists_every_overload_with_its_type() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst scale := fn(value: u32) -> u32 {\n    return value;\n};\n\nconst scale := fn(value: u32, factor: u32) -> u32 {\n    return value * factor;\n};\n\nconst main := fn(flag: b8) {\n    let result := scale(1, flag);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "no overload fits: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["line"].as_u64(), Some(12));
+    let notes = notes_text(&diagnostics[0]);
+    for candidate in ["scale: fn(value: u32) -> u32", "scale: fn(value: u32, factor: u32) -> u32"] {
+        assert!(notes.lines().any(|line| line.trim() == candidate), "`{candidate}` is a candidate: {notes}");
+    }
+}
+
+#[test]
+fn r140_unresolved_import_lists_the_scopes_closest_first() {
+    let platform = platform_with_std(Seed(0));
+    let source =
+        b"scope main;\n\nconst io := scope \"std/oi\";\n\nconst main := fn() {\n    io.print_line(\"hello\");\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "the import alone, its names silent: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["text"], "\"std/oi\"", "the error is at the path");
+    let notes = notes_text(&diagnostics[0]);
+    let [io, meta] = positions_in(&notes, &["std/io", "std/meta"])[..] else { unreachable!("two positions") };
+    assert!(io < meta, "`std/io` is closer to `std/oi` than `std/meta`: {notes}");
+}
+
+/// A call of `report.shout` with an argument of the wrong type, its parameter in `REPORT_PATH`.
+const SHOUT_FIVE: &[u8] =
+    b"scope main;\n\nconst report := scope \"report\";\n\nconst main := fn() {\n    let count := report.shout(5);\n};\n";
+
+#[test]
+fn r140_secondary_span_in_another_file_carries_its_bytes() {
+    let platform = platform_with_report();
+    let (_, code, diagnostics) = check_run(&platform, SHOUT_FIVE);
+    assert_eq!((code, diagnostics.len()), (1, 1), "an argument of the wrong type: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["text"], "5", "the error is at the argument");
+    let spans = diagnostics[0]["spans"].as_array().expect("spans");
+    let secondary: Vec<&serde_json::Value> = spans.iter().filter(|span| span["primary"] == false).collect();
+    assert_eq!(secondary.len(), 1, "the parameter is the secondary span: {spans:?}");
+    let parameter = secondary[0];
+    assert_eq!(parameter["file"], REPORT_PATH, "the secondary span is in `report.nl`: {parameter}");
+    assert_eq!(parameter["text"], "text: String");
+    let start = offset_of(REPORT, "text: String");
+    assert_eq!(
+        (parameter["byte_start"].as_u64(), parameter["byte_end"].as_u64()),
+        (Some(start), Some(start + 12)),
+        "its bytes are those of `report.nl`: {parameter}"
+    );
+    assert_eq!((parameter["line"].as_u64(), parameter["column"].as_u64()), (Some(4), Some(23)));
+    assert!(parameter["label"].as_str().is_some_and(|label| !label.is_empty()), "it is labelled: {parameter}");
+}
+
+#[test]
+fn r140_secondary_span_in_another_file_renders_its_location_and_underline() {
+    let platform = platform_with_report();
+    let (platform, _, diagnostics) = check_run(&platform, SHOUT_FIVE);
+    assert_eq!(diagnostics.len(), 1, "an argument of the wrong type: {diagnostics:?}");
+    let spans = diagnostics[0]["spans"].as_array().expect("spans");
+    let parameter = spans.iter().find(|span| span["primary"] == false).expect("the parameter's secondary span");
+    let label = parameter["label"].as_str().expect("the secondary span's label");
+    let console = Arc::new(SimulatedConsole::new());
+    console_check(&platform, console.clone(), &["-format", "human"]);
+    let human = String::from_utf8(console.output()).expect("the output is UTF-8");
+    let rendered: Vec<&str> = human.lines().collect();
+    assert!(
+        rendered.iter().any(|line| line.trim_start() == "--> /project/main.nl:6:31"),
+        "the primary file's location: {human}"
+    );
+    assert!(
+        rendered.iter().any(|line| line.trim_start() == "::: /project/report.nl:4:23"),
+        "the other file's location: {human}"
+    );
+    let source_line = rendered
+        .iter()
+        .position(|line| *line == "4 | pub const shout := fn(text: String) -> u32 {")
+        .unwrap_or_else(|| panic!("the parameter's source line: {human}"));
+    assert_eq!(
+        rendered.get(source_line + 1).copied(),
+        Some(format!("  | {}{} {label}", " ".repeat(22), "-".repeat(12)).as_str()),
+        "the parameter underlined with `-`, its label after: {human}"
+    );
+}
+
+/// `nya check MAIN_PATH <flags>` over the file `platform` holds there, writing to `console`: the exit code.
+fn console_check(platform: &Platform, console: Arc<dyn Console>, flags: &[&str]) -> u8 {
+    let platform = Platform { console, ..platform.clone() };
+    let mut arguments = vec!["check".to_owned(), MAIN_PATH.to_owned()];
+    arguments.extend(flags.iter().map(|flag| (*flag).to_owned()));
+    cli::run(&arguments, &platform)
+}
+
+/// `text` without its SGR escapes, `ESC [ ... m`.
+fn colour_stripped(text: &str) -> String {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("\u{1b}[") {
+        plain.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after.find('m').expect("an escape ends with `m`");
+        rest = &after[end + 1..];
+    }
+    plain.push_str(rest);
+    plain
+}
+
+#[test]
+fn r140_human_is_coloured_on_a_terminal_and_plain_otherwise() {
+    let platform = platform_with_report();
+    let (platform, _, diagnostics) = check_run(&platform, SHOUT_FIVE);
+    assert_eq!(diagnostics.len(), 1, "an argument of the wrong type: {diagnostics:?}");
+    let terminal = Arc::new(TerminalConsole::default());
+    assert_eq!(console_check(&platform, terminal.clone(), &[]), 1);
+    let coloured = String::from_utf8(terminal.0.output()).expect("the output is UTF-8");
+    let plain_console = Arc::new(SimulatedConsole::new());
+    assert_eq!(console_check(&platform, plain_console.clone(), &["-format", "human"]), 1);
+    let plain = String::from_utf8(plain_console.output()).expect("the output is UTF-8");
+    assert!(plain.starts_with("error[N"), "the plain rendering is the human form: {plain}");
+    assert!(!plain.contains('\u{1b}'), "no escape off a terminal: {plain}");
+    assert!(coloured.contains("\u{1b}["), "colour on a terminal: {coloured}");
+    assert_eq!(colour_stripped(&coloured), plain, "the coloured form is the plain one with colour added");
+}
+
+#[test]
+fn r140_duplicate_declaration_carries_a_labelled_secondary_span() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst cap := fn() -> u32 {\n    return 1;\n};\n\nconst cap := fn() -> u32 {\n    return 2;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one duplicate declaration: {diagnostics:?}");
+    let spans = diagnostics[0]["spans"].as_array().expect("spans");
+    let primary = primary_of(&diagnostics[0]);
+    assert_eq!(primary["line"].as_u64(), Some(7), "the error is at the second declaration: {primary}");
+    let secondary: Vec<&serde_json::Value> = spans.iter().filter(|span| span["primary"] == false).collect();
+    assert_eq!(secondary.len(), 1, "the first declaration is the secondary span: {spans:?}");
+    assert_eq!(secondary[0]["line"].as_u64(), Some(3));
+    assert_eq!(secondary[0]["file"], MAIN_PATH);
+    for span in spans {
+        assert!(span["text"].as_str().is_some_and(|text| text.contains("cap")), "each span covers a `cap`: {span}");
+        assert!(span["label"].as_str().is_some_and(|label| !label.is_empty()), "each span is labelled: {span}");
+    }
+}
+
+#[test]
+fn r141_misspelt_name_gets_the_closest_name_as_a_certain_edit() {
+    let platform = platform_with_std(Seed(0));
+    let valid = b"scope main;\n\nconst Entity := struct {\n    health: u32;\n};\n\nconst entity_heal := fn(entity: *mut Entity, amount: u32) {\n    entity.health = entity.health + amount;\n};\n\nconst main := fn() {\n    let mut hero: Entity = .{ health = 5 };\n    entity_heal(&mut hero, 3);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, valid);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the valid program checks: {diagnostics:?}");
+    let misspelt = String::from_utf8_lossy(valid).replace("    entity_heal(&mut", "    entity_hael(&mut").into_bytes();
+    let (_, code, diagnostics) = check_run(&platform, &misspelt);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved name: {diagnostics:?}");
+    let start = offset_of(&misspelt, "entity_hael");
+    assert_eq!(certain_edits(&diagnostics), vec![(start, start + 11, "entity_heal".to_owned())]);
+    assert!(has_help(&diagnostics[0]), "a help note heads the edit: {}", diagnostics[0]);
+    assert_eq!(edits_apply(&misspelt, &certain_edits(&diagnostics)), valid.to_vec(), "the edit restores the program");
+}
+
+#[test]
+fn r141_unimported_scope_gets_its_import_as_a_certain_edit() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst main := fn() {\n    io.print_line(\"hello\");\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved name: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["text"], "io");
+    let edits = certain_edits(&diagnostics);
+    assert_eq!(edits.len(), 1, "one certain edit: {edits:?}");
+    assert!(edits[0].2.contains("const io := scope \"std/io\";"), "the edit writes the import: {edits:?}");
+    let fixed = edits_apply(source, &edits);
+    let (_, code, diagnostics) = check_run(&platform, &fixed);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the fixed program checks: {diagnostics:?}");
+}
+
+#[test]
+fn r141_missing_semicolon_gets_a_certain_insert() {
+    let platform = platform_with_std(Seed(0));
+    let valid =
+        b"scope main;\n\nconst next := fn(count: u32) -> u32 {\n    let total := count + 1;\n    return total;\n};\n";
+    let missing = String::from_utf8_lossy(valid).replace("count + 1;", "count + 1").into_bytes();
+    let (_, code, diagnostics) = check_run(&platform, &missing);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one missing `;`: {diagnostics:?}");
+    let end = offset_of(&missing, "count + 1") + 9;
+    assert_eq!(certain_edits(&diagnostics), vec![(end, end, ";".to_owned())], "`;` inserted after the value");
+    assert_eq!(edits_apply(&missing, &certain_edits(&diagnostics)), valid.to_vec());
+}
+
+#[test]
+fn r141_missing_mut_gets_a_certain_insert() {
+    let platform = platform_with_std(Seed(0));
+    let valid = b"scope main;\n\nconst sum := fn(count: u32) -> u32 {\n    let mut total: u32 = 0;\n    total = total + count;\n    return total;\n};\n";
+    let missing = String::from_utf8_lossy(valid).replace("let mut total", "let total").into_bytes();
+    let (_, code, diagnostics) = check_run(&platform, &missing);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one assignment to a local without `mut`: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["line"].as_u64(), Some(5), "the error is at the assignment");
+    let fixed = edits_apply(&missing, &certain_edits(&diagnostics));
+    assert_eq!(fixed, valid.to_vec(), "the certain edit inserts `mut `: {diagnostics:?}");
+}
+
+#[test]
+fn r141_nya_fix_applies_every_certain_edit() {
+    let platform = platform_with_std(Seed(0));
+    let valid = b"scope main;\n\nconst next := fn(count: u32) -> u32 {\n    let total := count + 1;\n    return total;\n};\n\nconst main := fn() {\n    let value := next(2);\n};\n";
+    let broken = String::from_utf8_lossy(valid).replace("count + 1;", "count + 1").replace("next(2)", "nxet(2)");
+    let (platform, code, diagnostics) = check_run(&platform, broken.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 2), "two independent errors: {diagnostics:?}");
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console, ..platform };
+    assert_eq!(cli::run(&["fix", MAIN_PATH].map(str::to_owned), &platform), 0, "every error had a certain fix");
+    let fixed = platform.files.read(Path::new(MAIN_PATH)).expect("the fixed file reads");
+    assert_eq!(String::from_utf8_lossy(&fixed), String::from_utf8_lossy(valid), "`nya fix` restored the program");
+}
+
+#[test]
+fn r141_tied_names_are_suggested_edits_nya_fix_never_applies() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst count_a := fn() -> u32 {\n    return 1;\n};\n\nconst count_c := fn() -> u32 {\n    return 3;\n};\n\nconst main := fn() {\n    let value := count_b();\n};\n";
+    let (platform, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one unresolved name: {diagnostics:?}");
+    assert_eq!(certain_edits(&diagnostics), Vec::new(), "two names tie, so neither is certain");
+    let start = offset_of(source, "count_b");
+    let mut suggested = edits_of(&diagnostics, "suggested");
+    suggested.sort();
+    assert_eq!(
+        suggested,
+        vec![(start, start + 7, "count_a".to_owned()), (start, start + 7, "count_c".to_owned())],
+        "each tied name is a suggested edit: {diagnostics:?}"
+    );
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console, ..platform };
+    cli::run(&["fix", MAIN_PATH].map(str::to_owned), &platform);
+    let after = platform.files.read(Path::new(MAIN_PATH)).expect("the file reads");
+    assert_eq!(String::from_utf8_lossy(&after), String::from_utf8_lossy(source), "`nya fix` applies no suggested edit");
+}
+
+/// One language server message framed as LSP frames it over stdio, `Content-Length` then the JSON body.
+fn lsp_frame(message: &serde_json::Value) -> Vec<u8> {
+    let body = message.to_string();
+    let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    frame.extend_from_slice(body.as_bytes());
+    frame
+}
+
+/// The JSON bodies of the frames a language server wrote, in order.
+fn lsp_messages(mut output: &[u8]) -> Vec<serde_json::Value> {
+    const HEADER: &[u8] = b"Content-Length: ";
+    let mut messages = Vec::new();
+    while !output.is_empty() {
+        assert!(output.starts_with(HEADER), "a frame opens with its length: {}", String::from_utf8_lossy(output));
+        let header_end = output.windows(4).position(|window| window == b"\r\n\r\n").expect("a frame's header ends");
+        let length: usize = String::from_utf8_lossy(&output[HEADER.len()..header_end])
+            .trim()
+            .parse()
+            .expect("a frame's length is a number");
+        let body = &output[header_end + 4..header_end + 4 + length];
+        messages.push(serde_json::from_slice(body).expect("a frame's body is JSON"));
+        output = &output[header_end + 4 + length..];
+    }
+    messages
+}
+
+/// A misspelt name with one closest name, `totla`, whose edit is `certain`, and one tied between two, `count_b`, whose
+/// two edits are `suggested`.
+const CODE_ACTIONS: &str = "scope main;\n\nconst count_a := fn() -> u32 {\n    return 1;\n};\n\nconst count_c := fn() -> u32 {\n    return 3;\n};\n\nconst total := fn() -> u32 {\n    return 7;\n};\n\nconst main := fn() {\n    let value := count_b();\n    let other := totla();\n};\n";
+const CODE_ACTIONS_URI: &str = "file:///project/main.nl";
+
+#[test]
+fn r141_language_server_offers_edits_as_code_actions_certain_first() {
+    let platform = platform_with_std(Seed(0));
+    let (_, code, diagnostics) = check_run(&platform, CODE_ACTIONS.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 2), "two unresolved names: {diagnostics:?}");
+    let messages = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": "file:///project", "capabilities": {}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": CODE_ACTIONS_URI, "languageId": "nya", "version": 1, "text": CODE_ACTIONS}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": CODE_ACTIONS_URI}, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 18, "character": 0}}, "context": {"diagnostics": []}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "exit"}),
+    ];
+    let input: Vec<u8> = messages.iter().flat_map(lsp_frame).collect();
+    let console = Arc::new(SimulatedConsole::with_input(input));
+    let session = Platform { console: console.clone(), ..platform };
+    assert_eq!(cli::run(&["lsp".to_owned()], &session), 0, "the session ends with `shutdown` and `exit`");
+    let replies = lsp_messages(&console.output());
+    let reply = replies.iter().find(|message| message["id"] == 2).expect("the code action request is answered");
+    let actions = reply["result"].as_array().unwrap_or_else(|| panic!("the reply lists code actions: {reply}"));
+    // Each action as the one text edit it makes in the open file: `(line, start, end, new text)`.
+    let edits: Vec<(u64, u64, u64, String)> = actions
+        .iter()
+        .map(|action| {
+            let changes = action["edit"]["changes"].as_object().expect("an action carries its edit");
+            assert_eq!(changes.keys().collect::<Vec<_>>(), vec![CODE_ACTIONS_URI], "it edits the open file: {action}");
+            let [edit] = changes[CODE_ACTIONS_URI].as_array().expect("its text edits").as_slice() else {
+                panic!("one text edit an action: {action}")
+            };
+            let (start, end) = (&edit["range"]["start"], &edit["range"]["end"]);
+            assert_eq!(start["line"], end["line"], "the edit stays on one line: {edit}");
+            (
+                start["line"].as_u64().expect("a line"),
+                start["character"].as_u64().expect("a character"),
+                end["character"].as_u64().expect("a character"),
+                edit["newText"].as_str().expect("its text").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(edits.len(), 3, "the certain edit and the two suggested ones: {actions:?}");
+    assert_eq!(edits[0], (16, 17, 22, "total".to_owned()), "the certain edit is offered first: {actions:?}");
+    let mut suggested = edits[1..].to_vec();
+    suggested.sort();
+    assert_eq!(
+        suggested,
+        vec![(15, 17, 24, "count_a".to_owned()), (15, 17, 24, "count_c".to_owned())],
+        "the suggested edits follow it: {actions:?}"
+    );
+}
+
+/// Every edit whose text holds `needle`, whatever its applicability, each `(byte_start, byte_end, text)`.
+fn edits_holding(diagnostics: &[serde_json::Value], needle: &str) -> Vec<(u64, u64, String)> {
+    let mut edits = certain_edits(diagnostics);
+    edits.extend(edits_of(diagnostics, "suggested"));
+    edits.retain(|edit| edit.2.contains(needle));
+    edits
+}
+
+/// `edits` applied to `source` give a program that checks on `platform`.
+fn edits_restore_assert(platform: &Platform, source: &[u8], edits: &[(u64, u64, String)]) {
+    let fixed = edits_apply(source, edits);
+    let (_, code, diagnostics) = check_run(platform, &fixed);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "the fixed program checks: {}\n{diagnostics:?}",
+        String::from_utf8_lossy(&fixed)
+    );
+}
+
+#[test]
+fn r141_missing_field_gets_a_certain_insert() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst Point := struct {\n    x: s32;\n    y: s32;\n};\n\nconst origin := fn() -> Point {\n    return .{ x = 0 };\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one missing field: {diagnostics:?}");
+    let edits = certain_edits(&diagnostics);
+    assert_eq!(edits.len(), 1, "one certain edit: {edits:?}");
+    assert!(edits[0].2.contains("y = "), "the edit inserts the missing field: {edits:?}");
+    assert_eq!(edits[0].0, edits[0].1, "an insert replaces nothing: {edits:?}");
+    edits_restore_assert(&platform, source, &edits);
+}
+
+#[test]
+fn r141_untyped_literal_gets_its_type_written() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst Point := struct {\n    x: s32;\n    y: s32;\n};\n\nconst first := fn() -> s32 {\n    let point := .{ x = 1, y = 2 };\n    return point.x;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `.{{ }}` where no type is expected: {diagnostics:?}");
+    let start = offset_of(source, ".{ x = 1");
+    assert_eq!(edits_holding(&diagnostics, "Point"), vec![(start, start, "Point".to_owned())], "`T.{{ ... }}`");
+    edits_restore_assert(&platform, source, &edits_holding(&diagnostics, "Point"));
+}
+
+#[test]
+fn r141_unimported_implicit_gets_its_import() {
+    let platform = platform_with_std(Seed(0));
+    let units = b"scope units;\n\npub const Meters := struct {\n    value: f64;\n};\n\npub const span := fn(length: Meters) -> f64 {\n    return length.value;\n};\n";
+    let convert = b"scope convert;\n\nconst units := scope \"units\";\n\n@implicit\npub const meters := fn(value: f64) -> units.Meters {\n    return .{ value = value };\n};\n";
+    platform.files.write(Path::new("/project/units.nl"), units).expect("the simulated file system writes");
+    platform.files.write(Path::new("/project/convert.nl"), convert).expect("the simulated file system writes");
+    let source = b"scope main;\n\nconst units := scope \"units\";\n\nconst measured := fn(length: f64) -> f64 {\n    return units.span(length);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "an `f64` for a `Meters`: {diagnostics:?}");
+    assert_eq!(primary_of(&diagnostics[0])["text"], "length", "the error is at the argument");
+    let edits = edits_holding(&diagnostics, "const convert := scope \"convert\";");
+    assert_eq!(edits.len(), 1, "the edit writes the import of the conversion's scope: {diagnostics:?}");
+    edits_restore_assert(&platform, source, &edits);
+}
+
+/// A deleted token's empty range overlaps a span that touches it; any other range overlaps by sharing a byte.
+fn overlaps(span_start: u64, span_end: u64, start: u64, end: u64) -> bool {
+    if start == end { span_start <= start && start <= span_end } else { span_start < end && start < span_end }
+}
+
+#[test]
+fn r309_one_mutation_suite_meets_its_pass_rate() {
+    const CASES: u64 = 10_000;
+    let platform = platform_with_std(Seed(0));
+    let mut passed = 0_u64;
+    let mut kinds_seen = Vec::new();
+    let (mut renames, mut renames_named) = (0_u64, 0_u64);
+    let mut failing_seeds = Vec::new();
+    for seed in 0..CASES {
+        let case = diagnostic_mutation(Seed(seed));
+        if !kinds_seen.contains(&case.kind) {
+            kinds_seen.push(case.kind);
+        }
+        let (_, code, diagnostics) = check_run(&platform, &case.original);
+        assert_eq!((code, diagnostics.len()), (0, 0), "seed {seed}: the original program checks: {diagnostics:?}");
+        let (_, _, diagnostics) = check_run(&platform, &case.mutated);
+        if case.kind == DiagnosticMutationKind::Rename {
+            renames += 1;
+            let name = case.original_name.as_deref().expect("a rename names its original");
+            if diagnostics.len() == 1 && notes_text(&diagnostics[0]).contains(name) {
+                renames_named += 1;
+            }
+        }
+        let one = diagnostics.len() == 1;
+        let located = one && {
+            let primary = primary_of(&diagnostics[0]);
+            let start = primary["byte_start"].as_u64().expect("a span's start");
+            let end = primary["byte_end"].as_u64().expect("a span's end");
+            primary["file"] == MAIN_PATH
+                && overlaps(start, end, u64::from(case.mutated_start), u64::from(case.mutated_end))
+        };
+        // Where the mutation has a certain fix, applying the diagnostic's certain edits restores a program that checks.
+        let fixed = !case.fix_certain || {
+            let edits = certain_edits(&diagnostics);
+            let (_, code, after) = check_run(&platform, &edits_apply(&case.mutated, &edits));
+            !edits.is_empty() && code == 0 && after.is_empty()
+        };
+        if one && located && fixed {
+            passed += 1;
+        } else if failing_seeds.len() < 16 {
+            failing_seeds.push(seed);
+        }
+    }
+    assert_eq!(kinds_seen.len(), 4, "every mutation kind is drawn: {kinds_seen:?}");
+    assert!(renames > 0, "renames are drawn");
+    let pass_rate_min = mutation_pass_rate_min();
+    let rate = passed as f64 / CASES as f64;
+    let named = renames_named as f64 / renames as f64;
+    // Both rates in basis points, on every run, the second tracked beside the budgeted first.
+    harness::log!(Level::Info, "diagnostics.mutation_rates", passed * 10_000 / CASES, renames_named * 10_000 / renames);
+    assert!(
+        rate >= pass_rate_min,
+        "pass rate {rate:.4} under {pass_rate_min}, rename candidates naming the original {named:.4}; first failing seeds {failing_seeds:?}"
+    );
+}
+
+/// R-309's pass rate budget, `[diagnostics] one_mutation_pass_rate` of `benches/budgets.toml`, PROJECT_SPEC,
+/// Development.
+fn mutation_pass_rate_min() -> f64 {
+    let budgets = RealFileSystem::new().read(Path::new("benches/budgets.toml")).expect("benches/budgets.toml reads");
+    let budgets: toml::Table = String::from_utf8_lossy(&budgets).parse().expect("benches/budgets.toml is TOML");
+    budgets
+        .get("diagnostics")
+        .and_then(|diagnostics| diagnostics.get("one_mutation_pass_rate"))
+        .and_then(toml::Value::as_float)
+        .expect("`[diagnostics] one_mutation_pass_rate` holds R-309's budget")
 }

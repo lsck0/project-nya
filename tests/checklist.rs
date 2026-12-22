@@ -34,6 +34,70 @@ const STAGE_CRATES: &[&str] = &["crates/frontend/", "crates/backend/"];
 const REFERENCE_CPU: &str = "AMD Ryzen 9 9950X3D, 16 cores, 32 threads";
 const REFERENCE_MEMORY_GB: i64 = 64;
 const P0_CPU_HOURS: i64 = 2;
+/// The scratch trees `cargo xtask structure` runs over for salsa's fence: a clean one holding salsa's macros in the one
+/// module they may stand in and a salsa type that is no macro elsewhere, and a planted one adding each other file with
+/// one of salsa's macros, the last through a `use`.
+const SALSA_FENCE_CLEAN: &str = "target/checklist/salsa_fence/clean";
+const SALSA_FENCE_PLANTED: &str = "target/checklist/salsa_fence/planted";
+const SALSA_FENCE_ALLOWED: &[(&str, &str)] = &[
+    (
+        "crates/frontend/src/database.rs",
+        "#[salsa::input(singleton)]\npub struct Program {\n    pub files: Vec<u32>,\n}\n\n\
+#[salsa::tracked]\npub fn file_count(db: &dyn salsa::Database, program: Program) -> usize {\n    program.files(db).len()\n}\n",
+    ),
+    ("crates/frontend/src/summary.rs", "pub fn summary_count(_db: &dyn salsa::Database) -> u32 {\n    0\n}\n"),
+];
+const SALSA_FENCE_PLANTED_FILES: &[(&str, &str)] = &[
+    (
+        "crates/frontend/src/check.rs",
+        "#[salsa::tracked]\npub fn body_check(_db: &dyn salsa::Database) -> u32 {\n    0\n}\n",
+    ),
+    ("crates/frontend/src/resolve.rs", "#[salsa::interned]\npub struct OverloadKey<'db> {\n    pub name: String,\n}\n"),
+    (
+        "crates/lsp/src/language_server.rs",
+        "#[salsa::db]\n#[derive(Clone, Default)]\npub struct Session {\n    storage: salsa::Storage<Self>,\n}\n",
+    ),
+    ("crates/cli/src/queries.rs", "#[salsa::input]\npub struct Input {\n    pub text: String,\n}\n"),
+    (
+        "crates/frontend/src/loader.rs",
+        "use salsa::tracked;\n\n#[tracked]\npub fn file_parse(_db: &dyn salsa::Database) -> u32 {\n    0\n}\n",
+    ),
+];
+/// The stage rows of R-014's frontend: lexing, parsing with the syntax-only fold, loading with name resolution, and a
+/// file's declarations and signatures, `summary.rs`; each held to its instruction count by `cargo xtask bench --check`.
+const FRONTEND_STAGES: &[&str] = &["lex", "parse", "load", "summary"];
+/// The stage row of checking bodies, templates expanded, which R-014 budgets apart from the frontend, under 0.7 s.
+const BODY_STAGE: &str = "check";
+/// The lines of the generated corpus each R-014 row's bench input runs over, `nya develop corpus -lines 1000000`.
+const CORPUS_LINES: u64 = 1_000_000;
+const MUTANT_FILES: &[&str] = &["crates/frontend/src/check.rs", "crates/frontend/src/resolve.rs"];
+const CI_PATH: &str = "ci";
+/// The call of the mutants step `./ci full` makes, inside its `if $mode == full` block.
+const CI_MUTANTS_STEP: &str = "step_xtask mutants $commands --check";
+const CI_FULL_BLOCK: &str = "if $mode == full {";
+/// The scratch trees `cargo xtask mutants --check` runs over: one crate `frontend` whose `check.rs` and `resolve.rs`
+/// the row names, under a budget of no survivor; in the first a test kills every mutant of both, in the second
+/// `check.rs`'s test asserts nothing, so its mutants survive.
+const MUTANTS_KILLED: &str = "target/checklist/mutants/killed";
+const MUTANTS_SURVIVING: &str = "target/checklist/mutants/surviving";
+const MUTANTS_SCRATCH_FILES: &[(&str, &str)] = &[
+    ("Cargo.toml", "[workspace]\nmembers = [\"crates/frontend\"]\nresolver = \"3\"\n"),
+    ("crates/frontend/Cargo.toml", "[package]\nname = \"frontend\"\nversion = \"0.0.0\"\nedition = \"2024\"\n"),
+    ("crates/frontend/src/lib.rs", "pub mod check;\npub mod resolve;\n"),
+    (
+        "crates/frontend/src/resolve.rs",
+        "pub fn triple(value: u32) -> u32 {\n    value * 3\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    \
+fn triple_triples() {\n        assert_eq!(super::triple(5), 15);\n    }\n}\n",
+    ),
+    (
+        "benches/budgets.toml",
+        "[mutants.frontend]\nsurvivors = 0.0\nfiles = [\"crates/frontend/src/check.rs\", \"crates/frontend/src/resolve.rs\"]\n",
+    ),
+];
+const MUTANTS_CHECK_KILLED: &str = "pub fn double(value: u32) -> u32 {\n    value * 2\n}\n\n#[cfg(test)]\nmod tests {\n    \
+#[test]\n    fn double_doubles() {\n        assert_eq!(super::double(3), 6);\n    }\n}\n";
+const MUTANTS_CHECK_SURVIVING: &str = "pub fn double(value: u32) -> u32 {\n    value * 2\n}\n\n#[cfg(test)]\nmod tests {\n    \
+#[test]\n    fn double_runs() {\n        let _ = super::double(3);\n    }\n}\n";
 const TOOL_VERSIONS: &[(&str, &str)] = &[
     ("tree_sitter", "0.26.9"),
     ("cargo_fuzz", "0.13.2"),
@@ -398,4 +462,275 @@ fn r378_budgets_name_reference_machine_and_tools() {
     for (tool, version) in TOOL_VERSIONS {
         assert_eq!(tools.get(*tool).and_then(toml::Value::as_str), Some(*version), "tool {tool}");
     }
+}
+
+/// The test file `cargo xtask structure` asks of a source under `crates/`, `tests/<crate>/<part>.rs`.
+fn test_mirror(source: &str) -> String {
+    let (crate_name, part) = source
+        .strip_prefix("crates/")
+        .and_then(|path| path.split_once("/src/"))
+        .expect("a planted source sits under crates/<crate>/src/");
+    format!("tests/{crate_name}/{part}")
+}
+
+/// `cargo xtask structure` over the tree at `root`, its working directory: the exit code and its `ci: FAIL` lines.
+fn structure_failures(platform: &Platform, root: &str) -> (Option<i32>, Vec<String>) {
+    let repository = platform.environment.current_directory().expect("the test knows its directory");
+    let manifest = repository.join("Cargo.toml").to_string_lossy().into_owned();
+    let output = platform
+        .processes
+        .run(&ProcessCommand {
+            program: PathBuf::from(platform.environment.variable("CARGO").expect("cargo test sets CARGO")),
+            arguments: ["run", "--quiet", "--manifest-path", &manifest, "--package", "xtask", "--", "structure"]
+                .map(str::to_owned)
+                .to_vec(),
+            directory: Some(repository.join(root)),
+            environment: Vec::new(),
+        })
+        .expect("cargo runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    (output.code, stdout.lines().filter(|line| line.starts_with("ci: FAIL")).map(str::to_owned).collect())
+}
+
+#[test]
+fn r003_salsa_macros_only_in_the_database_module() {
+    let platform = Platform::real();
+    let files = RealFileSystem::new();
+    for (root, planted) in [(SALSA_FENCE_CLEAN, &[][..]), (SALSA_FENCE_PLANTED, SALSA_FENCE_PLANTED_FILES)] {
+        for (path, text) in SALSA_FENCE_ALLOWED.iter().chain(planted) {
+            files.write(&Path::new(root).join(path), text.as_bytes()).expect("the planted source writes");
+            files.write(&Path::new(root).join(test_mirror(path)), b"").expect("its test mirror writes");
+        }
+    }
+    let (code, failures) = structure_failures(&platform, SALSA_FENCE_CLEAN);
+    assert_eq!((code, failures.as_slice()), (Some(0), &[][..]), "salsa's macros in database.rs alone pass");
+    let (code, failures) = structure_failures(&platform, SALSA_FENCE_PLANTED);
+    assert_ne!(code, Some(0), "salsa's macros outside database.rs fail the structure check: {failures:?}");
+    assert_eq!(failures.len(), SALSA_FENCE_PLANTED_FILES.len(), "one failure per planted file: {failures:?}");
+    for (path, _) in SALSA_FENCE_PLANTED_FILES {
+        let prefix = format!("ci: FAIL structure {path}");
+        let named = failures.iter().filter(|line| line.starts_with(&prefix) && line.contains("salsa")).count();
+        assert_eq!(named, 1, "one failure names {path} and salsa: {failures:?}");
+    }
+}
+
+/// Each of `stages` is a stage row of `benches/budgets.toml` with an instruction budget, whose bench input, named by
+/// the input after the bench file's `<file>::`, runs over the 1M-line generated corpus, and `cargo xtask bench --check`
+/// holds every budget and prints each row's count.
+fn stages_held_over_the_corpus(stages: &[&str]) {
+    let budgets = budgets_read();
+    let rows = budgets.get("stage").and_then(toml::Value::as_table).expect("budgets.toml has [stage] rows");
+    for stage in stages {
+        let row = rows.get(*stage).unwrap_or_else(|| panic!("budgets.toml has [stage.{stage}]"));
+        let infrastructure = row.get("infrastructure").and_then(toml::Value::as_bool).unwrap_or(false);
+        assert!(!infrastructure, "[stage.{stage}] is a stage row");
+        let budget = row.get("instructions").and_then(toml::Value::as_integer);
+        assert!(
+            budget.is_some_and(|budget| budget > 0),
+            "[stage.{stage}] has a measured instruction budget: {budget:?}"
+        );
+        let bench = row.get("bench").and_then(toml::Value::as_str).unwrap_or_default();
+        let name = bench.split_once("::").map_or(bench, |(_, name)| name);
+        let input = inputs::INPUTS.iter().find(|input| input.name == name);
+        let items = input.map(|input| input.items);
+        assert_eq!(items, Some(CORPUS_LINES), "[stage.{stage}]'s bench {bench:?} runs over the 1M-line corpus");
+    }
+    let platform = Platform::real();
+    let checked = cargo_run(&platform, &["xtask", "bench", "--check"]);
+    let stdout = String::from_utf8_lossy(&checked.stdout).into_owned();
+    assert_eq!(checked.code, Some(0), "cargo xtask bench --check holds every budget:\n{stdout}");
+    for stage in stages {
+        let prefix = format!("bench {stage} instructions ");
+        assert!(
+            stdout.lines().any(|line| line.starts_with(&prefix)),
+            "the {stage} row is held to its count:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn r014_frontend_stages_held_to_instruction_counts() {
+    stages_held_over_the_corpus(FRONTEND_STAGES);
+}
+
+/// The body check's 0.7 s at 1M lines on one core, R-014, held per change by its row's instruction count over the
+/// corpus at P1b's mix, `benches/compile_body`; its wall time is the reference-machine clause of
+/// `tests/frontend/check.rs`.
+#[test]
+fn r014_body_check_held_to_its_instruction_count() {
+    stages_held_over_the_corpus(&[BODY_STAGE]);
+}
+
+/// `cargo xtask mutants --check` over the tree at `root`, its working directory: the exit code and its `ci: FAIL` lines.
+fn mutants_failures(platform: &Platform, root: &str) -> (Option<i32>, Vec<String>) {
+    let repository = platform.environment.current_directory().expect("the test knows its directory");
+    let manifest = repository.join("Cargo.toml").to_string_lossy().into_owned();
+    let output = platform
+        .processes
+        .run(&ProcessCommand {
+            program: PathBuf::from(platform.environment.variable("CARGO").expect("cargo test sets CARGO")),
+            arguments: [
+                "run",
+                "--quiet",
+                "--manifest-path",
+                &manifest,
+                "--package",
+                "xtask",
+                "--",
+                "mutants",
+                "--check",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            directory: Some(repository.join(root)),
+            environment: Vec::new(),
+        })
+        .expect("cargo runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    (output.code, stdout.lines().filter(|line| line.starts_with("ci: FAIL")).map(str::to_owned).collect())
+}
+
+/// PROJECT_SPEC, Development: `cargo-mutants` runs in `./ci full` over the checker and resolver, and each crate's
+/// surviving mutant share is a budget that may not rise. The row records the share and names the two files,
+/// `./ci full` calls the step, and the step passes a tree whose mutants all die and fails one whose share rises past
+/// its budget with one `ci: FAIL mutants` line naming the crate.
+#[test]
+fn r346_ci_full_fails_a_surviving_mutant_share_over_its_budget() {
+    let budgets = budgets_read();
+    let row = budgets.get("mutants").and_then(|mutants| mutants.get("frontend"));
+    let survivors = row
+        .and_then(|frontend| frontend.get("survivors"))
+        .and_then(toml::Value::as_float)
+        .expect("budgets.toml records [mutants.frontend] survivors");
+    assert!((0.0..=1.0).contains(&survivors), "the surviving share {survivors} is a share");
+    let files: Vec<&str> = row
+        .and_then(|frontend| frontend.get("files"))
+        .and_then(toml::Value::as_array)
+        .map(|files| files.iter().filter_map(toml::Value::as_str).collect())
+        .unwrap_or_default();
+    for file in MUTANT_FILES {
+        assert!(files.contains(file), "[mutants.frontend] names {file}, the checker and the resolver: {files:?}");
+    }
+    let platform = Platform::real();
+    let commands = cargo_run(&platform, &["xtask", "commands"]);
+    let commands = String::from_utf8_lossy(&commands.stdout).into_owned();
+    assert!(commands.lines().any(|line| line == "mutants"), "cargo xtask lists `mutants`:\n{commands}");
+    let ci = String::from_utf8(RealFileSystem::new().read(Path::new(CI_PATH)).expect("ci reads")).expect("ci is text");
+    let full = ci.find(CI_FULL_BLOCK).map(|start| &ci[start..]).expect("ci has its full block");
+    let full = &full[..full.find("\n    }\n").unwrap_or(full.len())];
+    assert!(full.contains(CI_MUTANTS_STEP), "./ci full runs `{CI_MUTANTS_STEP}`:\n{full}");
+    let files = RealFileSystem::new();
+    for (root, check) in [(MUTANTS_KILLED, MUTANTS_CHECK_KILLED), (MUTANTS_SURVIVING, MUTANTS_CHECK_SURVIVING)] {
+        let check_file = ("crates/frontend/src/check.rs", check);
+        for (path, text) in MUTANTS_SCRATCH_FILES.iter().chain([&check_file]) {
+            files.write(&Path::new(root).join(path), text.as_bytes()).expect("the scratch source writes");
+        }
+    }
+    let (code, failures) = mutants_failures(&platform, MUTANTS_KILLED);
+    assert_eq!((code, failures.as_slice()), (Some(0), &[][..]), "a tree whose mutants all die passes");
+    let (code, failures) = mutants_failures(&platform, MUTANTS_SURVIVING);
+    assert_ne!(code, Some(0), "a surviving share over its budget fails the mutants step: {failures:?}");
+    assert_eq!(failures.len(), 1, "one failure line: {failures:?}");
+    assert!(
+        failures[0].starts_with("ci: FAIL mutants ") && failures[0].contains("frontend"),
+        "the failure is the mutants step's and names the crate: {failures:?}"
+    );
+}
+
+const SALSA_DATABASE_PATH: &str = "crates/frontend/src/database.rs";
+/// A `database.rs` as R-003 asks: an input, an interned kind declared immortal, `file_parse` under the one LRU, and a
+/// query without one.
+const SALSA_DATABASE: &str = "#[salsa::input]\npub struct SourceFile {\n    pub text: String,\n}\n\n\
+     #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = NameId)]\npub struct Name {\n    \
+     #[returns(copy)]\n    pub text: u32,\n}\n\n#[salsa::tracked(returns(clone), lru = 1)]\n\
+     fn file_parse(db: &dyn salsa::Database, file: SourceFile) -> usize {\n    file.text(db).len()\n}\n\n\
+     #[salsa::tracked]\nfn file_summary(db: &dyn salsa::Database, file: SourceFile) -> usize {\n    \
+     file_parse(db, file)\n}\n";
+/// Each test file a planted source of `crates/` needs, `tests/<crate>/<part>.rs`.
+const SALSA_MIRRORS: &[(&str, &str)] = &[
+    ("tests/frontend/database.rs", "//! The queries.\n"),
+    ("tests/frontend/check.rs", "//! The checker.\n"),
+    ("tests/frontend/resolve.rs", "//! The resolver.\n"),
+];
+/// salsa's macros outside `database.rs`, one per file, each a failure of `cargo xtask structure`; the interned kind is
+/// declared immortal, so the fence is the one rule it breaks.
+const SALSA_PLANTED: &[(&str, &str)] = &[
+    (
+        "crates/frontend/src/check.rs",
+        "#[salsa::tracked]\nfn body_length(db: &dyn salsa::Database, text: String) -> usize {\n    text.len()\n}\n",
+    ),
+    (
+        "crates/frontend/src/resolve.rs",
+        "#[salsa::interned(revisions = usize::MAX)]\npub struct Candidate {\n    pub name: String,\n}\n",
+    ),
+];
+/// Interned kinds salsa may collect, one without `revisions` and one keeping salsa's default of 3, each a failure.
+const SALSA_MORTAL_KINDS: &str = "\n#[salsa::interned(unsafe(no_lifetime), id = TypeId)]\npub struct Type {\n    \
+     #[returns(copy)]\n    pub index: u32,\n}\n\n#[salsa::interned(unsafe(no_lifetime), revisions = 3, id = InstanceId)]\n\
+     pub struct Instance {\n    #[returns(copy)]\n    pub index: u32,\n}\n";
+/// A query on the hot path under an LRU besides `file_parse`, a failure.
+const SALSA_HOT_LRU: &str = "\n#[salsa::tracked(returns(clone), lru = 64)]\n\
+     fn body_check(db: &dyn salsa::Database, file: SourceFile) -> usize {\n    file_summary(db, file)\n}\n";
+
+/// Writes `files` and the mirrors their sources need under `root`, and runs `cargo xtask structure` with `root` as its
+/// working directory, so it checks the tree there: its exit code and its `ci: FAIL structure` lines.
+fn structure_tree_run(platform: &Platform, root: &str, files: &[(&str, &str)]) -> (Option<i32>, Vec<String>) {
+    for (path, text) in SALSA_MIRRORS.iter().chain(files) {
+        platform.files.write(&Path::new(root).join(path), text.as_bytes()).expect("the tree writes");
+    }
+    let cargo = platform.environment.variable("CARGO").expect("cargo test sets CARGO");
+    let output = platform
+        .processes
+        .run(&ProcessCommand {
+            program: PathBuf::from(cargo),
+            arguments: ["xtask", "structure"].map(str::to_owned).to_vec(),
+            directory: Some(PathBuf::from(root)),
+            environment: Vec::new(),
+        })
+        .expect("cargo runs");
+    let failures = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with("ci: FAIL structure "))
+        .map(str::to_owned)
+        .collect();
+    (output.code, failures)
+}
+
+/// A clean tree of `clean` passes `cargo xtask structure`, and the planted one fails once per planted violation, each
+/// failure naming its file.
+fn structure_finds(name: &str, clean: &[(&str, &str)], planted: &[(&str, &str)], named: &[&str]) {
+    let platform = Platform::real();
+    let (code, failures) = structure_tree_run(&platform, &format!("target/checklist/{name}/clean"), clean);
+    assert_eq!((code, failures.len()), (Some(0), 0), "the clean tree passes: {failures:?}");
+    let (code, failures) = structure_tree_run(&platform, &format!("target/checklist/{name}/planted"), planted);
+    assert_ne!(code, Some(0), "the planted tree passes");
+    assert_eq!(failures.len(), named.len(), "one failure per planted violation: {failures:?}");
+    for path in named {
+        let prefix = format!("ci: FAIL structure {path}");
+        let expected = named.iter().filter(|other| *other == path).count();
+        let found = failures.iter().filter(|line| line.starts_with(&prefix)).count();
+        assert_eq!(found, expected, "{expected} failures name {path}: {failures:?}");
+    }
+}
+
+#[test]
+fn r003_structure_finds_salsa_macros_only_in_database_rs() {
+    let clean = [(SALSA_DATABASE_PATH, SALSA_DATABASE)];
+    let planted: Vec<(&str, &str)> = clean.iter().chain(SALSA_PLANTED).copied().collect();
+    let named: Vec<&str> = SALSA_PLANTED.iter().map(|(path, _)| *path).collect();
+    structure_finds("salsa_fence", &clean, &planted, &named);
+}
+
+#[test]
+fn r003_structure_finds_every_interned_kind_declared_immortal() {
+    let mortal = format!("{SALSA_DATABASE}{SALSA_MORTAL_KINDS}");
+    let planted = [(SALSA_DATABASE_PATH, mortal.as_str())];
+    structure_finds("salsa_interned", &[(SALSA_DATABASE_PATH, SALSA_DATABASE)], &planted, &[SALSA_DATABASE_PATH; 2]);
+}
+
+#[test]
+fn r003_structure_finds_lru_only_on_file_parse() {
+    let hot = format!("{SALSA_DATABASE}{SALSA_HOT_LRU}");
+    let planted = [(SALSA_DATABASE_PATH, hot.as_str())];
+    structure_finds("salsa_lru", &[(SALSA_DATABASE_PATH, SALSA_DATABASE)], &planted, &[SALSA_DATABASE_PATH]);
 }

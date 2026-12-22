@@ -321,6 +321,44 @@ fn batch_run(target: fn(&[u8]), batch: &Arc<Batch>, limit_ns: u64, clock: &dyn C
     }
 }
 
+/// The four mutations of R-309's suite, each applied once to a valid program.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiagnosticMutationKind {
+    /// A name renamed to one no declaration has.
+    Rename,
+    /// One token deleted.
+    TokenDelete,
+    /// Two arguments of one call swapped.
+    ArgumentSwap,
+    /// A type written in a declaration changed to another.
+    TypeChange,
+}
+
+const _: () = assert!(size_of::<DiagnosticMutationKind>() == 1);
+
+/// One case of R-309's one-mutation diagnostics suite: a valid program and the program one seeded mutation makes of it.
+pub struct DiagnosticMutation {
+    pub kind: DiagnosticMutationKind,
+    /// The valid program, a whole file opening with its scope line; it checks without a diagnostic.
+    pub original: Vec<u8>,
+    /// `original` after the one mutation.
+    pub mutated: Vec<u8>,
+    /// The bytes of `mutated` the mutation wrote, `mutated_start..mutated_end`; a deleted token leaves the empty
+    /// range where it stood.
+    pub mutated_start: u32,
+    pub mutated_end: u32,
+    /// Whether R-141 gives the mutation a `certain` fix, a renamed name's closest name or a deleted `;`.
+    pub fix_certain: bool,
+    /// A rename's original name, which the diagnostic's candidates of R-140 should hold; `None` for the others.
+    pub original_name: Option<String>,
+}
+
+/// The case of `seed`: a valid program drawn by the seed and one mutation of it, R-309.
+pub fn diagnostic_mutation(_seed: Seed) -> DiagnosticMutation {
+    harness::not_supported("P2")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

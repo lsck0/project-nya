@@ -439,6 +439,11 @@ fn directory_holds_files(files: &BTreeMap<PathBuf, Vec<u8>>, path: &Path) -> boo
     files_after(files, path).next().is_some_and(|file| file.starts_with(path))
 }
 
+/// A read that stopped after `read` of the file's `length` bytes.
+fn error_short_read(path: &Path, read: u64, length: usize) -> io::Error {
+    io::Error::new(io::ErrorKind::UnexpectedEof, format!("{}: short read, {read} of {length} bytes", path.display()))
+}
+
 fn error_not_found(path: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("{}: no such file or directory", path.display()))
 }
@@ -460,11 +465,7 @@ impl FileSystem for SimulatedFileSystem {
         let short = state.random.happens(faults.read_short_per_mille);
         let Some(bytes) = state.files.get(path) else { return Err(error_not_found(path)) };
         if short && !bytes.is_empty() {
-            let read = state.random.below(bytes.len() as u64);
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("{}: short read, {read} of {} bytes", path.display(), bytes.len()),
-            ));
+            return Err(error_short_read(path, state.random.below(bytes.len() as u64), bytes.len()));
         }
         Ok(bytes.clone())
     }
@@ -519,6 +520,58 @@ impl FileSystem for SimulatedFileSystem {
     }
 }
 
+/// How a read of a path that [`FailingReads`] names fails.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReadFailure {
+    /// `EIO`, [`READ_ERROR_CODE`].
+    Error,
+    /// A short read: half the file's bytes, then `UnexpectedEof`.
+    Short,
+}
+
+const _: () = assert!(size_of::<ReadFailure>() == 1);
+
+/// A file system whose reads of the named paths always fail, every other call passing to `inner`: the failing reads
+/// of COMPILER_SPEC's fault table at chosen paths, for a test that needs one path to fail and every other to read.
+pub struct FailingReads {
+    pub inner: Arc<dyn FileSystem>,
+    pub failing: Vec<(PathBuf, ReadFailure)>,
+}
+
+impl FileSystem for FailingReads {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match self.failing.iter().find(|(failing, _)| failing == path) {
+            Some((_, ReadFailure::Error)) => Err(io::Error::from_raw_os_error(READ_ERROR_CODE)),
+            Some((_, ReadFailure::Short)) => {
+                let length = self.inner.read(path)?.len();
+                Err(error_short_read(path, length as u64 / 2, length))
+            }
+            None => self.inner.read(path),
+        }
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.inner.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.inner.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn fault_points_reseed(&self, seed: Seed) {
+        self.inner.fault_points_reseed(seed);
+    }
+}
+
 #[derive(Default)]
 struct ConsoleBuffers {
     output: Vec<u8>,
@@ -534,6 +587,12 @@ pub struct SimulatedConsole {
 impl SimulatedConsole {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A console whose standard input holds `input`, which a command reading its input, `nya lsp`'s session or `nya
+    /// fmt -`, reads to its end.
+    pub fn with_input(_input: Vec<u8>) -> Self {
+        crate::not_supported("P2")
     }
 
     pub fn output(&self) -> Vec<u8> {
@@ -730,6 +789,14 @@ pub struct SeededTest {
     pub seeds_nightly: u64,
 }
 
+impl SeededTest {
+    /// A seeded test of `seeds_full` seeds; a test written after the nightly mode's removal names no nightly budget,
+    /// and the field it leaves, run by no mode, takes the full one.
+    pub const fn new(target: &'static str, name: &'static str, seeds_full: u64) -> Self {
+        Self { target, name, seeds_full, seeds_nightly: seeds_full }
+    }
+}
+
 fn ci_misconfigured(value: &str) -> ! {
     panic!("NYA_CI is `{value}`, and it is one of fast and full")
 }
@@ -809,6 +876,23 @@ pub fn wall_time_clause_runs(name: &str, platform: &Platform) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failing_reads_fail_only_the_named_paths() {
+        let inner: Arc<dyn FileSystem> = Arc::new(SimulatedFileSystem::new(Seed(0), Faults::NONE));
+        for path in ["/a.nl", "/b.nl", "/c.nl"] {
+            inner.write(Path::new(path), b"scope x;\n").expect("the simulated file system writes");
+        }
+        let failing = vec![(PathBuf::from("/a.nl"), ReadFailure::Error), (PathBuf::from("/b.nl"), ReadFailure::Short)];
+        let files = FailingReads { inner, failing };
+        let error = files.read(Path::new("/a.nl")).expect_err("the named path fails");
+        assert_eq!(error.raw_os_error(), Some(READ_ERROR_CODE));
+        let short = files.read(Path::new("/b.nl")).expect_err("the named path reads short");
+        assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
+        assert_eq!(short.to_string(), "/b.nl: short read, 4 of 9 bytes");
+        assert_eq!(files.read(Path::new("/c.nl")).expect("another path reads"), b"scope x;\n");
+        assert!(files.exists(Path::new("/a.nl")), "a failing path still exists");
+    }
 
     #[test]
     fn splitmix64_matches_reference_vectors() {

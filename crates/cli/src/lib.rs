@@ -81,6 +81,14 @@ pub fn run(arguments: &[String], platform: &Platform) -> u8 {
     outcome.exit_code
 }
 
+/// `nya lsp`'s server, R-005, over `connection` on `platform`, returning its exit code, R-337, once the client sends
+/// `exit`: `nya lsp` serves stdio's connection, the tests `lsp_server::Connection::memory()`'s, in process,
+/// COMPILER_SPEC, LSP and the tool surface. On a simulated platform it schedules its jobs on the `SimulatedExecutor` of
+/// the platform's seed, as `run` does, so a seeded session replays.
+pub fn language_server(_connection: lsp_server::Connection, _platform: &Platform) -> u8 {
+    harness::not_supported("P2")
+}
+
 /// What a command ended with: its exit code and the counts its summary names.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Outcome {

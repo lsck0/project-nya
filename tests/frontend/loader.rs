@@ -1,11 +1,15 @@
 //! `crates/frontend/src/loader.rs`: a file is a scope, and an import's path names the file without its extension,
-//! R-026; import paths and the scopes they name, R-021: the toolchain's `std/`, the project root and directories.
+//! R-026; import paths and the scopes they name, R-021: the toolchain's `std/`, the project root and directories; the
+//! import graph, cycles allowed, R-024, and every edge a real one, R-124.
 
 use std::path::Path;
 
 use harness::sim::Seed;
 
-use crate::check::{GEOMETRY_PATH, check_one_error, check_run, platform_with_std, position};
+use crate::check::{
+    GEOMETRY_PATH, MAIN, MERGING, MONEY, SCALE, assert_project_clean, assert_project_one_error, check_one_error,
+    check_run, line_in, platform_with_std, position, project_check, span_places,
+};
 
 const NESTED_PATH: &str = "/project/shapes/geometry.nl";
 
@@ -208,3 +212,144 @@ fn r021_file_and_subdirectory_of_one_name_is_an_error() {
     assert_eq!((in_solid[0]["line"].as_u64(), in_solid[0]["column"].as_u64()), (Some(line), Some(column)));
     assert_eq!(in_solid[0]["text"], "solid", "the span is solid.nl's stated name: {}", in_solid[0]);
 }
+
+const SERVE: &str = r#"scope serve;
+
+const answer := scope "answer";
+
+pub const serve := fn(count: u32) -> u32 {
+    if count == 0 {
+        return 0;
+    }
+    return answer.answer(count - 1);
+};
+"#;
+
+const ANSWER: &str = r#"scope answer;
+
+const serve := scope "serve";
+const root := scope "main";
+
+pub const answer := fn(count: u32) -> u32 {
+    if count == root.LAST {
+        return count;
+    }
+    return serve.serve(count);
+};
+"#;
+
+const LEFT: &str = "scope left;\n\nconst right := scope \"right\";\n\npub const SIZE := right.SIZE;\n";
+const RIGHT: &str = "scope right;\n\nconst left := scope \"left\";\n\npub const SIZE := left.SIZE;\n";
+
+const LEFT_NODE: &str = "scope left;\n\nconst right := scope \"right\";\n\npub const LIMIT: u32 = 1;\n\npub const Node := struct {\n    next: right.Node;\n};\n";
+const RIGHT_NODE: &str =
+    "scope right;\n\nconst left := scope \"left\";\n\npub const Node := struct {\n    previous: left.Node;\n};\n";
+
+#[test]
+fn r024_imports_cycle_freely_and_only_a_declaration_needing_itself_errs() {
+    let calling = r#"scope main;
+
+const serve := scope "serve";
+
+pub const LAST: u32 = 1;
+
+const main := fn() {
+    let served := serve.serve(4);
+};
+"#;
+    assert_project_clean(
+        &[(MAIN, calling), ("serve.nl", SERVE), ("answer.nl", ANSWER)],
+        "files importing each other and the root, calling back and forth",
+    );
+    let needing =
+        "scope main;\n\nconst left := scope \"left\";\n\nconst main := fn() {\n    let size := left.SIZE;\n};\n";
+    let files = [(MAIN, needing), ("left.nl", LEFT), ("right.nl", RIGHT)];
+    let (code, diagnostics) = project_check(&files);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a constant needing itself is one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error");
+    let places = span_places(&diagnostics[0]);
+    for file in ["left.nl", "right.nl"] {
+        let place = (file.to_owned(), line_in(&files, file, "pub const SIZE"));
+        assert!(places.contains(&place), "the error names the declaration in {file}: {places:?}");
+    }
+    let containing =
+        "scope main;\n\nconst left := scope \"left\";\n\nconst main := fn() {\n    let limit := left.LIMIT;\n};\n";
+    let files = [(MAIN, containing), ("left.nl", LEFT_NODE), ("right.nl", RIGHT_NODE)];
+    let (code, diagnostics) = project_check(&files);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a type holding itself by value is one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error");
+    let places = span_places(&diagnostics[0]);
+    for file in ["left.nl", "right.nl"] {
+        let place = (file.to_owned(), line_in(&files, file, "pub const Node"));
+        assert!(places.contains(&place), "the error names the type in {file}: {places:?}");
+    }
+}
+
+const LABEL: &str = r#"scope label;
+
+const money := scope "money";
+const Price := money.Price;
+
+pub const Price.label := fn(price: *Price) -> s64 {
+    return price.cents;
+};
+"#;
+
+#[test]
+fn r124_unused_import_is_an_error_and_operators_attachments_and_groups_use_one() {
+    let used = r#"scope main;
+
+const money := scope "money";
+const scale := scope "scale";
+const label := scope "label";
+const merging := scope "merging";
+
+@precedence(merging.merge) const (_ <|> _) := fn(left: b8, right: s64) -> b8 {
+    return left;
+};
+
+const main := fn() {
+    let price := 3 * money.unit();
+    let cents := price.label();
+    let flag := true <|> cents;
+};
+"#;
+    let files = [(MAIN, used), ("money.nl", MONEY), ("scale.nl", SCALE), ("label.nl", LABEL), ("merging.nl", MERGING)];
+    assert_project_clean(&files, "imports used only for a free operator, a foreign attachment or a group count");
+    let unused = "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {};\n";
+    assert_project_one_error(&[(MAIN, unused)], MAIN, "const io", "an import nothing uses");
+    let stale = used.replace("    let cents := price.label();\n", "    let cents: s64 = 1;\n");
+    let files = [
+        (MAIN, stale.as_str()),
+        ("money.nl", MONEY),
+        ("scale.nl", SCALE),
+        ("label.nl", LABEL),
+        ("merging.nl", MERGING),
+    ];
+    assert_project_one_error(&files, MAIN, "const label", "an import whose attachment goes unused");
+    let converting = r#"scope main;
+
+const money := scope "money";
+const cents := scope "cents";
+
+const spend := fn(amount: s64) -> s64 {
+    return amount;
+};
+
+const main := fn() {
+    let paid := spend(money.unit());
+};
+"#;
+    let files = [(MAIN, converting), ("money.nl", MONEY), ("cents.nl", CENTS)];
+    assert_project_clean(&files, "an import used only for the `@implicit` conversion it makes visible");
+}
+
+/// A library declaring an `@implicit` conversion from `money.Price` to its cents, R-279.
+const CENTS: &str = r#"scope cents;
+
+const money := scope "money";
+
+@implicit pub const cents := fn(price: money.Price) -> s64 {
+    return price.cents;
+};
+"#;
