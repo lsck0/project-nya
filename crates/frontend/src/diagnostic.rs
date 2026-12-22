@@ -235,6 +235,7 @@ impl Origin {
     }
 }
 
+const _: () = assert!(size_of::<FileId>() == 4);
 const _: () = assert!(size_of::<Span>() == 12);
 const _: () = assert!(size_of::<Label>() == 40);
 const _: () = assert!(size_of::<Note>() == 32);

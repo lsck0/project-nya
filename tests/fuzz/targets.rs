@@ -1,8 +1,12 @@
 //! The fuzz targets of `crates/fuzz/src/targets.rs`, each over inputs at the edges of its property.
 
 use std::panic::catch_unwind;
+use std::path::Path;
 
 use harness::crash::NotSupported;
+use harness::sim::{FileSystem, RealFileSystem};
+
+const HELLO_PATH: &str = "examples/hello/main.nl";
 
 const LEX_INPUTS: &[&[u8]] = &[
     b"",
@@ -29,6 +33,14 @@ fn lex_target_holds_on_every_single_byte() {
     for byte in 0..=u8::MAX {
         fuzz::targets::lex(&[byte]);
         fuzz::targets::lex(&[b'a', byte, b'"', byte]);
+    }
+}
+
+#[test]
+fn lex_target_holds_over_every_prefix_of_hello() {
+    let hello = RealFileSystem::new().read(Path::new(HELLO_PATH)).expect("hello reads");
+    for end in 0..=hello.len() {
+        fuzz::targets::lex(&hello[..end]);
     }
 }
 

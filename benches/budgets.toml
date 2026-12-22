@@ -1,16 +1,48 @@
 # The budgets per stage and component, PROJECT_SPEC, Development: a regression fails ./ci.
 
+[reference_machine]
+cpu = "AMD Ryzen 9 9950X3D, 16 cores, 32 threads"
+memory_gb = 64
+
+[tools]
+tree_sitter = "0.26.9"
+cargo_fuzz = "0.13.2"
+cargo_mutants = "27.1.0"
+valgrind = "3.25.1"
+llvm = "23.1.7"
+
 [stage.lex]
 sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]
 bench = "compile_frontend::lex"
 gate = "compile_frontend::lex"
-instructions = 0
+instructions = 1924748
 fuzz = "lex"
 tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::lex_lossless", simulation = "tests/simulation/main.rs::lex_schedules" }
 probes = ["lex"]
 log = ["lex.file"]
 counters = ["lex.tokens", "lex.bytes"]
 dump = "tokens"
+
+[stage.harness]
+infrastructure = true
+sources = ["crates/harness/src/**"]
+bench = "compile_frontend::trace_ring"
+instructions = 195075498
+tests = ["tests/determinism.rs", "tests/harness/main.rs"]
+
+[stage.driver]
+infrastructure = true
+sources = ["crates/cli/src/**"]
+bench = "compile_frontend::command_parse"
+instructions = 46671
+tests = ["tests/cli/main.rs"]
+
+[stage.generator]
+infrastructure = true
+sources = ["crates/fuzz/src/**"]
+bench = "compile_frontend::mutate"
+instructions = 862389293
+tests = ["tests/fuzz/main.rs"]
 
 [gate.P0]
 cpu_hours = 2

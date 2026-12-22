@@ -1402,10 +1402,12 @@ and `notify::recommended_watcher`; `disallowed-types` `std::fs::File`, `std::fs:
 `disallowed-macros` `println`, `eprintln`, `print`, `eprint` and `dbg`. Clippy matches no glob, so each path is listed,
 and week 1 plants a call of each entry to test the list. `clippy::iter_over_hash_type` is denied in `[workspace.lints]`,
 so no output depends on a hash map's order. Exempt are `sim.rs`, `jobs.rs` and `log.rs` of `crates/harness`, each by one
-file-level `#![allow]`, `xtask/`, by its own `xtask/clippy.toml` without the lists, and each `build.rs`, by the same
-`#![allow]`; `cargo xtask structure` fails such an `#![allow]` anywhere else: everything else that touches files, tests,
-benches, the crash funnel, the trace and log writers and the fuzz mutator and reducer included, goes through
-`harness::sim::RealFileSystem`, so the list has no other exemption. `getrandom` is used only in `sim.rs`.
+file-level `#![allow]`, `xtask/`, by its own `xtask/clippy.toml` without the lists, each `build.rs`, by the same
+`#![allow]`, and `benches/compile_frontend_ir.rs`, whose gungraun `main!` expands `std::env::args` and `eprintln!`, by
+one of `disallowed-methods` and `disallowed-macros`; `cargo xtask structure` fails such an `#![allow]` anywhere else:
+everything else that touches files, tests, benches, the crash funnel, the trace and log writers and the fuzz mutator
+and reducer included, goes through `harness::sim::RealFileSystem`, so the list has no other exemption. `getrandom` is
+used only in `sim.rs`.
 
 | source           | trait                    | real implementation         | simulated implementation                      |
 | :--------------- | :----------------------- | :-------------------------- | :-------------------------------------------- |

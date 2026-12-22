@@ -10,6 +10,9 @@ const BUDGETS_PATH = "benches/budgets.toml"
 const TODO_PATH = "TODO.md"
 const PROJECT_SPEC_PATH = "docs/PROJECT_SPEC.md"
 const MARKER_ROOTS = [crates tests xtask]
+const MARKER_PATTERN = '\b(TODO|FIXME|XXX|HACK)\b|temporary\([^)]*\)|#\[ignore'
+# The name of the file that holds where work stands is no marker.
+const MARKER_FILE_NAME = "TODO.md"
 const TOOL_VERSIONS = {
     tree_sitter: {command: [tree-sitter --version], pattern: 'tree-sitter (\S+)'}
     cargo_fuzz: {command: [cargo fuzz --version], pattern: 'cargo-fuzz (\S+)'}
@@ -140,9 +143,9 @@ def temporaries_allowed [current: string] {
 
 def step_markers [current: string] {
     let allowed = temporaries_allowed $current
-    let hits = command_run rg --line-number --no-heading '\b(TODO|FIXME|XXX|HACK)\b|temporary\([^)]*\)|#\[ignore' ...$MARKER_ROOTS
+    let hits = command_run rg --line-number --no-heading $MARKER_PATTERN ...$MARKER_ROOTS
     if $hits.exit_code == 1 { return 0 }
-    $hits.stdout | lines | each {|line|
+    $hits.stdout | lines | where {|line| ($line | str replace --all $MARKER_FILE_NAME "") =~ $MARKER_PATTERN } | each {|line|
         let location = $line | parse --regex '^(?<file>[^:]+):(?<line>\d+):' | first
         let place = $"($location.file):($location.line)"
         let temporary = $line | parse --regex 'temporary\((?<name>[^)]*)\): until (?<phase>P\d+[ab]?)'

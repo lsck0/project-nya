@@ -3568,3 +3568,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   command's line only once it lands (a wrong flag would pass until then), a read failure as an environment failure,
   exit 3 (Failure modes 8 and R-380 make it a diagnostic), faults on every simulated read (the 1000-seed trace test
   could never read its own trace), a summary line on every run (`nya version` would print two lines).
+
+- 2026-12-22, the bench gate's edges, decided by the agent under the principles of COMPILER_SPEC, Benchmarks and
+  budgets, and of Development: `benches/compile_frontend_ir.rs` lifts `disallowed-methods` and `disallowed-macros` by
+  one file-level `#![allow]`, since gungraun's `main!` expands `std::env::args` and `eprintln!` into the bench's own
+  crate, and `cargo xtask structure` exempts it beside `sim.rs`, `jobs.rs`, `log.rs` and each `build.rs`; the file's
+  own code calls neither. Each infrastructure row carries an `instructions` budget, gated as a stage row's is, since
+  R-378 holds every crate to its bench. `cargo xtask bench` first runs each row's input natively through `-wall` of
+  `benches/compile_frontend.rs`, the fastest of 3 runs after one to warm up being the `wall_ns` it reports; a row whose
+  input reaches `harness::not_supported("P<n>")` is not measured, so no budget comes from a cut-short run, and prints
+  `ci: open bench <row> not supported yet: P<n>` while `P<n>` is the current phase or a later one, failing after it, as
+  a listed gate test does. A 0 budget takes the first count as it is; `--budgets <path>` compares and writes nothing.
+  `gungraun-runner` is a dependency of `xtask`, so `Cargo.lock` pins it with its dependencies, and `bench` builds it
+  with `cargo build --locked` into `target/debug/`. Rejected: gungraun's `main` written by hand over its hidden
+  `__internal` API (ties the gate to an unstable surface), `cargo install --root target/` (builds from the runner's own
+  lock file, not ours), a first budget at the count plus 10% (Development's schema has the first run write the count).
