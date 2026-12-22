@@ -1576,6 +1576,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `parse`                      | bytes                         | no panic; printing the tree gives the input  |
 | `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
 | `check`                      | `arbitrary` program structure | a diagnostic or success, never panic or hang; from week 4 a success is also lowered, and LLVM's verifier accepts every module |
+| `codegen`                    | generated IR of the opcode table's rows, seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
 | `serialize_constant`         | graphs with cycles, interior pointers, padding, every scalar | read-only data round trips, byte-equal across 1 and 8 threads |
 | `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |
@@ -1601,12 +1602,13 @@ bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` a
 each such binary's `required-features` naming them, so a target that reaches no backend builds without LLVM: measured
 2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `./ci full` runs `cargo xtask fuzz-smoke`,
 every wrapper at once, one core each, 30 s of wall in all, counted as one heavy process, so none bitrots, the fate of
-rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s. Fuzzing uses the
-pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an
-explicit `--target` that keeps them out of build scripts, reached only through the devenv script `cargo-fuzz-nightly`;
-everything else builds on the devenv's stable 1.100.1, edition 2024. The parser's input is `arbitrary`'s enum of raw
-bytes or token-shaped pieces, so most inputs reach deep parser states. Measured 2026-12-22: three absent-child bugs
-found within seconds, then 35k executions/s without ASan, 13k with it.
+rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s, and `codegen`
+makes 20, unmeasured until the next `./ci full` fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`,
+1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out
+of build scripts, reached only through the devenv script `cargo-fuzz-nightly`; everything else builds on the devenv's
+stable 1.100.1, edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most
+inputs reach deep parser states. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k
+executions/s without ASan, 13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
 phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and
@@ -1763,7 +1765,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
 | language server | `crates/lsp/src/**` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
-| generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 8k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 19 target bodies 1k; reducer and mutator 0.8k |
+| generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 8k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k |
 | total, Rust and C++ | | 143.5k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 

@@ -30,6 +30,17 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
 ## Next
 
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
+- Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
+  `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
+  `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
+  The row fails the checklist on one item until `check.rs` and `lower.rs` land: `-compiler_dump codegen` gives no dump
+  event, since `nya check` over hello reaches no IR before the lowering; `Module::items` is the dump's data, and `check`
+  adds `codegen` to its dump stages when it lowers. The `codegen` target's `cargo fuzz` wrapper lands with week 3's
+  `fuzz/` package, as `lex`'s does. Open around it: `lower.rs` with `check.rs`; `nya
+  build` and `nya run` calling `modules_generate` and `executable_link`; the diagnostic code a `LinkError` becomes when
+  `nya build` reports it, COMPILER_SPEC's failed spawn naming the tool, held until then by `codegen_schedules`
+  checking the error names `cc`; `check` lowering and generating every success; FastISel fallbacks counted, R-294; the
+  trap kind reaching the crash handler, R-158.
 - `r378_checklist_passes_over_every_crate` stays open through week 1: the `parse`, `load`, `check` and `codegen` stage
   rows arrive in weeks 2 to 4.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
@@ -42,6 +53,13 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
   `Environment::arguments` is.
 
 ## Spec gaps decided by the agent
+
+- 2026-12-22, week 4's nya IR, code generation and link: the module's symbol table, the flat function arrays and
+  constant records, aggregates as addresses, an aggregate argument by address and only an aggregate result waiting for
+  P1a, the bitwise rows over integers and `b1`, the module-name and symbol rules, the context added by codegen, traps
+  as `llvm.trap`, C imports declared `void()`, text once per byte string, a module split over 100 functions and
+  verified once, FastISel's two `llvm_sys` calls, `cc` given objects sorted by name, hello's IR and the IR generator in
+  `crates/fuzz/src/generate_ir.rs`; PROJECT_SPEC, Decisions.
 
 - 2026-12-22, the week-1 CLI: each declared command's phase, `N0002` for a failed read, a simulated read faulting only
   inside a trace session, the `version` event and the summary's lines; PROJECT_SPEC, Decisions.

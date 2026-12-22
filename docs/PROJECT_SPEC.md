@@ -175,6 +175,7 @@ crates/
     bin/nya-sim.rs          the simulation driver, behind the `simulation` feature
   fuzz/
     src/generate.rs         seeded program generator for property tests
+    src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
     src/fuzz.rs             in-tree mutator over examples/ and std/
     src/reduce.rs           shrinks a failing case into tests/regressions/
@@ -966,9 +967,10 @@ The items land in dependency order, each adding the queries it serves; the hello
   `database.rs`.
 - `crates/backend/src/ir.rs`, `ir/opcode.rs` and `lower.rs`: nya IR over what week 4 checks, `const`, `field`, `load`,
   `call`, `call_c`, `return`, the integer arithmetic, bitwise and `compare_` rows, `convert` and `convert_wrap`, each a
-  row of the opcode table, the one input of `codegen_llvm.rs`; they join the code generation row, fuzzed by `check`,
-  which lowers every success from here. P1a adds its core's opcodes, and P3 the rest, the verifier and the
-  interpreter; `crates/backend` joins the workspace here, and the `function_code` query joins `database.rs`.
+  row of the opcode table, the one input of `codegen_llvm.rs`; they join the code generation row, fuzzed by `codegen`
+  over generated IR and reached by `check`, which lowers every success from here. P1a adds its core's opcodes, and P3
+  the rest, the verifier and the interpreter; `crates/backend` joins the workspace here, and the `function_code` query
+  joins `database.rs`.
 - `crates/backend/src/codegen_llvm.rs`: one LLVM module per file at `-O0`, through the LLVM facade of
   `crates/nya_native` with one `inkwell` call path, over nya IR from `crates/backend/src/lower.rs` and `ir.rs`, its
   opcode table holding the rows week 4's checker reaches and growing with each phase, R-347's verifier and full table
@@ -3781,4 +3783,68 @@ confirmed it. Requirement ids point to where the rule lives now.
   evaluated, and P1a's `meta.element` is the one `meta` primitive before P5), compare intrinsics returning `b1` (a
   comparison would then not be R-030's boolean). `std/` joins the marker scan of Development, since its files are
   sources the compiler ships and reads, held to the rule of the compiler's own.
+
+- 2026-12-22, week 4's nya IR, code generation and link, decided by the agent under the principles of COMPILER_SPEC, nya
+  IR, Code generation and Data-oriented layout, R-106, R-315, R-347 and R-348: a module holds one `Symbols` table, each
+  symbol a kind, `function`, `c_function` or `text`, and its bytes, so a function's `call`, a relocation and a string's
+  text name a `u32` symbol and the `function_code` hash reads the symbol's bytes, never its index. A function,
+  `IrFunction`, is flat arrays: blocks, 16-byte instructions `{opcode u16, type word u32, two operand words}`, an
+  `extra` word array holding operand lists, block-argument types, constants and layouts, and its layouts, each `{size,
+  align, fields}`; a type word is a scalar class or a layout index, a value an instruction index or, its top bit set, a
+  block argument. A constant is `[byte count, relocation count, little-endian words, (offset, symbol) pairs]`; a
+  relocation names a string's text or a C function, a nya function's address waiting for function values. An aggregate
+  value is the address of its bytes: a constant of a layout is a private read-only global, a `*_overflow` result a stack
+  slot, and `field` takes the place's layout and gives its field's address, which `load` reads. The context pointer is
+  not in the IR: codegen adds it as every nya function's first parameter and passes it at every `call`, R-315, so the
+  interpreter and the lowering share one IR. Until P1a a function is one block, which the verifier reports as `a
+  function is one block until P1a brings jump and branch`. An aggregate argument passes as the address of its bytes, its
+  parameter an LLVM `ptr`, as hello's `io.print_line(String)` needs, and a call's aggregate argument agrees with its
+  parameter by layout contents, size, alignment and fields, so a `ptr` or another layout is refused where the definition
+  takes an aggregate; only an aggregate result waits, reported as `not supported yet: P1a`. A `call_c` takes scalars, an
+  aggregate C argument reported as needing R-303's classification, P8. `b1` is no parameter, result or argument of any
+  call, since LLVM holds it only in branches, R-294. `and`, `or`, `xor` and `not` take integers and `b1`, as the table's
+  row says, `b8` reaching them through `convert`. A module's name is letters, digits, `_` and `-`; a C function's symbol
+  is no nya function's, since codegen keys both by their bytes; no function's or C function's symbol starts with
+  `llvm.`, which LLVM keeps for the intrinsics codegen declares itself; and in a module with an entry no function's
+  symbol is `main`, which the emitted C `main` takes. Every trap is `llvm.trap` then `unreachable` in its own block, the
+  trap's kind recorded in the opcode table for the crash handler that lands with R-158; exact `add`, `sub` and `mul`
+  check through the overflow intrinsics, `div` and `rem` zero and the minimum by minus one, shifts a count at or past
+  the width, `convert` a value the target does not hold, to `b8` any value but 0 and 1, R-329. `load`'s row lists the
+  table's `tag` and `uninitialized` traps, which week 4's codegen never raises, its loads never `validated` and no
+  `local` existing before P1a. A C import is declared `void()` and called with the call site's type, a narrow integer
+  argument `zeroext` or `signext` as clang passes it. Text is emitted once per distinct byte string with one zero byte
+  after its count, R-106. A file module over 100 functions splits into parts `<name>.<k>` in symbol order, each a job,
+  so the object set does not depend on the thread count, and the `.` keeps a part's name off every module's; `k` is
+  zero-padded to the digits of the last part's index, so the names sort in part order, the order the link takes them.
+  Each module is verified and sorted by symbol bytes once, one job of `jobs::map` per module, and its parts share that
+  order, which splits the module and finds a callee's definition by binary search; a module the verifier rejects is one
+  error in place of its parts. Codegen verifies the module it is handed in every build, release included, beside R-347's
+  verifier after each lowering in debug and fuzz builds: codegen's paths are total only over verified IR, and LLVM
+  aborts the process on a module it rejects instead of returning an error, so an unverified module in a release build
+  would crash `nya` where it must give a diagnostic; the check is one linear pass, small beside LLVM's `-O0` work.
+  Codegen runs at `-O0`, PIC, for the `generic` CPU of a triple's architecture, which the facade takes from the triple
+  alone, so an object is the same on every machine of the triple: FastISel on `x86_64`, `aarch64` and `wasm64`,
+  SelectionDAG on `riscv64`, GlobalISel off on all, and `riscv64` RV64GC, `+m,+a,+f,+d,+c` with the `lp64d` ABI on the
+  TargetMachine and as the module flag `target-abi`; a triple of another architecture is refused naming R-012. inkwell
+  has neither instruction selection switch, so the facade's one step outside it is `llvm_sys`'s
+  `LLVMSetTargetMachineFastISel` and `LLVMSetTargetMachineGlobalISel` on the TargetMachine inkwell made, the one call
+  path otherwise kept. `link.rs` writes each object to the object directory by its module name, passes them to `cc`
+  sorted by name and removes the output when the link fails; two objects of one name are refused before any write, a
+  path that is not UTF-8 is a write error rather than a lossy argument, and a spawn refused or failed is a `LinkError`
+  naming `cc`, its diagnostic code coming with the `nya build` that reports it. Until the harness's `Faults` gains write
+  and process faults, the link's simulation test injects them itself: a seeded write fault over the simulated files and
+  a scripted linker that is refused, exits 1, is ended by a signal or succeeds, each met under every seed. Hello's IR is
+  built by hand in `crates/fuzz/src/generate_ir.rs` beside a seeded generator of valid IR over week 4's rows, its
+  parameters, arguments and places scalars, `String` and the `_overflow` tuples, behind the fuzz crate's `backend`
+  feature: the backend's input without the frontend, which the backend's tests, the bench input `inputs::codegen`,
+  hello's IR and 8 generated modules of 16 functions linked on the simulated platform, and the `codegen` fuzz target
+  share. The code generation row is fuzzed by `codegen`, a row COMPILER_SPEC, Fuzzing, gains: the input's first 8 bytes
+  seed the generator and the ninth gives the function count, and the IR verifier, LLVM's verifier and code generation
+  must accept the module, the table's 20th target; `check` reaches the same code once it lowers, under its own row, and
+  `-compiler_dump codegen` joins `check`'s dump stages then, printing `Module::items`. The `codegen` row's first budget,
+  183924500 instructions, is its count under the devenv's toolchain and LLVM, the first count a new row takes, as
+  Development has it; before the devenv the same bench counted 160575339 against the machine's LLVM. Rejected: a
+  per-node value tree (no flat arrays), the context as an explicit IR parameter (every lowering and interpreter would
+  repeat it), interning text by index (a hash reading indices changes when an unrelated literal is added), `libc` calls
+  declared from their first call's type (a second call with another type would need a cast at the declaration).
 

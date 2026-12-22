@@ -122,6 +122,24 @@ paths = ["crates/fuzz/src/**"]
 lines = 1000
 paths = ["editors/nvim/**"]
 
+[stage.codegen]
+sources = [
+    "crates/backend/src/ir.rs",
+    "crates/backend/src/ir/opcode.rs",
+    "crates/backend/src/codegen_llvm.rs",
+    "crates/backend/src/link.rs",
+    "crates/nya_native/**",
+]
+bench = "compile_frontend::codegen"
+gate = "compile_frontend::codegen"
+instructions = 183924500
+fuzz = "codegen"
+tests = { unit = "crates/backend/src/codegen_llvm.rs", property = "tests/backend/codegen_llvm.rs::codegen_random_ir_never_panics", simulation = "tests/simulation/main.rs::codegen_schedules" }
+probes = ["codegen", "link"]
+log = ["codegen.module", "link.failed"]
+counters = ["codegen.functions", "codegen.bytes", "link.objects", "link.bytes"]
+dump = "codegen"
+
 [gate.P0]
 cpu_hours = 2
 

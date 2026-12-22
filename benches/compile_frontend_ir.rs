@@ -21,6 +21,7 @@ fn input_find(name: &str) -> fn() {
 #[bench::trace_ring(input_find("trace_ring"))]
 #[bench::command_parse(input_find("command_parse"))]
 #[bench::mutate(input_find("mutate"))]
+#[bench::codegen(input_find("codegen"))]
 fn input(run: fn()) {
     run();
 }

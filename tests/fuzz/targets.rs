@@ -44,6 +44,27 @@ fn lex_target_holds_over_every_prefix_of_hello() {
     }
 }
 
+/// Seeds at the edges: none, the zero seed with every function count, the all-ones seed, and one byte short of a seed.
+const CODEGEN_INPUTS: &[&[u8]] =
+    &[b"", &[0; 9], &[0, 0, 0, 0, 0, 0, 0, 0, 7], &[0xff; 9], &[0xff; 16], &[1, 2, 3, 4, 5, 6, 7]];
+
+#[test]
+fn codegen_target_holds_on_edge_inputs() {
+    for input in CODEGEN_INPUTS {
+        fuzz::targets::codegen(input);
+    }
+}
+
+/// Every count byte up to twice the most functions, so the count's wrap is crossed once.
+const CODEGEN_COUNT_BYTES: u8 = 16;
+
+#[test]
+fn codegen_target_holds_over_every_function_count() {
+    for count in 0..CODEGEN_COUNT_BYTES {
+        fuzz::targets::codegen(&[0x5a, 0xa5, 0x3c, 0xc3, 0x0f, 0xf0, 0x69, 0x96, count]);
+    }
+}
+
 #[test]
 fn language_item_target_is_not_supported_until_week_4() {
     let payload = catch_unwind(|| fuzz::targets::language_item(b"")).err();

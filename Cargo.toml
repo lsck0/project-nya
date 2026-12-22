@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/harness", "crates/frontend", "crates/cli", "crates/fuzz", "xtask"]
+members = [
+    "crates/harness",
+    "crates/frontend",
+    "crates/backend",
+    "crates/nya_native",
+    "crates/cli",
+    "crates/fuzz",
+    "xtask",
+]
 exclude = ["fuzz"]
 
 [package]
@@ -12,10 +20,11 @@ autotests = false
 autobenches = false
 
 [dev-dependencies]
+backend.workspace = true
 cli.workspace = true
 divan.workspace = true
 frontend.workspace = true
-fuzz.workspace = true
+fuzz = { workspace = true, features = ["backend"] }
 gungraun.workspace = true
 harness.workspace = true
 serde_json.workspace = true
@@ -34,6 +43,10 @@ harness = false
 name = "compile_frontend_ir"
 path = "benches/compile_frontend_ir.rs"
 harness = false
+
+[[test]]
+name = "backend"
+path = "tests/backend/main.rs"
 
 # The test targets `./ci full` alone runs, in release: the simulation and fuzz tiers, and every target spawning
 # `NYA_BIN`; every other target is fast, PROJECT_SPEC, Development.
@@ -92,12 +105,23 @@ unwrap_used = "deny"
 
 [workspace.dependencies]
 harness = { path = "crates/harness" }
+backend = { path = "crates/backend" }
 cli = { path = "crates/cli" }
 frontend = { path = "crates/frontend" }
 fuzz = { path = "crates/fuzz" }
+nya_native = { path = "crates/nya_native" }
 crossbeam-deque = "=0.8.8"
 divan = "=0.1.21"
 getrandom = "=0.4.4"
+# The devenv's shared LLVM in development, `llvm23-1-force-static` from P8, COMPILER_SPEC, Dependencies.
+inkwell = { version = "=0.11.0", default-features = false, features = [
+    "llvm23-1-prefer-dynamic",
+    "target-x86",
+    "target-aarch64",
+    "target-riscv",
+    "target-webassembly",
+] }
+llvm-sys = "=231.0.6"
 mimalloc = "=0.1.52"
 gungraun = "=0.20.1"
 gungraun-runner = "=0.20.1"

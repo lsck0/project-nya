@@ -3,18 +3,23 @@
 //! its stage on a one-thread `ThreadExecutor`.
 
 use std::hint::black_box;
+use std::path::Path;
 use std::sync::Arc;
 
+use backend::codegen_llvm::{CodegenOptions, modules_generate};
+use backend::link::executable_link;
 use fuzz::fuzz::Mutator;
+use fuzz::generate_ir::{hello_module, module_random};
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
-use harness::sim::{Seed, SimulatedClock, SimulatedEnvironment};
+use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
 use harness::trace::{SessionOptions, session_begin};
 
 pub struct Input {
     pub name: &'static str,
     pub run: fn(),
-    /// What one run processes, divan's throughput: lines for a stage, events, command lines or mutations otherwise.
+    /// What one run processes, divan's throughput: lines for a stage over source, IR functions for codegen, whose
+    /// input is IR, events, command lines or mutations otherwise.
     #[allow(dead_code, reason = "tests/checklist.rs runs the inputs without their throughput")]
     pub items: u64,
 }
@@ -24,6 +29,7 @@ pub const INPUTS: &[Input] = &[
     Input { name: "trace_ring", run: trace_ring, items: TRACE_EVENT_COUNT },
     Input { name: "command_parse", run: command_parse, items: COMMAND_LINES.len() as u64 },
     Input { name: "mutate", run: mutate, items: MUTATION_COUNT },
+    Input { name: "codegen", run: codegen, items: CODEGEN_FUNCTION_COUNT },
 ];
 
 const HELLO: &[u8] = include_bytes!("../examples/hello/main.nl");
@@ -187,4 +193,39 @@ pub fn mutate() {
             }
         }
     }));
+}
+
+// ------------------------------------------------------------------------------------------------------------ codegen
+
+const CODEGEN_SEED: Seed = Seed(0x636f_6465);
+const CODEGEN_MODULES: u64 = 8;
+const CODEGEN_MODULE_FUNCTIONS: u64 = 16;
+/// Hello's two functions and the generated modules'.
+const CODEGEN_FUNCTION_COUNT: u64 = 2 + CODEGEN_MODULES * CODEGEN_MODULE_FUNCTIONS;
+const CODEGEN_OBJECT_DIRECTORY: &str = "/bench/out/objects";
+const CODEGEN_EXECUTABLE_PATH: &str = "/bench/out/bin/main";
+
+/// Hello's IR and a seeded corpus of generated modules through `modules_generate`, then the link on the simulated
+/// platform, whose `Processes` refuses `cc`, so the count holds the objects written and never a linker's run. The
+/// input is IR built without the frontend, so the count measures codegen alone.
+pub fn codegen() {
+    let mut random = Random::from_seed(CODEGEN_SEED);
+    let mut modules = vec![Arc::new(hello_module())];
+    for index in 0..CODEGEN_MODULES {
+        modules.push(Arc::new(module_random(&mut random, &format!("generated{index}"), CODEGEN_MODULE_FUNCTIONS)));
+    }
+    let options = CodegenOptions::host();
+    let platform = Platform::simulated(CODEGEN_SEED, Faults::NONE);
+    let executor = ThreadExecutor::new(1);
+    let objects: Vec<_> = modules_generate(&executor, black_box(modules), &options)
+        .into_iter()
+        .map(|result| result.unwrap_or_else(|error| panic!("the codegen input generates: {error}")))
+        .collect();
+    let linked = executable_link(
+        &platform,
+        black_box(&objects),
+        Path::new(CODEGEN_OBJECT_DIRECTORY),
+        Path::new(CODEGEN_EXECUTABLE_PATH),
+    );
+    black_box(linked.is_err());
 }

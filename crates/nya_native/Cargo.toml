@@ -1,0 +1,20 @@
+[package]
+name = "nya_native"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+inkwell.workspace = true
+llvm-sys.workspace = true
+
+# The one crate allowing unsafe code, COMPILER_SPEC, Source layout; the clippy denials are the workspace's.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+iter_over_hash_type = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"
