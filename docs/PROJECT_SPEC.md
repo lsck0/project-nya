@@ -209,7 +209,7 @@ tests/
   requirements.toml         each R-id to the tests that hold it; a tick is valid only when they all pass
   semantics/                one fixture per illegal behaviour, run under the interpreter's reference mode
   examples.rs               every program in examples/ builds and gives its expected output
-  regressions/              reduced failures, <seed>.nl with expected output
+  regressions/              reduced failures, <seed>.nl with its expected output <seed>.expected
   simulation/               seeded whole-compiler scenarios: edits racing builds, cancelled requests, faults
     main.rs eio.rs          the target with each stage's schedule test, and failing reads, R-380
   targets.rs                every example per target through its runner, the cross-target differential, R-012, R-287
@@ -3652,7 +3652,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   thin; fat kept. The programs `nya` builds still link through lld 23.1.7. COMPILER_SPEC, Source layout. Reverses
   `ld.lld` as the linker of the compiler's own builds.
 
-
 - 2026-12-22, the line counter, decided by the agent under the principles of COMPILER_SPEC, Line budgets: a line is code
   when it holds a character outside comments and whitespace, string contents included, so a line inside a multi-line
   string counts and a line of only a comment does not; comments are `//`, `/* */` nested, and doc comments in Rust, `//`
@@ -3723,7 +3722,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   devenv (the gate would depend on the caller's shell), probing `llvm-config` on `PATH` (it may name another LLVM than
   the one the build links).
 
-
 - 2026-12-22, the cargo-fuzz package and `cargo xtask fuzz-smoke`, decided by the agent under the principles of
   COMPILER_SPEC, Fuzzing, and Development: `fuzz/Cargo.toml` holds an empty `[workspace]` table, so no enclosing
   manifest claims it, a worktree inside the checkout among them, and pins `libfuzzer-sys` exactly, outside the root's
@@ -3732,16 +3730,29 @@ confirmed it. Requirement ids point to where the rule lives now.
   `cargo-fuzz-nightly`, checks that the nightly's `rustc`, which the devenv names in `NYA_FUZZ_RUSTC`, prints
   `1.103.0-nightly`, passes the host triple as `--target` and `--sanitizer address`, keeps cargo-fuzz's release build
   with debug assertions, builds every wrapper, then starts them together, each one libFuzzer process for 30 s, every
-  wrapper in every run since `./ci` has no sample mode. An input running past 10 s is a hang, the limit `tests/fuzz/fuzz.rs`
-  gives the in-tree mutator, and a run 60 s past its budget and that limit is killed. Build output, the growing corpus,
-  the inputs libFuzzer writes and each run's log go under the target directory, `target/fuzz/`, build output's place,
-  with `examples/` and `std/` read as seed corpora; no corpus is committed. A finding's line names libFuzzer's or the
-  sanitizer's summary, the panic's place and message, the input and its replay, `cargo-fuzz-nightly run --target-dir
-  target/fuzz/build <target> <input>`. cargo-fuzz passes its own
+  wrapper in every run since `./ci` has no sample mode. An input running past 10 s is a hang, the limit
+  `tests/fuzz/fuzz.rs` gives the in-tree mutator, and a run 60 s past its budget and that limit is killed. Build output,
+  the growing corpus, the inputs libFuzzer writes and each run's log go under the target directory, `target/fuzz/`,
+  build output's place, with `examples/` and `std/` read as seed corpora; no corpus is committed. A finding's line names
+  libFuzzer's or the sanitizer's summary, the panic's place and message, the input and its replay, `cargo-fuzz-nightly
+  run --target-dir target/fuzz/build <target> <input>`. cargo-fuzz passes its own
   `-artifact_prefix=fuzz/artifacts/<target>/` before ours and creates that directory; ours wins, so `fuzz-smoke` removes
   it, and `fuzz/artifacts/`, after each run while empty, and `.gitignore` covers what a by-hand run writes there.
   Rejected: `rustc +nightly-2026-12-19` and `cargo +nightly-2026-12-19` (the devenv has no rustup), a
-  `rust-toolchain.toml` in `fuzz/` (cargo-fuzz runs from the root, whose toolchain file wins), corpora under
-  `fuzz/` (generated files in the source tree), libFuzzer's 1200 s default hang limit (a hang would outlast the smoke
-  run).
+  `rust-toolchain.toml` in `fuzz/` (cargo-fuzz runs from the root, whose toolchain file wins), corpora under `fuzz/`
+  (generated files in the source tree), libFuzzer's 1200 s default hang limit (a hang would outlast the smoke run).
 
+- 2026-12-22, the reducer, decided by the agent under the principles of COMPILER_SPEC, Fuzzing, R-166 and R-339: a
+  reduced case keeps a candidate only while the caller's predicate still sees the failure and only when it comes earlier
+  in shortlex order, shorter first, then lower element by element, so every pass ends and one input gives one result.
+  The sequence pass deletes chunks of the largest power of two the sequence holds, halving down to single choices, then
+  lowers each choice to 0, else to a lower failing value a binary search between 0 and it finds, the lowest when failing
+  is monotone in that choice, to a fixpoint; the tree pass tries the edits a proposer over the parser's tree gives, each
+  a byte span and its replacement, and starts a new proposal after each kept edit. Both passes share one budget of
+  replays, 10k by default as R-339's, and the smallest failing case found is the result when it runs out. A case is
+  written as `tests/regressions/<seed>.nl` and its expected output `<seed>.expected` beside it, as an example's
+  `main.expected`, the seed in decimal as `-compiler_seed` prints it, the expected output first and the program last, so
+  a failed write leaves no program without its golden. Rejected: chunks of half the length, halved rounding down (a
+  sequence of paired choices, six long, gets sizes 3 and 1 and never deletes a whole pair), R-339's 10 s clause beside
+  its 10k reruns (a wall bound makes one input's result depend on the machine and its load, against the one result per
+  input above; a caller short of time passes a smaller `replays_max`).
