@@ -496,12 +496,8 @@ fn encodings_compare(encodings: &BTreeMap<String, String>, left: &str, right: &s
 /// `-0.0` and `0.0` encode differently and the NaNs of either sign as one.
 #[test]
 fn r289_relabelled_value_graphs_encode_equally() {
-    let test = SeededTest {
-        target: "properties",
-        name: "r289_relabelled_value_graphs_encode_equally",
-        seeds_full: 1_000,
-        seeds_nightly: 100_000,
-    };
+    let test =
+        SeededTest { target: "properties", name: "r289_relabelled_value_graphs_encode_equally", seeds_full: 1_000 };
     let platform = platform_with_std(Seed(0));
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);

@@ -159,11 +159,6 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   a gate test per spike, with those tools and SDL3's headers pinned in `devenv.nix` and COMPILER_SPEC, Dependencies;
   (b) the spikes as dated measurements in Decisions beside the phase, not gate tests, since they exist to change the
   plan while it is cheap. Recommended: (a), the exit criteria stating each as pass or fail.
-- Whether a vacuous test fails the run. Honesty rule 2 says it is reported, so `cargo xtask parent` prints `ci:
-  vacuous <test>` and goes on; failing would turn red every test-only change over code that already works, a test
-  tier, a property test over the lexer or a characterization test before a refactor. Options: (a) keep the report;
-  (b) fail the run; (c) fail only a change that also touches sources outside `tests/`. Recommended: (c), a fix or
-  feature with a test that never failed being what the rule is after.
 - P3's exit criterion has a module test find `Option._?`, `Result._!` and `Range.next` inlined at `-O2` and emitted
   `linkonce_odr`, R-069, but `?` and `!` are R-036 over R-035's `Result` and `Option` unions, both P6, so a P3 program
   cannot write them. Options: (a) move the `Option._?` and `Result._!` half of the criterion to P6's exit criteria,

@@ -4513,3 +4513,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   `tests/fuzz/targets.rs`'s `compared_run`, the helper of `r269_fold_target_equals_precedence_climbing_for_10k_seeds`
   and `r271_hygiene_target_alpha_equivalent_under_caller_renames_for_10k_seeds`, drops it the same way, their own text
   unchanged. Reverses the frozen text of the two rehashed gate tests.
+
+- 2026-12-22, the removed modes in P3's gate tests, by the designer, as the removed modes entry above: P3's gate tests
+  that landed beside it setting `seeds_nightly` drop it and are rehashed, each keeping its `seeds_full`:
+  `r289_relabelled_value_graphs_encode_equally`, `r290_constant_serializer_round_trips_byte_equal_across_thread_counts`,
+  `r289_canonical_encoding_target_holds_on_seeded_inputs`, `r042_interpret_target_holds_on_seeded_inputs`,
+  `r042_executors_agree_on_10k_generated_programs` and `r303_aggregate_c_signatures_agree_with_c_both_ways`. Reverses
+  the frozen text of those six gate tests. A gate test written from now on names `seeds_full` alone or calls
+  `SeededTest::new`.

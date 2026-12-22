@@ -677,12 +677,8 @@ fn aggregate_case(platform: &Platform, directory: &Path, seed: Seed) -> Result<(
 fn r303_aggregate_c_signatures_agree_with_c_both_ways() {
     let platform = Platform::real();
     let directory: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_abi").join("aggregate");
-    let test = SeededTest {
-        target: "c_abi",
-        name: "r303_aggregate_c_signatures_agree_with_c_both_ways",
-        seeds_full: 200,
-        seeds_nightly: 0,
-    };
+    let test =
+        SeededTest { target: "c_abi", name: "r303_aggregate_c_signatures_agree_with_c_both_ways", seeds_full: 200 };
     seeded_run(&test, |seed| aggregate_case(&platform, &directory, seed));
 }
 

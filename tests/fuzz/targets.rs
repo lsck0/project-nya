@@ -92,7 +92,6 @@ fn r042_interpret_target_holds_on_seeded_inputs() {
         target: "fuzz",
         name: "targets::r042_interpret_target_holds_on_seeded_inputs",
         seeds_full: 1_000,
-        seeds_nightly: 1_000,
     };
     harness::sim::seeded_run(&test, |seed| {
         let input = seed.0.to_le_bytes();
@@ -429,7 +428,6 @@ fn r290_constant_serializer_round_trips_byte_equal_across_thread_counts() {
         target: "fuzz",
         name: "targets::r290_constant_serializer_round_trips_byte_equal_across_thread_counts",
         seeds_full: 10_000,
-        seeds_nightly: 1_000_000,
     };
     target_seeded(&test, fuzz::targets::serialize_constant);
 }
@@ -440,7 +438,6 @@ fn r289_canonical_encoding_target_holds_on_seeded_inputs() {
         target: "fuzz",
         name: "targets::r289_canonical_encoding_target_holds_on_seeded_inputs",
         seeds_full: 10_000,
-        seeds_nightly: 1_000_000,
     };
     target_seeded(&test, fuzz::targets::canonical_encoding);
 }

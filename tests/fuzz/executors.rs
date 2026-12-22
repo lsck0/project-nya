@@ -816,7 +816,6 @@ fn r042_executors_agree_on_10k_generated_programs() {
         target: "fuzz",
         name: "executors::r042_executors_agree_on_10k_generated_programs",
         seeds_full: 10_000,
-        seeds_nightly: 10_000,
     };
     seeded_run(&test, |seed| {
         seeds_run += 1;
