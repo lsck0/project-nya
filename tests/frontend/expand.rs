@@ -611,7 +611,6 @@ fn r271_hygiene_alpha_equivalent_under_caller_renames() {
         target: "frontend",
         name: "expand::r271_hygiene_alpha_equivalent_under_caller_renames",
         seeds_full: 10_000,
-        seeds_nightly: 1_000_000,
     };
     seeded_run(&test, |seed| {
         let mut random = Random::from_seed(seed);
@@ -1591,7 +1590,6 @@ fn r271_generated_template_programs_run_as_their_core_expansion_for_1k_seeds() {
         target: "frontend",
         name: "r271_generated_template_programs_run_as_their_core_expansion_for_1k_seeds",
         seeds_full: 1000,
-        seeds_nightly: 1000,
     };
     seeded_run(&test, |seed| match expansion_compare(&generated_input(seed), None)? {
         0 => Err("the generated program uses no template".to_owned()),

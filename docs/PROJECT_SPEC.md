@@ -4505,3 +4505,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   `r015_parallel_build_byte_identical_across_threads_and_schedules` and
   `r057_scalar_c_signatures_agree_with_clang_built_c_both_ways` dropping `seeds_nightly`, each keeping its `seeds_full`.
   Reverses the frozen text of those five gate tests.
+
+- 2026-12-22, the removed modes in P1b's gate tests, by the designer, as the removed modes entry above: P1b's gate tests
+  that landed beside it setting `seeds_nightly` drop it and are rehashed,
+  `r271_hygiene_alpha_equivalent_under_caller_renames` and
+  `r271_generated_template_programs_run_as_their_core_expansion_for_1k_seeds`, each keeping its `seeds_full`, and
+  `tests/fuzz/targets.rs`'s `compared_run`, the helper of `r269_fold_target_equals_precedence_climbing_for_10k_seeds`
+  and `r271_hygiene_target_alpha_equivalent_under_caller_renames_for_10k_seeds`, drops it the same way, their own text
+  unchanged. Reverses the frozen text of the two rehashed gate tests.

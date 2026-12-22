@@ -293,7 +293,7 @@ type Compare = fn(&[u8], Option<Plant>) -> Result<u64, String>;
 
 /// Runs `compare` over the gate's seeds, unplanted: each seed compares at least one item and finds no difference.
 fn compared_run(name: &'static str, compare: Compare) {
-    let test = SeededTest { target: "fuzz", name, seeds_full: 10_000, seeds_nightly: 10_000 };
+    let test = SeededTest { target: "fuzz", name, seeds_full: 10_000 };
     seeded_run(&test, |seed| match compare(&seeded_input(seed), None)? {
         0 => Err("compared nothing".to_owned()),
         _ => Ok(()),
