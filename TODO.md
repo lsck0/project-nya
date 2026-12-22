@@ -99,6 +99,20 @@ stays unlisted beside them. Open: the loader and its summary, waiting on the `un
   `watched_run`, whose watchdog wakes as the scheduler lets it; `mutation_run` itself has no instruction gate.
 - `RealEnvironment::variable` reads a variable that is not UTF-8 as absent; decide whether it should be an error, as
   `Environment::arguments` is.
+- The program generator, `crates/fuzz/src/generate.rs`, is judged today by the lexer, its own soundness walk,
+  `tests/fuzz/generate.rs`, and the parser: `tests/properties.rs` requires every program of `format_idempotent`'s 2 000
+  seeds to parse with no diagnostic and to format idempotently, and draws generated programs into `parse_lossless` (10
+  000 seeds), `parse_print_parse_equal` (2 000) and the mutated inputs of
+  `format_never_refuses_and_is_idempotent_on_any_input` (10 000). Still to add: those properties over 10k seeds of
+  `program_generate` alone, and the hand parser and tree-sitter agreeing on them, once the loader lands. With the
+  checker: `check` passes with no diagnostic, R-210's rule that a `let mut` from untyped literals states its type among
+  them, and every expression's checked type is the tree's `type_index`, which retires the walk's `InferredLet`,
+  `OperandTyped`, `PointerRead`, `Shift` and `LoopLimit` rules into the checker's verdict. With the interpreter and the
+  two builds: the three run it alike, COMPILER_SPEC, Fuzzing. Before that differential is useful the generator needs
+  P1a's typed value model, `crates/fuzz/src/model.rs`, R-346: today divisors, shift amounts and loop guards are drawn
+  with no range control, so programs trap early and often (seed 5 prints `0 / u8.(0o0)` and `728165856303480591 % ((0 -
+  u64.(0)) ^ 0b0)`, seed 17 `u8.(1) >> 169`), where R-346 asks for operands steered into range and traps planted at a
+  set rate.
 
 ## Spec gaps decided by the agent
 
@@ -191,12 +205,12 @@ stays unlisted beside them. Open: the loader and its summary, waiting on the `un
   R-238's `///` rule as `N0006`, the stem rule left to `std/check` at P5; R-257's list as written with the file's ends
   as space; R-270's leading word read narrowly while the question below waits; a misplaced scope line and N0001's fix
   moving it; the `last_token` column written into COMPILER_SPEC's layout; `check`'s `syntax` and `format` dumps;
-  capacities), the formatter's (statements with errors kept as written, the file's blank lines at both ends kept, lists,
-  pipelines, clause lines, R-262's number spellings, the reparse check) and the generator's (continue choices, replay
-  modulo the bound): PROJECT_SPEC, Decisions.
+  capacities) and the formatter's (statements with errors kept as written, the file's blank lines at both ends kept,
+  lists, pipelines, clause lines, R-262's number spellings, the reparse check): PROJECT_SPEC, Decisions.
 - 2026-12-22, the tree-sitter grammar's edges: an optional scope line, R-122's words as the `reserved` set with any
   word after `.`, symbol runs with `$` between two, R-270's nesting list, an after-block word's blanks trimmed by the
   differential's summary, touching type parameters; PROJECT_SPEC, Decisions.
+- 2026-12-22, the program generator's P1a subset and its choice-sequence semantics: PROJECT_SPEC, Decisions.
 
 - 2026-12-22, the `std/meta` names P5's reflection gate reads: `meta.marks`, `meta.parameters`, `meta.result`, a
   field's `padding`, `meta.body`'s `statements` and `expressions` with `type`, `span`, `callee` and `converted_to`, a
@@ -1066,6 +1080,15 @@ stays unlisted beside them. Open: the loader and its summary, waiting on the `un
   two lines, `if a { b }` and `c = 1;`; (b) a same-line name continues the form only when no `=` or compound
   assignment follows it, which the grammar then reads through an external scanner. Recommended: (a).
 
+- The `crates/fuzz/src/**` row of COMPILER_SPEC's size table plans 5k for the whole language's generator and typed
+  model, on a basis of 1.2k for the prototypes' P1a generator and model. This repository's P1a generator alone measures
+  2.06k code lines (`tokei`, 2026-12-22), after merging its scalar forms and place walks into one table and one walk
+  each; the typed model is still to come. Options: (a) keep 5k and 8k, and hold the generator to them as the language
+  grows, sharing more of the form tables per phase; (b) raise the generator and model's share to about 8k and the row
+  to 11k now, by a dated decision; (c) decide at P3, once the typed model of R-346 exists and the growth per phase is
+  measured. Recommendation: (c), since one slice without its model is too little to extrapolate from, and the row's 8k
+  holds today.
+
 ## Last stop
 
 2026-12-22: landed P4's gate commit, `test(p4): add the p4 gate tests and the public api they call`: 91 tests listed
@@ -1162,3 +1185,7 @@ only.
 the three specs, one Decisions entry per theme, and into `tests/golden/language.md`; the format gained `| ...`, `~ `
 patterns, `stdin:`, `files:`, `counts:`, setup fields and blocks and `phase: std`, parsed by `tests/golden.rs`. The 29
 public syntax gaps stay under Questions, each with its recommended form and alternatives.
+2026-12-22: landed `wip/generate`, the program generator of Week 2, `crates/fuzz/src/generate.rs`: seeded choice
+sequences of valid P1a core programs replayed from the sequence alone, its soundness walk and corruption property in
+`tests/fuzz/generate.rs` and its `[stage.program_generator]` row; it replaces the parser branch's smaller generator in
+the parse and format properties.

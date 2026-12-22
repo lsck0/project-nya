@@ -15,6 +15,7 @@ use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
 };
 use fuzz::fuzz::Mutator;
+use fuzz::generate::{GenerateOptions, program_generate, program_replay};
 use fuzz::generate_ir::{hello_module, module_random};
 use harness::intern::NameInterner;
 use harness::jobs::{Executor, ThreadExecutor};
@@ -40,7 +41,7 @@ pub struct Input {
     #[allow(dead_code, reason = "tests/checklist.rs runs the inputs whole")]
     pub prepare: Option<fn() -> Measured>,
     /// What one run processes, divan's throughput: lines for a stage over source, IR functions for codegen, whose
-    /// input is IR, events, command lines, mutations or names otherwise.
+    /// input is IR, events, command lines, mutations, programs or names otherwise.
     #[allow(dead_code, reason = "benches/compile_frontend_ir.rs runs the inputs without their throughput")]
     pub items: u64,
 }
@@ -61,6 +62,7 @@ pub const INPUTS: &[Input] = &[
         prepare: Some(language_server_edit_prepare),
         items: (CORPUS_FILES * CORPUS_FUNCTIONS * FUNCTION_LINES) as u64,
     },
+    Input { name: "generate", run: generate, prepare: None, items: GENERATED_PROGRAMS },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -429,6 +431,22 @@ pub fn intern() {
         }
     }));
 }
+
+// ----------------------------------------------------------------------------------------------------------- generate
+
+const GENERATED_PROGRAMS: u64 = 256;
+
+/// Programs of seeds `0..GENERATED_PROGRAMS` under the standard bounds, each replayed from its choices, the two calls
+/// every property, simulation and fuzz run of the generator makes.
+pub fn generate() {
+    ThreadExecutor::new(1).run(Box::new(|_| {
+        for seed in 0..GENERATED_PROGRAMS {
+            let program = program_generate(Seed(black_box(seed)), &GenerateOptions::STANDARD);
+            black_box(program_replay(black_box(&program.choices), &GenerateOptions::STANDARD));
+        }
+    }));
+}
+
 // ----------------------------------------------------------------------------------------------- language_server_edit
 
 /// The language server's corpus, R-312: `CORPUS_FILES` files of `CORPUS_FUNCTIONS` functions, each file importing the

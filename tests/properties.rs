@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use frontend::diagnostic::FileId;
 use frontend::format::{format, print};
 use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
-use fuzz::generate::program_generate;
+use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::model::first_light_case;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole,
@@ -133,7 +133,11 @@ fn parse_lossless() {
     let test = SeededTest { target: "properties", name: "parse_lossless", seeds_full: 10_000 };
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);
-        let input = if random.below(4) == 0 { program_generate(&mut random).text } else { input_draw(&mut random) };
+        let input = if random.below(4) == 0 {
+            program_generate(Seed(random.next_u64()), &GenerateOptions::STANDARD).source
+        } else {
+            input_draw(&mut random)
+        };
         frontend::format::lossless_check(&input).map_err(|problem| format!("{problem} for input {input:?}"))
     });
 }
@@ -143,7 +147,11 @@ fn parse_print_parse_equal() {
     let test = SeededTest { target: "properties", name: "parse_print_parse_equal", seeds_full: 2_000 };
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);
-        let input = if random.below(2) == 0 { program_generate(&mut random).text } else { input_draw(&mut random) };
+        let input = if random.below(2) == 0 {
+            program_generate(Seed(random.next_u64()), &GenerateOptions::STANDARD).source
+        } else {
+            input_draw(&mut random)
+        };
         let tree = parse(&input, FileId(0), "main");
         let printed = print(&tree, &input)?;
         let again: SyntaxTree = parse(&printed, FileId(0), "main");
@@ -178,7 +186,7 @@ fn format_stable(input: &[u8]) -> Result<(), String> {
 fn format_idempotent() {
     let test = SeededTest { target: "properties", name: "format_idempotent", seeds_full: 2_000 };
     seeded_run(&test, |seed: Seed| {
-        let input = program_generate(&mut Random::from_seed(seed)).text;
+        let input = program_generate(seed, &GenerateOptions::STANDARD).source;
         let tree = parse(&input, FileId(0), "main");
         let messages: Vec<&str> = tree.diagnostics.iter().map(|item| item.message.as_str()).collect();
         if !messages.is_empty() {
@@ -190,7 +198,7 @@ fn format_idempotent() {
 
 /// A generated program with one seeded mutation: a byte range deleted, or a token-shaped piece inserted.
 fn program_mutated(random: &mut Random) -> Vec<u8> {
-    let mut program = program_generate(random).text;
+    let mut program = program_generate(Seed(random.next_u64()), &GenerateOptions::STANDARD).source;
     let at = random.below(program.len() as u64 + 1) as usize;
     if random.below(2) == 0 {
         let end = (at + random.below(8) as usize + 1).min(program.len());

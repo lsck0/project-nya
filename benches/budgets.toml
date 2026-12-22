@@ -202,6 +202,13 @@ log = ["format.file"]
 counters = ["format.bytes", "format.lines"]
 dump = "format"
 
+[stage.program_generator]
+infrastructure = true
+sources = ["crates/fuzz/src/generate.rs"]
+bench = "compile_frontend::generate"
+instructions = 255148295
+tests = ["tests/fuzz/generate.rs"]
+
 [gate.P0]
 cpu_hours = 2
 

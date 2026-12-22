@@ -177,7 +177,7 @@ crates/
   fuzz/
     build.rs                behind `tree_sitter`, the pinned `tree-sitter generate` and `cc`'s compile of the
                             grammar's `parser.c`, R-007
-    src/generate.rs         seeded program generator for property tests
+    src/generate.rs         the seeded choice-sequence generator of valid P1a core programs, replayed from its choices
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
     src/differential.rs     the build the differentials compare: an object for tests/c_abi/, a planted lowering bug
@@ -5220,13 +5220,37 @@ confirmed it. Requirement ids point to where the rule lives now.
   list overflowing into a block of its last item, `run(a, fn() {` ... `});` (R-004 breaks a list that does not fit;
   TODO.md, Questions, asks the designer).
 
-- 2026-12-22, the program generator, decided by the agent under the principles of COMPILER_SPEC, Fuzzing, and the
-  reducer's decision: `crates/fuzz/src/generate.rs` makes every decision one choice below a bound, recorded when drawn
-  from a seed, and replays a sequence by reading 0, the smallest option, past its end and a choice at or past its bound
-  modulo the bound, so every sequence gives a valid program; a run of declarations, statements, operators or list items
-  is one continue choice before each item rather than a count, so deleting an item's choices deletes the item, and the
-  reducer shrinks a generated program to the smallest that keeps a planted failure. Its programs cover the P1a core the
-  property tests need: declarations, functions with `requires` and `limit`, structs, `let`, assignments, `return`, `if`
-  and `else`, `for`, `switch`, calls, literals, lists and chains with `|>`, spacing and line breaks drawn only where
-  they change no token or form. Rejected: a count choice before each run (a deletion shifts every later choice, so the
-  reducer stalls), rejecting an out-of-bound choice (most deletions then replay to nothing).
+- 2026-12-22, the program generator's subset and choice sequence, decided by the agent, under the principles of
+  COMPILER_SPEC, Fuzzing (choice sequences, valid by construction, shrinking toward simple programs, programs that run
+  alike on every executor), P1a's subset and R-283, R-325 and R-327: a choice of one outcome draws and records nothing;
+  on replay a recorded value is read modulo its choice's count, and past the sequence's end every choice is 0, the
+  simplest form, so any `Vec<u32>` replays to a valid program and `choices_from_bytes` reads fuzzer bytes as
+  little-endian words. Programs hold no struct or union literal (R-102 lands at P3) and no 128-bit integer (R-199 at
+  P3), so a struct or union reaches a body only through a pointer parameter; a labelled loop is spelled `loop:name limit
+  iterations N { ... }`, `N` an untyped literal or a `u64` constant of at most 16, the forms R-067 shows, so every loop
+  ends soon; a run time bound, as in P1a's own `loop limit iterations count` over a `u64` `count`, is the generator's
+  own choice to leave out for termination until the typed model of R-346, `crates/fuzz/src/model.rs`, can bound a run
+  time count, from P1a, week 5. The expected
+  type never flows through an operator, so one operand of each has a type of its own, `T.(literal)` typing an integer or
+  boolean literal, `b8.(true)`, and `T.(x)` widening as R-031 allows; `true` and `false` are untyped, R-115, so a `let`
+  of one, or of an operator folding untyped operands, states its type, as R-210 asks of a `let mut`. For a shift that
+  operand is the left one, whose type the result has, and the right has the same type, since P1a's operators are
+  declared over two operands of one type; a right operand of another unsigned width arrives with P2's R-116. A pointer
+  read stands only where its pointee is wanted, R-283: never as a `switch` scrutinee, a `:=` value, the operand of
+  `T.(x)`, or an operator's operand beside an untyped literal or another read, so a `let` of one states its type. Until
+  arrays exist every pointer's provenance is one local, one parameter's target or one string constant, so
+  `meta.element`'s index is the literal 0, R-327, and a pointer stored into a place points only at a binding declared in
+  the place's root binding's block or one around it, a stack local living for its block. A statement never follows a
+  terminator, a `switch` never has every arm leave, a loop's body starts with a guard `switch` that breaks, nothing
+  leaves a value `switch`'s arm or a value block but that block's own `break label value;`, functions call only
+  functions declared after them in the generator's order (no recursion, R-054), and names are unique (R-210). The
+  printed declaration order is drawn, choice 0 keeping the generator's order, with the `@c_import` never first. The
+  tree's tables stay open for week 3's reducer, and `program_print` reports an id past its table, a node where its kind
+  cannot stand or a cycle as `Malformed`, never reading past a table; a draw that finds no candidate its caller checked
+  for is a generator bug and panics at its source. The row `[stage.program_generator]` gates generating and replaying
+  seeds 0 to 255. Rejected: generating any token stream and filtering it (most inputs die in the parser), a recursive
+  descent over a grammar with no types (programs stop at the checker), choices read as bytes (a shrinker cannot lower
+  one choice), `meta.element` at any index (illegal behaviour outside one element breaks the three-way differential).
+  Measured the same day with `tokei`: `generate.rs` holds 2.06k code lines outside its tests, the P1a generator without
+  its typed model, past COMPILER_SPEC's basis of 1.2k for the prototypes' generator and model; the `crates/fuzz/src/**`
+  row's 8k holds, and whether its 5k for the whole language's generator and model does is a question in `TODO.md`.
