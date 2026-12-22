@@ -24,6 +24,9 @@ stage rows, and `r106_literal_has_a_zero_byte_after_its_count` needs `nya run`, 
 `nya check` on a file without a scope line prints `N0001` and exits 1, `-compiler_trace out/trace.json` writes balanced
 Chrome trace JSON, `-compiler_fault lex` exits 4 with a crash report and its replay line.
 
+The devenv landed: every tool and LLVM, clang and lld 23.1.7 with static archives come from `devenv.nix`, `./ci` runs
+inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
+
 ## Next
 
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.

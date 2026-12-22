@@ -104,7 +104,25 @@ xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
 
 [profile.dev]
 debug = "line-tables-only"
+incremental = true
+codegen-units = 256
+split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 opt-level = 1
 debug = false
+
+[profile.dev.build-override]
+opt-level = 3
+
+[profile.test]
+inherits = "dev"
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+debug = "line-tables-only"
+incremental = false

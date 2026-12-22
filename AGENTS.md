@@ -123,8 +123,9 @@ Each week's command is listed here; week 1's from the start, each later one adde
 - Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `./ci` pass, in small steps.
   The trunk, `master`, is pushed to its remote `origin` once each change lands. No tags, no versions.
 - Commits: one line, `type(scope): summary`, imperative, lowercase, no body. No AI attribution, anywhere.
-- Rust, edition and toolchain pinned in `rust-toolchain.toml` and `Cargo.toml`; dependency and tool versions exactly
-  as COMPILER_SPEC, Dependencies, pins them. A new dependency or a version change is a spec change.
+- Rust and its toolchain pinned in `devenv.nix`, the edition in `Cargo.toml`, the nixpkgs, rust-overlay and devenv
+  revisions in `devenv.yaml` and `devenv.lock`; dependency and tool versions exactly as COMPILER_SPEC, Dependencies,
+  pins them. A new dependency or a version change is a spec change.
 - Determinism: time, files, threads and randomness go through the harness traits, so every run replays from its seed.
   `clippy.toml` holds the disallowed lists; the exempt files and how each is exempt are COMPILER_SPEC, Deterministic
   simulation with seeds and faults, and an exemption is added only there.
@@ -139,12 +140,13 @@ Each week's command is listed here; week 1's from the start, each later one adde
 
 ## Machine
 
-Install nothing system-wide and change no system config; rustup fetching the pinned toolchains is allowed, nothing
-else installs. Development links the machine's LLVM, clang and lld while `llvm-config --version` prints exactly
-23.1.7, and the build stops with a clear error on any other version; the pinned static build is required from P8 and
-for any `nya` built for someone else, COMPILER_SPEC, Dependencies. A machine-level need goes to the dotfiles session
-(`arch-dotfiles-*`) as an exact request, sent by message; week 1 sends the static LLVM request of Week 1. Build output
-goes to `target/` and `out/`; delete what a task made when it ends.
+Every package the project needs comes from its devenv: `devenv shell` enters it, `devenv shell -- <cmd>` runs one
+command in it, and `./ci` runs inside it, `fence devenv shell -- ./ci`. Install nothing system-wide, change no system
+config, and take no tool from the machine or the dotfiles: no rustup, no `rust-toolchain.toml`; a new tool or version
+is a change to `devenv.nix` and COMPILER_SPEC, Dependencies. The devenv's LLVM, clang and lld 23.1.7 carry every
+component also as a static archive; the build reads `llvm-config` from `LLVM_SYS_231_PREFIX`, which the devenv exports,
+never from `PATH`, and stops with a clear error on any other version. Build output goes to `target/` and `out/`, the
+devenv's state to `.devenv/`; delete what a task made when it ends.
 
 ## Gotchas
 

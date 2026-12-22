@@ -1,3 +1,4 @@
 target/
 out/
 editors/nvim/parser/
+.devenv/

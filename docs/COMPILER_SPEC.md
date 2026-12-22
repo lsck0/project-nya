@@ -336,13 +336,20 @@ through `Environment` and calls `cli::run(arguments, &Platform::real())`, and `n
 one; the editor, agent and debugger connections are opened by their commands, never held in it. A test that spawns `nya`
 with `NYA_BIN` unset fails naming the variable.
 
-The compiler's own development profile is `dev` with `debug = "line-tables-only"` for workspace crates and `opt-level =
-1`, `debug = false` for dependencies, linked by `ld.lld` through `-Clink-arg=-fuse-ld=lld` in `.cargo/config.toml`, the
-machine's until P8 and the pinned one after, Dependencies, and no `-Zthreads`. Measured 2026-12-22 on a skeleton of the
-workspace with its dependencies (design repo: `notes/2026-12-22-spikes/tooling.md`): a one-crate edit plus link 0.5 to
-0.7 s with lld or mold, 1.8 s with debug info in dependencies; `-Zthreads=8` made the cold build 58% slower; the cold
-build takes 52 s, rspirv, `aws-lc-sys` and `salsa-macros` its slowest units. Cranelift for the compiler's own builds is
-untested.
+The compiler's own builds have two profiles in `Cargo.toml`. Development, `dev`, is built for compile time and link
+speed: `incremental`, `codegen-units = 256`, `split-debuginfo = "unpacked"`, `debug = "line-tables-only"` for workspace
+crates, `opt-level = 1` and `debug = false` for dependencies, `opt-level = 3` for build scripts and proc macros through
+`build-override`, and no `-Zthreads`; `test` inherits it at `opt-level = 1`, keeping debug assertions and overflow
+checks. `release` is built for the compiler's own speed: `opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic =
+"unwind"` for the crash funnel, `debug = "line-tables-only"` for crash reports, and no `target-cpu=native`.
+`.cargo/config.toml` links both through clang 23.1.7 driving mold, `linker = "clang"` and `-Clink-arg=-fuse-ld=mold`,
+both from the devenv, Dependencies; the programs `nya` builds still link through lld 23.1.7, R-011. Measured
+2026-12-22 on a skeleton of the workspace with its dependencies (design repo: `notes/2026-12-22-spikes/tooling.md`): a
+one-crate edit plus link 0.5 to 0.7 s with lld or mold, 1.8 s with debug info in dependencies; `-Zthreads=8` made the
+cold build 58% slower; the cold build takes 52 s, rspirv, `aws-lc-sys` and `salsa-macros` its slowest units. Measured
+2026-12-22 on the week 1 workspace: the tests build and run in 11.0 s at `opt-level = 1` against 17.1 s at 0; `release`
+builds clean in 6.87 s and after an edit in 3.22 s with fat LTO against 1.90 s with thin, and fat is kept. Cranelift
+for the compiler's own builds is untested.
 
 ## Incremental model and queries
 
@@ -1596,10 +1603,10 @@ every wrapper at once, one core each, 30 s of wall in all,
 counted as one heavy process, and `./ci nightly` adds an hour of the same run, so none bitrots, the fate of
 rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s. Fuzzing uses the
 pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an
-explicit `--target` that keeps them out of build scripts; everything else builds on stable 1.100.1,
-`rust-toolchain.toml`'s channel, edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped
-pieces, so most inputs reach deep parser states. Measured 2026-12-22: three absent-child bugs found within seconds, then
-35k executions/s without ASan, 13k with it.
+explicit `--target` that keeps them out of build scripts, reached only through the devenv script `cargo-fuzz-nightly`;
+everything else builds on the devenv's stable 1.100.1, edition 2024. The parser's input is `arbitrary`'s enum of raw
+bytes or token-shaped pieces, so most inputs reach deep parser states. Measured 2026-12-22: three absent-child bugs
+found within seconds, then 35k executions/s without ASan, 13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
 phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and
@@ -1616,7 +1623,7 @@ executors that agree on it.
       apart from the interpreter, so each checks the other, and it keeps a typed value model, picking operands that stay
       in range and planting traps at a set rate, so a program runs to its end rather than trapping at its first
       unwrapped add: generators without one trapped in 56% to 98% of programs. For P1a's scalar, struct and loop subset
-      it also emits a C twin that clang builds, the machine's 23.1.7 under the version rule until P3 and `nya`'s own
+      it also emits a C twin that clang builds, the devenv's 23.1.7 under the version rule until P3 and `nya`'s own
       from P3, so from week 5, P1a's first week, a generated program has two oracles outside the checker; P1a's gate
       runs 10k seeds of `first_light`-shaped programs through both. The brute-force overload resolver of P2 stays the
       `overload` target's oracle in CI, not only a gate. Beside them stand the hand-written expected output of every
@@ -1908,21 +1915,25 @@ help and writes shell completions from that table, beside the query table of R-3
 
 lld links every object format, and `object` reads C archives. LLVM, clang and lld are linked into `nya` by `build.rs`,
 with the musl, glibc stub, mingw-w64 and bionic headers under `vendor/`, R-011, R-013. Building `nya` from source then
-needs a C and C++ compiler and static LLVM, clang and lld libraries of the pinned major, which a rolling distribution's
-shared LLVM does not give: that build is a machine dependency, asked of the dotfiles session in week 1, never installed
-by hand. Until P8, development links the machine's shared LLVM, clang and lld while `llvm-config --version` prints
-exactly the pin, 23.1.7, the temporary `machine_llvm` of Development; `crates/nya_native/build.rs` checks it and stops
-with `LLVM <found> found, 23.1.7 required: the pinned static build, PROJECT_SPEC Week 1`, and `./ci` checks it with the
-tools. The pinned static build is required from P8, where lld and clang move into `nya`, and for any `nya` built for
-someone else. Using `nya` needs none of it. They are audited in the linking phase. The LLVM major moves at most once a
-year, by a dated decision gated by P8's cross-target examples and P10's three-way differential, since each upgrade
-touches code generation, debug info and ORC at once and `inkwell` may trail a new major, though 0.11.0 shipped two
-months after LLVM 23.1.0; the static LLVM build is a machine artifact cached by the pin, never rebuilt per change.
-Running a program on another target needs that target's runner on the host, R-287: `qemu-user`, `qemu-system`, Wine,
-`adb` or a headless browser, which `nya` finds and never ships; the development machine gets them from the dotfiles
-session before P8, as a machine dependency. The tools are the machine's too, their versions in
-`benches/budgets.toml [tools]` and checked by `./ci`: the `tree-sitter` CLI 0.26.9, `cargo-fuzz` 0.13.2, `cargo-mutants`
-27.1.0, and valgrind 3.25.1, which `gungraun` runs under.
+needs a C and C++ compiler and static LLVM, clang and lld libraries of the pinned point release, which a rolling
+distribution's shared LLVM does not give. The project's devenv gives them: `devenv.nix` builds LLVM, clang and lld
+23.1.7 from the `llvmorg-23.1.7` release on the nixpkgs revision `devenv.yaml` pins, `devenv.lock` holding its inputs,
+with the shared `libLLVM` and every LLVM, clang and lld component also as a static archive, and exports
+`LLVM_SYS_231_PREFIX`, one prefix holding `bin/llvm-config` and the archives. `crates/nya_native/build.rs` reads
+`llvm-config` from that prefix, never from `PATH`, and stops with `LLVM_SYS_231_PREFIX unset: enter the devenv, devenv
+shell` without it and with `LLVM <found> found, 23.1.7 required: the devenv's LLVM, PROJECT_SPEC Week 1` on any other
+version, and `./ci` checks it with the tools. Development links the shared library; from P8, where lld and clang move
+into `nya`, and for any `nya` built for someone else, `nya` links the static archives. Using `nya` needs none of it.
+They are audited in the linking phase. The LLVM major moves at most once a year, by a dated decision gated by P8's
+cross-target examples and P10's three-way differential, since each upgrade touches code generation, debug info and ORC
+at once and `inkwell` may trail a new major, though 0.11.0 shipped two months after LLVM 23.1.0; the LLVM build is a Nix
+store path cached by the pin, never rebuilt per change. Running a program on another target needs that target's runner
+on the host, R-287: `qemu-user`, `qemu-system`, Wine, `adb` or a headless browser, which `nya` finds and never ships;
+the devenv gains them before P8. The tools come from the devenv too, their versions in `benches/budgets.toml [tools]`
+and checked by `./ci`: Rust stable 1.100.1 with `clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly
+`nightly-2026-12-19` through the script `cargo-fuzz-nightly`, the `tree-sitter` CLI 0.26.9, `cargo-fuzz` 0.13.2,
+`cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, mold, nushell, ripgrep and git. There is no rustup
+and no `rust-toolchain.toml`, and no tool comes from the machine.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
 the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`
@@ -1955,8 +1966,8 @@ of the test's function item, which hold no comments but its doc comments, with `
 1.20.0, already in the tree under `rustls`, is pinned as a direct dependency of `crates/backend` for the `.apk`
 signatures, R-300; the certificate's DER and the zip are written in `package.rs`. The web runner speaks WebDriver BiDi
 and the state channel's WebSocket over `std::net` in `runner.rs`, through `LocalSocket`'s TCP form, with no crate. Line
-coverage is `-C instrument-coverage` read through `cargo xtask coverage` by the rustup component `llvm-tools` of the
-pinned stable, listed in `rust-toolchain.toml`, so its profile format matches rustc's LLVM. Exact literal arithmetic,
+coverage is `-C instrument-coverage` read through `cargo xtask coverage` by the component `llvm-tools` of the
+devenv's stable, listed in `devenv.nix`, so its profile format matches rustc's LLVM. Exact literal arithmetic,
 R-262, R-310, is own code, `crates/frontend/src/exact.rs`: schoolbook big integers up to 65,536 bits, rationals and
 correctly rounded `f32` and `f64` conversion, since the values are small, compile time only and their rounding rules
 nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are dev-dependencies only, the oracle of its property tests.

@@ -98,10 +98,12 @@ README.md                   the front page, written by the designer only
 TODO.md                     where work stands: the header ./ci reads, phase, start date, timebox; its open tasks
 Cargo.toml                  the workspace of the crates below and xtask, `exclude = ["fuzz"]`, and the root package
                             nya-tests owning tests/ and benches/
-rust-toolchain.toml         the pinned Rust, with the clippy, rustfmt and llvm-tools components
+devenv.nix                  the development shell: Rust, LLVM, clang, lld and every tool at the pins of Dependencies
+devenv.yaml                 the nixpkgs, rust-overlay and devenv revisions devenv.nix builds from
+devenv.lock                 the locked inputs of devenv.yaml
 clippy.toml                 the disallowed lists of Deterministic simulation with seeds and faults
 ci                          the gate: one script every change passes before its commit, Development
-.cargo/config.toml          ld.lld as linker for the compiler's own builds, the xtask alias
+.cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      cargo xtask bench, fuzz-smoke, lines, hash, trace, parent, structure and coverage, the
                             tooling ./ci calls, outside the line budget; bench builds gungraun-runner into target/
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
@@ -412,7 +414,7 @@ C++ shims and signal handlers, the only crate allowed `unsafe`.
 
 | phase | goal | requirements closed | harness added | exit gate | main risk |
 | :---- | :--- | :------------------ | :------------ | :-------- | :-------- |
-| P0 | harness over hello | R-010 (`nya version`'s commit and dirty flag), R-145 (runner), R-337 (declared commands), R-378, R-401 (the item table, `void`, `noreturn`, `string` and native literal conversion into the scalars), R-044 (part, integer `T.(x)`), R-057 (part, scalar `@c_import`), R-106 (part, the literal and its layout) | seeds, xoshiro256** generator, `FileSystem` and `Clock` traits with simulated faults, the `Executor` trait with `ThreadExecutor` and the seeded `SimulatedExecutor`, trace rings, the harness logger and counters, R-378, crash funnel, golden diagnostics coded `N`, bench runner with `divan` and `gungraun` instruction counts and budgets and the reference machine in `benches/budgets.toml`, `cargo xtask lines` with the line budgets in `benches/budgets.toml`, in-tree byte fuzzer, reducer, one grep-able line per `./ci` failure, a deterministic 10% sample mode for agent runs, the `./ci` checks of Development: frozen gate tests, red on the parent, traceability through `tests/requirements.toml`, a gate naming no harness item of a later phase, and the timebox's days remaining from `TODO.md`, the R-378 checklist test over `crates/` | `nya build examples/hello/main.nl` at `-compiler_threads` 1, 2 and the host's count writes byte-identical executables, and `nya run examples/hello/main.nl` prints `hello, world` at each; `tests/determinism.rs` gives identical trace event sequences for 1000 seeds, and a job graph run under the `SimulatedExecutor` gives one result under 100 schedule seeds; 1M inputs of the in-tree mutator never panic or hang, each under 1 s wall; `benches/compile_frontend_ir` fails a 10% regression on instruction counts through `cargo xtask bench --check`, wall time reported beside them on the reference machine; the R-378 checklist passes over every crate, the harness, the driver and the generator as infrastructure rows; `budgets.toml` names the reference machine, P0's 2 CPU hours and the tool versions | the dotfiles dependencies arrive late |
+| P0 | harness over hello | R-010 (`nya version`'s commit and dirty flag), R-145 (runner), R-337 (declared commands), R-378, R-401 (the item table, `void`, `noreturn`, `string` and native literal conversion into the scalars), R-044 (part, integer `T.(x)`), R-057 (part, scalar `@c_import`), R-106 (part, the literal and its layout) | seeds, xoshiro256** generator, `FileSystem` and `Clock` traits with simulated faults, the `Executor` trait with `ThreadExecutor` and the seeded `SimulatedExecutor`, trace rings, the harness logger and counters, R-378, crash funnel, golden diagnostics coded `N`, bench runner with `divan` and `gungraun` instruction counts and budgets and the reference machine in `benches/budgets.toml`, `cargo xtask lines` with the line budgets in `benches/budgets.toml`, in-tree byte fuzzer, reducer, one grep-able line per `./ci` failure, a deterministic 10% sample mode for agent runs, the `./ci` checks of Development: frozen gate tests, red on the parent, traceability through `tests/requirements.toml`, a gate naming no harness item of a later phase, and the timebox's days remaining from `TODO.md`, the R-378 checklist test over `crates/` | `nya build examples/hello/main.nl` at `-compiler_threads` 1, 2 and the host's count writes byte-identical executables, and `nya run examples/hello/main.nl` prints `hello, world` at each; `tests/determinism.rs` gives identical trace event sequences for 1000 seeds, and a job graph run under the `SimulatedExecutor` gives one result under 100 schedule seeds; 1M inputs of the in-tree mutator never panic or hang, each under 1 s wall; `benches/compile_frontend_ir` fails a 10% regression on instruction counts through `cargo xtask bench --check`, wall time reported beside them on the reference machine; the R-378 checklist passes over every crate, the harness, the driver and the generator as infrastructure rows; `budgets.toml` names the reference machine, P0's 2 CPU hours and the tool versions | the devenv's LLVM, built from source, is slow on a cold cache |
 | P1a | the core alone: structs, functions, calls, `switch`, `loop`, places, C calls, through LLVM | R-015 (parsing and code generation in parallel), R-001 (part), R-002 (ahead of time), R-004, R-007, R-021 (part), R-022, R-025 (but vendor paths), R-026 to R-028, R-030, R-044 (integer `T.(_)`, rest), R-047, R-050, R-057 (part), R-113 (part), R-121 (part), R-122, R-140 (part), R-198, R-210, R-211 (union variants in `switch`), R-221, R-238 (first line), R-262, R-267 (part), R-283 (the pointer read), R-284, R-294, R-315, R-326, R-336 (but the trust section), R-337 (rest), R-346 (typed model, C twin), R-247 (`meta.element`) | parser differential against tree-sitter, program generator over the core with its own typed model and a C twin that clang builds, an oracle that never reads the checker, a standing planted-bug test of that differential, corpus generator, `tests/c_abi/`'s seeded differential over scalar C signatures, R-057, R-303, a CI check finding `inkwell` and `llvm_sys` only in `crates/nya_native`, a fixture adding a `std/core` operator with no grammar change, R-007, `hello` compiled for every row of the target table from week 5, P1a's first week, `benches/compile_cold` from week 5, P1a's first week, on a generated corpus, reporting lines/s per core for LLVM alone and FastISel fallbacks per thousand functions on `x86_64` and `aarch64`, R-294, and the ORC measurement of 2026-12-22, edit to swap 0.15 to 0.39 ms per function, repeated on nya's own lowering with FastISel fallbacks counted, beside it lld's link of the 1M corpus with DWARF, only extrapolated so far, a golden test of evaluation order writing through `@c_import` `write` until `context.output` exists, then through it, a backend test that no emitted `nsw`, `nuw`, `exact`, `inbounds` or `noundef` lacks a nya check before it in its block | `examples/first_light/`, written in core forms, builds and runs, and its output equals its C twin byte for byte; the generator's model and C twin agree with the nya build on 10k `first_light`-shaped seeds, R-346, and each of two planted lowering bugs, a signed `<` lowered as an unsigned compare and an unsigned subtraction checked with the signed overflow flag, is found within 5 s; every command prints versioned JSON lines ending in one `summary` event under `-format json`, R-336, and exits 0 to 4 by its outcome, R-337; the order golden test records R-326's order, and P3's interpreter is held to it; every generated program of 10k seeds formats idempotently; the scalar C ABI differential agrees with clang-built C both ways; `nya` links LLVM 23.1.7 under the version rule of Dependencies, R-069, and a `cargo build` of `nya` with LLVM unchanged stays under 60 s cold and 2 s for a one-crate edit on the reference machine; `hello` compiles, without running, to an object for every target row in CI, linked for each from P8; the ORC path's per-function latency on nya's lowering is recorded as a dated measurement confirming R-016's 8 ms before P4 depends on it, with lld's DWARF link time of the 1M corpus and IR instructions per source line; a `debug` build of `first_light` counts zero FastISel fallbacks | the subset grows into P2 before the harness covers it; LLVM in the build from week 4 slows `nya`'s own build |
 | P1b | templates and the prelude: `if`, `while`, `for`, `and`, `or`, arrays, slices, ranges | R-034 (part), R-051 (part), R-059 (ranges, slices), R-067 (part), R-101, R-113 (rest), R-185 (part), R-211 (part), R-230 (but `while let`'s label), R-257, R-268 (but the `requires` of prelude operators, P5), R-269 (`std/core`'s groups), R-271, R-273 (origins), R-275 (but `unroll for`), R-276 (guards), R-277 (but `T[]`), R-278, R-280 (`meta.storage_literal`), R-401 (`option`, `slice`, `literal_struct`; each other item with its feature) | fold fuzz target against precedence climbing, hygiene fuzz target, template expansion differential, the first port probe, R-191 | `first_light` rewritten with `if`, `while` and `for` over `Slice(*Reading)` gives the same output; 10k generated programs fold as precedence climbing does; one real nyangine file's pure leaf, the generator core of `math/math_random.c`, its state step and integer draws, ported by R-190's table as `std/random`'s `random.Nyangine`, gives its C twin's output for 100 seeds; `benches/compile_body` over a corpus with one template use per three lines reports `body_check` time per expanded node, the number P2 gates, R-271; `let x := xs[i]` copies the element and `&mut xs[i]` is a pointer into the buffer, R-278 | the template engine, hygiene, generics and `Option` all land before the checker core |
 | P2 | checker core: parameter overloads, operators, defaults, attachment, prelude | R-015 (body checks in parallel), R-003, R-005, R-006, R-014 (frontend), R-024, R-031, R-033, R-044 (rest), R-063, R-115, R-116, R-124, R-140 (rest but `nya explain`'s texts), R-141, R-142, R-144, R-145 (every code), R-146, R-185 (rest but the struct-of-arrays receiver), R-186 (parameters), R-192, R-222, R-247 (but the `meta` primitives), R-249, R-258 (but `f"..."`, `\|>`, `!`, `?` and `Result`), R-261, R-269 (import rules), R-270, R-272 (diagnostics), R-276 (let-chains), R-279, R-282 (parameters), R-283 (rest), R-309, R-313, R-340 (`type`, `definition`, `references`, `symbols`), R-346 (resolver), R-351 (part), R-380, R-381, R-401 (native `widen`, `types.converts`, `types.subtype`) | metamorphic declaration shuffle, query execution counters, LSP session simulation, a brute-force overload resolver enumerating every assignment of candidates over generated expressions of up to 8 nodes, widening, literal classes and the conversion tier included, with a golden fixture per resolution niche of R-282, kept from here on as the `overload` fuzz target, the one-mutation diagnostics suite of R-309, the generated test of `nya check` against a replayed LSP session per seed, R-081, a CI check finding salsa's macros only in `crates/frontend/src/database.rs`, salsa's `shuttle` feature under `--cfg shuttle` for readers on clones, R-003, `cargo-mutants` nightly over the checker and resolver | parameter overload fixtures pass; the brute-force resolver and the two-pass one agree on "one solution, its choice" or "error" for 100k seeds; the mutation suite runs on 10k seeds and reports its rate against `benches/budgets.toml`; the checker's and resolver's surviving mutant share is recorded there as their budget; every diagnostic of the golden suite carries byte spans with text, `certain` or `suggested` edits and its `source` under `-format json`, R-141, R-309; `nya query` answers `type`, `definition`, `references` and `symbols` in the simulated session suite, R-340; `nya check` and the replayed server agree on every seed; 10k shuffled seeds resolve alike; 10k LSP session seeds equal a fresh database, and in them every body edit executes `body_check` and `function_code` once each and `declaration_signature` never, R-381; each known cascade gives one diagnostic, R-380, and a duplicate declaration one naming both, R-186; a golden cycle diagnostic is identical under 100 schedule seeds, R-198; the frontend, R-014's stages, runs over 1M generated lines under 1 s on one core, held to instruction counts, its wall time on the reference machine, and the body check, templates expanded at P1b's corpus mix, under 0.7 s | result-type sets over untyped literals and widening grow past the frontend budget on long chains |
@@ -535,7 +537,7 @@ The macro-only features wait for P5: `f"..."`, `unroll for`, the `Slice` literal
 The first port probe lands here: the generator core of nyangine's `math/math_random.c`, its state step and integer
 draws, a pure leaf, ported by the table as
 `random.Nyangine`, the generator oracle runs draw from, and run against its C twin by a plain test until P3's oracle
-takes it over; until P3 the C twin builds with the machine's `clang`, its version printed in the test output.
+takes it over; until P3 the C twin builds with the devenv's `clang`, its version printed in the test output.
 
 **P2, checker core.** `program_check` never exists; `file_summary`, `declaration_signature`, `constant_value` and
 `body_check` are the queries. Any function overloads by parameter types, return types following in P6, and every use
@@ -608,9 +610,9 @@ single-threaded, every file call going through `context.files`, so P7's `context
 `std/file` itself; their threaded parts wait for P9. The gate runs one such tool through `testing.main`, R-178.
 
 **P8, linking and targets.** lld and clang move into `nya`, C libraries such as SDL3 compile from source against shipped
-headers and are called through `@c_import`, R-057, R-013, and the system `cc` call is deleted. This needs the pinned
-static LLVM, clang and lld build asked of the dotfiles session in week 1, Dependencies, which every `nya` built for
-someone else also needs; until here the machine's LLVM, clang and lld serve under the version rule. Cross builds start
+headers and are called through `@c_import`, R-057, R-013, and the system `cc` call is deleted. This links the static
+LLVM, clang and lld archives of the devenv, Dependencies, which every `nya` built for someone else also needs; until
+here development links the devenv's shared LLVM under the version rule. Cross builds start
 with the Linux pairs under `qemu-user`, then each other runner of R-287 joins, and `out/bin/` takes each target's form,
 R-288: the `NativeActivity` `.apk`, R-300, the manifested Windows executable, R-301, and the `none` image with its
 builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and every `vendor/` set gains its `SOURCE`, R-302. P8's
@@ -787,14 +789,14 @@ a week land in the order listed; no item needs anything of a later week.
   `[workspace.lints]` with `rust.unsafe_code = "forbid"`, `nya_native` with its own `[lints]` table, the workspace's
   with `unsafe_code = "allow"`, `clippy::iter_over_hash_type`, `clippy::todo`, `clippy::unimplemented` and
   `clippy::unwrap_used` denied, and the development profile of Source layout; its root the package `nya-tests` owning
-  `tests/` and `benches/`, `autotests = false`. `rust-toolchain.toml` with channel `1.100.1`, `clippy`, `rustfmt` and
-  `llvm-tools`; `rustfmt.toml` with `max_width = 120` and `use_small_heuristics = "Max"`; `clippy.toml` with the lists
-  of Deterministic simulation with seeds and faults, unwrap allowed in tests; `.gitignore` with `target/`, `out/` and
-  `editors/nvim/parser/`, where `:Nya parser` writes `nya.so`. Done when a planted call of each listed method, type and
-  macro in `crates/frontend` fails clippy.
+  `tests/` and `benches/`, `autotests = false`. `rustfmt.toml` with `max_width = 120` and `use_small_heuristics =
+  "Max"`; `clippy.toml` with the lists of Deterministic simulation with seeds and faults, unwrap allowed in tests;
+  `.gitignore` with `target/`, `out/`, `.devenv/` and `editors/nvim/parser/`, where `:Nya parser` writes `nya.so`. Done
+  when a planted call of each listed method, type and macro in `crates/frontend` fails clippy.
 - `./ci`, the gate of Development, from the first commit: a step whose files do not exist yet prints `ci: skip <step>`.
 - `TODO.md` with the header of `AGENTS.md`, P0's timebox 28 days from the first commit.
-- `.cargo/config.toml` linking through the machine's `ld.lld`, `-Clink-arg=-fuse-ld=lld`, and `[alias] xtask = "run
+- `.cargo/config.toml` linking through the devenv's clang driving mold, `linker = "clang"` and
+  `-Clink-arg=-fuse-ld=mold`, the profiles of Source layout in `Cargo.toml`, and `[alias] xtask = "run
   --package xtask --"`; no week-1 crate links LLVM. `xtask` with `cargo xtask hash`, the frozen gate hashes of
   Development, and `cargo xtask bench`, which builds `gungraun-runner` into `target/`, and `--check` against
   `benches/budgets.toml`, or against the file `--budgets <path>` names; P0's regression test,
@@ -851,10 +853,12 @@ a week land in the order listed; no item needs anything of a later week.
   and `cargo xtask structure` fails a source file under `crates/` without its `tests/<crate>/<part>.rs`.
 - `tests/determinism.rs`, written in P0's gate commit, passes its one-seed case: two runs of one seed give the same
   event sequence, timestamps excluded; the 1000-seed clause passes once every week-1 probe is in.
-- The dotfiles request, sent by message to the `arch-dotfiles-*` session: "project-nya needs a pinned static build of
-  LLVM, clang and lld 23.1.7, targets X86, AArch64, RISCV and WebAssembly, `llvm-config` and the static archives on a
-  path the build reads through `LLVM_SYS_231_PREFIX`, needed by P8 of project-nya; and confirm tree-sitter CLI 0.26.9,
-  cargo-fuzz 0.13.2, cargo-mutants 27.1.0 and valgrind 3.25.1 stay in the dotfiles at these versions."
+- The devenv: `devenv.yaml` pinning nixpkgs, rust-overlay and the devenv modules by revision, `devenv.lock`, and
+  `devenv.nix` with every package of Dependencies: Rust stable 1.100.1 with `clippy`, `rustfmt`, `rust-src` and
+  `llvm-tools`, the fuzzing nightly `nightly-2026-12-19` behind the script `cargo-fuzz-nightly`, LLVM, clang and lld
+  23.1.7 built from the `llvmorg-23.1.7` release, targets X86, AArch64, RISCV and WebAssembly, with every component
+  also as a static archive and `LLVM_SYS_231_PREFIX` exported, the tree-sitter CLI 0.26.9, cargo-fuzz 0.13.2,
+  cargo-mutants 27.1.0, valgrind 3.25.1, mold, nushell, ripgrep and git. Done when `devenv shell -- ./ci` passes.
 - The week's command: `cargo test --test determinism --test checklist -- --skip hello`, the planted 10% instruction
   regression among them; the hello test stays `ci: open` until week 4. Week 2 adds the parser's
   stage beside the lexer's.
@@ -967,7 +971,7 @@ The items land in dependency order, each adding the queries it serves; the hello
   pointer first, R-315, the `empty_context` temporary; until the `root` item, R-248, lands at P5, `codegen_llvm.rs`
   emits the C `main` symbol itself: it builds the empty context, calls the root file's `main` with it and returns 0,
   marked `// temporary(empty_context): until P5`; `crates/backend/src/link.rs` calling the system `cc`, the temporary
-  `system_cc_link` until P8. `inkwell` 0.11.0 and `llvm-sys` 231.0.6 join here, over the machine's LLVM under the
+  `system_cc_link` until P8. `inkwell` 0.11.0 and `llvm-sys` 231.0.6 join here, over the devenv's LLVM under the
   version rule of Dependencies.
 - `examples/hello/main.nl` and `main.expected` from the bundle, built and run by `tests/examples.rs`, rewritten from
   the bundle's reference over the new CLI, its `nya format +check` case a test listed for R-004 with `phase = "P1a"`,
@@ -1102,10 +1106,10 @@ tests = [
 ]
 ```
 
-`[tools]` grows with the phase whose harness column first runs a tool, and that tool's dotfiles request is sent at the
-start of the phase before: `spirv-val`, lavapipe, Chromium and Firefox before P3, `nvim` before P4, `neovim` 0.13.0
-joining `[tools]` at P4, R-402, the runners of R-287 before P8. Coverage uses the pinned toolchain's `llvm-tools`
-component, which rustup fetches, through `cargo xtask coverage`.
+`[tools]` grows with the phase whose harness column first runs a tool, and that tool joins `devenv.nix` in the phase
+before: `spirv-val`, lavapipe, Chromium and Firefox before P3, `nvim` before P4, `neovim` 0.13.0
+joining `[tools]` at P4, R-402, the runners of R-287 before P8. Coverage uses the devenv's `llvm-tools` component
+of the pinned stable through `cargo xtask coverage`.
 
 Nothing is versioned, tagged or released until the compiler is finished; a build is named by its commit, R-010. The
 one version the language will have is the edition of R-293, at v1.
@@ -1131,7 +1135,6 @@ fails an `#[ignore]` test.
 | temporary            | removed at | by                                                        |
 | :------------------- | :--------- | :-------------------------------------------------------- |
 | `system_cc_link`     | P8         | lld in `nya`, R-011                                       |
-| `machine_llvm`       | P8         | the pinned static build, Dependencies                     |
 | `orc_target_process` | P10        | `std/hot`'s executor, gated by the protocol differential  |
 | `empty_context`      | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248 |
 | `type_substitution`  | P3         | the interpreter                                           |
@@ -1254,10 +1257,9 @@ repo: `experiments/mini-d/`): an expansion copies about 13 nodes, and expanding 
 728k lines/s, 1.45 s at 1M lines on one core, twice P2's 0.7 s gate, while it held a full expanded copy per body.
 Should P2 miss, the prelude's templates lower straight in lowering, kept equal to their text by a differential test.
 
-LLVM's static libraries of the pinned major are not on the machine, whose shared LLVM is a rolling one that is 23.1.7
-today. Development links it while its version equals the pin, Dependencies; the week 1 request to the dotfiles session
-brings the static build before P8 needs it. A rolling upgrade before then stops the build until the static build lands
-or the designer moves the pin.
+LLVM, clang and lld come from the project's devenv, built from the `llvmorg-23.1.7` release with the static archives
+beside the shared library, Dependencies, so the static build P8 needs is there from week 1. Moving the nixpkgs revision
+in `devenv.yaml` rebuilds them at the same release; only a dated decision moves the pin.
 
 Three tiny compilers of 7.5k to 10k lines each built the P1a slice from these specs on 2026-12-22 (design repo:
 `notes/2026-12-22-tiny-compilers/COMPARE.md`), and four of their numbers stay open. None emitted DWARF, so every debug
@@ -1996,7 +1998,7 @@ confirmed it. Requirement ids point to where the rule lives now.
     and `examples/overview.nl` type checks at P10, first its shaders excepted, shaders included since
     the cut-nothing entry below. `std` unlock phases follow nyangine's own
     `requires`, and the engine counts are recounted by one method. A static LLVM build is a machine dependency asked of
-    the dotfiles session in week 1.
+    the dotfiles session in week 1, the project's devenv since the devenv entry of 2026-12-22.
 
 - 2026-12-20, the syntax batch: a small core with the rest written in `std`, judged on `overview.nl` first. The agent's
   syntax research and two review rounds proposed each item; the designer decided each.
@@ -2813,7 +2815,7 @@ confirmed it. Requirement ids point to where the rule lives now.
     a preceding nya check, R-348. Development, Phases.
   - E9. A timebox per phase in `TODO.md`, the designer's time beside it, a forced decision at twice it; each of weeks 1
     to 4 ends with one passing command, week 4 off the system LLVM; P0's risk is the dotfiles dependencies arriving
-    late. Development, First four weeks.
+    late, the devenv's cold LLVM build since the devenv entry of 2026-12-22. Development, First four weeks.
   - F1. The requirements of compiler construction, R-003, R-015, R-017, R-069, R-294 and R-274's construction half, now
     R-345, move into COMPILER_SPEC.md, each in the section it governs, LANGUAGE_SPEC.md keeping a pointer; text
     unchanged but R-069's untestable "expects parity", now "reports the ratio". Reverses keeping every requirement in
@@ -3221,29 +3223,30 @@ confirmed it. Requirement ids point to where the rule lives now.
   bundle, and `notes/`, `experiments/`, the prototype and `overview.nl` background only until the designer brings
   `overview.nl` before P6; the gate is a local `./ci`, fenced, with one `ci: FAIL` line per failure, a deterministic
   10% `sample` mode and a `nightly` mode, run before every commit, a hosted runner at most mirroring it, and "CI" in the
-  specs means it; development links the machine's LLVM, clang and lld while `llvm-config --version` is exactly 23.1.7,
-  checked at build, and the pinned static build is required from P8 and for any `nya` built for someone else, so week
-  1 links with the machine's `ld.lld` and needs no LLVM. After the audit, as it recommends: the trunk is local with no
-  remote or push until the designer adds one, no tags; the reference machine is the development desktop, P0's gate 2
-  CPU hours and its timebox 28 days, in a `TODO.md` header `./ci` reads; `budgets.toml` and `requirements.toml` have a
-  schema, gate hashes xxh3-128, tools pinned in `[tools]`; a stage is a `[stage.<name>]` row, R-378; week 1 is ordered
-  so `check`, the fuzz target and the bench run over the lexer until week 2's parser; P0's `main` is
-  `fn() {}` exiting 0, R-242's `Result` forms coming at P6; the determinism lists are one `clippy.toml` with
-  `disallowed-macros`, `FxHashMap` allowed, exempting only `sim.rs`, `jobs.rs`, `log.rs`, `xtask/` and build scripts,
-  the loader listing through `FileSystem::read_dir`; phase ticks split where a requirement outruns its phase, R-025
-  (vendor paths at P5), R-186 and R-282 (return types at P6), R-258 (rest at P6), R-283 (rest at P2), R-336 (trust
-  section at P5), R-230 and R-185 short of their open questions, R-276 (guards) at P1b, R-010 (commit and dirty flag)
-  at P0, R-337 (declared commands exit 2) at P0; P1a's empty context struct, integer intrinsics in the header form,
-  literal default `s32`, non-generic unions, and P1b's templates in the core `quote` form; R-122 states the lexical
-  structure and reserved words, R-145 the `N` code scheme, R-336 the JSON fields, R-140 1-based byte columns, R-004
-  keeps what it does not fix, R-025 the symbol grammar, R-014 the body-check gate from P2, R-001 the hidden commands
-  and four flags; pins `rspirv` and `spirv` with `+sdk-1.4.341.0`, `tree-sitter` 0.27.3 for tests,
+  specs means it; development links the machine's LLVM, clang and lld, the devenv's since the devenv entry below, while
+  `llvm-config --version` is exactly 23.1.7, checked at build, and the pinned static build is required from P8 and for
+  any `nya` built for someone else, so week 1 links with the machine's `ld.lld` and needs no LLVM. After the audit, as
+  it recommends: the trunk is local with no remote or push until the designer adds one, no tags; the reference machine
+  is the development desktop, P0's gate 2 CPU hours and its timebox 28 days, in a `TODO.md` header `./ci` reads;
+  `budgets.toml` and `requirements.toml` have a schema, gate hashes xxh3-128, tools pinned in `[tools]`; a stage is a
+  `[stage.<name>]` row, R-378; week 1 is ordered so `check`, the fuzz target and the bench run over the lexer until week
+  2's parser; P0's `main` is `fn() {}` exiting 0, R-242's `Result` forms coming at P6; the determinism lists are one
+  `clippy.toml` with `disallowed-macros`, `FxHashMap` allowed, exempting only `sim.rs`, `jobs.rs`, `log.rs`, `xtask/`
+  and build scripts, the loader listing through `FileSystem::read_dir`; phase ticks split where a requirement outruns
+  its phase, R-025 (vendor paths at P5), R-186 and R-282 (return types at P6), R-258 (rest at P6), R-283 (rest at P2),
+  R-336 (trust section at P5), R-230 and R-185 short of their open questions, R-276 (guards) at P1b, R-010 (commit and
+  dirty flag) at P0, R-337 (declared commands exit 2) at P0; P1a's empty context struct, integer intrinsics in the
+  header form, literal default `s32`, non-generic unions, and P1b's templates in the core `quote` form; R-122 states the
+  lexical structure and reserved words, R-145 the `N` code scheme, R-336 the JSON fields, R-140 1-based byte columns,
+  R-004 keeps what it does not fix, R-025 the symbol grammar, R-014 the body-check gate from P2, R-001 the hidden
+  commands and four flags; pins `rspirv` and `spirv` with `+sdk-1.4.341.0`, `tree-sitter` 0.27.3 for tests,
   `rustls-platform-verifier` 0.7.1, edition 2024, `nightly-2026-12-19`; `boxcar`, `proptest` and `loom` are not
   dependencies; the corpus comes from the generator; `out/crash/` splits into `compiler/` and `program/`; tests of
   private items stay beside the code, and `tests/<crate>/` is one target; AGENTS.md reads Plan whole and Decisions on
-  demand, allows rustup's pinned toolchains, briefs reviewers with the diff, the R-ids and AGENTS.md for a `PASS` or
-  `FAIL`, and takes the next unblocked item when only questions remain. Rejected: a hosted CI before code exists, a
-  project-local devenv for LLVM, writing the grammar anew, and the prototype's files as reading the agent must do.
+  demand, allows rustup's pinned toolchains, none since the devenv entry below, briefs reviewers with the diff, the
+  R-ids and AGENTS.md for a `PASS` or `FAIL`, and takes the next unblocked item when only questions remain. Rejected: a
+  hosted CI before code exists, a project-local devenv for LLVM, adopted by the devenv entry below, writing the grammar
+  anew, and the prototype's files as reading the agent must do.
 - 2026-12-22, the type checker prototype, from `experiments/types-impl/REPORT.md`, a Rust checker core run over the
   `std/types` tower, 25 issue programs, generated laws and benchmarks. By the designer, as recommended: `types.subtype`
   lifts through an instance of one generic only in arguments the layout uses covariantly, inferred per parameter and
@@ -3332,23 +3335,23 @@ confirmed it. Requirement ids point to where the rule lives now.
   formatter and the plugin rows of their own, counted by `cargo xtask lines` as `tokei` counts code, `std`, the
   grammar, `./ci`, `xtask` and tests outside, Line budgets. Exact literal arithmetic is own code, `exact.rs`, with
   `num-bigint` and `num-rational` the property tests' oracle. `cargo xtask fuzz-smoke` runs every target at once, 30 s
-  of wall, nightly an hour. The Plan's temporaries are a table in Development, `system_cc_link`, `machine_llvm`,
-  `orc_target_process`, `empty_context` and `type_substitution`, marked in code and checked by `./ci`, which fails any
-  other `TODO`; `OrcTargetProcess` leaves at P10. `meta.element` is an `@intrinsic` of `std/meta.nl` from P1a.
-  `nya format` has a budget, 10k lines in 10 ms. Determinism gains the `Processes`, `Environment`, `LocalSocket`,
-  `Console` and `Entropy` traits, the clippy ban list path by path since clippy matches no glob, three faults and the
-  `lex`, `cache_load` and `command_line` fuzz targets; seeds reach a run as `NYA_SEED` and `-compiler_seed`. The
-  gungraun gate reads its JSON summary against `budgets.toml` at one thread, a count 10% below its budget lowering it
-  without a decision; parallel speedup gates nightly. Scratch is a stack of bump arenas per query depth; the build loop
-  is a long-lived resumable job. Language items: `void`, `noreturn`, `error`, `test` and `tag_key` join and `tail`,
-  `hole` and `keep` leave, 25 items with `gpu_*` counted once, replacing the 24 of the core and std entry, each
-  checked when its declaring file loads; an Intrinsics table lists every `@intrinsic` name; mirrors are held to the
-  interpreted body from P5. `tail` lowers without `tailcc` or thunks, R-390. Plan: the lexer with R-378's whole list
-  in week 1, `backend` and `nya_native` joining in week 4, `lsp` and `documentation` at P2, `crates/docs` renamed
-  `crates/documentation`; `String`, `void` and `io.print_line` at week 4; P1a's operators follow R-116, the planted
-  bug a signed `<` lowered as an unsigned compare; a requirement is ticked at the latest phase its clauses need; R-378
-  at P0, R-370 at P5, R-371 and R-372 at P7; `OneOf` in `std/core`. Rejected: keeping 131.5k and raising rows one by
-  one (every honest change a designer stop), the bignum crates as the implementation, fuzzing only touched crates per
+  of wall, nightly an hour. The Plan's temporaries are a table in Development, `system_cc_link`, `machine_llvm` until
+  the devenv entry below, `orc_target_process`, `empty_context` and `type_substitution`, marked in code and checked by
+  `./ci`, which fails any other `TODO`; `OrcTargetProcess` leaves at P10. `meta.element` is an `@intrinsic` of
+  `std/meta.nl` from P1a. `nya format` has a budget, 10k lines in 10 ms. Determinism gains the `Processes`,
+  `Environment`, `LocalSocket`, `Console` and `Entropy` traits, the clippy ban list path by path since clippy matches no
+  glob, three faults and the `lex`, `cache_load` and `command_line` fuzz targets; seeds reach a run as `NYA_SEED` and
+  `-compiler_seed`. The gungraun gate reads its JSON summary against `budgets.toml` at one thread, a count 10% below its
+  budget lowering it without a decision; parallel speedup gates nightly. Scratch is a stack of bump arenas per query
+  depth; the build loop is a long-lived resumable job. Language items: `void`, `noreturn`, `error`, `test` and `tag_key`
+  join and `tail`, `hole` and `keep` leave, 25 items with `gpu_*` counted once, replacing the 24 of the core and std
+  entry, each checked when its declaring file loads; an Intrinsics table lists every `@intrinsic` name; mirrors are held
+  to the interpreted body from P5. `tail` lowers without `tailcc` or thunks, R-390. Plan: the lexer with R-378's whole
+  list in week 1, `backend` and `nya_native` joining in week 4, `lsp` and `documentation` at P2, `crates/docs` renamed
+  `crates/documentation`; `String`, `void` and `io.print_line` at week 4; P1a's operators follow R-116, the planted bug
+  a signed `<` lowered as an unsigned compare; a requirement is ticked at the latest phase its clauses need; R-378 at
+  P0, R-370 at P5, R-371 and R-372 at P7; `OneOf` in `std/core`. Rejected: keeping 131.5k and raising rows one by one
+  (every honest change a designer stop), the bignum crates as the implementation, fuzzing only touched crates per
   change, review alone for temporaries, a permanent substitution evaluator, signed `>>` (a public syntax change),
   qualifying each requirement in Phases (goes stale), `void` as a structural type (breaks phantom tags), a `@lang` row
   per `meta` type, `parse` as week 1's fuzz target (the lexer is its own stage), lowering a budget only by decision.
@@ -3583,3 +3586,27 @@ confirmed it. Requirement ids point to where the rule lives now.
   with `cargo build --locked` into `target/debug/`. Rejected: gungraun's `main` written by hand over its hidden
   `__internal` API (ties the gate to an unstable surface), `cargo install --root target/` (builds from the runner's own
   lock file, not ours), a first budget at the count plus 10% (Development's schema has the first run write the count).
+
+- 2026-12-22, the devenv, by the designer: every package project-nya needs comes from the project's devenv on a pinned
+  nixpkgs, `devenv.yaml` pinning nixpkgs, rust-overlay and the devenv modules by revision and `devenv.lock` locking
+  them: Rust stable 1.100.1 with clippy, rustfmt, rust-src and llvm-tools; the fuzzing nightly `nightly-2026-12-19`,
+  reached only through the devenv script `cargo-fuzz-nightly`; LLVM, clang and lld 23.1.7 built from the
+  `llvmorg-23.1.7` release with every component also as a static archive, `LLVM_SYS_231_PREFIX` exported by the
+  devenv; the tree-sitter CLI 0.26.9, cargo-fuzz 0.13.2, cargo-mutants 27.1.0, valgrind 3.25.1, mold, nushell, ripgrep
+  and git. `devenv shell` enters it and `./ci` runs inside it; nothing comes from the machine or the dotfiles. The build
+  reads `llvm-config` from `LLVM_SYS_231_PREFIX`, never from `PATH`, and still stops with a clear error on any version
+  but 23.1.7. The `machine_llvm` temporary held only the machine's shared LLVM until the static build arrived, which the
+  devenv brings from week 1, so its row goes; lld and clang moving into `nya` stay P8's work under `system_cc_link`.
+  AGENTS.md, Machine; COMPILER_SPEC, Dependencies; First four weeks, Week 1; Development; Gaps. Reverses the machine's
+  LLVM, clang and lld under the version rule, the tools from the dotfiles, rustup's pinned toolchains and
+  `rust-toolchain.toml`, and the week 1 request to the dotfiles session, withdrawn, its `llvm23-static` package
+  reverted there; reverses the cold start entry's rejection of a project-local devenv for LLVM.
+
+- 2026-12-22, the build profiles, by the designer: development builds are built for compile time and link speed, mold
+  through clang 23.1.7, incremental, 256 codegen units, unpacked split debug info, line tables, dependencies at
+  `opt-level = 1`, build scripts and proc macros at 3, and tests at 1 with debug assertions and overflow checks,
+  measured 11.0 s against 17.1 s to build and run at 0; release builds are built for the compiler's own speed,
+  `opt-level = 3`, fat LTO, one codegen unit, `panic = "unwind"` for the crash funnel, line tables for crash reports and
+  no `target-cpu=native`. Measured: `release` clean in 6.87 s, after an edit 3.22 s with fat LTO against 1.90 s with
+  thin; fat kept. The programs `nya` builds still link through lld 23.1.7. COMPILER_SPEC, Source layout. Reverses
+  `ld.lld` as the linker of the compiler's own builds.
