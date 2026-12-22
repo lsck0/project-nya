@@ -79,6 +79,8 @@ in
     # mold behind Nix's ld wrapper, so the binaries it links get the rpaths of the shell's libraries.
     pkgs.mold-wrapped
     treeSitter
+    # Neovim 0.13.0 for the plugin's headless test in ./ci, R-402; nixpkgs carries exactly the pinned release.
+    pkgs.neovim-unwrapped
     pkgs.cargo-fuzz
     pkgs.cargo-mutants
     valgrind

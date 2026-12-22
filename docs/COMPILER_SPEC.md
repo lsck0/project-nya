@@ -2007,8 +2007,9 @@ on the host, R-287: `qemu-user`, `qemu-system`, Wine, `adb` or a headless browse
 the devenv gains them before P8. The tools come from the devenv too, their versions in `benches/budgets.toml [tools]`
 and checked by `./ci`: Rust stable 1.100.1 with `clippy`, `rustfmt`, `rust-src` and `llvm-tools`, the fuzzing nightly
 `nightly-2026-12-19` through the script `cargo-fuzz-nightly`, its `rustc` named in `NYA_FUZZ_RUSTC`, the `tree-sitter`
-CLI 0.26.9, `cargo-fuzz` 0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, mold, nushell,
-ripgrep and git. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine.
+CLI 0.26.9, `cargo-fuzz` 0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0,
+nixpkgs' `neovim-unwrapped`, for the plugin's headless test in `./ci` from P0, R-402, PROJECT_SPEC, Decisions, mold,
+nushell, ripgrep and git. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
 the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`

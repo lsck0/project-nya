@@ -1,0 +1,3 @@
+{"nya":1,"event":"output","stream":"stdout","text":"hello\n"}
+{"nya":1,"event":"output","stream":"stderr","text":"warned\n"}
+{"nya":1,"event":"summary","command":"run","exit_code":0,"counts":{"errors":0},"time_ms":1,"trust":{}}

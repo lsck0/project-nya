@@ -137,6 +137,22 @@ def --env step_build [profile: string] {
     0
 }
 
+# The Neovim plugin's headless test, R-402, from P0 by the designer's decision: a missing `nvim` fails, never skips;
+# each `FAIL <check>` line the test prints is one failure, and a failing run that prints none is one.
+def step_nvim [] {
+    let test = "editors/nvim/test/run.lua"
+    if (which nvim | is-empty) { return (fail nvim "editors/nvim" "nvim missing") }
+    let result = command_run nvim --headless --clean --cmd "set rtp^=editors/nvim" -l $test
+    if $result.exit_code == 0 { return 0 }
+    let findings = $"($result.stdout)\n($result.stderr)" | lines | where {|line| ($line starts-with "FAIL ") and not ($line =~ '^FAIL \d+ checks, ') }
+    if ($findings | is-empty) {
+        let last = $"($result.stdout)\n($result.stderr)" | lines | where {|line| $line != "" } | last 1 | str join
+        fail nvim $test $"exit ($result.exit_code): ($last)"
+    } else {
+        $findings | each {|line| fail nvim $test ($line | str substring 5..) } | math sum
+    }
+}
+
 # Runs the targets, with the workspace's unit tests when `units` is set, passing `--exact --skip` for every listed
 # test, then each listed test of them alone; returns the failure count and the listed tests that failed.
 def tests_run [step: string, current: string, flags: list, units: bool, targets: list, tests: list] {
@@ -369,7 +385,7 @@ def --wrapped main [...arguments: string] {
     $failures += (step_markers $current)
     $failures += (step_tools)
     $failures += (step_xtask structure $commands)
-    $failures += if (phase_index $current) >= (phase_index P4) { fail nvim "editor/nvim" "the headless test lands with P4" } else { step_skip nvim }
+    $failures += (step_nvim)
     if $mode == full {
         $failures += (step_build release)
         $failures += (step_reference)

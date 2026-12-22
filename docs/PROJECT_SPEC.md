@@ -203,6 +203,11 @@ editors/                    editor support
     test/highlight/         `tree-sitter test`'s highlight assertions over the one query of R-402
   nvim/                     the Neovim plugin with all language support, loaded from the checkout, R-402
     queries/nya/            the grammar's highlight, injection, fold and text object queries, the one copy, R-402
+    plugin/nya.lua          loads the plugin once from the runtime path
+    lua/nya/                the filetype, `:Nya parser` and the `:Nya` commands with the quickfix list, init.lua;
+                            `nya lsp` and format on save, lsp.lua; the text objects, textobjects.lua
+    parser/                 nya.so, written by `:Nya parser`, ignored
+    test/                   the headless test, run.lua, with its stand-in language server and fixtures
 vendor/                     the headers, stubs and libraries nya ships to every host, R-011, R-013, R-094
   <name>/SOURCE             each set's upstream version and licence, checked by the tests, R-302
   musl/ mingw-w64/          C headers for static linux and for windows
@@ -952,6 +957,10 @@ items of a week land in the order listed; no item needs anything of a later week
   `editors/tree-sitter-nya/src/`, built by `crates/fuzz`'s `build.rs` through `cc`, loaded
   by the `tree-sitter` crate, whose 0.27.3 runtime is confirmed to load the generated `src/parser.c`, or the pin moves
   by a dated decision.
+- `editors/nvim/`, built from P0 by the designer's decision: the filetype, `:Nya parser` over this grammar, the
+  injection, fold and text object queries beside its highlight query, folds and text objects, and the `:Nya` commands
+  over the CLI filling the quickfix list; its parts over the language server, `nya lsp`, semantic tokens and format on
+  save, complete when the server lands at P4, where R-402 closes.
 - `crates/fuzz/src/generate.rs`: a seeded choice-sequence generator of valid programs over the subset.
 - `crates/frontend/src/format.rs`: the lossless reprint, its `[stage.format]` row naming the `parse` fuzz target, whose
   property is the lossless print.
@@ -1116,7 +1125,7 @@ stub stands, a test of the mechanism itself living in neither; the temporary mar
 `[tools]` on `PATH`; the structure checks of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a,
 salsa's macros only in `crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the
 `nya` binary under its size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over
-`editors/nvim/` from P4, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics
+`editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics
 the plugin receives with `nya check -format json`'s for each file, R-402; traceability and the tier check through `cargo
 xtask trace`; red on the parent through `cargo xtask parent`; and the days left. `./ci full` runs the same steps and,
 before traceability, `cargo build --release --package cli --bin nya`, `NYA_BIN` then `target/release/nya`; the reference
@@ -1236,8 +1245,8 @@ tests = [
 ```
 
 `[tools]` grows with the phase whose harness column first runs a tool, and that tool joins `devenv.nix` in the phase
-before: `spirv-val`, lavapipe, Chromium and Firefox before P3, `nvim` before P4, `neovim` 0.13.0
-joining `[tools]` at P4, R-402, the runners of R-287 before P8. Coverage uses the devenv's `llvm-tools` component
+before: `spirv-val`, lavapipe, Chromium and Firefox before P3, the runners of R-287 before P8; `neovim` 0.13.0 is in
+`[tools]` and the devenv from P0, R-402, by the designer's decision. Coverage uses the devenv's `llvm-tools` component
 of the pinned stable through `cargo xtask coverage`.
 
 Nothing is versioned, tagged or released until the compiler is finished; a build is named by its commit, R-010. The
@@ -3436,9 +3445,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   budget fails review; what a phase does not reach is unreachable or a reported error. Development, `AGENTS.md`.
 - 2026-12-22, Neovim, by the designer: the toolchain repository ships `editors/nvim/`, one self-contained plugin with
   all language support (filetype, the grammar and its queries, `nya lsp`, format on save, `:Nya` commands), loaded
-  from the checkout while it is developed, tested headless; it lands at P4,
-  once the language server and incremental checking stand, not earlier. Installing it on a machine goes through that
-  machine's configuration. R-402.
+  from the checkout while it is developed, tested headless; it lands at P4, once the language server and incremental
+  checking stand, not earlier (reversed below). Installing it on a machine goes through that machine's configuration.
+  R-402.
 - 2026-12-22, editor layout, by the designer: editor support lives under one `editors/`, the grammar in
   `editors/tree-sitter-nya/` and the Neovim plugin in `editors/nvim/`; `CLAUDE.md` is dropped, `AGENTS.md` being read
   directly; the root holds `LICENSE`, MIT, and `README.md`, which only the designer writes; the trunk gets its remote `origin` and each
@@ -3534,21 +3543,21 @@ confirmed it. Requirement ids point to where the rule lives now.
   engine modules it sketches.
 - 2026-12-22, the final review, round 2: compiler and project, the designer taking the reviewers' recommendations:
   `round2-start.md` and `round2-build.md` of `notes/2026-12-22-final-review/` applied to COMPILER_SPEC, PROJECT_SPEC and
-  `AGENTS.md`. A phase's gate tests are committed open with the public API they call, each body
-  `not supported yet: P<n>`; `tests/requirements.toml` tags each test with its phase, and `./ci` prints
-  `ci: open <test>` for a failing test of the current or a later phase and fails one of a passed phase, Development.
-  `crates/cli` is a library, `cli::run`, which tests call in process; a test needing the process spawns the built `nya`
-  found through `NYA_BIN`, Source layout. A source file belongs to at least one row, `syntax.rs` to `lex` and `parse`,
-  R-378. Week 4's checker covers what hello reaches through `std/io.nl`, `noreturn` joins `void`, every function takes
-  the context pointer first, and code generation's fuzz target is `check`, whose property adds LLVM's verifier. Week 1's
-  fuzz row names `src/fuzz.rs` and its bench. `xtask/` is exempt from the clippy lists by its own `clippy.toml` and each
-  `build.rs` by `#![allow]`; `current_exe`, `current_dir` and `temp_dir` go through `Environment`. `hashbrown` moves to
-  0.17.2, the copy `salsa` and `naga` take, and `toml` to 1.2.3. `editors/nvim/test/` counts no lines, a `build.rs`
-  counts in its crate's row, and `editors/nvim/parser/` is ignored. `neovim` joins `[tools]` at P4. Language items:
-  `char` joins, native "no", and `literal.Error` and `meta.Edit` are `meta` types and `cpu.cycles` a target feature
-  intrinsic. Rejected: gate tests reviewed uncommitted until their implementation (they live outside the history across
-  sessions), keeping `toml` 0.8.23 (two majors behind for no reason), a `count_ones` opcode (`std` code until a
-  measurement says otherwise). Options in `notes/2026-12-22-final-review/DECISIONS-round2-compiler.md`.
+  `AGENTS.md`. A phase's gate tests are committed open with the public API they call, each body `not supported yet:
+  P<n>`; `tests/requirements.toml` tags each test with its phase, and `./ci` prints `ci: open <test>` for a failing test
+  of the current or a later phase and fails one of a passed phase, Development. `crates/cli` is a library, `cli::run`,
+  which tests call in process; a test needing the process spawns the built `nya` found through `NYA_BIN`, Source layout.
+  A source file belongs to at least one row, `syntax.rs` to `lex` and `parse`, R-378. Week 4's checker covers what hello
+  reaches through `std/io.nl`, `noreturn` joins `void`, every function takes the context pointer first, and code
+  generation's fuzz target is `check`, whose property adds LLVM's verifier. Week 1's fuzz row names `src/fuzz.rs` and
+  its bench. `xtask/` is exempt from the clippy lists by its own `clippy.toml` and each `build.rs` by `#![allow]`;
+  `current_exe`, `current_dir` and `temp_dir` go through `Environment`. `hashbrown` moves to 0.17.2, the copy `salsa`
+  and `naga` take, and `toml` to 1.2.3. `editors/nvim/test/` counts no lines, a `build.rs` counts in its crate's row,
+  and `editors/nvim/parser/` is ignored. `neovim` joins `[tools]` at P4 (reversed below). Language items: `char` joins,
+  native "no", and `literal.Error` and `meta.Edit` are `meta` types and `cpu.cycles` a target feature intrinsic.
+  Rejected: gate tests reviewed uncommitted until their implementation (they live outside the history across sessions),
+  keeping `toml` 0.8.23 (two majors behind for no reason), a `count_ones` opcode (`std` code until a measurement says
+  otherwise). Options in `notes/2026-12-22-final-review/DECISIONS-round2-compiler.md`.
 - 2026-12-22, the final review, round 3: language. A `const`-bound union is nominal and, as an error, lies in the
   lattice by its variants, so `std`'s named error unions widen at a `!`; `exit_code` comes from the failing variant's
   payload type, R-213, R-242, R-253. The array rest pattern is dropped for `slice.split_first` and
@@ -5254,3 +5263,41 @@ confirmed it. Requirement ids point to where the rule lives now.
   Measured the same day with `tokei`: `generate.rs` holds 2.06k code lines outside its tests, the P1a generator without
   its typed model, past COMPILER_SPEC's basis of 1.2k for the prototypes' generator and model; the `crates/fuzz/src/**`
   row's 8k holds, and whether its 5k for the whole language's generator and model does is a question in `TODO.md`.
+
+- 2026-12-22, Neovim plugin early, by the designer: `editors/nvim/` is built from P0, its parts over the language server
+  (`nya lsp`, semantic tokens, format on save) completing when the server lands at P4; R-402 stays a P4 requirement.
+  Reverses 'it lands at P4, once the language server and incremental checking stand, not earlier'.
+
+- 2026-12-22, the Neovim plugin's edges, decided by the agent under the principles of R-402 and R-336, the plugin
+  holding no logic the CLI or the server owns: `nya lsp` runs through a `cmd` function of `vim.lsp.config` holding its
+  own rpc client, which reads the Content-Length frames itself and keeps the last 4 KiB of the server's standard error,
+  which `vim.lsp.rpc.start` only logs; a server that exits with a nonzero code or a signal, Neovim not having stopped
+  it, turns the `nya` configuration off before Neovim learns of the exit and shows that text once, the server's own
+  message, so a phase that has not landed is never special-cased in Lua and never restarted. `:Nya <command>
+  <arguments>` passes its arguments to the CLI as typed, `%` and the other specials expanded, the CLI choosing its
+  default path; the binary is `NYA_BIN`, else `nya` on `PATH`, else the checkout's `target/debug/nya`. A quickfix item
+  sits at a diagnostic's primary span, else its first, its text `[code] message`, `E` or `W` by severity; the list opens
+  without taking the cursor, and a run ends in one message, the standard error's lines and any line that is no event,
+  then `nya <command>:` with the summary's nonzero counts and its exit code. `:Nya watch` replaces a running watch, the
+  replaced one ending silently, and at each `watch` event its list becomes the diagnostics since the event before; the
+  watch ends when Neovim does. The program's `output` events, R-336, are read by their `text` field, which R-336 implies
+  without naming, both streams in order: they head a run's end message and under `:Nya watch` show at each `watch`
+  event. Each prefixed literal is one injected document of its text pieces, its holes left out, never combined with
+  another literal of the file. `:Nya parser` first checks `tree-sitter --version` against `benches/budgets.toml
+  [tools]`, as `crates/fuzz`'s `build.rs` does, and writes `src/` in place, ignored there; a parser already loaded in
+  the session cannot be swapped, so a rebuild then asks for a restart. Folds follow `foldexpr` only, the fold level
+  staying the user's. Text objects map through an Ex command, so an operator applies to the selection they make, and the
+  inside of a block whose braces stand on their own lines selects linewise, as `i{` does. `./ci fast` runs the headless
+  test from the root, `nvim --headless --clean --cmd "set rtp^=editors/nvim" -l editors/nvim/test/run.lua`, by the
+  designer's decision below; the f-string hole's injection is a question in `TODO.md`, waiting for the grammar to parse
+  a hole's content. Rejected: `vim.lsp.rpc.start` with Neovim's exit warning (it names only the log, once per buffer),
+  `vim.lsp.rpc.create_read_loop` and `vim.lsp.rpc.client_errors` (private and undocumented in Neovim 0.13, free to
+  change), reading the server's message from the LSP log (a file format of Neovim's own), a `nya` line run before the
+  server to probe it (a second process for what the first one says).
+
+- 2026-12-22, the Neovim plugin's headless test in `./ci` from P0, by the designer: `./ci fast`, and so `./ci full`,
+  runs `nvim --headless --clean --cmd "set rtp^=editors/nvim" -l editors/nvim/test/run.lua` from the root with
+  `NYA_BIN` set to the `nya` it built, each `FAIL <check>` line the test prints a `ci: FAIL nvim` line; a missing `nvim`
+  is `ci: FAIL nvim editors/nvim nvim missing`, never a skip. `neovim` 0.13.0 joins `[tools]` and the devenv now, from
+  nixpkgs, whose `neovim-unwrapped` at the pinned revision is exactly 0.13.0. Reverses Development's `nvim --headless`
+  step from P4 and `neovim` joining `[tools]` at P4.

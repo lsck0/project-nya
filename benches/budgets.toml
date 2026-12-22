@@ -10,6 +10,7 @@ cargo_fuzz = "0.13.2"
 cargo_mutants = "27.1.0"
 valgrind = "3.25.1"
 llvm = "23.1.7"
+neovim = "0.13.0"
 
 [stage.lex]
 sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]

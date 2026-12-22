@@ -1,0 +1,4 @@
+{"nya":1,"event":"diagnostic","severity":"error","code":"N0001","message":"missing scope line","spans":[{"file":"a.nl","byte_start":20,"byte_end":24,"line":3,"column":2,"end_line":3,"end_column":6,"text":"main","label":"related","primary":false},{"file":"a.nl","byte_start":0,"byte_end":5,"line":1,"column":1,"end_line":1,"end_column":6,"text":"const","label":"here","primary":true}],"notes":[],"edits":[],"source":"compiler"}
+not an event
+{"nya":1,"event":"diagnostic","severity":"warning","code":"N0002","message":"no span","spans":[],"notes":[],"edits":[],"source":"compiler"}
+{"nya":1,"event":"summary","command":"check","exit_code":1,"counts":{"errors":1,"warnings":1,"notes":0},"time_ms":1,"trust":{}}

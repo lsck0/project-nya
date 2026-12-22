@@ -218,8 +218,20 @@ stays unlisted beside them. Open: the loader and its summary, waiting on the `un
   its declaration's tags, a `meta.Expression` argument passing its tree on, R-251, `meta.Operator`'s variants, and the
   stale tagged-set error at its `build.add_scope`, R-260; PROJECT_SPEC, Decisions.
 
+- 2026-12-22, the Neovim plugin's edges: its own rpc client reading the frames and keeping the tail of `nya lsp`'s
+  standard error, the quickfix item and summary line, `:Nya watch`'s list per `watch` event, the parser's version
+  check; PROJECT_SPEC, Decisions. The plugin and its headless test in `./ci fast` start at P0 by the designer's
+  decisions of the same day, R-402 staying a P4 requirement.
+
 ## Questions
 
+- The f-string hole's injection, R-402 and R-195. The grammar keeps a hole's content as raw text, and the only
+  language to inject is `nya`, whose root takes a scope line and `const` declarations, so `f"hi {name + 1}"` would
+  parse as `(source_file (ERROR ...))`; `editors/nvim/queries/nya/injections.scm` has no hole injection for now.
+  Options: (a) the grammar parses a hole's content as `_value`, so the hole is nya nodes in the one tree and needs no
+  injection, R-402's "injections reaching f-string holes" read as the hole's nodes being highlighted; (b) the grammar
+  gains a second entry, an expression root, injected as its own language name; (c) holes stay raw text. Recommended:
+  (a), one tree, no second parse per hole, the change falling to the tree-sitter item's grammar.
 - The leading word that opens a form, R-270. R-270 gives it only by example, `retry` in `retry 3 { send() }`, and
   COMPILER_SPEC, Pipeline, the same way; R-121's `assert condition;` is a form with no block. Options: (a) a name where
   a statement or an operand starts that a spaced operand or a `{` follows, so `retry 3 {`, `go {` and `assert x > 0;`
@@ -1169,6 +1181,22 @@ decision), the `overload` target's one API, `cli::language_server` as `nya lsp`'
 `[diagnostics]` in `benches/budgets.toml`. Every new test is `ci: open`; the shifts Question closed by the designer's
 answer. New Questions: floats at P2, R-222's listing, a distinct's fields, the query summary's fields, the render row,
 P2's CPU hours, overlapping tests and seed budgets.
+2026-12-22: landed the Neovim plugin, `editors/nvim/`, on `wip/nvim`, by the designer's decision to start it in P0,
+R-402 staying in P4: the filetype, `:Nya parser`, the injection, fold and text object queries, `nya lsp` through
+`vim.lsp.config` with format on save, and `:Nya build`, `run`, `test`, `check` and `watch` over the quickfix list. Its
+headless test builds the parser from a copy of the grammar in a scratch directory, leaving the checkout alone; over
+`wip/tree-sitter`'s grammar and highlight query it prints `PASS 55 checks, 0 failed`, while over master's grammar the
+queries name nodes that grammar lacks, so the branch lands after `wip/tree-sitter`. Open: the f-string hole's
+injection, under Questions, and the test's place in `./ci`, decided by the designer the same day and applied when the
+plugin landed. `cargo xtask lines`: neovim 606 of 1000.
+2026-12-22: review fixes on `wip/nvim`: `output` events shown in a run's end message and at each `watch` event,
+`:Nya watch` killed when Neovim exits, one injected document per prefixed literal, text objects under
+`selection=exclusive`, `capture_select`. The headless test over `wip/tree-sitter`'s grammar prints `PASS 65 checks, 0
+failed`; `./ci fast` passes. `cargo xtask lines`: neovim 630 of 1000.
+2026-12-22: landed `wip/nvim` with the designer's decision applied: `./ci fast` runs the headless test from P0 as
+`step_nvim`, a missing `nvim` a failure, with `NYA_BIN` the debug `nya` it built; `neovim` 0.13.0 joins `[tools]` and
+the devenv as nixpkgs' `neovim-unwrapped`. `./ci fast` over the five landed branches ran the step and passed, the
+headless test printing `PASS 88 checks, 0 failed`.
 
 2026-12-22: landed P3's gate commit from its seven reviewed branches (IR, lowering, control flow and tail calls;
 numerics; text; compile time execution and constants; memory model; layout, literals, initialization and the C ABI;
