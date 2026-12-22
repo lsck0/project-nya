@@ -1,12 +1,13 @@
 //! `nya format` through `cli::run`, R-004: the one fixed style, what it keeps as written, `+check`, files whose imports
-//! do not check, no options, and the spelling of numbers, R-262.
+//! do not check, no options, the spelling of numbers, R-262, and every infix operator spaced on both sides, R-257, the
+//! prefix, postfix and nullary `..` kept touching what spacing gave them.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use harness::sim::{Platform, Seed, SimulatedConsole};
 
-use super::check::{check_run, platform_with_std};
+use super::check::{check_run, function_source, platform_with_std};
 
 const SOURCE_PATH: &str = "/project/main.nl";
 const EXIT_DIFFERENCE: u8 = 1;
@@ -284,4 +285,32 @@ const small: u64 = 2.5E3;\n";
 const wide: u32 = 0xA.Bp4;\nconst octal: u32 = 0o17;\nconst binary: u32 = 0b1010;\nconst big: u64 = 1e9;\n\
 const small: u64 = 2.5e3;\n";
     formats_to_assert(&platform, source, expected);
+}
+
+#[test]
+fn r257_format_spaces_every_infix_operator_on_both_sides() {
+    let platform = platform_with_std(Seed(0));
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console, ..platform };
+    let path = "/project/main.nl";
+    let parameters = "values: u32[4], left: u32, right: u32, flag: b8";
+    let source = function_source(
+        parameters,
+        "b8",
+        "values[1..].count+values[..3].count==values[..].count and left+right*2==left and flag",
+    );
+    platform.files.write(Path::new(path), source.as_bytes()).expect("the simulated file system writes");
+    let code = cli::run(&["format", path].map(str::to_owned), &platform);
+    assert_eq!(code, 0, "nya format exits 0");
+    let formatted = platform.files.read(Path::new(path)).expect("the file reads");
+    let expected = function_source(
+        parameters,
+        "b8",
+        "values[1..].count + values[..3].count == values[..].count and left + right * 2 == left and flag",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&formatted),
+        expected,
+        "infix runs spaced, the postfix `1..`, prefix `..3` and nullary `..` unchanged"
+    );
 }

@@ -1,6 +1,7 @@
 //! The lexer through its public entry, R-122, R-262, R-106, and the missing scope line it reports, N0001; through
 //! `nya check`, the lexical structure and the scope line, R-122, R-262, R-238, and the parser's rule that declarations
-//! and statements end with `;` unless a block ends them, R-027.
+//! and statements end with `;` unless a block ends them, R-027; the fixity spacing decides, R-257, through programs
+//! built and run and `nya check`.
 
 use std::path::Path;
 
@@ -9,8 +10,9 @@ use frontend::syntax::{TokenIndex, TokenKind, Tokens, lex, scope_line_missing};
 use harness::sim::Seed;
 
 use crate::check::{
-    GEOMETRY_FIELDS, GEOMETRY_PATH, check_one_error, check_path, check_run, edits_apply, platform_with_std,
-    primary_positions, primary_span,
+    BODY_EXPRESSION_COLUMN, GEOMETRY_FIELDS, GEOMETRY_PATH, ProgramRun, check_one_error, check_path, check_run,
+    diagnostic_edits, edits_apply, function_source, platform_with_std, primary_positions, primary_span, program_run,
+    report_program,
 };
 
 const HELLO: &[u8] =
@@ -331,4 +333,163 @@ fn r238_the_file_is_its_scope_body_and_its_name_binds_nothing_inside() {
     let (code, diagnostics) = check_path(&platform, TALLY_PATH, named);
     assert_eq!((code, diagnostics.len()), (1, 1), "`tally` names nothing in tally.nl: {diagnostics:?}");
     assert_eq!(primary_positions(&diagnostics), [(6, 12)], "the error is at `tally`");
+}
+
+#[test]
+fn r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix() {
+    let declarations = "const counts := fn(values: u32[4], first: Range(u64), second: Range(u64)) -> u64 {\n    \
+                        return values[first].count + values[second].count;\n};\n\n";
+    let locals = "    let values: u32[4] = .{ 10, 20, 30, 40 };\n    let middle := values[1..3];\n    \
+                  let start: u64 = 1;\n    let two: u32 = 2;\n    let three: u32 = 3;\n    let four: u32 = 4;\n    \
+                  let tail := (1..);\n    let head := (..3);\n    let rest := 2..;\n";
+    let cases: &[(&str, &str)] = &[
+        ("values[1..].count == 3", "postfix before a bracket"),
+        ("values[..3].count == 3", "prefix after a bracket"),
+        ("values[1..3].count == 2", "infix touching both sides"),
+        ("values[1 .. 3].count == 2", "infix spaced on both sides"),
+        ("values[..].count == 4", "nullary between brackets"),
+        ("middle[0] == 20", "the infix slice starts at its start"),
+        ("values[start+1..].count == 2", "unspaced infix inside a postfix operand"),
+        ("(two+three*four) == 14", "unspaced infix chain"),
+        ("(four-two) == 2", "one run, one subtraction"),
+        ("(two*three) == 6", "one run, one multiplication"),
+        ("values[tail].count == 3", "postfix before a closing parenthesis"),
+        ("values[head].count == 3", "prefix after an opening parenthesis"),
+        ("values[rest].count == 2", "postfix before a semicolon"),
+        ("values[(..)].count == 4", "nullary between parentheses"),
+        ("counts(values,..,..) == 8", "nullary after a comma, before a comma and before a parenthesis"),
+    ];
+    let (source, expected) = report_program(declarations, locals, cases);
+    let run = program_run("r257_fixity", &source);
+    assert_eq!(run, ProgramRun { code: 0, stdout: expected, stderr: String::new() });
+}
+
+#[test]
+fn r257_a_symbol_run_is_one_token_resolved_by_its_whole_name() {
+    let platform = platform_with_std(Seed(0));
+    let inclusive = function_source("", "RangeInclusive(u8)", "0..=255");
+    let (_, code, diagnostics) = check_run(&platform, inclusive.as_bytes());
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`..=` is one run, `.` joining after a leading `..`: {diagnostics:?}"
+    );
+    let unknown =
+        "scope main;\n\nconst value := fn() -> s32 {\n    let mut x: s32 = 0;\n    x=-1;\n    return x;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, unknown.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "`=-` names no operator, one error: {diagnostics:?}");
+    let span = primary_span(&diagnostics[0]);
+    assert_eq!((span["line"].as_u64(), span["column"].as_u64()), (Some(5), Some(6)), "the error is at the run: {span}");
+    let edits = diagnostic_edits(&diagnostics[0]);
+    assert!(!edits.is_empty(), "the error carries its fix: {diagnostics:?}");
+    assert!(edits.iter().all(|(_, _, _, applicability)| applicability == "certain"), "the fix applies: {edits:?}");
+    let fixed = String::from_utf8(edits_apply(unknown.as_bytes(), &diagnostics[0])).expect("UTF-8");
+    assert_eq!(fixed, unknown.replace("x=-1;", "x = -1;"), "the fix inserts the spaces");
+    let misplaced: &[(&str, &str)] = &[("left +right", "a prefix `+`"), ("left+ right", "a postfix `+`")];
+    for (expression, case) in misplaced {
+        let source = function_source("left: u32, right: u32", "u32", expression);
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(
+            (code, diagnostics.len()),
+            (1, 1),
+            "`{expression}` reads {case}, which no scope declares: {diagnostics:?}"
+        );
+        let span = primary_span(&diagnostics[0]);
+        let run = expression.find('+').expect("the run") as u64;
+        assert_eq!(
+            (span["line"].as_u64(), span["column"].as_u64(), span["text"].as_str()),
+            (Some(4), Some(BODY_EXPRESSION_COLUMN + run), Some("+")),
+            "the error on `{expression}` is at the run `+`: {span}"
+        );
+    }
+    let expression = "start-.ticks";
+    let source = function_source("start: u32", "u32", expression);
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!(
+        (code, diagnostics.len()),
+        (1, 1),
+        "`-` followed by `.` is a postfix `-`, which no scope declares, one error: {diagnostics:?}"
+    );
+    let span = primary_span(&diagnostics[0]);
+    let run = expression.find('-').expect("the run") as u64;
+    assert_eq!(
+        (span["line"].as_u64(), span["column"].as_u64(), span["text"].as_str()),
+        (Some(4), Some(BODY_EXPRESSION_COLUMN + run), Some("-")),
+        "the error is at the run `-`, the `.` staying out of it: {span}"
+    );
+}
+
+#[test]
+fn r257_colon_leads_a_run_only_when_a_symbol_character_touches_it() {
+    let platform = platform_with_std(Seed(0));
+    let expression = "x:>y";
+    let source = function_source("x: u32, y: u32", "b8", expression);
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "`:>` is one run naming no operator, one error: {diagnostics:?}");
+    let span = primary_span(&diagnostics[0]);
+    let run = expression.find(':').expect("the run") as u64;
+    assert_eq!(
+        (span["line"].as_u64(), span["column"].as_u64()),
+        (Some(4), Some(BODY_EXPRESSION_COLUMN + run)),
+        "the error is at the run `:>`: {span}"
+    );
+    let unspaced = "scope main;\n\nconst value := fn(x:u32) -> u32 {\n    let copy:u32 = x;\n    let same:=copy;\n    \
+                    return same;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, unspaced.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "`x:u32` annotates and `:=` declares, unspaced: {diagnostics:?}");
+}
+
+#[test]
+fn r257_a_dot_spaced_on_its_left_starts_an_operand_and_a_touching_one_is_member_access() {
+    let platform = platform_with_std(Seed(0));
+    let source = "scope main;\n\nconst Clock := struct { ticks: u32; };\n\n\
+const value := fn(maybe: Option(u32)) -> u32 {\n    let start: Clock = .{ ticks = 1 };\n    \
+let mut result: u32 = start.ticks;\n    switch maybe {\n        case .some(inner) { result = inner; }\n        \
+case .none { result = start.ticks; }\n    }\n    return result;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`.{{`, `.some` and `.none` are operands and `start.ticks` a field: {diagnostics:?}"
+    );
+    let broken: &[(&str, &str)] = &[
+        ("start .ticks", "a `.` spaced on its left"),
+        ("start\n        .ticks", "a chain broken before `.` onto a new line"),
+    ];
+    for (expression, case) in broken {
+        let source = format!(
+            "scope main;\n\nconst Clock := struct {{ ticks: u32; }};\n\nconst value := fn(start: Clock) -> u32 {{\n    \
+             return {expression};\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{case} starts the operand `.ticks`, one error: {diagnostics:?}");
+        let line = 6 + expression.matches('\n').count() as u64;
+        let span = primary_span(&diagnostics[0]);
+        assert_eq!(span["line"].as_u64(), Some(line), "the error on {case} is at the operand `.ticks`: {span}");
+    }
+}
+
+#[test]
+fn r257_any_word_after_a_dot_is_a_field_name() {
+    let platform = platform_with_std(Seed(0));
+    let source = "scope main;\n\nconst Clock := struct { ticks: u32; };\n\nconst Game := struct { last: Clock; };\n\n\
+const Clock.or := fn(clock: Clock, fallback: u32) -> u32 {\n    return clock.ticks + fallback;\n};\n\n\
+const Clock.not := fn(clock: Clock) -> u32 {\n    return clock.ticks;\n};\n\n\
+const value := fn(game: Game, now: u32) -> u32 {\n    return game.last.or(now) + game.last.not();\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`or` and `not` after `.` name the attached functions, not the operators: {diagnostics:?}"
+    );
+    let unattached = source.replace("game.last.not()", "game.last.and()");
+    let (_, code, diagnostics) = check_run(&platform, unattached.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "`.and` names a field `Clock` lacks, one error: {diagnostics:?}");
+    let span = primary_span(&diagnostics[0]);
+    let column = "    return game.last.or(now) + game.last.".len() as u64 + 1;
+    assert_eq!(
+        (span["line"].as_u64(), span["column"].as_u64()),
+        (Some(16), Some(column)),
+        "the error is at the field name `and`: {span}"
+    );
 }

@@ -122,3 +122,51 @@ pub fn overload_compare(
 ) -> Result<OverloadVerdict, String> {
     not_supported("P2")
 }
+
+/// A template expanded at a generated caller and at the same caller with its names renamed resolve alike, each name
+/// to the binding a reference scope-set resolver gives it: alpha-equivalent under renames in the caller, R-271.
+pub fn hygiene(_bytes: &[u8]) {
+    not_supported("P1b")
+}
+
+/// A bug planted in the side a differential target checks, so a standing test shows the target finds it: a
+/// differential is trusted only once it finds planted bugs, PROJECT_SPEC, Plan.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Plant {
+    /// The fold reads every group's associativity reversed, `.left` as `.right` and `.right` as `.left`, R-269.
+    FoldAssociativityFlipped,
+    /// The fold drops one `higher_than` edge of the group graph, so two related groups read as unrelated, R-269.
+    FoldGroupEdgeDropped,
+    /// The resolver resolves a name a template binds to a caller's binding of the same name, R-271.
+    HygieneCallerCaptures,
+    /// The expansion of `and` runs its right operand when its left is `false`, R-101, R-275.
+    ExpansionAndEager,
+}
+
+/// Chains over a random group graph fold as precedence climbing over that graph does, R-269.
+pub fn fold(_bytes: &[u8]) {
+    not_supported("P1b")
+}
+
+/// The fold target's comparison over the chains and group graph `bytes` generates, with `plant` put into the fold:
+/// the number of chains folded and checked against precedence climbing over the same graph, or the first chain whose
+/// trees differ, R-269.
+pub fn fold_compare(_bytes: &[u8], _plant: Option<Plant>) -> Result<u64, String> {
+    not_supported("P1b")
+}
+
+/// The hygiene target's comparison over the templates and callers `bytes` generates, with `plant` put into the
+/// resolver: the number of names resolved and checked, each against the reference scope-set resolver and under a
+/// renaming of the caller's bindings, or the first name that resolves otherwise, R-271.
+pub fn hygiene_compare(_bytes: &[u8], _plant: Option<Plant>) -> Result<u64, String> {
+    not_supported("P1b")
+}
+
+/// The template expansion differential over the program `bytes` generates, written with `if`, `else if`, `while`
+/// with and without `limit`, `for` over a range, `and` and `or`, with `plant` put into the expansion: the program
+/// built and run beside its twin in the core `switch` and `loop` those templates expand to, both held to one exit
+/// code, standard output and trap, R-268, R-271, R-275. Gives the number of template uses the program holds, or how
+/// the two runs differ.
+pub fn expansion_compare(_bytes: &[u8], _plant: Option<Plant>) -> Result<u64, String> {
+    not_supported("P1b")
+}

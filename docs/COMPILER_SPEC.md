@@ -1596,6 +1596,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `incremental`                | program plus edit script      | incremental equals fresh                     |
 | `fold`                       | chains over random group graphs | equals precedence climbing over the graph  |
 | `hygiene`                    | templates and callers         | alpha-equivalent under renames in the caller |
+| `expansion`                  | generated program written with the templates | runs as its core `switch` and `loop` expansion does: one exit code, output and trap, R-268, R-271, R-275 |
 | `macro_native`               | generated macros, compile time functions, inputs, helper edits | native result equals the interpreter's |
 | `cross_target`               | generated terminating program | equal output on every target that runs it    |
 | `shader`                     | generated `@shader` entries   | `spirv-val` passes; GPU run equals CPU run as R-090 states |

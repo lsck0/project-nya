@@ -1,6 +1,7 @@
 //! The backend's tests, one part per source file of `crates/backend`, and `crates/nya_native` through them, since only
 //! `crates/backend` calls it. Hello's IR and the IR generator are `fuzz::generate_ir`'s, shared with the bench; a test
-//! that builds and runs a nya program drives `cli::run` on the real platform.
+//! that builds and runs a nya program drives `cli::run` on the real platform, as a single file or as a project with its
+//! `build.nl`.
 
 mod c_import;
 mod codegen_llvm;
@@ -111,22 +112,48 @@ pub fn program_write(platform: &Platform, name: &str, source: &str) -> String {
     source_write(platform, name, format!("{source}{PRINT_SOURCE}").as_bytes())
 }
 
-/// What `nya run -format json` reported for one program: the path it ran, its exit code, its output per stream and the
-/// summary's code.
+/// What `nya run -format json` reported for one program: the path it ran, its exit code, its output per stream, the
+/// `dump` events of a `-compiler_dump` among its flags and the summary's code.
 pub struct ProgramRun {
     pub path: String,
     pub code: u8,
     pub stdout: String,
     pub stderr: String,
+    pub dumps: Vec<serde_json::Value>,
     pub summary_exit_code: Option<u64>,
 }
 
 /// Writes `source` as it stands through `source_write` and runs it with `nya run -format json`.
 pub fn source_run(name: &str, source: &[u8]) -> ProgramRun {
+    source_run_with(name, source, &[])
+}
+
+/// `source_run` with `flags` before the path, so none reaches the program as its argument, `-compiler_dump codegen`
+/// among them.
+pub fn source_run_with(name: &str, source: &[u8], flags: &[&str]) -> ProgramRun {
     let (platform, console) = platform_real_captured();
     let path = source_write(&platform, name, source);
-    let code = cli::run(&arguments(&["run", &path, "-format", "json"]), &platform);
-    let events = console_events(&console);
+    nya_run(&platform, &console, &path, flags)
+}
+
+/// Writes each `(path, source)` of `files` under `PROGRAM_DIRECTORY/<name>/` and runs that directory, a project with
+/// its `build.nl`, with `flags` as `source_run_with` runs one file.
+pub fn project_run(name: &str, files: &[(&str, &str)], flags: &[&str]) -> ProgramRun {
+    let (platform, console) = platform_real_captured();
+    let directory = Path::new(PROGRAM_DIRECTORY).join(name);
+    for (path, source) in files {
+        platform.files.write(&directory.join(path), source.as_bytes()).expect("the project's file writes");
+    }
+    nya_run(&platform, &console, directory.to_str().expect("the project's path is UTF-8"), flags)
+}
+
+/// `nya run <flags> <path> -format json` on `platform`, whose console is `console`, and the events it reported.
+fn nya_run(platform: &Platform, console: &SimulatedConsole, path: &str, flags: &[&str]) -> ProgramRun {
+    let mut line = vec!["run"];
+    line.extend_from_slice(flags);
+    line.extend_from_slice(&[path, "-format", "json"]);
+    let code = cli::run(&arguments(&line), platform);
+    let events = console_events(console);
     let stream = |name: &str| -> String {
         events
             .iter()
@@ -136,7 +163,15 @@ pub fn source_run(name: &str, source: &[u8]) -> ProgramRun {
     };
     let summary_exit_code =
         events.last().filter(|event| event["event"] == "summary").and_then(|event| event["exit_code"].as_u64());
-    ProgramRun { path, code, stdout: stream("stdout"), stderr: stream("stderr"), summary_exit_code }
+    let dumps = events.iter().filter(|event| event["event"] == "dump").cloned().collect();
+    ProgramRun {
+        path: path.to_owned(),
+        code,
+        stdout: stream("stdout"),
+        stderr: stream("stderr"),
+        dumps,
+        summary_exit_code,
+    }
 }
 
 /// `nya run -format json` over `source` with `PRINT_SOURCE` appended, through `source_run`: the exit code and the

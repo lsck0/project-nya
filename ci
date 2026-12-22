@@ -18,7 +18,7 @@ const NYA_SIM_PATH = "crates/cli/src/bin/nya-sim.rs"
 # A short-format compiler message, `<file>:<line>:<column>: error[E0277]: <message>`, its code optional.
 const CLIPPY_FINDING = '^(?<location>[^\s:]+:\d+:\d+): (?:error|warning)(?:\[\w+\])?: (?<message>.*)$'
 const MARKER_ROOTS = [crates tests xtask std]
-const MARKER_PATTERN = '\b(TODO|FIXME|XXX|HACK)\b|temporary\([^)]*\)|#\[ignore'
+const MARKER_PATTERN = '\b(TODO|FIXME|XXX|HACK)\b|\btemporary\([^)]*\)|#\[ignore'
 # The name of the file that holds where work stands is no marker.
 const MARKER_FILE_NAME = "TODO.md"
 const TOOL_VERSIONS = {
@@ -180,7 +180,7 @@ def step_markers [current: string] {
         let place = $"($location.file):($location.line)"
         let temporary = $line | parse --regex 'temporary\((?<name>[^)]*)\): until (?<phase>P\d+[ab]?)'
         if ($line =~ '#\[ignore') { fail markers $place "an ignored test" } else if ($temporary | is-empty) {
-            if ($line =~ 'temporary\(') { fail markers $place "a temporary marker is `// temporary(<name>): until P<n>`" } else {
+            if ($line =~ '\btemporary\(') { fail markers $place "a temporary marker is `// temporary(<name>): until P<n>`" } else {
                 fail markers $place "a TODO, FIXME, XXX or HACK marker"
             }
         } else {

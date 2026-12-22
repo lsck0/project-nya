@@ -4,7 +4,9 @@
 //! simulated platform; one golden fixture per resolution niche of R-282, and the metamorphic shuffle, a program whose
 //! declarations are reordered by seed resolving as the original does. A case a later phase brings is listed with that
 //! phase in `tests/requirements.toml`: floats with R-043 at P3, a conversion's `requires` with R-082 at P5, tuples with
-//! R-213 at P6.
+//! R-213 at P6. Indexing's reading and writing overloads chosen by the place, an index returning a value, the integer
+//! types an index takes and the types of ranges, R-278, through `nya check`.
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -12,9 +14,10 @@ use harness::sim::{Platform, Random, Seed, SeededTest, SimulatedConsole, seeded_
 use serde_json::Value;
 
 use super::check::{
-    MAIN, MONEY, SCALE, SOURCE_PATH, assert_one_error, assert_project_clean, assert_project_one_error, check_run,
-    error_at, error_line, event_places, line_in, location_in, place, platform_with_std, primaries, project_check,
-    project_events, project_located, run_output, span_places,
+    MAIN, MONEY, NUMBERS, SCALE, SOURCE_PATH, assert_checks, assert_one_error, assert_one_error_at,
+    assert_project_clean, assert_project_one_error, check_run, error_at, error_line, event_places, line_containing,
+    line_in, location_in, place, platform_with_std, primaries, project_check, project_events, project_located,
+    run_output, span_places, with_meta,
 };
 
 const R186_BY_PARAMETERS: &str = r#"scope main;
@@ -2458,4 +2461,281 @@ fn r282_parameter_resolution_niches_match_their_goldens() {
         }
     }
     assert!(failures.is_empty(), "niches off their goldens:\n{}", failures.join("\n"));
+}
+
+/// `row`, building the array `s32[3]` of its three arguments, and `grid`, the `s32[2][3]` of rows 1, 2, 3 and 4, 5, 6,
+/// both through `meta.storage_literal`, R-280.
+const GRID: &str = "const row := fn(first: s32, second: s32, third: s32) -> s32[3] {
+    return meta.storage_literal(s32[3], .{ items = meta.storage_literal(meta.storage(s32, 3), .{ first, second, third }) });
+};
+
+const grid := fn() -> s32[2][3] {
+    return meta.storage_literal(s32[2][3], .{ items = meta.storage_literal(meta.storage(s32[3], 2), .{ row(1, 2, 3), row(4, 5, 6) }) });
+};
+
+";
+
+/// Asserts `nya check` over `source` gives exactly one error, on the line holding `needle`, whose message is R-278's
+/// "`<local>` must be `let mut`", never a list of candidates.
+fn assert_let_mut_error(source: &str, needle: &str, local: &str, what: &str) {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}");
+    let line = line_containing(source, needle);
+    assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(line), "{what}: the error is on line {line}");
+    let message = format!("`{local}` must be `let mut`");
+    assert_eq!(diagnostics[0]["message"].as_str(), Some(message.as_str()), "{what}: the message names the fix");
+}
+
+#[test]
+fn r278_a_write_through_a_let_array_is_one_error_naming_let_mut() {
+    let platform = platform_with_std(Seed(0));
+    let written = with_meta(&format!(
+        "{NUMBERS}{GRID}const clear := fn(values: Slice(*mut s32)) {{
+    values[0] = 0;
+}};
+
+const main := fn() {{
+    let mut values: s32[4] = numbers();
+    values[1] = 7;
+    clear(values[..]);
+    let mut tiles: s32[2][3] = grid();
+    tiles[0][1] = 9;
+}};
+"
+    ));
+    assert_checks(
+        &platform,
+        written.as_bytes(),
+        "a `let mut` array writes by index, nested too, and passes a writing slice",
+    );
+    let assigned = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    values[1] = 7;
+}};
+"
+    ));
+    assert_let_mut_error(&assigned, "values[1] = 7;", "values", "a write through a `let` array");
+    let passed = with_meta(&format!(
+        "{NUMBERS}const clear := fn(values: Slice(*mut s32)) {{
+    values[0] = 0;
+}};
+
+const main := fn() {{
+    let values: s32[4] = numbers();
+    clear(values[..]);
+}};
+"
+    ));
+    assert_let_mut_error(&passed, "clear(values[..]);", "values", "a writing slice of a `let` array");
+    let nested = with_meta(&format!(
+        "{GRID}const main := fn() {{
+    let tiles: s32[2][3] = grid();
+    tiles[0][1] = 9;
+}};
+"
+    ));
+    assert_let_mut_error(&nested, "tiles[0][1] = 9;", "tiles", "a nested write through a `let` array of arrays");
+}
+
+#[test]
+fn r278_an_index_reads_unless_its_place_writes() {
+    let platform = platform_with_std(Seed(0));
+    let reading = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let mut values: s32[4] = numbers();
+    let view := values[..];
+    let reader: Slice(*s32) = view;
+    let element := &values[0];
+    let held: *s32 = element;
+}};
+"
+    ));
+    assert_checks(
+        &platform,
+        reading.as_bytes(),
+        "a slice and an address of a `let mut` array read where nothing writes",
+    );
+    let slice_writer = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let mut values: s32[4] = numbers();
+    let view := values[..];
+    let writer: Slice(*mut s32) = view;
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        slice_writer.as_bytes(),
+        line_containing(&slice_writer, "let writer"),
+        "`values[..]` is a `Slice(*s32)` even on `let mut`",
+    );
+    let element_writer = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let mut values: s32[4] = numbers();
+    let element := &values[0];
+    let writer: *mut s32 = element;
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        element_writer.as_bytes(),
+        line_containing(&element_writer, "let writer"),
+        "`&values[0]` is a `*s32` even on `let mut`",
+    );
+}
+
+/// A `Board` whose index returns a `u32` by value, with or without the assignment shape.
+fn board(assignment: &str) -> String {
+    with_meta(&format!(
+        "const Board := struct {{
+    first: u32;
+    second: u32;
+}};
+
+const Board.(_[_]) := fn(board: *Board, index: u64) -> u32 {{
+    return switch index {{
+        case 0 {{ board.first }}
+        case _ {{ board.second }}
+    }};
+}};
+{assignment}
+const main := fn() {{
+    let mut board: Board = meta.storage_literal(Board, .{{ first = 1, second = 2 }});
+    let read: u32 = board[1];
+    board[0] = 3;
+}};
+"
+    ))
+}
+
+#[test]
+fn r278_an_index_returning_a_value_is_no_place() {
+    let platform = platform_with_std(Seed(0));
+    let shape = "
+const Board.(_[_] = _) := fn(board: *mut Board, index: u64, value: u32) {
+    switch index {
+        case 0 { board.first = value; }
+        case _ { board.second = value; }
+    }
+};
+";
+    let shaped = board(shape);
+    assert_checks(&platform, shaped.as_bytes(), "a value index writes through its assignment shape");
+    let unshaped = board("");
+    let line = line_containing(&unshaped, "board[0] = 3;");
+    assert_one_error_at(&platform, unshaped.as_bytes(), line, "a value index without the assignment shape");
+    let address = board(shape).replace("let read: u32 = board[1];", "let read: *u32 = &board[1];");
+    assert_one_error_at(
+        &platform,
+        address.as_bytes(),
+        line_containing(&address, "&board[1]"),
+        "`&` takes only places, and a value index is none",
+    );
+}
+
+#[test]
+fn r278_an_index_takes_any_integer_type() {
+    let platform = platform_with_std(Seed(0));
+    let integers = with_meta(&format!(
+        "{NUMBERS}{GRID}const main := fn() {{
+    let tiles: s32[2][3] = grid();
+    let y: s32 = 1;
+    let x: s32 = 2;
+    let tile: s32 = tiles[y][x];
+    let values: s32[4] = numbers();
+    let small: u8 = 1;
+    let signed: s32 = 2;
+    let wide: s64 = 3;
+    let unsigned: u64 = 0;
+    let total := values[small] + values[signed] + values[wide] + values[unsigned];
+    for index in 0..4 {{
+        let element: s32 = values[index];
+    }}
+}};
+"
+    ));
+    assert_checks(
+        &platform,
+        integers.as_bytes(),
+        "`u8`, `s32`, `s64` and `u64` index, `grid[y][x]` over `s32` too, with no conversion",
+    );
+    let boolean = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    let flag: b8 = true;
+    let element := values[flag];
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        boolean.as_bytes(),
+        line_containing(&boolean, "values[flag]"),
+        "a `b8` is no integer index",
+    );
+}
+
+#[test]
+fn r278_range_literals_take_one_type_from_their_operands() {
+    let platform = platform_with_std(Seed(0));
+    let ranges = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    let counted := 0..values.count;
+    let over_count: Range(u64) = counted;
+    let bare := 0..4;
+    let over_s32: Range(s32) = bare;
+    let bytes: RangeInclusive(u8) = 0..=255;
+    let all: Range(u64) = ..;
+    let unit: Range(f32) = 0.0..1.0;
+}};
+"
+    ));
+    let any_type = with_meta(
+        "const Tick := struct {
+    at: u32;
+};
+
+const span := fn(ticks: Range(Tick), closed: RangeInclusive(Tick)) -> Range(Tick) {
+    return ticks;
+};
+",
+    );
+    assert_checks(&platform, any_type.as_bytes(), "`Range(T)` and `RangeInclusive(T)` take any `T`");
+    assert_checks(
+        &platform,
+        ranges.as_bytes(),
+        "a range's type is its operands' one type, bare literals `s32`, floats too",
+    );
+    let float_slice = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    let part := values[0.0..1.0];
+}};
+"
+    ));
+    let line = line_containing(&float_slice, "values[0.0..1.0]");
+    assert_one_error_at(&platform, float_slice.as_bytes(), line, "slicing takes a range of an integer type only");
+    let bare = with_meta(
+        "const main := fn() {
+    let bare := 0..4;
+    let wide: Range(u64) = bare;
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        bare.as_bytes(),
+        line_containing(&bare, "let wide"),
+        "`0..4` alone is a `Range(s32)`",
+    );
+    let past_u8 = with_meta(
+        "const main := fn() {
+    let bytes: RangeInclusive(u8) = 0..=256;
+};
+",
+    );
+    assert_one_error_at(&platform, past_u8.as_bytes(), line_containing(&past_u8, "0..=256"), "`256` fits no `u8`");
 }

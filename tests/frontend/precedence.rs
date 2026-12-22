@@ -1,11 +1,16 @@
-//! `crates/frontend/src/precedence.rs`: groups read from imported files, R-269's import rules, and families of one
+//! `crates/frontend/src/precedence.rs`: the fold of flat operator chains by `std/core`'s precedence groups, R-269:
+//! programs built and run, and the errors `nya check` reports where two adjacent operators' groups have no path between
+//! them, `and` and `or` among them, R-101; groups read from imported files, R-269's import rules, and families of one
 //! symbol skeleton, R-270, each through `nya check` over the simulated platform.
 
 use std::collections::BTreeSet;
 
-use crate::check::{
-    MERGING, assert_one_edit, assert_one_error, assert_project_clean, assert_project_one_error, event_places, line_in,
-    location_in, primary_place, project_check, project_events, project_path, span_places,
+use harness::sim::{Platform, Seed};
+
+use super::check::{
+    MERGING, ProgramRun, assert_one_edit, assert_one_error, assert_project_clean, assert_project_one_error, check_run,
+    diagnostic_edits, edits_apply, event_places, function_source, line_in, location_in, platform_with_std,
+    primary_place, primary_span, program_run, project_check, project_events, project_path, report_program, span_places,
 };
 
 const MAIN: &str = "main.nl";
@@ -524,4 +529,205 @@ fn r270_family_choice_changes_the_call_and_never_the_tree() {
     let last = ("cells.nl".to_owned(), line_in(&parts, "cells.nl", "pub const Row.(_[_])"));
     assert_eq!(index_definition(&parts), BTreeSet::from([last]), "without it the parts chain, `[2]` on the `Row`");
     assert_eq!(main_fold(&composite), main_fold(&parts), "the composite and its parts give `grid[1][2]` one tree");
+}
+
+const WRONG_LINE: &str = "wrong\n";
+const DOUBLE: &str = "const double := fn(value: u32) -> u32 {\n    return value + value;\n};\n\n";
+
+/// Asserts that `source` is one error on line 4 that carries a fix, and returns the source with the fix applied;
+/// each caller compares that source with the parentheses it expects.
+fn parentheses_fix_assert(platform: &Platform, case: &str, source: &str) -> Vec<u8> {
+    let (_, code, diagnostics) = check_run(platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "{case} is one error: {diagnostics:?}");
+    let span = primary_span(&diagnostics[0]);
+    assert_eq!(span["line"].as_u64(), Some(4), "the error on {case} is at the chain: {span}");
+    assert!(!diagnostic_edits(&diagnostics[0]).is_empty(), "the error on {case} carries a fix: {diagnostics:?}");
+    edits_apply(source.as_bytes(), &diagnostics[0])
+}
+
+/// One chain of two adjacent operators from unrelated groups: its parameters, result type and expression, the two
+/// ways parentheses group it, and whether both type, which alone decides that the fixed source checks; R-269 names
+/// no grouping the fix must choose.
+struct Unrelated {
+    parameters: &'static str,
+    result: &'static str,
+    expression: &'static str,
+    left: &'static str,
+    right: &'static str,
+    both_type: bool,
+}
+
+/// Asserts that the fix of `case`'s one error adds the parentheses of one of its two groupings, and, where both
+/// type, that the fixed source checks.
+fn unrelated_fix_assert(platform: &Platform, case: &Unrelated) {
+    let source = function_source(case.parameters, case.result, case.expression);
+    let fixed = parentheses_fix_assert(platform, &format!("`{}`", case.expression), &source);
+    let fixed = String::from_utf8(fixed).expect("the fixed source is UTF-8");
+    let groupings = [case.left, case.right].map(|grouped| function_source(case.parameters, case.result, grouped));
+    assert!(groupings.contains(&fixed), "the fix of `{}` groups one pair: {fixed}", case.expression);
+    if case.both_type {
+        let (_, code, diagnostics) = check_run(platform, fixed.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "the parenthesized `{fixed}` checks: {diagnostics:?}");
+    }
+}
+
+const AND_THEN_OR: Unrelated = Unrelated {
+    parameters: "first: b8, second: b8, third: b8",
+    result: "b8",
+    expression: "first and second or third",
+    left: "(first and second) or third",
+    right: "first and (second or third)",
+    both_type: true,
+};
+const OR_THEN_AND: Unrelated = Unrelated {
+    parameters: "first: b8, second: b8, third: b8",
+    result: "b8",
+    expression: "first or second and third",
+    left: "(first or second) and third",
+    right: "first or (second and third)",
+    both_type: true,
+};
+
+#[test]
+fn r269_std_core_groups_fold_chains_tightest_first() {
+    let locals = "    let one: u32 = 1;\n    let two: u32 = 2;\n    let three: u32 = 3;\n    let four: u32 = 4;\n    \
+                  let six: u32 = 6;\n    let ten: u32 = 10;\n    let sixty_four: u32 = 64;\n    let yes: b8 = true;\n    \
+                  let no: b8 = false;\n";
+    let cases: &[(&str, &str)] = &[
+        ("(two * three + four) == 10", "multiply over add"),
+        ("(two + three * four) == 14", "add under multiply"),
+        ("(ten % four + one) == 3", "remainder over add"),
+        ("(one + ten % four) == 3", "add under remainder"),
+        ("(ten - three - two) == 5", "add folds left"),
+        ("(sixty_four / four / two) == 8", "multiply folds left"),
+        ("(ten % four * three) == 6", "remainder and multiply fold left"),
+        ("(six & three ^ one) == 3", "bit_and over bit_xor"),
+        ("(three ^ one | one) == 3", "bit_xor over bit_or"),
+        ("(one | six & two) == 3", "bit_or under bit_and"),
+        ("one < two == yes", "compare over equal"),
+        ("one == one and two < three", "equal over and"),
+        ("two >= three or one != two", "compare over or"),
+        ("(not yes and no) == no", "not over and"),
+        ("not yes or yes", "not over or"),
+        ("not one == two", "not under equal"),
+        ("(double(two) * three + one) == 13", "calls over every group"),
+    ];
+    let (source, expected) = report_program(DOUBLE, locals, cases);
+    let run = program_run("r269_fold", &source);
+    assert!(!run.stdout.contains(WRONG_LINE), "a chain folded against the groups: {}", run.stdout);
+    assert_eq!(run, ProgramRun { code: 0, stdout: expected, stderr: String::new() });
+}
+
+#[test]
+fn r269_comparisons_and_equalities_do_not_chain() {
+    let platform = platform_with_std(Seed(0));
+    let chained: &[(&str, &str, &str)] = &[
+        ("left: u32, middle: u32, right: u32", "b8", "left < middle < right"),
+        ("left: u32, middle: u32, right: u32", "b8", "left <= middle >= right"),
+        ("left: b8, middle: b8, right: b8", "b8", "left == middle == right"),
+        ("left: b8, middle: b8, right: b8", "b8", "left != middle == right"),
+    ];
+    for (parameters, result, expression) in chained {
+        let source = function_source(parameters, result, expression);
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "`{expression}` is one error: {diagnostics:?}");
+        let span = primary_span(&diagnostics[0]);
+        assert_eq!(span["line"].as_u64(), Some(4), "the error on `{expression}` is at the chain: {span}");
+    }
+    let related = function_source("left: u32, right: u32, flag: b8", "b8", "left < right == flag");
+    let (_, code, diagnostics) = check_run(&platform, related.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "`compare` lies above `equal`: {diagnostics:?}");
+}
+
+#[test]
+fn r269_unrelated_groups_are_an_error_whose_fix_adds_parentheses() {
+    let platform = platform_with_std(Seed(0));
+    let unrelated = [
+        Unrelated {
+            parameters: "value: u32, mask: u32",
+            result: "b8",
+            expression: "value & mask == 0",
+            left: "(value & mask) == 0",
+            right: "value & (mask == 0)",
+            both_type: false,
+        },
+        Unrelated {
+            parameters: "value: u32, mask: u32",
+            result: "b8",
+            expression: "value | mask < 8",
+            left: "(value | mask) < 8",
+            right: "value | (mask < 8)",
+            both_type: false,
+        },
+        Unrelated {
+            parameters: "value: u32, mask: u32",
+            result: "b8",
+            expression: "value ^ mask != 1",
+            left: "(value ^ mask) != 1",
+            right: "value ^ (mask != 1)",
+            both_type: false,
+        },
+        Unrelated {
+            parameters: "value: u32, mask: u32",
+            result: "u32",
+            expression: "value + mask & 7",
+            left: "(value + mask) & 7",
+            right: "value + (mask & 7)",
+            both_type: true,
+        },
+        AND_THEN_OR,
+        OR_THEN_AND,
+    ];
+    for case in &unrelated {
+        unrelated_fix_assert(&platform, case);
+    }
+}
+
+#[test]
+fn r101_mixing_and_with_or_needs_parentheses() {
+    let platform = platform_with_std(Seed(0));
+    for case in [&AND_THEN_OR, &OR_THEN_AND] {
+        unrelated_fix_assert(&platform, case);
+    }
+    let clean = [
+        "(first and second) or third",
+        "first or (second and third)",
+        "first and second and third",
+        "first or second or third",
+    ];
+    for expression in clean {
+        let source = function_source("first: b8, second: b8, third: b8", "b8", expression);
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "`{expression}` checks: {diagnostics:?}");
+    }
+}
+
+#[test]
+fn r269_grouped_prefix_right_of_a_tighter_infix_is_an_error_offering_parentheses() {
+    let platform = platform_with_std(Seed(0));
+    let not_right = function_source("left: b8, right: b8", "b8", "left == not right");
+    let fixed = parentheses_fix_assert(&platform, "`left == not right`", &not_right);
+    assert_eq!(
+        String::from_utf8_lossy(&fixed),
+        function_source("left: b8, right: b8", "b8", "left == (not right)"),
+        "the fix groups the prefix `not`"
+    );
+    let (_, code, diagnostics) = check_run(&platform, &fixed);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`left == (not right)` checks: {diagnostics:?}");
+    let range_source = |index: &str| {
+        format!("scope main;\n\nconst value := fn(values: u32[4]) -> u64 {{\n    return values[{index}].count;\n}};\n")
+    };
+    let grouped: &[(&str, &str)] = &[("2 * ..3", "2 * (..3)"), ("1.. * 2", "(1..) * 2")];
+    for (index, parenthesized) in grouped {
+        let fixed = parentheses_fix_assert(&platform, &format!("`{index}`"), &range_source(index));
+        assert_eq!(
+            String::from_utf8_lossy(&fixed),
+            range_source(parenthesized),
+            "the fix of `{index}` groups the range operator"
+        );
+    }
+    let looser = "scope main;\n\nconst value := fn(values: u32[4], start: u64) -> u64 {\n    \
+                  return values[start + 2..].count;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, looser.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "`start + 2..` is `(start + 2)..`: {diagnostics:?}");
 }

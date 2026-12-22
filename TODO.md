@@ -134,11 +134,29 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   prelude, contradicting R-258 and R-107. Recommendation: (a), the gate edited once by the designer, since gate tests
   are frozen to the agent. Week 4's `std/core.nl` keeps `String` `pub` as R-258 asks meanwhile.
 - The removed modes in frozen gate tests. `tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic` matches
-  `CiMode::Sample` and `CiMode::Nightly`, and five gate tests set `SeededTest::seeds_nightly`, so `harness::sim` keeps
-  both variants and the field though no value of `NYA_CI` selects them since the designer's 2026-12-22 modes. Options:
+  `CiMode::Sample` and `CiMode::Nightly`, and six gate tests set `SeededTest::seeds_nightly`, P1b's
+  `expand::r271_hygiene_alpha_equivalent_under_caller_renames` among them, as do P1b's
+  `r269_fold_target_equals_precedence_climbing_for_10k_seeds` and
+  `r271_hygiene_target_alpha_equivalent_under_caller_renames_for_10k_seeds` through `tests/fuzz/targets.rs`'s
+  `compared_run`, and `r271_generated_template_programs_run_as_their_core_expansion_for_1k_seeds`, all rehashed with
+  the field's removal, so `harness::sim` keeps both variants and the field though no value of `NYA_CI` selects them
+  since the designer's 2026-12-22 modes. Options:
   (a) a dated decision rehashing those gate tests with the variants and the field removed; (b) keep them, unreachable;
   (c) let `./ci full` run `seeds_nightly` and the 10M-input arm, in release. Recommended: (a), the budget of `full`
   being the million inputs R-378 names.
+- User templates at P1b. Three clauses of P1b's R-268 and R-271 show only through a template that splices an operand
+  twice or names a free name, and no prelude template of R-275 is known to: an eager operand spliced twice still runs
+  once, R-268; a template's free name resolves where it is defined, so a caller's local of that name never reaches it,
+  R-271; a lazy operand spliced twice outside a loop runs twice, R-271. A user's operator whose body is one `quote` is a
+  template, R-268, but user operators are R-192 and R-270 at P2 and `quote` R-267 (`quote`, macros) at P5, and P1b's
+  text writes the templates in the core `quote` form in `std/core` alone. Options: (a) bring user templates, an
+  operator a user scope declares whose body is one `quote`, forward to P1b through the same instantiator, user macros
+  that run code staying at P5; (b) move the three clauses to P5 as part of P5's `R-268 (rest but ...)` and `R-271 (rest)`, the first
+  phase where a user `quote` exists; (c) keep them at P1b over a `std/core` template written to splice twice, a
+  prelude form added only for a test. Recommendation: (a): the instantiator and the `quote` form already land at P1b
+  for `std/core`, and hygiene is the one P1b property a user's template exercises that the prelude's cannot. P1b's gate
+  holds no test of the three clauses meanwhile; the others are rebuilt over `if`, `if let`, `while`, `while let`,
+  `let ... else` and `for`.
 - Nightly's hour of fuzzing and its larger seed budgets have no mode now; `cargo-mutants` and `fuzz-smoke` moved to
   `./ci full`. Options: (a) drop them; (b) run them in the `./ci full` run of each gate only.
   Recommended: (b), so a gate still sees the long run.
@@ -1740,6 +1758,67 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   and `seeds_pick` reads `seeds_full` in both modes, so `./ci fast` would pay it once the native mirrors exist.
   Options: (a) the designer's "nightly budgets at each gate's full run" applied by fast running a fixed slice; (b) fast
   skips these targets, as it skips the full tier. Recommendation: (a), in the change removing `seeds_nightly`.
+- R-257 at P1b: its clause "an operator touching only its left operand, or followed by `.`, is postfix", shown by
+  `x!.bytes()`, has no positive case at P1b. The only postfix operator then is `..`, and a `.` after a leading `..`
+  joins the run, so `xs[1..].count` needs the `]`; user operators are R-192, P2, and `!` and `?` are R-036. P1b's gate
+  covers only the negative half, `start-.ticks` erring at the run `-`. Options: (a) tick R-257 at P1b on that; (b)
+  split the clause off as R-257 (part) and gate `x!.bytes()` where `!` lands. Recommended: (b), so the clause gets a
+  test that shows a postfix operator working. The add and shift relation of `std/core`'s groups, `a + b << c`, also
+  waits on the shifts at P5: P5's gate commit should fold it.
+- P1b's first port probe, R-191, cannot be met as planned. Its exit criterion ports the generator core of nyangine's
+  `math/math_random.c` at 44517b577 as `random.Nyangine`, but that core steps `u64x4` state with
+  `__builtin_shufflevector`, `<<`, `>>` and wrapping `*` (`nya_rng_draw` is splitmix64: `x >> 30`, `* 0xBF58...`).
+  Vectors, R-045, and the wrapping operators, R-032, are P3, R-116's operators P2, and the shifts P5 since the
+  designer's answer on P1a. The gate test `tests/fuzz/port.rs::r191_random_nyangine_probe_equals_c_twin_for_100_seeds`
+  is written to the criterion as it stands. Options: (a) pull the shifts, `*%` and `u64x4` with its shuffle into P1b,
+  reversing three phase placements; (b) port another pure leaf of nyangine that needs only P1b's operators, if one
+  exists, and rewrite the probe; (c) move the first probe, its exit criterion and the gate test to P5, where every
+  operator it needs has landed. Recommended: (c), no phase order reversed and the probe kept on the file the Plan names.
+- The core spelling of a labelled `loop`, which `(for:_ _ in _ {_})` and `(while:_ _ {_})` expand to, R-230, R-275,
+  is unstated. Options: (a) `loop:name { ... }`, as `block:name` and `for:name` spell theirs; (b) no labelled `loop` in
+  the source, the templates' labels reachable only through `meta`. Recommended: (a). Meanwhile P1b's differential
+  writes the labelled `for:`'s twin with `block:` labels, R-284, which needs neither.
+
+- P1b's gate CPU hours. PROJECT_SPEC, Development, writes each later gate's CPU hours with its gate tests, and the
+  spec states none for P1b, so `[gate.P1b]` has no `cpu_hours` yet; a budget is the designer's. P1b's gate runs 10k
+  fold and 10k hygiene seeds, 1k generated programs each built and run twice, and about 60 single program builds.
+  Options: (a) 2, as P0; (b) 4, for the 2k builds of the differential; (c) measure at P1b's first `./ci full` and
+  write that. Recommended: (c), then (b) if the first run is not yet possible.
+- R-257 and `nya format` on an infix `..` touching both operands, `values[1..3]`: "spaces every infix operator on both
+  sides" respaces it to `values[1 .. 3]`, but R-257's own example writes `[1..3]`. P1b's format test checks only the
+  postfix `[1..]`, the prefix `[..3]` and the nullary `[..]`, each unchanged. Options: (a) respace, the example
+  rewritten; (b) keep a range's `..` unspaced when it touches both operands, an exception in R-004's fixed style.
+  Recommended: (a), one rule with no exception.
+- R-401's `literal_struct` item and an untyped struct literal in an annotation argument, `std/io.nl`'s
+  `@c_import(.{ library = "c" })`: whether that is a use needing the item is unstated, so P1b's missing-item test
+  accepts it as the first need. Options: (a) it is a use, an annotation argument being checked as any expression; (b)
+  annotation arguments read their literals natively, without the item. Recommended: (a). Also unstated: where a
+  `switch` used as a value reports an arm of the wrong type, at the arm's value or at the `switch`; P1b's R-051 and
+  R-211 tests use a statement `switch` meanwhile. Recommended: at the arm's value, the expression whose type is wrong.
+- R-277 and R-278 clauses P1b's gate does not test, each needing a mechanism the specs do not name: (1) the
+  interpreter's initialization mask naming an unwritten slot read at compile time, with no way named to make one at
+  compile time; (2) `freeze` on loads from `meta.storage` with checks off, which needs `checks = .off`, P6, and reads
+  P1a's `-compiler_dump llvm`; (3) the index's sign extension before the one unsigned compare, which
+  `Array.(_[_])` reaching `convert.checked` in a callee `debug` does not inline hides from the debug IR, so the test
+  checks the single compare alone; (4) a library building a range of its own type with its own `(_ .. _)`, while
+  `Range(T)`'s field names are unstated and the prelude operators' `requires` wait for P5; (5) the types of the open
+  forms `(_ ..)` and `(.. _)`, R-278 typing only `(..)` as `Range(u64)`; (6) the type of a hole `values[_]` whose only
+  demand is the generic bound `$I: Integer`. The P6 uninitialized-slot test reaches the slot through R-328's
+  `memory.push_uninitialized`, also unconfirmed as the mechanism. Recommended: (1) a Decisions entry naming a compile
+  time `push_uninitialized` on a compile time arena, tested at P5; (2) a P6 gate test over `-compiler_dump llvm`; (3) gate the
+  extension on that dump in `release`; (4) state `Range(T)`'s fields, `start` and `end`, and test at
+  P5; (5) `RangeFrom(T)` and `RangeTo(T)`, each a `std/core` type; (6) the bound's default, `u64` for `Integer`, as an
+  untyped literal takes; confirm `push_uninitialized`.
+- R-191's first port probe needs port table rows R-190 lacks, a `nya_rng_` prefix becoming an attached function and
+  `(u8 buffer[], u64 size)` becoming a `Slice(*mut u8)`, and two `@c_import`s of the C symbol `write` with different
+  pointer types, which R-325 neither allows nor forbids. Options: (a) add the two rows to R-190's table and allow two
+  imports of one symbol when each signature matches C's ABI; (b) one import, its pointer type a `*void` the callers
+  convert. Recommended: (a). P1b's row now names `R-191 (the first probe)`, PROJECT_SPEC, Decisions; its gate test
+  retags with the phase the probe moves to under the question above on its operators.
+- Interning of prelude expansions across files, R-271: whether two files' uses of one template at one shape share one
+  copy is unstated, so P1b's interning test asserts only that a second use of a shape in one file adds a hit and no
+  copy. Options: (a) one table per compilation, shared across files; (b) per file. Recommended: (a), the copy being a
+  property of the template and the shape alone.
 
 ## Last stop
 

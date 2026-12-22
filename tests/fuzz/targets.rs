@@ -5,6 +5,7 @@ use std::path::Path;
 
 use fuzz::fuzz::{MutationRun, mutation_run};
 use fuzz::model::first_light_case;
+use fuzz::targets::Plant;
 use fuzz::targets::{OverloadVerdict, Resolution};
 use harness::crash::NotSupported;
 use harness::sim::{
@@ -24,6 +25,7 @@ const OVERLOAD_INPUT_BYTES: u64 = 256;
 const OVERLOAD_OUTCOME_SEEDS: u64 = 1_000;
 /// The most nodes a generated overload expression holds, P2's harness column.
 const OVERLOAD_NODES_MAX: u32 = 8;
+const SEEDED_INPUT_LENGTH_MAX: u64 = 1024;
 
 const LEX_INPUTS: &[&[u8]] = &[
     b"",
@@ -263,4 +265,66 @@ fn r346_brute_force_and_two_pass_resolvers_agree_for_100k_seeds() {
     if all {
         assert_eq!(covered, Coverage::every(), "the run generates every shape the brute force covers");
     }
+}
+
+/// The input of one seed: up to `SEEDED_INPUT_LENGTH_MAX` bytes from the seed's stream.
+fn seeded_input(seed: Seed) -> Vec<u8> {
+    let mut random = Random::from_seed(seed);
+    let length = random.below(SEEDED_INPUT_LENGTH_MAX + 1);
+    (0..length).map(|_| random.next_u64().to_le_bytes()[0]).collect()
+}
+
+/// Seeds a planted bug must be found within, a tenth of the gate's budget.
+const PLANTED_SEED_BUDGET: u64 = 1000;
+
+/// A comparison of `bytes` with `plant` put into the side it checks: the count it compared, or how the sides differ.
+type Compare = fn(&[u8], Option<Plant>) -> Result<u64, String>;
+
+/// Runs `compare` over the gate's seeds, unplanted: each seed compares at least one item and finds no difference.
+fn compared_run(name: &'static str, compare: Compare) {
+    let test = SeededTest { target: "fuzz", name, seeds_full: 10_000, seeds_nightly: 10_000 };
+    seeded_run(&test, |seed| match compare(&seeded_input(seed), None)? {
+        0 => Err("compared nothing".to_owned()),
+        _ => Ok(()),
+    });
+}
+
+/// The first seed below `PLANTED_SEED_BUDGET` whose comparison with `plant` reports a difference while the same
+/// input without it compares clean, so the plant alone is what the target found.
+fn planted_found(compare: Compare, plant: Plant) -> Option<u64> {
+    (0..PLANTED_SEED_BUDGET).find(|&seed| {
+        let input = seeded_input(Seed(seed));
+        compare(&input, Some(plant)).is_err() && matches!(compare(&input, None), Ok(count) if count > 0)
+    })
+}
+
+#[test]
+fn r269_fold_target_equals_precedence_climbing_for_10k_seeds() {
+    compared_run("r269_fold_target_equals_precedence_climbing_for_10k_seeds", fuzz::targets::fold_compare);
+}
+
+#[test]
+fn r269_fold_target_finds_a_planted_associativity_flip() {
+    let found = planted_found(fuzz::targets::fold_compare, Plant::FoldAssociativityFlipped);
+    assert!(found.is_some(), "a fold reading associativity reversed is found within {PLANTED_SEED_BUDGET} seeds");
+}
+
+#[test]
+fn r269_fold_target_finds_a_planted_dropped_group_edge() {
+    let found = planted_found(fuzz::targets::fold_compare, Plant::FoldGroupEdgeDropped);
+    assert!(found.is_some(), "a fold dropping a group edge is found within {PLANTED_SEED_BUDGET} seeds");
+}
+
+#[test]
+fn r271_hygiene_target_alpha_equivalent_under_caller_renames_for_10k_seeds() {
+    compared_run(
+        "r271_hygiene_target_alpha_equivalent_under_caller_renames_for_10k_seeds",
+        fuzz::targets::hygiene_compare,
+    );
+}
+
+#[test]
+fn r271_hygiene_target_finds_a_planted_capture_of_a_caller_name() {
+    let found = planted_found(fuzz::targets::hygiene_compare, Plant::HygieneCallerCaptures);
+    assert!(found.is_some(), "a resolver capturing a caller's name is found within {PLANTED_SEED_BUDGET} seeds");
 }

@@ -1,9 +1,11 @@
-//! `nya check` over the simulated platform: week 4's integer conversions, scalar C imports and string literals, and
+//! `nya check` over the simulated platform: week 4's integer conversions, scalar C imports and string literals,
 //! P1a's gate over it: fields, scalars and `b8`, `mut` on locals, fields and pointers, `&` and `&mut` over places, the
 //! pointer read, labelled blocks, returns only through `return`, `meta.element`, declarations in any order, `const`
-//! and `let`, unions in `switch`, brackets and cycles, number literals, visibility and stable symbols; P2's: every
-//! independent error once, R-142, `+strict` and `./ci` running it, R-144, and each known cascade one diagnostic,
-//! R-380; the helpers the loader, syntax and resolver tests share.
+//! and `let`, unions in `switch`, brackets and cycles, number literals, visibility and stable symbols; P1b's: the
+//! boolean operators, R-101, generic instantiation, `Option` and the unions of `std`, arrays, slices, their type
+//! shorthands and `&` on an indexed element, `for` over ranges and slices and the functions attached to a type; P2's:
+//! every independent error once, R-142, `+strict` and `./ci` running it, R-144, and each known cascade one diagnostic,
+//! R-380; the helpers the other parts share, `nya run`'s among them.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -115,6 +117,90 @@ pub fn edits_apply(source: &[u8], diagnostic: &serde_json::Value) -> Vec<u8> {
         edited.splice(start..end, text.bytes());
     }
     edited
+}
+
+/// The edits of a `diagnostic` event as byte start, byte end, text and applicability.
+pub fn diagnostic_edits(diagnostic: &serde_json::Value) -> Vec<(usize, usize, String, String)> {
+    diagnostic["edits"]
+        .as_array()
+        .expect("a diagnostic carries its edits")
+        .iter()
+        .map(|edit| {
+            let start = edit["span"]["byte_start"].as_u64().expect("an edit's start") as usize;
+            let end = edit["span"]["byte_end"].as_u64().expect("an edit's end") as usize;
+            let text = edit["text"].as_str().expect("an edit's text").to_owned();
+            let applicability = edit["applicability"].as_str().expect("an edit's applicability").to_owned();
+            (start, end, text, applicability)
+        })
+        .collect()
+}
+
+/// The column, 1-based, at which a body expression starts in `function_source`: `    return ` takes eleven bytes.
+pub const BODY_EXPRESSION_COLUMN: u64 = 12;
+
+/// A function on line 3 whose body, line 4, returns `expression` over its parameters.
+pub fn function_source(parameters: &str, result: &str, expression: &str) -> String {
+    format!("scope main;\n\nconst value := fn({parameters}) -> {result} {{\n    return {expression};\n}};\n")
+}
+
+/// Where the programs these tests build and run are written, under the build's own directory.
+const PROGRAM_DIRECTORY: &str = "target/frontend_tests/programs";
+
+/// What `nya run -format json` gave for one program: the exit code, the program's standard output and its standard
+/// error, each stream's `output` events joined.
+#[derive(PartialEq, Debug)]
+pub struct ProgramRun {
+    pub code: u8,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// The path, relative to the package's directory where the tests run, `program_run` writes the program `name` to.
+pub fn program_path(name: &str) -> PathBuf {
+    Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl")
+}
+
+/// Writes `source` as `PROGRAM_DIRECTORY/<name>/main.nl` and runs it with `nya run -format json` on the real platform.
+pub fn program_run(name: &str, source: &str) -> ProgramRun {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let path = program_path(name);
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    let stream = |name: &str| -> String {
+        events
+            .iter()
+            .filter(|event| event["event"] == "output" && event["stream"] == name)
+            .filter_map(|event| event["text"].as_str())
+            .collect()
+    };
+    ProgramRun { code, stdout: stream("stdout"), stderr: stream("stderr") }
+}
+
+/// A program declaring `declarations`, whose `main` declares `locals` and then reports each case: its label is
+/// written when its condition holds, `wrong` otherwise. The expected output is every label in order.
+pub fn report_program(declarations: &str, locals: &str, cases: &[(&str, &str)]) -> (String, String) {
+    let mut source = String::from(
+        "scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\n\
+         const report := fn(holds: b8, label: *u8, count: u64) {\n    switch holds {\n        \
+         case true { write(1, label, count); }\n        case false { write(1, \"wrong\\n\", 6); }\n    }\n};\n\n",
+    );
+    source.push_str(declarations);
+    source.push_str("const main := fn() {\n");
+    source.push_str(locals);
+    let mut expected = String::new();
+    for (condition, label) in cases {
+        let line = format!("{label}\n");
+        source.push_str(&format!("    report({condition}, \"{label}\\n\", {});\n", line.len()));
+        expected.push_str(&line);
+    }
+    source.push_str("};\n");
+    (source, expected)
 }
 
 #[test]
@@ -3066,4 +3152,1251 @@ fn r276_let_chain_binds_left_to_right_and_its_value_ends_at_and() {
     let files = [(MAIN, alternative.as_str())];
     let error = assert_project_one_error(&files, MAIN, "found or ready", "a top-level `or` after the value");
     assert_one_edit(&error, "found or ready", "(found or ready)");
+}
+
+/// The message a phase's not yet supported construct reports, which a type error never carries.
+const NOT_SUPPORTED: &str = "not supported yet";
+
+#[test]
+fn r101_boolean_operators_take_b8_only() {
+    let platform = platform_with_std(Seed(0));
+    let clean = function_source("first: b8, second: b8, third: b8", "b8", "(first and not second) or third");
+    let (_, code, diagnostics) = check_run(&platform, clean.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "`and`, `or` and `not` over `b8` check: {diagnostics:?}");
+    let wrong: &[(&str, &str)] = &[
+        ("count: u32, flag: b8", "count and flag"),
+        ("count: u32, flag: b8", "flag and count"),
+        ("count: u32, flag: b8", "count or flag"),
+        ("count: u32, flag: b8", "flag or count"),
+        ("count: u32, flag: b8", "not count"),
+        ("count: u64, flag: b8", "flag and count == count and not count"),
+    ];
+    for (parameters, expression) in wrong {
+        let source = function_source(parameters, "b8", expression);
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "`{expression}` is one error: {diagnostics:?}");
+        let operand = expression.rfind("count").expect("the expression names `count`") as u64;
+        let span = primary_span(&diagnostics[0]);
+        assert_eq!(
+            (span["line"].as_u64(), span["column"].as_u64()),
+            (Some(4), Some(BODY_EXPRESSION_COLUMN + operand)),
+            "the error on `{expression}` is at its operand that is no `b8`: {span}"
+        );
+        let message = diagnostics[0]["message"].as_str().expect("a message");
+        assert!(!message.contains(NOT_SUPPORTED), "`{expression}` is a type error: {message}");
+    }
+}
+
+#[test]
+fn r101_and_or_and_not_are_never_redefined() {
+    let platform = platform_with_std(Seed(0));
+    let redefined: &[(&str, &str)] = &[
+        ("(_ and _)", "fn(left: b8, right: b8) -> b8 {\n    return left;\n}"),
+        ("(_ or _)", "fn(left: b8, right: b8) -> b8 {\n    return right;\n}"),
+        ("(not _)", "fn(value: b8) -> b8 {\n    return value;\n}"),
+        ("(_ and _)", "fn(left: u32, right: u32) -> u32 {\n    return left;\n}"),
+        ("(_ or _)", "fn(left: u32, right: u32) -> u32 {\n    return right;\n}"),
+        ("(not _)", "fn(value: u32) -> u32 {\n    return value;\n}"),
+    ];
+    for (name, function) in redefined {
+        let source = format!("scope main;\n\nconst {name} := {function};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(
+            (code, diagnostics.len()),
+            (1, 1),
+            "declaring `{name}` as `{function}` is one error: {diagnostics:?}"
+        );
+        let span = primary_span(&diagnostics[0]);
+        assert_eq!(
+            (span["line"].as_u64(), span["column"].as_u64()),
+            (Some(3), Some(7)),
+            "the error is at the name `{name}` of the declaration: {span}"
+        );
+        let message = diagnostics[0]["message"].as_str().expect("a message");
+        assert!(!message.contains(NOT_SUPPORTED), "declaring `{name}` is refused, not deferred: {message}");
+    }
+}
+
+/// `nya check` over `source` on a simulated platform holding `std`: the exit code and the diagnostic events.
+fn check_text(source: &str) -> (u8, Vec<serde_json::Value>) {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    (code, diagnostics)
+}
+
+/// The file and line of a diagnostic's first span.
+fn diagnostic_location(diagnostic: &serde_json::Value) -> (Option<&str>, Option<u64>) {
+    let span = &diagnostic["spans"][0];
+    (span["file"].as_str(), span["line"].as_u64())
+}
+
+const GENERIC_STACK: &str = "scope main;
+
+const Stack := struct(T: type, capacity: u64) {
+    items: T[capacity];
+    top: T;
+    count: u64;
+};
+
+const top_of := fn(stack: Stack(u32, 16)) -> u32 {
+    return stack.top;
+};
+
+const top_again := fn(stack: Stack(u32, 16)) -> u32 {
+    return top_of(stack);
+};
+";
+
+const GENERIC_STACK_OTHER_CAPACITY: &str = "scope main;
+
+const Stack := struct(T: type, capacity: u64) {
+    items: T[capacity];
+    top: T;
+    count: u64;
+};
+
+const top_of := fn(stack: Stack(u32, 16)) -> u32 {
+    return stack.top;
+};
+
+const top_small := fn(stack: Stack(u32, 8)) -> u32 {
+    return top_of(stack);
+};
+";
+
+const GENERIC_STACK_OTHER_ELEMENT: &str = "scope main;
+
+const Stack := struct(T: type, capacity: u64) {
+    items: T[capacity];
+    top: T;
+    count: u64;
+};
+
+const top_of := fn(stack: Stack(u64, 16)) -> u32 {
+    return stack.top;
+};
+";
+
+#[test]
+fn r051_generic_struct_instantiates_once_per_set_of_type_and_value_arguments() {
+    let (code, diagnostics) = check_text(GENERIC_STACK);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`Stack(u32, 16)` written twice is one instance: {diagnostics:?}");
+    let (code, diagnostics) = check_text(GENERIC_STACK_OTHER_CAPACITY);
+    assert_eq!((code, diagnostics.len()), (1, 1), "`Stack(u32, 8)` is another instance: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(GENERIC_STACK_OTHER_CAPACITY, "return top_of(stack);"))),
+        "the error is at the argument"
+    );
+    let (code, diagnostics) = check_text(GENERIC_STACK_OTHER_ELEMENT);
+    assert_eq!((code, diagnostics.len()), (1, 1), "`top` of `Stack(u64, 16)` is a u64, no u32: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(GENERIC_STACK_OTHER_ELEMENT, "return stack.top;"))),
+        "the error is at the field read"
+    );
+}
+
+const GENERIC_SHAPE: &str = "scope main;
+
+const Shape := union(T: type) {
+    circle: T;
+    point;
+};
+
+const radius := fn(shape: Shape(u32)) -> u32 {
+    return switch shape {
+        case .circle(value) { value }
+        case .point { 0 }
+    };
+};
+
+const radius_again := fn(shape: Shape(u32)) -> u32 {
+    return radius(shape);
+};
+";
+
+const GENERIC_SHAPE_WIDE: &str = "scope main;
+
+const Shape := union(T: type) {
+    circle: T;
+    point;
+};
+
+const radius := fn(shape: Shape(u64)) -> u32 {
+    switch shape {
+        case .circle(value) {
+            return value;
+        }
+        case .point {}
+    }
+    return 0;
+};
+";
+
+const GENERIC_SHAPE_OTHER_INSTANCE: &str = "scope main;
+
+const Shape := union(T: type) {
+    circle: T;
+    point;
+};
+
+const radius := fn(shape: Shape(u32)) -> u32 {
+    return switch shape {
+        case .circle(value) { value }
+        case .point { 0 }
+    };
+};
+
+const radius_flag := fn(shape: Shape(b8)) -> u32 {
+    return radius(shape);
+};
+";
+
+#[test]
+fn r051_generic_union_instantiates_over_its_type_parameter() {
+    let (code, diagnostics) = check_text(GENERIC_SHAPE);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`Shape(u32)` binds its payload as a u32: {diagnostics:?}");
+    let (code, diagnostics) = check_text(GENERIC_SHAPE_WIDE);
+    assert_eq!((code, diagnostics.len()), (1, 1), "the payload of `Shape(u64)` is a u64, no u32: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(GENERIC_SHAPE_WIDE, "return value;"))),
+        "the error is at the payload's return"
+    );
+    let (code, diagnostics) = check_text(GENERIC_SHAPE_OTHER_INSTANCE);
+    assert_eq!((code, diagnostics.len()), (1, 1), "`Shape(b8)` is no `Shape(u32)`: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(GENERIC_SHAPE_OTHER_INSTANCE, "return radius(shape);"))),
+        "the error is at the argument"
+    );
+}
+
+const BOUND_FROM_ARGUMENT: &str = "scope main;
+
+const Box := struct(T: type) {
+    item: T;
+};
+
+const unbox := fn(box: Box($T)) -> T {
+    return box.item;
+};
+
+const number := fn(box: Box(u32)) -> u32 {
+    return unbox(box);
+};
+
+const flag := fn(box: Box(b8)) -> b8 {
+    return unbox(box);
+};
+";
+
+const BOUND_FROM_ARGUMENT_WIDE: &str = "scope main;
+
+const Box := struct(T: type) {
+    item: T;
+};
+
+const unbox := fn(box: Box($T)) -> T {
+    return box.item;
+};
+
+const number := fn(box: Box(u64)) -> u32 {
+    return unbox(box);
+};
+";
+
+#[test]
+fn r051_dollar_type_in_a_parameter_binds_from_the_argument_type() {
+    let (code, diagnostics) = check_text(BOUND_FROM_ARGUMENT);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`Box($T)` binds `T` from each argument: {diagnostics:?}");
+    let (code, diagnostics) = check_text(BOUND_FROM_ARGUMENT_WIDE);
+    assert_eq!((code, diagnostics.len()), (1, 1), "`unbox` of a `Box(u64)` returns a u64, no u32: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(BOUND_FROM_ARGUMENT_WIDE, "return unbox(box);"))),
+        "the error is at the call's return"
+    );
+}
+
+const OPTION_BUILT_AND_READ: &str = "scope main;
+
+const first_unless_equal := fn(low: u32, high: u32) -> ?u32 {
+    return if low == high { .none } else { .some(low) };
+};
+
+const or_zero := fn(found: Option(u32)) -> u32 {
+    return switch found {
+        case .some(value) { value }
+        case .none { 0 }
+    };
+};
+
+const found_or_zero := fn(low: u32, high: u32) -> u32 {
+    return or_zero(first_unless_equal(low, high));
+};
+";
+
+const OPTION_OTHER_PAYLOAD: &str = "scope main;
+
+const rewrap := fn(found: ?u64) -> Option(u32) {
+    return found;
+};
+";
+
+const OPTION_VARIANT_UNKNOWN: &str = "scope main;
+
+const or_zero := fn(found: ?u32) -> u32 {
+    return switch found {
+        case .some(value) { value }
+        case .nothing { 0 }
+        case .none { 0 }
+    };
+};
+";
+
+#[test]
+fn r034_question_type_is_std_core_option_built_by_variant_and_read_by_switch() {
+    let (code, diagnostics) = check_text(OPTION_BUILT_AND_READ);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`?u32` is `Option(u32)`, built and switched: {diagnostics:?}");
+    let (code, diagnostics) = check_text(OPTION_OTHER_PAYLOAD);
+    assert_eq!((code, diagnostics.len()), (1, 1), "`?u64` is no `Option(u32)`, u64 never narrows: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(OPTION_OTHER_PAYLOAD, "return found;"))),
+        "the error is at the return"
+    );
+    let (code, diagnostics) = check_text(OPTION_VARIANT_UNKNOWN);
+    assert_eq!((code, diagnostics.len()), (1, 1), "`Option` has exactly `none` and `some`: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(OPTION_VARIANT_UNKNOWN, "case .nothing"))),
+        "the error is at the arm"
+    );
+}
+
+const LIBRARY_UNION_MIRRORED: &str = "scope main;
+
+const Maybe := union(T: type) {
+    nothing;
+    just: T;
+};
+
+const from_option := fn(option: ?u32) -> Maybe(u32) {
+    return switch option {
+        case .some(value) { .just(value) }
+        case .none { .nothing }
+    };
+};
+
+const to_option := fn(maybe: Maybe(u32)) -> ?u32 {
+    return switch maybe {
+        case .just(value) { .some(value) }
+        case .nothing { .none }
+    };
+};
+";
+
+const LIBRARY_UNION_PAYLOAD_MISTYPED: &str = "scope main;
+
+const Maybe := union(T: type) {
+    nothing;
+    just: T;
+};
+
+const from_option := fn(option: ?b8) -> Maybe(u32) {
+    switch option {
+        case .some(value) {
+            return .just(value);
+        }
+        case .none {}
+    }
+    return .nothing;
+};
+";
+
+#[test]
+fn r211_option_is_an_ordinary_union_whose_payload_is_its_instance_type() {
+    let (code, diagnostics) = check_text(LIBRARY_UNION_MIRRORED);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`?u32` reads and builds as a program's own union: {diagnostics:?}");
+    let (code, diagnostics) = check_text(LIBRARY_UNION_PAYLOAD_MISTYPED);
+    assert_eq!((code, diagnostics.len()), (1, 1), "the payload of `?b8` is a b8, no u32: {diagnostics:?}");
+    assert_eq!(
+        diagnostic_location(&diagnostics[0]),
+        (Some(SOURCE_PATH), Some(line_containing(LIBRARY_UNION_PAYLOAD_MISTYPED, "return .just(value);"))),
+        "the error is at the payload's return"
+    );
+}
+
+/// `source` checks with no diagnostic.
+pub fn assert_checks(platform: &Platform, source: &[u8], what: &str) {
+    let (_, code, diagnostics) = check_run(platform, source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{what}: {diagnostics:?}");
+}
+
+/// `source` fails the check with exactly one error, on `line`.
+pub fn assert_one_error_at(platform: &Platform, source: &[u8], line: u64, what: &str) {
+    let (_, code, diagnostics) = check_run(platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(line), "{what}: the error is on line {line}");
+}
+
+/// The 1-based line of `source` holding the first occurrence of `needle`.
+pub fn line_containing(source: &str, needle: &str) -> u64 {
+    let offset = source.find(needle).unwrap_or_else(|| panic!("`{needle}` stands in the source"));
+    source[..offset].bytes().filter(|byte| *byte == b'\n').count() as u64 + 1
+}
+
+/// `scope main;`, the `std/meta` import and `body` after them.
+pub fn with_meta(body: &str) -> String {
+    format!("scope main;\n\nconst meta := scope \"std/meta\";\n\n{body}")
+}
+
+/// A function building the array `s32[4]` holding 1, 2, 3 and 4 through `meta.storage_literal`, R-280, the one way
+/// P1b builds an array.
+pub const NUMBERS: &str = "const numbers := fn() -> s32[4] {
+    return meta.storage_literal(s32[4], .{ items = meta.storage_literal(meta.storage(s32, 4), .{ 1, 2, 3, 4 }) });
+};
+
+";
+
+#[test]
+fn r113_address_of_an_indexed_element_is_mut_only_through_mut() {
+    let platform = platform_with_std(Seed(0));
+    let taken = with_meta(&format!(
+        "{NUMBERS}const read_first := fn(values: *s32[4]) -> *s32 {{
+    return &values[0];
+}};
+
+const write_first := fn(values: *mut s32[4]) -> *mut s32 {{
+    return &mut values[0];
+}};
+
+const write_slice := fn(values: Slice(*mut s32)) -> *mut s32 {{
+    return &mut values[0];
+}};
+
+const main := fn() {{
+    let mut values: s32[4] = numbers();
+    let reading: *s32 = &values[1];
+    let writing: *mut s32 = &mut values[2];
+    *writing = 5;
+    let first := read_first(&values);
+    let written := write_first(&mut values);
+    let through := write_slice(values[..]);
+}};
+"
+    ));
+    assert_checks(&platform, taken.as_bytes(), "`&` and `&mut` take an indexed element's pointer");
+    let let_local = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    let reading: *s32 = &values[1];
+    let writing: *mut s32 = &mut values[2];
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        let_local.as_bytes(),
+        line_containing(&let_local, "&mut values[2]"),
+        "`&mut` on an element of a `let` array",
+    );
+    let read_pointer = with_meta(
+        "const write_first := fn(values: *s32[4]) -> *mut s32 {
+    return &mut values[0];
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        read_pointer.as_bytes(),
+        line_containing(&read_pointer, "&mut values[0]"),
+        "`&mut` on an element through a `*` pointer",
+    );
+    let read_slice = with_meta(
+        "const write_first := fn(values: Slice(*s32)) -> *mut s32 {
+    return &mut values[0];
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        read_slice.as_bytes(),
+        line_containing(&read_slice, "&mut values[0]"),
+        "`&mut` on an element of a reading slice",
+    );
+}
+
+#[test]
+fn r277_array_and_slice_types_are_std_core_types() {
+    let platform = platform_with_std(Seed(0));
+    let types = with_meta(&format!(
+        "{NUMBERS}const Reading := struct {{
+    sensor: u32;
+    value: s64;
+}};
+
+const sum := fn(values: Slice(*s32)) -> s32 {{
+    let mut total: s32 = 0;
+    for index in 0..values.count {{
+        total = total + values[index];
+    }}
+    return total;
+}};
+
+const clear := fn(values: Slice(*mut s32)) {{
+    for index in 0..values.count {{
+        values[index] = 0;
+    }}
+}};
+
+const last := fn(values: *s32[4]) -> s32 {{
+    return values[3];
+}};
+
+const rows := fn(grid: *u8[3][4]) -> u8[4] {{
+    return grid[2];
+}};
+
+const columns := fn(grid: *(u8[3])[4]) -> u8[3] {{
+    return grid[3];
+}};
+
+const deepest := fn(cube: *u8[1][2][3][4]) -> u8 {{
+    return cube[0][1][2][3];
+}};
+
+const named := fn(readings: Array(Reading, 2)) -> Reading[2] {{
+    return readings;
+}};
+
+const main := fn() {{
+    let mut values: s32[4] = numbers();
+    let same: Array(s32, 4) = values;
+    let count: u64 = values.count;
+    let total := sum(values[..]);
+    clear(values[..]);
+    let ending := last(&values);
+}};
+"
+    ));
+    assert_checks(
+        &platform,
+        types.as_bytes(),
+        "`T[N]`, `Array`, `Slice`, nesting and `.count` as std/core declares them",
+    );
+    let narrow_count = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let values: s32[4] = numbers();
+    let count: u32 = values.count;
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        narrow_count.as_bytes(),
+        line_containing(&narrow_count, "let count: u32"),
+        "an array's `count` is its `u64` parameter",
+    );
+    let row_order = with_meta(
+        "const rows := fn(grid: *u8[3][4]) -> u8[3] {
+    return grid[2];
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        row_order.as_bytes(),
+        line_containing(&row_order, "return grid[2];"),
+        "`u8[3][4]` is three rows of four",
+    );
+    let pointers = with_meta(&format!(
+        "{NUMBERS}const last := fn(values: (*s32)[4]) -> s32 {{
+    return values[3];
+}};
+
+const main := fn() {{
+    let values: s32[4] = numbers();
+    let ending := last(&values);
+}};
+"
+    ));
+    assert_one_error_at(
+        &platform,
+        pointers.as_bytes(),
+        line_containing(&pointers, "last(&values)"),
+        "`(*s32)[4]` is four pointers, not a pointer to four",
+    );
+    let fifth = with_meta(
+        "const deepest := fn(cube: *u8[1][2][3][4][5]) -> u8 {
+    return 0;
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        fifth.as_bytes(),
+        line_containing(&fifth, "u8[1][2][3][4][5]"),
+        "a fifth index is an error",
+    );
+    let reading_slice = with_meta(
+        "const clear := fn(values: Slice(*s32)) {
+    values[0] = 0;
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        reading_slice.as_bytes(),
+        line_containing(&reading_slice, "values[0] = 0;"),
+        "a `Slice(*T)` only reads",
+    );
+    let parameter_field = with_meta(
+        "const Counted := struct(T: type, count: u64) {
+    first: T;
+    count: u64;
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        parameter_field.as_bytes(),
+        line_containing(&parameter_field, "    count: u64;"),
+        "a field named like a type parameter",
+    );
+    let not_pointer = with_meta(
+        "const sum := fn(values: Slice(s32)) -> s32 {
+    return 0;
+};
+",
+    );
+    let line = line_containing(&not_pointer, "Slice(s32)");
+    assert_one_error_at(&platform, not_pointer.as_bytes(), line, "`Slice(P)` requires `meta.kind(P) is .pointer`");
+}
+
+/// `T[_]` takes `N` from its literal, a list through `Array`'s `(.{ _ })` hook, R-280, so it checks from P5, where the
+/// hooks land.
+#[test]
+fn r277_an_inferred_length_takes_its_count_from_the_literal() {
+    let platform = platform_with_std(Seed(0));
+    let inferred = with_meta(
+        "const last := fn(values: *s32[4]) -> s32 {
+    return values[3];
+};
+
+const main := fn() {
+    let values: s32[_] = .{ 1, 2, 3, 4 };
+    let count: u64 = values.count;
+    let ending := last(&values);
+};
+",
+    );
+    assert_checks(&platform, inferred.as_bytes(), "`s32[_]` takes its count 4 from the literal and is an `s32[4]`");
+    let other_count = with_meta(
+        "const last := fn(values: *s32[3]) -> s32 {
+    return values[2];
+};
+
+const main := fn() {
+    let values: s32[_] = .{ 1, 2, 3, 4 };
+    let ending := last(&values);
+};
+",
+    );
+    assert_one_error_at(
+        &platform,
+        other_count.as_bytes(),
+        line_containing(&other_count, "last(&values)"),
+        "`s32[_]` from a literal of four is no `s32[3]`",
+    );
+}
+
+#[test]
+fn r277_question_type_is_option_and_a_postfix_binds_tighter_than_a_prefix() {
+    let platform = platform_with_std(Seed(0));
+    let optional = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let maybe: ?s32[4] = .some(numbers());
+    let same: Option(s32[4]) = maybe;
+    let none: ?s32[4] = .none;
+}};
+"
+    ));
+    assert_checks(&platform, optional.as_bytes(), "`?s32[4]` is `Option(s32[4])`");
+    let prefix_first = with_meta(&format!(
+        "{NUMBERS}const main := fn() {{
+    let maybe: ?s32[4] = .some(numbers());
+    let other: (?s32)[4] = maybe;
+}};
+"
+    ));
+    let line = line_containing(&prefix_first, "let other");
+    assert_one_error_at(&platform, prefix_first.as_bytes(), line, "`?s32[4]` is an optional array, not `(?s32)[4]`");
+}
+
+/// The 8 bits of a `b1[8]`, every one `false`, built through `meta.storage_literal`, R-280.
+const FLAGS: &str = "const flags_clear := fn() -> b1[8] {
+    return meta.storage_literal(b1[8], .{ items = meta.storage_literal(meta.storage(b1, 8), .{ false, false, false, false, false, false, false, false }) });
+};
+
+";
+
+#[test]
+fn r277_a_bit_array_is_packed_read_and_written_by_value_with_no_slice() {
+    let platform = platform_with_std(Seed(0));
+    let packed = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let mut flags: b1[8] = flags_clear();
+    flags[3] = true;
+    let one: b1 = flags[3];
+    let count: u64 = flags.count;
+}};
+"
+    ));
+    assert_checks(&platform, packed.as_bytes(), "`b1[8]` reads a `b1` by index and writes one through `(_[_] = _)`");
+    let sliced = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let flags: b1[8] = flags_clear();
+    let view := flags[..];
+}};
+"
+    ));
+    let line = line_containing(&sliced, "flags[..]");
+    assert_one_error_at(&platform, sliced.as_bytes(), line, "`Array(b1, N)` has no `Slice`");
+    let addressed = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let flags: b1[8] = flags_clear();
+    let bit := &flags[3];
+}};
+"
+    ));
+    let line = line_containing(&addressed, "&flags[3]");
+    assert_one_error_at(&platform, addressed.as_bytes(), line, "a bit of `b1[8]` is a value, never a place");
+    let started = with_meta(&format!(
+        "{FLAGS}const main := fn() {{
+    let flags: b1[8] = flags_clear();
+    let start := meta.storage_start(&flags.items);
+}};
+"
+    ));
+    let line = line_containing(&started, "meta.storage_start");
+    assert_one_error_at(&platform, started.as_bytes(), line, "`meta.storage(b1, count)` has no `meta.storage_start`");
+}
+
+/// `source` fails the check with exactly one error, its span starting at `line` and `column` and its message naming
+/// `cause`, so an error there for another reason fails.
+fn assert_one_error_naming(platform: &Platform, source: &[u8], (line, column): (u64, u64), cause: &str, what: &str) {
+    let (_, code, diagnostics) = check_run(platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}");
+    let span = &diagnostics[0]["spans"][0];
+    assert_eq!(
+        (span["line"].as_u64(), span["column"].as_u64()),
+        (Some(line), Some(column)),
+        "{what}: the error starts at {line}:{column}: {diagnostics:?}"
+    );
+    let message = diagnostics[0]["message"].as_str().expect("a diagnostic has a message");
+    assert!(message.contains(cause), "{what}: the message names {cause}: {message}");
+}
+
+#[test]
+fn r059_for_walks_integer_ranges() {
+    const RANGE_WALKS: &[u8] = br"scope main;
+
+const total := fn(count: u32) -> u32 {
+    let mut sum: u32 = 0;
+    for index in 0..count {
+        sum = sum + index;
+    }
+    for index in 0..=count {
+        sum = sum + index;
+    }
+    let again: Range(u32) = (0..count).walk();
+    for index in (0..count).walk() {
+        sum = sum + index;
+    }
+    return sum;
+};
+";
+    const RANGE_BINDING_IS_ITS_INTEGER: &[u8] = br"scope main;
+
+const label := fn(count: u32) {
+    for index in 0..count {
+        let text: String = index;
+    }
+};
+";
+    const INCLUSIVE_BINDING_IS_ITS_INTEGER: &[u8] = br"scope main;
+
+const label := fn(count: u32) {
+    for index in 0..=count {
+        let text: String = index;
+    }
+};
+";
+    const FLOAT_RANGE_DOES_NOT_WALK: &[u8] = br"scope main;
+
+const sweep := fn(low: f64, high: f64) {
+    for value in low..high {}
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, RANGE_WALKS, "`for` walks `0..count` and `0..=count`, and a range's walk is the range");
+    assert_one_error_at(&platform, RANGE_BINDING_IS_ITS_INTEGER, 5, "a `u32` range binding used as a `String`");
+    assert_one_error_at(&platform, INCLUSIVE_BINDING_IS_ITS_INTEGER, 5, "a `u32` `..=` binding used as a `String`");
+    assert_one_error_naming(
+        &platform,
+        FLOAT_RANGE_DOES_NOT_WALK,
+        (4, 5),
+        "walk",
+        "`for` over a `Range(f64)`, which walks no float, an error at the `for`",
+    );
+}
+
+#[test]
+fn r059_for_walks_a_type_attaching_walk() {
+    const ATTACHED_WALK: &[u8] = br"scope main;
+
+const Team := struct {
+    size: u32;
+};
+
+const Team.walk := fn(team: *Team) -> Range(u32) {
+    return 0..team.size;
+};
+
+const total := fn(count: u32) -> u32 {
+    let mut sum: u32 = 0;
+    let team: Team = .{ size = count };
+    for member in team {
+        sum = sum + member;
+    }
+    return sum;
+};
+";
+    const WALK_MISSING: &[u8] = br"scope main;
+
+const Team := struct {
+    size: u32;
+};
+
+const total := fn(team: Team) -> u32 {
+    for member in team {}
+    return team.size;
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, ATTACHED_WALK, "`for` walks a `Team` through the `walk` it attaches");
+    assert_one_error_naming(
+        &platform,
+        WALK_MISSING,
+        (8, 5),
+        "walk",
+        "`for` over a type that attaches no `walk`, an error at the `for`",
+    );
+}
+
+#[test]
+fn r059_for_walks_a_character_range() {
+    const CHARACTER_RANGE_WALKS: &[u8] = br"scope main;
+
+const last := fn() -> char {
+    let mut found: char = 'a';
+    for letter in 'a'..='z' {
+        found = letter;
+    }
+    return found;
+};
+";
+    const CHARACTER_BINDING_IS_ITS_CHAR: &[u8] = br"scope main;
+
+const label := fn() {
+    for letter in 'a'..='z' {
+        let code: u32 = letter;
+    }
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, CHARACTER_RANGE_WALKS, "`for` walks the `RangeInclusive(char)` of `'a'..='z'`");
+    assert_one_error_at(&platform, CHARACTER_BINDING_IS_ITS_CHAR, 5, "a `char` range binding used as a `u32`");
+}
+
+#[test]
+fn r059_for_walks_a_slice_yielding_element_pointers() {
+    const SLICE_WALKS: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const total := fn(readings: Slice(*Reading)) -> s64 {
+    let mut sum: s64 = 0;
+    for reading in readings {
+        let pointer: *Reading = reading;
+        sum = sum + pointer.value;
+    }
+    return sum;
+};
+
+const clear := fn(readings: Slice(*mut Reading)) {
+    for reading in readings {
+        let pointer: *mut Reading = reading;
+        pointer.value = 0;
+    }
+};
+";
+    const SLICE_BINDING_IS_ITS_ELEMENT: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const label := fn(readings: Slice(*Reading)) {
+    for reading in readings {
+        let text: String = reading.value;
+    }
+};
+";
+    const SLICE_READ_ONLY: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const clear := fn(readings: Slice(*Reading)) {
+    for reading in readings {
+        reading.value = 0;
+    }
+};
+";
+    const SLICE_BINDING_IS_NOT_MUT: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const label := fn(readings: Slice(*Reading)) {
+    for reading in readings {
+        let copy: *mut Reading = reading;
+    }
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, SLICE_WALKS, "`for` walks a `Slice(*Reading)` and writes through a `Slice(*mut Reading)`");
+    assert_one_error_at(
+        &platform,
+        SLICE_BINDING_IS_ITS_ELEMENT,
+        10,
+        "a `*Reading` binding's `s64` field as a `String`",
+    );
+    assert_one_error_naming(
+        &platform,
+        SLICE_READ_ONLY,
+        (10, 9),
+        "`reading`",
+        "a write through a `Slice(*Reading)` binding names the binding",
+    );
+    assert_one_error_naming(
+        &platform,
+        SLICE_BINDING_IS_NOT_MUT,
+        (10, 34),
+        "`*mut Reading`",
+        "a `*Reading` binding taken as a `*mut Reading` names the type it needs",
+    );
+}
+
+#[test]
+fn r185_attached_function_is_called_through_its_receiver() {
+    const ATTACHED_CALLS: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const Reading.doubled := fn(reading: *Reading) -> s64 {
+    return reading.value + reading.value;
+};
+
+const Reading.sum := fn(reading: Reading) -> s64 {
+    return reading.value;
+};
+
+const scaled := fn(reading: *Reading, factor: s64) -> s64 {
+    return reading.value * factor;
+};
+
+const sample := fn() -> Reading {
+    return .{ sensor = 1, value = 2 };
+};
+
+const total := fn() -> s64 {
+    let reading: Reading = .{ sensor = 1, value = 2 };
+    let pointers := reading.doubled() + Reading.doubled(&reading) + scaled(&reading, 3);
+    let values := reading.sum() + Reading.sum(reading) + sample().sum();
+    return pointers + values;
+};
+";
+    const FREE_STAYS_FREE: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const scaled := fn(reading: *Reading, factor: s64) -> s64 {
+    return reading.value * factor;
+};
+
+const total := fn() -> s64 {
+    let reading: Reading = .{ sensor = 1, value = 2 };
+    return reading.scaled(3);
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(
+        &platform,
+        ATTACHED_CALLS,
+        "`*Reading` and by-value `Reading` receivers, called on a value, on the type and on a call",
+    );
+    assert_one_error_at(
+        &platform,
+        FREE_STAYS_FREE,
+        14,
+        "a free function called as an attachment of its first parameter",
+    );
+}
+
+#[test]
+fn r185_batch_attaches_to_slice_and_a_slice_call_finds_only_slice() {
+    const BATCH_ATTACHMENT: &[u8] = br"scope main;
+
+const Entity := struct {
+    health: u32;
+};
+
+const Slice.damage := fn(entities: Slice(*mut Entity), amount: u32) {
+    for entity in entities {
+        entity.health = entity.health - amount;
+    }
+};
+
+const strike := fn(entities: Slice(*mut Entity)) {
+    entities.damage(1);
+    Slice.damage(entities, 2);
+};
+";
+    const SLICE_CALL_ON_ELEMENT_ATTACHMENT: &[u8] = br"scope main;
+
+const Entity := struct {
+    health: u32;
+};
+
+const Entity.doubled := fn(entity: *Entity) -> u32 {
+    return entity.health + entity.health;
+};
+
+const total := fn(entities: Slice(*Entity)) -> u32 {
+    return entities.doubled();
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, BATCH_ATTACHMENT, "`entities.damage(1)` and `Slice.damage(entities, 2)` call the batch");
+    assert_one_error_at(
+        &platform,
+        SLICE_CALL_ON_ELEMENT_ATTACHMENT,
+        12,
+        "`entities.doubled()` on a `Slice(*Entity)` where only `Entity` attaches `doubled`",
+    );
+}
+
+#[test]
+fn r185_mut_receiver_takes_mut_only_from_a_mut_place() {
+    const MUT_RECEIVER: &[u8] = br"scope main;
+
+const Counter := struct {
+    count: u32;
+};
+
+const Counter.bump := fn(counter: *mut Counter) {
+    counter.count = counter.count + 1;
+};
+
+const twice := fn(counter: *mut Counter) {
+    counter.bump();
+    counter.bump();
+};
+
+const bumped := fn() -> u32 {
+    let mut counter: Counter = .{ count = 0 };
+    counter.bump();
+    Counter.bump(&mut counter);
+    twice(&mut counter);
+    return counter.count;
+};
+";
+    const MUT_RECEIVER_ON_LET: &[u8] = br"scope main;
+
+const Counter := struct {
+    count: u32;
+};
+
+const Counter.bump := fn(counter: *mut Counter) {
+    counter.count = counter.count + 1;
+};
+
+const bumped := fn() -> u32 {
+    let counter: Counter = .{ count = 0 };
+    counter.bump();
+    return counter.count;
+};
+";
+    const MUT_RECEIVER_ON_READ_POINTER: &[u8] = br"scope main;
+
+const Counter := struct {
+    count: u32;
+};
+
+const Counter.bump := fn(counter: *mut Counter) {
+    counter.count = counter.count + 1;
+};
+
+const peek := fn(counter: *Counter) -> u32 {
+    counter.bump();
+    return counter.count;
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, MUT_RECEIVER, "a `*mut` receiver from a `let mut` local and from a `*mut` parameter");
+    assert_one_error_naming(
+        &platform,
+        MUT_RECEIVER_ON_LET,
+        (13, 5),
+        "`counter` must be `let mut`",
+        "a `*mut` receiver from a `let` local names the local",
+    );
+    assert_one_error_naming(
+        &platform,
+        MUT_RECEIVER_ON_READ_POINTER,
+        (12, 5),
+        "`counter`",
+        "a `*mut` receiver from a `*Counter` names the pointer",
+    );
+}
+
+#[test]
+fn r185_constructor_attachment_serves_every_type_it_builds() {
+    const CONSTRUCTOR_ATTACHMENT: &[u8] = br"scope main;
+
+const Pair := struct(T: type) {
+    first: T;
+    second: T;
+};
+
+const Pair.swap := fn(pair: *mut Pair($T)) {
+    let first := pair.first;
+    pair.first = pair.second;
+    pair.second = first;
+};
+
+const swapped := fn() -> u64 {
+    let mut numbers: Pair(u32) = .{ first = 1, second = 2 };
+    numbers.swap();
+    let mut sizes: Pair(u64) = .{ first = 3, second = 4 };
+    sizes.swap();
+    return sizes.first;
+};
+";
+    const CONSTRUCTOR_ATTACHMENT_ELSEWHERE: &[u8] = br"scope main;
+
+const Pair := struct(T: type) {
+    first: T;
+    second: T;
+};
+
+const Boxed := struct(T: type) {
+    value: T;
+};
+
+const Pair.swap := fn(pair: *mut Pair($T)) {
+    let first := pair.first;
+    pair.first = pair.second;
+    pair.second = first;
+};
+
+const swapped := fn() -> u32 {
+    let mut boxed: Boxed(u32) = .{ value = 1 };
+    boxed.swap();
+    return boxed.value;
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, CONSTRUCTOR_ATTACHMENT, "`Pair.swap` serves `Pair(u32)` and `Pair(u64)`");
+    assert_one_error_at(&platform, CONSTRUCTOR_ATTACHMENT_ELSEWHERE, 20, "`Pair.swap` called on a `Boxed(u32)`");
+}
+
+#[test]
+fn r185_receiver_not_a_place_is_a_temporary() {
+    const TEMPORARY_RECEIVER: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const Reading.doubled := fn(reading: *Reading) -> s64 {
+    return reading.value + reading.value;
+};
+
+const sample := fn() -> Reading {
+    return .{ sensor = 1, value = 2 };
+};
+
+const total := fn() -> s64 {
+    return sample().doubled();
+};
+";
+    const ADDRESS_OF_A_VALUE: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const sample := fn() -> Reading {
+    return .{ sensor = 1, value = 2 };
+};
+
+const total := fn() -> s64 {
+    let pointer := &sample();
+    return pointer.value;
+};
+";
+    const MUT_RECEIVER_ON_A_VALUE: &[u8] = br"scope main;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const Reading.reset := fn(reading: *mut Reading) {
+    reading.value = 0;
+};
+
+const sample := fn() -> Reading {
+    return .{ sensor = 1, value = 2 };
+};
+
+const total := fn() {
+    sample().reset();
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_checks(&platform, TEMPORARY_RECEIVER, "`sample().doubled()` passes a temporary to a `*Reading` receiver");
+    assert_one_error_at(&platform, ADDRESS_OF_A_VALUE, 13, "`&` written by hand over a call's value");
+    assert_one_error_at(&platform, MUT_RECEIVER_ON_A_VALUE, 17, "a `*mut` receiver from a call's value");
 }

@@ -287,3 +287,54 @@ fn std_core_precedence_groups_order_by_r269_and_hold_every_operator_group() {
         assert!(groups.contains(&group), "`{group}` of `{declaration}` is declared");
     }
 }
+
+/// R-101's lazy boolean operators in `std/core`: each group, and each declaration's name through its signature with the
+/// spaces dropped, the left operand eager and the right lazy, `$right: meta.Code`. A name is free or attached to `b8`.
+const BOOLEAN_TEMPLATES: &[(&str, &str)] = &[
+    ("@precedence(.and)", "(_and_):=fn(left:b8,$right:meta.Code)->meta.Code{"),
+    ("@precedence(.or)", "(_or_):=fn(left:b8,$right:meta.Code)->meta.Code{"),
+];
+const NOT_GROUP: &str = "@precedence(.not)";
+const NOT_NAME: &str = "(not_):=fn(";
+const BOOLEAN_DECLARED_AS: &[&str] = &["pubconst", "pubconstb8."];
+
+/// The one declaration of `std/core` whose spaceless text holds `name` right after `pub const` or `pub const b8.`, split
+/// there into what comes before the name and what follows it.
+fn boolean_declaration<'a>(declarations: &'a [String], name: &str) -> (&'a str, &'a str) {
+    let declared: Vec<(&str, &str)> = declarations
+        .iter()
+        .filter_map(|text| text.split_once(name))
+        .filter(|(before, _)| BOOLEAN_DECLARED_AS.iter().any(|form| before.ends_with(form)))
+        .collect();
+    assert_eq!(declared.len(), 1, "std/core.nl declares `{name}` once, free or on `b8`: {declared:?}");
+    declared[0]
+}
+
+#[test]
+fn r101_std_core_declares_and_or_as_lazy_templates_and_not_over_b8() {
+    let declarations: Vec<String> =
+        declarations(&std_source("core")).into_iter().map(|text| text.replace(' ', "")).collect();
+    for (group, signature) in BOOLEAN_TEMPLATES {
+        let (attributes, body) = boolean_declaration(&declarations, signature);
+        assert!(attributes.contains(group), "`{signature}` joins `{group}`: {attributes}");
+        assert!(body.starts_with("returnquote{"), "`{signature}` is a template, its body one `quote`: {body}");
+    }
+    let (attributes, parameters) = boolean_declaration(&declarations, NOT_NAME);
+    assert!(attributes.contains(NOT_GROUP), "`(not _)` joins `{NOT_GROUP}`: {attributes}");
+    let (parameter, _) = parameters.split_once(')').expect("one parameter list");
+    assert!(parameter.ends_with(":b8") && !parameter.contains(','), "`not` takes one `b8`: {parameters}");
+}
+
+/// R-257's open ranges, R-278: each name with the spaces dropped, its operand placeholder on the side the fixity rule
+/// reads, postfix `(_ ..)`, prefix `(.. _)` and nullary `(..)`, with the infix forms beside them.
+const RANGE_NAMES: &[&str] = &["(_..):=", "(.._):=", "(..):=", "(_.._):=", "(_..=_):="];
+
+#[test]
+fn r257_std_core_names_the_open_ranges_by_the_fixity_rule() {
+    let declarations: Vec<String> =
+        declarations(&std_source("core")).into_iter().map(|text| text.replace(' ', "")).collect();
+    for name in RANGE_NAMES {
+        let declared = declarations.iter().filter(|text| text.contains(name)).count();
+        assert!(declared >= 1, "std/core.nl declares `{name}`");
+    }
+}

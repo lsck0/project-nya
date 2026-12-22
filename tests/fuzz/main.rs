@@ -4,5 +4,6 @@ mod differential;
 mod fuzz;
 mod generate_ir;
 mod model;
+mod port;
 mod reduce;
 mod targets;

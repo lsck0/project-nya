@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use harness::sim::{Random, Seed, SeededTest, seeded_run};
+use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
 
-use super::check::{STD_PATH, assert_one_error, check_run, platform_with_std, project_check_on};
+use super::check::{SOURCE_PATH, STD_PATH, assert_one_error, check_run, platform_with_std, project_check_on};
 
 const INPUT_LENGTH_MAX: u64 = 64;
 
@@ -109,4 +109,149 @@ fn r401_native_widen_and_relations_keep_their_laws_on_generated_types() {
         seeds == 1 || (0 < subtype_pairs && subtype_pairs < pairs),
         "over every seed, a replay of one aside, the generated pairs reach both relations: {subtype_pairs} of {pairs} by subtype"
     );
+}
+
+const CORE_FILE: &str = "core.nl";
+const PROGRAM_WITHOUT_ITEMS: &[u8] = b"scope main;\n\nconst main := fn() {};\n";
+
+/// A platform whose `std/core.nl` is the checkout's with `mark` taken off its one declaration when `unmark` holds,
+/// and `appended` after it, with the line of `appended`'s first line in the edited file.
+fn platform_with_core_edited(mark: &str, unmark: bool, appended: &str) -> (Platform, u64) {
+    let platform = platform_with_std(Seed(0));
+    let path = Path::new(STD_PATH).join(CORE_FILE);
+    let core = String::from_utf8(platform.files.read(&path).expect("std/core.nl reads")).expect("std is UTF-8");
+    assert_eq!(core.matches(mark).count(), 1, "`std/core.nl` marks exactly one declaration `{mark}`");
+    let mut edited = if unmark { core.replacen(mark, "", 1) } else { core };
+    if !edited.ends_with('\n') {
+        edited.push('\n');
+    }
+    edited.push('\n');
+    let line = edited.bytes().filter(|byte| *byte == b'\n').count() as u64 + 1;
+    edited.push_str(appended);
+    platform.files.write(&path, edited.as_bytes()).expect("the simulated file system writes");
+    (platform, line)
+}
+
+/// Checks a program declaring no item over a `std/core.nl` edited as `platform_with_core_edited` does, and asserts
+/// one error, at the appended declaration in `std/core.nl`, naming `row`.
+fn item_error_at_appended_declaration(mark: &str, unmark: bool, appended: &str, row: &str, case: &str) {
+    let (platform, line) = platform_with_core_edited(mark, unmark, appended);
+    let (_, code, diagnostics) = check_run(&platform, PROGRAM_WITHOUT_ITEMS);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{case} is one error: {diagnostics:?}");
+    let span = &diagnostics[0]["spans"][0];
+    let core_path = format!("{STD_PATH}/{CORE_FILE}");
+    assert_eq!(span["file"].as_str(), Some(core_path.as_str()), "{case}: the error is in std/core.nl");
+    assert_eq!(span["line"].as_u64(), Some(line), "{case}: the error is at the declaration");
+    let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(row), "{case}: the error names the row `{row}`: {message}");
+}
+
+/// `line` without its comment and the contents of its string literals: the code a use of an item stands in.
+fn code_of(line: &str) -> String {
+    let mut code = String::new();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut characters = line.chars().peekable();
+    while let Some(character) = characters.next() {
+        if in_string {
+            match (escaped, character) {
+                (false, '\\') => escaped = true,
+                (false, '"') => in_string = false,
+                _ => escaped = false,
+            }
+            continue;
+        }
+        if character == '/' && characters.peek() == Some(&'/') {
+            break;
+        }
+        in_string = character == '"';
+        code.push(character);
+    }
+    code
+}
+
+/// The 1-based lines of the declaration `@lang(.precedence)` marks in `text`, from the mark to the line closing its
+/// literal: the syntax pass reads that literal as data, so no use of an item stands in it.
+fn precedence_declaration_lines(text: &str) -> std::ops::Range<u64> {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(mark) = lines.iter().position(|line| line.trim_start().starts_with("@lang(.precedence)")) else {
+        return 0..0;
+    };
+    let close = lines[mark..].iter().position(|line| line.starts_with("});")).map_or(mark, |offset| mark + offset);
+    mark as u64 + 1..close as u64 + 2
+}
+
+/// Whether `code` uses the `option` item: a `?` type, `Option(`, or a `.none` or `.some(` variant.
+fn uses_option(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let question_type = bytes.windows(2).any(|pair| {
+        pair[0] == b'?' && (pair[1] == b'$' || pair[1] == b'(' || pair[1] == b'*' || pair[1].is_ascii_alphabetic())
+    });
+    let none_variant = code.match_indices(".none").any(|(offset, needle)| {
+        bytes.get(offset + needle.len()).is_none_or(|next| !(next.is_ascii_alphanumeric() || *next == b'_'))
+    });
+    question_type || none_variant || code.contains("Option(") || code.contains(".some(")
+}
+
+/// Whether `code` uses the `literal_struct` item: an untyped struct literal `.{`.
+fn uses_literal_struct(code: &str) -> bool {
+    code.contains(".{")
+}
+
+/// Checks `program` over a `std/core.nl` with `mark` taken off, and asserts one error naming `row` where the compiler
+/// first needs the item. `std` may need it before the program does, once a `std` signature writes a use of it: the
+/// error is then at a line of a `std` file whose code `uses` holds, outside the precedence literal, and otherwise at
+/// `program_line` of the program.
+fn missing_item_error_at_first_need(mark: &str, program: &[u8], program_line: u64, uses: fn(&str) -> bool, row: &str) {
+    let (platform, _) = platform_with_core_edited(mark, true, "");
+    let (platform, code, diagnostics) = check_run(&platform, program);
+    assert_eq!((code, diagnostics.len()), (1, 1), "a missing `{row}` is one error where first needed: {diagnostics:?}");
+    let span = &diagnostics[0]["spans"][0];
+    let file = span["file"].as_str().unwrap_or_default();
+    let line = span["line"].as_u64().unwrap_or_default();
+    if file == SOURCE_PATH {
+        assert_eq!(line, program_line, "a missing `{row}` is reported at the program's first use");
+    } else {
+        assert!(file.starts_with(STD_PATH), "a missing `{row}` is reported in the program or in `std`: {file}");
+        let text = String::from_utf8(platform.files.read(Path::new(file)).expect("the span's file reads"))
+            .expect("std is UTF-8");
+        assert!(!precedence_declaration_lines(&text).contains(&line), "`{file}:{line}` is in the precedence literal");
+        let held = text.lines().nth((line as usize).saturating_sub(1)).unwrap_or_default();
+        assert!(uses(&code_of(held)), "`{file}:{line}` uses `{row}`: {held}");
+    }
+    let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(row), "the error names the row `{row}`: {message}");
+}
+
+const OPTION_USE: &[u8] = b"scope main;\n\nconst nothing := fn() -> ?u32 {\n    return .none;\n};\n";
+
+#[test]
+fn r401_option_item_is_checked_against_its_row_and_missing_where_first_needed() {
+    let mark = "@lang(.option)";
+    let mistyped = "@lang(.option) pub const Absent := struct(T: type) {\n    some: T;\n};\n";
+    item_error_at_appended_declaration(mark, true, mistyped, "option", "an `option` that is a struct");
+    let duplicate = "@lang(.option) pub const Maybe := union(T: type) {\n    none;\n    @implicit some: T;\n};\n";
+    item_error_at_appended_declaration(mark, false, duplicate, "option", "a second `option`");
+    missing_item_error_at_first_need(mark, OPTION_USE, 3, uses_option, "option");
+}
+
+#[test]
+fn r401_slice_item_is_checked_against_its_row() {
+    let mark = "@lang(.slice)";
+    let mistyped = "@lang(.slice) pub const Span := struct(P: type) {\n    start: P;\n};\n";
+    item_error_at_appended_declaration(mark, true, mistyped, "slice", "a `slice` without `count`");
+    let duplicate = "@lang(.slice) pub const View := struct(P: type) {\n    start: P;\n    count: u64;\n};\n";
+    item_error_at_appended_declaration(mark, false, duplicate, "slice", "a second `slice`");
+}
+
+const LITERAL_STRUCT_USE: &[u8] = b"scope main;\n\nconst Pair := struct {\n    low: u32;\n    high: u32;\n};\n\nconst pair := fn() -> Pair {\n    return .{ low = 1, high = 2 };\n};\n";
+
+#[test]
+fn r401_literal_struct_item_is_checked_against_its_row_and_missing_where_first_needed() {
+    let mark = "@lang(.literal_struct)";
+    let mistyped = "@lang(.literal_struct) pub const literal_decoy := fn() {};\n";
+    item_error_at_appended_declaration(mark, true, mistyped, "literal_struct", "a `literal_struct` that is no hook");
+    let duplicate = "@lang(.literal_struct) pub const Twin.(.{ _ }) := fn(literal: meta.Literal) -> meta.Code {\n    return meta.storage_literal(Twin, literal);\n};\n\npub const Twin := struct {\n    value: u32;\n};\n";
+    item_error_at_appended_declaration(mark, false, duplicate, "literal_struct", "a second `literal_struct`");
+    missing_item_error_at_first_need(mark, LITERAL_STRUCT_USE, 9, uses_literal_struct, "literal_struct");
 }
