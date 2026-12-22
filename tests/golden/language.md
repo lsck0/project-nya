@@ -3196,6 +3196,176 @@ exit: 65
 stdout:
 ```
 
+### A compile time literal that asserts fails the build
+
+An assert over a literal's text is decided while compiling, so a bad literal fails the build at the assert.
+
+<!-- case: s01_compile_time_literal_bad_digit | requires: R-195, R-121 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const bit := fn($text: String) -> u32 {
+    assert text == "0" or text == "1";
+    if text == "1" {
+        return 1;
+    }
+    return 0;
+};
+
+const main := fn() {
+    let value := bit"2";
+    io.print_line(f"{value}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:6:5
+```
+
+### Build options freeze at the first message
+
+A grant changed after the message loop started is an error at that grant.
+
+<!-- case: s01_build_options_frozen_after_messages | requires: R-260, R-008 | phase: P5 | kind: build -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    for message in build.messages(builder, game) {
+        switch message {
+            case _ {}
+        }
+    }
+    build.grant(builder, "src/main.nl", .{ "std/terminal" });
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const main := fn() {};
+```
+```expected
+command: nya build
+exit: 1
+diagnostics:
+- error build.nl:13:5
+```
+
+### A constructed scope of defaults
+
+Compile time code builds a scope from a struct's fields, and the caller binds it.
+
+<!-- case: s01_scope_make | requires: R-243, R-238 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, iter, meta } := scope "std";
+
+const Settings := struct {
+    width: u32 = 800;
+    height: u32 = 600;
+};
+
+const settings_default := meta.scope_make(meta.fields(Settings) |> iter.map(fn(field) (field.name, field.default)));
+
+const main := fn() {
+    io.print_line(f"{settings_default.width}x{settings_default.height}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 800x600
+```
+
+### A constructed struct keeps the tagged fields
+
+`meta.struct_make` builds a type from a filtered field list, and `meta.soa` from a type.
+
+<!-- case: s01_struct_make | requires: R-170, R-243, R-071 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, iter, meta } := scope "std";
+
+const Bounds := struct { low: u32; high: u32; };
+
+const Settings := struct {
+    #Bounds.{ low = 1, high = 8 }
+    volume: u32 = 4;
+    name: String = "nya";
+};
+
+const RangedSettings := meta.struct_make(
+    meta.fields(Settings) |> iter.filter(fn(field) meta.tag_find(field, Bounds) is .some(_)),
+);
+
+const Bullet := struct { x: f32; y: f32; };
+const Bullets := meta.soa(Bullet);
+
+const main := fn() {
+    let ranged: RangedSettings = .{ volume = 3 };
+    io.print_line(f"{ranged.volume}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 3
+```
+
+### A seeded simulation replays
+
+Two runs of one model on one seed give the same digest.
+
+<!-- case: s01_seeded_replay | requires: R-264, R-224 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const sim := scope "std/sim";
+
+const Counter := struct { count: u32 = 0; };
+
+const counter_add := fn(state: *mut Counter, run: *mut sim.Run) {
+    state.count += 1;
+};
+
+const counter_bounded := fn(state: *mut Counter, run: *mut sim.Run) {
+    if state.count > 100 {
+        run.fail("count past the step count");
+    }
+};
+
+const COUNTER_MODEL: sim.Model(Counter) = .{
+    actions = .{ .{ name = "add", weight = 1, function = counter_add } },
+    faults = .{},
+    checks = .{ .{ name = "bounded", function = counter_bounded } },
+};
+
+#test
+const seeded_run_replays := fn() {
+    for seed in sim.seeds(4) {
+        let options: sim.Options = .{ seed, step_count = 100, heal_steps = 0 };
+        let first := sim.run(COUNTER_MODEL, options);
+        let again := sim.run(COUNTER_MODEL, options);
+        assert first.failures == 0 and first.digest == again.digest;
+    }
+};
+
+const main := fn() {};
+```
+```expected
+command: nya test main.nl
+exit: 0
+```
+
 ## Modules, scopes and packages
 
 ### Scope line on the first line
@@ -6641,6 +6811,283 @@ stderr:
 diagnostics:
 ```
 
+### Interface file beside a source file, below a doc comment
+
+The error spans the `.ni` file from its line 1, not from its scope line.
+
+<!-- case: s02_ni_beside_nl_after_doc_comment | requires: R-086, R-143 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const clock := scope "clock";
+
+const main := fn() {
+    io.print_line(clock.name());
+};
+```
+```nya path=clock.nl
+scope clock;
+
+pub const name := fn() -> String {
+    return "clock";
+};
+```
+```nya path=clock.ni
+//! The clock's interface, written by hand.
+scope clock;
+
+pub const name: fn() -> String;
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error clock.ni:1:1
+```
+
+### Two files of one directory stating one name
+
+`shapes/b.nl` states `scope a;`, so the one diagnostic stands at its stated name.
+
+<!-- case: s02_directory_two_files_one_name | requires: R-021, R-238, R-246, R-142 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const shapes := scope "shapes";
+
+const main := fn() {
+    io.print_line(shapes.a.name());
+};
+```
+```nya path=shapes/a.nl
+scope a;
+
+pub const name := fn() -> String {
+    return "a";
+};
+```
+```nya path=shapes/b.nl
+scope a;
+
+pub const name := fn() -> String {
+    return "b";
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error shapes/b.nl:1:7
+```
+
+### Reserved name before a second extension
+
+`con.backup.nl` is refused on every host, though no import reaches it.
+
+<!-- case: s02_file_name_reserved_with_two_extensions | requires: R-306, R-024 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("never built");
+};
+```
+```nya path=con.backup.nl
+//! An old copy kept beside the program.
+scope main;
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### Uppercase file name no import reaches
+
+The file rules hold for every file of the project, imported or not.
+
+<!-- case: s02_file_name_uppercase_unreached | requires: R-306, R-024 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("never built");
+};
+```
+```nya path=Notes.nl
+scope Notes;
+
+pub const text := fn() -> String {
+    return "notes";
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### Parameterised scope imported without its call
+
+`scope "pool"` is the function from parameters to a scope, so it holds no `worker_count`.
+
+<!-- case: s02_scope_parameters_without_call | requires: R-238, R-229 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const pool := scope "pool";
+
+const main := fn() {
+    io.print_line("unreachable");
+    let count := pool.worker_count();
+};
+```
+```nya path=pool.nl
+scope pool(workers_max: u64 = 8) requires workers_max > 0;
+
+pub const worker_count := fn() -> u64 {
+    return workers_max;
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### A test selected by its path-derived symbol
+
+A symbol keeps the file's path with `.` for `/`, so `-only` with it runs the failing test of `lib/checks.nl`.
+
+<!-- case: s02_symbol_keeps_file_path | requires: R-025, R-009, R-001 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const checks := scope "lib/checks";
+
+#test
+const double_of_two := fn() {
+    assert checks.double(2) == 4;
+};
+
+const main := fn() {
+    io.print_line("main");
+};
+```
+```nya path=lib/checks.nl
+scope checks;
+
+pub const double := fn(value: u32) -> u32 {
+    return value * 2;
+};
+
+#test
+const double_is_wrong_on_purpose := fn() {
+    assert double(4) == 9;
+};
+```
+```expected
+command: nya test main.nl -only 'lib.checks.double_is_wrong_on_purpose() -> void'
+exit: 1
+```
+
+### Import used only for a shape default
+
+`rex.greeting()` comes from the default `shapes.Named` supplies, which is the import's only use.
+
+<!-- case: s02_import_used_for_shape_default | requires: R-124, R-223, R-222, R-281 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const shapes := scope "shapes";
+
+const Dog := struct {
+    call: String;
+};
+
+const Dog.name := fn(dog: *Dog) -> String {
+    return dog.call;
+};
+
+const main := fn() {
+    let rex: Dog = .{ call = "rex" };
+    io.print_line(rex.greeting());
+};
+```
+```nya path=shapes.nl
+scope shapes;
+
+pub const Named := struct {};
+
+pub const Named.name: fn(item: *Self) -> String;
+
+pub const Named.greeting := fn(item: *Self) -> String {
+    return f"hello, {item.name()}";
+};
+```
+```expected
+exit: 0
+stdout:
+| hello, rex
+stderr:
+diagnostics:
+```
+
+### Precedence group named through the importer's binding
+
+The group of `groups.nl` is named as `ops.combine`, through the constant that binds the scope.
+
+<!-- case: s02_precedence_group_through_binding | requires: R-124, R-269, R-192, R-238, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const ops := scope "groups";
+
+@precedence(ops.combine)
+const (_ <&> _) := fn(left: u32, right: u32) -> u32 {
+    return left * 10 + right;
+};
+
+const main := fn() {
+    let joined: u32 = 1 + 2 <&> 3;
+    io.print_line(f"joined: {joined}");
+};
+```
+```nya path=groups.nl
+scope groups;
+
+const meta := scope "std/meta";
+
+pub const PRECEDENCE := meta.precedence_groups(.{
+    .combine = .{ lower_than = .{ .add }, higher_than = .{ .compare } },
+});
+```
+```expected
+exit: 0
+stdout:
+| joined: 33
+stderr:
+diagnostics:
+```
+
 ## Declarations and blocks
 
 ### Every kind of declaration ends in a semicolon
@@ -8408,6 +8855,178 @@ stdout:
 stderr:
 diagnostics:
 - error main.nl:7:9
+```
+
+### A semicolon after a block statement is an error
+
+A labelled block standing as a statement ends at its brace, so the `;` after it begins nothing.
+
+<!-- case: s03_semicolon_after_block_statement | requires: R-027, R-284 | phase: P1a | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    block:once {
+        io.print_line("inside");
+    };
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:8:6
+```
+
+### A with block takes no semicolon
+
+`with` swaps the file table for one block, and the next statement follows its closing brace.
+
+<!-- case: s03_with_block_without_semicolon | requires: R-027, R-224, R-264, R-200, R-113 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const sim := scope "std/sim";
+
+const main := fn() {
+    let mut simulated := sim.platform(.{ seed = 7 });
+    with context.files = &mut simulated.files {
+        io.print_line("inside");
+    }
+    io.print_line("after");
+};
+```
+```expected
+exit: 0
+stdout:
+| inside
+| after
+stderr:
+diagnostics:
+```
+
+### A mut capture of a read-only local is an error
+
+The local is a plain `let`, so the block may not list it as `mut`.
+
+<!-- case: s03_capture_block_mut_of_read_only_local | requires: R-066, R-047, R-113, R-053, R-116 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let total: u32 = 0;
+    [mut total] {
+        total += 1;
+    }
+    io.print_line("done");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:10
+```
+
+### A labelled break leaves through a capture block
+
+A capture block is no function, so `break search` inside it leaves the enclosing labelled block.
+
+<!-- case: s03_capture_block_break_enclosing_labelled_block | requires: R-066, R-284, R-275, R-116 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let limit: u32 = 3;
+    block:search {
+        [limit] {
+            if limit > 2 {
+                break search;
+            }
+        }
+        io.print_line("not reached");
+    }
+    io.print_line("left");
+};
+```
+```expected
+exit: 0
+stdout:
+| left
+stderr:
+diagnostics:
+```
+
+### An asm block without out operands has the value void
+
+The block's value is its out operands, so with none it is `void` and stands as the arm's value beside `.{}`.
+
+<!-- case: s03_asm_block_without_out_is_void | requires: R-241, R-213, R-061, R-050, R-197 | phase: P8 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const build := scope "std/build";
+
+const fence := fn() -> void {
+    return switch build.target.arch {
+        case .x86_64 {
+            asm(.x86_64)[clobber memory] { "mfence" }
+        }
+        case _ {
+            .{}
+        }
+    };
+};
+
+const main := fn() {
+    fence();
+};
+```
+```expected
+exit: 0
+stdout:
+stderr:
+diagnostics:
+```
+
+### An f-string hole holds a struct literal
+
+The hole ends at the brace that balances its own, so the literal's braces stay inside it.
+
+<!-- case: s03_f_string_hole_balances_braces | requires: R-281, R-102, R-116, R-258 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Pair := struct {
+    left: u32;
+    right: u32;
+};
+
+const total_of := fn(pair: Pair) -> u32 {
+    return pair.left + pair.right;
+};
+
+const main := fn() {
+    io.print_line(f"total {total_of(.{ left = 2, right = 3 })}");
+};
+```
+```expected
+exit: 0
+stdout:
+| total 5
+stderr:
+diagnostics:
 ```
 
 ## Values and types
@@ -11012,7 +11631,7 @@ diagnostics:
 
 A count of `32` in one lane of a `u32x4` shift traps with kind `shift`.
 
-<!-- case: s04_r045_vector_shift_traps | requires: R-045, R-116, R-121 | phase: P3 | kind: run -->
+<!-- case: s04_r045_vector_shift_traps | requires: R-045, R-116, R-121 | phase: P5 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -14923,6 +15542,112 @@ stderr:
 diagnostics:
 ```
 
+<!-- case: s04_r239_tile_packs_into_u8 | requires: R-239, R-330, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Tile := struct {
+    visible: b1;
+    solid: b1;
+    selected: b1;
+    height: u8;
+};
+
+const main := fn() {
+    assert meta.size_of(Tile) == 2;
+    io.print_line("ok");
+};
+```
+```expected
+exit: 0
+stdout:
+| ok
+stderr:
+diagnostics:
+```
+
+<!-- case: s04_r042_close_default_tolerances | requires: R-042, R-063, R-101, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const math := scope "std/math";
+
+const main := fn() {
+    let a: f64 = 0.1;
+    let b: f64 = 0.2;
+    assert math.close(a + b, 0.3);
+    let far: f64 = 1e-14;
+    assert not math.close(far, 0.0);
+    let single: f32 = 1.0;
+    assert math.close(single, 1.0000001);
+    io.print_line("ok");
+};
+```
+```expected
+exit: 0
+stdout:
+| ok
+stderr:
+diagnostics:
+```
+
+<!-- case: s04_r042_mul_add_fast_exact_inputs | requires: R-042, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const math := scope "std/math";
+
+const main := fn() {
+    let a: f64 = 2.0;
+    let b: f64 = 3.0;
+    let c: f64 = 1.0;
+    assert math.mul_add_fast(a, b, c) == 7.0;
+    assert math.fma(a, b, c) == 7.0;
+    io.print_line("ok");
+};
+```
+```expected
+exit: 0
+stdout:
+| ok
+stderr:
+diagnostics:
+```
+
+<!-- case: s04_r004_literal_trailing_comma | requires: R-004, R-102, R-275 | phase: P3 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const main := fn() {
+    let point: Point = .{
+        x = 1,
+        y = 2,
+    };
+    if point.x + point.y == 3 {
+        io.print_line("3");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 3
+stderr:
+diagnostics:
+```
+
 ## The core written as library
 
 ### A program's own Validated propagates like Result
@@ -17802,8 +18527,9 @@ const damage_subtracts := fn() {
 const main := fn() {};
 ```
 ```expected
-command: nya test main.nl
+command: nya test main.nl -format json
 exit: 0
+stdout:
 ```
 
 ### A failing test fails nya test
@@ -17893,6 +18619,232 @@ const main := fn() {};
 exit: 1
 diagnostics:
 - error main.nl:3:7
+```
+
+<!-- case: s05_result_bang_shorthand_absent_error | requires: R-035 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const parse := fn(digits: String) -> u32 ! union { empty; } {
+    return 0;
+};
+
+const main := fn() {
+    io.print_line(f"{parse("1").or(0)}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+<!-- case: s05_range_char_exclusive_error | requires: R-236, R-108 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    for letter in 'a'..'e' {
+        io.print_line(f"{letter}");
+    }
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+<!-- case: s05_range_index_float_error | requires: R-236, R-278 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let values: u32[4] = .{ 1, 2, 3, 4 };
+    let low: f32 = 0.0;
+    let high: f32 = 2.0;
+    let part := values[low..high];
+    io.print_line(f"{part.count}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+<!-- case: s05_range_bounds_random_within | requires: R-236, R-372 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const random := scope "std/random";
+
+const main := fn() {
+    let low: u32 = 4;
+    let high: u32 = 12;
+    let roll := random.within(low..=high);
+    if roll >= low and roll <= high {
+        io.print_line("in range");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| in range
+stderr:
+diagnostics:
+```
+
+<!-- case: s05_from_residual_generic_in_residual | requires: R-236, R-036, R-223 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Described := struct {};
+const Described.text: fn(item: Self) -> String;
+
+const Missing := struct {};
+
+const Missing.text := fn(missing: Missing) -> String {
+    return "missing";
+};
+
+const Lookup := union(T: type) {
+    @implicit found: T;
+    absent: Missing;
+};
+
+const Lookup.(_!) := fn(lookup: Lookup($T)) -> Branch(T, Missing) {
+    return switch lookup {
+        case .found(value) { .proceed(value) }
+        case .absent(missing) { .stop(missing) }
+    };
+};
+
+const Checked := union(T: type) {
+    @implicit valid: T;
+    invalid: String;
+};
+
+const Checked.from_residual := fn(residual: $R) -> Checked($T)
+requires R: Described
+{
+    return .invalid(residual.text());
+};
+
+const price := fn(key: u32) -> Lookup(u32) {
+    if key == 7 {
+        return .absent(.{});
+    }
+    return key * 10;
+};
+
+const total := fn(key: u32) -> Checked(u32) {
+    return price(key)! + 1;
+};
+
+const show := fn(checked: Checked(u32)) {
+    switch checked {
+        case .valid(value) { io.print_line(f"valid {value}"); }
+        case .invalid(reason) { io.print_line(f"invalid: {reason}"); }
+    }
+};
+
+const main := fn() {
+    show(total(3));
+    show(total(7));
+};
+```
+```expected
+exit: 0
+stdout:
+| valid 31
+| invalid: missing
+stderr:
+diagnostics:
+```
+
+<!-- case: s05_error_union_inferred_payload_conflict_error | requires: R-253 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const reading := fn(text: String) -> Result(u32, _) {
+    if text.count == 0 {
+        return .error(.bad(text.count));
+    }
+    if text.count > 9 {
+        return .error(.bad("too long"));
+    }
+    return 1;
+};
+
+const main := fn() {
+    io.print_line(f"{reading("7").or(0)}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+<!-- case: s05_error_union_inferred_on_cycle_error | requires: R-253, R-054, R-067 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const countdown := fn(steps: u32) -> Result(u32, _)
+limit depth 16
+{
+    if steps > 10 {
+        return .error(.too_many);
+    }
+    if steps == 0 {
+        return 0;
+    }
+    return countdown(steps - 1)! + 1;
+};
+
+const main := fn() {
+    io.print_line(f"{countdown(3).or(0)}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+<!-- case: s05_error_union_inferred_in_generic_argument_error | requires: R-253 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let held: ?Result(u32, _) = .none;
+    switch held {
+        case .some(_) { io.print_line("held"); }
+        case .none { io.print_line("empty"); }
+    }
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
 ```
 
 ## Structs, shapes and distinct types
@@ -21681,7 +22633,7 @@ diagnostics:
 
 ### A free operator over the base is not inherited
 
-`Sale` inherits what is attached to `Price`, never the free `(_ * _)` taking an `s64` and a `Price`.
+`Sale` inherits `Price`'s attached operators, never a free `(_ * _)` over `s64` and `Price`.
 
 <!-- case: s06_distinct_free_operator_not_inherited_error | requires: R-033, R-192, R-044 | phase: P2 | kind: error -->
 ```nya path=main.nl
@@ -22338,6 +23290,405 @@ const main := fn() {
 exit: 0
 stdout:
 | winner 95 in 72s, 1 with that result
+stderr:
+diagnostics:
+```
+
+### A run time float converts into the total order
+
+`Ordered.total(f32)` is a `pub distinct`, so a program converts a run time `f32` into it, and `-0.0` and `0.0` differ.
+
+<!-- case: s06_ordered_total_float_run_time_conversion | requires: R-223, R-033, R-044 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Total := Ordered.total(f32);
+
+const ordered := fn(value: f32) -> Total {
+    return Total.(value);
+};
+
+const main := fn() {
+    let negative := ordered(-0.0);
+    let positive := ordered(0.0);
+    let again := ordered(0.0);
+    io.print_line(f"{negative == positive} {positive == again}");
+};
+```
+```expected
+exit: 0
+stdout:
+| false true
+stderr:
+diagnostics:
+```
+
+### A forward declared attachment on a struct meets a shape
+
+`Crate.weight` names `Crate`, not `Self`, so it is a forward declaration; defined below, it makes `Crate` meet `Weighted`.
+
+<!-- case: s06_shape_forward_declared_attachment_meets | requires: R-223, R-256, R-102 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const Crate.weight: fn(crate: *Crate) -> u32;
+
+const io := scope "std/io";
+
+const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+
+const Crate := struct {
+    mass: u32;
+};
+
+const Crate.weight := fn(crate: *Crate) -> u32 {
+    return crate.mass;
+};
+
+const total_weight := fn(items: Slice(*$T)) -> u32
+requires T: Weighted
+{
+    let mut total: u32 = 0;
+    for item in items {
+        total += item.weight();
+    }
+    return total;
+};
+
+const main := fn() {
+    let load: Crate[2] = .{ .{ mass = 30 }, .{ mass = 12 } };
+    io.print_line(f"total weight: {total_weight(load[..])}");
+};
+```
+```expected
+exit: 0
+stdout:
+| total weight: 42
+stderr:
+diagnostics:
+```
+
+### The subject's own scope's default comes first
+
+Two shapes default `describe`; for a library type the library's shape wins, for the program's type the program's.
+
+<!-- case: s06_shape_default_step_order | requires: R-223, R-084, R-102 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const geo := scope "lib/geo";
+
+const Named := struct {};
+const Named.side_of: fn(item: *Self) -> u32;
+const Named.describe := fn(item: *Self) -> String {
+    return "main";
+};
+
+const Tile := struct {
+    width: u32;
+};
+const Tile.side_of := fn(tile: *Tile) -> u32 {
+    return tile.width;
+};
+
+const label := fn(item: *$T) -> String
+requires T: geo.Shaped + Named
+{
+    return item.describe();
+};
+
+const main := fn() {
+    let box := geo.box_make(3);
+    let tile: Tile = .{ width = 4 };
+    io.print_line(f"{label(&box)} {label(&tile)}");
+};
+```
+```nya path=lib/geo.nl
+scope geo;
+
+pub const Shaped := struct {};
+pub const Shaped.side_of: fn(item: *Self) -> u32;
+pub const Shaped.describe := fn(item: *Self) -> String {
+    return "geo";
+};
+
+pub const Box := struct {
+    side: u32;
+};
+pub const Box.side_of := fn(box: *Box) -> u32 {
+    return box.side;
+};
+
+pub const box_make := fn(side: u32) -> Box {
+    return .{ side = side };
+};
+```
+```expected
+exit: 0
+stdout:
+| geo main
+stderr:
+diagnostics:
+```
+
+### A generic residual requirement met by two overloads
+
+`?` hands `void` and `!` hands the error union; `Outcome` meets `fn(residual: $R) -> Self` with one overload for each.
+
+<!-- case: s06_shape_residual_requirement_overloads | requires: R-223, R-036, R-186, R-236, R-211 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Recovering := struct {};
+const Recovering.from_residual: fn(residual: $R) -> Self;
+const Recovering.from_count: fn(count: u32) -> Self;
+
+const Outcome := union {
+    count: u32;
+    missing;
+    failed;
+};
+
+const Outcome.from_count := fn(count: u32) -> Outcome {
+    return .count(count);
+};
+
+const Outcome.from_residual := fn(residual: void) -> Outcome {
+    return .missing;
+};
+
+const Outcome.from_residual := fn(residual: union { empty; }) -> Outcome {
+    return .failed;
+};
+
+const average := fn(first: ?u32, second: Result(u32, union { empty; })) -> $T
+requires T: Recovering
+{
+    let left := first?;
+    let right := second!;
+    return T.from_count((left + right) / 2);
+};
+
+const main := fn() {
+    let good: Outcome = average(10, 4);
+    let absent: Outcome = average(.none, 4);
+    let broken: Outcome = average(10, .error(.empty));
+    let seven: Outcome = .count(7);
+    let missing: Outcome = .missing;
+    let failed: Outcome = .failed;
+    io.print_line(f"{good == seven} {absent == missing} {broken == failed}");
+};
+```
+```expected
+exit: 0
+stdout:
+| true true true
+stderr:
+diagnostics:
+```
+
+### Induced Formattable writes a b8 field as true or false
+
+A `b8` part prints in the debug form as it does with no options.
+
+<!-- case: s06_induced_formattable_b8_field | requires: R-237, R-209, R-102 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Door := struct {
+    open: b8;
+    floor: u32;
+};
+
+const main := fn() {
+    let door: Door = .{ open = true, floor = 2 };
+    io.print_line(f"{door:?}");
+};
+```
+```expected
+exit: 0
+stdout:
+| Door.{ open = true, floor = 2 }
+stderr:
+diagnostics:
+```
+
+### An f16 vector is not Addable
+
+`f16` vectors have no arithmetic, so passing one to a body requiring `Addable` fails at the call.
+
+<!-- case: s06_addable_f16_vector_error | requires: R-223, R-045, R-199 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const net := fn(gain: $T, extra: T, loss: T) -> T
+requires T: Addable
+{
+    return gain + extra - loss;
+};
+
+const blend := fn(base: f16x4, extra: f16x4) -> f16x4 {
+    return net(base, extra, extra);
+};
+
+const main := fn() {
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:10:12
+```
+
+### Induced hash agrees with induced equality over padding and b1 bits
+
+Two equal values of a struct with packed `b1` fields and padding hash equal through `hash.of`.
+
+<!-- case: s06_induced_hash_walks_parts | requires: R-237, R-226, R-239, R-102 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const hash := scope "std/hash";
+
+const Flags := struct {
+    visible: b1;
+    solid: b1;
+    level: u8;
+    weight: u32;
+};
+
+const flags_make := fn(level: u8) -> Flags {
+    return .{ visible = true, solid = false, level = level, weight = 70 };
+};
+
+const main := fn() {
+    let built: Flags = .{ visible = true, solid = false, level = 3, weight = 70 };
+    let made := flags_make(3);
+    io.print_line(f"{built == made} {hash.of(built) == hash.of(made)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| true true
+stderr:
+diagnostics:
+```
+
+### A `$` member parameter misses a plain requirement at run time
+
+`Boxed.map` takes `$transform` where `Mappable` requires a plain one, so a run time call through the shape errors at that call.
+
+<!-- case: s06_constructor_shape_dollar_misses_plain_error | requires: R-373, R-374, R-143, R-102 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Mappable := struct {};
+const Mappable.map: fn(value: Self($A), transform: fn(item: A) -> $B) -> Self(B);
+
+const Boxed := struct(T: type) {
+    item: T;
+};
+const Boxed.map := fn(value: Boxed($A), $transform: fn(item: A) -> $B) -> Boxed(B) {
+    return .{ item = transform(value.item) };
+};
+
+const bump := fn(value: $M(u32)) -> M(u32)
+requires M: Mappable
+{
+    return value.map(fn(item) item + 1);
+};
+
+const main := fn() {
+    let start: Boxed(u32) = .{ item = 41 };
+    let next := bump(start);
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:21:17
+```
+
+### A generic function cannot pass to a plain parameter
+
+A generic function is no run time value, so passing it to a plain function-typed parameter is a compile error.
+
+<!-- case: s06_generic_function_to_plain_parameter_error | requires: R-373, R-053 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const twice := fn(value: $T) -> T
+requires T: Numeric
+{
+    return value + value;
+};
+
+const apply := fn(value: u32, transform: fn(item: u32) -> u32) -> u32 {
+    return transform(value);
+};
+
+const main := fn() {
+    let result := apply(21, twice);
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:14:29
+```
+
+### `$A` binds the first type parameter past a value parameter
+
+`Tally(3, u32)` binds `M` to `Tally(3, _)` and `A` to `u32`, so the shape maps the payload and keeps the count.
+
+<!-- case: s06_constructor_shape_first_type_parameter | requires: R-373, R-374, R-051, R-102 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Mappable := struct {};
+const Mappable.map: fn(value: Self($A), $transform: fn(item: A) -> $B) -> Self(B);
+
+const Tally := struct(count: u64, T: type) {
+    item: T;
+};
+const Tally.map := fn(value: Tally($count, $A), $transform: fn(item: A) -> $B) -> Tally(count, B) {
+    return .{ item = transform(value.item) };
+};
+
+const bump := fn(value: $M(u32)) -> M(u32)
+requires M: Mappable
+{
+    return value.map(fn(item) item + 1);
+};
+
+const main := fn() {
+    let start: Tally(3, u32) = .{ item = 41 };
+    let next := bump(start);
+    io.print_line(f"{next.item}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 42
 stderr:
 diagnostics:
 ```
@@ -25256,6 +26607,56 @@ stdout:
 diagnostics:
 ```
 
+### A variable clause is checked on its initializer
+
+The start value 120 breaks `health <= HEALTH_MAX` before any assignment.
+
+<!-- case: s07_variable_clause_checked_on_initializer | requires: R-240, R-121 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const HEALTH_MAX: u32 = 100;
+
+const health_start := fn() -> u32 {
+    return 120;
+};
+
+const main := fn() {
+    io.print_line("before");
+    let mut health: u32 = health_start() requires health <= HEALTH_MAX;
+    health -= 30;
+    io.print_line(f"health {health}");
+};
+```
+```expected
+exit: 101
+stdout:
+| before
+diagnostics:
+```
+
+### A property test rejecting most draws fails
+
+`value % 1000 == 999` is no range, so draws are rejected, and a rejected share past 50 percent fails the test.
+
+<!-- case: s07_property_rejected_share_over_half_fails | requires: R-240, R-154, R-166 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const Tail := distinct u32 requires value % 1000 == 999;
+
+#test(.{ cases = 200, seed = 7 })
+const tails_end_in_999 := fn(tail: Tail) {
+    assert u32.(tail) % 1000 == 999;
+};
+```
+```expected
+command: nya test main.nl
+exit: 1
+```
+
 ## Sharing between threads
 
 ### The section's tour: two workers fill disjoint halves and count into one mutex
@@ -25624,7 +27025,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:7:28
+- error main.nl:7:28 `squares` must be `let mut`
 ```
 
 ### Keeping the locked pointer past the literal passes the checker
@@ -26135,6 +27536,50 @@ const self_lock_is_a_deadlock := fn() -> Result(void, error.Error) {
 ```expected
 command: nya test main.nl
 exit: 1
+```
+
+### atomic.fence takes relaxed and orders nothing
+
+A relaxed fence is legal, as in C++20, and has no effect.
+
+<!-- case: s08_atomic_fence_relaxed | requires: R-333, R-202 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ atomic, io } := scope "std";
+
+const main := fn() {
+    atomic.fence(.relaxed);
+    io.print_line("fenced");
+};
+```
+```expected
+exit: 0
+stdout:
+| fenced
+stderr:
+diagnostics:
+```
+
+### split_at_mut past the count traps with kind bounds
+
+An index past the slice's count fails the bound as slicing does.
+
+<!-- case: s08_split_at_mut_past_count_traps | requires: R-235, R-121 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ slice } := scope "std";
+
+const main := fn() {
+    let mut cells: u64[8] = .{};
+    let (low, high) := slice.split_at_mut(cells[..], 9);
+    low[0] = high.count;
+};
+```
+```expected
+exit: 101
+stdout:
 ```
 
 ## Inline assembly
@@ -26783,7 +28228,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:9:67
+- error main.nl:9:68
 ```
 
 ### Unknown x86_64 mnemonic
@@ -26813,7 +28258,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:8:64
+- error main.nl:8:65
 ```
 
 ### Unknown mnemonic in another architecture's arm
@@ -26847,7 +28292,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:9:77
+- error main.nl:9:78
 ```
 
 ### riscv64 mnemonic in an aarch64 block
@@ -26881,7 +28326,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:9:77
+- error main.nl:9:78
 ```
 
 ### Unknown register in an out operand
@@ -26986,7 +28431,7 @@ diagnostics:
 
 ### Unknown system register in the text
 
-A register named inside the text is checked too: `cntvct_el9` does not exist.
+A register named inside the text is checked too: `cntvct_el9` does not exist, and the error points at it.
 
 <!-- case: s09_unknown_system_register_in_text_error | requires: R-241, R-197 | phase: P8 | kind: error -->
 ```nya path=main.nl
@@ -27011,7 +28456,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:8:53
+- error main.nl:8:62
 ```
 
 ### Two bad blocks give two errors
@@ -27047,8 +28492,8 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:9:44
-- error main.nl:12:45
+- error main.nl:9:45
+- error main.nl:12:50
 ```
 
 ### asm(.wasm64) is an error on wasm64-web
@@ -27113,6 +28558,33 @@ stdout:
 stderr:
 diagnostics:
 - error main.nl:9:17
+```
+
+### asm(.wasm64) is an error on the host target too
+
+The rule names no target, so checking for the host rejects a `.wasm64` block as building for `wasm64-web` does.
+
+<!-- case: s09_wasm64_block_error_on_host | requires: R-241 | phase: P8 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const fence := fn() {
+    asm(.wasm64)[clobber memory] { "nop" };
+};
+
+const main := fn() {
+    fence();
+    io.print_line("fenced");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:6:9
 ```
 
 ## Names and declarations
@@ -29121,6 +30593,291 @@ diagnostics:
 - error main.nl:8:9
 ```
 
+### A body-level let naming a parameter
+
+A parameter belongs to the body's block, so a `let` of its name at the body's top level binds one name twice.
+
+<!-- case: s10_body_let_shadows_parameter_error | requires: R-210 | phase: P1a | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const doubled := fn(count: u32) -> u32 {
+    let count: u32 = 7;
+    return count;
+};
+
+const main := fn() {
+    switch doubled(3) == 7 {
+        case true { io.print_line("seven"); }
+        case false {}
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:6:9
+```
+
+### A nested function's parameter may reuse an outer local's name
+
+A function in a body never sees the body's locals, so its parameter may take the name of an outer `let mut`.
+
+<!-- case: s10_nested_function_parameter_reuses_local_run | requires: R-210 | phase: P1a | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let mut count: u32 = 1;
+    const twice := fn(count: u32) -> u32 {
+        return count * 2;
+    };
+    count = twice(5);
+    switch count == 10 {
+        case true { io.print_line("count: 10"); }
+        case false { io.print_line("count: wrong"); }
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| count: 10
+stderr:
+diagnostics:
+```
+
+### Two const _ with different keys
+
+Two unnamed declarations tagged with different key values stand in one scope.
+
+<!-- case: s10_const_underscore_tagged_run | requires: R-210, R-064, R-175 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Command := struct {
+    #tag.Key
+    name: String;
+};
+
+#Command.{ name = "first" }
+const _ := fn() {
+    io.print_line("first");
+};
+
+#Command.{ name = "second" }
+const _ := fn() {
+    io.print_line("second");
+};
+
+const COMMANDS := meta.tagged(Command);
+
+const main := fn() {
+    unroll for command in COMMANDS {
+        if command.tag.name == "second" {
+            command.target();
+        }
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| second
+stderr:
+diagnostics:
+```
+
+### A header line below an import
+
+An import is a constant with a value, so a forward declaration after it stands after the first definition.
+
+<!-- case: s10_forward_after_import_error | requires: R-256, R-210, R-021 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main: fn();
+
+const main := fn() {
+    io.print_line("late header");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:5:7
+```
+
+### A definition whose type differs from its header line
+
+The one diagnostic is the unmatched definition, naming the header line as the closest; the header line is not reported again.
+
+<!-- case: s10_header_type_mismatch_one_error | requires: R-256, R-142, R-186 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const scale: fn(value: u32) -> u32;
+
+const io := scope "std/io";
+
+const scale := fn(value: s64) -> s64 {
+    return value * 3;
+};
+
+const main := fn() {
+    let signed: s64 = -5;
+    switch scale(signed) == -15 {
+        case true { io.print_line("minus fifteen"); }
+        case false {}
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:7
+```
+
+### A default in a header line
+
+A forward declaration is a function type, which carries no default, so `= 2` there is a compile error at the `=`.
+
+<!-- case: s10_header_default_error | requires: R-256, R-063 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const greet: fn(times: u32 = 2);
+const main: fn();
+
+const io := scope "std/io";
+
+const greet := fn(times: u32 = 2) {
+    switch times == 2 {
+        case true { io.print_line("twice"); }
+        case false {}
+    }
+};
+
+const main := fn() {
+    greet();
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:3:28
+```
+
+### Clauses stay with the definition
+
+The header lines are bare function types, and the definitions carry the `requires` and `limit` clauses.
+
+<!-- case: s10_header_clauses_on_definition_run | requires: R-256, R-240, R-054, R-209, R-281 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const halve: fn(value: u32) -> u32;
+const countdown: fn(start: u32) -> u32;
+const main: fn();
+
+const io := scope "std/io";
+
+const halve := fn(value: u32) -> u32
+requires value > 0
+{
+    return value / 2;
+};
+
+const countdown := fn(start: u32) -> u32
+limit depth 8
+{
+    switch start == 0 {
+        case true { return 0; }
+        case false {}
+    }
+    return countdown(start - 1);
+};
+
+const main := fn() {
+    io.print_line(f"{halve(8)} {countdown(3)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 4 0
+stderr:
+diagnostics:
+```
+
+### The section's main header line
+
+`main` declared ahead as returning `Result(void, error.Error)` reaches its end, which returns the success wrap.
+
+<!-- case: s10_header_main_result_run | requires: R-256, R-035, R-120, R-253, R-242 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const main: fn() -> Result(void, error.Error);
+
+const io := scope "std/io";
+const error := scope "std/error";
+
+const main := fn() -> Result(void, error.Error) {
+    io.print_line("header main");
+};
+```
+```expected
+exit: 0
+stdout:
+| header main
+stderr:
+diagnostics:
+```
+
+### A body constant cannot read a run-time local
+
+A `const` is evaluated at compile time, so initializing one from a `let` is a compile error at the local's name.
+
+<!-- case: s10_body_const_reads_local_error | requires: R-210, R-070 | phase: P3 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let count: u32 = 3;
+    const COPY: u32 = count;
+    switch COPY == 3 {
+        case true { io.print_line("three"); }
+        case false {}
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:23
+```
+
 ## Functions
 
 ### Named function at file scope
@@ -30631,10 +32388,6 @@ const main := fn() {
 ```expected
 command: nya fix main.nl
 exit: 1
-stdout:
-stderr:
-diagnostics:
-- error main.nl:9:12
 ```
 
 ### unreachable traps with its message
@@ -31885,7 +33638,7 @@ diagnostics:
 
 ### Capture by value
 A literal captures only what its list names, by value.
-<!-- case: s11_capture_by_value | requires: R-053 | phase: P6 | kind: run -->
+<!-- case: s11_capture_by_value | requires: R-053, R-281 | phase: P5 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -33991,6 +35744,186 @@ stdout:
 | restock stopped
 | full at 3
 | first count 1
+stderr:
+```
+
+### meta.caller at an implicit conversion's wrap site
+A declared conversion's `meta.caller()` default is the wrap site, the argument or the initializer.
+<!-- case: s11_caller_at_implicit_conversion_site | requires: R-063, R-279, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Kelvin := distinct s32;
+
+const Reading := struct {
+    celsius: s32;
+    site: meta.Location;
+};
+
+@implicit
+const reading_from_kelvin := fn(value: Kelvin, site: meta.Location = meta.caller()) -> Reading {
+    return .{ celsius = s32.(value) - 273, site };
+};
+
+const report := fn(reading: Reading) {
+    io.print_line(f"{reading.celsius} from line {reading.site.line}");
+};
+
+const main := fn() {
+    let room := Kelvin.(300);
+    report(room);
+    let cold: Reading = Kelvin.(263);
+    report(cold);
+};
+```
+```expected
+exit: 0
+stdout:
+| 27 from line 24
+| -10 from line 25
+stderr:
+```
+
+### meta.caller inside a macro's expansion
+Inside a macro's expansion `meta.caller()` is the macro's call.
+<!-- case: s11_caller_inside_macro_expansion | requires: R-063, R-255, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const warn := fn(message: String, site: meta.Location = meta.caller()) {
+    io.print_line(f"line {site.line}: {message}");
+};
+
+const warn_twice := fn(message: meta.Expression) -> meta.Code {
+    return quote {
+        warn($message);
+        warn($message);
+    };
+};
+
+const main := fn() {
+    warn_twice("low fuel");
+};
+```
+```expected
+exit: 0
+stdout:
+| line 18: low fuel
+| line 18: low fuel
+stderr:
+```
+
+### tail to an interrupt entry
+An `@interrupt` callee has another convention, so `tail` cannot take the frame.
+<!-- case: s11_tail_interrupt_callee | requires: R-390, R-180, R-241 | phase: P8 | kind: command -->
+```nya path=main.nl
+scope main;
+
+@naked
+@interrupt
+const timer_tick := fn() {
+    asm(.x86_64)[clobber memory] { "iretq" };
+};
+
+const timer_forward := fn() {
+    return tail timer_tick();
+};
+
+const main := fn() {
+    timer_forward();
+};
+```
+```expected
+command: nya build main.nl -target x86_64-linux
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:10:12
+```
+
+### Mutual recursion warns per function
+Each function on a cycle without a `limit` clause gets its own warning at its call into the cycle.
+<!-- case: s11_mutual_recursion_warns_each_function | requires: R-054, R-067, R-144, R-281 | phase: P9 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const ping := fn(count: u64) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    return 1 + pong(count - 1);
+};
+
+const pong := fn(count: u64) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    return 1 + ping(count - 1);
+};
+
+const main := fn() {
+    io.print_line(f"{ping(4)}");
+};
+```
+```expected
+exit: 0
+stdout:
+stderr:
+diagnostics:
+- warning main.nl:9:16
+- warning main.nl:16:16
+```
+
+### Type constructor nesting past the default depth
+Instantiation nests at most 64 deep without a `limit depth` clause.
+<!-- case: s11_type_constructor_nesting_past_default_depth | requires: R-311, R-067 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Nested := struct(T: type) {
+    inner: ?*Nested(T[2]);
+};
+
+const main := fn() {
+    let root: Nested(u8) = .{ inner = .none };
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### noreturn has size 0
+`noreturn` is the empty type of size 0, and a slice of it is always empty.
+<!-- case: s11_noreturn_size_zero | requires: R-060, R-225, R-281 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const main := fn() {
+    let nothing: noreturn[0] = .{};
+    let view: Slice(*noreturn) = nothing[..];
+    io.print_line(f"{meta.size_of(noreturn)} {meta.type_info(noreturn).size} {view.count}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 0 0 0
 stderr:
 ```
 
@@ -37431,6 +39364,201 @@ stdout:
 | 7
 | 9
 stderr:
+```
+
+### Reading an unwritten arena slot traps
+
+A slot from `push_uninitialized` that was never written traps with kind `uninitialized` when read.
+
+<!-- case: s12_uninitialized_slot_read_traps | requires: R-277, R-328, R-188, R-121 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer memory.destroy();
+    let slots := memory.push_uninitialized(u64, 4)!;
+    slots[0] = 7;
+    let first := slots[0];
+    let second := slots[1];
+    if first == 7 and second == 0 {
+        io.print_line("never");
+    }
+};
+```
+```expected
+exit: 101
+stdout:
+stderr:
+| trap: uninitialized at main.nl:13:24
+```
+
+### A dynamic array keeps the allocator of its first growth
+
+Pushes under a tiny arena still grow from the arena that was `context.allocator` at the first growth.
+
+<!-- case: s12_dynamic_array_keeps_first_allocator | requires: R-277, R-200, R-188, R-035 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut wide := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer wide.destroy();
+    let mut tiny := arena.Arena.create(.{ capacity_bytes = 8 })!;
+    defer tiny.destroy();
+    let mut values: u64[] = .{};
+    with context.allocator = &mut wide {
+        values.push(1)!;
+    }
+    with context.allocator = &mut tiny {
+        for _ in 0..64 {
+            values.push(2)!;
+        }
+    }
+    if values.items.count == 65 {
+        io.print_line("65 values");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 65 values
+stderr:
+diagnostics:
+```
+
+### A bit array's default is all clear
+
+`.{}` fills a `b1[N]` with each element's default, `false`.
+
+<!-- case: s12_b1_array_default_clear | requires: R-277, R-278, R-239, R-117, R-280, R-237 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let mut seen: b1[8] = .{};
+    seen[5] = true;
+    let mut set: u32 = 0;
+    for index in 0..seen.count {
+        if seen[index] {
+            set += 1;
+        }
+    }
+    if set == 1 and not seen[0] {
+        io.print_line("only bit 5 set");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| only bit 5 set
+stderr:
+diagnostics:
+```
+
+### Slicing with an inclusive range
+
+`fixed[1..=3]` holds elements 1 to 3, its end included.
+
+<!-- case: s12_slice_inclusive_range | requires: R-278, R-277 | phase: P1b | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let fixed: u32[5] = .{ 5, 3, 9, 1, 7 };
+    let middle := fixed[1..=3];
+    if middle.count == 3 and middle[0] == 3 and middle[2] == 1 {
+        io.print_line("1..=3 holds 3");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 1..=3 holds 3
+stderr:
+diagnostics:
+```
+
+### Collect into an arena and fail when it is full
+
+`collect(memory)` copies the pipeline into the arena and returns an error when the arena cannot hold it.
+
+<!-- case: s12_pipeline_collect_and_full_arena | requires: R-217, R-218, R-188, R-035, R-276, R-209 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+const iter := scope "std/iter";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer memory.destroy();
+    let mut tiny := arena.Arena.create(.{ capacity_bytes = 16 })!;
+    defer tiny.destroy();
+    let values: u64[4] = .{ 1, 2, 3, 4 };
+    let kept := (values[..] |> iter.filter(fn(value) value > 1) |> iter.collect(&mut memory))!;
+    io.print_line(f"{kept.count}");
+    if let .error(_) := values[..] |> iter.collect(&mut tiny) {
+        io.print_line("tiny is full");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 3
+| tiny is full
+stderr:
+diagnostics:
+```
+
+### A template whose expansion needs itself
+
+A template that expands into a use of itself is a cycle error.
+
+<!-- case: s12_template_expansion_cycle_error | requires: R-275, R-198, R-268, R-255 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const (again _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
+    return quote {
+        again $label {
+            $body;
+        }
+    };
+};
+
+const main := fn() {
+    again "x" {
+        io.print_line("x");
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
 ```
 
 ## Expressions and literals
@@ -42253,6 +44381,577 @@ stdout:
 stderr:
 ```
 
+### A false assert at run time traps with assert at its keyword
+
+<!-- case: s13_trap_assert_at_run_time | requires: R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const count_visits := fn() -> u32 {
+    return 2;
+};
+
+const main := fn() {
+    io.print_line("before");
+    let visits := count_visits();
+    assert visits == 3;
+    io.print_line("after");
+};
+```
+```expected
+exit: 101
+stdout:
+| before
+stderr:
+| trap: assert at main.nl:12:5
+```
+
+### An anonymous literal never converts inside a generic body
+
+<!-- case: s13_anonymous_literal_in_generic_body_error | requires: R-102, R-084 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Size := struct {
+    width: u32;
+    height: u32;
+};
+
+const measure := fn(value: $T) -> u32 {
+    let size: Size = value;
+    return size.width;
+};
+
+const main := fn() {
+    let width: u32 = 3;
+    let height: u32 = 4;
+    let area := measure(.{ width, height });
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:9:22
+```
+
+### An untyped shift by a negative amount is an error
+
+<!-- case: s13_untyped_shift_by_negative_error | requires: R-261, R-116 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const SHIFTED := 1 << -1;
+
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:3:23
+```
+
+### A right shift of a negative untyped integer floors
+
+<!-- case: s13_untyped_right_shift_floors | requires: R-261, R-116, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const ODD := -7 >> 1;
+const EVEN := -8 >> 2;
+
+const main := fn() {
+    let odd: s32 = ODD;
+    let even: s32 = EVEN;
+    io.print_line(f"{odd} {even}");
+};
+```
+```expected
+exit: 0
+stdout:
+| -4 -2
+stderr:
+```
+
+### An operator that does not fold takes the one overload that fits
+
+<!-- case: s13_unfolded_operator_takes_only_overload | requires: R-261, R-192, R-222, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+@precedence(.compare)
+const f32.(_ ~= _) := fn(left: f32, right: f32) -> b8 {
+    io.print_line("f32");
+    return left == right;
+};
+
+const main := fn() {
+    let close := 0.1 + 0.2 ~= 0.3;
+    io.print_line(f"{close}");
+};
+```
+```expected
+exit: 0
+stdout:
+| f32
+| true
+stderr:
+```
+
+### nya format +check flags lowercase hex digits
+
+<!-- case: s13_format_check_flags_lowercase_hex | requires: R-262, R-004, R-337 | phase: P1a | kind: command -->
+```nya path=main.nl
+scope main;
+
+const MASK: u32 = 0xff;
+
+const main := fn() {};
+```
+```expected
+command: nya format +check main.nl
+exit: 1
+```
+
+### A hex literal followed by a dot is a member call
+
+<!-- case: s13_lex_hex_member_call | requires: R-262, R-261, R-185, R-222, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const s32.twice := fn(value: s32) -> s32 {
+    return value * 2;
+};
+
+const main := fn() {
+    let doubled := 0xFF.twice();
+    io.print_line(f"{doubled}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 510
+stderr:
+```
+
+### Another base is a prefixed literal over a compile time function
+
+<!-- case: s13_prefixed_literal_other_base | requires: R-262, R-195, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const base36 := fn($text: String) -> u64 {
+    let mut value: u64 = 0;
+    for character in text {
+        value = value * 36 + u64.(character.value() - 55);
+    }
+    return value;
+};
+
+const main := fn() {
+    let number := base36"ZZ";
+    io.print_line(f"{number}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 1295
+stderr:
+```
+
+### Two anonymous literals of one form are one type
+
+<!-- case: s13_anonymous_literals_share_one_type | requires: R-102, R-084, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const pick := fn(first: $T, second: $T, take_first: b8) -> T {
+    if take_first {
+        return first;
+    }
+    return second;
+};
+
+const main := fn() {
+    let small: u32 = 1;
+    let rounded: b8 = true;
+    let kept := pick(.{ small, rounded }, .{ small, rounded }, true);
+    io.print_line(f"{kept.small} {kept.rounded}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 1 true
+stderr:
+```
+
+### A String view read past its frame traps with memory in debug
+
+<!-- case: s13_string_view_past_its_frame_traps | requires: R-107, R-188, R-121 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const text := scope "std/text";
+
+const dangling := fn() -> String {
+    let bytes: u8[3] = .{ 110, 121, 97 };
+    return switch text.from_utf8(bytes[..]) {
+        case .value(content) { content }
+        case .error(_) { "not text" }
+    };
+};
+
+const main := fn() {
+    let name := dangling();
+    io.print_line(name);
+};
+```
+```expected
+command: nya run main.nl -mode debug
+exit: 101
+```
+
+### A switch over a char takes character cases and ends in case _
+
+<!-- case: s13_char_switch_classifier | requires: R-108, R-212, R-046, R-109 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const classify := fn(character: char) -> String {
+    return switch character {
+        case 'a'..='z' { "lower" }
+        case 'A'..='Z' { "upper" }
+        case '0'..='9' { "digit" }
+        case ' ' { "space" }
+        case _ { "other" }
+    };
+};
+
+const main := fn() {
+    for character in "aZ7 !" {
+        io.print_line(classify(character));
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| lower
+| upper
+| digit
+| space
+| other
+stderr:
+```
+
+### The x type writes uppercase hex digits
+
+<!-- case: s13_format_hex_uppercase | requires: R-209, R-262, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let value: u32 = 48879;
+    io.print_line(f"{value:x} {value:0>8x}");
+};
+```
+```expected
+exit: 0
+stdout:
+| BEEF 0000BEEF
+stderr:
+```
+
+### Precision rounds a tie to even
+
+<!-- case: s13_format_precision_tie_to_even | requires: R-209, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let eighth: f64 = 0.125;
+    let three_eighths: f64 = 0.375;
+    io.print_line(f"{eighth:.2} {three_eighths:.2}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 0.12 0.38
+stderr:
+```
+
+### A prefixed literal's function reports an error at its byte
+
+<!-- case: s13_prefixed_literal_error_at_byte | requires: R-195, R-245 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const meta := scope "std/meta";
+
+const digits := fn($text: String) -> u32 {
+    let mut value: u32 = 0;
+    let mut offset: u64 = 0;
+    for character in text {
+        if character < '0' or character > '9' {
+            meta.fail_at(text, offset, "not a digit");
+        }
+        value = value * 10 + (character.value() - 48);
+        offset += 1;
+    }
+    return value;
+};
+
+const main := fn() {
+    let number := digits"12x4";
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:19:28 not a digit
+```
+
+### An embed of a file another package owns
+
+<!-- case: s13_embed_other_package_file_error | requires: R-105, R-025 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const file := scope "std/file";
+
+const KEY := file.embed("vendor/github.com/someone/engine/key.nc");
+
+const main := fn() {
+    let count := KEY.count;
+};
+```
+```nc path=vendor/github.com/someone/engine/key.nc
+const key: String = "secret";
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:5:25
+```
+
+### A variant with a payload maps a pipeline
+
+<!-- case: s13_variant_maps_pipeline | requires: R-118, R-217, R-218, R-281 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const iter := scope "std/iter";
+
+const Circle := struct { radius: f32; };
+
+const Shape := union {
+    circle: Circle;
+    point;
+};
+
+const main := fn() {
+    let circles: Circle[3] = .{ .{ radius = 1 }, .{ radius = 2 }, .{ radius = 3 } };
+    let count := circles[..] |> iter.map(Shape.circle) |> iter.count();
+    io.print_line(f"{count}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 3
+stderr:
+```
+
+### $M($A) binds a constructor and its first type argument
+
+<!-- case: s13_constructor_binding_first_type_argument | requires: R-120, R-374, R-281 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const payload_size := fn(value: $M($A)) -> u64 {
+    return meta.size_of(A);
+};
+
+const main := fn() {
+    let maybe: ?u16 = 7;
+    let numbers: u32[4] = .{ 1, 2, 3, 4 };
+    io.print_line(f"{payload_size(maybe)} {payload_size(numbers)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 2 4
+stderr:
+```
+
+### A value converting two ways into a nested optional
+
+<!-- case: s13_nested_optional_two_way_error | requires: R-120, R-279 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {
+    let small: ?u8 = .none;
+    let wide: ??u32 = small;
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:5:23
+```
+
+### checks = .off removes an assert in release
+
+<!-- case: s13_checks_off_removes_assert | requires: R-121, R-240, R-008 | phase: P7 | kind: command -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "game", root = "src/main.nl", checks = .off });
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+
+const visits := fn() -> u32 {
+    return 2;
+};
+
+const main := fn() {
+    assert visits() == 3;
+    io.print_line("assert removed");
+};
+```
+```expected
+command: nya run -mode release
+exit: 0
+stdout:
+| assert removed
+```
+
+### A trap inside the crash handler exits 70
+
+<!-- case: s13_trap_inside_handler_exits_70 | requires: R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+const process := scope "std/process";
+
+const divide := fn(numerator: u32, denominator: u32) -> u32 {
+    return numerator / denominator;
+};
+
+@crash_handler
+const crashed := fn(trap: *meta.Trap) -> noreturn {
+    io.print_line("handler");
+    let quotient := divide(1, 0);
+    process.exit(3);
+};
+
+const add := fn(left: u8, right: u8) -> u8 {
+    return left + right;
+};
+
+const main := fn() {
+    let sum := add(200, 100);
+};
+```
+```expected
+exit: 70
+stdout:
+| handler
+```
+
+### A checked trap is sound and cannot draw without a window
+
+<!-- case: s13_crash_is_sound_without_window | requires: R-121, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+const crash := scope "std/crash";
+const process := scope "std/process";
+
+@crash_handler
+const crashed := fn(trap: *meta.Trap) -> noreturn {
+    io.print_line(f"{crash.is_sound(trap)} {crash.can_draw(trap)}");
+    process.exit(3);
+};
+
+const add := fn(left: u8, right: u8) -> u8 {
+    return left + right;
+};
+
+const main := fn() {
+    let sum := add(200, 100);
+};
+```
+```expected
+exit: 3
+stdout:
+| true false
+stderr:
+```
+
+### An unbounded recursion on the main thread traps with stack
+
+<!-- case: s13_main_thread_stack_overflow_traps | requires: R-316, R-121, R-054 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const descend := fn(depth: u64) -> u64 {
+    return descend(depth + 1) + 1;
+};
+
+const main := fn() {
+    io.print_line("before");
+    let depth := descend(0);
+    io.print_line(f"{depth}");
+};
+```
+```expected
+exit: 101
+stdout:
+| before
+```
+
 ## Methods and overloading
 
 ### Method call on a writing receiver
@@ -46352,6 +49051,395 @@ stdout:
 | 8000000000
 stderr:
 diagnostics:
+```
+
+### A call result cannot give a writing receiver
+
+A call result is neither a `mut` local nor a `*mut`, so a `*mut Entity` receiver cannot take `&mut` of it.
+
+<!-- case: s14_mut_receiver_call_result_error | requires: R-185, R-047 | phase: P2 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Entity := struct {
+    health: u32;
+};
+
+const Entity.damage := fn(entity: *mut Entity, amount: u32) {
+    entity.health -= amount;
+};
+
+const fresh := fn(health: u32) -> Entity {
+    return .{ health };
+};
+
+const main := fn() {
+    fresh(5).damage(1);
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:16:5
+```
+
+### A misspelt attachment points at the member name
+
+`rat.is_alve()` finds no attachment of `Entity`, so the error points at `is_alve`.
+
+<!-- case: s14_attach_unresolved_member_at_name_error | requires: R-185, R-140 | phase: P2 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Entity := struct {
+    health: u32;
+};
+
+const Entity.is_alive := fn(entity: *Entity) -> b8 {
+    return entity.health > 0;
+};
+
+const main := fn() {
+    let rat: Entity = .{ health = 3 };
+    let alive := rat.is_alve();
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:13:22
+```
+
+### An associated parse propagates through its error
+
+`u16.parse(text)!` stops with the `convert.ParseError`, which `Result.from_residual` returns from `next_port`.
+
+<!-- case: s14_associated_parse_propagates | requires: R-185, R-234, R-035, R-036 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const convert := scope "std/convert";
+
+const next_port := fn(text: String) -> Result(u16, convert.ParseError) {
+    let port := u16.parse(text)!;
+    return port + 1;
+};
+
+const main := fn() {
+    let good := next_port("8080").or(0);
+    let bad := next_port("x").or(0);
+    io.print_line(f"{good} {bad}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 8081 0
+stderr:
+diagnostics:
+```
+
+### A non-pub foreign attachment stays in its scope
+
+`lib/extra` attaches `doubled` to `s32` without `pub`, so its importer does not see it.
+
+<!-- case: s14_private_foreign_attachment_not_exported_error | requires: R-222, R-022 | phase: P2 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const extra := scope "lib/extra";
+
+const main := fn() {
+    let base: s32 = 21;
+    let shifted := base + extra.offset();
+    let twice := base.doubled();
+};
+```
+```nya path=lib/extra.nl
+scope extra;
+
+const s32.doubled := fn(value: s32) -> s32 {
+    return value * 2;
+};
+
+pub const offset := fn() -> s32 {
+    return 1;
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:8:23
+```
+
+### Go to definition on a method call
+
+`nya query definition` at `rat.is_alive()` answers from the attachment's declaration.
+
+<!-- case: s14_query_definition_on_method_call | requires: R-222, R-340 | phase: P2 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const Entity := struct {
+    health: u32;
+};
+
+const Entity.is_alive := fn(entity: *Entity) -> b8 {
+    return entity.health > 0;
+};
+
+const main := fn() {
+    let rat: Entity = .{ health = 3 };
+    let alive := rat.is_alive();
+    _ = alive;
+};
+```
+```expected
+command: nya query definition -at main.nl:13:22
+exit: 0
+```
+
+### A one-value form that does not call its batch warns
+
+`Entity.damage` stands beside `Slice.damage` without calling it, so `std/check` warns and the build goes on.
+
+<!-- case: s14_value_form_not_calling_batch_warns | requires: R-186, R-246, R-138, R-144 | phase: P7 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const Entity := struct {
+    health: u32;
+};
+
+const Slice.damage := fn(entities: Slice(*mut Entity), amount: u32) {
+    for entity in entities {
+        entity.health -= amount;
+    }
+};
+
+const Entity.damage := fn(entity: *mut Entity, amount: u32) {
+    entity.health -= amount;
+};
+
+const main := fn() {
+    let mut rat: Entity = .{ health = 5 };
+    rat.damage(1);
+};
+```
+```expected
+exit: 0
+diagnostics:
+- warning
+```
+
+### An overload's stable symbol carries its signature
+
+`references` takes the `u64` overload of `scale` by its stable symbol.
+
+<!-- case: s14_overload_symbol_carries_signature | requires: R-186, R-025, R-340 | phase: P2 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const scale := fn(value: u32) -> u32 {
+    return value * 2;
+};
+
+const scale := fn(value: u64) -> u64 {
+    return value * 3;
+};
+
+const main := fn() {
+    let small: u32 = 2;
+    let big: u64 = 2;
+    _ = scale(small);
+    _ = scale(big);
+};
+```
+```expected
+command: nya query references "main.scale(u64) -> u64"
+exit: 0
+```
+
+### A header names every overload
+
+The header names only the `u32` overload of `scale`, so the `u64` definition matches no header line.
+
+<!-- case: s14_header_names_every_overload_error | requires: R-186, R-256 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const scale: fn(value: u32) -> u32;
+
+const scale := fn(value: u32) -> u32 {
+    return value * 2;
+};
+
+const scale := fn(value: u64) -> u64 {
+    return value * 3;
+};
+
+const main := fn() {
+    let big: u64 = 2;
+    _ = scale(big);
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+### An entry that needs the call it filters
+
+`share`'s entry resolves `share(parts)`, which filters the same candidate again, an error naming the chain.
+
+<!-- case: s14_overload_requires_entry_cycle_error | requires: R-186, R-082 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const share := fn($parts: u32) -> u32
+requires share(parts) > 10
+{
+    return 100 / parts;
+};
+
+const share := fn(name: String) -> u32 {
+    return 0;
+};
+
+const main := fn() {
+    let part := share(5);
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+### An argument call binds from the earlier operand
+
+`port <|> Option.pure(80)` over a `?u32` checks `pure(80)` against `?u32` once `port` bound it.
+
+<!-- case: s14_alternative_binds_from_first_operand | requires: R-282, R-375, R-373 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const types := scope "std/types";
+
+const main := fn() {
+    let port: ?u32 = .none;
+    let chosen := port <|> Option.pure(80);
+    io.print_line(f"{chosen.or(0)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 80
+stderr:
+diagnostics:
+```
+
+### An operator name is a postponed value
+
+`(_ < _)` resolves from `earlier`'s parameter type to `Version`'s own `<`.
+
+<!-- case: s14_operator_name_as_postponed_value | requires: R-313, R-192, R-186 | phase: P2 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Version := struct {
+    number: u32;
+};
+
+const Version.(_ < _) := fn(left: *Version, right: *Version) -> b8 {
+    return left.number < right.number;
+};
+
+const earlier := fn(less: fn(left: *Version, right: *Version) -> b8, first: *Version, second: *Version) -> b8 {
+    return less(first, second);
+};
+
+const main := fn() {
+    let old: Version = .{ number = 1 };
+    let recent: Version = .{ number = 2 };
+    if earlier((_ < _), &old, &recent) {
+        io.print_line("old earlier");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| old earlier
+stderr:
+diagnostics:
+```
+
+### A Result converts its error into a wider union
+
+`Result(u32, arena.OutOfMemory)` converts into `Result(u32, union { full; out_of_memory; })` variant by variant.
+
+<!-- case: s14_result_error_union_converts | requires: R-279, R-188, R-253 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const arena := scope "std/arena";
+
+const reserve := fn(fails: b8) -> Result(u32, arena.OutOfMemory) {
+    if fails {
+        return .error(.out_of_memory);
+    }
+    return 5;
+};
+
+const attempt := fn(fails: b8) -> Result(u32, union { full; out_of_memory; }) {
+    let result: Result(u32, union { full; out_of_memory; }) = reserve(fails);
+    return result;
+};
+
+const main := fn() {
+    io.print_line(f"{attempt(false).or(0)} {attempt(true).or(7)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 5 7
+stderr:
+diagnostics:
+```
+
+### A handle never converts its argument
+
+`Handle(Player)` reaches `Player` only through a handle, so it never becomes `Handle(?Player)`.
+
+<!-- case: s14_handle_argument_never_converts_error | requires: R-279, R-187 | phase: P9 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const handle := scope "std/handle";
+
+const Player := struct {
+    health: u32;
+};
+
+const widen_handle := fn(player: handle.Handle(Player)) -> handle.Handle(?Player) {
+    return player;
+};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error
 ```
 
 ## Operators
@@ -50883,6 +53971,184 @@ stderr:
 diagnostics:
 ```
 
+### A signed minimum divided by minus one traps in div_truncate
+
+`math.div_truncate(s64.minimum, -1)` traps with kind `overflow`.
+
+<!-- case: s15_div_truncate_minimum_by_minus_one_traps | requires: R-116, R-121 | phase: P2 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const math := scope "std/math";
+
+const main := fn() {
+    let quotient := math.div_truncate(s64.minimum, -1);
+};
+```
+```expected
+exit: 101
+stdout:
+diagnostics:
+```
+
+### A signed minimum divided by minus one traps in div_euclid
+
+`math.div_euclid(s32.minimum, -1)` traps with kind `overflow`.
+
+<!-- case: s15_div_euclid_minimum_by_minus_one_traps | requires: R-116, R-121 | phase: P2 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const math := scope "std/math";
+
+const main := fn() {
+    let quotient := math.div_euclid(s32.minimum, -1);
+};
+```
+```expected
+exit: 101
+stdout:
+diagnostics:
+```
+
+### An exact left shift that loses a set bit traps
+
+`math.shl_exact(u8.(129), 1)` traps with kind `overflow`.
+
+<!-- case: s15_shl_exact_loses_set_bit_traps | requires: R-116, R-121 | phase: P2 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const math := scope "std/math";
+
+const main := fn() {
+    let shifted := math.shl_exact(u8.(129), 1);
+};
+```
+```expected
+exit: 101
+stdout:
+diagnostics:
+```
+
+### A reserved word cannot name a struct field
+
+Only after `.` may a keyword stand as a name, so a field declared `in` is an error.
+
+<!-- case: s15_keyword_field_name_refused | requires: R-122, R-210 | phase: P1a | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Membership := struct {
+    in: u32;
+};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### A flags set combines with attached bitwise operators
+
+`std/flags`'s `flags(E)` attaches `| & ^ ~`, and `in` tests one value.
+
+<!-- case: s15_flags_set_bitwise_operators | requires: R-204, R-249, R-116, R-192, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const sets := scope "std/flags";
+
+const Permission := enum u8 {
+    read;
+    write;
+    execute;
+};
+
+const Permissions := sets.flags(Permission);
+
+const main := fn() {
+    let read: Permissions = .{ .read };
+    let write: Permissions = .{ .write };
+    let both := read | write;
+    let only_write := both & ~read;
+    let flipped := both ^ write;
+    let inverse := ~both;
+    let a := .read in both;
+    let b := .write in only_write;
+    let c := .read in only_write;
+    let d := .read in flipped;
+    let e := .execute in inverse;
+    let f := .read in inverse;
+    io.print_line(f"{a} {b} {c} {d} {e} {f}");
+};
+```
+```expected
+exit: 0
+stdout:
+| true true false true true false
+stderr:
+diagnostics:
+```
+
+### A membership test inside a form needs parentheses
+
+Inside `if`, `in` is a word, so `if 5 in span {` matches no `if` skeleton.
+
+<!-- case: s15_membership_inside_form_unparenthesized | requires: R-270, R-192 | phase: P2 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Span := struct {
+    start: s32;
+    end: s32;
+};
+
+const (_ in _) := fn(value: s32, span: *Span) -> b8 {
+    return value >= span.start and value < span.end;
+};
+
+const main := fn() {
+    let span: Span = .{ start = 0, end = 10 };
+    if 5 in span {
+        return;
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### Assignment has no value
+
+`=` inside parentheses in a value is an error, since assignment is a statement.
+
+<!-- case: s15_assignment_has_no_value | requires: R-269 | phase: P1b | kind: error -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {
+    let mut x: u32 = 0;
+    let y := (x = 1);
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
 ## Types and their tools
 
 ### u128 and s128 limits print in decimal
@@ -54655,6 +57921,174 @@ stderr:
 diagnostics:
 ```
 
+### f16 converts to and from f32 through std/convert
+
+<!-- case: s16_f16_converts_through_f32 | requires: R-199, R-031, R-212, R-281 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ convert, io } := scope "std";
+
+const main := fn() {
+    let wide: f32 = 1.5;
+    let tenth: f32 = 0.1;
+    let half := convert.exact(f16, wide);
+    let rounded := convert.round_nearest(f16, tenth);
+    io.print_line(f"{convert.exact(f32, half)}");
+    io.print_line(f"{convert.checked(f16, tenth) is .none}");
+    io.print_line(f"{convert.exact(f32, rounded) == tenth}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 1.5
+| true
+| false
+stderr:
+diagnostics:
+```
+
+### type_info's name is the type's stable symbol
+
+<!-- case: s16_type_info_name_is_stable_symbol | requires: R-225, R-025, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Entity := struct {
+    health: u32;
+};
+
+const main := fn() {
+    io.print_line(meta.type_info(Entity).name);
+    io.print_line(meta.type_info(u64).name);
+};
+```
+```expected
+exit: 0
+stdout:
+| main.Entity
+| u64
+stderr:
+diagnostics:
+```
+
+### the empty set prints as its literal
+
+<!-- case: s16_flags_empty_prints_literal | requires: R-204, R-209, R-281 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const .{ flags } := scope "std/flags";
+
+const Permission := enum u8 {
+    read;
+    write;
+    execute;
+};
+const Permissions := flags(Permission);
+
+const main := fn() {
+    let nothing: Permissions = .{};
+    io.print_line(f"{nothing}");
+    io.print_line(f"{Permissions.all}");
+};
+```
+```expected
+exit: 0
+stdout:
+| .{}
+| .{ .read, .write, .execute }
+stderr:
+diagnostics:
+```
+
+### ~ complements within the enum's values
+
+<!-- case: s16_flags_complement_within_values | requires: R-204, R-249, R-281 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const .{ flags } := scope "std/flags";
+
+const Permission := enum u8 {
+    read;
+    write;
+    execute;
+};
+const Permissions := flags(Permission);
+
+const main := fn() {
+    let reader: Permissions = .{ .read };
+    let nothing: Permissions = .{};
+    io.print_line(f"{(~reader).count()} {~reader == Permissions.all ^ reader}");
+    io.print_line(f"{~nothing == Permissions.all} {(~Permissions.all).count()}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 2 true
+| true 0
+stderr:
+diagnostics:
+```
+
+### a module granted nothing cannot print
+
+<!-- case: s16_print_needs_terminal_grant_error | requires: R-130, R-224, R-281 | phase: P7 | kind: error -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant(builder, "main.nl", .{});
+};
+```
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("hello");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### convert.exact out of range traps
+
+<!-- case: s16_u128_convert_exact_out_of_range_traps | requires: R-199, R-031, R-121, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ convert, io } := scope "std";
+
+const main := fn() {
+    let base: u128 = u64.maximum;
+    let wide := base + 1;
+    let narrow := convert.exact(u64, wide);
+    io.print_line(f"{narrow}");
+};
+```
+```expected
+exit: 101
+stdout:
+diagnostics:
+```
+
 ## Compile time
 
 ### A constant table built by a compile time function
@@ -55410,17 +58844,16 @@ const main := fn(builder: *mut build.Builder) {
 ```nya path=src/main.nl
 scope main;
 
-const io := scope "std/io";
-
-const main := fn() {
-    io.print_line("built");
-};
+const main := fn() {};
 ```
 ```expected
 exit: 0
 stdout:
 stderr:
 diagnostics:
+artifacts:
+| dist/game
+| out/bin/game
 ```
 
 ### Compile time evaluation has the target's sizes
@@ -57640,6 +61073,358 @@ diagnostics:
 - error main.nl:7:7
 ```
 
+### A clock read at compile time is refused
+
+Compile time code has no clock, so a constant reading `context.clock` fails at its call.
+
+<!-- case: s17_clock_read_at_compile_time | requires: R-079, R-077, R-372, R-224 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const NOW := context.clock.now();
+
+const main := fn() {
+    io.print_line("never");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:5:14
+```
+
+### A `*mut` reachable from a constant
+
+A dynamic array keeps its allocator as a `*mut`, so interning one as a constant is an error naming `allocator`.
+
+<!-- case: s17_const_mut_pointer_field | requires: R-290, R-277, R-070 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const list := scope "std/list";
+const meta := scope "std/meta";
+
+const NAMES := list.DynamicArray(String).create(meta.arena());
+
+const main := fn() {
+    let count := NAMES.count;
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### Ordering pointers into two allocations at compile time
+
+<!-- case: s17_pointer_order_across_allocations | requires: R-290, R-327, R-070 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const FIRST: Slice(*u32) = meta.arena().copy(.{ 1, 2 });
+const SECOND: Slice(*u32) = meta.arena().copy(.{ 3, 4 });
+const ORDER := meta.address_order(&FIRST[0], &SECOND[0]);
+
+const main := fn() {
+    if ORDER == .less {
+        io.print_line("less");
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:16
+```
+
+### Ordering pointers within one allocation at compile time
+
+<!-- case: s17_pointer_order_within_allocation | requires: R-290, R-327, R-070 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const VALUES: Slice(*u32) = meta.arena().copy(.{ 1, 2 });
+const ORDER := meta.address_order(&VALUES[0], &VALUES[1]);
+
+const main := fn() {
+    switch ORDER {
+        case .less { io.print_line("less"); }
+        case .equal { io.print_line("equal"); }
+        case .greater { io.print_line("greater"); }
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| less
+stderr:
+diagnostics:
+```
+
+### A pointer turned into an integer at compile time
+
+<!-- case: s17_pointer_address_at_compile_time | requires: R-290, R-327, R-070 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const VALUES: Slice(*u32) = meta.arena().copy(.{ 1, 2 });
+const ADDRESS := meta.address(&VALUES[0]);
+
+const main := fn() {
+    io.print_line(f"{ADDRESS}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:6:18
+```
+
+### A raised depth bound lets a finite chain pass
+
+A field type computed by a function ends the chain at zero, and `limit depth 100` admits its 71 levels.
+
+<!-- case: s17_instantiation_depth_raised | requires: R-311, R-067, R-071 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Link := fn(N: u64) -> type {
+    if N == 0 {
+        return void;
+    }
+    return ?*Chain(N - 1);
+};
+
+const Chain := struct(N: u64) {
+    next: Link(N);
+} limit depth 100;
+
+const main := fn() {
+    let chain: Chain(70) = .{ next = .none };
+    io.print_line("built");
+};
+```
+```expected
+exit: 0
+stdout:
+| built
+stderr:
+diagnostics:
+```
+
+### The same chain fails under the default bound
+
+<!-- case: s17_instantiation_depth_default_fails | requires: R-311, R-067, R-071 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Link := fn(N: u64) -> type {
+    if N == 0 {
+        return void;
+    }
+    return ?*Chain(N - 1);
+};
+
+const Chain := struct(N: u64) {
+    next: Link(N);
+};
+
+const main := fn() {
+    let chain: Chain(70) = .{ next = .none };
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### An `asm` block reached at compile time
+
+<!-- case: s17_asm_at_compile_time | requires: R-077, R-241, R-070 | phase: P8 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const build := scope "std/build";
+
+const cycles_read := fn() -> u64 {
+    return switch build.target.arch {
+        case .x86_64 {
+            let (low, high) := asm(.x86_64)[out low: u32 = eax, out high: u32 = edx] { "rdtsc" };
+            let high_wide: u64 = high;
+            (high_wide << 32) | low
+        }
+        case .aarch64 {
+            asm(.aarch64)[out ticks: u64 = x0] { "mrs x0, cntvct_el0" }
+        }
+        case _ {
+            0
+        }
+    };
+};
+
+const CYCLES := cycles_read();
+
+const main := fn() {
+    let cycles := CYCLES;
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:21:17
+```
+
+### A file read through `std/file` at compile time
+
+<!-- case: s17_file_read_at_compile_time | requires: R-077, R-224, R-070 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ file, meta } := scope "std";
+
+const settings_bytes := fn() -> u64 {
+    return switch file.read_all("settings.nc", meta.arena()) {
+        case .value(bytes) { bytes.count }
+        case .error(_) { 0 }
+    };
+};
+
+const SETTINGS_BYTES := settings_bytes();
+
+const main := fn() {
+    let bytes := SETTINGS_BYTES;
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:12:25
+```
+
+### A monoid summing `f32` fails its associativity law
+
+<!-- case: s17_lawless_monoid_fails_test | requires: R-376, R-375, R-391, R-337 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const types := scope "std/types";
+
+const FloatTotal := distinct f32;
+
+#pure
+const FloatTotal.combine := fn(left: FloatTotal, right: FloatTotal) -> FloatTotal {
+    return FloatTotal.(f32.(left) + f32.(right));
+};
+
+#pure
+const FloatTotal.empty := fn() -> FloatTotal {
+    return FloatTotal.(0);
+};
+
+const main := fn() {
+    let totals: FloatTotal[3] = .{ FloatTotal.(0.1), FloatTotal.(0.2), FloatTotal.(0.3) };
+    let total := types.fold_monoid(totals);
+};
+```
+```expected
+command: nya test main.nl
+exit: 1
+```
+
+### `absurd` turns `noreturn` into any type
+
+<!-- case: s17_absurd_checks | requires: R-377, R-084 | phase: P7 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const types := scope "std/types";
+
+const never_count := fn(never: noreturn) -> u32 {
+    return types.absurd(never);
+};
+
+const main := fn() {};
+```
+```expected
+exit: 0
+```
+
+### `CheckedSum` traps on overflow
+
+<!-- case: s17_checked_sum_traps | requires: R-375, R-121, R-032 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, types } := scope "std";
+
+const main := fn() {
+    let total := types.CheckedSum(u8).(200) <> types.CheckedSum(u8).(100);
+    io.print_line(f"{u8.(total)}");
+};
+```
+```expected
+exit: 101
+stdout:
+```
+
+### A function field called directly
+
+<!-- case: s17_function_field_called | requires: R-070, R-290, R-185, R-209 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Operation := struct {
+    name: String;
+    apply: fn(value: u32) -> u32;
+};
+
+const double := fn(value: u32) -> u32 {
+    return value * 2;
+};
+
+const OPERATION := Operation.{ name = "double", apply = double };
+
+const main := fn() {
+    io.print_line(f"{OPERATION.name} 7 = {OPERATION.apply(7)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| double 7 = 14
+stderr:
+diagnostics:
+```
+
 ## Reflection and debugging
 
 ### Field names walked in declaration order
@@ -59027,6 +62812,105 @@ stdout:
 stderr:
 diagnostics:
 - error main.nl:9:29
+```
+
+### A failing variant's payload picks the exit code
+
+A `main` returning an error exits with the `exit_code` its payload type attaches, after its defers ran; the chain printed to standard error is not compared.
+
+<!-- case: s18_main_error_payload_exit_code_run | requires: R-242 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io } := scope "std";
+
+const Malformed := struct {
+    line: u32;
+};
+const Malformed.exit_code: u8 = 65;
+
+const main := fn() -> Result(void, union { malformed: Malformed; }) {
+    defer io.print_line("closing");
+    io.print_line("reading");
+    return .error(.malformed(.{ line = 3 }));
+};
+```
+```expected
+exit: 65
+stdout:
+| reading
+| closing
+diagnostics:
+```
+
+### The innermost scope inside a scope block
+
+Inside a `scope { ... }`, `meta.scope()` is that block, named after its constant, while `meta.module()` stays the file's.
+
+<!-- case: s18_scope_block_named_after_constant_run | requires: R-160, R-238, R-065 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const main := fn() {
+    const geometry := scope {
+        pub const report := fn() {
+            io.print_line(f"{meta.scope().name} in {meta.module().name}");
+        };
+    };
+    const .{ report } := geometry;
+    report();
+    io.print_line(meta.scope().name);
+};
+```
+```expected
+exit: 0
+stdout:
+| geometry in main
+| main
+stderr:
+diagnostics:
+```
+
+### A tag type without a key field
+
+Any struct tags a declaration, so `meta.tagged` collects a tag type that marks no field `#tag.Key`.
+
+<!-- case: s18_tagged_without_key_field_run | requires: R-072, R-175 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Migration := struct {
+    version: u32;
+};
+
+#Migration.{ version = 1 }
+const migrate_tables := fn() {
+};
+
+#Migration.{ version = 2 }
+const migrate_indexes := fn() {
+};
+
+const MIGRATIONS := meta.tagged(Migration);
+
+const main := fn() {
+    let mut total: u32 = 0;
+    unroll for migration in MIGRATIONS {
+        total += migration.tag.version;
+    }
+    io.print_line(f"{MIGRATIONS.count} migrations, versions summing to {total}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 2 migrations, versions summing to 3
+stderr:
+diagnostics:
 ```
 
 ## Extending the compiler
@@ -60541,7 +64425,7 @@ diagnostics:
 
 The default subscription delivers `.linked`, and the handler's copy request runs after `main` returns.
 
-<!-- case: s19_loop_linked_default_subscription | requires: R-260 | phase: P5 | kind: build -->
+<!-- case: s19_loop_linked_default_subscription | requires: R-260, R-288 | phase: P5 | kind: build -->
 ```nya path=build.nl
 //! build.nl
 scope build;
@@ -60569,6 +64453,9 @@ const main := fn() {
 ```
 ```expected
 exit: 0
+artifacts:
+| dist/tool
+| out/bin/tool
 diagnostics:
 ```
 
@@ -61120,7 +65007,7 @@ diagnostics:
 
 The same file under `nya test` takes the test root, which runs the test and passes.
 
-<!-- case: s19_root_chosen_by_mode_test | requires: R-248, R-009 | phase: P7 | kind: command -->
+<!-- case: s19_root_chosen_by_mode_test | requires: R-248, R-009, R-336 | phase: P7 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -61139,6 +65026,9 @@ const main := fn() {
 ```expected
 command: nya test main.nl
 exit: 0
+stdout:
+| test ran
+diagnostics:
 ```
 
 ### Bitwise operators attach to a user type
@@ -61549,6 +65439,425 @@ const main := fn() {};
 ```expected
 command: nya test main.nl
 exit: 0
+```
+
+<!-- case: s19_scope_make_duplicate_value_name | requires: R-243, R-186, R-213 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const limits := meta.scope_make(.{ ("low", 3), ("low", 9) });
+
+const main := fn() {
+    io.print_line(f"{limits.low}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+<!-- case: s19_add_scope_over_a_source_file_is_error | requires: R-260, R-243, R-074 | phase: P6 | kind: build -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const .{ build, meta } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    let tool := build.add_executable(builder, .{ name = "tool", root = "src/main.nl" });
+    let mut added := false;
+    for message in build.messages(builder, tool) {
+        switch message {
+            case .file(_) {
+                if not added {
+                    added = true;
+                    build.add_scope(builder, "src/helper", meta.scope_make(.{ ("extra", 1) }));
+                }
+            }
+            case _ {}
+        }
+    }
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+const helper := scope "src/helper";
+
+const main := fn() {
+    io.print_line(f"{helper.value}");
+};
+```
+```nya path=src/helper.nl
+scope helper;
+
+pub const value: u32 = 2;
+```
+```expected
+exit: 1
+diagnostics:
+- error build.nl:14:21
+```
+
+<!-- case: s19_tag_check_reports_each_use | requires: R-245, R-175, R-244 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, iter, meta } := scope "std";
+
+const Retired := struct {
+    note: String;
+};
+
+const Retired.check := fn(retired: *Retired, target: meta.Declaration) -> Slice(*meta.Diagnostic) {
+    return (meta.uses(target)
+        |> iter.map(fn[retired](site) meta.Diagnostic.error(site.span, retired.note))
+        |> iter.collect(meta.arena())).or(.{});
+};
+
+#Retired.{ note = "beep is retired" }
+const beep := fn() {
+    io.print_line("beep");
+};
+
+const main := fn() {
+    beep();
+    beep();
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:21:5 beep is retired
+- error main.nl:22:5 beep is retired
+```
+
+<!-- case: s19_splice_of_wrong_kind_is_error_at_splice | requires: R-255 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const broken := fn($value: u32) -> meta.Code {
+    let line := quote { io.print_line("never"); };
+    return quote { switch $value { $line } };
+};
+
+const main := fn() {
+    broken(1);
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:7:36
+```
+
+<!-- case: s19_unresolved_free_name_in_template_at_use | requires: R-255, R-271, R-272 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const (announce _) := fn(text: String) -> meta.Code {
+    return quote { announcement_print($text); };
+};
+
+const main := fn() {
+    announce "ready";
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:10:5
+```
+
+<!-- case: s19_macro_expansion_depth_64_passes | requires: R-274, R-255 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const descend := fn($remaining: u32) -> meta.Code {
+    if remaining == 0 {
+        return quote { io.print_line("bottom"); };
+    }
+    let next := remaining - 1;
+    return quote { descend($next); };
+};
+
+const main := fn() {
+    descend(63);
+};
+```
+```expected
+exit: 0
+stdout:
+| bottom
+stderr:
+diagnostics:
+```
+
+<!-- case: s19_macro_expansion_depth_65_fails | requires: R-274, R-255 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const descend := fn($remaining: u32) -> meta.Code {
+    if remaining == 0 {
+        return quote { io.print_line("bottom"); };
+    }
+    let next := remaining - 1;
+    return quote { descend($next); };
+};
+
+const main := fn() {
+    descend(64);
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:14:5
+```
+
+<!-- case: s19_round_limit_counts_the_first_round | requires: R-260, R-243, R-213 | phase: P6 | kind: command -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const .{ build, meta } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl", round_limit = 2 });
+    let mut added := false;
+    for message in build.messages(builder, game) {
+        switch message {
+            case .checked {
+                if not added {
+                    build.add_scope(builder, "generated/version", meta.scope_make(.{ ("number", 3) }));
+                    added = true;
+                }
+            }
+            case _ {}
+        }
+    }
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+const version := scope "generated/version";
+
+const main := fn() {
+    io.print_line(f"version {version.number}");
+};
+```
+```expected
+command: nya run .
+exit: 0
+stdout:
+| version 3
+stderr:
+```
+
+<!-- case: s19_round_limit_one_refuses_second_round | requires: R-260, R-243, R-213 | phase: P6 | kind: build -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const .{ build, meta } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl", round_limit = 1 });
+    let mut added := false;
+    for message in build.messages(builder, game) {
+        switch message {
+            case .checked {
+                if not added {
+                    build.add_scope(builder, "generated/version", meta.scope_make(.{ ("number", 3) }));
+                    added = true;
+                }
+            }
+            case _ {}
+        }
+    }
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+const version := scope "generated/version";
+
+const main := fn() {
+    io.print_line(f"version {version.number}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error build.nl:13:21
+```
+
+<!-- case: s19_loop_checked_linked_complete_in_order | requires: R-260, R-245 | phase: P5 | kind: build -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const .{ build, meta } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    let tool := build.add_executable(builder, .{ name = "tool", root = "src/main.nl" });
+    let mut root_span: ?meta.Span = .none;
+    let mut order: u32 = 0;
+    for message in build.messages(builder, tool) {
+        switch message {
+            case .file(file) {
+                if root_span is .none {
+                    root_span = file.span;
+                }
+            }
+            case .checked { order = order * 10 + 1; }
+            case .linked(_) { order = order * 10 + 2; }
+            case .complete(_) {
+                order = order * 10 + 3;
+                if let .some(span) := root_span {
+                    build.report(builder, meta.Diagnostic.error(span, f"order {order}"));
+                }
+            }
+            case _ {}
+        }
+    }
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("tool");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error src/main.nl:1:1 order 123
+```
+
+<!-- case: s19_request_writing_source_is_error | requires: R-260, R-105 | phase: P5 | kind: build -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const build := scope "std/build";
+
+const main := fn(builder: *mut build.Builder) {
+    let tool := build.add_executable(builder, .{ name = "tool", root = "src/main.nl" });
+    for message in build.messages(builder, tool) {
+        switch message {
+            case .linked(artifact) { build.copy_file(builder, artifact.path, "src/main.nl"); }
+            case _ {}
+        }
+    }
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("tool");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error build.nl:10:38
+```
+
+<!-- case: s19_expression_splice_outside_macro_is_error | requires: R-251, R-255, R-142 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const show := fn(condition: meta.Expression) {
+    let tree := quote { $condition };
+    io.print_line(meta.source(condition));
+};
+
+const main := fn() {
+    show(1 == 1);
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:6:25
+```
+
+<!-- case: s19_slice_item_overlap_trap_at_callee | requires: R-248, R-087, R-283, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const fill_from := fn(target: Slice(*mut u32), source: Slice(*u32)) {
+    for index in 0..target.count {
+        target[index] = source[index];
+    }
+};
+
+const main := fn() {
+    let mut values: u32[4] = .{ 1, 2, 3, 4 };
+    io.print_line("before");
+    fill_from(values[0..2], values[1..3]);
+    io.print_line("unreachable");
+};
+```
+```expected
+exit: 101
+stdout:
+| before
+stderr:
+| trap: alias at main.nl:14:5
+diagnostics:
+```
+
+<!-- case: s19_overloaded_literal_function_is_error_at_literal | requires: R-195, R-186, R-255 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const digits := fn($text: String) -> u64 {
+    return text.count;
+};
+
+const digits := fn($text: String, $base: u64) -> u64 {
+    return text.count * base;
+};
+
+const PORT := digits"80";
+
+const main := fn() {
+    io.print_line(f"{PORT}");
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:13:15
 ```
 
 ## Memory
@@ -63582,6 +67891,267 @@ stderr:
 diagnostics:
 ```
 
+### The zero of a handle is an error
+
+Generation zero is the niche of `Handle(T)`, no value of it, so `meta.zero` refuses it.
+
+<!-- case: s20_handle_zero_is_error | requires: R-266, R-187, R-330, R-117 | phase: P9 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const handle := scope "std/handle";
+const meta := scope "std/meta";
+
+const Player := struct {
+    health: u32;
+};
+
+const main := fn() {
+    let empty := meta.zero(handle.Handle(Player));
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:11:18
+```
+
+### An inclusive run of indices does not index
+
+`std/index` declares indexing by `Range(Index(T))` only, so `first..=last` cannot slice.
+
+<!-- case: s20_index_inclusive_range_does_not_index | requires: R-379, R-277, R-278, R-188 | phase: P9 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const index := scope "std/index";
+const list := scope "std/list";
+
+const Particle := struct {
+    mass: u32;
+};
+
+const main := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer memory.destroy();
+
+    let mut particles := list.DynamicArray(Particle).create(&mut memory);
+    let first := particles.push(.{ mass = 1 })!;
+    let last := particles.push(.{ mass = 2 })!;
+    let run := particles[first..=last];
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:19:26
+```
+
+### An uninitialized slot read before its write traps in debug
+
+The push's initialization mask catches the read of `squares[1]`, which was never written.
+
+<!-- case: s20_arena_push_uninitialized_read_traps | requires: R-328, R-277, R-121, R-188, R-209 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer memory.destroy();
+
+    let squares := memory.push_uninitialized(u32, 4)!;
+    squares[0] = 7;
+    io.print_line(f"{squares[1]}");
+};
+```
+```expected
+command: nya run main.nl -mode debug
+exit: 101
+stdout:
+diagnostics:
+```
+
+### A test that leaves a resource open fails
+
+`close` is the `#resource.Release` of `Socket` and is never called, so the end-of-test leak check fails the test.
+
+<!-- case: s20_resource_leak_fails_test | requires: R-318, R-321, R-337, R-009 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const Socket := struct {
+    handle: u32;
+};
+
+const Socket.create := fn(handle: u32) -> Socket {
+    return .{ handle };
+};
+
+#resource.Release
+const Socket.close := fn(socket: *mut Socket) {};
+
+#test
+const socket_left_open := fn() {
+    let socket := Socket.create(3);
+    assert socket.handle == 3;
+};
+
+const main := fn() {};
+```
+```expected
+command: nya test main.nl
+exit: 1
+diagnostics:
+```
+
+### A persistent update into a full arena traps
+
+Updates are `#pure` and cannot return an error, so a full arena traps with `out_of_memory`.
+
+<!-- case: s20_persistent_update_full_arena_traps | requires: R-392, R-188, R-121, R-216, R-209 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+const persistent := scope "std/persistent";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 4096 })!;
+    defer memory.destroy();
+
+    let mut version := persistent.Vector(u64).create(&mut memory);
+    let mut value: u64 = 0;
+    while value < 1000000 {
+        version = version.push(value);
+        value += 1;
+    }
+    io.print_line(f"{version.count}");
+};
+```
+```expected
+exit: 101
+stdout:
+diagnostics:
+```
+
+### A stale pointer into a reset and refilled arena traps in debug
+
+The reset poisons the arena, so reading through `first` after the refill is a `memory` trap.
+
+<!-- case: s20_asan_stale_arena_pointer_traps | requires: R-188, R-121, R-308, R-209 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer memory.destroy();
+
+    let first := memory.push_slice(u64, 4)!;
+    memory.reset();
+    let second := memory.push_slice(u64, 4)!;
+    second[0] = 2;
+    io.print_line(f"{first[0]}");
+};
+```
+```expected
+command: nya run main.nl -mode debug
+exit: 101
+stdout:
+diagnostics:
+```
+
+### An arena failure leaving `main` exits with code 1
+
+`out_of_memory` has no payload, so the error's exit code is 1.
+
+<!-- case: s20_main_arena_error_exits_one | requires: R-188, R-242, R-253, R-036, R-209 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+const io := scope "std/io";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 4096 })!;
+    defer memory.destroy();
+
+    io.print_line("filling");
+    let bytes := memory.push_slice(u8, 16777216)!;
+    io.print_line(f"{bytes.count}");
+};
+```
+```expected
+exit: 1
+stdout:
+| filling
+diagnostics:
+```
+
+### A test trapping with kind `memory` and a test releasing its resources pass
+
+<!-- case: s20_test_traps_memory_and_releases_pass | requires: R-207, R-318, R-188, R-321, R-337, R-009 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const arena := scope "std/arena";
+const error := scope "std/error";
+
+const Socket := struct {
+    handle: u32;
+};
+
+const Socket.create := fn(handle: u32) -> Socket {
+    return .{ handle };
+};
+
+#resource.Release
+const Socket.close := fn(socket: *mut Socket) {};
+
+#test
+#traps(.memory)
+const stale_pointer_traps := fn() -> Result(void, error.Error) {
+    let mut memory := arena.Arena.create(.{ capacity_bytes = 65536 })!;
+    defer memory.destroy();
+
+    let first := memory.push_slice(u64, 4)!;
+    memory.reset();
+    let second := memory.push_slice(u64, 4)!;
+    second[0] = 2;
+    _ = first[0];
+};
+
+#test
+const socket_opens_and_closes := fn() {
+    let mut socket := Socket.create(3);
+    defer socket.close();
+    assert socket.handle == 3;
+};
+
+const main := fn() {};
+```
+```expected
+command: nya test main.nl
+exit: 0
+diagnostics:
+```
+
 ## Systems
 
 ### Naked function called on x86_64
@@ -64451,6 +69021,60 @@ exit: 0
 stdout:
 | 0 7
 stderr:
+diagnostics:
+```
+
+### A naked function cannot write another calling convention
+
+No mark names a convention, so a convention mark on a naked function is an undefined name.
+
+<!-- case: s21_naked_written_convention_error | requires: R-180, R-073 | phase: P8 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+@naked
+@convention("sysv")
+const spin_hint := fn() {
+    asm(.x86_64)[clobber memory] { "ret" };
+};
+
+const main := fn() {
+    io.print_line("main");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### A frame larger than the stack traps with kind stack
+
+Stack probes make a frame larger than the guard page hit it, so the call traps with kind `stack` and prints nothing.
+
+<!-- case: s21_stack_probe_large_frame_traps | requires: R-305, R-121 | phase: P8 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const fill_huge := fn(seed: u64) -> u64 {
+    let mut scratch: u64[16777216] = .{};
+    scratch[seed] = seed;
+    return scratch[seed];
+};
+
+const main := fn() {
+    io.print_line(f"{fill_huge(3)}");
+};
+```
+```expected
+exit: 101
+stdout:
 diagnostics:
 ```
 
@@ -67884,6 +72508,137 @@ artifacts:
 | out/bin/game.apk
 ```
 
+### N0001 lands on the first token after the leading comments
+
+<!-- case: s22_r337_missing_scope_line_after_comment | requires: R-337, R-238, R-145, R-143 | phase: P6 | kind: error -->
+```nya path=main.nl
+//! a file without its scope line
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error N0001 main.nl:2:1
+```
+
+### A module granted std/terminal prints
+
+<!-- case: s22_r130_grant_terminal_prints | requires: R-130, R-008 | phase: P7 | kind: command -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const build := scope "std/build";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    build.grant(builder, "src/main.nl", .{ "std/terminal" });
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("hello, world");
+};
+```
+```expected
+command: nya run
+exit: 0
+stdout:
+| hello, world
+```
+
+### cli.parse_from's usage error returned from main exits 64
+
+<!-- case: s22_r337_parse_from_usage_error_is_64 | requires: R-337, R-178, R-242 | phase: P10 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const cli := scope "std/cli";
+const io := scope "std/io";
+
+const Options := struct {
+    #cli.Positional
+    name: String;
+};
+
+const main := fn() -> Result(void, union { usage: cli.Usage; }) {
+    let options := cli.parse_from(Options, context.environment.arguments)!;
+    io.print_line(options.name);
+};
+```
+```expected
+command: nya run main.nl
+exit: 64
+stdout:
+```
+
+### cli.parse_from with its positional given succeeds
+
+<!-- case: s22_r337_parse_from_given_exits_0 | requires: R-337, R-178, R-242 | phase: P10 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const cli := scope "std/cli";
+const io := scope "std/io";
+
+const Options := struct {
+    #cli.Positional
+    name: String;
+};
+
+const main := fn() -> Result(void, union { usage: cli.Usage; }) {
+    let options := cli.parse_from(Options, context.environment.arguments)!;
+    io.print_line(options.name);
+};
+```
+```expected
+command: nya run main.nl -- ada
+exit: 0
+stdout:
+| ada
+```
+
+### asm(.wasm64) is an error on wasm64-web
+
+<!-- case: s22_r285_web_asm_wasm64_rejected | requires: R-285, R-241 | phase: P8 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {
+    asm(.wasm64) { "nop" };
+};
+```
+```expected
+command: nya build main.nl -target wasm64-web
+exit: 1
+diagnostics:
+- error
+```
+
+### An unbounded while fails nya check +strict
+
+<!-- case: s22_r067_unbounded_while_fails_strict | requires: R-001, R-144, R-067, R-246, R-337 | phase: P5 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {
+    let mut count: u64 = 0;
+    while count < 3 {
+        count += 1;
+    }
+};
+```
+```expected
+command: nya check main.nl +strict
+exit: 1
+diagnostics:
+- warning
+```
+
 ## Diagnostics
 
 ### Clean program gives no diagnostics
@@ -69074,7 +73829,7 @@ diagnostics:
 
 Under `+strict` the same warning fails the check.
 
-<!-- case: s23_bare_while_strict_fails | requires: R-144, R-067, R-138 | phase: P7 | kind: command -->
+<!-- case: s23_bare_while_strict_fails | requires: R-144, R-067, R-138, R-337 | phase: P7 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -69557,6 +74312,84 @@ stdout:
 stderr:
 diagnostics:
 - error N0001 main.nl:2:1
+```
+
+### nya explain prints a code's explanation
+
+`nya explain N0001` succeeds; its text is not compared.
+
+<!-- case: s23_explain_n0001 | requires: R-140, R-001, R-337 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {
+};
+```
+```expected
+command: nya explain N0001
+exit: 0
+stderr:
+```
+
+### nya explain lists every code
+
+`nya explain +list` succeeds; its lines are not compared.
+
+<!-- case: s23_explain_list | requires: R-140, R-001, R-337 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {
+};
+```
+```expected
+command: nya explain +list
+exit: 0
+stderr:
+```
+
+### Misspelt only use of an import
+
+The misspelt use is the one error; the import it meant is not also reported unused.
+
+<!-- case: s23_misspelt_import_use_one_error | requires: R-142, R-124, R-141 | phase: P2 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    oi.print_line("hello, world");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:6:5
+```
+
+### Scope line without its `;`
+
+`scope main` without `;` is the one N0001 error.
+
+<!-- case: s23_scope_line_missing_semicolon | requires: R-140, R-141, R-142, R-238 | phase: P2 | kind: error -->
+```nya path=main.nl
+scope main
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("hello, world");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error N0001
 ```
 
 ## Speed and hot reload
@@ -70276,6 +75109,134 @@ exit: 0
 stdout:
 | 4 frames
 | position 12
+stderr:
+```
+
+### nya build in debug mode writes the executable ahead of time
+Every build but `nya run` and `nya watch` on the host generates every function ahead of time and writes the executable under `out/bin/`.
+<!-- case: s24_r014_build_debug_writes_executable | requires: R-014, R-288, R-008 | phase: P8 | kind: build -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const build := scope "std/build";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    build.grant(builder, "src/main.nl", .{ "std/terminal" });
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("game started");
+};
+```
+```expected
+command: nya build -mode debug
+exit: 0
+artifacts:
+| out/bin/game
+```
+
+### A safe point in a release build does nothing
+`hot.safe_point()` exists in every mode; in release it runs no invariant and patches nothing, so the loop prints as under debug.
+<!-- case: s24_r019_safe_point_release_mode | requires: R-019, R-135, R-197 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const hot := scope "std/hot";
+
+const main := fn() {
+    for _ in 0..3 {
+        io.print_line("frame");
+        hot.safe_point();
+    }
+    io.print_line("done");
+};
+```
+```expected
+command: nya run -mode release main.nl
+exit: 0
+stdout:
+| frame
+| frame
+| frame
+| done
+stderr:
+```
+
+### An invariant failing at a safe point traps
+A debug build runs the invariant at each safe point; once it fails, its assert traps and the default handler exits 101.
+<!-- case: s24_r019_safe_point_invariant_fails | requires: R-019, R-135, R-121, R-200 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const hot := scope "std/hot";
+
+#context.State
+const GameState := struct {
+    frames: u32 = 0;
+};
+
+#invariant
+const frames_below_three := fn() {
+    assert context.state.frames < 3;
+};
+
+const main := fn() {
+    for _ in 0..5 {
+        context.state.frames += 1;
+        io.print_line("frame");
+        hot.safe_point();
+    }
+    io.print_line("not reached");
+};
+```
+```expected
+exit: 101
+stdout:
+| frame
+| frame
+| frame
+```
+
+### An invariant with a period runs at every Nth safe point
+With `every = 4` the invariant runs at the 4th and 8th safe points only, so one holding only at multiples of 4 passes.
+<!-- case: s24_r019_invariant_every_counts_from_nth | requires: R-019, R-135, R-200 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const hot := scope "std/hot";
+
+#context.State
+const GameState := struct {
+    frames: u32 = 0;
+};
+
+#invariant(.{ every = 4 })
+const frames_in_fours := fn() {
+    assert context.state.frames % 4 == 0;
+};
+
+const main := fn() {
+    for _ in 0..8 {
+        context.state.frames += 1;
+        hot.safe_point();
+    }
+    io.print_line("8 frames");
+};
+```
+```expected
+exit: 0
+stdout:
+| 8 frames
 stderr:
 ```
 
@@ -71373,6 +76334,175 @@ stdout:
 stderr:
 diagnostics:
 - error main.nl:8:8
+```
+
+### The same cycle diagnostic under another schedule seed
+
+Checked on the simulated executor from a second schedule seed, the cycle of two structs gives the identical diagnostic.
+
+<!-- case: s25_cycle_schedule_seed_two | requires: R-198 | phase: P2 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const B := struct {
+    a: A;
+};
+
+const A := struct {
+    b: B;
+};
+
+const main := fn() {
+};
+```
+```expected
+command: nya check main.nl -compiler_seed 2
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:8:8
+```
+
+### A constructed type is used above its construction
+
+`Snapshot` is built by `meta.struct_make` from a type declared below it, and `main` above both uses it.
+
+<!-- case: s25_constructed_type_used_above | requires: R-198, R-170 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const main := fn() {
+    let copy: Snapshot = .{ count = 7 };
+    io.print_line(f"{copy.count}");
+};
+
+const Snapshot := meta.struct_make(meta.fields(Counter));
+
+const Counter := struct {
+    count: u32 = 0;
+};
+```
+```expected
+exit: 0
+stdout:
+| 7
+stderr:
+```
+
+### A Windows-only requires fails a Linux build on the live side
+
+Called outside the Windows branch, `console_mode`'s clause over constants is false on this target, and the error stands at the call.
+
+<!-- case: s25_windows_only_requires_fails_live | requires: R-197, R-240, R-143 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const build := scope "std/build";
+const io := scope "std/io";
+
+const console_mode := fn() -> u32
+requires build.target.os == .windows
+{
+    return 1;
+};
+
+const main := fn() {
+    if console_mode() == 1 {
+        io.print_line("ready");
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:13:8
+```
+
+### builder.mode is the mode of the program being built
+
+The message loop reports an error only when the program is built in `release`, so `nya build -mode release` fails with its message.
+
+<!-- case: s25_builder_mode_is_the_programs | requires: R-197, R-260, R-134 | phase: P7 | kind: command -->
+```nya path=build.nl
+//! build.nl
+scope build;
+
+const .{ build, meta, text } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    let wanted: build.Subscription = .{ kinds = .{ .file } };
+    for message in build.messages(builder, game, wanted) {
+        switch message {
+            case .file(file) {
+                if text.ends_with(file.path, "src/main.nl") and builder.mode == .release {
+                    build.report(builder, meta.Diagnostic.error(file.span, "built for release"));
+                }
+            }
+            case _ {}
+        }
+    }
+};
+```
+```nya path=src/main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("game started");
+};
+```
+```expected
+command: nya build -mode release
+exit: 1
+diagnostics:
+- error built for release
+```
+
+### An arm over a compile time .none is dropped unchecked
+
+The copy for the untagged `label` field drops its `if let` arm unchecked, so reading a `String` field as `u32` there is no error.
+
+<!-- case: s25_unroll_none_arm_dropped_unchecked | requires: R-197, R-075, R-072 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Limit := struct {
+    maximum: u32;
+};
+
+const Quiver := struct {
+    #Limit.{ maximum = 10 }
+    arrows: u32 = 25;
+
+    label: String = "quiver";
+};
+
+const main := fn() {
+    let quiver: Quiver = .{};
+    unroll for field in meta.fields(Quiver) {
+        if let .some(limit) := meta.tag_find(field, Limit) {
+            let count: u32 = meta.field_get(quiver, field);
+            if count > limit.maximum {
+                io.print_line(f"{field.name} over {limit.maximum}");
+            }
+        }
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| arrows over 10
+stderr:
 ```
 
 ## Porting support
@@ -72975,6 +78105,69 @@ stderr:
 diagnostics:
 ```
 
+### A ported module needs nothing from nya fix
+
+The ported fixed-point step carries no certain edit, so `nya fix` changes nothing and exits 0.
+
+<!-- case: s26_ported_module_passes_nya_fix | requires: R-190, R-141, R-246, R-337 | phase: P11 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const .{ io, math } := scope "std";
+
+const Body := struct {
+    position: s32 = 0;
+    velocity: s32 = 0;
+};
+
+const step := fn(body: *mut Body, gravity: s32 = -10) {
+    body.velocity += gravity;
+    body.position += math.div_truncate(body.velocity, 4);
+};
+
+const main := fn() {
+    let mut falling: Body = .{ position = 100 };
+    step(&mut falling);
+    io.print_line(f"{falling.position} {falling.velocity}");
+};
+```
+```expected
+command: nya fix main.nl
+exit: 0
+diagnostics:
+```
+
+### A ported module passes std/check
+
+The same module checks with no diagnostic, std/check's among them.
+
+<!-- case: s26_ported_module_passes_std_check | requires: R-190, R-130, R-132, R-246 | phase: P11 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const .{ io, math } := scope "std";
+
+const Body := struct {
+    position: s32 = 0;
+    velocity: s32 = 0;
+};
+
+const step := fn(body: *mut Body, gravity: s32 = -10) {
+    body.velocity += gravity;
+    body.position += math.div_truncate(body.velocity, 4);
+};
+
+const main := fn() {
+    let mut falling: Body = .{ position = 100 };
+    step(&mut falling);
+    io.print_line(f"{falling.position} {falling.velocity}");
+};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
 ## Effects and simulation
 
 ### A pure simulation core beside a granted entry
@@ -74285,11 +79478,11 @@ exit: 0
 
 `run.fail` with an f-string message records a failure that the result counts.
 
-<!-- case: s27_sim_run_check_failure_counted | requires: R-264, R-281, R-009, R-339 | phase: P9 | kind: command -->
+<!-- case: s27_sim_run_check_failure_counted | requires: R-264, R-281 | phase: P7 | kind: run -->
 ```nya path=main.nl
 scope main;
 
-const sim := scope "std/sim";
+const .{ io, sim } := scope "std";
 
 const Counter := struct {
     count: u64 = 0;
@@ -74311,18 +79504,17 @@ const COUNTER_MODEL: sim.Model(Counter) = .{
     checks = .{ .{ name = "count stays small", function = counter_small } },
 };
 
-#test
-const small_counter_is_caught := fn() {
-    let options: sim.Options = .{ seed = 11, step_count = 10, heal_steps = 0 };
-    let result := sim.run(COUNTER_MODEL, options);
-    assert result.failures > 0;
+const main := fn() {
+    let result := sim.run(COUNTER_MODEL, .{ seed = 11, step_count = 10, heal_steps = 0 });
+    if result.failures > 0 {
+        io.print_line("failure counted");
+    }
 };
-
-const main := fn() {};
 ```
 ```expected
-command: nya test main.nl
 exit: 0
+stdout:
+| failure counted
 ```
 
 ### A simulation failure fails its test
@@ -74902,9 +80094,9 @@ exit: 0
 
 ### A broken invariant is a simulation failure, not a crash
 
-An `#invariant` assert that traps during `sim.run` is recorded as a failure, so the test asserting one passes.
+An `#invariant` assert that traps during `sim.run` is recorded as a failure, not a crash, and fails the test that ran it.
 
-<!-- case: s27_invariant_broken_is_failure | requires: R-135, R-314, R-264, R-009, R-339 | phase: P9 | kind: command -->
+<!-- case: s27_invariant_broken_is_failure | requires: R-135, R-314, R-264, R-321, R-009, R-339 | phase: P9 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -74951,14 +80143,14 @@ const main := fn() {};
 ```
 ```expected
 command: nya test main.nl
-exit: 0
+exit: 1
 ```
 
 ### A trap in a check is a simulation failure
 
-A check that indexes past the end traps under the step's boundary, which records a failure and lets the test go on.
+A check that indexes past the end traps under the step's boundary, which records a failure, not a crash, and fails the test.
 
-<!-- case: s27_check_trap_is_failure | requires: R-314, R-264, R-121, R-009, R-339 | phase: P9 | kind: command -->
+<!-- case: s27_check_trap_is_failure | requires: R-314, R-264, R-121, R-321, R-009, R-339 | phase: P9 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -74996,7 +80188,7 @@ const main := fn() {};
 ```
 ```expected
 command: nya test main.nl
-exit: 0
+exit: 1
 ```
 
 ### An invariant with a period
@@ -75157,6 +80349,203 @@ const main := fn() {};
 ```
 ```expected
 command: nya test main.nl +reference
+exit: 1
+```
+
+### A module no grant covers is pure, with a warning
+
+A module no grant covers is pure, and the check warns but passes.
+
+<!-- case: s27_grant_uncovered_module_warns | requires: R-130, R-144, R-008 | phase: P7 | kind: check -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant(builder, "main.nl", .{ "std/terminal" });
+};
+```
+```nya path=rules.nl
+scope rules;
+
+pub const damage := fn(attack: u32, armor: u32) -> u32 {
+    if armor >= attack {
+        return 0;
+    }
+    return attack - armor;
+};
+```
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const rules := scope "rules";
+
+const main := fn() {
+    if rules.damage(9, 4) == 5 {
+        io.print_line("rules hold");
+    }
+};
+```
+```expected
+exit: 0
+diagnostics:
+- warning
+```
+
+### A pure module's own C import of an ungranted library
+
+A module granted nothing that declares an `@c_import` of the C maths library is a compile error.
+
+<!-- case: s27_grant_pure_module_c_import_error | requires: R-130, R-057, R-008 | phase: P7 | kind: error -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant(builder, "main.nl", .{ "std/terminal" });
+    build.grant(builder, "maths.nl", .{});
+};
+```
+```nya path=maths.nl
+scope maths;
+
+@c_import(.{ library = "m", symbol = "cos" })
+const cosine: fn(x: f64) -> f64;
+
+pub const unit := fn() -> f64 {
+    return cosine(0.0);
+};
+```
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const maths := scope "maths";
+
+const main := fn() {
+    if maths.unit() == 1.0 {
+        io.print_line("cosine of zero is one");
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### A module granted std/file cannot read the clock
+
+Grants are per effect: a module granted only `std/file` that calls `context.clock` is a compile error.
+
+<!-- case: s27_grant_module_calls_ungranted_table_error | requires: R-130, R-224, R-008 | phase: P7 | kind: error -->
+```nya path=build.nl
+scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "main", root = "main.nl" });
+    build.grant(builder, "main.nl", .{ "std/terminal", "std/file" });
+    build.grant(builder, "loader.nl", .{ "std/file" });
+};
+```
+```nya path=loader.nl
+scope loader;
+
+pub const stamp := fn() -> u64 {
+    _ = context.clock.now();
+    return 1;
+};
+```
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const loader := scope "loader";
+
+const main := fn() {
+    if loader.stamp() == 1 {
+        io.print_line("stamped");
+    }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### The context's allocator is the default arena
+
+`context.allocator` is a `*mut arena.Arena`, the arena a `memory` parameter takes.
+
+<!-- case: s27_context_allocator_is_arena_pointer | requires: R-224, R-200 | phase: P7 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const .{ arena } := scope "std";
+
+const main := fn() {
+    let memory: *mut arena.Arena = context.allocator;
+    _ = memory.scope_begin();
+};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### A failing simulation fails its test whatever the test asserts
+
+Under `nya test` a `sim.run` that records a failure fails the test that ran it, even one asserting the failure.
+
+<!-- case: s27_sim_run_failure_fails_test_under_nya_test | requires: R-264, R-281, R-009, R-339 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const sim := scope "std/sim";
+
+const Counter := struct {
+    count: u64 = 0;
+};
+
+const counter_bump := fn(state: *mut Counter, run: *mut sim.Run) {
+    state.count += 1;
+};
+
+const counter_small := fn(state: *mut Counter, run: *mut sim.Run) {
+    if state.count >= 3 {
+        run.fail(f"count reached {state.count}");
+    }
+};
+
+const COUNTER_MODEL: sim.Model(Counter) = .{
+    actions = .{ .{ name = "bump", weight = 1, function = counter_bump } },
+    faults = .{},
+    checks = .{ .{ name = "count stays small", function = counter_small } },
+};
+
+#test
+const small_counter_is_caught := fn() {
+    let options: sim.Options = .{ seed = 11, step_count = 10, heal_steps = 0 };
+    let result := sim.run(COUNTER_MODEL, options);
+    assert result.failures > 0;
+};
+
+const main := fn() {};
+```
+```expected
+command: nya test main.nl
 exit: 1
 ```
 
@@ -76202,7 +81591,7 @@ const greet := fn() {
 ```expected
 exit: 1
 diagnostics:
-- error main.nl:5:32
+- error main.nl:5:35
 ```
 
 ### A doc link to an undeclared name is an error
@@ -76496,7 +81885,7 @@ exit: 0
 
 Every draw is rejected, so the rejected share passes 50 percent and the test fails naming the clause.
 
-<!-- case: s28_property_rejection_over_half_fails | requires: R-166, R-154, R-337 | phase: P7 | kind: command -->
+<!-- case: s28_property_rejection_over_half_fails | requires: R-166, R-154, R-371, R-337 | phase: P7 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -77207,6 +82596,74 @@ const reading_check_speed := fn(run: *mut benchmark.Run) {
 ```expected
 command: nya test main.nl
 exit: 0
+```
+
+<!-- case: s28_test_wrong_return_type_error | requires: R-009, R-175 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+#test
+const sum_is_returned := fn() -> u32 {
+    return 2 + 3;
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
+```
+
+<!-- case: s28_traps_skips_the_leak_check | requires: R-207, R-318, R-121 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const error := scope "std/error";
+const thread := scope "std/thread";
+
+#test
+#traps(.bounds)
+const leaking_trap_passes := fn() -> Result(void, error.Error) {
+    let tally := thread.Mutex.create(u64, 0)!;
+    let values: u32[2] = .{ 1, 2 };
+    let index: u64 = 2;
+    _ = values[index];
+};
+```
+```expected
+command: nya test main.nl
+exit: 0
+```
+
+<!-- case: s28_leaked_mutex_fails_its_test | requires: R-318, R-009, R-337 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const error := scope "std/error";
+const thread := scope "std/thread";
+
+#test
+const leaking_test_fails := fn() -> Result(void, error.Error) {
+    let tally := thread.Mutex.create(u64, 0)!;
+};
+```
+```expected
+command: nya test main.nl
+exit: 1
+```
+
+<!-- case: s28_bench_wrong_signature_error | requires: R-167, R-175 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+#bench
+const sum_speed := fn() -> u64 {
+    return 2 + 3;
+};
+```
+```expected
+exit: 1
+diagnostics:
+- error
 ```
 
 ## Proofs, dropped
@@ -78724,6 +84181,180 @@ stderr:
 diagnostics:
 - error main.nl:4:1
 ```
+
+<!-- case: s29_inherited_constant_over_predicate_is_error | requires: R-154, R-033 | phase: P5 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Score := distinct u8 requires value <= 10;
+
+const main := fn() {
+    let top := Score.maximum;
+    io.print_line(f"{u8.(top)}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:8:16
+```
+
+<!-- case: s29_sorted_view_predicate | requires: R-154, R-240, R-391 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const ascending := fn(bytes: Slice(*u8)) -> b8 {
+    for index in 1..bytes.count {
+        if bytes[index - 1] > bytes[index] {
+            return false;
+        }
+    }
+    return true;
+};
+
+const Sorted := distinct Slice(*u8) requires ascending(value);
+
+const first_of := fn(text: String) -> u8 {
+    let sorted := Sorted.(text.bytes());
+    let bytes := Slice(*u8).(sorted);
+    return bytes[0];
+};
+
+const main := fn() {
+    let first := first_of("abc");
+    io.print_line(f"{first}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 97
+stderr:
+diagnostics:
+```
+
+<!-- case: s29_sorted_view_predicate_traps | requires: R-154, R-240, R-391, R-121 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const ascending := fn(bytes: Slice(*u8)) -> b8 {
+    for index in 1..bytes.count {
+        if bytes[index - 1] > bytes[index] {
+            return false;
+        }
+    }
+    return true;
+};
+
+const Sorted := distinct Slice(*u8) requires ascending(value);
+
+const first_of := fn(text: String) -> u8 {
+    let sorted := Sorted.(text.bytes());
+    let bytes := Slice(*u8).(sorted);
+    return bytes[0];
+};
+
+const main := fn() {
+    let first := first_of("cba");
+    io.print_line(f"{first}");
+};
+```
+```expected
+exit: 101
+stdout:
+stderr:
+| trap: predicate at main.nl:17:25
+diagnostics:
+```
+(The column 25 is the `.` reading of the `T.(x)` trap-column question.)
+
+<!-- case: s29_inherited_optional_returns_none | requires: R-154, R-033, R-108 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Lower := distinct char requires value >= 'a' and value <= 'z';
+
+const show := fn(code: u32) {
+    switch Lower.from(code) {
+        case .some(letter) { io.print_line(f"{code}: letter {char.(letter).value() - 97}"); }
+        case .none { io.print_line(f"{code}: rejected"); }
+    }
+};
+
+const main := fn() {
+    show(98);
+    show(65);
+    show(55296);
+};
+```
+```expected
+exit: 0
+stdout:
+| 98: letter 1
+| 65: rejected
+| 55296: rejected
+stderr:
+diagnostics:
+```
+
+<!-- case: s29_field_default_over_predicate_is_error | requires: R-154, R-261, R-237, R-117, R-247 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Level := distinct u8 requires value >= 1 and value <= 99;
+
+const Player := struct {
+    health: u32 = 100;
+    level: Level = 0;
+};
+
+const main := fn() {
+    let player := meta.default(Player);
+    io.print_line(f"{player.health} {u8.(player.level)}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:9:20
+```
+
+<!-- case: s29_runtime_conversion_from_let_traps | requires: R-154, R-121, R-240 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Score := distinct u8 requires value <= 10;
+
+const main := fn() {
+    let raw: u8 = 11;
+    let score := Score.(raw);
+    io.print_line(f"{u8.(score)}");
+};
+```
+```expected
+exit: 101
+stdout:
+stderr:
+| trap: predicate at main.nl:9:23
+diagnostics:
+```
+(The column 23 is the `.` reading of the `T.(x)` trap-column question.)
 
 ## Engineering support
 
@@ -81003,6 +86634,374 @@ stdout:
 stderr:
 ```
 
+### nya version +skill prints the shipped skill
+
+<!-- case: s30_version_skill_exits_zero | requires: R-001, R-324 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {};
+```
+```expected
+command: nya version +skill
+exit: 0
+```
+
+### A check declared in another file runs through its import
+
+Importing a scope only for its `@check` counts as a use, and the check runs over the importer.
+
+<!-- case: s30_check_imported_from_lib | requires: R-138, R-246, R-124 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const rules := scope "lib/rules";
+
+const act := fn() {
+    io.print_line("acting");
+};
+
+const main := fn() {
+    act();
+};
+```
+```nya path=lib/rules.nl
+scope rules;
+
+const .{ io, iter, meta } := scope "std";
+
+@check
+const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
+    let found := checked.calls(io.print_line)
+        |> iter.filter(fn(call) call.caller.name == "act")
+        |> iter.map(fn(call) meta.Diagnostic.error(call.span, "rules log through `log`, never print"))
+        |> iter.collect(meta.arena());
+    return found.or(.{});
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:5 rules log through `log`, never print
+```
+
+### Slice algorithms are free calls, not methods
+
+`std/slice` attaches nothing to `Slice`, so a method-style sort does not resolve.
+
+<!-- case: s30_slice_sort_not_attached | requires: R-138, R-185, R-140 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let mut values: u32[3] = .{ 3, 1, 2 };
+    values[..].sort();
+    io.print_line(f"{values[0]}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### An opaque struct is not built by an importer's literal
+
+<!-- case: s30_opaque_literal_rejected | requires: R-133 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const inventory := scope "lib/inventory";
+
+const main := fn() {
+    let bag: inventory.Bag = .{ count = 0 };
+    io.print_line(f"{bag.size()}");
+};
+```
+```nya path=lib/inventory.nl
+scope inventory;
+
+@opaque
+pub const Bag := struct {
+    count: u32;
+};
+
+pub const Bag.size := fn(bag: *Bag) -> u32 {
+    return bag.count;
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### Standard input comes from testing.main's input
+
+`io.input()` reads what the test hands `main`, then returns 0 at the end.
+
+<!-- case: s30_input_fed_by_testing_main | requires: R-317, R-009 | phase: P8 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+const testing := scope "std/test";
+
+const main := fn() {
+    let mut reader := io.input();
+    let mut buffer: u8[4] = .{};
+    let mut total: u64 = 0;
+    while true limit iterations 8 {
+        let count := reader.read(buffer[..]).or(0);
+        if count == 0 {
+            break;
+        }
+        total += count;
+    }
+    io.print_line(f"read {total}");
+};
+
+#test
+const main_reads_its_input := fn() {
+    let run := testing.main(main, .{ input = "abcdef" });
+    assert run.exit_code == 0;
+    assert run.output == "read 6\n";
+};
+```
+```expected
+command: nya test main.nl
+exit: 0
+```
+
+### math.abs of a signed minimum traps
+
+<!-- case: s30_math_abs_signed_minimum_traps | requires: R-372, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, math } := scope "std";
+
+const lowest := fn(value: s32) -> s32 {
+    return math.abs(value);
+};
+
+const main := fn() {
+    io.print_line(f"{lowest(s32.minimum)}");
+};
+```
+```expected
+exit: 101
+stdout:
+```
+
+### slice.sort keeps equal elements in their order
+
+<!-- case: s30_slice_sort_stable | requires: R-372, R-223 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, slice } := scope "std";
+
+const Entry := struct {
+    key: u32;
+    label: u32;
+};
+
+const Entry.compare := fn(left: *Entry, right: *Entry) -> Order {
+    if left.key < right.key {
+        return .less;
+    }
+    if left.key > right.key {
+        return .greater;
+    }
+    return .equal;
+};
+
+const main := fn() {
+    let mut entries: Entry[4] = .{ .{ key = 2, label = 1 }, .{ key = 1, label = 2 }, .{ key = 2, label = 3 }, .{ key = 1, label = 4 } };
+    slice.sort(entries[..]);
+    for entry in entries[..] {
+        io.print_line(f"{entry.key} {entry.label}");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 1 2
+| 1 4
+| 2 1
+| 2 3
+stderr:
+```
+
+### The bit counts refuse a signed integer
+
+<!-- case: s30_bits_count_ones_signed_rejected | requires: R-372, R-116 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ bits, io } := scope "std";
+
+const main := fn() {
+    let value: s32 = -1;
+    io.print_line(f"{bits.count_ones(value)}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### math.min takes one type
+
+<!-- case: s30_math_min_mixed_types_rejected | requires: R-372 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ io, math } := scope "std";
+
+const main := fn() {
+    let small: u32 = 1;
+    let large: u64 = 2;
+    io.print_line(f"{math.min(small, large)}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### Atomic takes integers and pointers only
+
+<!-- case: s30_atomic_float_rejected | requires: R-202 | phase: P9 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ atomic, io } := scope "std";
+
+const main := fn() {
+    let level: atomic.Atomic(f32) = .{};
+    level.store(1.5, .relaxed);
+    io.print_line(f"{level.load(.relaxed)}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### An Atomic field is not assigned
+
+<!-- case: s30_atomic_field_assignment_rejected | requires: R-202 | phase: P9 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ atomic, io } := scope "std";
+
+const Stats := struct {
+    served: atomic.Atomic(u64) = .{};
+};
+
+const main := fn() {
+    let mut stats: Stats = .{};
+    stats.served = .{};
+    io.print_line(f"{stats.served.load(.relaxed)}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error
+```
+
+### The atomic writing calls need no mut binding
+
+<!-- case: s30_atomic_let_binding_writes | requires: R-202, R-047, R-250 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ atomic, io } := scope "std";
+
+const main := fn() {
+    let counter: atomic.Atomic(u32) = .{};
+    counter.store(5, .release);
+    counter.add(3, .relaxed);
+    counter.exchange(9, .acquire_release);
+    io.print_line(f"{counter.load(.acquire)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 9
+stderr:
+```
+
+### Startup functions of one module run in source order
+
+<!-- case: s30_startup_same_module_source_order | requires: R-206 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+#program.Startup
+const first_start := fn() {
+    io.print_line("first start");
+};
+
+#program.Startup
+const second_start := fn() {
+    io.print_line("second start");
+};
+
+#program.Shutdown
+const first_stop := fn() {
+    io.print_line("first stop");
+};
+
+#program.Shutdown
+const second_stop := fn() {
+    io.print_line("second stop");
+};
+
+const main := fn() {
+    io.print_line("main");
+};
+```
+```expected
+exit: 0
+stdout:
+| first start
+| second start
+| main
+| second stop
+| first stop
+stderr:
+```
+
 ## Shaders
 
 ### A vertex entry runs on the CPU with a translation matrix
@@ -82985,6 +88984,477 @@ exit: 0
 diagnostics:
 ```
 
+### A registry callback reached from a shader is an error
+
+A named function passed to a parameter without `$` and called through it is a registry call, an error at the entry.
+
+<!-- case: s31_shader_registry_callback_error | requires: R-091, R-263 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+const Input := struct {
+    level: u32;
+};
+
+const Output := struct {
+    @gpu.position position: f32x4;
+    level: u32;
+};
+
+const doubled := fn(value: u32) -> u32 {
+    return value * 2;
+};
+
+const apply := fn(step: fn(value: u32) -> u32, value: u32) -> u32 {
+    return step(value);
+};
+
+@shader(.vertex)
+const step_vertex := fn(input: Input) -> Output {
+    return .{ position = .{ 0, 0, 0, 1 }, level = apply(doubled, input.level) };
+};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:23:7
+```
+
+### An allocation reached from a shader is one error
+
+A helper returning an `f"..."` String allocates in `context.temporary`, one error at the entry.
+
+<!-- case: s31_shader_allocation_error | requires: R-091, R-209, R-142 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+const Input := struct {
+    level: u32;
+};
+
+const Output := struct {
+    @gpu.position position: f32x4;
+    level: u32;
+};
+
+const described := fn(value: u32) -> String {
+    return f"level {value}";
+};
+
+@shader(.vertex)
+const described_vertex := fn(input: Input) -> Output {
+    _ = described(input.level);
+    return .{ position = .{ 0, 0, 0, 1 }, level = input.level };
+};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:19:7
+```
+
+### Reading context in a shader is an error
+
+A helper of the entry that reads `context.allocator` is an error at the entry.
+
+<!-- case: s31_shader_context_read_error | requires: R-091 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+const Input := struct {
+    level: u32;
+};
+
+const Output := struct {
+    @gpu.position position: f32x4;
+    level: u32;
+};
+
+const touched := fn(value: u32) -> u32 {
+    _ = context.allocator;
+    return value;
+};
+
+@shader(.vertex)
+const context_vertex := fn(input: Input) -> Output {
+    return .{ position = .{ 0, 0, 0, 1 }, level = touched(input.level) };
+};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:20:7
+```
+
+### requires gpu.int64 does not hold on a wasm64-web build
+
+The same entry that checks natively is an error when the program builds a `wasm64-web` target.
+
+<!-- case: s31_shader_requires_int64_refused_on_web | requires: R-091, R-285 | phase: P10 | kind: build -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+const Input := struct {
+    level: u32;
+};
+
+const Output := struct {
+    @gpu.position position: f32x4;
+    level: u32;
+};
+
+const clamped := fn(value: u32) -> u32 {
+    let wide: u64 = value;
+    if wide > 100 {
+        return 100;
+    }
+    return value;
+};
+
+@shader(.vertex)
+const clamp_vertex := fn(input: Input) -> Output
+requires gpu.int64
+{
+    return .{ position = .{ 0, 0, 0, 1 }, level = clamped(input.level) };
+};
+
+const main := fn() {};
+```
+```expected
+command: nya build main.nl -target wasm64-web
+exit: 1
+diagnostics:
+- error main.nl:23:7
+```
+
+### A bounds trap in a shader's CPU run names the shader's site
+
+An out-of-range index into a shader's local array traps with kind `bounds` at the index.
+
+<!-- case: s31_shader_bounds_trap_on_cpu | requires: R-091, R-095, R-121 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, gpu } := scope "std";
+
+const Input := struct {
+    shade: u32;
+};
+
+const Output := struct {
+    @gpu.position position: f32x4;
+    weight: u32;
+};
+
+@shader(.vertex)
+const weight_vertex := fn(input: Input) -> Output {
+    let weights: u32[4] = .{ 1, 2, 4, 8 };
+    return .{ position = .{ 0, 0, 0, 1 }, weight = weights[input.shade] };
+};
+
+const main := fn() {
+    io.print_line(f"{weight_vertex(.{ shade = 3 }).weight}");
+    io.print_line(f"{weight_vertex(.{ shade = 4 }).weight}");
+};
+```
+```expected
+exit: 101
+stdout:
+| 8
+stderr:
+| trap: bounds at main.nl:17:59
+```
+
+### A layout mark through a renamed import of std/gpu
+
+`std/gpu` imported as `graphics` gives the same std140 layout, the array stride rounded to 16 bytes.
+
+<!-- case: s31_layout_mark_through_renamed_import | requires: R-092, R-073, R-252, R-225 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+const graphics := scope "std/gpu";
+
+@graphics.layout(.std140)
+const WeightsBlock := struct {
+    weights: f32[4];
+};
+
+const main := fn() {
+    io.print_line(f"{meta.type_info(WeightsBlock).size}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 64
+stderr:
+```
+
+### A fragment input without the position field does not match
+
+The vertex output has `position` and `color` and the fragment input only `color`, so the stages differ field by field.
+
+<!-- case: s31_pipeline_fragment_omits_position_error | requires: R-093 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+const Vertex := struct {
+    position: f32x3;
+    color: f32x4;
+};
+
+const VertexOut := struct {
+    @gpu.position position: f32x4;
+    color: f32x4;
+};
+
+const FragmentIn := struct {
+    color: f32x4;
+};
+
+const FragmentOut := struct {
+    @gpu.target(0) color: f32x4;
+};
+
+@shader(.vertex)
+const flat_vertex := fn(vertex: Vertex) -> VertexOut {
+    return .{ position = .{ vertex.position, 1 }, color = vertex.color };
+};
+
+@shader(.fragment)
+const flat_fragment := fn(input: FragmentIn) -> FragmentOut {
+    return .{ color = input.color };
+};
+
+const FLAT_PIPELINE := gpu.pipeline(.{ vertex = flat_vertex, fragment = flat_fragment });
+
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:33:24
+```
+
+### gpu.spirv starts with the magic number in little-endian order
+
+The first four bytes of an entry's SPIR-V are the magic number `0x07230203`, low byte first.
+
+<!-- case: s31_spirv_magic_little_endian | requires: R-093 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, gpu } := scope "std";
+
+const Vertex := struct {
+    position: f32x3;
+};
+
+const VertexOut := struct {
+    @gpu.position position: f32x4;
+};
+
+@shader(.vertex)
+const plain_vertex := fn(vertex: Vertex) -> VertexOut {
+    return .{ position = .{ vertex.position, 1 } };
+};
+
+const PLAIN_VERTEX_SPIRV := gpu.spirv(plain_vertex);
+
+const main := fn() {
+    io.print_line(f"{PLAIN_VERTEX_SPIRV[0]} {PLAIN_VERTEX_SPIRV[1]} {PLAIN_VERTEX_SPIRV[2]} {PLAIN_VERTEX_SPIRV[3]}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 3 2 35 7
+stderr:
+```
+
+### gpu.hlsl returns a String
+
+The HLSL translation of an entry is source text, so it binds as a `String` constant.
+
+<!-- case: s31_hlsl_type_is_string | requires: R-094, R-107 | phase: P10 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+const Vertex := struct {
+    position: f32x3;
+};
+
+const VertexOut := struct {
+    @gpu.position position: f32x4;
+};
+
+@shader(.vertex)
+const plain_vertex := fn(vertex: Vertex) -> VertexOut {
+    return .{ position = .{ vertex.position, 1 } };
+};
+
+const PLAIN_VERTEX_HLSL: String = gpu.hlsl(plain_vertex);
+
+const main := fn() {};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### gpu.wgsl translates on a native build
+
+The WGSL translation is a compile time call that works whatever the build's target.
+
+<!-- case: s31_wgsl_translation_native_check | requires: R-094, R-197, R-107 | phase: P10 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+const Vertex := struct {
+    position: f32x3;
+};
+
+const VertexOut := struct {
+    @gpu.position position: f32x4;
+};
+
+@shader(.vertex)
+const plain_vertex := fn(vertex: Vertex) -> VertexOut {
+    return .{ position = .{ vertex.position, 1 } };
+};
+
+const PLAIN_VERTEX_WGSL: String = gpu.wgsl(plain_vertex);
+
+const main := fn() {};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### limit names a local outside a leading position
+
+Only a leading word is reserved, so `limit` is a local here and the loop's own bound follows it.
+
+<!-- case: s31_limit_as_local_name | requires: R-122, R-270, R-275 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io } := scope "std";
+
+const main := fn() {
+    let limit: u32 = 3;
+    let mut count: u32 = 0;
+    while count < limit limit iterations 8 {
+        count += 1;
+    }
+    io.print_line(f"{count}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 3
+stderr:
+```
+
+### A shader's CPU run keeps subnormals
+
+Halving the smallest normal `f32` in a shader's CPU run gives a nonzero subnormal that doubles back exactly.
+
+<!-- case: s31_shader_subnormal_kept_on_cpu | requires: R-090, R-095 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, gpu } := scope "std";
+
+const Sample := struct {
+    value: f32;
+};
+
+const Halved := struct {
+    @gpu.position position: f32x4;
+    half: f32;
+};
+
+@shader(.vertex)
+const halve_vertex := fn(sample: Sample) -> Halved {
+    return .{ position = .{ 0, 0, 0, 1 }, half = sample.value / 2 };
+};
+
+const main := fn() {
+    let smallest_normal: f32 = 1.17549435e-38;
+    let half := halve_vertex(.{ value = smallest_normal }).half;
+    io.print_line(f"{half > 0} {half * 2 == smallest_normal}");
+};
+```
+```expected
+exit: 0
+stdout:
+| true true
+stderr:
+```
+
+### A shader shift by the bit width traps on the CPU
+
+R-116's `shift` trap still holds in shader code, which R-095 excepts only from overflow and division.
+
+<!-- case: s31_shader_shift_by_width_traps | requires: R-095, R-116, R-091 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, gpu } := scope "std";
+
+const Input := struct {
+    value: u32;
+    count: u32;
+};
+
+const Output := struct {
+    @gpu.position position: f32x4;
+    shifted: u32;
+};
+
+@shader(.vertex)
+const shift_vertex := fn(input: Input) -> Output {
+    return .{ position = .{ 0, 0, 0, 1 }, shifted = input.value << input.count };
+};
+
+const main := fn() {
+    io.print_line(f"{shift_vertex(.{ value = 1, count = 31 }).shifted}");
+    io.print_line(f"{shift_vertex(.{ value = 1, count = 32 }).shifted}");
+};
+```
+```expected
+exit: 101
+stdout:
+| 2147483648
+stderr:
+| trap: shift at main.nl:17:65
+```
+
 ## Every kind of program
 
 ### Tagged commands dispatch by name
@@ -84869,7 +91339,7 @@ stderr:
 
 `cli.given` tells a flag set on the line from its default even when the values are equal.
 
-<!-- case: s32_cli_given_flag | requires: R-178, R-171 | phase: P10 | kind: command -->
+<!-- case: s32_cli_given_flag | requires: R-178 | phase: P7 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -84901,7 +91371,7 @@ stderr:
 
 With no `-count` on the line, `cli.given` is false and the default is used.
 
-<!-- case: s32_cli_flag_not_given | requires: R-178, R-171 | phase: P10 | kind: command -->
+<!-- case: s32_cli_flag_not_given | requires: R-178 | phase: P7 | kind: command -->
 ```nya path=main.nl
 scope main;
 
@@ -85164,6 +91634,128 @@ exit: 0
 stdout:
 | exit 64
 | 0 bytes on standard output
+stderr:
+diagnostics:
+```
+
+### meta.tagged lists in source order
+
+The tagged set of one file lists its entries in the order they stand, never sorted by key.
+
+<!-- case: s32_tagged_lists_in_source_order | requires: R-175, R-075 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Job := struct {
+    #tag.Key
+    name: String;
+};
+
+#Job.{ name = "rotate" }
+const job_rotate := fn() {};
+
+#Job.{ name = "compact" }
+const job_compact := fn() {};
+
+#Job.{ name = "backup" }
+const job_backup := fn() {};
+
+const JOBS := meta.tagged(Job);
+
+const main := fn() {
+    unroll for job in JOBS {
+        io.print_line(job.tag.name);
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| rotate
+| compact
+| backup
+stderr:
+diagnostics:
+```
+
+### A value that does not parse is a usage error
+
+A word that is no `u32`, or one past its range, is a usage error exiting 64, while the largest `u32` parses.
+
+<!-- case: s32_cli_unparsable_value_is_usage_error | requires: R-178, R-234, R-009 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ cli, io } := scope "std";
+const testing := scope "std/test";
+
+const Options := struct {
+    /// How many times to greet.
+    count: u32 = 1;
+};
+
+const greeter := fn() {
+    let options := cli.parse(Options);
+    io.print_line(f"count {options.count}");
+};
+
+const main := fn() {
+    let word := testing.main(greeter, .{ arguments = .{ "-count", "abc" } });
+    io.print_line(f"not a number: exit {word.exit_code}");
+    let overflow := testing.main(greeter, .{ arguments = .{ "-count", "4294967296" } });
+    io.print_line(f"too large: exit {overflow.exit_code}");
+    let fits := testing.main(greeter, .{ arguments = .{ "-count", "4294967295" } });
+    io.print_line(f"fits: exit {fits.exit_code}");
+};
+```
+```expected
+exit: 0
+stdout:
+| not a number: exit 64
+| too large: exit 64
+| fits: exit 0
+stderr:
+diagnostics:
+```
+
+### A positional slice without a default needs a word
+
+A `#cli.Positional` slice with no default is required, so no remaining word is a usage error.
+
+<!-- case: s32_cli_positional_slice_without_default_required | requires: R-178, R-009 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ cli, io } := scope "std";
+const testing := scope "std/test";
+
+const Options := struct {
+    /// The words to list.
+    #cli.Positional
+    words: Slice(*String);
+};
+
+const lister := fn() {
+    let options := cli.parse(Options);
+    for word in options.words {
+        io.print_line(word);
+    }
+};
+
+const main := fn() {
+    let empty := testing.main(lister, .{ arguments = .{} });
+    io.print_line(f"no words: exit {empty.exit_code}");
+    let given := testing.main(lister, .{ arguments = .{ "alpha" } });
+    io.print_line(f"one word: exit {given.exit_code}");
+};
+```
+```expected
+exit: 0
+stdout:
+| no words: exit 64
+| one word: exit 0
 stderr:
 diagnostics:
 ```
