@@ -1232,6 +1232,7 @@ fails an `#[ignore]` test.
 | `empty_context`       | P5         | `std.Context` laid out from tags, R-175, and the `root` item, R-248 |
 | `type_substitution`   | P3         | the interpreter                                           |
 | `print_line_function` | P5         | R-209's `io.print_line` macro                             |
+| `print_line_write_results` | P7 | R-178's exit codes, E1's quiet 141 on a broken pipe and 74 on another write failure, and the short-write loop |
 
 The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
 tagged with the phase that delivers it, and its runner, `tests/golden.rs::golden_document_cases_of_the_phase_pass`,
@@ -4410,3 +4411,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   listed at its phase, the vector shifts of R-045's P3 tests among them, which moved into two P5 tests with the
   vector shifts entry, a lane's division by zero now the P3 trap. Phases. Rejected: the R-ids whole at P3 (the gate could not pass before P10), the features they
   need pulled into P3 (a reorder of five phases), tests of later clauses left unlisted (an untraced test).
+
+- 2026-12-22, `io.print_line`'s write failures, by the designer: all of them land at P7 with R-178's exit codes, E1,
+  I3's quiet exit 141 on a broken pipe and 74 on another write failure, and the loop that retries a short write, so
+  until P7 `print_line` drops each result of `write`, the temporary `print_line_write_results` of Development's table,
+  marked in `std/io.nl`; the `print_line_function` temporary stays as it was, removed at P5 by R-209's macro, which
+  drops the results until P7 as the function does. Reverses nothing a requirement states: it decides the open question
+  of week 4's `std` entry, where week 4's `print_line` dropped the results with no temporary naming it. Rejected: the
+  short-write loop and a trap on a failure from P1a, E1's codes at P7 (a P1a failure would trap where E1 exits 74, a
+  behaviour P7 replaces), all of it at P5 with R-209's macro (R-178's exit codes and `std/process` are P7's).

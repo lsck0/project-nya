@@ -132,13 +132,6 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 
 ## Questions
 
-- `io.print_line` drops `write`'s results until it can branch, so a broken pipe, another write failure and a short
-  write pass silently and exit 0, where Decisions E1 has a broken pipe exit 141 quietly and other write failures exit
-  74 at exit, R-178. Options: (a) P1a's `print_line` loops over short writes with `loop` and `switch` and traps on a
-  failure, E1's exits joining with `std/process` at P7; (b) all of it at P5 with R-209's macro, which removes the
-  `print_line_function` temporary; (c) all of it at P7 with R-178's exit codes, a temporary row until then.
-  Recommendation: (a) then (c): the short-write loop and a failure that never passes silently from P1a, E1's exact
-  codes at P7 where their exit criterion lives.
 - The frozen gate `lang::r401_lang_items_found_by_mark_and_only_in_std`, tests/frontend/lang.rs, checks a decoy file
   declaring `const String := struct { length: u8; };` at file scope and expects 0 diagnostics. R-258 puts `String` in
   the prelude whatever `std/core.nl` writes, and makes a file-scope binding of a prelude name R-210's shadowing error,
