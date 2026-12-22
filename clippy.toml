@@ -1,0 +1,54 @@
+# The disallowed lists of COMPILER_SPEC, Deterministic simulation with seeds and faults: every source of
+# nondeterminism goes through a trait of crates/harness.
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    "std::fs::read",
+    "std::fs::read_to_string",
+    "std::fs::write",
+    "std::fs::read_dir",
+    "std::fs::metadata",
+    "std::fs::symlink_metadata",
+    "std::fs::create_dir",
+    "std::fs::create_dir_all",
+    "std::fs::remove_file",
+    "std::fs::remove_dir",
+    "std::fs::remove_dir_all",
+    "std::fs::rename",
+    "std::fs::copy",
+    "std::fs::canonicalize",
+    "std::fs::read_link",
+    "std::fs::hard_link",
+    "std::fs::set_permissions",
+    "std::fs::exists",
+    "std::time::Instant::now",
+    "std::time::Instant::elapsed",
+    "std::time::SystemTime::now",
+    "std::time::SystemTime::elapsed",
+    "std::thread::spawn",
+    "std::thread::Builder::spawn",
+    "std::thread::scope",
+    "std::thread::sleep",
+    "std::process::Command::new",
+    "std::env::var",
+    "std::env::vars",
+    "std::env::args",
+    "std::env::current_exe",
+    "std::env::current_dir",
+    "std::env::temp_dir",
+    "std::io::stdout",
+    "std::io::stderr",
+    { path = "memmap2::Mmap::map", allow-invalid = true },
+    { path = "notify::recommended_watcher", allow-invalid = true },
+]
+
+disallowed-types = [
+    "std::fs::File",
+    "std::fs::OpenOptions",
+    "std::fs::DirBuilder",
+    "std::collections::HashMap",
+    "std::collections::HashSet",
+    "std::hash::RandomState",
+]
+
+disallowed-macros = ["std::println", "std::eprintln", "std::print", "std::eprint", "std::dbg"]

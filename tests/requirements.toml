@@ -1,0 +1,8 @@
+# Each R-id to the tests that hold it, PROJECT_SPEC, Development; a tick is valid only when they all pass. A test is
+# `tests/<name>.rs::<function>` or `tests/<dir>/<part>.rs::<function>`, tagged with the phase that makes it pass:
+#
+# [R-145]
+# tests = [
+#     { test = "tests/diagnostics.rs::r145_runner_reads_every_golden", phase = "P0" },
+#     { test = "tests/diagnostics.rs::r145_every_code_has_golden", phase = "P2" },
+# ]

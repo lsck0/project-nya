@@ -1,0 +1,211 @@
+#!/usr/bin/env nu
+# The gate, PROJECT_SPEC, Development: every change passes it before its commit. Every failure is one line,
+# `ci: FAIL <step> <path or test> <message>`; the last lines are the timebox's days remaining and `ci: PASS` or
+# `ci: FAIL <count>`. A step whose files do not exist yet prints `ci: skip <step>`.
+
+const PHASES = [P0 P1a P1b P2 P3 P4 P5 P6 P7 P8 P9 P10 P11 P12 P13]
+const MODES = [full sample nightly]
+const REQUIREMENTS_PATH = "tests/requirements.toml"
+const BUDGETS_PATH = "benches/budgets.toml"
+const TODO_PATH = "TODO.md"
+const PROJECT_SPEC_PATH = "docs/PROJECT_SPEC.md"
+const MARKER_ROOTS = [crates tests xtask]
+const TOOL_VERSIONS = {
+    tree_sitter: {command: [tree-sitter --version], pattern: 'tree-sitter (\S+)'}
+    cargo_fuzz: {command: [cargo fuzz --version], pattern: 'cargo-fuzz (\S+)'}
+    cargo_mutants: {command: [cargo mutants --version], pattern: 'cargo-mutants (\S+)'}
+    valgrind: {command: [valgrind --version], pattern: 'valgrind-(\S+)'}
+    llvm: {command: [llvm-config --version], pattern: '(\S+)'}
+    neovim: {command: [nvim --version], pattern: 'NVIM v(\S+)'}
+}
+
+def fail [step: string, location: string, message: string] {
+    print $"ci: FAIL ($step) ($location) ($message)"
+    1
+}
+
+def step_skip [step: string] {
+    print $"ci: skip ($step)"
+    0
+}
+
+def --wrapped command_run [...command: string] {
+    do { ^$command.0 ...($command | skip 1) } | complete
+}
+
+def todo_header [] {
+    open --raw $TODO_PATH | lines | take while {|line| $line != "" }
+        | parse "{key}: {value}" | reduce --fold {} {|row, header| $header | insert $row.key ($row.value | str trim) }
+}
+
+def phase_index [phase: string] {
+    $PHASES | enumerate | where item == $phase | get --optional 0.index | default (-1)
+}
+
+def xtask_commands [] {
+    let result = command_run cargo xtask commands
+    if $result.exit_code == 0 { $result.stdout | lines } else { [] }
+}
+
+def listed_tests [] {
+    if not ($REQUIREMENTS_PATH | path exists) { return [] }
+    open $REQUIREMENTS_PATH | values | each {|requirement| $requirement.tests } | flatten
+        | uniq-by test | each {|entry|
+            let parts = $entry.test | split row "::"
+            let path = $parts.0
+            let relative = $path | str replace "tests/" ""
+            let target = if ($relative | str contains "/") { $relative | split row "/" | first } else { $relative | str replace ".rs" "" }
+            let name = if ($relative | str contains "/") {
+                [($relative | split row "/" | last | str replace ".rs" "") ($parts | skip 1 | str join "::")] | str join "::"
+            } else { $parts | skip 1 | str join "::" }
+            {test: $entry.test, phase: $entry.phase, target: $target, name: $name}
+        }
+}
+
+# The root package declares its test targets once tests/ holds any.
+def test_targets_declared [] {
+    open Cargo.toml | get --optional test | default [] | length | $in > 0
+}
+
+def step_fmt [] {
+    let result = command_run cargo fmt --all --check
+    if $result.exit_code == 0 { return 0 }
+    let files = $result.stdout | lines | parse --regex 'Diff in (?<file>\S+)' | get file | uniq
+    if ($files | is-empty) { fail fmt "workspace" ($result.stderr | lines | first) } else {
+        $files | each {|file| fail fmt ($file | path relative-to $env.PWD) "is not formatted" } | math sum
+    }
+}
+
+def step_clippy [] {
+    let result = command_run cargo clippy --workspace --all-targets --message-format short -- -D warnings
+    if $result.exit_code == 0 { return 0 }
+    let findings = $result.stderr | lines | parse --regex '^(?<location>[^\s:]+:\d+:\d+): (?:error|warning): (?<message>.*)$'
+    if ($findings | is-empty) { fail clippy "workspace" "failed without a finding, command_run cargo clippy" } else {
+        $findings | each {|finding| fail clippy $finding.location $finding.message } | math sum
+    }
+}
+
+def --env step_build [] {
+    if not ("crates/cli/src/main.rs" | path exists) { return (step_skip build) }
+    let result = command_run cargo build --package cli --bin nya
+    if $result.exit_code != 0 { return (fail build "crates/cli" "cargo build --package cli --bin nya failed") }
+    $env.NYA_BIN = ($env.PWD | path join target debug nya)
+    0
+}
+
+def step_test [current: string, tests: list] {
+    if not (test_targets_declared) { return (step_skip test) }
+    let skips = $tests | each {|test| [--skip $test.name] } | flatten
+    let workspace = command_run cargo test --workspace -- --exact ...$skips
+    mut failures = 0
+    if $workspace.exit_code != 0 {
+        let failed = $workspace.stdout | lines | parse --regex '^test (?<name>\S+) \.\.\. FAILED' | get name
+        $failures += if ($failed | is-empty) { fail test "workspace" "cargo test --workspace failed to build or run" } else {
+            $failed | each {|name| fail test $name "failed" } | math sum
+        }
+    }
+    for test in $tests {
+        let result = command_run cargo test --test $test.target -- --exact $test.name
+        if $result.exit_code == 0 {
+            if not ($result.stdout | str contains "1 passed") { $failures += (fail test $test.test "is listed but does not exist") }
+            continue
+        }
+        if (phase_index $test.phase) >= (phase_index $current) { print $"ci: open ($test.test)" } else {
+            $failures += (fail test $test.test $"fails, and ($test.phase) has passed")
+        }
+    }
+    $failures
+}
+
+def --wrapped step_xtask [step: string, commands: list, ...arguments: string] {
+    if not ($step in $commands) { return (step_skip $step) }
+    let result = command_run cargo xtask $step ...$arguments
+    $result.stdout | lines | where {|line| $line starts-with "ci: " } | each {|line| print $line }
+    if $result.exit_code == 0 { 0 } else {
+        let count = $result.stdout | lines | where {|line| $line starts-with "ci: FAIL" } | length
+        if $count == 0 { fail $step "xtask" ($result.stderr | lines | last) } else { $count }
+    }
+}
+
+def step_frozen [] {
+    let result = command_run cargo xtask hash --check
+    $result.stdout | lines | where {|line| $line starts-with "ci: " } | each {|line| print $line }
+    if $result.exit_code == 0 { 0 } else { [($result.stdout | lines | where {|line| $line starts-with "ci: FAIL" } | length) 1] | math max }
+}
+
+def temporaries_allowed [current: string] {
+    open --raw $PROJECT_SPEC_PATH | lines | parse --regex '^\| `(?<name>[a-z_]+)`\s*\| (?<phase>P\d+[ab]?)\s*\|'
+        | where {|row| (phase_index $row.phase) > (phase_index $current) }
+}
+
+def step_markers [current: string] {
+    let allowed = temporaries_allowed $current
+    let hits = command_run rg --line-number --no-heading '\b(TODO|FIXME|XXX|HACK)\b|temporary\([^)]*\)|#\[ignore' ...$MARKER_ROOTS
+    if $hits.exit_code == 1 { return 0 }
+    $hits.stdout | lines | each {|line|
+        let location = $line | parse --regex '^(?<file>[^:]+):(?<line>\d+):' | first
+        let place = $"($location.file):($location.line)"
+        let temporary = $line | parse --regex 'temporary\((?<name>[^)]*)\): until (?<phase>P\d+[ab]?)'
+        if ($line =~ '#\[ignore') { fail markers $place "an ignored test" } else if ($temporary | is-empty) {
+            if ($line =~ 'temporary\(') { fail markers $place "a temporary marker is `// temporary(<name>): until P<n>`" } else {
+                fail markers $place "a TODO, FIXME, XXX or HACK marker"
+            }
+        } else {
+            let row = $allowed | where name == $temporary.0.name
+            if ($row | is-empty) { fail markers $place $"temporary\(($temporary.0.name)\) has no open row in the temporaries table" } else if ($row.0.phase != $temporary.0.phase) {
+                fail markers $place $"temporary\(($temporary.0.name)\) is removed at ($row.0.phase)"
+            } else { 0 }
+        }
+    } | math sum
+}
+
+def step_tools [] {
+    if not ($BUDGETS_PATH | path exists) { return (step_skip tools) }
+    open $BUDGETS_PATH | get --optional tools | default {} | transpose name version | each {|tool|
+        let probe = $TOOL_VERSIONS | get --optional $tool.name
+        if $probe == null { return (fail tools $tool.name "has no version probe in ci") }
+        let result = command_run ...$probe.command
+        let found = ($result.stdout + $result.stderr) | parse --regex $probe.pattern | get --optional 0.capture0 | default "none"
+        if $found == $tool.version { 0 } else { fail tools $tool.name $"($found) found, ($tool.version) required" }
+    } | math sum
+}
+
+def days_remaining [header: record] {
+    let started = $header.started | into datetime
+    let elapsed = ((date now) - $started) / 1day | math floor
+    ($header.timebox_days | into int) - $elapsed
+}
+
+def main [mode: string = "full"] {
+    if not ($mode in $MODES) { print $"ci: FAIL ci arguments mode ($mode) is not one of ($MODES | str join ', ')"; exit 2 }
+    if ($env.NYA_CI_FENCED? | is-empty) {
+        with-env {NYA_CI_FENCED: "1"} { ^fence nu $env.CURRENT_FILE $mode }
+        exit $env.LAST_EXIT_CODE
+    }
+    cd ($env.CURRENT_FILE | path dirname)
+    $env.NYA_CI = $mode
+    $env.NYA_COMMIT = (command_run git rev-parse HEAD | get stdout | str trim)
+    let header = todo_header
+    let current = $header.phase
+    let tests = listed_tests
+    let commands = xtask_commands
+    mut failures = 0
+    $failures += (step_fmt)
+    $failures += (step_clippy)
+    $failures += (step_build)
+    $failures += (step_test $current $tests)
+    $failures += if ($BUDGETS_PATH | path exists) { step_xtask bench $commands --check } else { step_skip bench }
+    $failures += (step_xtask lines $commands)
+    $failures += (step_frozen)
+    $failures += (step_xtask parent $commands)
+    $failures += (step_xtask trace $commands)
+    $failures += (step_markers $current)
+    $failures += (step_tools)
+    $failures += (step_xtask structure $commands)
+    $failures += if (phase_index $current) >= (phase_index P4) { fail nvim "editor/nvim" "the headless test lands with P4" } else { step_skip nvim }
+    $failures += if ("fuzz" | path exists) { step_xtask fuzz-smoke $commands } else { step_skip fuzz-smoke }
+    print $"ci: ($current) days remaining (days_remaining $header) of ($header.timebox_days)"
+    if $failures == 0 { print "ci: PASS"; exit 0 }
+    print $"ci: FAIL ($failures)"
+    exit 1
+}

@@ -1947,8 +1947,8 @@ the pinned `tree-sitter generate` and compiles `editors/tree-sitter-nya/src/pars
 pinned 0.26.9 CLI generates, or the pin moves by a dated decision. `toml` 1.2.3, checked on crates.io 2026-12-22, is a
 dependency of `xtask` and a dev-dependency of `nya-tests` only, and the `sources` globs are matched by
 `xtask/src/lines.rs`'s own `**` and `*` matcher. `syn` with `full` and `visit`, over `proc-macro2`, is a dependency of
-`xtask` only, for `cargo xtask hash` and `cargo xtask structure`, pinned at the versions crates.io lists the day the
-skeleton adds them; the skeleton commit writes those versions into this sentence; `hash` hashes the `proc-macro2` tokens
+`xtask` only, for `cargo xtask hash` and `cargo xtask structure`, pinned at the versions crates.io listed the day the
+skeleton added them, 2026-12-22: `syn` 3.0.10 and `proc-macro2` 1.0.107 with `span-locations`; `hash` hashes the `proc-macro2` tokens
 of the test's function item, which hold no comments but its doc comments, with `xxhash-rust`'s xxh3-128. `aws-lc-rs`
 1.20.0, already in the tree under `rustls`, is pinned as a direct dependency of `crates/backend` for the `.apk`
 signatures, R-300; the certificate's DER and the zip are written in `package.rs`. The web runner speaks WebDriver BiDi
