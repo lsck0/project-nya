@@ -1,0 +1,182 @@
+//! Seeds, the generator, the simulated platform's faults and the seed picking of `crates/harness/src/sim.rs`.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use harness::sim::{
+    CiMode, Clock, Console, Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole,
+    SimulatedEnvironment, SimulatedFileSystem, ci_mode, seeded_run, seeds_pick, splitmix64_next,
+};
+
+const FAULT_FILE_PATH: &str = "/project/main.nl";
+const FAULT_FILE: &[u8] = b"scope main;\nconst main := fn() {};\n";
+const FAULT_READ_COUNT: usize = 1000;
+
+/// A read's length, or its error's kind and OS code.
+type ReadOutcome = Result<usize, (io::ErrorKind, Option<i32>)>;
+
+fn variables(pairs: &[(&str, &str)]) -> SimulatedEnvironment {
+    let variables = pairs.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+    SimulatedEnvironment::new(Vec::new(), variables, 1)
+}
+
+/// The outcome of each of `FAULT_READ_COUNT` reads under `seed`, and the virtual time they took.
+fn fault_reads(seed: Seed, faults: Faults) -> (Vec<ReadOutcome>, u64) {
+    let files = SimulatedFileSystem::new(seed, faults);
+    files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
+    let outcomes = (0..FAULT_READ_COUNT)
+        .map(|_| match files.read(Path::new(FAULT_FILE_PATH)) {
+            Ok(bytes) => Ok(bytes.len()),
+            Err(error) => Err((error.kind(), error.raw_os_error())),
+        })
+        .collect();
+    (outcomes, files.clock().now_ns())
+}
+
+#[test]
+fn random_xoshiro256_star_star_matches_reference_vectors() {
+    let mut random = Random::from_state([1, 2, 3, 4]);
+    let outputs: Vec<u64> = (0..4).map(|_| random.next_u64()).collect();
+    assert_eq!(outputs, [11_520, 0, 1_509_978_240, 1_215_971_899_390_074_240]);
+}
+
+#[test]
+fn random_from_seed_seeds_through_splitmix64() {
+    let mut state = 0;
+    let words = [0; 4].map(|_| splitmix64_next(&mut state));
+    assert_eq!(words[0], 0xe220_a839_7b1d_cdaf, "splitmix64's first output from 0");
+    let mut expected = Random::from_state(words);
+    let mut from_seed = Random::from_seed(Seed(0));
+    for _ in 0..16 {
+        assert_eq!(from_seed.next_u64(), expected.next_u64());
+    }
+}
+
+#[test]
+fn random_below_is_roughly_uniform() {
+    let mut random = Random::from_seed(Seed(3));
+    let mut counts = [0_u32; 10];
+    for _ in 0..100_000 {
+        counts[random.below(10) as usize] += 1;
+    }
+    assert!(counts.iter().all(|count| (9_000..11_000).contains(count)), "{counts:?}");
+}
+
+#[test]
+fn simulated_file_system_faults_replay_per_seed() {
+    for seed in 0..20 {
+        let first = fault_reads(Seed(seed), Faults::STANDARD);
+        let second = fault_reads(Seed(seed), Faults::STANDARD);
+        assert_eq!(first, second, "seed {seed} read two ways");
+    }
+    assert_ne!(fault_reads(Seed(1), Faults::STANDARD), fault_reads(Seed(2), Faults::STANDARD));
+}
+
+#[test]
+fn simulated_file_system_injects_every_fault_kind() {
+    let (outcomes, delay_ns) = fault_reads(Seed(5), Faults::STANDARD);
+    let count = |wanted: &dyn Fn(&ReadOutcome) -> bool| outcomes.iter().filter(|outcome| wanted(outcome)).count();
+    let whole = count(&|outcome| *outcome == Ok(FAULT_FILE.len()));
+    let missing = count(&|outcome| matches!(outcome, Err((io::ErrorKind::NotFound, _))));
+    let error = count(&|outcome| matches!(outcome, Err((_, Some(5)))));
+    let short = count(&|outcome| matches!(outcome, Err((io::ErrorKind::UnexpectedEof, _))));
+    assert_eq!(whole + missing + error + short, FAULT_READ_COUNT);
+    for (kind, found) in [("missing", missing), ("EIO", error), ("short", short)] {
+        assert!(found > 0, "no {kind} read in {FAULT_READ_COUNT}");
+    }
+    assert!(whole > FAULT_READ_COUNT * 9 / 10);
+    assert!(delay_ns > 0, "no slow read advanced the virtual clock");
+}
+
+#[test]
+fn simulated_file_system_without_faults_reads_what_it_wrote() {
+    let (outcomes, delay_ns) = fault_reads(Seed(5), Faults::NONE);
+    assert!(outcomes.iter().all(|outcome| *outcome == Ok(FAULT_FILE.len())));
+    assert_eq!(delay_ns, 0);
+}
+
+#[test]
+fn simulated_file_system_lists_directories_sorted() {
+    let files = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    for path in ["/p/b.nl", "/p/a/x.nl", "/p/a/y.nl", "/p.nl", "/q/c.nl"] {
+        files.write(Path::new(path), b"").expect("the write succeeds");
+    }
+    let entries = files.read_dir(Path::new("/p")).expect("/p is a directory");
+    assert_eq!(entries, [PathBuf::from("/p/a"), PathBuf::from("/p/b.nl")]);
+    assert!(files.exists(Path::new("/p/a")));
+    assert!(!files.exists(Path::new("/p/c.nl")));
+    assert_eq!(files.read_dir(Path::new("/r")).map_err(|error| error.kind()), Err(io::ErrorKind::NotFound));
+    assert!(files.write(Path::new("/p/b.nl/z"), b"").is_err(), "a file is no directory");
+    files.remove_file(Path::new("/p/b.nl")).expect("the file is removed");
+    assert!(!files.exists(Path::new("/p/b.nl")));
+    assert_eq!(files.remove_file(Path::new("/p/b.nl")).map_err(|error| error.kind()), Err(io::ErrorKind::NotFound));
+}
+
+#[test]
+fn simulated_platform_is_seeded_and_closed() {
+    let platform = Platform::simulated(Seed(9), Faults::NONE);
+    let again = Platform::simulated(Seed(9), Faults::NONE);
+    let mut first = [0; 20];
+    let mut second = [0; 20];
+    platform.entropy.fill(&mut first);
+    again.entropy.fill(&mut second);
+    assert_eq!(first, second);
+    assert_eq!(platform.clock.now_ns(), 0);
+    assert_eq!(platform.environment.thread_count(), 1);
+    assert_eq!(platform.environment.variable("PATH"), None);
+    let spawned = platform.processes.run(&ProcessCommand {
+        program: "cc".into(),
+        arguments: Vec::new(),
+        directory: None,
+        environment: Vec::new(),
+    });
+    assert!(spawned.is_err(), "the simulated platform spawns no process");
+}
+
+#[test]
+fn simulated_console_captures_both_streams() {
+    let console = SimulatedConsole::new();
+    console.output_write(b"out ");
+    console.error_write(b"error");
+    console.output_write(b"put");
+    assert_eq!(console.output(), b"out put");
+    assert_eq!(console.error(), b"error");
+    assert!(!console.output_is_terminal());
+}
+
+#[test]
+fn ci_mode_reads_nya_ci() {
+    assert_eq!(ci_mode(&variables(&[])), CiMode::Full);
+    assert_eq!(ci_mode(&variables(&[("NYA_CI", "full")])), CiMode::Full);
+    assert_eq!(ci_mode(&variables(&[("NYA_CI", "sample")])), CiMode::Sample);
+    assert_eq!(ci_mode(&variables(&[("NYA_CI", "nightly")])), CiMode::Nightly);
+}
+
+#[test]
+fn seeds_pick_follows_the_mode_and_nya_seed() {
+    let test = SeededTest { target: "harness", name: "seeds_pick_case", seeds_full: 1000, seeds_nightly: 5000 };
+    assert_eq!(seeds_pick(&test, &variables(&[])), (0..1000).map(Seed).collect::<Vec<_>>());
+    assert_eq!(seeds_pick(&test, &variables(&[("NYA_CI", "nightly")])).len(), 5000);
+    assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "42"), ("NYA_CI", "nightly")])), [Seed(42)]);
+    assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "0x10")])), [Seed(16)]);
+    let sample = [("NYA_CI", "sample"), ("NYA_COMMIT", "abc")];
+    let picked = seeds_pick(&test, &variables(&sample));
+    assert_eq!(picked.len(), 100);
+    assert!(picked.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert_eq!(picked, seeds_pick(&test, &variables(&sample)));
+    let other_commit = seeds_pick(&test, &variables(&[("NYA_CI", "sample"), ("NYA_COMMIT", "def")]));
+    assert_ne!(picked, other_commit);
+    let single = SeededTest { target: "harness", name: "single", seeds_full: 1, seeds_nightly: 1 };
+    assert_eq!(seeds_pick(&single, &variables(&sample)), [Seed(0)]);
+}
+
+#[test]
+fn seeded_run_panics_with_the_replay_line() {
+    let test = SeededTest { target: "harness", name: "seeded_run_case", seeds_full: 3, seeds_nightly: 3 };
+    let outcome = std::panic::catch_unwind(|| seeded_run(&test, |seed| Err(format!("case {} fails", seed.0))));
+    let payload = outcome.expect_err("a failing case panics");
+    let message = payload.downcast_ref::<String>().expect("the panic carries its message");
+    assert!(message.contains("fails"), "{message}");
+    assert!(message.contains("cargo test --test harness seeded_run_case"), "{message}");
+    assert!(message.contains("NYA_SEED="), "{message}");
+}
