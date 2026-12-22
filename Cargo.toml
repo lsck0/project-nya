@@ -80,6 +80,7 @@ frontend = { path = "crates/frontend" }
 fuzz = { path = "crates/fuzz" }
 crossbeam-deque = "=0.8.8"
 getrandom = "=0.4.4"
+mimalloc = "=0.1.52"
 serde_json = "=1.0.157"
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 syn = { version = "=3.0.10", features = ["full", "visit"] }

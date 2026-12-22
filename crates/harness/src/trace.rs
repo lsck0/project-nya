@@ -527,12 +527,19 @@ pub(crate) fn crash_events() -> Option<Trace> {
     Some(Trace::collect(&session, Some(CRASH_EVENT_COUNT)))
 }
 
+/// Whether the calling thread records into a session: the compiler is running, and a simulated read is a fault point.
+pub fn session_is_active() -> bool {
+    session_current().is_some()
+}
+
 /// The calling thread's session, `None` outside one or while its slot is borrowed.
 fn session_current() -> Option<Arc<SessionShared>> {
     CURRENT.try_with(|current| current.try_borrow().ok()?.as_ref().map(|slot| Arc::clone(&slot.session))).ok().flatten()
 }
 
-/// Every thread's open spans in the calling thread's session, a thread whose ring is busy left out.
+/// Every thread's open spans in the calling thread's session, a thread whose ring is busy left out. The names are
+/// read waiting, since a registration holds them only to push one name and cannot panic there, where a `try_read`
+/// would lose every stack whenever another session of the process registers a name.
 pub(crate) fn stacks_snapshot() -> Vec<ThreadStack> {
     let Some(session) = session_current() else {
         return Vec::new();
@@ -540,10 +547,7 @@ pub(crate) fn stacks_snapshot() -> Vec<ThreadStack> {
     let Ok(rings) = session.rings.try_lock() else {
         return Vec::new();
     };
-    let names = match NAMES.try_read() {
-        Ok(names) => names.clone(),
-        Err(_) => return Vec::new(),
-    };
+    let names = names_snapshot();
     rings
         .iter()
         .filter_map(|(_, ring)| ring.try_lock().ok())

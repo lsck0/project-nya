@@ -1,9 +1,446 @@
-//! The `nya` command: `cli::run` over the platform of `harness::sim`, which `main.rs`, `nya-sim` and the tests call.
+//! The `nya` command: `cli::run` over the platform of `harness::sim`, which `main.rs`, `nya-sim` and the tests call,
+//! COMPILER_SPEC, Source layout. Every run parses its line, builds its executor, and runs its command inside the crash
+//! funnel and a trace session; its output is one schema of events rendered in the three forms of R-336.
 
-use harness::not_supported;
-use harness::sim::Platform;
+pub mod commands;
+
+use std::io;
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, diagnostic_event};
+pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
+use frontend::syntax::{self, Tokens};
+use harness::crash::{self, Crash, CrashContext};
+use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
+use harness::log::Level;
+use harness::sim::{Console, Platform, Seed};
+use harness::trace::{self, SessionOptions};
+use serde_json::{Map, Value, json};
+
+use crate::commands::{Invocation, Parsed, Usage};
+
+/// The exit codes of R-337.
+pub const EXIT_SUCCESS: u8 = 0;
+pub const EXIT_PROGRAM: u8 = 1;
+pub const EXIT_USAGE: u8 = 2;
+pub const EXIT_ENVIRONMENT: u8 = 3;
+pub const EXIT_INTERNAL: u8 = 4;
+
+/// The log level without `-compiler_log` or `NYA_COMPILER_LOG`.
+pub const LOG_LEVEL_DEFAULT: Level = Level::Info;
+
+/// The metadata `build.rs` records, R-010.
+pub struct BuildMetadata {
+    pub commit: &'static str,
+    pub dirty: bool,
+    /// The build's time, RFC 3339 in UTC, from `SOURCE_DATE_EPOCH` or the commit's time.
+    pub built: &'static str,
+    /// Cargo's profile.
+    pub mode: &'static str,
+}
+
+pub const BUILD: BuildMetadata = BuildMetadata {
+    commit: env!("NYA_BUILD_COMMIT"),
+    dirty: matches!(env!("NYA_BUILD_DIRTY").as_bytes(), b"true"),
+    built: env!("NYA_BUILD_TIMESTAMP"),
+    mode: env!("NYA_BUILD_MODE"),
+};
+
+/// `nya version`'s line, which the crash report names too.
+pub fn version_line() -> String {
+    format!("nya commit {} dirty {} built {} mode {}", BUILD.commit, BUILD.dirty, BUILD.built, BUILD.mode)
+}
 
 /// Runs one command line, without the program name, and returns its exit code, R-337.
-pub fn run(_arguments: &[String], _platform: &Platform) -> u8 {
-    not_supported("P0")
+pub fn run(arguments: &[String], platform: &Platform) -> u8 {
+    crash::hook_install();
+    let started_ns = platform.clock.now_ns();
+    let invocation = match commands::parse(arguments, platform.environment.as_ref()) {
+        Ok(Parsed::Help(text)) => {
+            platform.console.output_write(text.as_bytes());
+            return EXIT_SUCCESS;
+        }
+        Ok(Parsed::Run(invocation)) => invocation,
+        Err(Usage(message)) => {
+            let format = format_requested(arguments).unwrap_or(format_default(platform.console.as_ref()));
+            let output = Output { format, console: platform.console.as_ref() };
+            output.error(&message);
+            let command = arguments.first().and_then(|name| commands::command_find(name)).map(|command| command.name);
+            let time_ms = platform.clock.now_ns().saturating_sub(started_ns) / 1_000_000;
+            output.event(&summary_event(command, &Outcome::exit(EXIT_USAGE), time_ms));
+            return EXIT_USAGE;
+        }
+    };
+    let format = invocation.text("format").and_then(Format::parse).unwrap_or(format_default(platform.console.as_ref()));
+    let output = Output { format, console: platform.console.as_ref() };
+    let outcome = invocation_run(&invocation, arguments, platform, &output);
+    let time_ms = platform.clock.now_ns().saturating_sub(started_ns) / 1_000_000;
+    output.event(&summary_event(Some(invocation.command.name), &outcome, time_ms));
+    outcome.exit_code
+}
+
+/// What a command ended with: its exit code and the counts its summary names.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Outcome {
+    pub exit_code: u8,
+    pub counts: Vec<(&'static str, u64)>,
+}
+
+impl Outcome {
+    pub fn exit(exit_code: u8) -> Self {
+        Self { exit_code, counts: Vec::new() }
+    }
+}
+
+/// Builds the executor and runs the command inside a trace session and the crash funnel, then writes the trace.
+fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Platform, output: &Output<'_>) -> Outcome {
+    let name = invocation.command.name;
+    let seed_given = invocation.number("compiler_seed").map(Seed);
+    if let Some(seed) = seed_given {
+        platform.fault_points_reseed(seed);
+    }
+    let seed = seed_given.unwrap_or(platform.seed);
+    let executor = match executor_build(invocation, platform, seed) {
+        Ok(executor) => executor,
+        Err(error) => {
+            output.error(&format!("nya {name}: the executor's worker threads cannot start: {error}"));
+            return Outcome::exit(EXIT_ENVIRONMENT);
+        }
+    };
+    let root = match platform.environment.current_directory() {
+        Ok(root) => root,
+        Err(error) => {
+            output.error(&format!("nya {name}: the current directory cannot be read: {error}"));
+            return Outcome::exit(EXIT_ENVIRONMENT);
+        }
+    };
+    let context = CrashContext { compiler_version: version_line(), command: arguments.to_vec(), seed, root };
+    let session = trace::session_begin(SessionOptions {
+        clock: platform.clock.clone(),
+        fault_probe: invocation.text("compiler_fault").map(str::to_owned),
+        log_level: invocation.log_level().unwrap_or(LOG_LEVEL_DEFAULT),
+    });
+    let result = crash::catch(
+        &context,
+        platform,
+        AssertUnwindSafe(|| command_run(invocation, platform, executor.as_ref(), output)),
+    );
+    let trace = session.end();
+    let mut outcome = match result {
+        Ok(outcome) => outcome,
+        Err(Crash::NotSupported(phase)) => {
+            output.error(&format!("nya {name}: not supported yet: {phase}"));
+            Outcome::exit(EXIT_USAGE)
+        }
+        Err(Crash::Internal { message, report }) => {
+            let replay = replay_line(arguments, seed_given.is_none().then_some(seed));
+            output.error(&format!(
+                "nya {name}: internal error: {message}\nthe crash report: {}\nreplay: nya {replay}",
+                report.display()
+            ));
+            Outcome::exit(EXIT_INTERNAL)
+        }
+    };
+    if let Some(path) = invocation.text("compiler_trace")
+        && let Err(error) = platform.files.write(Path::new(path), trace.chrome_json().as_bytes())
+    {
+        output.error(&format!("nya {name}: the trace {path} was not written: {error}"));
+        if outcome.exit_code == EXIT_SUCCESS {
+            outcome.exit_code = EXIT_ENVIRONMENT;
+        }
+    }
+    outcome
+}
+
+/// The `SimulatedExecutor` from `-compiler_seed`, else from the platform's seed on a simulated platform, else a
+/// `ThreadExecutor` of `-compiler_threads` workers, the environment's thread count by default.
+fn executor_build(invocation: &Invocation, platform: &Platform, seed: Seed) -> io::Result<Box<dyn Executor>> {
+    if invocation.number("compiler_seed").is_some() || platform.simulated {
+        return Ok(Box::new(SimulatedExecutor::new(seed)));
+    }
+    let threads = match invocation.number("compiler_threads") {
+        Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
+        None => platform.environment.thread_count(),
+    };
+    Ok(Box::new(ThreadExecutor::try_new(threads)?))
+}
+
+/// The failing line as a shell command that reruns it: each word that is not plain quoted, then `-compiler_seed`
+/// when the line gave none, Failure modes 9.
+fn replay_line(arguments: &[String], seed_missing: Option<Seed>) -> String {
+    let mut words: Vec<String> = arguments.iter().map(|word| shell_quote(word)).collect();
+    if let Some(seed) = seed_missing {
+        words.push(format!("-compiler_seed {}", seed.0));
+    }
+    words.join(" ")
+}
+
+/// A word as a POSIX shell reads it back: plain words as they are, any other in single quotes.
+fn shell_quote(word: &str) -> String {
+    let plain = |character: char| character.is_ascii_alphanumeric() || "_-+=./:,@%".contains(character);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// The stages whose data each landed command can dump, R-378.
+fn dump_stages(command: &str) -> &'static [&'static str] {
+    match command {
+        "check" => &["tokens"],
+        _ => &[],
+    }
+}
+
+fn command_run(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, output: &Output<'_>) -> Outcome {
+    let name = invocation.command.name;
+    harness::log!(Level::Info, "cli.command", text = name);
+    if let Some(phase) = invocation.phase_needed() {
+        harness::not_supported(phase);
+    }
+    if let Some(stage) = invocation.text("compiler_dump")
+        && !dump_stages(name).contains(&stage)
+    {
+        output.error(&format!("nya {name}: runs no stage `{stage}` to dump"));
+        return Outcome::exit(EXIT_USAGE);
+    }
+    match name {
+        "check" => check(invocation, platform, executor, output),
+        "version" => {
+            let _span = harness::probe!("version");
+            output.event(&version_event());
+            Outcome::exit(EXIT_SUCCESS)
+        }
+        _ => panic!("nya {name} has landed in the command table and has no body in `command_run`"),
+    }
+}
+
+/// `nya check <file>`: reads the file, lexes it on the executor and reports a missing scope line, R-238.
+fn check(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, output: &Output<'_>) -> Outcome {
+    let _span = harness::probe!("check");
+    let Some(path_text) = invocation.positionals.first() else {
+        harness::not_supported("P5");
+    };
+    let path = Path::new(path_text);
+    if !platform.files.exists(path) {
+        output.error(&format!("nya check: `{path_text}` does not exist"));
+        return Outcome::exit(EXIT_USAGE);
+    }
+    if platform.files.read_dir(path).is_ok() {
+        harness::not_supported("P5");
+    }
+    let read = {
+        let _read = harness::probe!("check.read");
+        platform.files.read(path)
+    };
+    let source = match read {
+        Ok(source) => Arc::new(source),
+        Err(error) => {
+            harness::log!(Level::Warn, "check.read_failed", text = &error.to_string());
+            let lines = LineIndex::new(b"");
+            let files = [SourceView { path: path_text, source: b"", lines: &lines }];
+            let diagnostics = [Diagnostic::read_failed(FileId(0), path_text, &error)];
+            return diagnostics_report(&diagnostics, &files, output);
+        }
+    };
+    let tokens = lex_on(executor, source.clone());
+    if invocation.text("compiler_dump") == Some("tokens") {
+        for item in tokens.items(&source) {
+            output.event(&dump_event("tokens", item.fields(), &item.line()));
+        }
+    }
+    let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let diagnostics: Vec<Diagnostic> =
+        syntax::scope_line_missing(&tokens, &source, FileId(0), &stem).into_iter().collect();
+    let lines = LineIndex::new(&source);
+    let files = [SourceView { path: path_text, source: &source, lines: &lines }];
+    diagnostics_report(&diagnostics, &files, output)
+}
+
+/// Lexes `source` as one job on the executor, so its probe and a fault there run where every stage's jobs run.
+fn lex_on(executor: &dyn Executor, source: Arc<Vec<u8>>) -> Tokens {
+    let slot: Arc<Mutex<Option<Tokens>>> = Arc::default();
+    let job_slot = slot.clone();
+    executor.run(Box::new(move |_: &Spawner| {
+        let tokens = syntax::lex(&source);
+        *job_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(tokens);
+    }));
+    let tokens = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match tokens {
+        Some(tokens) => tokens,
+        None => panic!("the executor returned before the lex job ran, breaking `Executor::run`"),
+    }
+}
+
+/// Writes every diagnostic and returns the outcome they give: exit 1 on an error, R-337.
+fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> Outcome {
+    for diagnostic in diagnostics {
+        output.diagnostic(diagnostic, files);
+    }
+    let count = |severity: Severity| diagnostics.iter().filter(|diagnostic| diagnostic.severity == severity).count();
+    let errors = count(Severity::Error) as u64;
+    let warnings = count(Severity::Warning) as u64;
+    let exit_code = if errors > 0 { EXIT_PROGRAM } else { EXIT_SUCCESS };
+    Outcome { exit_code, counts: vec![("errors", errors), ("warnings", warnings)] }
+}
+
+// ----------------------------------------------------------------------------------------------------------- output
+
+/// `human` on a terminal and `short` otherwise, R-336.
+fn format_default(console: &dyn Console) -> Format {
+    if console.output_is_terminal() { Format::Human } else { Format::Short }
+}
+
+/// The form a line that did not parse asks for: the value after its first `-format`, before any `--`.
+fn format_requested(arguments: &[String]) -> Option<Format> {
+    let words: Vec<&str> = arguments.iter().map(String::as_str).take_while(|word| *word != "--").collect();
+    words.windows(2).find(|pair| matches!(pair[0], "-format" | "-/format")).and_then(|pair| Format::parse(pair[1]))
+}
+
+/// One item of a stage's data, R-378.
+pub fn dump_event(stage: &str, mut fields: Map<String, Value>, line: &str) -> Event {
+    fields.insert("stage".to_owned(), stage.into());
+    Event::new("dump", fields, line)
+}
+
+/// The build metadata, R-010.
+pub fn version_event() -> Event {
+    let mut fields = Map::new();
+    fields.insert("commit".to_owned(), BUILD.commit.into());
+    fields.insert("dirty".to_owned(), BUILD.dirty.into());
+    fields.insert("built".to_owned(), BUILD.built.into());
+    fields.insert("mode".to_owned(), BUILD.mode.into());
+    Event::new("version", fields, &version_line())
+}
+
+/// The last event of every run: its command, `null` for a line naming none, exit code, counts, time and the trust
+/// section of R-341, empty until P5 brings the kinds it counts. Its line lists the counts that are not zero.
+pub fn summary_event(command: Option<&str>, outcome: &Outcome, time_ms: u64) -> Event {
+    let counts: Map<String, Value> =
+        outcome.counts.iter().map(|(name, count)| ((*name).to_owned(), (*count).into())).collect();
+    let mut fields = Map::new();
+    fields.insert("command".to_owned(), command.into());
+    fields.insert("exit_code".to_owned(), outcome.exit_code.into());
+    fields.insert("counts".to_owned(), Value::Object(counts));
+    fields.insert("time_ms".to_owned(), time_ms.into());
+    fields.insert("trust".to_owned(), json!({}));
+    let shown: Vec<String> =
+        outcome.counts.iter().filter(|(_, count)| *count > 0).map(|(name, count)| format!("{name} {count}")).collect();
+    let line =
+        if shown.is_empty() { String::new() } else { format!("{}: {}", command.unwrap_or("nya"), shown.join(", ")) };
+    Event::new("summary", fields, &line)
+}
+
+/// Where a run writes: events, diagnostics among them, to standard output, usage errors and other messages to
+/// standard error.
+struct Output<'console> {
+    format: Format,
+    console: &'console dyn Console,
+}
+
+impl Output<'_> {
+    fn event(&self, event: &Event) {
+        self.console.output_write(event.render(self.format).as_bytes());
+    }
+
+    fn diagnostic(&self, diagnostic: &Diagnostic, files: &[SourceView<'_>]) {
+        self.event(&diagnostic_event(diagnostic, files));
+    }
+
+    fn error(&self, message: &str) {
+        self.console.error_write(format!("{message}\n").as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn outcome() -> Outcome {
+        Outcome { exit_code: EXIT_PROGRAM, counts: vec![("errors", 1), ("warnings", 0)] }
+    }
+
+    #[test]
+    fn summary_renders_three_forms_from_one_schema() {
+        let summary = summary_event(Some("check"), &outcome(), 7);
+        let json: Value = serde_json::from_str(&summary.render(Format::Json)).expect("one JSON line");
+        assert_eq!(json["nya"], 1);
+        assert_eq!(json["event"], "summary");
+        assert_eq!(json["command"], "check");
+        assert_eq!(json["exit_code"], 1);
+        assert_eq!(json["counts"]["errors"], 1);
+        assert_eq!(json["time_ms"], 7);
+        assert!(json["trust"].is_object());
+        assert_eq!(summary.render(Format::Short), "check: errors 1\n");
+        assert_eq!(summary.render(Format::Human), "check: errors 1\n");
+        assert_eq!(summary_event(Some("version"), &Outcome::exit(EXIT_SUCCESS), 0).render(Format::Human), "");
+    }
+
+    #[test]
+    fn version_event_carries_the_build_metadata() {
+        let version = version_event();
+        assert!(version.short.starts_with(&format!("nya commit {} dirty ", BUILD.commit)));
+        let json: Value = serde_json::from_str(&version.render(Format::Json)).expect("one JSON line");
+        assert_eq!(json["commit"], BUILD.commit);
+        assert_eq!(json["dirty"], BUILD.dirty);
+        assert_eq!(json["mode"], BUILD.mode);
+    }
+
+    #[test]
+    fn dump_event_names_its_stage() {
+        let mut fields = Map::new();
+        fields.insert("index".to_owned(), 0.into());
+        let dump = dump_event("tokens", fields, "0 eof 0..0 \"\"");
+        let json: Value = serde_json::from_str(&dump.render(Format::Json)).expect("one JSON line");
+        assert_eq!(json["event"], "dump");
+        assert_eq!(json["stage"], "tokens");
+        assert_eq!(dump.render(Format::Short), "0 eof 0..0 \"\"\n");
+    }
+
+    #[test]
+    fn summary_of_a_line_without_command_names_null() {
+        let json: Value =
+            serde_json::from_str(&summary_event(None, &Outcome::exit(EXIT_USAGE), 0).render(Format::Json))
+                .expect("one JSON line");
+        assert!(json["command"].is_null());
+        assert_eq!(json["exit_code"], 2);
+    }
+
+    #[test]
+    fn format_requested_reads_the_line_before_its_program_arguments() {
+        let line = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<String>>();
+        assert_eq!(format_requested(&line(&["check", "-frobnicate", "1", "-format", "json"])), Some(Format::Json));
+        assert_eq!(format_requested(&line(&["check", "-/format", "short"])), Some(Format::Short));
+        assert_eq!(format_requested(&line(&["run", "--", "-format", "json"])), None);
+        assert_eq!(format_requested(&line(&["check", "-format", "pretty"])), None);
+    }
+
+    #[test]
+    fn replay_line_quotes_words_a_shell_would_split() {
+        let line = ["check", "/project/my file.nl", "-compiler_fault", "it's", "-format", "json"].map(str::to_owned);
+        assert_eq!(
+            replay_line(&line, Some(Seed(9))),
+            "check '/project/my file.nl' -compiler_fault 'it'\\''s' -format json -compiler_seed 9"
+        );
+        assert_eq!(replay_line(&["check".to_owned(), String::new()], None), "check ''");
+        assert_eq!(shell_quote("a;b$c"), "'a;b$c'");
+    }
+
+    #[test]
+    fn format_parse_reads_every_form() {
+        for (text, format) in [("human", Format::Human), ("short", Format::Short), ("json", Format::Json)] {
+            assert_eq!(Format::parse(text), Some(format));
+            assert!(commands::FORMATS.contains(&text));
+        }
+        assert_eq!(Format::parse("pretty"), None);
+    }
+
+    #[test]
+    fn build_metadata_is_recorded() {
+        assert!(BUILD.commit.len() == 40 && BUILD.commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(BUILD.built.ends_with('Z'), "{}", BUILD.built);
+        assert!(!BUILD.mode.is_empty());
+    }
 }

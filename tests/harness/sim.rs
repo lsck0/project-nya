@@ -3,10 +3,12 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use harness::log::Level;
 use harness::sim::{
     CiMode, Clock, Console, Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole,
     SimulatedEnvironment, SimulatedFileSystem, ci_mode, seeded_run, seeds_pick, splitmix64_next,
 };
+use harness::trace::{SessionOptions, session_begin};
 
 const FAULT_FILE_PATH: &str = "/project/main.nl";
 const FAULT_FILE: &[u8] = b"scope main;\nconst main := fn() {};\n";
@@ -20,16 +22,19 @@ fn variables(pairs: &[(&str, &str)]) -> SimulatedEnvironment {
     SimulatedEnvironment::new(Vec::new(), variables, 1)
 }
 
-/// The outcome of each of `FAULT_READ_COUNT` reads under `seed`, and the virtual time they took.
+/// The outcome of each of `FAULT_READ_COUNT` reads under `seed` inside a trace session, where a read is a fault point,
+/// and the virtual time they took.
 fn fault_reads(seed: Seed, faults: Faults) -> (Vec<ReadOutcome>, u64) {
     let files = SimulatedFileSystem::new(seed, faults);
     files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
+    let session = session_begin(SessionOptions { clock: files.clock(), fault_probe: None, log_level: Level::Error });
     let outcomes = (0..FAULT_READ_COUNT)
         .map(|_| match files.read(Path::new(FAULT_FILE_PATH)) {
             Ok(bytes) => Ok(bytes.len()),
             Err(error) => Err((error.kind(), error.raw_os_error())),
         })
         .collect();
+    session.end();
     (outcomes, files.clock().now_ns())
 }
 
@@ -73,6 +78,27 @@ fn simulated_file_system_faults_replay_per_seed() {
 }
 
 #[test]
+fn simulated_file_system_reseeded_draws_the_faults_of_its_new_seed() {
+    let reseeded = |platform_seed: Seed, seed: Seed| {
+        let platform = Platform::simulated(platform_seed, Faults::STANDARD);
+        platform.files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
+        platform.fault_points_reseed(seed);
+        let session =
+            session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+        let outcomes: Vec<ReadOutcome> = (0..FAULT_READ_COUNT)
+            .map(|_| match platform.files.read(Path::new(FAULT_FILE_PATH)) {
+                Ok(bytes) => Ok(bytes.len()),
+                Err(error) => Err((error.kind(), error.raw_os_error())),
+            })
+            .collect();
+        session.end();
+        outcomes
+    };
+    assert_eq!(reseeded(Seed(1), Seed(7)), reseeded(Seed(7), Seed(7)), "the platform's own seed no longer draws");
+    assert_ne!(reseeded(Seed(1), Seed(7)), reseeded(Seed(1), Seed(8)));
+}
+
+#[test]
 fn simulated_file_system_injects_every_fault_kind() {
     let (outcomes, delay_ns) = fault_reads(Seed(5), Faults::STANDARD);
     let count = |wanted: &dyn Fn(&ReadOutcome) -> bool| outcomes.iter().filter(|outcome| wanted(outcome)).count();
@@ -86,6 +112,16 @@ fn simulated_file_system_injects_every_fault_kind() {
     }
     assert!(whole > FAULT_READ_COUNT * 9 / 10);
     assert!(delay_ns > 0, "no slow read advanced the virtual clock");
+}
+
+#[test]
+fn simulated_file_system_outside_a_session_draws_no_fault() {
+    let files = SimulatedFileSystem::new(Seed(5), Faults::STANDARD);
+    files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
+    for _ in 0..FAULT_READ_COUNT {
+        assert_eq!(files.read(Path::new(FAULT_FILE_PATH)).expect("a read outside a session never faults"), FAULT_FILE);
+    }
+    assert_eq!(files.clock().now_ns(), 0, "no slow read outside a session");
 }
 
 #[test]

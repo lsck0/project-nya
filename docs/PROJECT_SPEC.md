@@ -3545,3 +3545,26 @@ confirmed it. Requirement ids point to where the rule lives now.
   one malformed literal). The `lex` fuzz target gets its body with the lexer; its `cargo fuzz` wrapper,
   `fuzz/fuzz_targets/lex.rs`, lands with week 3's `fuzz/` package and `cargo xtask fuzz-smoke`, the item that brings
   both, since `./ci` runs `fuzz-smoke` once `fuzz/` exists.
+- 2026-12-22, the week-1 CLI, decided by the agent under the principles of R-001, R-178, R-336, R-337, R-380 and
+  COMPILER_SPEC, Deterministic simulation with seeds and faults: each declared command exits 2 with `not supported
+  yet: P<n>` naming the phase of Phases that closes its requirement, `build`, `run` and the hidden `develop` P0,
+  `format` P1a, `doc`, `lsp` and `fix` P2, `watch` P4, `query`, `eval`, `mcp` and `update` P5, `test`, `fuzz`, `bench`
+  and `explain` P7, `bind` P8, `debug` and `crash` P10; a flag landing after its command does the same with its own
+  phase, `check +strict` P2, `check +all_targets`, `check +context` and `version +skill` P5, and so does a `check`
+  without a path or of a directory, a project driven by `build.nl`, R-008, P5. A line is parsed whole against the
+  table before its phase is reached, so a declared command's usage errors are exit 2 already. A `check` path that does
+  not exist is a usage error, exit 2; one that exists and does not read is `N0002`, one diagnostic naming the path and
+  the OS error, exit 1, R-380. A simulated read is a fault point only inside a trace session, while a command runs,
+  since faults are injected at probe points: a test reading what the run wrote, its trace among them, draws no fault;
+  `Platform` carries `simulated`, which picks the `SimulatedExecutor` without `-compiler_seed`. `version` writes a
+  `version` event, `commit`, `dirty`, `built` in RFC 3339 UTC from `SOURCE_DATE_EPOCH` or else the commit's time, and
+  `mode`, Cargo's profile, its `human` and `short` line `nya commit <hex> dirty <bool> built <time> mode <mode>`. The
+  summary's `human` and `short` line lists the counts that are not zero, `check: errors 1`, and is left out when none
+  is; its `trust` is `{}` until P5 brings the kinds R-341 counts. `-compiler_dump` naming a stage the command does not
+  run is a usage error. Usage errors, `not supported yet` and an internal error's message, report path and replay line,
+  `nya <line> -compiler_seed <seed>`, go to standard error; events and diagnostics to standard output. `-help` prints
+  the generated help to standard output and exits 0, and a line without a command is a usage error printing it to
+  standard error. `-/name` on a boolean takes `true` or `false`, as `-name` does. Rejected: checking a declared
+  command's line only once it lands (a wrong flag would pass until then), a read failure as an environment failure,
+  exit 3 (Failure modes 8 and R-380 make it a diagnostic), faults on every simulated read (the 1000-seed trace test
+  could never read its own trace), a summary line on every run (`nya version` would print two lines).

@@ -127,6 +127,9 @@ pub trait FileSystem: Send + Sync {
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
     fn exists(&self, path: &Path) -> bool;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+    /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a file system without fault
+    /// points has nothing to reseed.
+    fn fault_points_reseed(&self, _seed: Seed) {}
 }
 
 /// Monotonic time in nanoseconds since the clock's creation.
@@ -382,8 +385,9 @@ struct SimulatedFiles {
     random: Random,
 }
 
-/// An in-memory `BTreeMap` of files; reads draw slow reads, `EIO`, short reads and missing files from the seed.
-/// Directories are implicit: a path is a directory while a file lies below it.
+/// An in-memory `BTreeMap` of files; a read inside a trace session, the compiler's run, is a fault point and draws
+/// slow reads, `EIO`, short reads and missing files from the seed, while a read outside one, a test inspecting what
+/// the run wrote, draws nothing. Directories are implicit: a path is a directory while a file lies below it.
 pub struct SimulatedFileSystem {
     state: Mutex<SimulatedFiles>,
     faults: Faults,
@@ -425,7 +429,7 @@ impl FileSystem for SimulatedFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
-        let faults = self.faults;
+        let faults = if crate::trace::session_is_active() { self.faults } else { Faults::NONE };
         if state.random.happens(faults.file_missing_per_mille) {
             return Err(error_not_found(path));
         }
@@ -445,6 +449,10 @@ impl FileSystem for SimulatedFileSystem {
             ));
         }
         Ok(bytes.clone())
+    }
+
+    fn fault_points_reseed(&self, seed: Seed) {
+        lock(&self.state).random = Random::from_seed(seed);
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -629,6 +637,8 @@ const STREAM_ENTROPY: u64 = 2;
 #[derive(Clone)]
 pub struct Platform {
     pub seed: Seed,
+    /// Whether the implementations are the seeded ones, so `cli::run` schedules on the `SimulatedExecutor`.
+    pub simulated: bool,
     pub files: Arc<dyn FileSystem>,
     pub clock: Arc<dyn Clock>,
     pub environment: Arc<dyn Environment>,
@@ -645,6 +655,7 @@ impl Platform {
         entropy.fill(&mut seed);
         Self {
             seed: Seed(u64::from_le_bytes(seed)),
+            simulated: false,
             files: Arc::new(RealFileSystem::new()),
             clock: Arc::new(RealClock::new()),
             environment: Arc::new(RealEnvironment::new()),
@@ -654,6 +665,12 @@ impl Platform {
         }
     }
 
+    /// Reseeds every fault point from `seed`, so `-compiler_seed n` draws the faults of `Platform::simulated(Seed(n))`
+    /// over this platform's files, COMPILER_SPEC, Deterministic simulation with seeds and faults.
+    pub fn fault_points_reseed(&self, seed: Seed) {
+        self.files.fault_points_reseed(seed.stream(STREAM_FILES));
+    }
+
     /// The seeded implementations: files in memory with `faults`, virtual time, a fixed environment of one thread and
     /// no variables, a captured console, entropy drawn from the seed, processes that refuse to spawn.
     pub fn simulated(seed: Seed, faults: Faults) -> Self {
@@ -661,6 +678,7 @@ impl Platform {
         let clock = files.clock();
         Self {
             seed,
+            simulated: true,
             files: Arc::new(files),
             clock,
             environment: Arc::new(SimulatedEnvironment::new(Vec::new(), Vec::new(), 1)),

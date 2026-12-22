@@ -100,6 +100,7 @@ fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
     let clock: Arc<dyn Clock> = Arc::new(CountingClock::default());
     let platform = Platform {
         seed: Seed(1),
+        simulated: true,
         files: files.clone(),
         clock,
         environment: Arc::new(Unreached),

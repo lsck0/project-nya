@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use frontend::syntax::{Tokens, lex};
 use harness::jobs::{SimulatedExecutor, map};
+use harness::log::Level;
 use harness::sim::{Faults, FileSystem, Platform, Random, Seed, SeededTest, seeded_run};
+use harness::trace::{SessionOptions, session_begin};
 
 const FILE_COUNT: u64 = 16;
 const FILE_LENGTH_MAX: u64 = 512;
@@ -30,7 +32,8 @@ fn corpus_write(platform: &Platform) -> Vec<(PathBuf, Vec<u8>)> {
         .collect()
 }
 
-/// The lexer over every file, read through the platform's `FileSystem`, one job per file on a `SimulatedExecutor`.
+/// The lexer over every file, read through the platform's `FileSystem`, one job per file on a `SimulatedExecutor`,
+/// inside a trace session, so each read is a fault point.
 fn lex_run(platform: &Platform, schedule: Seed, paths: Vec<PathBuf>) -> Vec<Result<(Vec<u8>, Tokens), String>> {
     let files: Arc<dyn FileSystem> = platform.files.clone();
     let work = Arc::new(move |path: PathBuf| {
@@ -38,10 +41,14 @@ fn lex_run(platform: &Platform, schedule: Seed, paths: Vec<PathBuf>) -> Vec<Resu
         let tokens = lex(&bytes);
         Ok((bytes, tokens))
     });
-    map(&SimulatedExecutor::new(schedule), paths, work)
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let outputs = map(&SimulatedExecutor::new(schedule), paths, work)
         .into_iter()
         .map(|result| result.map_err(|crash| crash.message).and_then(|output| output))
-        .collect()
+        .collect();
+    session.end();
+    outputs
 }
 
 #[test]

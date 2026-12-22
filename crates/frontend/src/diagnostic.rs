@@ -1,11 +1,99 @@
 //! Diagnostics and the compiler's own renderer, R-140: a severity, a stable code, a message, labelled spans in any
 //! file, notes, help and edits, rendered over a per-file line index in the forms of R-336, `human` in rustc's layout
-//! without colour, `short` one line per diagnostic and `json` one `diagnostic` event.
+//! without colour, `short` one line per diagnostic and `json` one `diagnostic` event. The event schema of R-336 and
+//! its one renderer live here too, so every event of every command, a diagnostic among them, renders through
+//! `Event::render`.
 
 use std::fmt;
 use std::fmt::Write as _;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+
+// ----------------------------------------------------------------------------------------------------------- events
+
+/// The envelope version of every `-format json` event, R-336.
+pub const JSON_VERSION: u64 = 1;
+
+/// The three forms of R-336.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    Human,
+    Short,
+    Json,
+}
+
+impl Format {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "human" => Some(Self::Human),
+            "short" => Some(Self::Short),
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+}
+
+/// One event kind of the schema: its name and the fields every event of it carries beside the envelope.
+pub struct EventKind {
+    pub name: &'static str,
+    pub fields: &'static [&'static str],
+}
+
+/// The schema of R-336, one row per event kind that has landed.
+pub const EVENT_KINDS: &[EventKind] = &[
+    EventKind { name: "diagnostic", fields: &["severity", "code", "message", "spans", "notes", "edits", "source"] },
+    EventKind { name: "dump", fields: &["stage"] },
+    EventKind { name: "version", fields: &["commit", "dirty", "built", "mode"] },
+    EventKind { name: "summary", fields: &["command", "exit_code", "counts", "time_ms", "trust"] },
+];
+
+/// The fields of every span of a `diagnostic` event, R-336.
+pub const SPAN_FIELDS: &[&str] =
+    &["file", "byte_start", "byte_end", "line", "column", "end_line", "end_column", "text", "label", "primary"];
+
+pub fn event_kind(name: &str) -> Option<&'static EventKind> {
+    EVENT_KINDS.iter().find(|kind| kind.name == name)
+}
+
+/// One event of R-336: its kind, its fields under `json`, and the text it writes under `short` and `human`, each
+/// newline ended and empty for none.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Event {
+    pub kind: &'static str,
+    pub fields: Map<String, Value>,
+    pub short: String,
+    pub human: String,
+}
+
+impl Event {
+    /// An event whose `short` and `human` forms are the one `line`, none when it is empty.
+    pub fn new(kind: &'static str, fields: Map<String, Value>, line: &str) -> Self {
+        let text = if line.is_empty() { String::new() } else { format!("{line}\n") };
+        Self { kind, fields, short: text.clone(), human: text }
+    }
+
+    /// The event under its envelope, `{"nya":1,"event":<kind>,...}`.
+    pub fn json(&self) -> Value {
+        let mut object = Map::new();
+        object.insert("nya".to_owned(), JSON_VERSION.into());
+        object.insert("event".to_owned(), self.kind.into());
+        object.extend(self.fields.clone());
+        Value::Object(object)
+    }
+
+    /// The event in `format`; empty when the form shows nothing for it.
+    pub fn render(&self, format: Format) -> String {
+        match format {
+            Format::Json => {
+                let mut line = self.json().to_string();
+                line.push('\n');
+                line
+            }
+            Format::Short => self.short.clone(),
+            Format::Human => self.human.clone(),
+        }
+    }
+}
 
 /// A file of the session, the index of its `SourceView` in the slice a renderer is given.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -45,6 +133,8 @@ impl Severity {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Code {
     MissingScopeLine = 1,
+    /// A source file that exists and cannot be read, carrying the OS error, R-380.
+    ReadFailed = 2,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -53,7 +143,10 @@ pub struct CodeEntry {
     pub summary: &'static str,
 }
 
-pub const CODES: &[CodeEntry] = &[CodeEntry { code: Code::MissingScopeLine, summary: "missing scope line" }];
+pub const CODES: &[CodeEntry] = &[
+    CodeEntry { code: Code::MissingScopeLine, summary: "missing scope line" },
+    CodeEntry { code: Code::ReadFailed, summary: "file read failed" },
+];
 
 impl Code {
     pub fn number(self) -> u16 {
@@ -220,6 +313,12 @@ impl Diagnostic {
             end -= 1;
         }
         format!("[{path}] {}", &self.message[..end])
+    }
+
+    /// N0002, R-380: the one diagnostic of a file that exists and did not read, at its start, carrying the OS error.
+    pub fn read_failed(file: FileId, path: &str, error: &std::io::Error) -> Self {
+        Self::error(Code::ReadFailed, format!("`{path}` did not read: {error}"))
+            .with_primary(Span::new(file, 0, 0), "the read failed here")
     }
 
     fn title(&self) -> String {
@@ -472,8 +571,8 @@ fn span_json(files: &[SourceView<'_>], span: Span) -> serde_json::Map<String, Va
     fields
 }
 
-/// The `diagnostic` event of `-format json`, R-336, under the envelope `{"nya":1,"event":"diagnostic"}`.
-pub fn diagnostic_json(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> Value {
+/// The `diagnostic` event of R-336: the fields of `-format json`, the text of `render_short` and of `render_human`.
+pub fn diagnostic_event(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> Event {
     let spans: Vec<Value> = diagnostic
         .labels
         .iter()
@@ -507,24 +606,25 @@ pub fn diagnostic_json(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> Val
         Origin::Package(_) => diagnostic.message_shown(),
         _ => diagnostic.message.clone(),
     };
-    json!({
-        "nya": 1,
-        "event": "diagnostic",
-        "severity": diagnostic.severity.name(),
-        "code": diagnostic.code.to_string(),
-        "message": message,
-        "spans": spans,
-        "notes": notes,
-        "edits": edits,
-        "source": diagnostic.origin.name(),
-    })
+    let mut fields = Map::new();
+    fields.insert("severity".to_owned(), diagnostic.severity.name().into());
+    fields.insert("code".to_owned(), diagnostic.code.to_string().into());
+    fields.insert("message".to_owned(), message.into());
+    fields.insert("spans".to_owned(), spans.into());
+    fields.insert("notes".to_owned(), notes.into());
+    fields.insert("edits".to_owned(), edits.into());
+    fields.insert("source".to_owned(), diagnostic.origin.name().into());
+    Event { kind: "diagnostic", fields, short: render_short(diagnostic, files), human: render_human(diagnostic, files) }
 }
 
-/// The event as one JSON line.
+/// The `diagnostic` event as the JSON value of its line, envelope included.
+pub fn diagnostic_json(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> Value {
+    diagnostic_event(diagnostic, files).json()
+}
+
+/// The `diagnostic` event as one JSON line.
 pub fn render_json(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String {
-    let mut line = diagnostic_json(diagnostic, files).to_string();
-    line.push('\n');
-    line
+    diagnostic_event(diagnostic, files).render(Format::Json)
 }
 
 #[cfg(test)]
@@ -546,6 +646,18 @@ mod tests {
         for (index, entry) in CODES.iter().enumerate() {
             assert_eq!(usize::from(entry.code.number()), index + 1, "codes are allocated in order");
         }
+    }
+
+    #[test]
+    fn read_failed_names_the_path_and_the_os_error() {
+        let error = std::io::Error::from_raw_os_error(5);
+        let diagnostic = Diagnostic::read_failed(FileId(0), "main.nl", &error);
+        assert_eq!(diagnostic.code, Code::ReadFailed);
+        assert!(diagnostic.message.contains("main.nl"), "{}", diagnostic.message);
+        assert!(diagnostic.message.contains(&error.to_string()), "{}", diagnostic.message);
+        let lines = LineIndex::new(b"");
+        let files = [SourceView { path: "main.nl", source: b"", lines: &lines }];
+        assert!(render_short(&diagnostic, &files).starts_with("main.nl:1:1: error[N0002]: "));
     }
 
     #[test]
@@ -626,6 +738,20 @@ mod tests {
         assert_eq!(event["edits"][0]["applicability"].as_str(), Some("certain"));
         assert_eq!(event["edits"][0]["span"]["byte_start"].as_u64(), Some(8));
         assert_eq!(event["notes"][0]["kind"].as_str(), Some("help"));
+    }
+
+    #[test]
+    fn diagnostic_event_carries_its_schema_row_and_both_texts() {
+        let diagnostic =
+            Diagnostic::error(Code::MissingScopeLine, "message").with_primary(Span::new(FileId(0), 8, 13), "here");
+        let lines = LineIndex::new(SOURCE);
+        let files = [SourceView { path: "main.nl", source: SOURCE, lines: &lines }];
+        let event = diagnostic_event(&diagnostic, &files);
+        let kind = event_kind(event.kind).map(|kind| kind.fields).unwrap_or_default();
+        assert!(!kind.is_empty() && kind.iter().all(|field| event.fields.contains_key(*field)), "{event:?}");
+        assert_eq!(event.render(Format::Short), render_short(&diagnostic, &files));
+        assert_eq!(event.render(Format::Human), render_human(&diagnostic, &files));
+        assert_eq!(Event::new("dump", Map::new(), "").render(Format::Short), "");
     }
 
     #[test]
