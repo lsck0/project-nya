@@ -21,18 +21,20 @@
 //! Function values at run time come only from naming a function: `std/registry`'s entries in a constant slice, an
 //! overloaded name resolved from the entry's type, a call through an entry taking every argument, and no function value
 //! made any other way, R-263.
+//!
+//! P5's instances and symbols the lowering emits and the clause, predicate and bound checks it places.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use harness::sim::{Platform, SimulatedConsole};
+use harness::sim::{Platform, ProcessCommand, ProcessOutput, Random, SeededTest, SimulatedConsole, seeded_run};
 use serde_json::Value;
 
 use crate::lines::line_of;
 use crate::{
-    BUILD_DIRECTORY, ProgramRun, executable_run, program_build, program_run, program_source, project_run, source_run,
-    source_run_with,
+    BUILD_DIRECTORY, PROGRAM_DIRECTORY, ProgramRun, arguments, console_events, executable_run, platform_real_captured,
+    program_build, program_run, program_source, project_run, source_run, source_run_with, source_write,
 };
 
 /// The status a trap ends the process with, which no `exit_code` uses, R-121.
@@ -3042,4 +3044,1149 @@ fn r277_an_underscore_index_in_a_body_is_a_hole() {
 ",
     );
     assert_trap(&source_run("r277_an_underscore_index_in_a_body_is_a_hole", source.as_bytes()), HOLE_TRAP);
+}
+
+/// Holds that `run` ended in the default crash handler with `kind`: status 101 and the one standard error line
+/// `trap: <kind> at <path>:<line>:<column>`, the path the program's.
+fn assert_trapped(run: &ProgramRun, kind: &str) {
+    assert_eq!(run.code, EXIT_TRAP, "the trap ends the program with 101: {}", run.stderr);
+    let lines: Vec<&str> = run.stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "one line on standard error: {:?}", run.stderr);
+    let site = lines[0].strip_prefix(&format!("trap: {kind} at {}:", run.path)).unwrap_or_else(|| {
+        panic!("the line names the kind `{kind}` and the program: {:?}", lines[0]);
+    });
+    let mut parts = site.splitn(2, ':');
+    let number = |part: Option<&str>| {
+        part.is_some_and(|text| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    assert!(number(parts.next()) && number(parts.next()), "the site is path:line:column: {site}");
+}
+
+/// `nya <words> -format json` on the real platform: the exit code and every JSON event.
+fn nya(words: &[&str]) -> (u8, Vec<serde_json::Value>) {
+    let (platform, console) = platform_real_captured();
+    let mut line = words.to_vec();
+    line.extend(["-format", "json"]);
+    let code = cli::run(&arguments(&line), &platform);
+    (code, console_events(&console))
+}
+
+/// The stable symbol of each function `nya build -compiler_dump codegen -compiler_threads <threads>` generates from
+/// `source`, written as the program `name`, once per dump event, in the order the events came.
+fn codegen_dump(name: &str, source: &str, threads: u32) -> Vec<String> {
+    let (platform, _) = platform_real_captured();
+    let path = source_write(&platform, name, source.as_bytes());
+    let threads = threads.to_string();
+    let (code, events) = nya(&["build", &path, "-compiler_dump", "codegen", "-compiler_threads", &threads]);
+    assert_eq!(code, 0, "`{name}` builds: {events:?}");
+    events
+        .iter()
+        .filter(|event| event["event"] == "dump" && event["stage"] == "codegen")
+        .filter_map(|event| event["function"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The set of stable symbols `codegen_dump` gives.
+fn codegen_symbols(name: &str, source: &str, threads: u32) -> BTreeSet<String> {
+    codegen_dump(name, source, threads).into_iter().collect()
+}
+
+/// The symbols of `symbols` that start with `prefix`.
+fn symbols_starting(symbols: &BTreeSet<String>, prefix: &str) -> Vec<String> {
+    symbols.iter().filter(|symbol| symbol.starts_with(prefix)).cloned().collect()
+}
+
+/// Writes each `(path, text)` of `files` under `PROGRAM_DIRECTORY/<name>` and returns the project's directory.
+fn project_write(platform: &Platform, name: &str, files: &[(&str, &str)]) -> String {
+    let project = Path::new(PROGRAM_DIRECTORY).join(name);
+    for (path, text) in files {
+        platform.files.write(&project.join(path), text.as_bytes()).expect("the project writes");
+    }
+    project.to_str().expect("the project's path is UTF-8").to_owned()
+}
+
+/// Runs the executable `out/bin/<name>` a build of `project` linked.
+fn project_executable_run(platform: &Platform, project: &str, name: &str) -> ProcessOutput {
+    let program = Path::new(project).join("out/bin").join(name);
+    let command = ProcessCommand { program, arguments: Vec::new(), directory: None, environment: Vec::new() };
+    platform.processes.run(&command).expect("the executable runs")
+}
+
+const R065_SOURCE: &str = r#"scope main;
+
+const Stack := struct(T: type, capacity: u64) {
+    count: u64;
+};
+
+const top := fn(stack: Stack(u32, 16)) -> u64 {
+    return stack.count;
+};
+
+const repeat := fn($count: u64) -> u64 {
+    return count;
+};
+
+const apply := fn($step: fn(value: u64) -> u64, value: u64) -> u64 {
+    return step(value);
+};
+
+const main := fn() {
+    const increment := fn(value: u64) -> u64 {
+        return value + 1;
+    };
+    let stack: Stack(u32, 16) = .{ count = 3 };
+    let three := top(stack);
+    let four := repeat(4);
+    let five := repeat(5);
+    let six := apply(fn(value) value + 1, five);
+    let seven := increment(six);
+};
+"#;
+
+/// The symbols of `symbols` but the instances of `apply`, whose `$step` argument is a literal keyed by its source
+/// location, R-071, R-289, so an edit that moves the literal may move them. Whether R-065's stability across builds
+/// covers them is an open question to the designer, R-065 against R-289; they stay out until it is answered.
+fn without_apply_instances(symbols: &BTreeSet<String>) -> BTreeSet<String> {
+    symbols.iter().filter(|symbol| !symbol.starts_with("main.apply(")).cloned().collect()
+}
+
+#[test]
+fn r065_instance_symbols_append_arguments_and_literals_are_named_by_their_holder() {
+    let symbols = codegen_symbols("r065_symbols", R065_SOURCE, 1);
+    assert_eq!(codegen_symbols("r065_symbols", R065_SOURCE, 1), symbols, "a second build gives the same symbols");
+    assert_eq!(codegen_symbols("r065_symbols", R065_SOURCE, 8), symbols, "8 threads give the symbols of one");
+    let tops = symbols_starting(&symbols, "main.top(main.Stack(u32, ");
+    assert_eq!(tops.len(), 1, "a type instance is written with its arguments, `u32` first: {symbols:?}");
+    let encoded = tops[0].strip_prefix("main.top(main.Stack(u32, ").and_then(|rest| rest.strip_suffix(")) -> u64"));
+    assert!(
+        encoded.is_some_and(|text| !text.is_empty() && !text.contains(", ")),
+        "the instance's second argument, `16` by its canonical encoding, R-289, closes its two: {}",
+        tops[0]
+    );
+    let repeats = symbols_starting(&symbols, "main.repeat(");
+    assert_eq!(repeats.len(), 2, "each set of compile time arguments is its own instance and symbol: {symbols:?}");
+    let literals: Vec<&String> =
+        symbols.iter().filter(|symbol| symbol.contains("apply") && !symbol.starts_with("main.apply(")).collect();
+    assert_eq!(literals.len(), 1, "the literal passed to `apply` is named after that call: {symbols:?}");
+    assert!(!literals[0].contains(':'), "the literal's symbol holds no line or column: {}", literals[0]);
+    let increments: Vec<&String> = symbols.iter().filter(|symbol| symbol.contains("increment")).collect();
+    assert_eq!(increments.len(), 1, "the body's constant names its literal: {symbols:?}");
+    let shifted = R065_SOURCE.replace("    let six := apply(", "\n    let six := apply(");
+    assert_eq!(
+        without_apply_instances(&codegen_symbols("r065_symbols_shifted", &shifted, 1)),
+        without_apply_instances(&symbols),
+        "a literal moved down one line keeps its symbol, named by the call and the constant that hold it"
+    );
+    let inserted =
+        R065_SOURCE.replace("scope main;\n\n", "scope main;\n\nconst earlier := fn() -> u64 {\n    return 1;\n};\n\n");
+    let mut moved = codegen_symbols("r065_symbols_moved", &inserted, 1);
+    let earlier = symbols_starting(&moved, "main.earlier(");
+    assert_eq!(earlier.len(), 1, "the inserted function is lowered: {moved:?}");
+    moved.remove(&earlier[0]);
+    assert_eq!(
+        without_apply_instances(&moved),
+        without_apply_instances(&symbols),
+        "instance and literal symbols stay as they were when a declaration moves them down"
+    );
+}
+
+#[test]
+fn r051_each_set_of_compile_time_arguments_instantiates_the_declaration_once() {
+    let source = r#"scope main;
+
+const repeat := fn($count: u64) -> u64 {
+    return count;
+};
+
+const main := fn() {
+    let four := repeat(4);
+    let again := repeat(4);
+    let five := repeat(5);
+};
+"#;
+    let dump = codegen_dump("r051_instances", source, 1);
+    let repeats: Vec<&String> = dump.iter().filter(|symbol| symbol.starts_with("main.repeat(")).collect();
+    assert_eq!(repeats.len(), 2, "two sets of compile time arguments, two emitted instances: {dump:?}");
+    assert_ne!(repeats[0], repeats[1], "each instance is emitted exactly once, under its own symbol: {dump:?}");
+}
+
+#[test]
+fn r085_instances_shared_by_layout_unless_resolution_differs() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Texture := struct {};
+const Mesh := struct {};
+
+const Id := struct(T: type) {
+    index: u32;
+};
+
+const Width := distinct u32;
+const Height := distinct u32;
+const Fnv := distinct u32;
+const Crc := distinct u32;
+
+const Fnv.hash := fn(value: Fnv) -> u64 {
+    return 1;
+};
+
+const Crc.hash := fn(value: Crc) -> u64 {
+    return 2;
+};
+
+const index_of := fn(id: Id($T)) -> u32 {
+    return id.index;
+};
+
+const keep := fn(value: $T) -> T {
+    return value;
+};
+
+const digest := fn(value: $T) -> u64 {
+    return value.hash();
+};
+
+const named := fn(value: $T) -> String {
+    return meta.type_info(T).name;
+};
+
+const Low := struct {
+    level: u32 = 1;
+};
+
+const High := struct {
+    level: u32 = 2;
+};
+
+const fresh := fn(value: $T) -> T {
+    return meta.default(T);
+};
+
+const main := fn() {
+    let texture: Id(Texture) = .{ index = 1 };
+    let mesh: Id(Mesh) = .{ index = 2 };
+    let first := index_of(texture);
+    let second := index_of(mesh);
+    let width := keep(Width.(3));
+    let height := keep(Height.(4));
+    let fnv := digest(Fnv.(7));
+    let crc := digest(Crc.(7));
+    let width_name := named(Width.(3));
+    let height_name := named(Height.(4));
+    let low := fresh(Low.{ level = 5 });
+    let high := fresh(High.{ level = 5 });
+};
+"#;
+    let symbols = codegen_symbols("r085_instances", source, 1);
+    let counts: Vec<(&str, usize)> = ["main.index_of(", "main.keep(", "main.digest(", "main.named(", "main.fresh("]
+        .into_iter()
+        .map(|prefix| (prefix, symbols_starting(&symbols, prefix).len()))
+        .collect();
+    assert_eq!(
+        counts,
+        vec![("main.index_of(", 1), ("main.keep(", 1), ("main.digest(", 2), ("main.named(", 2), ("main.fresh(", 2)],
+        "phantom arguments and equal layouts share a body; different `hash` attachments, a `meta.type_info(T).name` \
+         read and different defaults resolved through `T` never do: {symbols:?}"
+    );
+}
+
+/// The slots of a table of 8 with linear probing after `keys` are placed in order, each at `hash(key) % 8` or the
+/// next free slot: the layout the program below prints, `-` for a free slot.
+fn table_layout(keys: &[u64], hash: fn(u64) -> u64) -> String {
+    let mut slots: [Option<u64>; 8] = [None; 8];
+    for key in keys {
+        let mut slot = (hash(*key) % 8) as usize;
+        while slots[slot].is_some() {
+            slot = (slot + 1) % 8;
+        }
+        slots[slot] = Some(*key);
+    }
+    let mut line: String = slots.iter().map(|slot| slot.map_or("- ".to_owned(), |key| format!("{key} "))).collect();
+    line.push('\n');
+    line
+}
+
+#[test]
+fn r085_two_hash_attachments_over_one_layout_give_two_table_layouts_per_seed() {
+    let test = SeededTest::new(
+        "backend",
+        "lower::r085_two_hash_attachments_over_one_layout_give_two_table_layouts_per_seed",
+        32,
+    );
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let (keys, fnv, crc) = loop {
+            let mut keys: Vec<u64> = Vec::new();
+            while keys.len() < 5 {
+                let key = random.below(1000);
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            let fnv = table_layout(&keys, |key| key * 3);
+            let crc = table_layout(&keys, |key| key * 3 + 1);
+            if fnv != crc {
+                break (keys, fnv, crc);
+            }
+        };
+        let places: String = keys
+            .iter()
+            .map(|key| format!("    table_place(&mut fnv, {key});\n    table_place(&mut crc, {key});\n"))
+            .collect();
+        let source = format!(
+            r#"scope main;
+
+const Fnv := distinct u64;
+const Crc := distinct u64;
+
+const Fnv.hash := fn(key: Fnv) -> u64 {{
+    return u64.(key) * 3;
+}};
+
+const Crc.hash := fn(key: Crc) -> u64 {{
+    return u64.(key) * 3 + 1;
+}};
+
+const Fnv.raw := fn(key: Fnv) -> u64 {{
+    return u64.(key);
+}};
+
+const Crc.raw := fn(key: Crc) -> u64 {{
+    return u64.(key);
+}};
+
+const Table := struct(K: type) {{
+    keys: K[8];
+    used: b8[8];
+}};
+
+const table_place := fn(table: *mut Table($K), key: K) {{
+    let mut slot := key.hash() % 8;
+    while table.used[slot] limit iterations 8 {{
+        slot = (slot + 1) % 8;
+    }}
+    table.keys[slot] = key;
+    table.used[slot] = true;
+}};
+
+const table_put := fn(table: *Table($K)) {{
+    let slots: u64 = 8;
+    for slot in 0..slots {{
+        if table.used[slot] {{
+            decimal_put(table.keys[slot].raw());
+        }} else {{
+            byte_put(45);
+        }}
+        byte_put(32);
+    }}
+    byte_put(10);
+}};
+
+const main := fn() {{
+    let mut fnv: Table(Fnv) = .{{ keys = .{{}}, used = .{{}} }};
+    let mut crc: Table(Crc) = .{{ keys = .{{}}, used = .{{}} }};
+{places}    table_put(&fnv);
+    table_put(&crc);
+}};
+"#
+        );
+        let (code, stdout) = program_run(&format!("r085_layouts_{}", seed.0), &source);
+        if code != 0 || stdout != format!("{fnv}{crc}") {
+            return Err(format!("keys {keys:?}: exit {code}, printed {stdout:?}, the model {fnv:?} then {crc:?}"));
+        }
+        Ok(())
+    });
+}
+
+/// An expression over a generic function's three parameters, `first`, `second` and `third`, of one type `T`.
+enum Expression {
+    Parameter(usize),
+    Literal(u64),
+    Add(Box<Expression>, Box<Expression>),
+    Multiply(Box<Expression>, Box<Expression>),
+}
+
+const PARAMETER_NAMES: [&str; 3] = ["first", "second", "third"];
+
+impl Expression {
+    /// A random expression at most `depth` operators deep, its leaves the parameters and the literals 1 to 3.
+    fn generate(random: &mut Random, depth: u32) -> Self {
+        match (depth, random.below(4)) {
+            (0, _) | (_, 0) => match random.below(2) {
+                0 => Self::Parameter(random.below(3) as usize),
+                _ => Self::Literal(1 + random.below(3)),
+            },
+            (_, 1) => {
+                Self::Multiply(Box::new(Self::generate(random, depth - 1)), Box::new(Self::generate(random, depth - 1)))
+            }
+            _ => Self::Add(Box::new(Self::generate(random, depth - 1)), Box::new(Self::generate(random, depth - 1))),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Parameter(index) => PARAMETER_NAMES[*index].to_owned(),
+            Self::Literal(value) => value.to_string(),
+            Self::Add(left, right) => format!("({} + {})", left.text(), right.text()),
+            Self::Multiply(left, right) => format!("({} * {})", left.text(), right.text()),
+        }
+    }
+
+    fn value(&self, parameters: [u64; 3]) -> u64 {
+        match self {
+            Self::Parameter(index) => parameters[*index],
+            Self::Literal(value) => *value,
+            Self::Add(left, right) => left.value(parameters) + right.value(parameters),
+            Self::Multiply(left, right) => left.value(parameters) * right.value(parameters),
+        }
+    }
+}
+
+/// The types the generic functions are instantiated over, and how each value widens to the `u64` `decimal_put` takes.
+const INSTANCE_TYPES: [(&str, &str); 5] =
+    [("u8", "u64.({})"), ("u16", "u64.({})"), ("u32", "u64.({})"), ("u64", "{}"), ("Gram", "u64.(u32.({}))")];
+
+#[test]
+fn r085_interpreter_and_llvm_agree_over_generated_generic_code() {
+    let test = SeededTest::new("backend", "lower::r085_interpreter_and_llvm_agree_over_generated_generic_code", 32);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut functions = Vec::new();
+        while functions.len() < 3 {
+            let expression = Expression::generate(&mut random, 3);
+            if expression.value([3, 3, 3]) <= u64::from(u8::MAX) {
+                functions.push(expression);
+            }
+        }
+        let mut source = "scope main;\n\nconst Gram := distinct u32;\n".to_owned();
+        for (index, expression) in functions.iter().enumerate() {
+            source.push_str(&format!(
+                "\nconst generic_{index} := fn(first: $T, second: T, third: T) -> T {{\n    return {};\n}};\n",
+                expression.text()
+            ));
+        }
+        let mut constants = String::new();
+        let mut body = String::new();
+        let mut expected = String::new();
+        for instance in 0..8 {
+            let function = random.below(3) as usize;
+            let (type_name, widen) = INSTANCE_TYPES[random.below(INSTANCE_TYPES.len() as u64) as usize];
+            let parameters = [random.below(4), random.below(4), random.below(4)];
+            let [first, second, third] = parameters;
+            constants.push_str(&format!(
+                "const COMPILED_{instance}: {type_name} = generic_{function}({type_name}.({first}), {second}, {third});\n"
+            ));
+            body.push_str(&format!(
+                "    let first_{instance}: {type_name} = {first};\n    let ran_{instance} := generic_{function}(first_{instance}, {second}, {third});\n    decimal_put({});\n    byte_put(32);\n    decimal_put({});\n    byte_put(10);\n",
+                widen.replace("{}", &format!("COMPILED_{instance}")),
+                widen.replace("{}", &format!("ran_{instance}")),
+            ));
+            let value = functions[function].value(parameters);
+            expected.push_str(&format!("{value} {value}\n"));
+        }
+        source.push_str(&format!("\n{constants}\nconst main := fn() {{\n{body}}};\n"));
+        let (code, stdout) = program_run(&format!("r085_differential_{}", seed.0), &source);
+        if code != 0 || stdout != expected {
+            return Err(format!(
+                "each line is the interpreted constant and the LLVM-built call: exit {code}, printed {stdout:?}, the \
+                 model {expected:?}, the program {source}"
+            ));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn r084_resolution_in_a_shaped_body_is_final() {
+    let source = r#"scope main;
+
+const describe := fn(value: $T) -> u64
+requires T: Formattable
+{
+    return 1;
+};
+
+const describe := fn(value: u8) -> u64 {
+    return 2;
+};
+
+const show := fn(value: $T) -> u64
+requires T: Formattable
+{
+    return describe(value);
+};
+
+const main := fn() {
+    decimal_put(show(u8.(5)));
+    byte_put(32);
+    decimal_put(describe(u8.(5)));
+    byte_put(10);
+};
+"#;
+    let (code, stdout) = program_run("r084_final_resolution", source);
+    assert_eq!(
+        (code, stdout.as_str()),
+        (0, "1 2\n"),
+        "`describe(value)` in `show` resolved once to the generic overload, never to `describe(u8)` for the `u8` \
+         instance, which a direct call picks"
+    );
+}
+
+#[test]
+fn r067_limit_calls_traps_on_the_call_past_its_bound() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const setup := fn() -> u32
+limit calls 1
+{
+    return 7;
+};
+
+const main := fn() {
+    let first := setup();
+    io.print_line("once");
+    let second := setup();
+    io.print_line("twice");
+};
+"#;
+    let run = source_run("r067_limit_calls", source.as_bytes());
+    assert_eq!(run.stdout, "once\n", "the first call runs, the second traps: {}", run.stderr);
+    assert_trapped(&run, "limit");
+}
+
+#[test]
+fn r067_limit_depth_traps_naming_the_entry() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+@c_import const abs: fn(value: s32) -> s32;
+@c_import const exit: fn(status: s32) -> noreturn;
+
+@crash_handler
+const crashed := fn(trap: *meta.Trap) -> noreturn {
+    io.print_line(trap.message);
+    exit(101);
+};
+
+const descend := fn(remaining: s32) -> s32
+limit depth 3
+{
+    if remaining == 0 {
+        return 0;
+    }
+    return descend(remaining - 1) + 1;
+};
+
+const main := fn() {
+    let three := descend(abs(-2));
+    io.print_line("three live calls");
+    let four := descend(abs(-3));
+    io.print_line("unreachable");
+};
+"#;
+    let run = source_run("r067_limit_depth", source.as_bytes());
+    assert_eq!(run.code, EXIT_TRAP, "the fourth live call traps: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "the bound held once, then the handler printed the message: {:?}", run.stdout);
+    assert_eq!(lines[0], "three live calls");
+    assert!(lines[1].contains("limit depth 3"), "the trap names the entry: {:?}", lines[1]);
+}
+
+const R067_ITERATIONS: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+@c_import const abs: fn(value: s32) -> s32;
+@c_import const exit: fn(status: s32) -> noreturn;
+
+@crash_handler
+const crashed := fn(trap: *meta.Trap) -> noreturn {
+    io.print_line(trap.message);
+    exit(101);
+};
+
+const rounds := fn(count: s32) -> s32 {
+    let mut done: s32 = 0;
+    while done < count limit iterations 3 {
+        done += 1;
+        if done == 4 {
+            continue;
+        }
+    }
+    return done;
+};
+
+const main := fn() {
+    let three := rounds(abs(-3));
+    io.print_line("three rounds");
+    let four := rounds(abs(-4));
+    io.print_line("unreachable");
+};
+"#;
+
+#[test]
+fn r067_limit_iterations_counts_back_edges_and_continue_and_traps_at_the_next() {
+    let run = source_run("r067_limit_iterations", R067_ITERATIONS.as_bytes());
+    assert_eq!(run.code, EXIT_TRAP, "the fourth back edge, a `continue`, traps: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "a body run 3 times passed, then the handler printed the message: {:?}", run.stdout);
+    assert_eq!(lines[0], "three rounds");
+    assert!(lines[1].contains("limit iterations 3"), "the trap names the entry: {:?}", lines[1]);
+    let handler_start = R067_ITERATIONS.find("@crash_handler").expect("the program has a handler");
+    let handler_end = R067_ITERATIONS.find("const rounds").expect("the program has `rounds`");
+    let default_handled = format!("{}{}", &R067_ITERATIONS[..handler_start], &R067_ITERATIONS[handler_end..]);
+    let run = source_run("r067_limit_iterations_default", default_handled.as_bytes());
+    assert_eq!(run.stdout, "three rounds\n", "the default handler prints to standard error alone: {}", run.stderr);
+    assert_trapped(&run, "limit");
+}
+
+#[test]
+fn r154_predicate_checked_at_run_time_and_on_inherited_results() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const convert := scope "std/convert";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const Score := distinct s32 requires value <= 10;
+
+const main := fn() {
+    switch convert.checked(Score, abs(-11)) {
+        case .some(score) { io.print_line("some"); }
+        case .none { io.print_line("none"); }
+    }
+    let six := Score.(abs(-6));
+    let seven := Score.(abs(-7));
+    io.print_line("six and seven");
+    let sum := six + seven;
+    io.print_line("unreachable");
+};
+"#;
+    let run = source_run("r154_predicate", source.as_bytes());
+    assert_eq!(
+        run.stdout, "none\nsix and seven\n",
+        "a checked conversion gives `.none`, and the inherited `+` checks its bare result: {}",
+        run.stderr
+    );
+    assert_trapped(&run, "predicate");
+}
+
+#[test]
+fn r154_inherited_function_returning_an_option_gives_none_never_a_trap() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const Raw := distinct s32;
+
+const Raw.doubled := fn(raw: Raw) -> ?Raw {
+    return .some(raw + raw);
+};
+
+const Score := distinct Raw requires value <= 10;
+
+const main := fn() {
+    let four := Score.(Raw.(abs(-4)));
+    let six := Score.(Raw.(abs(-6)));
+    switch four.doubled() {
+        case .some(eight) { io.print_line("some"); }
+        case .none { io.print_line("none"); }
+    }
+    switch six.doubled() {
+        case .some(twelve) { io.print_line("some"); }
+        case .none { io.print_line("none"); }
+    }
+};
+"#;
+    let run = source_run("r154_inherited_option", source.as_bytes());
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (0, "some\nnone\n", ""),
+        "`doubled` over a `Score` returns `?Score`, `.none` where the predicate rejects twelve"
+    );
+}
+
+#[test]
+fn r154_inherited_function_returning_a_result_gives_the_predicate_error_never_a_trap() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const Raw := distinct s32;
+
+const Raw.checked_double := fn(raw: Raw) -> Result(Raw, union { negative; }) {
+    if s32.(raw) < 0 {
+        return .error(.negative);
+    }
+    return raw + raw;
+};
+
+const Score := distinct Raw requires value <= 10;
+
+const report := fn(doubled: Result(Score, union { negative; predicate; })) {
+    switch doubled {
+        case .value(score) { io.print_line("value"); }
+        case .error(.negative) { io.print_line("negative"); }
+        case .error(.predicate) { io.print_line("predicate"); }
+    }
+};
+
+const main := fn() {
+    let four := Score.(Raw.(abs(-4)));
+    let six := Score.(Raw.(abs(-6)));
+    report(four.checked_double());
+    report(six.checked_double());
+};
+"#;
+    let run = source_run("r154_inherited_result", source.as_bytes());
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (0, "value\npredicate\n", ""),
+        "`checked_double` over a `Score` returns `.error(.predicate)` where the predicate rejects twelve, its error \
+         union widened by `predicate`, which a `switch` names"
+    );
+}
+
+#[test]
+fn r240_struct_clause_checked_at_statement_end_and_call_return() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const Stock := struct {
+    count: s32;
+    capacity: s32;
+} requires count <= capacity;
+
+const restock := fn(stock: *mut Stock, amount: s32) {
+    stock.count = stock.count + amount;
+};
+
+const main := fn() {
+    let mut stock: Stock = .{ count = 1, capacity = 4 };
+    {
+        stock.count = abs(-9);
+        stock.count = abs(-2);
+    }
+    io.print_line("the block kept the clause");
+    restock(&mut stock, abs(-1));
+    io.print_line("the call kept the clause");
+    restock(&mut stock, abs(-5));
+    io.print_line("unreachable");
+};
+"#;
+    let run = source_run("r240_struct_clause", source.as_bytes());
+    assert_eq!(
+        run.stdout, "the block kept the clause\nthe call kept the clause\n",
+        "a clause broken inside a block and mended by its end holds: {}",
+        run.stderr
+    );
+    assert_trapped(&run, "predicate");
+}
+
+#[test]
+fn r240_variable_clause_checked_after_every_assignment() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const main := fn() {
+    let mut health: s32 = 100 requires health <= 100;
+    health = abs(-50);
+    io.print_line("fifty");
+    health = abs(-150);
+    io.print_line("unreachable");
+};
+"#;
+    let run = source_run("r240_variable_clause", source.as_bytes());
+    assert_eq!(run.stdout, "fifty\n", "the assignment past the clause traps: {}", run.stderr);
+    assert_trapped(&run, "predicate");
+}
+
+#[test]
+fn r240_struct_clause_checked_at_the_end_of_a_plain_statement() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const Stock := struct {
+    count: s32;
+    capacity: s32;
+} requires count <= capacity;
+
+const main := fn() {
+    let mut stock: Stock = .{ count = 1, capacity = 4 };
+    stock.count = abs(-3);
+    io.print_line("three kept the clause");
+    stock.count = abs(-9);
+    io.print_line("unreachable");
+};
+"#;
+    let run = source_run("r240_struct_statement", source.as_bytes());
+    assert_eq!(
+        run.stdout, "three kept the clause\n",
+        "the outermost statement that breaks the clause traps at its end: {}",
+        run.stderr
+    );
+    assert_trapped(&run, "predicate");
+}
+
+#[test]
+fn r240_named_return_defaults_and_mut_borrowed_variables_are_checked() {
+    let cases = [
+        (
+            "r240_named_return",
+            r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const doubled := fn(amount: s32) -> total: s32
+requires total < 10
+{
+    return amount + amount;
+};
+
+const main := fn() {
+    let six := doubled(abs(-3));
+    io.print_line("six");
+    let twelve := doubled(abs(-6));
+    io.print_line("unreachable");
+};
+"#,
+            "six\n",
+            "the entry naming the return is checked at the `return`",
+        ),
+        (
+            "r240_entry_after_defaults",
+            r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const spend := fn(amount: s32, budget: s32 = abs(-20)) -> s32
+requires budget <= 10
+{
+    return budget - amount;
+};
+
+const main := fn() {
+    let four := spend(1, abs(-5));
+    io.print_line("given budget");
+    let nineteen := spend(1);
+    io.print_line("unreachable");
+};
+"#,
+            "given budget\n",
+            "the entry is checked at entry after the default fills `budget`",
+        ),
+        (
+            "r240_variable_call_return",
+            r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const heal := fn(target: *mut s32, amount: s32) {
+    *target = amount;
+};
+
+const main := fn() {
+    let mut health: s32 = 100 requires health <= 100;
+    heal(&mut health, abs(-50));
+    io.print_line("fifty");
+    heal(&mut health, abs(-150));
+    io.print_line("unreachable");
+};
+"#,
+            "fifty\n",
+            "a variable's clause is checked when the call its `&mut` went to returns",
+        ),
+    ];
+    for (name, source, printed, clause) in cases {
+        let run = source_run(name, source.as_bytes());
+        assert_eq!(run.stdout, printed, "{clause}: {}", run.stderr);
+        assert_trapped(&run, "predicate");
+    }
+}
+
+#[test]
+fn r240_failed_entry_names_the_first_failing_entry_in_written_order() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+@c_import const abs: fn(value: s32) -> s32;
+@c_import const exit: fn(status: s32) -> noreturn;
+
+@crash_handler
+const crashed := fn(trap: *meta.Trap) -> noreturn {
+    io.print_line(trap.message);
+    exit(101);
+};
+
+const between := fn(low: s32, high: s32) -> s32
+requires low <= high and high < 100
+{
+    return high - low;
+};
+
+const main := fn() {
+    let fine := between(1, abs(-5));
+    io.print_line("entered");
+    let broken := between(abs(-200), abs(-150));
+    io.print_line("unreachable");
+};
+"#;
+    let run = source_run("r240_entry_order", source.as_bytes());
+    assert_eq!(run.code, EXIT_TRAP, "the failed entry traps: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "one passing call, then the handler printed the message: {:?}", run.stdout);
+    assert_eq!(lines[0], "entered");
+    let message = lines[1];
+    assert!(
+        message.contains("low <= high") && !message.contains("high < 100"),
+        "the first entry in written order is named alone: {message}"
+    );
+    assert!(
+        message.contains("200") && message.contains("150"),
+        "the message prints the values the entry reads: {message}"
+    );
+}
+
+const R240_OVERFLOWING_ENTRY: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+@c_import const abs: fn(value: s32) -> s32;
+@c_import const exit: fn(status: s32) -> noreturn;
+
+@crash_handler
+const crashed := fn(trap: *meta.Trap) -> noreturn {
+    io.print_line(trap.message);
+    exit(101);
+};
+
+const bounded := fn(first: s32, second: s32, ceiling: s32) -> s32
+requires first + second < ceiling
+{
+    return ceiling - first - second;
+};
+
+const main := fn() {
+    let fine := bounded(abs(-1), abs(-2), 10);
+    io.print_line("entered");
+    let broken := bounded(abs(-2000000000), abs(-2000000000), 10);
+    io.print_line("unreachable");
+};
+"#;
+
+#[test]
+fn r240_trap_inside_an_entry_is_a_predicate_with_its_kind_as_cause() {
+    let run = source_run("r240_entry_overflow", R240_OVERFLOWING_ENTRY.as_bytes());
+    assert_eq!(run.code, EXIT_TRAP, "the overflowing entry traps: {}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "one passing call, then the handler printed the message: {:?}", run.stdout);
+    assert_eq!(lines[0], "entered");
+    assert!(
+        lines[1].contains("first + second < ceiling") && lines[1].contains("overflow"),
+        "the message names the entry and the overflow that caused it: {:?}",
+        lines[1]
+    );
+    let handler_start = R240_OVERFLOWING_ENTRY.find("@crash_handler").expect("the program has a handler");
+    let handler_end = R240_OVERFLOWING_ENTRY.find("const bounded").expect("the program has `bounded`");
+    let default_handled =
+        format!("{}{}", &R240_OVERFLOWING_ENTRY[..handler_start], &R240_OVERFLOWING_ENTRY[handler_end..]);
+    let run = source_run("r240_entry_overflow_default", default_handled.as_bytes());
+    assert_eq!(run.stdout, "entered\n", "the default handler prints to standard error alone: {}", run.stderr);
+    assert_trapped(&run, "predicate");
+}
+
+#[test]
+fn r240_checks_off_removes_clauses_but_not_a_distinct_predicate() {
+    let platform = Platform::real();
+    let files: [(&str, &str); 5] = [
+        (
+            "build.nl",
+            r#"scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "variable", root = "src/variable.nl", checks = .off });
+    build.add_executable(builder, .{ name = "score", root = "src/score.nl", checks = .off });
+    build.add_executable(builder, .{ name = "modules", root = "src/modules.nl", checks_off = .{ "src/hot" } });
+};
+"#,
+        ),
+        (
+            "src/variable.nl",
+            r#"scope variable;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const main := fn() {
+    let mut health: s32 = 100 requires health <= 100;
+    health = abs(-150);
+    assert health <= 100;
+    io.print_line("past the clause and the assert");
+};
+"#,
+        ),
+        (
+            "src/score.nl",
+            r#"scope score;
+
+const io := scope "std/io";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const Score := distinct s32 requires value <= 10;
+
+const main := fn() {
+    let score := Score.(abs(-11));
+    io.print_line("unreachable");
+};
+"#,
+        ),
+        (
+            "src/modules.nl",
+            r#"scope modules;
+
+const io := scope "std/io";
+const hot := scope "src/hot";
+
+@c_import const abs: fn(value: s32) -> s32;
+
+const main := fn() {
+    hot.overfill(abs(-150));
+    io.print_line("the hot module kept no clause");
+    let mut health: s32 = 100 requires health <= 100;
+    health = abs(-150);
+    io.print_line("unreachable");
+};
+"#,
+        ),
+        (
+            "src/hot.nl",
+            r#"scope hot;
+
+pub const overfill := fn(amount: s32) {
+    let mut health: s32 = 100 requires health <= 100;
+    health = amount;
+};
+"#,
+        ),
+    ];
+    let project = project_write(&platform, "r240_checks_off", &files);
+    let (code, events) = nya(&["build", &project, "-mode", "release"]);
+    assert_eq!(code, 0, "the release build passes: {events:?}");
+    let variable = project_executable_run(&platform, &project, "variable");
+    assert_eq!(
+        (variable.code, String::from_utf8_lossy(&variable.stdout).into_owned()),
+        (Some(0), "past the clause and the assert\n".to_owned()),
+        "`checks = .off` removes the variable's clause and the `assert` in release"
+    );
+    let score = project_executable_run(&platform, &project, "score");
+    assert_eq!(score.code, Some(i32::from(EXIT_TRAP)), "a distinct type's predicate stays on");
+    assert!(
+        String::from_utf8_lossy(&score.stderr).starts_with("trap: predicate at "),
+        "the predicate traps with its kind: {:?}",
+        String::from_utf8_lossy(&score.stderr)
+    );
+    let modules = project_executable_run(&platform, &project, "modules");
+    assert_eq!(
+        (modules.code, String::from_utf8_lossy(&modules.stdout).into_owned()),
+        (Some(i32::from(EXIT_TRAP)), "the hot module kept no clause\n".to_owned()),
+        "`checks_off = .{{ \"src/hot\" }}` removes that module's clauses and keeps the root's"
+    );
+    assert!(
+        String::from_utf8_lossy(&modules.stderr).starts_with("trap: predicate at "),
+        "the root's clause traps: {:?}",
+        String::from_utf8_lossy(&modules.stderr)
+    );
+    let (code, events) = nya(&["build", &project, "-mode", "debug"]);
+    assert_eq!(code, 0, "the debug build passes: {events:?}");
+    let variable = project_executable_run(&platform, &project, "variable");
+    assert_eq!(variable.code, Some(i32::from(EXIT_TRAP)), "a debug build ignores `checks = .off`");
+    assert!(
+        String::from_utf8_lossy(&variable.stderr).starts_with("trap: predicate at "),
+        "the variable's clause traps in debug: {:?}",
+        String::from_utf8_lossy(&variable.stderr)
+    );
+}
+
+#[test]
+fn r240_type_and_scope_parameter_clauses_hold_under_checks_off() {
+    let platform = Platform::real();
+    let root = r#"scope main;
+
+const job := scope "src/job"(.{ workers_max = 0 });
+
+const Ring := struct(T: type, capacity: u64) {
+    count: u64;
+} requires capacity > 0;
+
+const main := fn() {
+    let ring: Ring(u32, 0) = .{ count = 0 };
+    let workers := job.workers();
+};
+"#;
+    let files: [(&str, &str); 3] = [
+        (
+            "build.nl",
+            r#"scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "parameters", root = "src/main.nl", checks = .off });
+};
+"#,
+        ),
+        ("src/main.nl", root),
+        (
+            "src/job.nl",
+            "scope job(workers_max: u64 = 8) requires workers_max > 0;\n\npub const workers := fn() -> u64 {\n    return workers_max;\n};\n",
+        ),
+    ];
+    let project = project_write(&platform, "r240_parameter_clauses", &files);
+    let (code, events) = nya(&["build", &project, "-mode", "release"]);
+    let mut lines: Vec<(Option<&str>, Option<u64>)> = events
+        .iter()
+        .filter(|event| event["event"] == "diagnostic")
+        .map(|event| (event["severity"].as_str(), event["spans"][0]["line"].as_u64()))
+        .collect();
+    lines.sort();
+    let line_of = |needle: &str| root.lines().position(|line| line.contains(needle)).map(|index| index as u64 + 1);
+    assert_eq!(
+        (code, lines),
+        (1, vec![(Some("error"), line_of("const job")), (Some("error"), line_of("let ring"))]),
+        "clauses over a type's and a scope's parameters fail the build whatever `checks` says: {events:?}"
+    );
 }

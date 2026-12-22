@@ -403,6 +403,24 @@ pub enum Parsed {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Usage(pub String);
 
+/// One row of the shipped skill's command table, R-324: a command line that runs against an example's directory, its
+/// working directory, and what it does.
+pub struct SkillCommand {
+    pub line: Vec<String>,
+    pub summary: String,
+}
+
+/// The rows of `skills/nya/SKILL.md`'s command table, generated from `COMMANDS`, R-001, R-324.
+pub fn skill_commands() -> Vec<SkillCommand> {
+    harness::not_supported("P5")
+}
+
+/// The command table as `skills/nya/SKILL.md` holds it, rendered from `skill_commands`, so CI compares the file with
+/// the CLI's own table, R-324.
+pub fn skill_command_table() -> String {
+    harness::not_supported("P5")
+}
+
 pub fn command_find(name: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.name == name)
 }

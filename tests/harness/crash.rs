@@ -10,7 +10,7 @@ use harness::crash::{Crash, CrashContext, catch, hook_install};
 use harness::log::Level;
 use harness::sim::{
     AgentLink, Clock, Console, Entropy, Environment, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand,
-    ProcessOutput, Processes, Seed,
+    ProcessOutput, Processes, Seed, UnreachableGitRemote,
 };
 use harness::{not_supported, probe};
 
@@ -118,6 +118,7 @@ fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
         processes: Arc::new(Unreached),
         sockets: Arc::new(Unreached),
         agent: Arc::new(Unreached),
+        git: Arc::new(UnreachableGitRemote::new()),
     };
     (platform, files)
 }

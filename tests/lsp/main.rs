@@ -2,8 +2,12 @@
 //! `cli::language_server` through `lsp_server::Connection::memory()`, in process, COMPILER_SPEC, LSP and the tool
 //! surface: the whole script of the client's messages is queued, the server runs to `exit`, and every message it sent
 //! is read back. Three tests spawn the built `nya lsp` through `NYA_BIN` over stdio, two of them running `nya query`
-//! while it serves, which makes this target full tier.
+//! while it serves, which makes this target full tier. The sessions over the language server's corpus build their
+//! projects with the bench inputs' functions, so a test and the bench it gates share one project.
 
+#[path = "../../benches/inputs.rs"]
+#[allow(dead_code, reason = "the sessions build their projects with a few of the bench inputs' functions")]
+mod inputs;
 mod language_server;
 
 use std::collections::BTreeMap;
@@ -15,11 +19,11 @@ use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
 pub const STD_PATH: &str = "/toolchain/std";
-const STD_SOURCE_DIRECTORY: &str = "std";
+pub const STD_SOURCE_DIRECTORY: &str = "std";
 pub const SOURCE_PATH: &str = "/project/main.nl";
 pub const SOURCE_URI: &str = "file:///project/main.nl";
 pub const ROOT_URI: &str = "file:///project";
-const EXIT_SUCCESS: u8 = 0;
+pub const EXIT_SUCCESS: u8 = 0;
 
 /// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
 pub fn platform_with_std(seed: Seed) -> Platform {

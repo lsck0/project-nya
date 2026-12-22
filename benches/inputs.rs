@@ -1,13 +1,16 @@
 //! Every bench's input as one function, which `benches/compile_frontend.rs`, `benches/compile_frontend_ir.rs` and
 //! `tests/checklist.rs` call: a `[stage]` row's `bench = "compile_frontend::<name>"` names `inputs::<name>`. Each runs
-//! its stage on a one-thread `ThreadExecutor`.
+//! its stage on a one-thread `ThreadExecutor`. `tests/lsp/` builds its sessions' projects with the functions here, so
+//! a test and the bench it gates share one project.
 
+use std::any::Any;
 use std::hint::black_box;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use backend::codegen_llvm::{CodegenOptions, modules_generate};
 use backend::link::executable_link;
+use cli::LanguageServer;
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
 };
@@ -16,15 +19,26 @@ use fuzz::generate_ir::{hello_module, module_random};
 use harness::intern::NameInterner;
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
-use harness::sim::{Faults, Platform, Random, Seed, SimulatedClock, SimulatedEnvironment};
+use harness::sim::{
+    Faults, Platform, Random, RealFileSystem, Seed, SimulatedClock, SimulatedEnvironment, directory_copy,
+};
 use harness::trace::{SessionOptions, session_begin};
+use lsp_server::{Message, Notification, Request, RequestId};
+use serde_json::{Value, json};
+
+/// The part of an input a bench counts and times, left by the input's preparation, which it neither counts nor times.
+/// It returns what it kept alive, which the bench drops outside the count and the time.
+pub type Measured = Box<dyn FnOnce() -> Kept>;
+/// What a measured part leaves to drop, `()` for one that keeps nothing.
+pub type Kept = Box<dyn Any>;
 
 pub struct Input {
     pub name: &'static str,
+    /// The whole input, its preparation included, as `tests/checklist.rs` runs it.
     pub run: fn(),
-    /// Builds what `run` reads but does not count, called before it is measured.
-    #[allow(dead_code, reason = "tests/checklist.rs runs the inputs unprepared, each building what it reads on use")]
-    pub prepare: Option<fn()>,
+    /// The input's preparation, for an input whose bench counts only a part of `run`; `None` counts all of it.
+    #[allow(dead_code, reason = "tests/checklist.rs runs the inputs whole")]
+    pub prepare: Option<fn() -> Measured>,
     /// What one run processes, divan's throughput: lines for a stage over source, IR functions for codegen, whose
     /// input is IR, events, command lines, mutations or names otherwise.
     #[allow(dead_code, reason = "benches/compile_frontend_ir.rs runs the inputs without their throughput")]
@@ -39,7 +53,28 @@ pub const INPUTS: &[Input] = &[
     Input { name: "codegen", run: codegen, prepare: None, items: CODEGEN_FUNCTION_COUNT },
     Input { name: "render", run: render, prepare: None, items: RENDER_DIAGNOSTICS },
     Input { name: "intern", run: intern, prepare: Some(intern_prepare), items: INTERN_DRAW_COUNT },
+    Input {
+        name: "language_server_edit",
+        run: language_server_edit,
+        prepare: Some(language_server_edit_prepare),
+        items: (CORPUS_FILES * CORPUS_FUNCTIONS * FUNCTION_LINES) as u64,
+    },
 ];
+
+/// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
+#[allow(dead_code, reason = "tests/checklist.rs runs the inputs whole")]
+pub fn measured(input: &Input) -> Measured {
+    match input.prepare {
+        Some(prepare) => prepare(),
+        None => {
+            let run = input.run;
+            Box::new(move || {
+                run();
+                Box::new(())
+            })
+        }
+    }
+}
 
 const HELLO: &[u8] = include_bytes!("../examples/hello/main.nl");
 
@@ -314,8 +349,13 @@ static INTERN_STREAM: LazyLock<InternStream> = LazyLock::new(|| {
     InternStream { vocabulary, draws }
 });
 
-fn intern_prepare() {
+/// Builds the seeded draws outside the count, leaving the interning to measure.
+fn intern_prepare() -> Measured {
     LazyLock::force(&INTERN_STREAM);
+    Box::new(|| {
+        intern();
+        Box::new(())
+    })
 }
 
 /// Interns the seeded draws into a fresh interner, reading each id's name back.
@@ -328,4 +368,176 @@ pub fn intern() {
             black_box(interner.name(id));
         }
     }));
+}
+// ----------------------------------------------------------------------------------------------- language_server_edit
+
+/// The language server's corpus, R-312: `CORPUS_FILES` files of `CORPUS_FUNCTIONS` functions, each file importing the
+/// one before it, 1M lines in all, and `src/main.nl` calling into the last.
+pub const CORPUS_FILES: usize = 625;
+pub const CORPUS_FUNCTIONS: usize = 200;
+/// The lines of one function, its blank line included; the second is `let doubled := record.left * 2;`.
+pub const FUNCTION_LINES: usize = 8;
+/// The file a session opens and edits.
+pub const OPEN_UNIT: usize = CORPUS_FILES / 2;
+pub const STD_PATH: &str = "/toolchain/std";
+pub const PROJECT_ROOT: &str = "/project";
+const STD_SOURCE_DIRECTORY: &str = "std";
+
+/// The `build.nl` of `benches/language_server_edit`'s project: its loop subscribes to every declaration of the corpus
+/// and reads each one's tags.
+pub const SUBSCRIBED_BUILD: &str = r#"scope build;
+
+const .{ build, meta } := scope "std";
+
+const TAGS_MAX: u64 = 8;
+
+const main := fn(builder: *mut build.Builder) {
+    let corpus := build.add_executable(builder, .{ name = "corpus", root = "src/main.nl" });
+    let every: build.Subscription = .{ kinds = .{ .declaration, .checked } };
+    for message in build.messages(builder, corpus, every) {
+        switch message {
+            case .declaration(declaration) {
+                if meta.tags(declaration).count > TAGS_MAX {
+                    build.report(builder, meta.Diagnostic.error(declaration.span, "more than 8 tags"));
+                }
+            }
+            case _ {}
+        }
+    }
+};
+"#;
+
+pub fn unit_header(unit: usize) -> String {
+    let import =
+        if unit == 0 { String::new() } else { format!("const previous := scope \"src/unit_{}\";\n\n", unit - 1) };
+    format!("scope unit_{unit};\n\n{import}const Record := struct {{ left: u64; right: u64; }};\n\n")
+}
+
+fn unit_function(unit: usize, function: usize, extra: u64) -> String {
+    let call = match (unit, function) {
+        (0, 0) => "value".to_owned(),
+        (_, 0) => "previous.step_0(value)".to_owned(),
+        _ => format!("step_{}(value)", function - 1),
+    };
+    format!(
+        "const step_{function} := fn(value: u64) -> u64 {{\n    let record: Record = .{{ left = value, right = \
+         {function} }};\n    let doubled := record.left * 2;\n    let shifted := doubled + record.right + {extra};\n    \
+         let folded := shifted + {call};\n    return folded;\n}};\n\n"
+    )
+}
+
+/// The text of unit `unit`: function `n` adding `extras[n]`, a body edit, and the `added` declarations after them, a
+/// summary change.
+pub fn unit_text(unit: usize, extras: &[u64], added: &[String]) -> String {
+    let mut text = unit_header(unit);
+    for (function, extra) in extras.iter().enumerate() {
+        text.push_str(&unit_function(unit, function, *extra));
+    }
+    for declaration in added {
+        text.push_str(declaration);
+    }
+    text
+}
+
+/// The corpus's files by their path from the project root, with `SUBSCRIBED_BUILD` as `build.nl` when `subscribed`.
+pub fn corpus_files(subscribed: bool) -> Vec<(String, Vec<u8>)> {
+    let extras = vec![0; CORPUS_FUNCTIONS];
+    let mut files: Vec<(String, Vec<u8>)> = (0..CORPUS_FILES)
+        .map(|unit| (format!("src/unit_{unit}.nl"), unit_text(unit, &extras, &[]).into_bytes()))
+        .collect();
+    let main = format!(
+        "scope main;\n\nconst last := scope \"src/unit_{}\";\n\nconst main := fn() {{\n    _ = last.step_{}(1);\n}};\n",
+        CORPUS_FILES - 1,
+        CORPUS_FUNCTIONS - 1
+    );
+    files.push(("src/main.nl".to_owned(), main.into_bytes()));
+    if subscribed {
+        files.push(("build.nl".to_owned(), SUBSCRIBED_BUILD.as_bytes().to_vec()));
+    }
+    files
+}
+
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files` under the
+/// project root.
+pub fn project_platform(files: &[(String, Vec<u8>)]) -> Platform {
+    let simulated = Platform::simulated(Seed(0), Faults::NONE);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let platform = Platform { environment: Arc::new(environment), ..simulated };
+    directory_copy(
+        &RealFileSystem::new(),
+        Path::new(STD_SOURCE_DIRECTORY),
+        platform.files.as_ref(),
+        Path::new(STD_PATH),
+    )
+    .expect("std/ copies onto the simulated file system");
+    for (path, bytes) in files {
+        platform.files.write(&Path::new(PROJECT_ROOT).join(path), bytes).expect("the simulated file system writes");
+    }
+    platform
+}
+
+pub fn file_uri(path: &str) -> String {
+    format!("file://{PROJECT_ROOT}/{path}")
+}
+
+const EDITED_FUNCTION: usize = CORPUS_FUNCTIONS / 2;
+const EDITED_EXTRA: u64 = 7;
+
+/// The diagnostics count of the last `publishDiagnostics` for `uri` among `sent`, `None` where there is none.
+fn last_published(sent: &[Message], uri: &str) -> Option<usize> {
+    sent.iter()
+        .filter_map(|message| match message {
+            Message::Notification(notification) if notification.method == "textDocument/publishDiagnostics" => {
+                Some(&notification.params)
+            }
+            _ => None,
+        })
+        .rfind(|params| params["uri"] == uri)
+        .and_then(|params| params["diagnostics"].as_array())
+        .map(Vec::len)
+}
+
+/// One `nya lsp` session over the subscribed corpus on the calling thread, R-312: the preparation answers
+/// `initialize` and checks the open unit cold, its diagnostics none; the measured part is one body edit and its save,
+/// the change's check and the save's loop, rerunning for the one declaration that changed, ending at their publishes,
+/// the last of which holds no diagnostic; it returns the server, so the cold-open state is dropped outside the count
+/// and the time. So the count gates the body edit path and never the cold open.
+pub fn language_server_edit_prepare() -> Measured {
+    let platform = project_platform(&corpus_files(true));
+    let path = format!("src/unit_{OPEN_UNIT}.nl");
+    let wanted = file_uri(&path);
+    let mut extras = vec![0; CORPUS_FUNCTIONS];
+    let opened = unit_text(OPEN_UNIT, &extras, &[]);
+    extras[EDITED_FUNCTION] = EDITED_EXTRA;
+    let edited = unit_text(OPEN_UNIT, &extras, &[]);
+    let root = format!("file://{PROJECT_ROOT}");
+    let document = json!({ "uri": wanted, "languageId": "nya", "version": 1, "text": opened });
+    let changed = json!({ "uri": wanted, "version": 2 });
+    let notification =
+        |method: &str, params: Value| Message::Notification(Notification::new(method.to_owned(), params));
+    let mut server = LanguageServer::new(&platform);
+    let mut sent = server.handle(Message::Request(Request::new(
+        RequestId::from(1),
+        "initialize".to_owned(),
+        json!({ "processId": null, "rootUri": root, "capabilities": {} }),
+    )));
+    sent.extend(server.handle(notification("initialized", json!({}))));
+    sent.extend(server.handle(notification("textDocument/didOpen", json!({ "textDocument": document }))));
+    assert_eq!(last_published(&sent, &wanted), Some(0), "the corpus checks clean");
+    let change = notification(
+        "textDocument/didChange",
+        json!({ "textDocument": changed, "contentChanges": [{ "text": edited }] }),
+    );
+    let save = notification("textDocument/didSave", json!({ "textDocument": { "uri": wanted } }));
+    Box::new(move || {
+        let mut sent = server.handle(black_box(change));
+        sent.extend(server.handle(black_box(save)));
+        assert_eq!(last_published(&sent, &wanted), Some(0), "the edited corpus checks clean");
+        Box::new(server)
+    })
+}
+
+/// `language_server_edit_prepare` and its measured part, as `tests/checklist.rs` runs the input.
+pub fn language_server_edit() {
+    drop(language_server_edit_prepare()());
 }

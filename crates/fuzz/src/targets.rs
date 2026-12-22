@@ -38,10 +38,104 @@ pub fn lex(bytes: &[u8]) {
 pub fn parse_differential(_bytes: &[u8]) {
     not_supported("P1a")
 }
+/// The oracle `language_item` holds each native mirror of COMPILER_SPEC's Language items equal to, R-401.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LanguageItemOracle {
+    /// The hand-written oracle, from the phase each native lands.
+    HandWritten,
+    /// The item's `std` body run by the interpreter, from P5: `integer_literal` and `float_literal` on every scalar,
+    /// `widen`, `types.converts` and `types.subtype`.
+    Interpreted,
+}
 
-/// Each native mirror of a language item equals its hand-written oracle, R-401.
+/// Each native mirror of a language item equals its hand-written oracle and, from P5, its interpreted `std` body, R-401:
+/// `language_item_against` with each oracle.
 pub fn language_item(_bytes: &[u8]) {
     not_supported("P0")
+}
+
+/// Memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics over the program
+/// the input generates, R-071.
+pub fn memo_identity(_bytes: &[u8]) {
+    not_supported("P5")
+}
+
+/// Each native mirror of a language item, over the types and literals `bytes` generate, gives what `oracle` gives.
+pub fn language_item_against(_bytes: &[u8], oracle: LanguageItemOracle) {
+    match oracle {
+        LanguageItemOracle::HandWritten => not_supported("P0"),
+        LanguageItemOracle::Interpreted => not_supported("P5"),
+    }
+}
+
+/// The `macro_native` row of COMPILER_SPEC, Fuzzing, R-274, R-345: over the macros, compile time functions, inputs
+/// and helper edits `bytes` generate, each macro's native code, compiled through nya IR and ORC, returns the tree the
+/// interpreter returns, before and after each helper edit, and each hot compile time function tiered up gives the
+/// interpreter's value and step count.
+#[cfg(feature = "backend")]
+pub fn macro_native(_bytes: &[u8]) {
+    not_supported("P5")
+}
+
+/// Where `compile_time_check` runs compile time code, R-345.
+#[cfg(feature = "backend")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tier {
+    /// Every evaluation in the interpreter, the reference.
+    Interpreted,
+    /// As `nya check` runs it: macros native unless ungranted, R-274, and tier-up past the threshold.
+    Native,
+}
+
+/// A fault `compile_time_check` plants in the first native compile time call, the differential's seam, R-345.
+#[cfg(feature = "backend")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NativePlant {
+    None,
+    /// The call faults in a way the trap handler cannot classify.
+    UnclassifiedFault,
+    /// The call returns a result other than the interpreter's.
+    ResultDiffers,
+}
+
+/// How one top level compile time evaluation, a macro use or a constant, ran.
+#[cfg(feature = "backend")]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Evaluation {
+    /// The macro use as written, `io.print_line`, or the constant evaluated, `TOTAL`.
+    pub name: String,
+    /// The steps the interpreter charged to the evaluation's one step counter.
+    pub interpreted_steps: u64,
+    /// The steps native code charged to that counter, a native macro's or a tiered-up function's.
+    pub native_steps: u64,
+    /// Whether the native code it called came with the toolchain, read beside `std/`, not compiled for the project.
+    pub shipped: bool,
+    /// The calls rerun in the interpreter after a native fault the trap handler could not classify.
+    pub reruns: u32,
+    /// The native entries evicted after their result differed from the interpreter's.
+    pub evictions: u32,
+    /// The value or expansion it produced, printed as `nya query expand` prints a tree.
+    pub result: String,
+}
+
+/// What `compile_time_check` gave: `nya check`'s exit code and every top level evaluation in source order.
+#[cfg(feature = "backend")]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CompileTimeCheck {
+    pub exit_code: u8,
+    pub evaluations: Vec<Evaluation>,
+}
+
+/// `nya check <path>` on `platform` with compile time code run as `tier` and `plant` planted, recording each top
+/// level evaluation, R-274, R-345.
+#[cfg(feature = "backend")]
+pub fn compile_time_check(
+    _platform: &harness::sim::Platform,
+    _path: &std::path::Path,
+    _tier: Tier,
+    _plant: NativePlant,
+) -> CompileTimeCheck {
+    not_supported("P5")
 }
 
 /// The program `executors::program_generated` makes from the input's seed, its first 8 bytes little endian and zero

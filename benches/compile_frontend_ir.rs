@@ -8,27 +8,26 @@ mod inputs;
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
 
-/// The row's input, found and prepared while gungraun sets the bench up, outside the counted instructions.
-fn input_find(name: &str) -> fn() {
-    let Some(input) = inputs::INPUTS.iter().find(|input| input.name == name) else {
-        panic!("{name} is no input of benches/inputs.rs");
-    };
-    if let Some(prepare) = input.prepare {
-        prepare();
+/// What the row's input counts, its preparation run while gungraun sets the bench up, outside the counted
+/// instructions; what the measured part returns is dropped after the benchmark function, outside them too.
+fn input_prepare(name: &str) -> inputs::Measured {
+    match inputs::INPUTS.iter().find(|input| input.name == name) {
+        Some(input) => inputs::measured(input),
+        None => panic!("{name} is no input of benches/inputs.rs"),
     }
-    input.run
 }
 
 #[library_benchmark]
-#[bench::lex(input_find("lex"))]
-#[bench::trace_ring(input_find("trace_ring"))]
-#[bench::command_parse(input_find("command_parse"))]
-#[bench::mutate(input_find("mutate"))]
-#[bench::codegen(input_find("codegen"))]
-#[bench::render(input_find("render"))]
-#[bench::intern(input_find("intern"))]
-fn input(run: fn()) {
-    run();
+#[bench::lex(args = ("lex"), setup = input_prepare)]
+#[bench::trace_ring(args = ("trace_ring"), setup = input_prepare)]
+#[bench::command_parse(args = ("command_parse"), setup = input_prepare)]
+#[bench::mutate(args = ("mutate"), setup = input_prepare)]
+#[bench::codegen(args = ("codegen"), setup = input_prepare)]
+#[bench::render(args = ("render"), setup = input_prepare)]
+#[bench::intern(args = ("intern"), setup = input_prepare)]
+#[bench::language_server_edit(args = ("language_server_edit"), setup = input_prepare)]
+fn input(measured: inputs::Measured) -> inputs::Kept {
+    measured()
 }
 
 library_benchmark_group!(name = compile_frontend, benchmarks = [input]);

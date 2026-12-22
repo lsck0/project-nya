@@ -159,6 +159,12 @@ Decisions.
   event written once the patch waited 1000 ms; R-336, COMPILER_SPEC, Hot reload (compiler side), PROJECT_SPEC,
   Decisions.
 
+- 2026-12-22, the `std/meta` names P5's reflection gate reads: `meta.marks`, `meta.parameters`, `meta.result`, a
+  field's `padding`, `meta.body`'s `statements` and `expressions` with `type`, `span`, `callee` and `converted_to`, a
+  clause entry's `names`, `operator`, `left` and `right`, `meta.type_info`'s fields, a `meta.scope_make` entry keeping
+  its declaration's tags, a `meta.Expression` argument passing its tree on, R-251, `meta.Operator`'s variants, and the
+  stale tagged-set error at its `build.add_scope`, R-260; PROJECT_SPEC, Decisions.
+
 ## Questions
 
 
@@ -1705,6 +1711,9 @@ Decisions.
   row, the gate tests unchanged; (b) `crates/lsp` lands with the gate commit and an open `[stage.language_server]` row
   the checklist excepts until measured, a checklist change; (c) the layout row moves the entry point to
   `crates/cli/src/lib.rs`. Recommended: (a), the frozen tests calling the command's entry as they call `cli::run`.
+  P5's gate keeps (a): `benches/language_server_edit` drives a stepped server, `cli::LanguageServer` (`new`,
+  `handle(message) -> Vec<Message>`), declared beside `cli::language_server` under the driver's row, and no
+  `crates/lsp` lands with the gate.
 - Two-session query counts and opens that repeat a file's text. P2's gate counts an edit's queries as the trace of a
   session ending after it less that of one ending before it; the client opens every file of the program, std's
   included, and waits for each publish, so nothing is left at priority one, COMPILER_SPEC, LSP and the tool surface.
@@ -1989,6 +1998,155 @@ Decisions.
 - P4's CPU hours, as P1a's above: no number is stated, so `[gate.P4]` has no `cpu_hours`. Options: (a) 4; (b) 8, for
   the five 1M-line builds, the 100 schedule seeds at 1 and 8 threads and the editor tests; (c) the first green gate
   run's measurement. Recommended: (c).
+- P5's gate, R-065 against R-289: R-065 promises an instance symbol stable across builds, but R-289 keys a closure
+  literal passed as a `$` argument by its source location, so moving the literal moves the instance's symbol.
+  Options: (a) a `$` literal's key is the call and constant that hold it plus its captures' encoding, as R-065 names
+  the literal itself, R-289 amended; (b) R-065's stability excludes instances keyed by a `$` literal, R-065 amended;
+  (c) keep both, the symbol stable only while the literal does not move. Recommended: (a), one name for the literal
+  and its instances. Meanwhile `lower::r065_*` leaves `apply`'s instances out of the stability comparison.
+- P5's gate, R-085's `nya explain +instances counts the shared bodies`: `explain` lands at P7, PROJECT_SPEC
+  Decisions, the week-1 CLI. Options: (a) move that clause to P7 as R-085 (`+instances`); (b) bring
+  `nya explain +instances` alone to P5. Recommended: (a); P5's gate counts instances through the codegen dump.
+- P5's gate, R-240's "except in `debug`, `test` and `fuzz` builds, which ignore `checks = .off`": an executable's root
+  in a `test` or `fuzz` build calls the test root, R-248, which only `nya test` and `nya fuzz` run, both P7. Options:
+  (a) gate the `test` and `fuzz` half at P7 with those commands; (b) bring `nya test` to P5. Recommended: (a); P5
+  gates the `debug` half.
+- P5's gate, R-084's "`type` grants copying, `size_of` and passing on, for every type but a `@link_sized` one": R-041,
+  `@link_sized`, is placed at P9. Options: (a) gate that exception at P9 with R-041; (b) bring `@link_sized` to P5.
+  Recommended: (a).
+- P5's gate, R-082's `edit` of `meta.require`: `meta.Edit` is a compile time handle, COMPILER_SPEC Intrinsics, with no
+  constructor or fields stated, so no program can build the `.some(...)` its `certain` edit needs. Options: (a) state
+  `meta.Edit`'s constructor in `std/meta`, `meta.edit(span: meta.Span, text: String) -> meta.Edit`, and gate the edit
+  then; (b) leave the clause to whichever phase writes `std`'s first `meta.require` with an edit. Recommended: (a) at
+  P5, a new public syntax for the designer.
+- P5's gate, R-311's "a closure as such a parameter's type is an error": a closure's type is written `fn(...) -> R`,
+  the same as a function by its declaration and instance, which R-311 makes keyable, so no parameter type spells a
+  closure. Options: (a) a function-typed constructor parameter takes only a function by declaration, a closure being
+  refused at the argument; (b) a distinct spelling for closure types. Recommended: (a), the error then at the
+  argument, R-311 amended.
+- P5's gate, R-084's "a compile time call memoizes per instance, R-289": no public output shows a memo hit; R-378's
+  counters reach `nya query compiler-stats` without a named memo counter. Options: (a) name a counter,
+  `interpret.memo_hits`, in `nya query compiler-stats` and gate on it; (b) gate it through the `memo_identity` fuzz
+  target of P5's harness column. Recommended: (b), already planned.
+
+- P5's gate, R-051 against R-238: R-051 says a `scope` parameter is known at compile time without `$`, so `$T: type`
+  is an error whose fix drops the `$`, and reads as making `$s: scope` one too; R-238 shows `$s: scope` as the way to
+  pass a scope as a compile time argument. Options: (a) `$` on a `scope` parameter is the same error, R-238's example
+  rewritten `s: scope`; (b) `$` on a `scope` parameter is allowed, R-051's error being for `type` alone. Recommended:
+  (a), one spelling as for `type`. Meanwhile `check::r051_*` gates only `$T: type`.
+- Clauses of P5's requirements that need a later phase's feature, so P5's gate leaves them untested: R-071's
+  `meta.struct_make` types need R-252, P10; R-073's `#test`, `#bench`, `#invariant` and `#traps` reaching every file
+  need `std/test` and `std/bench`, P7; R-248's test and bench roots by mode need `nya test` and the bench runner, P7;
+  R-391's `holds no asm` needs R-241, P8, and what relies on it, `iter.memoize`, `iter.parallel_map` and
+  `iter.parallel_fold` taking only `#pure` steps and R-376's laws, has no phase; and R-391's `*mut` capture has no form
+  a `#pure` function can carry, since a constant's literal captures nothing, R-053, and a tag stands only before a
+  declaration. Also open: whether a `@check`'s own `.diagnostic` messages arrive before the `.checked` it runs at,
+  R-245, R-260, which a message-order test of "a tag's check on each `.declaration`, a `@check` at `.checked`" needs.
+  Options: (a) the designer splits those clauses into the rows of the phases named, as P1a's decisions split R-198,
+  R-210 and R-221, each tested there; (b) keep them at P5, untested until those phases, so the requirements tick only
+  then. Recommendation: (a); for the order, R-260 stating where a `@check`'s `.diagnostic` messages fall.
+- P5's gate needs `Result`, which Plan places at P6, R-258 (rest), and its shapes, R-223, also P6. R-310's hooks
+  return `Result(Self, literal.Error)`, so R-310 and R-401's `integer_literal` and `float_literal` rows need it; R-209's
+  attached `format` returns `Result(void, error.Error)`; R-277's `push` returns a `Result` and `arena.Arena.create`
+  one too, which R-209's printing without allocating also needs for its small `context.temporary`; R-310's generic body reads `requires T: Integer`, a shape of R-223. Options: (a) bring `Result` as a
+  generic union of `std/core` and the shapes R-310 names to P5, unwrapped with `switch` alone, `!`, `?` and
+  `from_residual` staying at P6; (b) move R-310, R-401's literal items, R-209's attached `format` and R-277's `push`
+  and allocator clauses to P6, where `Result` and shapes land. Recommendation: (b), since unions, patterns and shapes
+  are P6's own work and P5 already holds compile time, generics and reflection. The tests are written on the P5 gate
+  branch, `tests/frontend/exact.rs` whole, `r401_literal_items_found_by_mark_and_checked_against_their_rows` and
+  `r401_missing_literal_item_is_an_error_where_first_needed`, `r209_attached_format_prints_a_bare_hole`,
+  `r209_print_line_formats_into_the_stream_allocating_nothing`, `r277_dynamic_array_shorthand_and_fixed_list_run`
+  and `r277_dynamic_array_keeps_the_allocator_of_its_first_growth`, and left out of `tests/requirements.toml` until
+  this is answered.
+- P5's gate cannot test three clauses whose API no spec states. R-195's literal macro over `meta.Literal` finding its
+  own holes names `meta.parse_expression` and `text.holes` with no signature, and `meta.Literal` with no fields;
+  R-209's `arena.print` formats "into memory the caller names" with no signature; R-307 says grants of native macros
+  "are stated the same way" as `build.grant_requests(builder, package, .{ .run })` but names no request kind. Options:
+  (a) state them: `meta.Literal` holding `text: String` and `span: meta.Span`, `text.holes(text) -> walk of
+  text.Hole .{ offset: u64, text: String }`, `meta.parse_expression(literal, hole) -> meta.Code`,
+  `arena.print(memory, f"...") -> String`, and the grant kind `.native_macros`; (b) leave the clauses untested until
+  the phase that declares `std/meta` and `std/text` in full. Recommendation: (a), so the gate tests R-195, R-209 and
+  R-274 whole; until answered the P5 gate holds no test of these three.
+- R-195 at P5 names `sql"..."` and `html"..."` as `std` macros, `html` built on `std/xml` and `xml.tags(text)`
+  walking `xml.Tag .{ name, offset, is_closing, is_void }`, and the language server colouring a literal "by the
+  tree-sitter grammar the function's module names". `std/sql` and `std/html` are R-172's libraries, which Plan gives no
+  phase, PROJECT_SPEC, Phases; no layout row or phase names `std/xml`; and no spec says how a module names a grammar.
+  Options: (a) the P5 gate tests R-195 without those clauses, which land with R-172's libraries, and the colouring
+  waits for a stated mark, say `@grammar("sql")` on the literal function's module, read by the server's semantic
+  tokens; (b) bring `std/xml` with `xml.tags` and the grammar mark to P5, as a `std/xml` row of File system structure,
+  `sql` and `html` staying with R-172. Recommendation: (b) for `std/xml` and the mark, since R-195 is P5's whole and
+  both are small, `sql` and `html` with R-172; until answered the P5 gate holds no test of these clauses.
+
+- How vendor paths escape in stable symbols, R-025, the open question COMPILER_SPEC lists, blocks P5's R-025 gate test
+  (vendor paths): `github.com/x/y` under `vendor/` and a local `github/com/x/y` both turn `/` into `.` and give
+  `github.com.x.y.<name>(...)`, and since the symbol is public, R-025, R-336, the choice changes its form. Options: (a)
+  a fixed prefix before every vendored path, a segment no local path can spell, such as a leading `vendor:`, so
+  `vendor:github.com.x.y.f() -> void`; (b) escaping the dots of the host segment, `github_com.x.y`, a local
+  `github_com/x/y` then needing (c) as well; (c) a compile error when two paths map to one symbol, naming both, no
+  symbol changing form. Recommendation: (a), since it makes the collision impossible rather than reported, keeps every
+  local symbol as it is, and no `@` ever enters a symbol, the vendor directory holding none, R-286. The gate test, a
+  vendored `github.com/x/y` and a local `github/com/x/y` giving distinct symbols holding no `@`, or the chosen error,
+  is written once this is decided.
+
+- When a moved tag fails the build, R-286 against P5's exit criterion "a remote moving a tag between two builds makes
+  the second fail, never change". R-286 says a tag resolves to a commit once, at the first fetch, that a load with
+  every repository in place never uses the network, and that a fresh clone fetches a listed submodule at its recorded
+  commit, "the only network use of a pinned project"; so no build after the first can learn that the tag moved, while
+  the same requirement wants a build that fails naming both commits, "saying the tag moved upstream where it did".
+  Options: (a) a fresh clone, the one build that touches the network, also resolves the tag and, when it names another
+  commit, fails at the import naming both and saying the tag moved, R-286's "fetched at its recorded commit" and "a
+  tag resolves once" amended to say so; (b) builds never resolve a tag again, the moved tag being seen only by `nya
+  update`, which names both commits before moving the submodule, and the exit criterion restated as "never change";
+  (c) every build re-resolves the tags of its imports, against "never uses the network". Recommended: (a), which keeps
+  the exit criterion, gives "saying the tag moved upstream" a build that can see it, and keeps in-place builds offline.
+  `r286_a_tag_moved_upstream_never_changes_the_checkout` asserts what every option shares, the in-place build passing
+  offline and no build fetching or checking out the moved commit; `r286_a_tag_moved_upstream_fails_the_next_build_naming_both_commits`
+  asserts option (a)'s fresh clone, one error at the import naming both commits and the move, and is rewritten or
+  dropped if the designer picks (b).
+- P5's exit criterion has the trust section count allowlists, R-341, but the allowlist files are R-138's, at P7, so no
+  P5 program can allowlist a check. P5's gate asserts the kind is listed at 0. Options: (a) keep that and count one at
+  P7 with R-138; (b) move the allowlist count to P7's exit criteria; (c) pull R-138's allowlist files to P5.
+  Recommended: (b), the criterion then testing a count that can rise.
+- R-341 has `std/test`, `std/check` and `std/bench` count by `meta.Diagnostic`s of severity `trust` from a `@check`,
+  but no requirement names how compile time code makes one, only `meta.Diagnostic.error(span, message)` in examples,
+  nor which field names its kind in the summary. Options: (a) `meta.Diagnostic.trust(span, kind, message)`, the kind
+  counted by its `code`; (b) a `severity` argument to one constructor. Recommended: (a), beside `.error`. P5's gate
+  tests it once decided.
+- R-081 has the server check "the host's or the one the project's settings name", and no requirement names the
+  project's settings or where a target is set in them. Options: (a) `build.nl`'s `add_executable` `target` field, the
+  first executable's; (b) a file of the project's, a new public format; (c) the client's `initializationOptions`, an
+  editor setting. Recommended: (a), no format added. P5's gate tests it once decided.
+- P5's exit criterion has the trust section count holes, R-341, but a hole is `todo`, R-216, which the Plan places at
+  P7, so no P5 program can hold one. P5's gate asserts the kind is listed at 0 and shows a rise with a second `limit
+  none`. Options: (a) keep that and count a hole at P7 with R-216; (b) move the hole count to P7's exit criteria; (c)
+  pull `todo` and `meta.hole`, R-216's first sentence, to P5. Recommended: (c), the hole being the first kind an agent
+  adds and `meta.hole` a P5 `meta` primitive anyway; P5's gate counts one once decided.
+- R-080 gives compile time code a step budget per top level evaluation but no number, and P5's gate needs one: the
+  heavy constant of `r081_heavy_constant_never_blocks_*` runs some 10^8 interpreter steps and assumes the budget is
+  above that, while `r340_eval_refuses_*` relies on it stopping a `limit none` loop. Options: (a) a
+  `[compile_time] steps_max` row in `benches/budgets.toml`, 2^32 steps, overridable per executable in `build.nl`'s
+  options; (b) a fixed 2^30; (c) size the heavy constant at a tenth of whatever (a) or (b) names. Recommended: (a),
+  then (c), a budget being a budget row.
+- R-324 has every command of the skill's table run in CI against an example, but `nya version`, `nya explain`, `nya
+  update`, `nya lsp` and `nya mcp` take no program, and `nya lsp`, `nya mcp`, `nya watch` and `nya debug` serve until
+  their input or the user ends them. P5's gate requires an example only of a command taking a path or `-in` file, and
+  runs every line with a console of no input under a hang guard. Options: (a) keep that, a serving command's line
+  ending at the end of its input; (b) let a skill line give its input, `nya lsp < examples/lsp/session.frames`, a
+  shell form the gate then reads; (c) leave the serving commands out of the run. Recommended: (b), so a serving
+  command's line still runs against an example.
+- `nya fix`'s phase: PROJECT_SPEC, Plan, has `nya fix` come in P7 with the rest of R-001's commands, while the
+  Decisions entry of 2026-12-22 on the week-1 CLI has `fix` exit 2 naming P2, and R-340 has `nya mcp` serve fix beside
+  the query table that P5 closes. P5's gate leaves `fix` out of the MCP tools it requires until this is decided.
+  Options: (a) P7, the Plan's, the Decisions entry corrected and P5's MCP gate adding no fix tool; (b) P2, the entry's,
+  the Plan corrected and P5's MCP gate requiring a fix tool; (c) P5, beside `nya mcp`. Recommended: (a), R-141's edits
+  being applied first by the editor's code actions.
+- `SeededTest::seeds_nightly`: the designer removed nightly mode with "Remove, rehash", but the field still exists, so
+  P5's two seeded gate tests set it equal to `seeds_full`. Options: (a) the rehash that removes the field drops it from
+  P5's gate tests too, their hashes rewritten with P1a's; (b) keep the field. Recommended: (a).
+- R-351 has `nya check` attach to the database socket "when it exists and run cold otherwise", and R-353 has a
+  connection without the token closed and logged, but neither says what `nya check` does when the socket exists and
+  its connection is refused. P5's gate reads it as cold, said in the summary. Options: (a) cold, saying so; (b) an
+  error, exit 3. Recommended: (a), the check's answer not depending on the server.
 
 ## Last stop
 
@@ -1998,6 +2156,18 @@ tables; the `[speed]` and `[bench.hot_reload]` rows and the codegen stage's thre
 `benches/budgets.toml`. The seven branches' `watch` event fields are one schema, the harness column's simulated
 program is `ProgramModel` beside the slot group's step-driven `SimulatedProgram`, and R-014's cold build test is the
 cold build group's alone.
+
+2026-12-22: assembled P5's gate commit from the eight reviewed groups (generics, compile time, reflection, macros,
+scopes, packages, the language server and the harness column): 310 gate tests listed in `tests/requirements.toml`,
+phase P5 but for R-086's enum test at P6 and its `@c_layout` test at P8 and R-256's two shape tests at P6, hashed under
+`[gate.P5.tests]`. Merged away as duplicates: the harness column's `crates/lsp` (its stepped server is
+`cli::LanguageServer`), its `r071_memo_identity_*` and `r290_serialize_constant_*` (P3's and reflection's tests hold
+them), the language server group's four native macro and p99 tests (the harness column's hold them) and its
+`r324_skill_command_table_is_the_clis`. The macros group's parked tests, all of `tests/frontend/exact.rs` (R-310),
+`lang::r401_literal_*`, `expand::r209_attached_format_prints_a_bare_hole`, `expand::r209_print_line_formats_*` and
+`check::r277_dynamic_array_*`, are left out of the gate commit, since `./ci` fails an unlisted failing test; they wait
+on branch `wip/p5-gate-macros-prefixed-literals-and-std-core-templates` for the Result question. R-080's budget
+error in `nya lsp` moved from P3's row to P5's, its exit criterion, Decisions.
 
 2026-12-22: landed week 3's `fuzz/` package: `fuzz/fuzz_targets/lex.rs` over `fuzz::targets::lex` and `cargo xtask
 fuzz-smoke`, which `./ci` now runs; `parse.rs` lands with the `parse` target's body.

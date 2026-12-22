@@ -4,6 +4,9 @@
 //! `BUILD_DIRECTORY`, one directory per test. The canonical encoding's property test, R-289, is in
 //! `tests/properties.rs`, and the seeded drivers of the `serialize_constant` and `canonical_encoding` fuzz targets in
 //! `tests/fuzz/targets.rs`.
+//!
+//! Interning a constant's final value, R-290: one fixture per interning error, each one error at its constant naming
+//! what it found, and the reads compile time code may make.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -520,4 +523,191 @@ fn r290_type_handle_read_at_run_time_is_error_naming_field() {
     assert_eq!((code, diagnostics.len()), (1, 1), "a run time function reads the type field: {diagnostics:?}");
     let text = diagnostic_text(&diagnostics[0]);
     assert!(text.contains("kind"), "the error names the field: {text}");
+}
+
+/// One fixture: its program, the 1-based line of its one error and the text the message names, or `None` for a
+/// program that checks clean.
+struct Interning {
+    name: &'static str,
+    source: &'static str,
+    error: Option<(u64, &'static str)>,
+}
+
+const INTERNING: &[Interning] = &[
+    Interning {
+        name: "a *mut reachable from the final value",
+        source: r#"scope main;
+
+const .{ list, meta } := scope "std";
+
+const Holder := struct { target: *mut u64; };
+
+const make := fn() -> Holder {
+    let mut cells := list.DynamicArray(u64).create(meta.arena());
+    _ = cells.push(7);
+    return .{ target = &mut cells.items[0] };
+};
+
+const HELD := make();
+"#,
+        error: Some((13, "target")),
+    },
+    Interning {
+        name: "a type handle a run time function reads",
+        source: r#"scope main;
+
+const Entry := struct { kind: type; count: u64; };
+
+const ENTRY: Entry = .{ kind = u64, count = 1 };
+
+const count := fn() -> u64 {
+    return ENTRY.count;
+};
+"#,
+        error: Some((5, "kind")),
+    },
+    Interning {
+        name: "a meta.Code handle a run time function reads",
+        source: r#"scope main;
+
+const meta := scope "std/meta";
+
+const Template := struct { body: meta.Code; uses: u64; };
+
+const TEMPLATE: Template = .{ body = quote { 1 }, uses = 2 };
+
+const uses := fn() -> u64 {
+    return TEMPLATE.uses;
+};
+"#,
+        error: Some((7, "body")),
+    },
+    Interning {
+        name: "a scope handle a run time function reads",
+        source: r#"scope main;
+
+const meta := scope "std/meta";
+
+const Entry := struct { home: meta.Scope; count: u64; };
+
+const ENTRY: Entry = .{ home = meta.module(), count = 1 };
+
+const count := fn() -> u64 {
+    return ENTRY.count;
+};
+"#,
+        error: Some((7, "home")),
+    },
+    Interning {
+        name: "a type handle compile time code reads",
+        source: r#"scope main;
+
+const Entry := struct { kind: type; count: u64; };
+
+const ENTRY: Entry = .{ kind = u64, count = 1 };
+
+const KIND_SIZE: u64 = size_of(ENTRY.kind);
+
+const size := fn() -> u64 {
+    return KIND_SIZE;
+};
+"#,
+        error: None,
+    },
+    Interning {
+        name: "a pointer into a freed allocation",
+        source: r#"scope main;
+
+const Pointer := struct { target: *u64; };
+
+const dangle := fn() -> Pointer {
+    let value: u64 = 3;
+    return .{ target = &value };
+};
+
+const DANGLING := dangle();
+"#,
+        error: Some((10, "target")),
+    },
+    Interning {
+        name: "a pointer into a foreign allocation",
+        source: r#"scope main;
+
+const meta := scope "std/meta";
+
+const Pointer := struct { target: *u64; };
+
+const LOOSE: Pointer = .{ target = meta.dangling(*u64) };
+"#,
+        error: Some((7, "target")),
+    },
+    Interning {
+        name: "an empty slice, its start meta.dangling and its count 0, that a run time function reads",
+        source: r#"scope main;
+
+const NONE: Slice(*u64) = .{};
+
+const none_count := fn() -> u64 {
+    return NONE.count;
+};
+"#,
+        error: None,
+    },
+    Interning {
+        name: "comparing pointers into different allocations",
+        source: r#"scope main;
+
+const meta := scope "std/meta";
+
+const FIRST: u64[2] = .{ 1, 2 };
+const SECOND: u64[2] = .{ 3, 4 };
+
+const SAME: b8 = meta.same(&FIRST[0], &SECOND[0]);
+"#,
+        error: Some((8, "meta.same")),
+    },
+    Interning {
+        name: "ordering pointers into different allocations",
+        source: r#"scope main;
+
+const meta := scope "std/meta";
+
+const FIRST: u64[2] = .{ 1, 2 };
+const SECOND: u64[2] = .{ 3, 4 };
+
+const ORDERED := meta.address_order(&FIRST[0], &SECOND[0]);
+"#,
+        error: Some((8, "address_order")),
+    },
+    Interning {
+        name: "a pointer turned into an integer",
+        source: r#"scope main;
+
+const meta := scope "std/meta";
+
+const FIRST: u64[2] = .{ 1, 2 };
+
+const ADDRESS: u64 = meta.address(&FIRST[0]);
+"#,
+        error: Some((7, "meta.address")),
+    },
+];
+
+/// Each interning error of R-290 is one error at its constant naming the field or the call, while a handle read only at
+/// compile time and an empty slice, whose `meta.dangling` start is never read, R-277, check clean.
+#[test]
+fn r290_each_interning_error_is_one_error_naming_what_it_found() {
+    let platform = platform_with_std(Seed(0));
+    for fixture in INTERNING {
+        let (_, code, diagnostics) = check_run(&platform, fixture.source.as_bytes());
+        match fixture.error {
+            None => assert_eq!((code, diagnostics.len()), (0, 0), "{}: {diagnostics:?}", fixture.name),
+            Some((line, named)) => {
+                assert_eq!((code, diagnostics.len()), (1, 1), "{}: one error: {diagnostics:?}", fixture.name);
+                assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(line), "{}: its line", fixture.name);
+                let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+                assert!(message.contains(named), "{}: the error names `{named}`: {message}", fixture.name);
+            }
+        }
+    }
 }

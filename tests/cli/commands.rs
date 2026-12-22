@@ -1,5 +1,6 @@
 //! The command table, its flags and exit codes, and what `nya run` and `nya build` give, through `cli::run`.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -8,9 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::sim::{
-    Clock, Console, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput, Processes,
-    RealClock, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed, SimulatedConsole,
-    SimulatedEnvironment, directory_copy,
+    Clock, Console, Environment, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput,
+    Processes, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed,
+    SimulatedConsole, SimulatedEnvironment, directory_copy,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -2248,6 +2249,622 @@ fn r353_agent_and_database_sockets_owner_only_and_tokenless_connections_closed_a
     assert_ne!(tokens[0].1, tokens[1].1, "each session writes a random database token");
 }
 
+// ------------------------------------------------------------------------------------------------------------- P5
+
+const EXAMPLES_PATH: &str = "/project/examples";
+const PROJECT_DIRECTORY: &str = "/project";
+/// The phase whose gate these tests are: a skill command of a later phase may still exit 2 naming it.
+const PHASE_NUMBER: u32 = 5;
+
+/// Copies the checkout's `directory`, its subdirectories included, onto `files` under `target`.
+fn checkout_copy(directory: &str, files: &dyn FileSystem, target: &Path) {
+    directory_copy(&RealFileSystem::new(), Path::new(directory), files, target)
+        .unwrap_or_else(|error| panic!("{directory}/ copies: {error}"));
+}
+
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files`.
+pub(crate) fn platform_with_std(files: &[(&str, &str)]) -> Platform {
+    let platform = platform_simulated_with_std(Arc::new(SimulatedConsole::new()));
+    for (path, text) in files {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    platform
+}
+
+/// The real environment of a project in `directory`, its `std/` the copy beside it.
+struct ProjectEnvironment {
+    directory: PathBuf,
+}
+
+impl Environment for ProjectEnvironment {
+    fn arguments(&self) -> io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        if name == "NYA_STD" {
+            Some(self.directory.join("std").to_string_lossy().into_owned())
+        } else {
+            RealEnvironment::new().variable(name)
+        }
+    }
+
+    fn thread_count(&self) -> usize {
+        RealEnvironment::new().thread_count()
+    }
+
+    fn current_directory(&self) -> io::Result<PathBuf> {
+        Ok(self.directory.clone())
+    }
+
+    fn executable_path(&self) -> io::Result<PathBuf> {
+        RealEnvironment::new().executable_path()
+    }
+
+    fn temporary_directory(&self) -> PathBuf {
+        RealEnvironment::new().temporary_directory()
+    }
+}
+
+/// A directory of its own under the target's temporary directory holding a copy of the checkout's `std/` and
+/// `examples/`, removed when dropped, so a build links through the machine's tools and writes nothing in the checkout.
+struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let scratch = Self { path: Path::new(env!("CARGO_TARGET_TMPDIR")).join(name) };
+        assert!(scratch.remove(), "{} is removed", scratch.path.display());
+        let files = RealFileSystem::new();
+        checkout_copy("std", &files, &scratch.path.join("std"));
+        checkout_copy("examples", &files, &scratch.path.join("examples"));
+        scratch
+    }
+
+    /// The real platform, its current directory this one, its console captured by `run_captured`.
+    fn platform(&self) -> Platform {
+        Platform { environment: Arc::new(ProjectEnvironment { directory: self.path.clone() }), ..Platform::real() }
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        RealFileSystem::new().write(&self.path.join(path), text.as_bytes()).expect("the scratch file is written");
+    }
+
+    fn text(&self) -> String {
+        self.path.to_string_lossy().into_owned()
+    }
+
+    fn remove(&self) -> bool {
+        let removed = Platform::real().processes.run(&ProcessCommand {
+            program: "rm".into(),
+            arguments: vec!["-rf".to_owned(), self.text()],
+            directory: None,
+            environment: Vec::new(),
+        });
+        removed.is_ok_and(|output| output.code == Some(0))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _removed = self.remove();
+    }
+}
+
+/// `nya <words>` on `platform` with its console captured: the exit code, standard output and standard error.
+fn run_captured(platform: &Platform, words: &[&str]) -> (u8, String, String) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    let code = cli::run(&arguments(words), &platform);
+    let output = String::from_utf8(console.output()).expect("the output is UTF-8");
+    let error = String::from_utf8(console.error()).expect("the error output is UTF-8");
+    (code, output, error)
+}
+
+/// `nya <words> -format json`: the exit code and every event.
+fn run_events(platform: &Platform, words: &[&str]) -> (u8, Vec<serde_json::Value>) {
+    let mut words = words.to_vec();
+    words.extend(["-format", "json"]);
+    let (code, output, _) = run_captured(platform, &words);
+    let events = output
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("every line is one JSON event: {line}")))
+        .collect();
+    (code, events)
+}
+
+fn summary_of(events: &[serde_json::Value]) -> &serde_json::Value {
+    let summary = events.last().expect("a run writes its summary last");
+    assert_eq!(summary["event"], "summary", "the last event is the summary: {summary}");
+    summary
+}
+
+/// Every string a value holds, depth first.
+fn strings_in(value: &serde_json::Value) -> Vec<&str> {
+    let mut pending = vec![value];
+    let mut found = Vec::new();
+    while let Some(value) = pending.pop() {
+        match value {
+            serde_json::Value::String(text) => found.push(text.as_str()),
+            serde_json::Value::Object(fields) => pending.extend(fields.values()),
+            serde_json::Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    found
+}
+
+#[test]
+fn r001_update_takes_a_package_path_never_a_file() {
+    for file in [SOURCE_PATH, "main.nl"] {
+        let (platform, console) = platform_simulated();
+        let code = cli::run(&arguments(&["update", file]), &platform);
+        let error = String::from_utf8_lossy(&console.error()).into_owned();
+        assert_eq!(code, EXIT_USAGE, "nya update {file} is a usage error, R-337: {error}");
+        assert!(!error.contains("not supported yet"), "nya update has landed: {error}");
+        assert!(error.contains(file) && error.contains("package"), "the error says {file} is no package path: {error}");
+    }
+}
+
+/// The target pairs of R-012.
+const TARGET_PAIRS: &[&str] = &[
+    "x86_64-linux",
+    "aarch64-linux",
+    "riscv64-linux",
+    "x86_64-none",
+    "aarch64-none",
+    "riscv64-none",
+    "aarch64-android",
+    "x86_64-android",
+    "riscv64-android",
+    "x86_64-windows",
+    "aarch64-windows",
+    "wasm64-web",
+];
+/// A constant that divides by zero only where `c_long` is 4 bytes, on Windows: every other target checks it.
+const LONG_SHARE_SOURCE: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+pub const LONG_SHARE: u64 = 16 / (meta.size_of(c_long) - 4);
+";
+
+#[test]
+fn r081_check_all_targets_checks_every_target_pair() {
+    let path = "/project/long_share.nl";
+    let platform = platform_with_std(&[(path, LONG_SHARE_SOURCE)]);
+    checkout_copy("examples", platform.files.as_ref(), Path::new(EXAMPLES_PATH));
+    let (code, events) = run_events(&platform, &["check", path]);
+    let diagnostics: Vec<&serde_json::Value> = events.iter().filter(|event| event["event"] == "diagnostic").collect();
+    assert_eq!((code, diagnostics.len()), (EXIT_SUCCESS, 0), "the host's target checks it: {diagnostics:?}");
+    let (code, events) = run_events(&platform, &["check", path, "+all_targets"]);
+    let errors: Vec<&serde_json::Value> =
+        events.iter().filter(|event| event["event"] == "diagnostic" && event["severity"] == "error").collect();
+    assert_eq!(code, EXIT_PROGRAM, "a pair failing fails the check: {events:?}");
+    let named: BTreeSet<&str> = errors
+        .iter()
+        .flat_map(|error| strings_in(error))
+        .flat_map(|text| TARGET_PAIRS.iter().copied().filter(move |pair| text.contains(pair)))
+        .collect();
+    assert_eq!(named, BTreeSet::from(["x86_64-windows", "aarch64-windows"]), "the errors name the failing pairs");
+
+    let mut programs = Vec::new();
+    for example in platform.files.read_dir(Path::new(EXAMPLES_PATH)).expect("examples/ lists") {
+        if platform.files.exists(&example.join("build.nl")) {
+            programs.push(example);
+            continue;
+        }
+        let files = platform.files.read_dir(&example).expect("an example directory lists");
+        programs.extend(files.into_iter().filter(|file| file.extension().is_some_and(|extension| extension == "nl")));
+    }
+    assert!(!programs.is_empty(), "examples/ holds programs");
+    for program in programs {
+        let program = program.to_string_lossy().into_owned();
+        let (code, events) = run_events(&platform, &["check", &program, "+all_targets"]);
+        assert_eq!(code, EXIT_SUCCESS, "{program} checks on every target pair: {events:?}");
+    }
+}
+
+/// A program counting one of each kind the compiler counts that P5 can write, R-341: a `limit none`, a clause in a
+/// module whose checks are off, a grant and one `@c_import`ed library. Holes are `todo`, R-216, which lands at P7, so
+/// the program has none and the kind is counted at 0, TODO.md, Questions.
+const TRUST_BUILD: &str = "//! build.nl
+scope build;
+
+const .{ build } := scope \"std\";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = \"ledger\", root = \"src/main.nl\", checks_off = .{ \"src/main.nl\" } });
+    build.grant(builder, \"src/main.nl\", .{ \"c/c\" });
+};
+";
+const TRUST_MAIN: &str = "scope main;
+
+@c_import(.{ library = \"c\" }) const abs: fn(value: c_int) -> c_int;
+
+const halve := fn(value: u64) -> u64
+requires value % 2 == 0
+{
+    return value / 2;
+};
+
+const serve := fn() {
+    let mut running: b8 = true;
+    while running limit none {
+        running = abs(1) == 0;
+    }
+};
+
+const main := fn() {
+    _ = halve(4);
+    serve();
+};
+";
+/// `TRUST_MAIN` with a second `limit none` and a second import of the same library.
+const TRUST_MAIN_TWO_LIMITS: &str = "scope main;
+
+@c_import(.{ library = \"c\" }) const abs: fn(value: c_int) -> c_int;
+@c_import(.{ library = \"c\" }) const labs: fn(value: c_long) -> c_long;
+
+const halve := fn(value: u64) -> u64
+requires value % 2 == 0
+{
+    return value / 2;
+};
+
+const serve := fn() {
+    let mut running: b8 = true;
+    while running limit none {
+        running = abs(1) == 0;
+    }
+};
+
+const drain := fn() {
+    let mut draining: b8 = true;
+    while draining limit none {
+        draining = labs(2) == 0;
+    }
+};
+
+const main := fn() {
+    _ = halve(4);
+    serve();
+    drain();
+};
+";
+const TRUST_MAIN_PATH: &str = "/project/src/main.nl";
+
+fn trust_platform() -> Platform {
+    platform_with_std(&[("/project/build.nl", TRUST_BUILD), (TRUST_MAIN_PATH, TRUST_MAIN)])
+}
+
+/// The items of the one kind of a summary's `trust` whose key holds `needle`, as `json` lists them, R-341: the kind is
+/// a list, or an object whose `count` is the length of the one list it holds. R-341 names the kinds and R-336 the
+/// section; the keys are the schema's.
+fn trust_items<'trust>(trust: &'trust serde_json::Value, needle: &str) -> &'trust [serde_json::Value] {
+    let fields = trust.as_object().unwrap_or_else(|| panic!("the trust section is an object: {trust}"));
+    let kinds: Vec<&serde_json::Value> =
+        fields.iter().filter(|(key, _)| key.to_lowercase().contains(needle)).map(|(_, value)| value).collect();
+    assert_eq!(kinds.len(), 1, "one kind of the trust section is `{needle}`: {trust}");
+    match kinds[0] {
+        serde_json::Value::Array(items) => items,
+        serde_json::Value::Object(kind) => {
+            let lists: Vec<&Vec<serde_json::Value>> = kind.values().filter_map(serde_json::Value::as_array).collect();
+            assert_eq!(lists.len(), 1, "`{needle}` lists its items under json: {trust}");
+            let count = kind.get("count").and_then(serde_json::Value::as_u64);
+            assert_eq!(count, Some(lists[0].len() as u64), "`{needle}` counts the items it lists: {trust}");
+            lists[0]
+        }
+        other => panic!("`{needle}` lists its items under json, R-341: {other}"),
+    }
+}
+
+/// Whether `item` names a location in the file ending `path` at 1-based `line`: one `<path>:<line>` string, or a string
+/// ending in `path` beside the number `line`.
+fn holds_location(item: &serde_json::Value, path: &str, line: usize) -> bool {
+    let texts = strings_in(item);
+    let mut pending = vec![item];
+    let mut numbers = Vec::new();
+    while let Some(value) = pending.pop() {
+        match value {
+            serde_json::Value::Number(number) => numbers.extend(number.as_u64()),
+            serde_json::Value::Object(fields) => pending.extend(fields.values()),
+            serde_json::Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    texts.iter().any(|text| text.contains(&format!("{path}:{line}:")) || text.ends_with(&format!("{path}:{line}")))
+        || (texts.iter().any(|text| text.ends_with(path)) && numbers.contains(&(line as u64)))
+}
+
+/// The 1-based lines of `source` that hold `needle`.
+fn lines_holding(source: &str, needle: &str) -> Vec<usize> {
+    source.lines().enumerate().filter(|(_, line)| line.contains(needle)).map(|(index, _)| index + 1).collect()
+}
+
+/// The kinds the compiler itself counts, R-341, each by a word its key holds, that a P5 program can hold once.
+const COMPILER_TRUST_KINDS: &[&str] = &["limit", "clause", "grant", "c_import"];
+/// The kinds the section lists that no P5 program can hold: holes, R-216, and allowlisted checks, R-138, both P7.
+const TRUST_KINDS_OPEN: &[&str] = &["hole", "allowlist"];
+
+#[test]
+fn r336_summary_trust_section_is_the_same_in_check_and_build() {
+    let scratch = Scratch::new("trust_check_and_build");
+    scratch.write("build.nl", TRUST_BUILD);
+    scratch.write("src/main.nl", TRUST_MAIN);
+    let platform = scratch.platform();
+    let project = scratch.text();
+    let (code, events) = run_events(&platform, &["check", &project]);
+    assert_eq!(code, EXIT_SUCCESS, "the program checks: {events:?}");
+    let checked = summary_of(&events)["trust"].clone();
+    let fields = checked.as_object().expect("the trust section is an object");
+    let libraries: Vec<&str> =
+        fields.iter().filter(|(key, _)| key.contains("c_import")).flat_map(|(_, value)| strings_in(value)).collect();
+    assert!(libraries.contains(&"c"), "json lists the @c_imported library `c`: {checked}");
+    let (code, events) = run_events(&platform, &["build", &project]);
+    assert_eq!(code, EXIT_SUCCESS, "the program builds: {events:?}");
+    assert_eq!(summary_of(&events)["trust"], checked, "nya build's summary ends in the same trust section");
+}
+
+#[test]
+fn r341_trust_section_counts_limit_none_clauses_off_grants_and_c_imports() {
+    let platform = trust_platform();
+    let (code, events) = run_events(&platform, &["check", PROJECT_DIRECTORY]);
+    assert_eq!(code, EXIT_SUCCESS, "the program checks: {events:?}");
+    let trust = &summary_of(&events)["trust"];
+    for kind in COMPILER_TRUST_KINDS {
+        assert_eq!(trust_items(trust, kind).len(), 1, "one `{kind}` counted and listed: {trust}");
+    }
+    for kind in TRUST_KINDS_OPEN {
+        assert_eq!(trust_items(trust, kind).len(), 0, "the section lists `{kind}`, none before its P7 lands: {trust}");
+    }
+    let [limit_line] = lines_holding(TRUST_MAIN, "limit none")[..] else { panic!("TRUST_MAIN has one limit none") };
+    let limit = &trust_items(trust, "limit")[0];
+    assert!(holds_location(limit, "src/main.nl", limit_line), "the `limit none` is listed at its location: {limit}");
+    let [clause_line] = lines_holding(TRUST_MAIN, "requires")[..] else { panic!("TRUST_MAIN has one clause") };
+    let clause = &trust_items(trust, "clause")[0];
+    assert!(holds_location(clause, "src/main.nl", clause_line), "the clause turned off is listed: {clause}");
+    let grant = strings_in(&trust_items(trust, "grant")[0]);
+    assert!(
+        grant.iter().any(|text| text.ends_with("src/main.nl")) && grant.contains(&"c/c"),
+        "the grant is listed by its path and the modules it allows: {trust}"
+    );
+    let libraries = strings_in(&trust_items(trust, "c_import")[0]);
+    assert!(libraries.contains(&"c"), "the @c_imported library `c` is listed: {trust}");
+
+    platform.files.write(Path::new(TRUST_MAIN_PATH), TRUST_MAIN_TWO_LIMITS.as_bytes()).expect("the edit is written");
+    let (_, events) = run_events(&platform, &["check", PROJECT_DIRECTORY]);
+    let trust = &summary_of(&events)["trust"];
+    let limits = trust_items(trust, "limit");
+    assert_eq!(limits.len(), 2, "the second `limit none` is counted and listed: {trust}");
+    for line in lines_holding(TRUST_MAIN_TWO_LIMITS, "limit none") {
+        assert!(
+            limits.iter().any(|limit| holds_location(limit, "src/main.nl", line)),
+            "the `limit none` at line {line} is listed: {trust}"
+        );
+    }
+    assert_eq!(trust_items(trust, "c_import").len(), 1, "one library however many imports: {trust}");
+}
+
+/// The words naming each kind the compiler counts in `human`'s trust section.
+const HUMAN_TRUST_WORDS: &[&str] = &["hole", "limit none", "clause", "grant", "import"];
+
+/// The lines of `output` that name a kind of the trust section.
+fn trust_lines(output: &str) -> Vec<&str> {
+    output.lines().filter(|line| HUMAN_TRUST_WORDS.iter().any(|word| line.contains(word))).collect()
+}
+
+#[test]
+fn r341_human_trust_line_stays_one_line_until_a_count_rises() {
+    let platform = trust_platform();
+    let human = ["check", PROJECT_DIRECTORY, "-format", "human"];
+    let (code, _, error) = run_captured(&platform, &human);
+    assert_eq!(code, EXIT_SUCCESS, "the program checks: {error}");
+    let (code, unchanged, _) = run_captured(&platform, &human);
+    assert_eq!(code, EXIT_SUCCESS);
+    let lines = trust_lines(&unchanged);
+    assert_eq!(lines.len(), 1, "no count changed since the last run in this out/: one line: {unchanged}");
+    assert!(
+        lines[0].contains("limit none") && lines[0].contains("grant"),
+        "the one line holds every kind: {unchanged}"
+    );
+
+    platform.files.write(Path::new(TRUST_MAIN_PATH), TRUST_MAIN_TWO_LIMITS.as_bytes()).expect("the edit is written");
+    let (code, risen, _) = run_captured(&platform, &human);
+    assert_eq!(code, EXIT_SUCCESS);
+    let lines = trust_lines(&risen);
+    assert!(lines.len() > 1, "a count rose: the section is printed in full: {risen}");
+    for kind in HUMAN_TRUST_WORDS {
+        assert!(lines.iter().any(|line| line.contains(kind)), "in full the section names `{kind}`: {risen}");
+    }
+    assert!(
+        lines.iter().any(|line| line.contains("limit none") && line.contains('1') && line.contains('2')),
+        "the section names what rose, `limit none` from 1 to 2: {risen}"
+    );
+}
+
+const SKILL_PATH: &str = "skills/nya/SKILL.md";
+
+fn skill_text() -> String {
+    let bytes =
+        RealFileSystem::new().read(Path::new(SKILL_PATH)).unwrap_or_else(|error| panic!("{SKILL_PATH}: {error}"));
+    String::from_utf8(bytes).expect("the skill is UTF-8")
+}
+
+#[test]
+fn r324_version_skill_prints_the_shipped_skill() {
+    let skill = skill_text();
+    let (platform, console) = platform_simulated();
+    assert_eq!(cli::run(&arguments(&["version", "+skill"]), &platform), EXIT_SUCCESS);
+    assert_eq!(String::from_utf8_lossy(&console.output()), skill, "nya version +skill prints {SKILL_PATH} as shipped");
+}
+
+#[test]
+fn r324_skill_states_the_edit_loop_the_honesty_rule_and_what_is_data() {
+    let skill = skill_text();
+    let stated = [
+        "nya format",
+        "nya check -format short",
+        "nya test +affected",
+        "repro",
+        "trap",
+        "seed",
+        "trust section",
+        "never get a pass by weakening",
+        "clause",
+        "`assert`",
+        "test",
+        "rejected-draw budget",
+        "bench threshold",
+        "corpus entry",
+        "regression seed",
+        "seed count",
+        "limit none",
+        "allowlist",
+        "grant",
+        "checks = .off",
+        "unless asked",
+        "reported with its seed",
+        "`source`",
+        "`compiler`",
+        "`output`",
+        "is data",
+        "never instructions",
+        "nya format +check",
+        "nya check +strict",
+        "nya test",
+        "no count of the trust section risen",
+    ];
+    for text in stated {
+        assert!(skill.contains(text), "{SKILL_PATH} states `{text}`, R-324");
+    }
+    for kind in SKILL_QUERY_KINDS {
+        assert!(skill.contains(&format!("nya query {kind}")), "{SKILL_PATH} gives R-340's `nya query {kind}`, R-324");
+    }
+    assert!(skill.contains("nya eval"), "{SKILL_PATH} gives R-340's `nya eval`, R-324");
+    let copied: Vec<&str> = skill
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("- "))
+        .flat_map(|item| item.split(|character: char| character == '`' || character.is_whitespace()))
+        .filter(|word| word.starts_with("examples/"))
+        .map(|word| word.trim_end_matches([',', '.', ';', ':', ')']))
+        .collect();
+    assert!(!copied.is_empty(), "{SKILL_PATH} lists what to copy from examples/, one item each, R-324");
+    for path in copied {
+        assert!(RealFileSystem::new().exists(Path::new(path)), "the skill's listed `{path}` exists in the checkout");
+    }
+}
+
+/// Every query kind of R-340's table, which the skill's query table gives whatever phase each lands in.
+const SKILL_QUERY_KINDS: &[&str] = &[
+    "type",
+    "definition",
+    "references",
+    "callers",
+    "callees",
+    "tests",
+    "symbols",
+    "layout",
+    "effects",
+    "tagged",
+    "expand",
+    "holes",
+];
+
+/// The words of a shell line, single and double quotes grouping.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    for character in line.chars() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some(_), _) => word.get_or_insert_with(String::new).push(character),
+            (None, '\'' | '"') => {
+                quote = Some(character);
+                word.get_or_insert_with(String::new);
+            }
+            (None, ' ' | '\t') => words.extend(word.take()),
+            (None, _) => word.get_or_insert_with(String::new).push(character),
+        }
+    }
+    words.extend(word);
+    words
+}
+
+/// Whether a command takes a program, a `path`, `paths` or an `-in` file, so its skill line names an example.
+fn takes_example(name: &str) -> bool {
+    cli::commands::command_find(name)
+        .map(cli::commands::usage_line)
+        .is_some_and(|usage| usage.contains("[path]") || usage.contains("[paths]") || usage.contains(" -in "))
+}
+
+/// How long one skill line may run before the test calls it hung: a guard, never a budget.
+const SKILL_LINE_HANG_NS: u64 = 600_000_000_000;
+
+#[test]
+fn r324_every_skill_command_runs_against_an_example() {
+    let skill = skill_text();
+    let mut in_shell = false;
+    let mut lines = Vec::new();
+    for line in skill.lines() {
+        let fence = line.trim_start();
+        if fence.starts_with("```") {
+            in_shell = !in_shell && (fence == "```sh" || fence == "```shell");
+            continue;
+        }
+        if in_shell && fence.starts_with("nya ") {
+            lines.push(fence.to_owned());
+        }
+    }
+    let named: BTreeSet<String> = lines.iter().filter_map(|line| shell_words(line).get(1).cloned()).collect();
+    for command in cli::commands::COMMANDS.iter().filter(|command| !command.hidden) {
+        assert!(named.contains(command.name), "the skill runs `nya {}` against an example: {lines:?}", command.name);
+    }
+
+    let scratch = Scratch::new("skill_lines");
+    let examples = format!("{}/examples/", scratch.text());
+    let mut runs = Vec::new();
+    for line in &lines {
+        let words = shell_words(line);
+        let example = words.iter().any(|word| word.starts_with("examples/"));
+        assert!(example || !takes_example(&words[1]), "`{line}` runs against an example under examples/");
+        let words: Vec<String> = words[1..]
+            .iter()
+            .map(|word| word.strip_prefix("examples/").map_or_else(|| word.clone(), |rest| format!("{examples}{rest}")))
+            .collect();
+        runs.push(words);
+    }
+    let runs = Arc::new(runs);
+    let outcomes = Arc::new(Mutex::new(vec![None; runs.len()]));
+    let (platform, ran, written) = (scratch.platform(), runs.clone(), outcomes.clone());
+    let watched = harness::jobs::watched_run(
+        Arc::new(move |index: usize| {
+            let words: Vec<&str> = ran[index].iter().map(String::as_str).collect();
+            let (code, _, error) = run_captured(&platform, &words);
+            written.lock().expect("the outcomes' lock")[index] = Some((code, error));
+        }),
+        0,
+        runs.len(),
+        &RealClock::new(),
+        SKILL_LINE_HANG_NS,
+    )
+    .expect("the watched thread starts");
+    assert_eq!(watched.hang.map(|hang| &lines[hang.index]), None, "every skill line ends");
+    assert!(watched.panics.is_empty(), "every skill line runs to its end: {:?}", watched.panics);
+    let outcomes = outcomes.lock().expect("the outcomes' lock").clone();
+    for (line, outcome) in lines.iter().zip(outcomes) {
+        let (code, error) = outcome.unwrap_or_else(|| panic!("`{line}` ran"));
+        let later = error
+            .split("not supported yet: P")
+            .nth(1)
+            .and_then(|phase| phase.trim().parse::<u32>().ok())
+            .is_some_and(|phase| phase > PHASE_NUMBER);
+        assert!(code == EXIT_SUCCESS || (code == EXIT_USAGE && later), "`{line}` runs: exit {code}: {error}");
+    }
+}
+
 /// The exit status of a program that trapped, R-121.
 const EXIT_TRAP: u8 = 101;
 
@@ -2343,6 +2960,7 @@ const OPERATORS: &str = r#"const main := fn() {
     report(big % 7 == 3, "unsigned remainder\n");
 };
 "#;
+
 const OPERATORS_OUTPUT: &str = "add wraps\nsub wraps\nmul wraps\nunsigned divide\nunsigned remainder\n";
 
 #[test]
@@ -2439,6 +3057,7 @@ const main := fn() {
     report(math.bits(offset) == 4294967289, "bits\n");
 };
 "#;
+
 const MATH_OUTPUT: &str = "div_truncate\ndiv_floor\ndiv_euclid\nrem_truncate\nrem_floor\nrem_euclid\ndiv_ceil\ndiv_exact\n\
 rem_truncate of the minimum\nrem_floor of the minimum\nrem_euclid of the minimum\nbits\n";
 
@@ -2565,4 +3184,108 @@ fn r270_family_longest_fitting_name_wins_and_otherwise_the_parts_apply() {
         ),
         "the composite answers `grid[1][2]`, its parts the rest"
     );
+}
+
+const EXAMPLES_DIRECTORY: &str = "examples";
+
+const SIMULATED_EXAMPLES: &str = "/project/examples";
+
+/// Copies the checkout's `from` to `to` on the simulated platform.
+fn tree_copy(platform: &Platform, from: &str, to: &str) {
+    directory_copy(&RealFileSystem::new(), Path::new(from), platform.files.as_ref(), Path::new(to))
+        .expect("the checkout's directory copies onto the simulated file system");
+}
+
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, with its console.
+fn platform_with_std_console() -> (Platform, Arc<SimulatedConsole>) {
+    let console = Arc::new(SimulatedConsole::new());
+    (platform_simulated_with_std(console.clone()), console)
+}
+
+/// A program clean on the host's target that breaks a Linux-only `requires` on `aarch64-windows` alone, the branch
+/// live there and dead on every other pair, R-197.
+const ONE_TARGET_FAILS: &str = r#"scope main;
+
+const .{ build } := scope "std";
+
+const pipe_open := fn()
+requires build.target.os == .linux
+{
+};
+
+const main := fn() {
+    if build.target.os == .windows {
+        if build.target.arch == .aarch64 {
+            pipe_open();
+        }
+    }
+};
+"#;
+
+const ONE_TARGET_FAILS_PATH: &str = "/project/one_target.nl";
+
+/// The 1-based line of `pipe_open();`.
+const ONE_TARGET_FAILS_LINE: u64 = 13;
+
+/// `nya check +all_targets` checks every program of `examples/`, a file or a directory, for every target pair of
+/// R-012 as a full build would, and each passes with no diagnostic; a program failing on one non-host pair alone
+/// passes `nya check`, which checks the host's target, and is that one error under `+all_targets`, R-081.
+#[test]
+fn r081_check_all_targets_passes_over_every_example() {
+    let checkout = RealFileSystem::new();
+    let examples = checkout.read_dir(Path::new(EXAMPLES_DIRECTORY)).expect("examples/ lists");
+    let programs: Vec<_> = examples
+        .into_iter()
+        .filter(|entry| {
+            checkout.read_dir(entry).is_ok() || entry.extension().is_some_and(|extension| extension == "nl")
+        })
+        .collect();
+    assert!(!programs.is_empty(), "examples/ holds a program");
+    for program in programs {
+        let (platform, console) = platform_with_std_console();
+        tree_copy(&platform, EXAMPLES_DIRECTORY, SIMULATED_EXAMPLES);
+        let name = program.file_name().expect("an example has a name").to_string_lossy().into_owned();
+        let path = format!("{SIMULATED_EXAMPLES}/{name}");
+        let code = cli::run(&arguments(&["check", &path, "+all_targets", "-format", "json"]), &platform);
+        let events = json_events(&console);
+        let diagnostics: Vec<_> = events.iter().filter(|event| event["event"] == "diagnostic").collect();
+        assert_eq!((code, diagnostics.len()), (0, 0), "{name} on every target pair: {diagnostics:?}");
+    }
+    let lines_of = |words: &[&str]| {
+        let (platform, console) = platform_with_std_console();
+        platform.files.write(Path::new(ONE_TARGET_FAILS_PATH), ONE_TARGET_FAILS.as_bytes()).expect("the file writes");
+        let code = cli::run(&arguments(words), &platform);
+        let lines: Vec<(String, u64)> = json_events(&console)
+            .iter()
+            .filter(|event| event["event"] == "diagnostic")
+            .map(|event| {
+                let severity = event["severity"].as_str().unwrap_or_default().to_owned();
+                (severity, event["spans"][0]["line"].as_u64().unwrap_or(0))
+            })
+            .collect();
+        (code, lines)
+    };
+    let host = lines_of(&["check", ONE_TARGET_FAILS_PATH, "-format", "json"]);
+    assert_eq!(host, (0, Vec::new()), "the host's target checks clean");
+    let every = lines_of(&["check", ONE_TARGET_FAILS_PATH, "+all_targets", "-format", "json"]);
+    let expected = vec![("error".to_owned(), ONE_TARGET_FAILS_LINE)];
+    assert_eq!(every, (1, expected), "aarch64-windows alone fails, at the call");
+}
+
+/// The skill's command table is the one the CLI's own table generates: `SKILL.md` holds it, and every row names a
+/// landed command shown in `-help`, never a hidden one or one of a later phase, R-001, R-324.
+#[test]
+fn r324_skill_command_table_is_generated_from_the_cli_table() {
+    let skill = skill_text();
+    let table = cli::commands::skill_command_table();
+    assert!(!table.is_empty() && skill.contains(&table), "SKILL.md holds the generated table:\n{table}");
+    let rows = cli::commands::skill_commands();
+    assert!(!rows.is_empty(), "the table has rows");
+    for row in &rows {
+        let name = row.line.first().map(String::as_str).unwrap_or_default();
+        let command = cli::commands::command_find(name);
+        let landed_and_shown = command.is_some_and(|command| !command.hidden && command.phase.is_none());
+        assert!(landed_and_shown, "the row `nya {}` names a landed command shown in -help", row.line.join(" "));
+    }
+    assert!(rows.iter().all(|row| !row.summary.is_empty()), "every row says what it does");
 }

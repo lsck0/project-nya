@@ -26,8 +26,8 @@ use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
     Environment, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, ProgramObservation,
-    ProgramStep, Random, RealClock, RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    SimulatedProgram, files_remove, seeded_run, wall_time_clause_runs,
+    ProgramStep, Random, RealClock, RealEnvironment, RealFileSystem, Seed, SeededTest, SimulatedConsole,
+    SimulatedEnvironment, SimulatedProgram, files_remove, seeded_run, seeds_pick, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use serde_json::Value;
@@ -1760,4 +1760,271 @@ const fourth := fn(value: u64) -> u64 {\n    return value + missing_three;\n};\n
         },
         SCHEDULES,
     );
+}
+// ------------------------------------------------------------------------------------- the build's message loop
+
+const STD_PATH: &str = "/toolchain/std";
+const PROJECT_ROOT: &str = "/project";
+
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files` under the
+/// project root.
+fn project_platform(files: &[(&str, &str)]) -> Platform {
+    let simulated = Platform::simulated(Seed(0), Faults::NONE);
+    let environment =
+        harness::sim::SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let platform = Platform { environment: Arc::new(environment), ..simulated };
+    let checkout = harness::sim::RealFileSystem::new();
+    harness::sim::directory_copy(&checkout, Path::new("std"), platform.files.as_ref(), Path::new(STD_PATH))
+        .expect("std/ copies onto the simulated file system");
+    for (path, text) in files {
+        platform
+            .files
+            .write(&Path::new(PROJECT_ROOT).join(path), text.as_bytes())
+            .expect("the simulated file system writes");
+    }
+    platform
+}
+
+/// `nya <words> -format json` on `platform`: the exit code and every JSON event.
+fn command_events(platform: &Platform, words: &[&str]) -> (u8, Vec<serde_json::Value>) {
+    let console = Arc::new(harness::sim::SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    let mut arguments: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+    arguments.extend(["-format".to_owned(), "json".to_owned()]);
+    let code = cli::run(&arguments, &platform);
+    let events = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    (code, events)
+}
+
+/// The texts of the handler's `message <n>: <text>` reports, in the order `n` gives, which is the order the loop
+/// received them, whatever order the diagnostics are printed in.
+fn loop_messages(events: &[serde_json::Value]) -> Result<Vec<String>, String> {
+    let mut numbered: Vec<(u64, String)> = Vec::new();
+    for event in events.iter().filter(|event| event["event"] == "diagnostic") {
+        let message = event["message"].as_str().unwrap_or_default();
+        let Some((number, text)) = message.strip_prefix("message ").and_then(|rest| rest.split_once(": ")) else {
+            return Err(format!("a diagnostic the handler did not report: {event}"));
+        };
+        let number = number.parse().map_err(|_| format!("no message number in {message}"))?;
+        numbered.push((number, text.to_owned()));
+    }
+    numbered.sort();
+    Ok(numbered.into_iter().map(|(_, text)| text).collect())
+}
+
+const SEQUENCE_BUILD: &str = r#"scope build;
+
+const .{ build, meta, text } := scope "std";
+const probe := scope "src/probe";
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    let wanted: build.Subscription = .{ kinds = .{ .file, .declaration, .checked }, tags = .{ probe.Probe } };
+    let mut index: u64 = 0;
+    let mut anchor: ?meta.Span = .none;
+    for message in build.messages(builder, game, wanted) {
+        switch message {
+            case .file(file) {
+                if text.starts_with(file.path, "src/") {
+                    anchor = .some(file.span);
+                    build.report(builder, meta.Diagnostic.error(file.span, f"message {index}: file {file.path}"));
+                    index = index + 1;
+                }
+            }
+            case .declaration(declaration) {
+                if let .some(found) := meta.tag_find(declaration, probe.Probe) {
+                    let reported := f"message {index}: declaration {found.name}";
+                    build.report(builder, meta.Diagnostic.error(declaration.span, reported));
+                    index = index + 1;
+                }
+            }
+            case .checked {
+                if let .some(span) := anchor {
+                    build.report(builder, meta.Diagnostic.error(span, f"message {index}: checked"));
+                    index = index + 1;
+                }
+            }
+            case _ {}
+        }
+    }
+};
+"#;
+
+const SEQUENCE_MAIN: &str = r#"scope main;
+
+const a := scope "src/a";
+const b := scope "src/b";
+const probe := scope "src/probe";
+
+#probe.Probe.{ name = "main.first" }
+const first := fn() -> u64 {
+    return a.value() + b.value();
+};
+
+#probe.Probe.{ name = "main.second" }
+const second := fn() -> u64 {
+    return first() + 1;
+};
+
+const main := fn() {
+    _ = second();
+};
+"#;
+
+const SEQUENCE_A: &str = r#"scope a;
+
+const probe := scope "src/probe";
+
+#probe.Probe.{ name = "a.value" }
+const value := fn() -> u64 {
+    return 1;
+};
+"#;
+
+const SEQUENCE_B: &str = r#"scope b;
+
+const a := scope "src/a";
+const probe := scope "src/probe";
+
+#probe.Probe.{ name = "b.value" }
+const value := fn() -> u64 {
+    return a.value() + 1;
+};
+"#;
+
+const SEQUENCE_PROBE: &str = "scope probe;\n\nconst Probe := struct { name: String; };\n";
+
+/// The canonical order of R-260: files depth first from the root, imports in line order, then the tagged
+/// declarations file by file in source order, then `.checked`.
+const SEQUENCE_EXPECTED: &[&str] = &[
+    "file src/main.nl",
+    "file src/a.nl",
+    "file src/probe.nl",
+    "file src/b.nl",
+    "declaration main.first",
+    "declaration main.second",
+    "declaration a.value",
+    "declaration b.value",
+    "checked",
+];
+
+/// The message loop receives one sequence, the canonical one, under 100 schedule seeds, R-260.
+#[test]
+fn r260_message_sequence_identical_across_100_schedules() {
+    let platform = project_platform(&[
+        ("build.nl", SEQUENCE_BUILD),
+        ("src/main.nl", SEQUENCE_MAIN),
+        ("src/a.nl", SEQUENCE_A),
+        ("src/b.nl", SEQUENCE_B),
+        ("src/probe.nl", SEQUENCE_PROBE),
+    ]);
+    let test = SeededTest::new("simulation", "r260_message_sequence_identical_across_100_schedules", 100);
+    seeded_run(&test, |seed| {
+        let seed_text = seed.0.to_string();
+        let (code, events) = command_events(&platform, &["check", PROJECT_ROOT, "-compiler_seed", &seed_text]);
+        let messages = loop_messages(&events)?;
+        if code != 1 || messages != SEQUENCE_EXPECTED {
+            return Err(format!("exit {code} with the sequence {messages:?}"));
+        }
+        Ok(())
+    });
+}
+
+const LATE_BUILD: &str = r#"scope build;
+
+const .{ build, meta, text } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl", round_limit = 2 });
+    let mut index: u64 = 0;
+    let mut anchor: ?meta.Span = .none;
+    let mut checked_count: u64 = 0;
+    for message in build.messages(builder, game) {
+        switch message {
+            case .file(file) {
+                if text.starts_with(file.path, "src/") {
+                    anchor = .some(file.span);
+                }
+                if text.ends_with(file.path, "late.nl") {
+                    build.report(builder, meta.Diagnostic.error(file.span, f"message {index}: file {file.path}"));
+                    index = index + 1;
+                }
+            }
+            case .checked {
+                checked_count = checked_count + 1;
+                if let .some(span) := anchor {
+                    build.report(builder, meta.Diagnostic.error(span, f"message {index}: checked"));
+                    index = index + 1;
+                }
+                if checked_count == 1 {
+                    build.add_scope(builder, "generated/bindings", meta.scope_make(.{ ("answer", 42) }));
+                }
+            }
+            case _ {}
+        }
+    }
+};
+"#;
+
+const LATE_MAIN: &str = r#"scope main;
+
+const late := scope "src/late";
+
+const main := fn() {
+    _ = late.value();
+};
+"#;
+
+const LATE_FILE: &str = r#"scope late;
+
+const bindings := scope "generated/bindings";
+
+const value := fn() -> u64 {
+    return bindings.answer;
+};
+"#;
+
+/// The file importing the generated path arrives in the round after the one whose handler added it.
+const LATE_EXPECTED: &[&str] = &["checked", "file src/late.nl", "checked"];
+/// A run taking longer than this is a hang.
+const LATE_HANG_NS: u64 = 60_000_000_000;
+
+/// A file importing a scope that the handler adds at `.checked` stays pending through the first round and arrives in
+/// the second, never hung, under 100 schedule seeds, R-260. Each seed runs watched, so a hang fails the test instead of
+/// stopping it; `NYA_SEED` narrows the run to one seed, and every failure prints its replay line.
+#[test]
+fn r260_late_generated_import_stays_pending_never_hung_under_100_schedules() {
+    let test =
+        SeededTest::new("simulation", "r260_late_generated_import_stays_pending_never_hung_under_100_schedules", 100);
+    let seeds = seeds_pick(&test, &RealEnvironment::new());
+    let replay = |index: usize| format!("NYA_SEED={} cargo test --test {} {}", seeds[index].0, test.target, test.name);
+    let platform =
+        project_platform(&[("build.nl", LATE_BUILD), ("src/main.nl", LATE_MAIN), ("src/late.nl", LATE_FILE)]);
+    let failures: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+    let run_failures = failures.clone();
+    let run_seeds = seeds.clone();
+    let work = Arc::new(move |index: usize| {
+        let seed_text = run_seeds[index].0.to_string();
+        let (code, events) = command_events(&platform, &["check", PROJECT_ROOT, "-compiler_seed", &seed_text]);
+        let outcome = loop_messages(&events);
+        let expected: Vec<String> = LATE_EXPECTED.iter().map(|text| (*text).to_owned()).collect();
+        if code != 1 || outcome != Ok(expected) {
+            let failure = format!("exit {code} with the sequence {outcome:?}");
+            run_failures.lock().unwrap_or_else(PoisonError::into_inner).push((index, failure));
+        }
+    });
+    let watched = harness::jobs::watched_run(work, 0, seeds.len(), &RealClock::new(), LATE_HANG_NS)
+        .expect("the watched thread starts");
+    if let Some(hang) = watched.hang {
+        panic!("seed {} hung past {LATE_HANG_NS} ns\n{}", seeds[hang.index].0, replay(hang.index));
+    }
+    if let Some(panic) = watched.panics.first() {
+        panic!("seed {} panicked: {}\n{}", seeds[panic.index].0, panic.message, replay(panic.index));
+    }
+    if let Some((index, failure)) = failures.lock().unwrap_or_else(PoisonError::into_inner).first() {
+        panic!("seed {} failed: {failure}\n{}", seeds[*index].0, replay(*index));
+    }
 }

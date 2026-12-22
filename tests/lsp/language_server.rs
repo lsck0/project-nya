@@ -1,20 +1,43 @@
 //! P2's gate for the language server, R-005, its completion after `value.`, R-146, its agreement with `nya query` and
 //! the database it publishes for `nya query` to attach to, R-351, in process over seeded simulated sessions and over a
-//! real `nya lsp`, and a query's `stale` answer, R-340.
+//! real `nya lsp`, and a query's `stale` answer, R-340. P5's gate over macros: hover shows a macro use's expansion,
+//! R-272; completion inside a `meta.Code` operand expands the call once speculatively and is cancelled with its
+//! request, R-255; an edit expands again only the uses its key reaches, R-274; and a native macro that traps or never
+//! ends, run in the macro host, is a diagnostic at its use while the server answers on, R-345. Each such session runs
+//! inside one trace session, so the executions of `expansion` and `macro_code` are counted from its span beginnings,
+//! COMPILER_SPEC, Tracing. P5's harness column: compile time code evaluated as `nya build` evaluates it, the macro
+//! host process of R-081, completion inside a macro operand, R-255, `build.nl` fixtures alike in the server and the
+//! build, a git import it never fetches, R-286, and the latency of R-312 in the simulated session suite. P5's gate for
+//! the server: compile time code evaluated as `nya build` does with no `Builder` request carried out, no fetch and one
+//! active target, R-081, and `nya check` attached to its database, R-351. A wall-time clause runs only in `./ci full`
+//! on the reference machine; off it the same session runs on a smaller corpus, so every test still fails while the
+//! server does not answer.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use harness::jobs::{Executor, ThreadExecutor};
-use harness::sim::{Faults, Platform, ProcessCommand, Seed, SeededTest, seeded_run};
-use lsp_server::{Connection, Message, Notification, Request};
+use harness::jobs::{Executor, Spawner, ThreadExecutor};
+use harness::log::Level;
+use harness::sim::{
+    Child, Clock, Environment, Faults, FileSystem, GitEntry, GitFaults, Platform, ProcessCommand, ProcessOutput,
+    Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealProcesses, Seed, SeededTest, SimulatedClock,
+    SimulatedConsole, SimulatedEnvironment, SimulatedGitRemote, directory_copy, directory_files, seeded_run,
+    wall_time_clause_runs,
+};
+use harness::trace::{SessionOptions, session_begin};
+use lsp_server::{Connection, Message, Notification, Request, RequestId};
 use serde_json::{Value, json};
 
+use crate::inputs;
+
 use crate::{
-    INITIALIZE_ID, ROOT_URI, SOURCE_PATH, SOURCE_URI, Session, check_diagnostics, cli_events, edits_apply,
-    platform_with_std, platform_with_std_faulted, position, position_json, range_start,
+    EXIT_SUCCESS, INITIALIZE_ID, ROOT_URI, SOURCE_PATH, SOURCE_URI, STD_PATH, STD_SOURCE_DIRECTORY, Session,
+    Transcript, check_diagnostics, cli_events, edits_apply, platform_with_std, platform_with_std_faulted, position,
+    position_json, range_start,
 };
 
 /// A user type with a user operator, `Price.(_ + _)`, a function used twice and a local of the user type.
@@ -982,4 +1005,2265 @@ fn r351_query_attaches_in_seeded_simulated_sessions() {
         }
         Ok(())
     });
+}
+/// LSP's `RequestCancelled` error code.
+const REQUEST_CANCELLED: i64 = -32800;
+const EXPANSION_QUERY: &str = "expansion";
+const MACRO_CODE_QUERY: &str = "macro_code";
+
+/// What a traced session left: the transcript and the trace's events.
+struct Traced {
+    transcript: Transcript,
+    events: Vec<Value>,
+}
+
+impl Traced {
+    /// How often the query `name` executed: its span beginnings, COMPILER_SPEC, Tracing.
+    fn executions(&self, name: &str) -> i64 {
+        let count = self.events.iter().filter(|event| event["ph"] == "B" && event["name"] == name).count();
+        i64::try_from(count).expect("a count fits i64")
+    }
+}
+
+/// A session opening `text` as `main.nl`, whose text also stands at `SOURCE_PATH`.
+fn opened(text: &str) -> Session {
+    let mut session = Session::start();
+    session.open(SOURCE_URI, text);
+    session
+}
+
+/// Runs `session` over a platform holding `std/` and `text` at `SOURCE_PATH`, inside one trace session.
+fn traced_run(session: Session, text: &str) -> Traced {
+    let platform: Platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(SOURCE_PATH), text.as_bytes()).expect("the simulated file system writes");
+    let trace = session_begin(SessionOptions {
+        clock: Arc::new(SimulatedClock::new()),
+        fault_probe: None,
+        log_level: Level::Error,
+    });
+    let transcript = session.run(&platform);
+    let trace: Value = serde_json::from_str(&trace.end().chrome_json()).expect("the trace is JSON");
+    let events = trace["traceEvents"].as_array().expect("the trace holds traceEvents").clone();
+    Traced { transcript, events }
+}
+
+/// Every string anywhere in `value`.
+fn strings_in(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| strings_in(item, found)),
+        Value::Object(fields) => fields.values().for_each(|field| strings_in(field, found)),
+        _ => {}
+    }
+}
+
+/// The labels a completion answer offers, a list or a `CompletionList`.
+fn completion_labels_in_order(result: &Value) -> Vec<String> {
+    let items = result.as_array().or_else(|| result["items"].as_array()).expect("a completion answer lists items");
+    items.iter().map(|item| item["label"].as_str().expect("an item has a label").to_owned()).collect()
+}
+
+/// `doubled(two)` expands to `two + two`, its operand spliced twice.
+const DOUBLED: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const doubled := fn($value: meta.Code) -> meta.Code {
+    return quote {
+        $value + $value
+    };
+};
+
+const four := fn() -> u32 {
+    let two: u32 = 2;
+    return doubled(two);
+};
+"#;
+
+#[test]
+fn r272_hover_on_a_macro_use_shows_its_expansion() {
+    let mut session = opened(DOUBLED);
+    let use_site = position(DOUBLED, "doubled(two)", 0, 0);
+    let hover = session.at("textDocument/hover", SOURCE_URI, use_site, json!({}));
+    let traced = traced_run(session, DOUBLED);
+    assert_eq!(traced.transcript.diagnostics_last(SOURCE_URI), Vec::<Value>::new(), "the program checks clean");
+    let answer = traced.transcript.result(hover);
+    let mut shown = Vec::new();
+    strings_in(&answer["contents"], &mut shown);
+    let message = "the hover shows the expansion, the operand spliced twice in both places";
+    assert!(shown.iter().any(|text| text.contains("two + two")), "{message}: {answer}");
+    assert_eq!(range_start(&answer["range"]), use_site, "the hover spans the use");
+}
+
+/// A `meta.Code` operand cut off after `settings.`, the cursor there.
+const OPERAND: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Settings := struct {
+    width: u32;
+    title: String;
+};
+
+const shown := fn($value: meta.Code) -> meta.Code {
+    return quote {
+        $value
+    };
+};
+
+const main := fn() {
+    let settings: Settings = .{ width = 640, title = "nya" };
+    shown(settings.);
+};
+"#;
+
+fn operand_cursor() -> (u32, u32) {
+    position(OPERAND, "settings.);", 0, "settings.".len())
+}
+
+#[test]
+fn r255_completion_inside_a_code_operand_expands_once_speculatively() {
+    let only_opened = traced_run(opened(OPERAND), OPERAND);
+    let mut session = opened(OPERAND);
+    let completion = session.at("textDocument/completion", SOURCE_URI, operand_cursor(), json!({}));
+    let completed = traced_run(session, OPERAND);
+    let labels = completion_labels_in_order(completed.transcript.result(completion));
+    for field in ["width", "title"] {
+        assert!(labels.iter().any(|label| label == field), "the operand completes `Settings.{field}`: {labels:?}");
+    }
+    let added = completed.executions(EXPANSION_QUERY) - only_opened.executions(EXPANSION_QUERY);
+    assert_eq!(added, 1, "the request runs one speculative expansion, a placeholder at the cursor");
+}
+
+/// The client queues the whole script before the server reads its first message, so the `$/cancelRequest` stands in
+/// the server's queue right behind the completion it names, before that request's job can start.
+#[test]
+fn r255_completion_inside_a_code_operand_is_cancelled_with_its_request() {
+    let only_opened = traced_run(opened(OPERAND), OPERAND);
+    let mut fresh = opened(OPERAND);
+    let fresh_completion = fresh.at("textDocument/completion", SOURCE_URI, operand_cursor(), json!({}));
+    let fresh = traced_run(fresh, OPERAND);
+    let mut session = opened(OPERAND);
+    let cancelled = session.at("textDocument/completion", SOURCE_URI, operand_cursor(), json!({}));
+    session.notify("$/cancelRequest", json!({ "id": cancelled }));
+    let next = session.at("textDocument/completion", SOURCE_URI, operand_cursor(), json!({}));
+    let traced = traced_run(session, OPERAND);
+    let response = traced.transcript.responses.get(&cancelled).expect("the cancelled request is answered");
+    assert_eq!(response["error"]["code"].as_i64(), Some(REQUEST_CANCELLED), "it is `RequestCancelled`: {response}");
+    assert!(response.get("result").is_none_or(Value::is_null), "a cancelled request carries no result: {response}");
+    let labels = completion_labels_in_order(traced.transcript.result(next));
+    let fresh_labels = completion_labels_in_order(fresh.transcript.result(fresh_completion));
+    assert_eq!(labels, fresh_labels, "the next completion equals a fresh session's");
+    let added = traced.executions(EXPANSION_QUERY) - only_opened.executions(EXPANSION_QUERY);
+    assert_eq!(added, 1, "the cancelled request expanded nothing; the next one expanded once");
+}
+
+/// A macro reaching `factor`, used in two functions.
+const KEYED_USES: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const factor := fn() -> u64 {
+    return 3;
+};
+
+const scaled := fn($value: u64) -> meta.Code {
+    let times := factor();
+    return quote {
+        $value * $times
+    };
+};
+
+const six := fn() -> u64 {
+    return scaled(2);
+};
+
+const fifteen := fn() -> u64 {
+    return scaled(5);
+};
+"#;
+
+#[test]
+fn r274_edit_expands_again_only_its_own_use_and_a_helper_edit_every_use() {
+    let edited = |from: &str, to: &str| {
+        let text = KEYED_USES.replacen(from, to, 1);
+        let mut session = opened(KEYED_USES);
+        session.change(SOURCE_URI, 2, &text);
+        traced_run(session, KEYED_USES)
+    };
+    let only_opened = traced_run(opened(KEYED_USES), KEYED_USES);
+    let use_edit = edited("scaled(2)", "scaled(4)");
+    let helper_edit = edited("return 3;", "return 4;");
+    for (traced, case) in
+        [(&only_opened, "the program"), (&use_edit, "the use edit"), (&helper_edit, "the helper edit")]
+    {
+        assert_eq!(traced.transcript.diagnostics_last(SOURCE_URI), Vec::<Value>::new(), "{case} checks clean");
+    }
+    let added = |traced: &Traced| {
+        [EXPANSION_QUERY, MACRO_CODE_QUERY]
+            .map(|query| (query, traced.executions(query) - only_opened.executions(query)))
+    };
+    let message = "an edit of one use's input expands that use again and compiles nothing";
+    assert_eq!(added(&use_edit), [(EXPANSION_QUERY, 1), (MACRO_CODE_QUERY, 0)], "{message}");
+    let message = "an edit of a helper the macro reaches compiles it again and expands both uses again";
+    assert_eq!(added(&helper_edit), [(EXPANSION_QUERY, 2), (MACRO_CODE_QUERY, 1)], "{message}");
+}
+
+/// A native macro indexing past its array, used once in `fifth`.
+const TRAPPING: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const lookup := fn(index: u64) -> u32 {
+    let values: u32[3] = .{ 1, 2, 3 };
+    return values[index];
+};
+
+const picked := fn($index: u64) -> meta.Code {
+    let value := lookup(index);
+    return quote {
+        $value
+    };
+};
+
+const fifth := fn() -> u32 {
+    return picked(5);
+};
+"#;
+
+/// A native macro looping without end, used once in `fifth`.
+const ENDLESS: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const spin := fn() -> meta.Code {
+    let mut turns: u64 = 0;
+    while turns < 1 limit none {
+        turns = turns * 1;
+    }
+    return quote {
+        0
+    };
+};
+
+const fifth := fn() -> u64 {
+    return spin();
+};
+"#;
+
+/// Opens `source`, asks a hover on `fifth` after it, and asserts one error published at `use_site`'s line, the macro
+/// compiled to native code once, which the macro host ran, the hover answered and the server exiting 0, which
+/// `Session::run` asserts; returns the error's message.
+fn one_error_and_the_server_answers_on(source: &str, use_site: &str, case: &str) -> String {
+    let mut session = opened(source);
+    let hover = session.at("textDocument/hover", SOURCE_URI, position(source, "fifth", 0, 0), json!({}));
+    let traced = traced_run(session, source);
+    let published = traced.transcript.diagnostics_last(SOURCE_URI);
+    assert_eq!(published.len(), 1, "{case} publishes one diagnostic: {published:?}");
+    assert_eq!(published[0]["severity"].as_u64(), Some(SEVERITY_ERROR), "{case}: the diagnostic is an error");
+    assert_eq!(range_start(&published[0]["range"]).0, position(source, use_site, 0, 0).0, "{case}: at the use");
+    let message = format!("{case}: the macro ran as native code, compiled once, never in the interpreter alone");
+    assert_eq!(traced.executions(MACRO_CODE_QUERY), 1, "{message}");
+    traced.transcript.result(hover);
+    published[0]["message"].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn r345_trapping_native_macro_in_the_language_server_is_a_diagnostic_and_it_answers_on() {
+    one_error_and_the_server_answers_on(TRAPPING, "picked(5)", "an out of bounds index in a native macro");
+}
+
+#[test]
+fn r345_endless_native_macro_in_the_language_server_is_a_diagnostic_and_it_answers_on() {
+    let message = one_error_and_the_server_answers_on(ENDLESS, "spin();", "an endless loop in a native macro");
+    let message = message.to_lowercase();
+    assert!(message.contains("step") && message.contains("budget"), "the error is the step budget's: {message}");
+}
+const ROOT: &str = inputs::PROJECT_ROOT;
+/// The server's job and the script's.
+const SESSION_THREADS: usize = 2;
+/// How long the client waits for one answer before it calls the server hung.
+const ANSWER_WAIT: Duration = Duration::from_secs(120);
+/// LSP's `CompletionItemKind.Field`.
+const COMPLETION_KIND_FIELD: u64 = 5;
+/// LSP's `DiagnosticSeverity.Error`.
+const NANOSECONDS_PER_MILLISECOND: u64 = 1_000_000;
+
+// ------------------------------------------------------------------------------------------------------- the session
+
+/// `inputs::project_platform` over `files` with `clock`, the session's: the real one where a test measures latency.
+fn platform_with(files: &[(String, Vec<u8>)], clock: Arc<dyn Clock>) -> Platform {
+    Platform { clock, ..inputs::project_platform(files) }
+}
+
+fn project(files: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
+    files.iter().map(|(path, text)| ((*path).to_owned(), text.as_bytes().to_vec())).collect()
+}
+
+fn uri(path: &str) -> String {
+    inputs::file_uri(path)
+}
+
+/// The client side of one session: requests answered in turn, every `publishDiagnostics` kept by its file and the
+/// document version it was computed for.
+struct Client {
+    connection: Connection,
+    clock: Arc<dyn Clock>,
+    next_id: i32,
+    /// When the last notification went out, which a diagnostics wait measures from.
+    notified_ns: u64,
+    published: Vec<Published>,
+}
+
+/// One `publishDiagnostics`: its file, the document version it names, `None` where it names none, and its diagnostics.
+struct Published {
+    file: String,
+    version: Option<u64>,
+    diagnostics: Vec<Value>,
+}
+
+impl Client {
+    fn receive(&mut self, waiting_for: &str) -> Message {
+        match self.connection.receiver.recv_timeout(ANSWER_WAIT) {
+            Ok(message) => message,
+            Err(error) => panic!("the server gave no {waiting_for}: {error}"),
+        }
+    }
+
+    fn keep(&mut self, notification: Notification) {
+        if notification.method == "textDocument/publishDiagnostics" {
+            let file = notification.params["uri"].as_str().unwrap_or_default().to_owned();
+            let version = notification.params["version"].as_u64();
+            let diagnostics = notification.params["diagnostics"].as_array().cloned().unwrap_or_default();
+            self.published.push(Published { file, version, diagnostics });
+        }
+    }
+
+    /// The request's result and the time from sending it to its answer.
+    fn request(&mut self, method: &str, params: Value) -> (Value, u64) {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        let started = self.clock.now_ns();
+        let request = Request::new(id.clone(), method.to_owned(), params);
+        self.connection.sender.send(Message::Request(request)).expect("the server's channel is open");
+        loop {
+            match self.receive(method) {
+                Message::Response(response) if response.id == id => {
+                    let elapsed = self.clock.now_ns() - started;
+                    match response.response_result {
+                        Ok(result) => return (result, elapsed),
+                        Err(error) => panic!("{method} failed: {} {}", error.code, error.message),
+                    }
+                }
+                Message::Notification(notification) => self.keep(notification),
+                Message::Request(_) | Message::Response(_) => {}
+            }
+        }
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.notified_ns = self.clock.now_ns();
+        let notification = Notification::new(method.to_owned(), params);
+        self.connection.sender.send(Message::Notification(notification)).expect("the server's channel is open");
+    }
+
+    fn open(&mut self, path: &str, text: &str) {
+        let document = json!({ "uri": uri(path), "languageId": "nya", "version": 1, "text": text });
+        self.notify("textDocument/didOpen", json!({ "textDocument": document }));
+    }
+
+    /// A whole-text change, the sync kind every client supports.
+    fn change(&mut self, path: &str, version: u64, text: &str) {
+        let document = json!({ "uri": uri(path), "version": version });
+        self.notify(
+            "textDocument/didChange",
+            json!({ "textDocument": document, "contentChanges": [{ "text": text }] }),
+        );
+    }
+
+    fn save(&mut self, path: &str) {
+        self.notify("textDocument/didSave", json!({ "textDocument": { "uri": uri(path) } }));
+    }
+
+    /// The diagnostics published for `path` at document `version` and the time since the last notification. Every
+    /// publish for `path` before it, one for an older version or a second one for this version, is dropped, so a
+    /// server publishing more than once per edit is timed to the publish the step waits for and never answers the
+    /// next step with a stale one.
+    fn diagnostics(&mut self, path: &str, version: u64) -> (Vec<Value>, u64) {
+        self.diagnostics_nth(path, version, 1)
+    }
+
+    /// The `nth` publish for `path` at `version`, counted from 1, as `diagnostics` takes the first.
+    fn diagnostics_nth(&mut self, path: &str, version: u64, nth: usize) -> (Vec<Value>, u64) {
+        let wanted = uri(path);
+        let mut seen = 0;
+        loop {
+            while let Some(index) = self.published.iter().position(|published| published.file == wanted) {
+                let published = self.published.remove(index);
+                if published.version == Some(version) {
+                    seen += 1;
+                    if seen == nth {
+                        return (published.diagnostics, self.clock.now_ns() - self.notified_ns);
+                    }
+                }
+            }
+            match self.receive("publishDiagnostics") {
+                Message::Notification(notification) => self.keep(notification),
+                Message::Request(_) | Message::Response(_) => {}
+            }
+        }
+    }
+
+    fn position(path: &str, line: usize, character: usize) -> Value {
+        json!({ "textDocument": { "uri": uri(path) }, "position": { "line": line, "character": character } })
+    }
+
+    fn hover(&mut self, path: &str, line: usize, character: usize) -> (Value, u64) {
+        self.request("textDocument/hover", Self::position(path, line, character))
+    }
+
+    /// The labels of the completion items of kind `Field`, sorted, and the answer's time.
+    fn completion_fields(&mut self, path: &str, line: usize, character: usize) -> (Vec<String>, u64) {
+        let (result, elapsed) = self.request("textDocument/completion", Self::position(path, line, character));
+        let items = result.get("items").unwrap_or(&result).as_array().cloned().unwrap_or_default();
+        let mut labels: Vec<String> = items
+            .iter()
+            .filter(|item| item["kind"].as_u64() == Some(COMPLETION_KIND_FIELD))
+            .filter_map(|item| item["label"].as_str().map(str::to_owned))
+            .collect();
+        labels.sort();
+        (labels, elapsed)
+    }
+}
+
+/// Runs `script` as the client of a server over `platform`, on two workers: the server's job and the script's. The
+/// session opens with `initialize` and closes with `shutdown` and `exit`, after which the server returns.
+fn session<Output, Script>(platform: &Platform, script: Script) -> Output
+where
+    Output: Send + 'static,
+    Script: FnOnce(&mut Client) -> Output + Send + 'static,
+{
+    let (server, client) = Connection::memory();
+    let server_platform = platform.clone();
+    let clock = platform.clock.clone();
+    let slot: Arc<Mutex<Option<Output>>> = Arc::default();
+    let job_slot = slot.clone();
+    ThreadExecutor::new(SESSION_THREADS).run(Box::new(move |spawner: &Spawner| {
+        spawner.spawn(Box::new(move |_: &Spawner| {
+            cli::language_server(server, &server_platform);
+        }));
+        let mut client = Client { connection: client, clock, next_id: 0, notified_ns: 0, published: Vec::new() };
+        let root = format!("file://{ROOT}");
+        let initialize = json!({
+            "processId": null,
+            "rootUri": root,
+            "workspaceFolders": [{ "uri": root, "name": "project" }],
+            "capabilities": {},
+        });
+        client.request("initialize", initialize);
+        client.notify("initialized", json!({}));
+        let output = script(&mut client);
+        client.request("shutdown", Value::Null);
+        client.notify("exit", Value::Null);
+        *job_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(output);
+    }));
+    let output = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    output.expect("the session's script ran to its end")
+}
+
+/// A diagnostic as both sides compare it: severity, message and 1-based line.
+fn server_diagnostic(diagnostic: &Value) -> (u64, String, u64) {
+    let severity = diagnostic["severity"].as_u64().unwrap_or(0);
+    let message = diagnostic["message"].as_str().unwrap_or_default().to_owned();
+    (severity, message, diagnostic["range"]["start"]["line"].as_u64().unwrap_or(u64::MAX) + 1)
+}
+
+/// `nya <words> -format json` on `platform`: the exit code and every JSON event.
+fn command_events(platform: &Platform, words: &[&str]) -> (u8, Vec<Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    let mut arguments: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+    arguments.extend(["-format".to_owned(), "json".to_owned()]);
+    let code = cli::run(&arguments, &platform);
+    let events =
+        String::from_utf8_lossy(&console.output()).lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+    (code, events)
+}
+
+/// One diagnostic of a command, by its primary span: the span's file, the severity, an error being 1 as in the
+/// protocol, the message, the 1-based line, and the whole event as JSON text, its notes included.
+type CommandDiagnostic = (String, u64, String, u64, String);
+
+/// `nya <words> -format json` on `platform`: the exit code and each diagnostic.
+fn command_diagnostics(platform: &Platform, words: &[&str]) -> (u8, Vec<CommandDiagnostic>) {
+    let (code, events) = command_events(platform, words);
+    let diagnostics = events
+        .iter()
+        .filter(|event| event["event"] == "diagnostic")
+        .map(|event| {
+            let spans = event["spans"].as_array().cloned().unwrap_or_default();
+            let span = spans.iter().find(|span| span["primary"] == true).cloned().unwrap_or_default();
+            let severity = if event["severity"] == "error" { SEVERITY_ERROR } else { 2 };
+            let path = span["file"].as_str().unwrap_or_default().to_owned();
+            let message = event["message"].as_str().unwrap_or_default().to_owned();
+            (path, severity, message, span["line"].as_u64().unwrap_or(0), event.to_string())
+        })
+        .collect();
+    (code, diagnostics)
+}
+
+/// The 99th percentile of `samples`, nearest rank.
+fn p99(samples: &mut [u64]) -> u64 {
+    samples.sort_unstable();
+    let rank = (samples.len() * 99).div_ceil(100).max(1);
+    samples[rank - 1]
+}
+
+// ------------------------------------------------------------------------------------------------- the 1M corpus
+
+const RECORD_LINE_OFFSET: usize = 2;
+const RECORD_COLUMN: usize = "    let doubled := record.".len();
+const DOUBLED_COLUMN: usize = "    let ".len();
+
+fn header_lines(unit: usize) -> usize {
+    inputs::unit_header(unit).lines().count()
+}
+
+/// The latencies of one seeded session over the corpus, in nanoseconds, per kind.
+#[derive(Default)]
+struct Latencies {
+    completion: Vec<u64>,
+    hover: Vec<u64>,
+    body_edit: Vec<u64>,
+    summary_edit: Vec<u64>,
+}
+
+const SESSION_SEED: Seed = Seed(0x0072_3331_3200);
+const SESSION_STEPS: usize = 400;
+const COMPLETION_HOVER_P99_MS: u64 = 50;
+const BODY_EDIT_P99_MS: u64 = 50;
+const SUMMARY_EDIT_P99_MS: u64 = 200;
+
+/// Completion and hover answer at a p99 under 50 ms, and the open file's diagnostics arrive at a p99 under 50 ms
+/// after a body edit and under 200 ms after a summary change, on the 1M-line corpus in a seeded session; every answer
+/// is the right one whatever the machine, and the times are held on the reference machine, R-312.
+#[test]
+fn r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus() {
+    let platform = platform_with(&inputs::corpus_files(false), Arc::new(RealClock::new()));
+    let path = format!("src/unit_{}.nl", inputs::OPEN_UNIT);
+    let latencies = session(&platform, move |client| {
+        let mut random = Random::from_seed(SESSION_SEED);
+        let mut extras = vec![0; inputs::CORPUS_FUNCTIONS];
+        let mut added: Vec<String> = Vec::new();
+        let header = header_lines(inputs::OPEN_UNIT);
+        let mut version = 1;
+        client.open(&path, &inputs::unit_text(inputs::OPEN_UNIT, &extras, &added));
+        assert_eq!(client.diagnostics(&path, 1).0, Vec::<Value>::new(), "the corpus checks clean");
+        let mut latencies = Latencies::default();
+        for step in 0..SESSION_STEPS {
+            let function = random.below(inputs::CORPUS_FUNCTIONS as u64) as usize;
+            let record_line = header + function * inputs::FUNCTION_LINES + RECORD_LINE_OFFSET;
+            match step % 4 {
+                0 => {
+                    let (fields, elapsed) = client.completion_fields(&path, record_line, RECORD_COLUMN);
+                    assert_eq!(fields, ["left", "right"], "completion after `record.` in step_{function}");
+                    latencies.completion.push(elapsed);
+                }
+                1 => {
+                    let (hover, elapsed) = client.hover(&path, record_line, DOUBLED_COLUMN);
+                    let contents = hover["contents"]["value"].as_str().unwrap_or_default();
+                    assert!(contents.contains("u64"), "hover on `doubled` in step_{function} gives {hover}");
+                    latencies.hover.push(elapsed);
+                }
+                2 => {
+                    extras[function] = random.below(1000) + 1;
+                    version += 1;
+                    client.change(&path, version, &inputs::unit_text(inputs::OPEN_UNIT, &extras, &added));
+                    let (diagnostics, elapsed) = client.diagnostics(&path, version);
+                    assert_eq!(diagnostics, Vec::<Value>::new(), "a body edit of step_{function} checks clean");
+                    latencies.body_edit.push(elapsed);
+                }
+                _ => {
+                    let count = added.len();
+                    added.push(format!("const added_{count} := fn() -> u64 {{\n    return {count};\n}};\n\n"));
+                    version += 1;
+                    client.change(&path, version, &inputs::unit_text(inputs::OPEN_UNIT, &extras, &added));
+                    let (diagnostics, elapsed) = client.diagnostics(&path, version);
+                    assert_eq!(diagnostics, Vec::<Value>::new(), "adding added_{count} checks clean");
+                    latencies.summary_edit.push(elapsed);
+                }
+            }
+        }
+        latencies
+    });
+    let Latencies { mut completion, mut hover, mut body_edit, mut summary_edit } = latencies;
+    assert_eq!(
+        [completion.len(), hover.len(), body_edit.len(), summary_edit.len()],
+        [SESSION_STEPS / 4; 4],
+        "every step was answered"
+    );
+    if !wall_time_clause_runs("r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus", &Platform::real()) {
+        return;
+    }
+    let milliseconds = |samples: &mut Vec<u64>| p99(samples) / NANOSECONDS_PER_MILLISECOND;
+    let completion_hover = [milliseconds(&mut completion), milliseconds(&mut hover)];
+    assert!(completion_hover.iter().all(|p99| *p99 < COMPLETION_HOVER_P99_MS), "p99 {completion_hover:?} ms");
+    let body = milliseconds(&mut body_edit);
+    assert!(body < BODY_EDIT_P99_MS, "diagnostics after a body edit at p99 {body} ms");
+    let summary = milliseconds(&mut summary_edit);
+    assert!(summary < SUMMARY_EDIT_P99_MS, "diagnostics after a summary change at p99 {summary} ms");
+}
+
+const SUBSCRIBED_EDITS: usize = 100;
+const SUBSCRIBED_EDIT_MS: u64 = 50;
+
+/// A body edit saved in the project of `benches/language_server_edit`, `inputs::corpus_files(true)`, whose `build.nl`
+/// subscribes to every declaration, publishes the open file's diagnostics under 50 ms, the loop rerunning for the one
+/// declaration that changed, R-312, R-260. The server publishes the edit's diagnostics once for the change and once
+/// more when the save's loop ends, changed or not, COMPILER_SPEC, The message loop (compiler side); the time runs from
+/// the save to that second publish of the edit's version.
+#[test]
+fn r312_body_edit_with_build_loop_subscribed_to_every_declaration_under_50_ms() {
+    let platform = platform_with(&inputs::corpus_files(true), Arc::new(RealClock::new()));
+    let path = format!("src/unit_{}.nl", inputs::OPEN_UNIT);
+    let mut elapsed = session(&platform, move |client| {
+        let mut random = Random::from_seed(SESSION_SEED);
+        let mut extras = vec![0; inputs::CORPUS_FUNCTIONS];
+        client.open(&path, &inputs::unit_text(inputs::OPEN_UNIT, &extras, &[]));
+        assert_eq!(client.diagnostics(&path, 1).0, Vec::<Value>::new(), "the subscribed corpus checks clean");
+        (0..SUBSCRIBED_EDITS)
+            .map(|edit| {
+                let function = random.below(inputs::CORPUS_FUNCTIONS as u64) as usize;
+                extras[function] = random.below(1000) + 1;
+                let version = edit as u64 + 2;
+                client.change(&path, version, &inputs::unit_text(inputs::OPEN_UNIT, &extras, &[]));
+                client.save(&path);
+                let (diagnostics, elapsed) = client.diagnostics_nth(&path, version, 2);
+                assert_eq!(diagnostics, Vec::<Value>::new(), "edit {edit} of step_{function} checks clean");
+                elapsed
+            })
+            .collect::<Vec<u64>>()
+    });
+    assert_eq!(elapsed.len(), SUBSCRIBED_EDITS, "every edit was answered");
+    if !wall_time_clause_runs(
+        "r312_body_edit_with_build_loop_subscribed_to_every_declaration_under_50_ms",
+        &Platform::real(),
+    ) {
+        return;
+    }
+    let slowest = p99(&mut elapsed) / NANOSECONDS_PER_MILLISECOND;
+    assert!(slowest < SUBSCRIBED_EDIT_MS, "diagnostics after a subscribed body edit at p99 {slowest} ms");
+}
+
+// ------------------------------------------------------------------------------------------- the macro host process
+
+/// Processes that start each child the server asks for as the real `nya` that `NYA_BIN` names, which `./ci` builds,
+/// record every start, and kill a child just before the `kill_at`th write to any child, counted from 1, as a crash
+/// would, COMPILER_SPEC, Failure modes, macro host death.
+struct HostProcesses {
+    nya: PathBuf,
+    kill_at: Option<u64>,
+    writes: Arc<AtomicU64>,
+    killed: Arc<AtomicU64>,
+    started: Mutex<Vec<PathBuf>>,
+}
+
+impl HostProcesses {
+    fn new(kill_at: Option<u64>) -> Self {
+        let nya = RealEnvironment::new().variable("NYA_BIN").expect("NYA_BIN names the nya that ./ci builds");
+        Self {
+            nya: PathBuf::from(nya),
+            kill_at,
+            writes: Arc::default(),
+            killed: Arc::default(),
+            started: Mutex::default(),
+        }
+    }
+
+    fn started(&self) -> Vec<PathBuf> {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn killed(&self) -> u64 {
+        self.killed.load(Ordering::SeqCst)
+    }
+}
+
+impl Processes for HostProcesses {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{}: the server runs no process to its end", command.program.display()),
+        ))
+    }
+
+    fn spawn(&self, command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner).push(command.program.clone());
+        let real = ProcessCommand {
+            program: self.nya.clone(),
+            arguments: command.arguments.clone(),
+            directory: command.directory.clone(),
+            environment: command.environment.clone(),
+        };
+        let child = RealProcesses::new().spawn(&real)?;
+        Ok(Box::new(KillingChild {
+            child,
+            kill_at: self.kill_at,
+            writes: self.writes.clone(),
+            killed: self.killed.clone(),
+        }))
+    }
+}
+
+struct KillingChild {
+    child: Box<dyn Child>,
+    kill_at: Option<u64>,
+    writes: Arc<AtomicU64>,
+    killed: Arc<AtomicU64>,
+}
+
+impl Child for KillingChild {
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let write = self.writes.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.kill_at == Some(write) {
+            self.child.kill()?;
+            self.killed.fetch_add(1, Ordering::SeqCst);
+        }
+        self.child.write_all(bytes)
+    }
+
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.child.read(buffer)
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.child.kill()
+    }
+}
+
+/// A platform over `files` whose processes are `processes`; the server starts the macro host from the platform's
+/// own executable path, which `processes` maps to `NYA_BIN`.
+fn platform_with_host(files: &[(&str, &str)], processes: Arc<HostProcesses>) -> Platform {
+    Platform { processes, ..platform_with(&project(files), Arc::new(RealClock::new())) }
+}
+
+/// The severity and 1-based line of each diagnostic, sorted.
+fn severity_lines(diagnostics: &[Value]) -> Vec<(u64, u64)> {
+    let mut lines: Vec<(u64, u64)> =
+        diagnostics.iter().map(server_diagnostic).map(|(severity, _, line)| (severity, line)).collect();
+    lines.sort_unstable();
+    lines
+}
+
+const NATIVE_MACROS: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const trapping := fn() -> meta.Code {
+    unreachable();
+};
+
+const looping := fn() -> meta.Code {
+    loop limit none {}
+};
+
+const forty_two := fn() -> meta.Code {
+    let value: u64 = 42;
+    return quote { $value };
+};
+
+const TRAPPED: u64 = trapping();
+const LOOPED: u64 = looping();
+const ANSWER: u64 = forty_two();
+
+const answer := fn() -> u64 {
+    return ANSWER;
+};
+"#;
+
+/// The 1-based lines of the two failing uses and of `answer`'s `return`.
+const TRAPPED_LINE: u64 = 18;
+const LOOPED_LINE: u64 = 19;
+const ANSWER_RETURN_LINE: usize = 23;
+
+/// A trapping and a looping native macro in `nya lsp` each give one error at its use, inside the one macro host the
+/// server started from its own executable, which survives both, and the server answers on: a hover after them, and the
+/// same two errors after an edit that adds a working use, R-081, R-274, R-345.
+#[test]
+fn r081_trapping_and_looping_native_macros_are_diagnostics_in_one_macro_host() {
+    let processes = Arc::new(HostProcesses::new(None));
+    let platform = platform_with_host(&[("src/main.nl", NATIVE_MACROS)], processes.clone());
+    let executable = platform.environment.executable_path().expect("the simulated executable path");
+    let (opened, hover, edited) = session(&platform, |client| {
+        client.open("src/main.nl", NATIVE_MACROS);
+        let (opened, _) = client.diagnostics("src/main.nl", 1);
+        let (hover, _) = client.hover("src/main.nl", ANSWER_RETURN_LINE - 1, "    return ".len());
+        let edited_text = format!("{NATIVE_MACROS}\nconst AGAIN: u64 = forty_two();\n");
+        client.change("src/main.nl", 2, &edited_text);
+        let (edited, _) = client.diagnostics("src/main.nl", 2);
+        (opened, hover, edited)
+    });
+    let expected = vec![(SEVERITY_ERROR, TRAPPED_LINE), (SEVERITY_ERROR, LOOPED_LINE)];
+    assert_eq!(severity_lines(&opened), expected, "one error at each failing use: {opened:?}");
+    let contents = hover["contents"]["value"].as_str().unwrap_or_default();
+    assert!(contents.contains("u64"), "the server answers a hover after them: {hover}");
+    assert_eq!(severity_lines(&edited), expected, "the same errors after the edit: {edited:?}");
+    assert_eq!(processes.started(), vec![executable], "one macro host, started from nya itself, never restarted");
+    assert_eq!(processes.killed(), 0);
+}
+
+const HOST_DEATH: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const forty_two := fn() -> meta.Code {
+    let value: u64 = 42;
+    return quote { $value };
+};
+
+const seven := fn() -> meta.Code {
+    let value: u64 = 7;
+    return quote { $value };
+};
+
+const FIRST: u64 = forty_two();
+const SECOND: u64 = seven();
+const THIRD: u64 = forty_two() + seven();
+
+const total := fn() -> u64 {
+    return FIRST + SECOND + THIRD;
+};
+"#;
+
+/// The 1-based lines of the three constants that use a macro, and the 1-based line of `total`'s `return`.
+const HOST_DEATH_USE_LINES: [u64; 3] = [15, 16, 17];
+const TOTAL_RETURN_LINE: usize = 20;
+/// The writes to the host a seed may kill it before, counted from 1.
+const HOST_DEATH_WRITES_MAX: u64 = 8;
+
+/// The macro host killed at a seeded write, as a crash would, gives one error at the use it was expanding, the
+/// server starts it once more and expands the other uses, and it answers a hover after; a seed whose write never
+/// comes, if the host takes fewer writes than it draws, kills nothing, gives no error and starts one host. Some seed
+/// kills, since the first write always comes; how many writes a session takes is the server's framing, so no count
+/// of unkilled seeds is asserted, R-081, COMPILER_SPEC, Failure modes, macro host death.
+#[test]
+fn r081_macro_host_killed_at_a_seeded_step_is_a_diagnostic_and_restarted() {
+    let test = SeededTest::new(
+        "lsp",
+        "language_server::r081_macro_host_killed_at_a_seeded_step_is_a_diagnostic_and_restarted",
+        100,
+    );
+    let kills = AtomicU64::new(0);
+    seeded_run(&test, |seed| {
+        let kill_at = Random::from_seed(seed).below(HOST_DEATH_WRITES_MAX) + 1;
+        let processes = Arc::new(HostProcesses::new(Some(kill_at)));
+        let platform = platform_with_host(&[("src/main.nl", HOST_DEATH)], processes.clone());
+        let executable = platform.environment.executable_path().map_err(|error| error.to_string())?;
+        let (opened, hover) = session(&platform, |client| {
+            client.open("src/main.nl", HOST_DEATH);
+            let (opened, _) = client.diagnostics("src/main.nl", 1);
+            let (hover, _) = client.hover("src/main.nl", TOTAL_RETURN_LINE - 1, "    return ".len());
+            (opened, hover)
+        });
+        if !hover["contents"]["value"].as_str().unwrap_or_default().contains("u64") {
+            return Err(format!("no hover after the host's death: {hover}"));
+        }
+        let lines = severity_lines(&opened);
+        let started = processes.started();
+        let one_error_at_a_use =
+            matches!(lines.as_slice(), [(SEVERITY_ERROR, line)] if HOST_DEATH_USE_LINES.contains(line));
+        match processes.killed() {
+            1 if one_error_at_a_use && started == vec![executable.clone(); 2] => {
+                kills.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            0 if lines.is_empty() && started == vec![executable.clone()] => Ok(()),
+            killed => Err(format!("killed {killed}: the diagnostics {opened:?} and the starts {started:?}")),
+        }
+    });
+    assert!(kills.load(Ordering::SeqCst) > 0, "some seed kills the host");
+}
+
+// --------------------------------------------------------------------------------- completion in a macro operand
+
+const MACRO_OPERAND: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Player := struct { health: u64; speed: u64; };
+
+const echoed := fn($value: meta.Code) -> meta.Code {
+    return quote { $value };
+};
+
+const health_of := fn(player: Player) -> u64 {
+    return echoed(player.health);
+};
+"#;
+
+/// The 0-based line of `return echoed(player.health);`.
+const OPERAND_LINE: usize = 11;
+
+/// Completion after `player.` inside a macro's operand offers exactly the operand's fields, through the expansion,
+/// R-255, R-272.
+#[test]
+fn r255_completion_inside_a_macro_operand_offers_the_operand_fields() {
+    let platform = platform_with(&project(&[("src/main.nl", MACRO_OPERAND)]), Arc::new(RealClock::new()));
+    let typing = MACRO_OPERAND.replace("echoed(player.health)", "echoed(player.)");
+    let (clean, fields) = session(&platform, move |client| {
+        client.open("src/main.nl", MACRO_OPERAND);
+        let (clean, _) = client.diagnostics("src/main.nl", 1);
+        client.change("src/main.nl", 2, &typing);
+        let (fields, _) = client.completion_fields("src/main.nl", OPERAND_LINE, "    return echoed(player.".len());
+        (clean, fields)
+    });
+    assert_eq!(clean, Vec::<Value>::new(), "the macro and its use check clean");
+    assert_eq!(fields, ["health", "speed"], "the operand's fields");
+}
+
+// ------------------------------------------------------------------------------- one budget cold, warm, in nya lsp
+
+/// `warm_up` memoizes per instance, so every call in `forever` after the first is a hit. Charged again on each hit,
+/// R-080, the budget runs out at a call of `warm_up`, the frames `forever` and `warm_up` on the stack; a hit charging
+/// nothing would leave `forever`'s loop alone to run it out, with no `warm_up` frame.
+const BUDGET: &str = r#"scope main;
+
+const warm_up := fn($count: u64) -> u64 {
+    let mut index: u64 = 0;
+    while index < count limit iterations 100_000 {
+        index = index + 1;
+    }
+    return index;
+};
+
+const forever := fn() -> u64 {
+    let mut total: u64 = 0;
+    loop limit none {
+        total = total + warm_up(1_000);
+    }
+};
+
+const STUCK: u64 = forever();
+"#;
+
+const STUCK_LINE: u64 = 18;
+const CACHE_DIRECTORY: &str = "/project/out/cache";
+
+/// A constant past the step budget fails at the same point cold, warm from `out/cache/` and in `nya lsp`: one error
+/// at `STUCK` whose call stack holds `forever` and `warm_up`, the memoized `warm_up` charged again on every hit, with
+/// the same message in all three, R-080, R-081.
+#[test]
+fn r080_budget_error_is_the_same_cold_warm_and_in_the_server() {
+    let platform = platform_with(&project(&[("main.nl", BUDGET)]), Arc::new(RealClock::new()));
+    let path = format!("{ROOT}/main.nl");
+    let (cold_code, cold) = command_diagnostics(&platform, &["check", &path]);
+    assert_eq!((cold_code, cold.len()), (1, 1), "cold: one budget error: {cold:?}");
+    assert_eq!((cold[0].1, cold[0].3), (SEVERITY_ERROR, STUCK_LINE), "cold: the error is at STUCK: {cold:?}");
+    for frame in ["forever", "warm_up"] {
+        assert!(cold[0].4.contains(frame), "cold: the call stack holds {frame}: {}", cold[0].4);
+    }
+    let cached = directory_files(platform.files.as_ref(), Path::new(CACHE_DIRECTORY)).unwrap_or_default();
+    assert!(!cached.is_empty(), "the cold run filled out/cache/, so the next run is warm");
+    let (warm_code, warm) = command_diagnostics(&platform, &["check", &path]);
+    assert_eq!((warm_code, &warm), (cold_code, &cold), "warm equals cold");
+    let served = session(&platform, |client| {
+        client.open("main.nl", BUDGET);
+        client.diagnostics("main.nl", 1).0
+    });
+    let served: Vec<(u64, String, u64)> = served.iter().map(server_diagnostic).collect();
+    assert_eq!(served, vec![(cold[0].1, cold[0].2.clone(), cold[0].3)], "the server equals the build");
+}
+
+// -------------------------------------------------------------------------- build.nl fixtures, server and build
+
+const SYSTEMS: &str = "scope systems;\n\nconst System := struct { phase: String; };\n";
+
+const CYCLE_MAIN: &str = r#"scope main;
+
+const meta := scope "std/meta";
+const systems := scope "src/systems";
+
+#systems.System.{ phase = "update" }
+const tick := fn() {};
+
+const registry := meta.scope_make(.{ ("tick", tick), ("count", meta.tagged_in(registry, systems.System).count) });
+
+const main := fn() {
+    registry.tick();
+};
+"#;
+
+const PLAIN_BUILD: &str = r#"scope build;
+
+const .{ build } := scope "std";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+};
+"#;
+
+const PLAIN_MAIN: &str = "scope main;\n\nconst main := fn() {};\n";
+
+const STALE_BUILD: &str = r#"scope build;
+
+const .{ build, meta } := scope "std";
+const systems := scope "src/systems";
+
+#systems.System.{ phase = "late" }
+const late_tick := fn() {};
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl", round_limit = 3 });
+    let mut checked_count: u64 = 0;
+    for message in build.messages(builder, game) {
+        switch message {
+            case .checked {
+                checked_count = checked_count + 1;
+                if checked_count == 1 {
+                    let known := meta.tagged(systems.System);
+                    build.add_scope(builder, "generated/first", meta.scope_make(.{ ("system_count", known.count) }));
+                } else if checked_count == 2 {
+                    build.add_scope(builder, "generated/late", meta.scope_make(.{ ("late_tick", late_tick) }));
+                }
+            }
+            case _ {}
+        }
+    }
+};
+"#;
+
+const FRAME_BUDGET: &str = r#"scope budget;
+
+const meta := scope "std/meta";
+
+const FrameBounded := struct { bytes_max: u64; };
+
+const FrameBounded.check := fn(bound: *FrameBounded, target: meta.Declaration) -> Slice(*meta.Diagnostic) {
+    if let .function(function) := target.value {
+        if function.frame_size_estimate > bound.bytes_max {
+            let message := f"a frame of {function.frame_size_estimate} bytes, over {bound.bytes_max}";
+            return meta.arena().copy(.{ meta.Diagnostic.error(target.span, message) });
+        }
+    }
+    return .{};
+};
+"#;
+
+const FRAME_MAIN: &str = r#"scope main;
+
+const budget := scope "src/budget";
+
+#budget.FrameBounded.{ bytes_max = 0 }
+const heavy := fn(value: u64) -> u64 {
+    let doubled := value * 2;
+    return doubled;
+};
+
+const main := fn() {
+    _ = heavy(1);
+};
+"#;
+
+/// One fixture: its files, the file whose diagnostics both sides report, the error's 1-based line, the texts its
+/// message names, and the 1-based line in that file of a further span the error carries, if any.
+struct LoopFixture {
+    name: &'static str,
+    files: &'static [(&'static str, &'static str)],
+    reported: &'static str,
+    line: u64,
+    named: &'static [&'static str],
+    span_line: Option<u64>,
+}
+
+/// The 1-based line of the stale fixture's reader, `let known := meta.tagged(systems.System);` in round 1.
+const STALE_READER_LINE: u64 = 17;
+
+const LOOP_FIXTURES: &[LoopFixture] = &[
+    LoopFixture {
+        name: "a cycle through a constructed tagged scope",
+        files: &[("build.nl", PLAIN_BUILD), ("src/main.nl", CYCLE_MAIN), ("src/systems.nl", SYSTEMS)],
+        reported: "src/main.nl",
+        line: 9,
+        named: &["registry"],
+        span_line: None,
+    },
+    LoopFixture {
+        name: "the stale tagged-set error",
+        files: &[("build.nl", STALE_BUILD), ("src/main.nl", PLAIN_MAIN), ("src/systems.nl", SYSTEMS)],
+        reported: "build.nl",
+        line: 20,
+        named: &["System", "generated/late"],
+        span_line: Some(STALE_READER_LINE),
+    },
+    LoopFixture {
+        name: "a frame size check",
+        files: &[("build.nl", PLAIN_BUILD), ("src/main.nl", FRAME_MAIN), ("src/budget.nl", FRAME_BUDGET)],
+        reported: "src/main.nl",
+        line: 6,
+        named: &["over 0"],
+        span_line: None,
+    },
+];
+
+/// Each `build.nl` fixture gives one error, at the same line with the same message, in `nya build` and in `nya lsp`
+/// after a save's loop: a cycle through a constructed tagged scope, R-175, R-243, a scope added after its tag's set was
+/// read, R-260, the error naming the tag and the scope and carrying a span at the reader, the round-1 `meta.tagged`
+/// read, and a tag check on `meta.Function.frame_size_estimate`, R-160, R-081. The server's diagnostics are the publish
+/// after the save's loop, the second at version 1, COMPILER_SPEC, The message loop (compiler side).
+#[test]
+fn r260_build_loop_fixtures_alike_in_build_and_server() {
+    for fixture in LOOP_FIXTURES {
+        let platform = platform_with(&project(fixture.files), Arc::new(RealClock::new()));
+        let (code, built) = command_diagnostics(&platform, &["build", ROOT]);
+        assert_eq!((code, built.len()), (1, 1), "{}: nya build gives one error: {built:?}", fixture.name);
+        let (path, severity, message, line, _) = built[0].clone();
+        assert_eq!(
+            (path, severity, line),
+            (format!("{ROOT}/{}", fixture.reported), SEVERITY_ERROR, fixture.line),
+            "{}: where nya build reports it",
+            fixture.name
+        );
+        for text in fixture.named {
+            assert!(message.contains(text), "{}: the message names `{text}`: {message}", fixture.name);
+        }
+        let event: Value = serde_json::from_str(&built[0].4).expect("the event is JSON");
+        let further: Vec<(String, u64)> = event["spans"]
+            .as_array()
+            .map(|spans| {
+                spans
+                    .iter()
+                    .filter(|span| span["primary"] != true)
+                    .map(|span| {
+                        let file = span["file"].as_str().unwrap_or_default().to_owned();
+                        (file, span["line"].as_u64().unwrap_or(0))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reported_file = format!("{ROOT}/{}", fixture.reported);
+        let expected: Vec<(String, u64)> =
+            fixture.span_line.map(|line| (reported_file.clone(), line)).into_iter().collect();
+        assert_eq!(further, expected, "{}: the further spans of the error", fixture.name);
+        let reported = fixture.reported;
+        let opened = fixture.files.iter().find(|(file, _)| *file == reported).map(|(_, text)| *text).unwrap_or("");
+        let served = session(&platform, move |client| {
+            client.open(reported, opened);
+            client.save(reported);
+            client.diagnostics_nth(reported, 1, 2).0
+        });
+        let served: Vec<(u64, String, u64)> = served.iter().map(server_diagnostic).collect();
+        assert_eq!(served, vec![(severity, message, line)], "{}: the server equals the build", fixture.name);
+    }
+}
+
+// ------------------------------------------------------------------------------------- type constructor identity
+
+/// The arguments the generator draws, each with its canonical key: a float by its bits, so `0.0` and `-0.0` differ, a
+/// string and a slice by content, R-289, R-311.
+const FLOAT_ARGUMENTS: &[(&str, &str)] =
+    &[("0.0", "f0"), ("-0.0", "f-0"), ("0.5", "f0.5"), ("1.5e3", "f1500"), ("1500.0", "f1500"), ("-2.25", "f-2.25")];
+const STRING_ARGUMENTS: &[(&str, &str)] = &[("\"\"", "s"), ("\"a\"", "sa"), ("\"ab\"", "sab"), ("\"\\u{61}\"", "sa")];
+/// Array contents; two arrays of one content give one slice key.
+const SLICE_CONTENTS: &[&str] = &["1, 2", "2, 1", "1, 2, 3"];
+const IDENTITY_USES: usize = 4;
+const IDENTITY_ARRAYS: usize = 3;
+
+/// One generated program: its declarations after the scope line, and per use its block's index and canonical key.
+struct IdentityProgram {
+    blocks: Vec<String>,
+    uses: Vec<(usize, String)>,
+}
+
+fn identity_program(random: &mut Random) -> IdentityProgram {
+    let mut blocks = vec![
+        "const Filter := struct(cutoff: f64) { gain: f64; };\n".to_owned(),
+        "const Named := struct(label: String) { count: u64; };\n".to_owned(),
+        "const Table := struct(weights: Slice(*u64)) { total: u64; };\n".to_owned(),
+        "const unrelated := fn() -> u64 {\n    return 1;\n};\n".to_owned(),
+    ];
+    let arrays: Vec<usize> = (0..IDENTITY_ARRAYS).map(|_| random.below(SLICE_CONTENTS.len() as u64) as usize).collect();
+    for (index, content) in arrays.iter().enumerate() {
+        blocks.push(format!(
+            "const WEIGHTS_{index}: u64[{}] = .{{ {} }};\n",
+            SLICE_CONTENTS[*content].split(", ").count(),
+            SLICE_CONTENTS[*content]
+        ));
+    }
+    let mut uses = Vec::new();
+    for use_index in 0..IDENTITY_USES {
+        let (type_text, key) = match random.below(3) {
+            0 => {
+                let (text, key) = FLOAT_ARGUMENTS[random.below(FLOAT_ARGUMENTS.len() as u64) as usize];
+                (format!("Filter({text})"), format!("Filter {key}"))
+            }
+            1 => {
+                let (text, key) = STRING_ARGUMENTS[random.below(STRING_ARGUMENTS.len() as u64) as usize];
+                (format!("Named({text})"), format!("Named {key}"))
+            }
+            _ => {
+                let array = random.below(IDENTITY_ARRAYS as u64) as usize;
+                (format!("Table(WEIGHTS_{array}[..])"), format!("Table {}", SLICE_CONTENTS[arrays[array]]))
+            }
+        };
+        uses.push((blocks.len(), key));
+        blocks.push(format!("const use_{use_index} := fn(value: {type_text}) -> u64 {{\n    return 0;\n}};\n"));
+    }
+    IdentityProgram { blocks, uses }
+}
+
+/// The source of `blocks` in `order`, and the 1-based line each block starts at.
+fn identity_source(blocks: &[String], order: &[usize]) -> (String, Vec<u64>) {
+    let mut source = "scope main;\n\n".to_owned();
+    let mut lines = vec![0; blocks.len()];
+    let mut line = 3;
+    for index in order {
+        lines[*index] = line;
+        source.push_str(&blocks[*index]);
+        source.push('\n');
+        line += blocks[*index].lines().count() as u64 + 1;
+    }
+    (source, lines)
+}
+
+const IDENTITY_SOURCE_PATH: &str = "/project/main.nl";
+const IDENTITY_FILE: &str = "main.nl";
+
+/// The 0-based column of use `use_index`'s parameter `value`.
+fn identity_column(use_index: usize) -> usize {
+    format!("const use_{use_index} := fn(").len()
+}
+
+/// The stable symbol a cold `nya query type` gives each use's parameter `value`.
+fn identity_symbols(source: &str, lines: &[u64], uses: &[(usize, String)]) -> Result<Vec<String>, String> {
+    let platform = inputs::project_platform(&project(&[(IDENTITY_FILE, source)]));
+    uses.iter()
+        .enumerate()
+        .map(|(use_index, (block, _))| {
+            let at = format!("{IDENTITY_SOURCE_PATH}:{}:{}", lines[*block], identity_column(use_index) + 1);
+            let (code, events) = command_events(&platform, &["query", "type", "-at", &at]);
+            let symbol = events.iter().find_map(|event| event["type"].as_str().map(str::to_owned));
+            match (code, symbol) {
+                (0, Some(symbol)) => Ok(symbol),
+                (code, _) => Err(format!("query type -at {at} exited {code} with {events:?}")),
+            }
+        })
+        .collect()
+}
+
+/// The hover text of each use's parameter `value` in a running session.
+fn identity_hovers(client: &mut Client, lines: &[u64], uses: &[(usize, String)]) -> Vec<String> {
+    uses.iter()
+        .enumerate()
+        .map(|(use_index, (block, _))| {
+            let line = lines[*block] as usize - 1;
+            let (hover, _) = client.hover(IDENTITY_FILE, line, identity_column(use_index));
+            hover["contents"]["value"].as_str().unwrap_or_default().to_owned()
+        })
+        .collect()
+}
+
+/// Type constructor calls over float, string and slice arguments keep their identity: equal canonical arguments give
+/// one type and different ones two, `0.0` and `-0.0` among them, and every use's type is the same after the
+/// metamorphic declaration shuffle, cold, and after an edit elsewhere, both cold and applied incrementally to the
+/// warm database of one `nya lsp` session, on 10k seeds, R-071, R-311.
+#[test]
+fn r071_type_identity_unchanged_by_the_shuffle_and_an_edit_elsewhere() {
+    let test = SeededTest::new(
+        "lsp",
+        "language_server::r071_type_identity_unchanged_by_the_shuffle_and_an_edit_elsewhere",
+        10_000,
+    );
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let program = identity_program(&mut random);
+        let written: Vec<usize> = (0..program.blocks.len()).collect();
+        let (source, lines) = identity_source(&program.blocks, &written);
+        let symbols = identity_symbols(&source, &lines, &program.uses)?;
+        for (first, (_, first_key)) in program.uses.iter().enumerate() {
+            for (second, (_, second_key)) in program.uses.iter().enumerate() {
+                if (first_key == second_key) != (symbols[first] == symbols[second]) {
+                    return Err(format!(
+                        "{first_key} and {second_key} give {} and {}",
+                        symbols[first], symbols[second]
+                    ));
+                }
+            }
+        }
+        let mut shuffled = written.clone();
+        for index in (1..shuffled.len()).rev() {
+            shuffled.swap(index, random.below(index as u64 + 1) as usize);
+        }
+        let (shuffled_source, shuffled_lines) = identity_source(&program.blocks, &shuffled);
+        if identity_symbols(&shuffled_source, &shuffled_lines, &program.uses)? != symbols {
+            return Err(format!("the shuffle {shuffled:?} changed a type"));
+        }
+        let mut edited = program.blocks.clone();
+        edited[3] = format!("const unrelated := fn() -> u64 {{\n    return {};\n}};\n", random.below(1000) + 2);
+        edited.push("const added := fn() -> f64 {\n    return 0.5;\n};\n".to_owned());
+        let order: Vec<usize> = (0..edited.len()).collect();
+        let (edited_source, edited_lines) = identity_source(&edited, &order);
+        if identity_symbols(&edited_source, &edited_lines, &program.uses)? != symbols {
+            return Err("an edit elsewhere changed a type, cold".to_owned());
+        }
+        let platform = inputs::project_platform(&project(&[(IDENTITY_FILE, &source)]));
+        let uses = program.uses.clone();
+        let (before, after) = session(&platform, move |client| {
+            client.open(IDENTITY_FILE, &source);
+            client.diagnostics(IDENTITY_FILE, 1);
+            let before = identity_hovers(client, &lines, &uses);
+            client.change(IDENTITY_FILE, 2, &edited_source);
+            client.diagnostics(IDENTITY_FILE, 2);
+            (before, identity_hovers(client, &edited_lines, &uses))
+        });
+        if before.iter().any(String::is_empty) || before != after {
+            return Err(format!("the incremental edit changed a type: {before:?} then {after:?}"));
+        }
+        Ok(())
+    });
+}
+
+// ------------------------------------------------------------------------------------------------- git imports
+
+const ENGINE_URL: &str = "https://example.com/someone/engine";
+const ENGINE_REPOSITORY: &str = "example.com/someone/engine";
+const ENGINE_SOURCE: &str = "scope engine;\n\npub const value := fn() -> u64 {\n    return 1;\n};\n";
+const ROOT_IMPORTING_ENGINE: &str = "scope main;\n\nconst engine := scope \"example.com/someone/engine@v1.0.0/engine\";\n\nconst main := fn() {\n    _ = engine.value();\n};\n";
+/// The root's import line, 0-based as the protocol counts.
+const ENGINE_IMPORT_LINE: u64 = 2;
+
+/// `nya lsp` never fetches: with the engine missing under `vendor/`, the opened root gets one diagnostic at the import
+/// naming the repository, whose one fix offers `nya build`, and the remote, which serves the tag, sees no fetch,
+/// R-286, R-081.
+#[test]
+fn r286_the_language_server_never_fetches_and_offers_nya_build_at_the_import() {
+    let remote = Arc::new(SimulatedGitRemote::new(Seed(0), GitFaults::NONE));
+    let engine = GitEntry::File { bytes: ENGINE_SOURCE.as_bytes().to_vec(), executable: false };
+    let commit = remote.commit_add(ENGINE_URL, vec![(b"engine.nl".to_vec(), engine)]);
+    remote.tag_set(ENGINE_URL, "v1.0.0", commit);
+    let files = project(&[("main.nl", ROOT_IMPORTING_ENGINE), (".git/HEAD", "ref: refs/heads/master\n")]);
+    let platform = Platform { git: remote.clone(), ..platform_with(&files, Arc::new(RealClock::new())) };
+    let (published, actions) = session(&platform, |client| {
+        client.open("main.nl", ROOT_IMPORTING_ENGINE);
+        let mut published = client.diagnostics("main.nl", 1).0;
+        while published.is_empty() {
+            published = client.diagnostics("main.nl", 1).0;
+        }
+        let context = json!({ "diagnostics": published.clone() });
+        let range = published[0]["range"].clone();
+        let params = json!({ "textDocument": { "uri": uri("main.nl") }, "range": range, "context": context });
+        let (actions, _) = client.request("textDocument/codeAction", params);
+        (published, actions)
+    });
+    assert_eq!(published.len(), 1, "one diagnostic for the missing repository: {published:?}");
+    assert_eq!(published[0]["range"]["start"]["line"].as_u64(), Some(ENGINE_IMPORT_LINE), "at the import");
+    let message = published[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains(ENGINE_REPOSITORY), "the diagnostic names the repository: {message}");
+    let offered: Vec<&Value> = actions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|action| action["title"].as_str().is_some_and(|title| title.contains("nya build")))
+        .collect();
+    assert_eq!(offered.len(), 1, "one fix offers nya build: {actions}");
+    assert_eq!(remote.fetches(), Vec::new(), "the server fetched nothing");
+    let vendored = platform.files.read_dir(Path::new("/project/vendor")).unwrap_or_default();
+    assert_eq!(vendored, Vec::<std::path::PathBuf>::new(), "nothing is cloned under vendor/");
+}
+// ------------------------------------------------------------------------------------------------------- platforms
+
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names, and `files`.
+fn platform_with_files(files: &[(&str, &str)]) -> Platform {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let platform = Platform { environment: Arc::new(environment), ..platform };
+    directory_copy(
+        &RealFileSystem::new(),
+        Path::new(STD_SOURCE_DIRECTORY),
+        platform.files.as_ref(),
+        Path::new(STD_PATH),
+    )
+    .expect("std/ copies onto the simulated file system");
+    for (path, text) in files {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    platform
+}
+
+/// The real environment of a project in `directory`, with the checkout's `std/` as `NYA_STD`.
+struct ProjectEnvironment {
+    directory: PathBuf,
+    std: String,
+}
+
+impl Environment for ProjectEnvironment {
+    fn arguments(&self) -> io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        if name == "NYA_STD" { Some(self.std.clone()) } else { RealEnvironment::new().variable(name) }
+    }
+
+    fn thread_count(&self) -> usize {
+        RealEnvironment::new().thread_count()
+    }
+
+    fn current_directory(&self) -> io::Result<PathBuf> {
+        Ok(self.directory.clone())
+    }
+
+    fn executable_path(&self) -> io::Result<PathBuf> {
+        RealEnvironment::new().executable_path()
+    }
+
+    fn temporary_directory(&self) -> PathBuf {
+        RealEnvironment::new().temporary_directory()
+    }
+}
+
+/// The checkout's `std/` as an absolute path.
+fn checkout_std() -> String {
+    let checkout = RealEnvironment::new().current_directory().expect("the test runs in the checkout");
+    checkout.join(STD_SOURCE_DIRECTORY).to_string_lossy().into_owned()
+}
+
+/// A directory of its own under the target's temporary directory, removed when dropped.
+struct ScratchDirectory {
+    path: PathBuf,
+}
+
+impl ScratchDirectory {
+    fn new(name: &str) -> Self {
+        let scratch = Self { path: Path::new(env!("CARGO_TARGET_TMPDIR")).join(name) };
+        scratch.remove();
+        scratch
+    }
+
+    /// The real platform, its current directory this one.
+    fn platform(&self) -> Platform {
+        let environment = ProjectEnvironment { directory: self.path.clone(), std: checkout_std() };
+        Platform { environment: Arc::new(environment), ..Platform::real() }
+    }
+
+    fn remove(&self) {
+        let removed = Platform::real().processes.run(&ProcessCommand {
+            program: "rm".into(),
+            arguments: vec!["-rf".to_owned(), self.path.to_string_lossy().into_owned()],
+            directory: None,
+            environment: Vec::new(),
+        });
+        assert!(removed.is_ok_and(|output| output.code == Some(0)), "{} is removed", self.path.display());
+    }
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let _removed = Platform::real().processes.run(&ProcessCommand {
+            program: "rm".into(),
+            arguments: vec!["-rf".to_owned(), self.path.to_string_lossy().into_owned()],
+            directory: None,
+            environment: Vec::new(),
+        });
+    }
+}
+
+/// Every value `value` holds, depth first.
+fn values_in(value: &Value) -> Vec<&Value> {
+    let mut pending = vec![value];
+    let mut found = Vec::new();
+    while let Some(value) = pending.pop() {
+        found.push(value);
+        match value {
+            Value::Object(fields) => pending.extend(fields.values()),
+            Value::Array(items) => pending.extend(items),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Every value held under a key containing `needle` anywhere in `value`.
+fn keyed<'value>(value: &'value Value, needle: &str) -> Vec<&'value Value> {
+    values_in(value)
+        .into_iter()
+        .filter_map(Value::as_object)
+        .flat_map(|fields| fields.iter().filter(|(key, _)| key.contains(needle)).map(|(_, held)| held))
+        .collect()
+}
+
+/// Whether `text` holds `token` as a word of its own, never as digits inside a longer word such as `u64`.
+fn holds_token(text: &str, token: &str) -> bool {
+    text.split(|character: char| !(character.is_ascii_alphanumeric() || character == '_')).any(|word| word == token)
+}
+
+/// Every file under `directory` of `files`, its subdirectories included, an entry that does not read listed as one.
+fn files_under(files: &dyn FileSystem, directory: &Path) -> Vec<PathBuf> {
+    let mut pending = vec![directory.to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for path in files.read_dir(&directory).unwrap_or_default() {
+            if files.read(&path).is_ok() { found.push(path) } else { pending.push(path) }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The files a session added to `files`, given every file it held before, but those under the server's own
+/// `out/database/` and `out/cache/`, R-351, R-017.
+fn files_added_but_the_servers(files: &dyn FileSystem, before: &[PathBuf]) -> Vec<PathBuf> {
+    files_under(files, Path::new("/"))
+        .into_iter()
+        .filter(|path| !before.contains(path))
+        .filter(|path| !path.starts_with("/project/out/database") && !path.starts_with("/project/out/cache"))
+        .collect()
+}
+
+/// Every string `value` holds, joined by newlines.
+fn text_of(value: &Value) -> String {
+    values_in(value).into_iter().filter_map(Value::as_str).collect::<Vec<&str>>().join("\n")
+}
+
+// --------------------------------------------------------------------------------------------- in-process sessions
+
+fn initialize_params(root_uri: &str) -> Value {
+    json!({
+        "processId": null,
+        "rootUri": root_uri,
+        "workspaceFolders": [{ "uri": root_uri, "name": "project" }],
+        "capabilities": {},
+    })
+}
+
+fn open_params(uri: &str, text: &str) -> Value {
+    json!({ "textDocument": { "uri": uri, "languageId": "nya", "version": 1, "text": text } })
+}
+
+fn change_params(uri: &str, version: i32, text: &str) -> Value {
+    json!({ "textDocument": { "uri": uri, "version": version }, "contentChanges": [{ "text": text }] })
+}
+
+fn at_params(uri: &str, position: (u32, u32)) -> Value {
+    json!({ "textDocument": { "uri": uri }, "position": position_json(position) })
+}
+
+/// A scripted client: `initialize` and `initialized` first, then what the test adds, then `shutdown` and `exit`.
+struct RootedSession {
+    messages: Vec<Message>,
+    next_id: i32,
+}
+
+impl RootedSession {
+    fn start(root_uri: &str) -> Self {
+        let mut session = Self { messages: Vec::new(), next_id: 0 };
+        session.request("initialize", initialize_params(root_uri));
+        session.notify("initialized", json!({}));
+        session
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.messages.push(Message::Notification(Notification { method: method.to_owned(), params }));
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> i32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.messages.push(Message::Request(Request { id: id.into(), method: method.to_owned(), params }));
+        id
+    }
+
+    /// Runs `cli::language_server` over the queued script to `exit` and reads back everything it sent.
+    fn run(mut self, platform: &Platform) -> Transcript {
+        self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        let (server, client) = Connection::memory();
+        for message in self.messages {
+            client.sender.send(message).expect("the server's end is open while the script is queued");
+        }
+        let Connection { sender, receiver } = client;
+        drop(sender);
+        let exit_code = cli::language_server(server, platform);
+        let mut responses = BTreeMap::new();
+        let mut notifications = Vec::new();
+        for message in receiver.try_iter() {
+            match message {
+                Message::Response(response) => {
+                    let id: i32 = response.id.to_string().parse().expect("the client's ids are numbers");
+                    responses.insert(id, serde_json::to_value(&response).expect("a response serializes"));
+                }
+                Message::Notification(notification) => {
+                    notifications.push(serde_json::to_value(&notification).expect("a notification serializes"));
+                }
+                Message::Request(_) => {}
+            }
+        }
+        assert_eq!(exit_code, EXIT_SUCCESS, "the server exits 0 after shutdown and exit, R-337");
+        Transcript { responses, notifications }
+    }
+}
+
+/// How long a live client waits for one message: a guard against a server that never answers, never a pace.
+const PUBLISHING_WAIT: Duration = Duration::from_secs(120);
+
+/// A client of `cli::language_server` while it runs.
+struct PublishingClient {
+    connection: Connection,
+    next_id: i32,
+    /// The diagnostics published per URI, newest last.
+    published: BTreeMap<String, Vec<Value>>,
+}
+
+impl PublishingClient {
+    fn notify(&self, method: &str, params: Value) {
+        let message = Message::Notification(Notification { method: method.to_owned(), params });
+        self.connection.sender.send(message).expect("the server reads while it runs");
+    }
+
+    fn receive(&mut self) -> Message {
+        let message = match self.connection.receiver.recv_timeout(PUBLISHING_WAIT) {
+            Ok(message) => message,
+            Err(error) => panic!("the server sends on: {error}"),
+        };
+        if let Message::Notification(notification) = &message
+            && notification.method == "textDocument/publishDiagnostics"
+        {
+            let uri = notification.params["uri"].as_str().expect("a publish names its URI").to_owned();
+            self.published.entry(uri).or_default().push(notification.params.clone());
+        }
+        message
+    }
+
+    /// Sends a request and waits for its answer's result.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let message = Message::Request(Request { id: id.into(), method: method.to_owned(), params });
+        self.connection.sender.send(message).expect("the server reads while it runs");
+        loop {
+            if let Message::Response(response) = self.receive()
+                && response.id == id.into()
+            {
+                let response = serde_json::to_value(&response).expect("a response serializes");
+                assert!(response.get("error").is_none(), "`{method}` failed: {response}");
+                return response["result"].clone();
+            }
+        }
+    }
+
+    /// Waits for the next diagnostics published for `uri` and returns them.
+    fn diagnostics_next(&mut self, uri: &str) -> Vec<Value> {
+        let seen = self.published.get(uri).map_or(0, Vec::len);
+        while self.published.get(uri).map_or(0, Vec::len) == seen {
+            self.receive();
+        }
+        let published = &self.published[uri][seen];
+        published["diagnostics"].as_array().expect("published diagnostics are an array").clone()
+    }
+}
+
+/// Runs `cli::language_server` on `platform` as one job and `client` as another, on two workers, so the server serves
+/// while `client` runs; `initialize` comes before `client`, `shutdown` and `exit` after it.
+fn rooted_live_session<Answer: Send + 'static>(
+    platform: &Platform,
+    root_uri: &str,
+    client: impl FnOnce(&mut PublishingClient) -> Answer + Send + 'static,
+) -> Answer {
+    let (server, connection) = Connection::memory();
+    let exit_code = Arc::new(Mutex::new(None));
+    let answer = Arc::new(Mutex::new(None));
+    let (server_platform, server_exit, client_answer) = (platform.clone(), exit_code.clone(), answer.clone());
+    let root_uri = root_uri.to_owned();
+    ThreadExecutor::new(2).run(Box::new(move |spawner| {
+        spawner.spawn(Box::new(move |_| {
+            let code = cli::language_server(server, &server_platform);
+            *server_exit.lock().expect("the exit code's lock") = Some(code);
+        }));
+        let mut live = PublishingClient { connection, next_id: 0, published: BTreeMap::new() };
+        live.request("initialize", initialize_params(&root_uri));
+        live.notify("initialized", json!({}));
+        let result = client(&mut live);
+        live.request("shutdown", Value::Null);
+        live.notify("exit", Value::Null);
+        *client_answer.lock().expect("the answer's lock") = Some(result);
+    }));
+    let code = exit_code.lock().expect("the exit code's lock").take();
+    assert_eq!(code, Some(EXIT_SUCCESS), "the server exits 0 after shutdown and exit, R-337");
+    answer.lock().expect("the answer's lock").take().expect("the client ran to its end")
+}
+
+// ------------------------------------------------------------------------------------------------------------ R-081
+
+const IMPORT_URI: &str = "file:///project/main.nl";
+/// A file importing a git package `vendor/` does not hold.
+const IMPORT_SOURCE: &str = "scope main;
+
+const engine := scope \"github.com/someone/engine@v1.0.0\";
+
+pub const speed := fn() -> u64 {
+    return engine.SPEED;
+};
+";
+
+/// Processes that run nothing and record every command asked of them, by its program and arguments.
+#[derive(Default)]
+struct RecordedProcesses {
+    commands: Mutex<Vec<String>>,
+}
+
+impl Processes for RecordedProcesses {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        let line = format!("{} {}", command.program.display(), command.arguments.join(" "));
+        self.commands.lock().expect("the record's lock").push(line);
+        Err(io::Error::other("the test's processes run nothing"))
+    }
+}
+
+/// A git repository's smallest metadata, so `/project` is one and R-286 would fetch its import under `vendor/` as a
+/// submodule rather than into the per-user cache.
+const GIT_FILES: [(&str, &str); 2] = [
+    ("/project/.git/HEAD", "ref: refs/heads/master\n"),
+    ("/project/.git/config", "[core]\n\trepositoryformatversion = 0\n\tbare = false\n"),
+];
+
+#[test]
+fn r081_server_never_fetches_and_reports_a_missing_vendor_repository() {
+    let processes = Arc::new(RecordedProcesses::default());
+    let [head, config] = GIT_FILES;
+    let platform = platform_with_files(&[("/project/main.nl", IMPORT_SOURCE), head, config]);
+    let platform = Platform { processes: processes.clone(), ..platform };
+    let before = files_under(platform.files.as_ref(), Path::new("/"));
+    let mut session = RootedSession::start(ROOT_URI);
+    session.notify("textDocument/didOpen", open_params(IMPORT_URI, IMPORT_SOURCE));
+    let transcript = session.run(&platform);
+    let diagnostics = transcript.diagnostics_last(IMPORT_URI);
+    let errors: Vec<&Value> =
+        diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == SEVERITY_ERROR).collect();
+    assert_eq!(errors.len(), 1, "one error, at the import: {diagnostics:?}");
+    let import_line = position(IMPORT_SOURCE, "scope \"github.com", 0, 0).0;
+    assert_eq!(errors[0]["range"]["start"]["line"], import_line, "the error stands at the import: {errors:?}");
+    assert!(text_of(errors[0]).contains("nya build"), "the diagnostic offers `nya build`, R-286: {errors:?}");
+    assert!(!platform.files.exists(Path::new("/project/vendor")), "the server cloned nothing into vendor/");
+    let added = files_added_but_the_servers(platform.files.as_ref(), &before);
+    assert_eq!(added, Vec::<PathBuf>::new(), "the server fetched nothing, into vendor/ or a per-user cache, R-286");
+    let modules = platform.files.read(Path::new("/project/.gitmodules"));
+    assert!(modules.is_err(), "the server added no submodule to the repository");
+    let started = processes.commands.lock().expect("the record's lock").clone();
+    assert_eq!(started, Vec::<String>::new(), "the server starts no process, no git clone or fetch");
+}
+
+const BUILD_URI: &str = "file:///project/build.nl";
+const MAIN_URI: &str = "file:///project/src/main.nl";
+/// A `build.nl` adding an executable and a request with an effect, a copy of a file into `dist/`.
+const BUILD_SOURCE: &str = "//! build.nl
+scope build;
+
+const .{ build } := scope \"std\";
+
+const main := fn(builder: *mut build.Builder) {
+    build.add_executable(builder, .{ name = \"ledger\", root = \"src/main.nl\" });
+    build.copy_file(builder, \"src/main.nl\", \"dist/main.nl\");
+};
+";
+/// A program whose output shows the value its build gave `AREA`.
+const MAIN_SOURCE: &str = "scope main;
+
+const io := scope \"std/io\";
+
+pub const square := fn(value: u64) -> u64 {
+    return value * value;
+};
+
+pub const AREA: u64 = square(7);
+
+pub const main := fn() {
+    if AREA == 49 {
+        io.print_line(\"forty-nine\");
+    } else {
+        io.print_line(\"another\");
+    }
+};
+";
+/// What `MAIN_SOURCE` prints when its build evaluated `AREA` to 49.
+const MAIN_OUTPUT: &str = "forty-nine\n";
+
+#[test]
+fn r081_server_values_constants_as_the_build_and_carries_out_no_builder_request() {
+    let platform = platform_with_files(&[("/project/build.nl", BUILD_SOURCE), ("/project/src/main.nl", MAIN_SOURCE)]);
+    let before = files_under(platform.files.as_ref(), Path::new("/"));
+    let mut session = RootedSession::start(ROOT_URI);
+    session.notify("textDocument/didOpen", open_params(BUILD_URI, BUILD_SOURCE));
+    session.notify("textDocument/didOpen", open_params(MAIN_URI, MAIN_SOURCE));
+    let hover = session.request("textDocument/hover", at_params(MAIN_URI, position(MAIN_SOURCE, "AREA:", 0, 0)));
+    let transcript = session.run(&platform);
+    assert_eq!(transcript.diagnostics_last(BUILD_URI), Vec::<Value>::new(), "build.nl checks in the server");
+    assert_eq!(transcript.diagnostics_last(MAIN_URI), Vec::<Value>::new(), "src/main.nl checks in the server");
+    let shown = text_of(transcript.result(hover));
+    assert!(holds_token(&shown, "49"), "the server evaluates AREA to square(7): {shown}");
+    let added = files_added_but_the_servers(platform.files.as_ref(), &before);
+    assert_eq!(added, Vec::<PathBuf>::new(), "the server carries out no add_executable and no copy_file");
+    let executables = files_under(platform.files.as_ref(), Path::new("/"))
+        .into_iter()
+        .filter(|path| path.file_stem().is_some_and(|stem| stem == "ledger"))
+        .collect::<Vec<PathBuf>>();
+    assert_eq!(executables, Vec::<PathBuf>::new(), "no `ledger` executable is written anywhere");
+
+    let scratch = ScratchDirectory::new("lsp_build_value");
+    let real = scratch.platform();
+    for (path, text) in [("build.nl", BUILD_SOURCE), ("src/main.nl", MAIN_SOURCE)] {
+        real.files.write(&scratch.path.join(path), text.as_bytes()).expect("the project is written");
+    }
+    let (code, events) = cli_events(&real, &["run", &scratch.path.to_string_lossy()]);
+    assert_eq!(code, EXIT_SUCCESS, "nya run builds and runs the project: {events:?}");
+    let outputs: Vec<&Value> = events.iter().filter(|event| event["event"] == "output").collect();
+    assert_eq!(outputs.len(), 1, "one output event: {events:?}");
+    assert_eq!(outputs[0]["text"], MAIN_OUTPUT, "the build evaluated AREA to the editor's 49");
+    assert!(real.files.exists(&scratch.path.join("dist/main.nl")), "the build carries out the copy the server did not");
+}
+
+const TARGET_URI: &str = "file:///project/long_share.nl";
+/// A constant that divides by zero only where `c_long` is 4 bytes, on Windows, and is 12 elsewhere, a number the source
+/// does not hold.
+const TARGET_SOURCE: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+pub const LONG_SHARE: u64 = 48 / (meta.size_of(c_long) - 4);
+";
+
+#[test]
+fn r081_server_checks_one_active_target() {
+    let platform = platform_with_files(&[("/project/long_share.nl", TARGET_SOURCE)]);
+    let mut session = RootedSession::start(ROOT_URI);
+    session.notify("textDocument/didOpen", open_params(TARGET_URI, TARGET_SOURCE));
+    let hover =
+        session.request("textDocument/hover", at_params(TARGET_URI, position(TARGET_SOURCE, "LONG_SHARE", 0, 0)));
+    let transcript = session.run(&platform);
+    assert_eq!(
+        transcript.diagnostics_last(TARGET_URI),
+        Vec::<Value>::new(),
+        "the server checks the host's target alone, where c_long is 8 bytes"
+    );
+    let shown = text_of(transcript.result(hover));
+    assert!(holds_token(&shown, "12"), "LONG_SHARE is 48 / 4 on the host: {shown}");
+}
+
+const EDITED_PATH: &str = "/project/edited.nl";
+const EDITED_URI: &str = "file:///project/edited.nl";
+/// The declarations a seeded edit sequence rewrites: each slot one declaration by its name, with its variants, one of
+/// each an error.
+const EDIT_SLOTS: &[(&str, &[&str])] = &[
+    ("base", &["pub const base: u64 = 3;", "pub const base: u32 = 3;", "pub const base: u64 = true;"]),
+    (
+        "grow",
+        &[
+            "pub const grow := fn(value: u64) -> u64 {\n    return value + base;\n};",
+            "pub const grow := fn(value: u64) -> u64 {\n    return value * 2;\n};",
+            "pub const grow := fn(value: u64) -> u64 {\n    return value + missing;\n};",
+        ],
+    ),
+    ("LIMIT", &["pub const LIMIT: u64 = grow(4);", "pub const LIMIT: u64 = 10;", "pub const LIMIT: b8 = grow(4);"]),
+];
+/// Edits per seed of the generated test.
+const EDIT_STEPS: usize = 12;
+
+/// The file whose slot `index` holds its variant `chosen[index]`.
+fn edited_text(chosen: &[usize]) -> String {
+    let declarations: Vec<&str> =
+        EDIT_SLOTS.iter().zip(chosen).map(|((_, variants), variant)| variants[*variant]).collect();
+    format!("scope main;\n\n{}\n", declarations.join("\n\n"))
+}
+
+/// A diagnostic as both sides report it: its 1-based line, whether it is an error, and its message.
+type Reported = (u64, bool, String);
+
+fn reported_by_server(diagnostic: &Value) -> Reported {
+    let line = diagnostic["range"]["start"]["line"].as_u64().expect("a range starts at a line") + 1;
+    let message = diagnostic["message"].as_str().expect("a diagnostic has a message").to_owned();
+    (line, diagnostic["severity"] == SEVERITY_ERROR, message)
+}
+
+/// The span of a `nya check` diagnostic marked `primary`, R-336.
+fn span_primary(diagnostic: &Value) -> &Value {
+    let spans = diagnostic["spans"].as_array().expect("a diagnostic carries its spans");
+    let primary: Vec<&Value> = spans.iter().filter(|span| span["primary"] == true).collect();
+    assert_eq!(primary.len(), 1, "one span is primary: {diagnostic}");
+    primary[0]
+}
+
+fn reported_by_check(diagnostic: &Value) -> Reported {
+    let line = span_primary(diagnostic)["line"].as_u64().expect("a diagnostic's primary span has a line");
+    let message = diagnostic["message"].as_str().expect("a diagnostic has a message").to_owned();
+    (line, diagnostic["severity"] == "error", message)
+}
+
+#[test]
+fn r081_server_equals_check_after_seeded_edits() {
+    let test = SeededTest::new("lsp", "language_server::r081_server_equals_check_after_seeded_edits", 16);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut chosen = vec![0; EDIT_SLOTS.len()];
+        let opened = edited_text(&chosen);
+        let platform = platform_with_files(&[(EDITED_PATH, &opened)]);
+        let mut session = RootedSession::start(ROOT_URI);
+        session.notify("textDocument/didOpen", open_params(EDITED_URI, &opened));
+        for step in 0..EDIT_STEPS {
+            let slot = usize::try_from(random.below(EDIT_SLOTS.len() as u64)).expect("a slot fits usize");
+            let variant = usize::try_from(random.below(EDIT_SLOTS[slot].1.len() as u64)).expect("fits usize");
+            chosen[slot] = variant;
+            let version = i32::try_from(step).expect("a step fits i32") + 2;
+            session.notify("textDocument/didChange", change_params(EDITED_URI, version, &edited_text(&chosen)));
+        }
+        let last = edited_text(&chosen);
+        let hovers: Vec<(&str, i32)> = EDIT_SLOTS
+            .iter()
+            .map(|(name, _)| {
+                let at = position(&last, &format!("pub const {name}"), 0, "pub const ".len());
+                (*name, session.request("textDocument/hover", at_params(EDITED_URI, at)))
+            })
+            .collect();
+        let transcript = session.run(&platform);
+        let mut served: Vec<Reported> =
+            transcript.diagnostics_last(EDITED_URI).iter().map(reported_by_server).collect();
+        served.sort();
+
+        platform.files.write(Path::new(EDITED_PATH), last.as_bytes()).expect("the last revision is saved");
+        let (_, events) = cli_events(&platform, &["check", EDITED_PATH]);
+        let mut checked: Vec<Reported> =
+            events.iter().filter(|event| event["event"] == "diagnostic").map(reported_by_check).collect();
+        checked.sort();
+        assert_eq!(served, checked, "the server's diagnostics are nya check's for {chosen:?}");
+
+        for (name, hover) in hovers {
+            let (line, column) = position(&last, &format!("pub const {name}"), 0, "pub const ".len());
+            let at = format!("{EDITED_PATH}:{}:{}", line + 1, column + 1);
+            let (_, events) = cli_events(&platform, &["query", "type", "-at", &at]);
+            let answer: Vec<Value> = events
+                .into_iter()
+                .filter(|event| event["event"] != "diagnostic" && event["event"] != "summary")
+                .collect();
+            let types: Vec<&str> =
+                answer.iter().flat_map(|event| keyed(event, "type")).filter_map(Value::as_str).collect();
+            assert!(!types.is_empty(), "nya query type answers for {name}: {answer:?}");
+            let shown = text_of(transcript.result(hover));
+            assert!(shown.contains(types[0]), "the server's type of {name} is the build's `{}`: {shown}", types[0]);
+        }
+        Ok(())
+    });
+}
+
+const HEAVY_PATH: &str = "/project/heavy.nl";
+const HEAVY_URI: &str = "file:///project/heavy.nl";
+/// A constant whose interpreted loop runs 20 million times, a function beside it, and the value it ends at,
+/// the sum of `turn % 7` for every `turn` under 20 million, which the source does not hold. R-080 names a step budget
+/// per top level evaluation but no number, so this assumes one above the loop's some 10^8 steps, TODO.md, Questions.
+const HEAVY_SOURCE: &str = "scope main;
+
+pub const heavy := fn() -> u64 {
+    let mut total: u64 = 0;
+    let mut turn: u64 = 0;
+    while turn < 20000000 limit none {
+        total += turn % 7;
+        turn += 1;
+    }
+    return total;
+};
+
+pub const HEAVY: u64 = heavy();
+
+pub const light := fn() -> u64 {
+    return 7;
+};
+";
+/// `HEAVY_SOURCE` after an edit to `light`'s body, the next revision.
+const HEAVY_EDITED_SOURCE: &str = "scope main;
+
+pub const heavy := fn() -> u64 {
+    let mut total: u64 = 0;
+    let mut turn: u64 = 0;
+    while turn < 20000000 limit none {
+        total += turn % 7;
+        turn += 1;
+    }
+    return total;
+};
+
+pub const HEAVY: u64 = heavy();
+
+pub const light := fn() -> u64 {
+    return 8;
+};
+";
+const HEAVY_VALUE: &str = "59999997";
+/// How many times light's hover fits in a fresh evaluation of HEAVY at least: a server that evaluated HEAVY before
+/// answering would take about as long as the evaluation.
+const HOVER_FITS_IN_HEAVY: u64 = 10;
+
+#[test]
+fn r081_heavy_constant_never_blocks_a_request_and_a_cancelled_result_is_never_memoized() {
+    let platform = platform_with_files(&[(HEAVY_PATH, HEAVY_SOURCE)]);
+    let clock = Arc::new(RealClock::new());
+    let session_clock = clock.clone();
+    let (light_shown, light_ns, heavy_shown, published) = rooted_live_session(&platform, ROOT_URI, move |client| {
+        let mut light_shown = Vec::new();
+        let mut light_ns = Vec::new();
+        let mut hover_light = |client: &mut PublishingClient, source: &str| {
+            let light_at = position(source, "light", 0, 0);
+            let started = session_clock.now_ns();
+            light_shown.push(text_of(&client.request("textDocument/hover", at_params(HEAVY_URI, light_at))));
+            light_ns.push(session_clock.now_ns() - started);
+        };
+        client.notify("textDocument/didOpen", open_params(HEAVY_URI, HEAVY_SOURCE));
+        hover_light(client, HEAVY_SOURCE);
+        client.notify("textDocument/didChange", change_params(HEAVY_URI, 2, HEAVY_EDITED_SOURCE));
+        hover_light(client, HEAVY_EDITED_SOURCE);
+        let heavy_at = position(HEAVY_EDITED_SOURCE, "HEAVY:", 0, 0);
+        let heavy_shown = text_of(&client.request("textDocument/hover", at_params(HEAVY_URI, heavy_at)));
+        let published = client.published.get(HEAVY_URI).cloned().unwrap_or_default();
+        (light_shown, light_ns, heavy_shown, published)
+    });
+    for shown in &light_shown {
+        assert!(shown.contains("u64"), "the hover answers light's type: {shown}");
+    }
+    let cancelled: Vec<&Value> = published
+        .iter()
+        .flat_map(|params| params["diagnostics"].as_array().into_iter().flatten())
+        .filter(|diagnostic| text_of(diagnostic).to_lowercase().contains("cancel"))
+        .collect();
+    assert_eq!(cancelled, Vec::<&Value>::new(), "a cancelled evaluation is never a diagnostic");
+
+    let fresh_platform = platform_with_files(&[(HEAVY_PATH, HEAVY_EDITED_SOURCE)]);
+    let started = clock.now_ns();
+    let (code, events) = cli_events(&fresh_platform, &["eval", "HEAVY", "-in", HEAVY_PATH]);
+    let heavy_ns = clock.now_ns() - started;
+    assert_eq!(code, EXIT_SUCCESS, "a fresh evaluation of HEAVY ends: {events:?}");
+    let [opened_ns, edited_ns] = light_ns[..] else { panic!("light was hovered twice: {light_ns:?}") };
+    assert!(
+        opened_ns.saturating_mul(HOVER_FITS_IN_HEAVY) < heavy_ns,
+        "light's hover after the open, {opened_ns} ns, never waits for HEAVY's evaluation, {heavy_ns} ns fresh"
+    );
+    assert!(
+        edited_ns.saturating_mul(HOVER_FITS_IN_HEAVY) < heavy_ns,
+        "light's hover after the edit, {edited_ns} ns, never waits for the cancelled evaluation, {heavy_ns} ns fresh"
+    );
+    let fresh = values_in(&Value::Array(events)).into_iter().any(|value| {
+        value.as_u64().is_some_and(|number| number.to_string() == HEAVY_VALUE) || value.as_str() == Some(HEAVY_VALUE)
+    });
+    assert!(fresh, "nya eval gives HEAVY's value {HEAVY_VALUE}");
+    assert!(
+        holds_token(&heavy_shown, HEAVY_VALUE),
+        "the next revision evaluates HEAVY again to the fresh value, never a cancelled memo: {heavy_shown}"
+    );
+}
+
+// ------------------------------------------------------------------------------------------------------- R-312, R-351
+
+/// The exit code of a program `nya check` reports errors in.
+const EXIT_PROGRAM: u8 = 1;
+
+/// A probe declaration of `base_type` whose value adds `addend`: an edit that changes a body or a summary.
+fn probe_text(base_type: &str, addend: u64) -> String {
+    format!(
+        "\npub const probe_base: {base_type} = 1;\n\npub const probe_value := fn() -> {base_type} {{\n    return probe_base + {addend};\n}};\n"
+    )
+}
+
+/// The corpus's line count where the wall-time clauses run, R-312, and elsewhere.
+const CORPUS_LINES_REFERENCE: u64 = 1_000_000;
+const CORPUS_LINES_SMALL: u64 = 20_000;
+const ATTACHED_CHECK_MS: u64 = 200;
+/// R-014's frontend budget: lines per second per core.
+const FRONTEND_LINES_PER_S: u64 = 1_000_000;
+
+/// `nya develop corpus -lines <lines> -seed 1` in `platform`'s current directory: the corpus directory and the first
+/// file under it.
+fn corpus_develop(platform: &Platform, lines: u64) -> (PathBuf, PathBuf) {
+    let lines_text = lines.to_string();
+    let (code, events) = cli_events(platform, &["develop", "corpus", "-lines", &lines_text, "-seed", "1"]);
+    assert_eq!(code, EXIT_SUCCESS, "the corpus is written: {events:?}");
+    let directory = platform.environment.current_directory().expect("the platform has a current directory");
+    let corpus = directory.join("out").join("corpus");
+    let mut pending = vec![corpus.clone()];
+    let mut files = Vec::new();
+    while let Some(directory) = pending.pop() {
+        for path in platform.files.read_dir(&directory).expect("the corpus lists") {
+            if path.extension().is_some_and(|extension| extension == "nl") {
+                files.push(path);
+            } else {
+                pending.push(path);
+            }
+        }
+    }
+    files.sort();
+    let first = files.into_iter().next().expect("the corpus holds a file");
+    (corpus, first)
+}
+
+/// Nanoseconds in `ms` milliseconds.
+const fn ms_ns(ms: u64) -> u64 {
+    ms * 1_000_000
+}
+
+const ATTACH_SOURCE: &str = "scope main;
+
+pub const total := fn(count: u64) -> u64 {
+    return count + 1;
+};
+";
+/// `ATTACH_SOURCE` after a body edit that adds a `b8` to a `u64`.
+const ATTACH_EDITED_SOURCE: &str = "scope main;
+
+pub const total := fn(count: u64) -> u64 {
+    return count + true;
+};
+";
+
+/// The diagnostics of a `nya check` run's events and its summary.
+fn check_outcome(events: &[Value]) -> (Vec<Value>, Value) {
+    let diagnostics = events.iter().filter(|event| event["event"] == "diagnostic").cloned().collect();
+    let summary = events.last().expect("a check writes its summary").clone();
+    assert_eq!((summary["event"].as_str(), summary["command"].as_str()), (Some("summary"), Some("check")));
+    (diagnostics, summary)
+}
+
+/// Where `nya lsp` publishes its database for a project at `/project`, R-351.
+const DATABASE_PATH: &str = "/project/out/database";
+
+#[test]
+fn r351_check_attaches_to_a_running_server_and_says_so() {
+    let platform = platform_with_files(&[("/project/main.nl", ATTACH_SOURCE)]);
+    let check_platform = platform.clone();
+    let attached = rooted_live_session(&platform, ROOT_URI, move |client| {
+        client.notify("textDocument/didOpen", open_params(IMPORT_URI, ATTACH_SOURCE));
+        let first = client.diagnostics_next(IMPORT_URI);
+        assert_eq!(first, Vec::<Value>::new(), "the file checks in the server: {first:?}");
+        let published = check_platform.files.read_dir(Path::new(DATABASE_PATH)).unwrap_or_default();
+        check_platform.files.write(Path::new("/project/main.nl"), ATTACH_EDITED_SOURCE.as_bytes()).expect("saved");
+        (published, cli_events(&check_platform, &["check", "/project/main.nl"]))
+    });
+    let (published, (code, events)) = attached;
+    assert!(!published.is_empty(), "the running server publishes its database under {DATABASE_PATH}, R-351");
+    let (diagnostics, summary) = check_outcome(&events);
+    assert_eq!(code, EXIT_PROGRAM, "the saved body edit is an error: {events:?}");
+    assert_eq!(database_modes(&summary), vec!["attached"], "nya check attached to the server's database: {summary}");
+    let edited_line = u64::from(position(ATTACH_EDITED_SOURCE, "count + true", 0, 0).0) + 1;
+    assert_eq!(diagnostics.len(), 1, "one error: {diagnostics:?}");
+    assert_eq!(span_primary(&diagnostics[0])["line"], edited_line, "the error stands at the edit: {diagnostics:?}");
+
+    let (code, events) = cli_events(&platform, &["check", "/project/main.nl"]);
+    let (cold_diagnostics, cold_summary) = check_outcome(&events);
+    assert_eq!(code, EXIT_PROGRAM);
+    assert_eq!(database_modes(&cold_summary), vec!["cold"], "without a server nya check runs cold: {cold_summary}");
+    assert_eq!(cold_diagnostics, diagnostics, "attached and cold report the same diagnostics");
+    assert!(cold_summary["time_ms"].is_u64(), "the cold summary carries its time, R-336: {cold_summary}");
+    let budgets = keyed(&cold_summary, "budget");
+    assert!(
+        budgets
+            .iter()
+            .any(|budget| values_in(budget).into_iter().any(|value| value.as_u64() == Some(FRONTEND_LINES_PER_S))),
+        "cold, nya check reports its time against R-014's frontend budget of {FRONTEND_LINES_PER_S} lines/s: {cold_summary}"
+    );
+}
+
+/// The mode in octal and the file type `stat` gives `path`.
+fn stat_mode_and_type(path: &Path) -> (String, String) {
+    let output = Platform::real()
+        .processes
+        .run(&ProcessCommand {
+            program: "stat".into(),
+            arguments: vec!["-c".to_owned(), "%a %F".to_owned(), path.to_string_lossy().into_owned()],
+            directory: None,
+            environment: Vec::new(),
+        })
+        .expect("stat runs");
+    assert_eq!(output.code, Some(0), "stat reads {}", path.display());
+    let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let (mode, kind) = line.split_once(' ').unwrap_or_else(|| panic!("stat prints `<mode> <type>`: {line}"));
+    (mode.to_owned(), kind.to_owned())
+}
+
+#[test]
+fn r351_database_socket_is_owner_only_and_a_wrong_token_runs_check_cold() {
+    let scratch = ScratchDirectory::new("lsp_database_owner_only");
+    let platform = scratch.platform();
+    let file = scratch.path.join("main.nl");
+    platform.files.write(&file, ATTACH_SOURCE.as_bytes()).expect("the project is written");
+    let uri = format!("file://{}", file.display());
+    let root = format!("file://{}", scratch.path.display());
+    let (check_platform, check_file, database) = (platform.clone(), file.clone(), scratch.path.join("out/database"));
+    let (published, (code, events)) = rooted_live_session(&platform, &root, move |client| {
+        client.notify("textDocument/didOpen", open_params(&uri, ATTACH_SOURCE));
+        let first = client.diagnostics_next(&uri);
+        assert_eq!(first, Vec::<Value>::new(), "the file checks in the server: {first:?}");
+        let published: Vec<(PathBuf, String, String)> = check_platform
+            .files
+            .read_dir(&database)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| {
+                let (mode, kind) = stat_mode_and_type(&path);
+                (path, mode, kind)
+            })
+            .collect();
+        for (path, _, kind) in &published {
+            if kind == "regular file" {
+                let token = check_platform.files.read(path).expect("the token reads");
+                let wrong: Vec<u8> = token.iter().map(|byte| byte ^ 1).collect();
+                check_platform.files.write(path, &wrong).expect("the token is overwritten in place");
+            }
+        }
+        check_platform.files.write(&check_file, ATTACH_EDITED_SOURCE.as_bytes()).expect("saved");
+        (published, cli_events(&check_platform, &["check", &check_file.to_string_lossy()]))
+    });
+    let sockets = published.iter().filter(|(_, _, kind)| kind == "socket").count();
+    let tokens = published.iter().filter(|(_, _, kind)| kind == "regular file").count();
+    assert_eq!(sockets, 1, "out/database holds the database's one socket, R-351: {published:?}");
+    assert!(tokens > 0, "the token is a file beside the socket, R-353: {published:?}");
+    for (path, mode, _) in &published {
+        assert_eq!(mode, "600", "{} is owner-only, mode 0600, R-353", path.display());
+    }
+    let (diagnostics, summary) = check_outcome(&events);
+    assert_eq!(code, EXIT_PROGRAM, "the saved body edit is an error: {events:?}");
+    assert_eq!(
+        database_modes(&summary),
+        vec!["cold"],
+        "the server refuses a connection presenting another token, so nya check runs cold and says so: {summary}"
+    );
+    assert_eq!(diagnostics.len(), 1, "cold, nya check reports the edit's one error: {diagnostics:?}");
+}
+
+#[test]
+fn r351_attached_check_reports_a_body_edit_under_200_ms_on_the_corpus() {
+    let name = "r351_attached_check_reports_a_body_edit_under_200_ms_on_the_corpus";
+    let reference = harness::sim::wall_time_clause_runs(name, &Platform::real());
+    let scratch = ScratchDirectory::new("lsp_attached_check");
+    let platform = scratch.platform();
+    let (corpus, file) = corpus_develop(&platform, if reference { CORPUS_LINES_REFERENCE } else { CORPUS_LINES_SMALL });
+    let original = String::from_utf8(platform.files.read(&file).expect("the corpus file reads")).expect("UTF-8");
+    let opened = format!("{original}{}", probe_text("u64", 1));
+    let edited = format!("{original}{}", probe_text("u64", 1).replace("probe_base + 1", "probe_base + true"));
+    platform.files.write(&file, opened.as_bytes()).expect("the probe is written");
+    let uri = format!("file://{}", file.display());
+    let root = format!("file://{}", corpus.display());
+    let (check_platform, check_file, corpus_text) =
+        (platform.clone(), file.clone(), corpus.to_string_lossy().into_owned());
+    let clock = platform.clock.clone();
+    let (elapsed_ns, events) = rooted_live_session(&platform, &root, move |client| {
+        client.notify("textDocument/didOpen", open_params(&uri, &opened));
+        let first = client.diagnostics_next(&uri);
+        assert_eq!(first, Vec::<Value>::new(), "the corpus file with its probe checks: {first:?}");
+        check_platform.files.write(&check_file, edited.as_bytes()).expect("the body edit is saved");
+        let started = clock.now_ns();
+        let (_, events) = cli_events(&check_platform, &["check", &corpus_text]);
+        (clock.now_ns() - started, events)
+    });
+    let (diagnostics, summary) = check_outcome(&events);
+    assert_eq!(database_modes(&summary), vec!["attached"], "nya check attached to the server's database: {summary}");
+    let errors: Vec<&Value> = diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == "error").collect();
+    assert_eq!(errors.len(), 1, "the body edit's one error: {diagnostics:?}");
+    if reference {
+        assert!(
+            elapsed_ns < ms_ns(ATTACHED_CHECK_MS),
+            "attached, nya check reports a body edit under {ATTACHED_CHECK_MS} ms from its start, R-351"
+        );
+    }
 }

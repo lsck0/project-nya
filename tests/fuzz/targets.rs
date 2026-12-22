@@ -441,3 +441,48 @@ fn r289_canonical_encoding_target_holds_on_seeded_inputs() {
     };
     target_seeded(&test, fuzz::targets::canonical_encoding);
 }
+
+/// The longest input a seed of the memo identity test draws.
+const MEMO_INPUT_LENGTH_MAX: u64 = 256;
+
+#[test]
+fn r071_memo_on_off_and_evicted_give_equal_identities_constants_and_diagnostics() {
+    let test = SeededTest::new(
+        "fuzz",
+        "targets::r071_memo_on_off_and_evicted_give_equal_identities_constants_and_diagnostics",
+        10_000,
+    );
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let length = random.below(MEMO_INPUT_LENGTH_MAX + 1);
+        let bytes: Vec<u8> = (0..length).map(|_| random.next_u64().to_le_bytes()[0]).collect();
+        catch_unwind(|| fuzz::targets::memo_identity(&bytes)).map_err(|_| format!("input {bytes:?}"))
+    });
+}
+
+/// The input of a seeded target run: the seed's 8 bytes, little endian, as the generator's seed, then
+/// `SEEDED_INPUT_TAIL` bytes drawn from it for the target's own choices.
+const SEEDED_INPUT_TAIL: usize = 24;
+
+fn seeded_target_input(seed: Seed) -> Vec<u8> {
+    let mut random = Random::from_seed(seed);
+    let mut input = seed.0.to_le_bytes().to_vec();
+    input.extend((0..SEEDED_INPUT_TAIL).map(|_| random.next_u64() as u8));
+    input
+}
+
+/// Runs `target` over the inputs of `test`'s seeds; a target's panic fails the seed with its replay line.
+fn target_seeded_input(test: &SeededTest, target: fn(&[u8])) {
+    seeded_run(test, |seed| {
+        target(&seeded_target_input(seed));
+        Ok(())
+    });
+}
+
+/// Native and interpreted macros and hot ordinary compile time functions return the same tree and value over
+/// generated inputs and random helper edits, R-274, R-345.
+#[test]
+fn r274_macro_native_equals_the_interpreter_under_helper_edits() {
+    let test = SeededTest::new("fuzz", "targets::r274_macro_native_equals_the_interpreter_under_helper_edits", 1_000);
+    target_seeded_input(&test, fuzz::targets::macro_native);
+}

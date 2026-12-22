@@ -8,7 +8,7 @@ use harness::log::Level;
 use harness::sim::{
     Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random, Seed,
     SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate,
-    directory_copy, files_remove, seeded_run, seeds_pick, splitmix64_next, wall_time_clause_runs,
+    directory_copy, directory_files, files_remove, seeded_run, seeds_pick, splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -164,6 +164,19 @@ fn directory_copy_copies_every_file_under_the_directory() {
     assert_eq!(to.read(Path::new("/t/a/y/z.nl")).expect("z reads"), b"z");
     assert!(!to.exists(Path::new("/t/c.nl")), "a file outside the directory is not copied");
     let missing = directory_copy(&from, Path::new("/r"), &to, Path::new("/t")).map_err(|error| error.kind());
+    assert_eq!(missing, Err(io::ErrorKind::NotFound));
+}
+
+#[test]
+fn directory_files_lists_every_file_under_the_directory_depth_first() {
+    let files = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    for (path, bytes) in [("/p/b.nl", b"b" as &[u8]), ("/p/a/x.nl", b"x"), ("/p/a/y/z.nl", b"z"), ("/q/c.nl", b"c")] {
+        files.write(Path::new(path), bytes).expect("the write succeeds");
+    }
+    let listed = directory_files(&files, Path::new("/p")).expect("/p lists");
+    let expected: Vec<PathBuf> = ["/p/a/x.nl", "/p/a/y/z.nl", "/p/b.nl"].iter().map(PathBuf::from).collect();
+    assert_eq!(listed, expected);
+    let missing = directory_files(&files, Path::new("/r")).map_err(|error| error.kind());
     assert_eq!(missing, Err(io::ErrorKind::NotFound));
 }
 

@@ -89,6 +89,31 @@ pub fn language_server(_connection: lsp_server::Connection, _platform: &Platform
     harness::not_supported("P2")
 }
 
+/// One `nya lsp` server's state over the project `platform` holds, stepped one message at a time on the calling
+/// thread, so `benches/inputs.rs`'s `language_server_edit` counts an edit and never the cold open before it, R-312.
+pub struct LanguageServer {
+    pub platform: Platform,
+}
+
+impl LanguageServer {
+    pub fn new(platform: &Platform) -> Self {
+        Self { platform: platform.clone() }
+    }
+
+    /// Handles `message` to its end, the checks and the loop it starts included, and returns every message the
+    /// server sends for it, in order: its response, if it is a request, and each `publishDiagnostics` it caused.
+    pub fn handle(&mut self, _message: lsp_server::Message) -> Vec<lsp_server::Message> {
+        harness::not_supported("P5")
+    }
+}
+
+/// `nya mcp`'s server, R-340, R-351: MCP's JSON-RPC messages read from `input`, one per line, until it ends, each
+/// answer written as one line to `platform`'s console, returning its exit code, R-337. `nya mcp` serves stdin, the
+/// tests an in-memory reader, in process.
+pub fn mcp_serve(_input: &mut dyn std::io::BufRead, _platform: &Platform) -> u8 {
+    harness::not_supported("P5")
+}
+
 /// What a command ended with: its exit code and the counts its summary names.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Outcome {

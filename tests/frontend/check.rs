@@ -5,18 +5,21 @@
 //! boolean operators, R-101, generic instantiation, `Option` and the unions of `std`, arrays, slices, their type
 //! shorthands and `&` on an indexed element, `for` over ranges and slices and the functions attached to a type; P2's:
 //! every independent error once, R-142, `+strict` and `./ci` running it, R-144, and each known cascade one diagnostic,
-//! R-380; the helpers the other parts share, `nya run`'s among them.
+//! R-380; P5's generics, type constructors and `requires` clauses, marks and tags, `unroll for` and the purity check
+//! of `std/check`; the helpers the other parts share, `nya run`'s among them.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use harness::sim::{
-    Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, RealFileSystem, Seed, SimulatedConsole,
-    SimulatedEnvironment, directory_copy, wall_time_clause_runs,
+    Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Random, RealFileSystem, Seed, SeededTest,
+    SimulatedConsole, SimulatedEnvironment, directory_copy, seeded_run, wall_time_clause_runs,
 };
 
 use crate::lines::line_of;
+
+use super::meta::{checks_clean, diagnostic_position, facts_hold};
 
 pub const STD_PATH: &str = "/toolchain/std";
 const STD_SOURCE_DIRECTORY: &str = "std";
@@ -78,6 +81,36 @@ pub fn check_path_with(platform: &Platform, path: &str, source: &[u8], flags: &[
     let mut arguments = vec!["check".to_owned(), path.to_owned()];
     arguments.extend(flags.iter().map(|flag| (*flag).to_owned()));
     arguments.extend(["-format", "json"].map(str::to_owned));
+    let code = cli::run(&arguments, &platform);
+    let diagnostics = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "diagnostic")
+        .collect();
+    (code, diagnostics)
+}
+
+/// `nya check -format json` over `source` with `extra` arguments: the platform, the exit code and every JSON event.
+pub fn check_events(platform: &Platform, source: &[u8], extra: &[&str]) -> (Platform, u8, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let mut arguments: Vec<String> = ["check", SOURCE_PATH, "-format", "json"].map(str::to_owned).to_vec();
+    arguments.extend(extra.iter().map(|word| (*word).to_owned()));
+    let code = cli::run(&arguments, &platform);
+    let events = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    (platform, code, events)
+}
+
+/// `nya check -format json` over `path` as the platform holds it, a file or a project directory: the exit code and the
+/// diagnostic events.
+pub fn check_existing(platform: &Platform, path: &str) -> (u8, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    let arguments = ["check", path, "-format", "json"].map(str::to_owned);
     let code = cli::run(&arguments, &platform);
     let diagnostics = String::from_utf8_lossy(&console.output())
         .lines()
@@ -6367,5 +6400,2500 @@ fn r232_build_target_is_arch_os_and_features() {
         let source =
             format!("{TARGET_DECLARATIONS}\nconst wrong_use := fn() -> u32 {{\n    {statement}\n    return 0;\n}};\n");
         source_one_error_at(&source, "let wrong", what);
+    }
+}
+
+// ------------------------------------------------------------------------- P5: generics, type constructors, clauses
+
+/// Each diagnostic's severity and the line of its primary span, in the order reported.
+fn severity_lines(diagnostics: &[serde_json::Value]) -> Vec<(String, Option<u64>)> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic["severity"].as_str().unwrap_or_default().to_owned(), primary_line(diagnostic)))
+        .collect()
+}
+
+/// The expected `severity_lines` of errors at `lines`, in that order.
+fn errors_at(lines: &[u64]) -> Vec<(String, Option<u64>)> {
+    lines.iter().map(|line| ("error".to_owned(), Some(*line))).collect()
+}
+
+/// The 1-based line of the first line of `source` holding `needle`.
+fn source_line_of(source: &str, needle: &str) -> u64 {
+    let index = source.lines().position(|line| line.contains(needle));
+    index.map_or_else(|| panic!("`{needle}` is in no line of the source"), |index| index as u64 + 1)
+}
+
+/// `nya check` over `source`: the exit code and the diagnostics, on a fresh platform with `std`.
+fn checked(source: &str) -> (u8, Vec<serde_json::Value>) {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    (code, diagnostics)
+}
+
+#[test]
+fn r048_phantom_parameters_make_distinct_types_of_one_layout() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Texture := struct {};
+const Mesh := struct {};
+const Euro := struct {};
+const Dollar := struct {};
+
+const Id := struct(T: type) {
+    index: u32;
+};
+
+const Money := distinct(Currency: type) s64;
+
+const layouts := fn() {
+    assert meta.size_of(Id(Texture)) == meta.size_of(u32);
+    assert meta.size_of(Id(Texture)) == meta.size_of(Id(Mesh));
+    assert meta.size_of(Money(Euro)) == meta.size_of(s64);
+};
+
+const mixed := fn(texture: Id(Texture), price: Money(Euro)) {
+    let same_texture: Id(Texture) = texture;
+    let mesh: Id(Mesh) = texture;
+    let same_price: Money(Euro) = price;
+    let dollars: Money(Dollar) = price;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "two phantom instances never mix: {diagnostics:?}");
+    let expected = errors_at(&[source_line_of(source, "let mesh:"), source_line_of(source, "let dollars:")]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "one error per mixed phantom, the layouts equal: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r051_dollar_parameters_bind_at_compile_time_from_arguments() {
+    let source = r#"scope main;
+
+const Stack := struct(T: type, capacity: u64) {
+    count: u64;
+};
+
+const Meters := struct {};
+const Seconds := struct {};
+const Tagged := distinct(Tag: type) u64;
+
+const capacity_of := fn(stack: *Stack($T, $capacity)) -> u64 {
+    return capacity;
+};
+
+const repeat := fn($count: u64, $label: String) -> u64 {
+    return count;
+};
+
+const geometry := scope {
+    pub const area := fn(width: u64, height: u64) -> u64 {
+        return width * height;
+    };
+};
+
+const area_of := fn(shapes: scope, side: u64) -> u64 {
+    return shapes.area(side, side);
+};
+
+const absent := fn() -> ?$T {
+    return .none;
+};
+
+const calls := fn(runtime: u64) {
+    let stack: Stack(u32, 16) = .{ count = 0 };
+    let sixteen := capacity_of(&stack);
+    let three := repeat(3, "three");
+    let nine := area_of(geometry, 3);
+    let nothing: ?u32 = absent();
+    let length: Tagged(Meters) = 5;
+    let time: Tagged(Seconds) = length;
+    let unknown := repeat(runtime, "runtime");
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[source_line_of(source, "let time:"), source_line_of(source, "let unknown")]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "distinct(...) instances differ, a `scope` parameter and a `$T` the expected type binds check, and a run time \
+         value never binds a $ parameter: {diagnostics:?}"
+    );
+}
+
+/// R-051 makes `$` on a `scope` parameter an error too, but R-238 shows `$s: scope` as the way to pass a scope as a
+/// compile time argument; that half waits for the designer's answer, `TODO.md`, Questions.
+#[test]
+fn r051_dollar_on_a_type_parameter_is_an_error_whose_fix_drops_it() {
+    let source = "scope main;\n\nconst zero_sized := fn($T: type) -> u64 {\n    return 0;\n};\n";
+    let (code, diagnostics) = checked(source);
+    assert_eq!((code, severity_lines(&diagnostics)), (1, errors_at(&[3])), "`$T: type` is one error: {diagnostics:?}");
+    let dollar = source.find("$T: type").expect("the source holds the parameter") as u64;
+    let edits = diagnostics[0]["edits"].as_array().cloned().unwrap_or_default();
+    assert_eq!(edits.len(), 1, "one fix: {diagnostics:?}");
+    assert_eq!((edits[0]["applicability"].as_str(), edits[0]["text"].as_str()), (Some("certain"), Some("")));
+    let span = &edits[0]["span"];
+    assert_eq!(
+        (span["byte_start"].as_u64(), span["byte_end"].as_u64()),
+        (Some(dollar), Some(dollar + 1)),
+        "the fix drops the `$` alone"
+    );
+}
+
+#[test]
+fn r052_generic_type_requires_trails_its_body_and_names_the_failed_entry() {
+    let source = r#"scope main;
+
+const Ring := struct(T: type, capacity: u64) {
+    count: u64;
+} requires capacity > 0 and capacity <= 64;
+
+const Ranged := distinct(minimum: u32, maximum: u32) u32 requires minimum <= value and value <= maximum;
+
+const Sorted := struct(T: type, n: u64) {
+    count: u64;
+} requires T: Ordered and n > 0;
+
+const uses := fn() {
+    let fine: Ring(u32, 8) = .{ count = 0 };
+    let empty: Ring(u32, 0) = .{ count = 0 };
+    let huge: Ring(u32, 65) = .{ count = 0 };
+    let level: Ranged(1, 5) = 3;
+    let past: Ranged(1, 5) = 7;
+    let ordered: Sorted(u32, 4) = .{ count = 0 };
+    let floats: Sorted(f32, 4) = .{ count = 0 };
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let empty:"),
+        source_line_of(source, "let huge:"),
+        source_line_of(source, "let past:"),
+        source_line_of(source, "let floats:"),
+    ]);
+    assert_eq!(severity_lines(&diagnostics), expected, "each failing use is one error: {diagnostics:?}");
+    let named = [
+        ("capacity > 0", "capacity <= 64"),
+        ("capacity <= 64", "capacity > 0"),
+        ("value <= maximum", "minimum <= value"),
+        ("T: Ordered", "n > 0"),
+    ];
+    for (diagnostic, (failed, held)) in diagnostics.iter().zip(named) {
+        let text = diagnostic_text(diagnostic);
+        assert!(text.contains(failed) && !text.contains(held), "the error names `{failed}` alone: {text}");
+    }
+}
+
+#[test]
+fn r082_compile_time_requires_fails_at_the_call_naming_the_clause() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const shifted := fn(value: u32, $amount: u32) -> u32
+requires amount < 32
+{
+    return value;
+};
+
+const width_of := fn(T: type) -> u64
+requires meta.require(meta.size_of(T) <= 8, "a T of more than eight bytes takes two registers")
+{
+    return meta.size_of(T);
+};
+
+const indexes := fn(text: String) {
+    let fine := shifted(1, 3);
+    let wide := width_of(u64);
+    let broken := shifted(1, 40);
+    let too_wide := width_of(u128);
+    let byte := text[1];
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let broken"),
+        source_line_of(source, "let too_wide"),
+        source_line_of(source, "let byte"),
+    ]);
+    assert_eq!(severity_lines(&diagnostics), expected, "each failing call is one error at the call: {diagnostics:?}");
+    assert!(diagnostic_text(&diagnostics[0]).contains("amount < 32"), "the error names the clause: {diagnostics:?}");
+    assert!(
+        diagnostic_text(&diagnostics[1]).contains("a T of more than eight bytes takes two registers"),
+        "a failed `meta.require` prints its help: {diagnostics:?}"
+    );
+    let helps: Vec<String> = diagnostics[2]["notes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter(|note| note["kind"] == "help")
+        .filter_map(|note| note["text"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        helps.len() == 1 && !helps[0].is_empty(),
+        "`String`'s integer `(_[_])`, whose entry is always false, fails at the index with its one help: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r084_bindings_from_arguments_then_expected_type_then_literals() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const pick := fn(first: $T, second: T) -> T {
+    return second;
+};
+
+const made := fn() -> $Item {
+    return meta.zero(Item);
+};
+
+const doubled := fn(value: $T) -> T {
+    return value + value;
+};
+
+const calls := fn(narrow: u8, count: u32) {
+    let picked: u8 = pick(1, narrow);
+    let zero: u32 = made();
+    let twice: u32 = doubled(count);
+    let wide := pick(300, narrow);
+    let unknown := made();
+    let text := doubled("text");
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let mut lines = severity_lines(&diagnostics);
+    lines.sort();
+    let mut expected = errors_at(&[
+        source_line_of(source, "return value + value"),
+        source_line_of(source, "let wide"),
+        source_line_of(source, "let unknown"),
+    ]);
+    expected.sort();
+    assert_eq!(
+        lines, expected,
+        "300 meets `T` bound to u8, an unbound `$Item` is an error, and `String` has no `+` in its instance: \
+         {diagnostics:?}"
+    );
+    let unbound =
+        diagnostics.iter().find(|diagnostic| primary_line(diagnostic) == Some(source_line_of(source, "let unknown")));
+    let unbound = unbound.map(diagnostic_text).unwrap_or_default();
+    assert!(unbound.contains("Item"), "the error names the unbound parameter: {unbound}");
+}
+
+#[test]
+fn r084_unbound_parameters_default_and_postponed_literals_wait_for_their_type() {
+    let source = r#"scope main;
+
+const pick := fn(first: $T, second: T) -> T {
+    return second;
+};
+
+const mapped := fn(value: $T, $step: fn(item: T) -> T) -> T {
+    return step(value);
+};
+
+const calls := fn(count: u32) {
+    let defaulted := pick(1, 2);
+    let same: s32 = defaulted;
+    let narrow: s16 = defaulted;
+    let stepped := mapped(count, fn(item) item + 1);
+    let kept: u32 = stepped;
+    let shrunk: u16 = stepped;
+    let waited := mapped(5, fn(item) item + 1);
+    let waited_same: s32 = waited;
+    let waited_narrow: s16 = waited;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let narrow"),
+        source_line_of(source, "let shrunk"),
+        source_line_of(source, "let waited_narrow"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "`T` left unbound by two literals defaults to `s32`; a postponed literal takes `u32` once `count` binds `T`; \
+         one whose `T` no typed argument binds waits for the literal `5` to default it to `s32`: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r084_generic_body_checked_at_its_definition_without_instances() {
+    let source = "scope main;\n\nconst never_called := fn(value: $T) -> T {\n    return missing;\n};\n";
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[4])),
+        "names are checked once at the definition, with no instance: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r084_shape_entries_join_with_plus_and_a_failed_membership_names_the_missing_part() {
+    let source = r#"scope main;
+
+const Weighted := struct {};
+const Weighted.weight: fn(item: *Self) -> u32;
+
+const Named := struct {
+    name: String;
+};
+
+const Rock := struct {
+    mass: u32;
+};
+
+const Rock.weight := fn(item: *Rock) -> u32 {
+    return item.mass;
+};
+
+const Feather := struct {
+    name: String;
+};
+
+const unique := fn(value: $T) -> T
+requires T: Ordered + Hashable
+{
+    return value;
+};
+
+const heaviest := fn(item: *$T) -> u32
+requires T: Weighted
+{
+    return item.weight();
+};
+
+const label := fn(item: *$T) -> String
+requires T: Named
+{
+    return item.name;
+};
+
+const calls := fn(rock: Rock, feather: Feather, ratio: f32) {
+    let kept := unique(u32.(3));
+    let lost := unique(ratio);
+    let mass := heaviest(&rock);
+    let weightless := heaviest(&feather);
+    let named := label(&feather);
+    let unnamed := label(&rock);
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let lost"),
+        source_line_of(source, "let weightless"),
+        source_line_of(source, "let unnamed"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "a call is checked by membership alone, one error per call a type fails: {diagnostics:?}"
+    );
+    let texts: Vec<String> = diagnostics.iter().map(diagnostic_text).collect();
+    assert!(texts[0].contains("T: Ordered + Hashable"), "the failed entry is named: {}", texts[0]);
+    assert!(
+        texts[1].contains("Weighted") && texts[1].contains("weight"),
+        "the error names the shape and the missing function: {}",
+        texts[1]
+    );
+    assert!(
+        texts[2].contains("Named") && texts[2].contains("name"),
+        "the error names the shape and the missing field: {}",
+        texts[2]
+    );
+}
+
+#[test]
+fn r084_shaped_body_checked_once_at_its_definition_against_what_its_shapes_grant() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Total := distinct(T: type) T requires T: Addable;
+
+const Total.combine := fn(left: Total($T), right: Total(T)) -> Total(T) {
+    return left + right;
+};
+
+const keep := fn(value: $T) -> T
+requires T: Ordered
+{
+    return value;
+};
+
+const sized := fn(value: $T) -> u64
+requires T: Ordered
+{
+    let copy := value;
+    let passed := keep(copy);
+    return meta.size_of(T);
+};
+
+const doubled := fn(value: $T) -> T
+requires T: Ordered
+{
+    return value + value;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "return value + value")])),
+        "`Total.combine` adds under its type's `requires T: Addable`, `type` grants copying, passing on and \
+         `size_of`, and `+` under `T: Ordered` alone fails at the definition with no instance: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r084_unroll_for_copies_and_compile_time_arms_resolve_per_instance() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Small := struct {
+    low: u8;
+    high: u16;
+};
+
+const Labelled := struct {
+    count: u32;
+    label: String;
+};
+
+const field_sum := fn(value: $T) -> u64
+requires T: Structure
+{
+    let mut total: u64 = 0;
+    unroll for field in meta.fields(T) {
+        total += u64.(meta.field_get(value, field));
+    }
+    return total;
+};
+
+const describe := fn(value: u8) -> u64 {
+    return 8;
+};
+
+const width := fn(value: $T) -> u64
+requires T: Ordered
+{
+    if T == u8 {
+        return describe(value);
+    }
+    return 0;
+};
+
+const main := fn() {
+    let small: Small = .{ low = 1, high = 2 };
+    let labelled: Labelled = .{ count = 3, label = "three" };
+    let three := field_sum(small);
+    let broken := field_sum(labelled);
+    let eight := width(small.low);
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "total += u64.(")])),
+        "in bodies whose shapes make the definition check final, only the `label` copy of the `Labelled` instance \
+         fails, and the `T == u8` arm resolves `describe(value)` to `describe(u8)` for the `u8` instance: \
+         {diagnostics:?}"
+    );
+    let text = diagnostic_text(&diagnostics[0]);
+    assert!(text.contains("Labelled"), "the error names the instance: {text}");
+    assert!(!text.contains("Small"), "the `Small` instance checks: {text}");
+}
+
+#[test]
+fn r154_predicate_on_a_literal_is_checked_while_compiling() {
+    let source = r#"scope main;
+
+const Celsius := distinct s32 requires value <= 100;
+
+const value: u8 = 1;
+const Small := distinct u8 requires value < 4;
+
+const readings := fn() {
+    let boiling: Celsius = 100;
+    let converted := Celsius.(200);
+    let assigned: Celsius = 200;
+    let three: Small = 3;
+    let five: Small = 5;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let converted"),
+        source_line_of(source, "let assigned"),
+        source_line_of(source, "let five"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "each literal the predicate rejects is one error, `value` shadowing the constant: {diagnostics:?}"
+    );
+    for diagnostic in &diagnostics[..2] {
+        assert!(diagnostic_text(diagnostic).contains("value <= 100"), "the error names the clause: {diagnostic:?}");
+    }
+    assert!(diagnostic_text(&diagnostics[2]).contains("value < 4"), "the error names the clause: {diagnostics:?}");
+}
+
+#[test]
+fn r154_predicate_never_over_mut_and_no_range_or_failing_zero() {
+    let views = r#"scope main;
+
+const Cursor := distinct *mut u8 requires true;
+const Window := distinct Slice(*mut u8) requires true;
+const Sorted := distinct Slice(*u8) requires true;
+"#;
+    let (code, diagnostics) = checked(views);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(views, "const Cursor"), source_line_of(views, "const Window")])),
+        "a predicate over a `*mut` or a writing view is one error at the declaration, one over a read-only view \
+         checks: {diagnostics:?}"
+    );
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Score := distinct u8 requires value <= 10;
+const Positive := distinct u8 requires value > 0;
+
+const Holder := struct {
+    positive: Positive;
+};
+
+const uses := fn() {
+    let zero := meta.zero(Score);
+    let empty := meta.zero(Positive);
+    let defaulted := meta.default(Positive);
+    let held := meta.zero(Holder);
+    for score in Score.(0)..Score.(10) {
+    }
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let empty"),
+        source_line_of(source, "let defaulted"),
+        source_line_of(source, "let held"),
+        source_line_of(source, "for score"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "a zero or default the clause rejects, of the type or of a type holding it, fails at the use, and a \
+         predicated type has no range: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r154_checked_constructor_converts_in_any_module() {
+    let platform = platform_with_std(Seed(0));
+    let score =
+        b"scope score;\n\npub const Score := distinct u8 requires value <= 10;\npub const Plain := distinct u8;\n";
+    platform.files.write(Path::new("/project/score.nl"), score).expect("the simulated file system writes");
+    let source = r#"scope main;
+
+const score := scope "score";
+
+const conversions := fn(raw: u8) {
+    let checked := score.Score.(raw);
+    let plain := score.Plain.(raw);
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "let plain")])),
+        "a predicated type converts a run time value outside its module, a plain distinct only inside it: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r221_parentheses_hold_parameters_and_brackets_captures() {
+    let source = r#"scope main;
+
+const Pair := struct(T: type) {
+    first: T;
+    second: T;
+};
+
+const Choice := union(T: type) {
+    left: T;
+    right: T;
+};
+
+const Meters := distinct(T: type) T;
+
+const Tally := struct {
+    hits: u32;
+    misses: u32;
+};
+
+const brackets := fn(pair: Pair(u32), choice: Choice(u8), length: Meters(u64)) -> u32 {
+    let total := [pair] {
+        pair.first + pair.second
+    };
+    return total;
+};
+
+const count_above := fn(values: u32[4], $test: fn(value: u32) -> b8) -> u32 {
+    let mut count: u32 = 0;
+    for value in values {
+        if test(value) {
+            count += 1;
+        }
+    }
+    return count;
+};
+
+const captured := fn(values: u32[4], threshold: u32) -> u32 {
+    return count_above(values, fn[threshold](value: u32) -> b8 {
+        return value > threshold;
+    });
+};
+
+const first_even := fn(values: u32[4], tally: *mut Tally) -> ?u32 {
+    defer(.error) tally.misses += 1;
+    defer(.success) tally.hits += 1;
+    for value in values {
+        if value % 2 == 0 {
+            return value;
+        }
+    }
+    return .none;
+};
+
+const indexed := fn(values: u32[2]) -> u32 {
+    return values[0];
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "`()` holds every parameter list, `defer`'s included, `fn[captures](parameters)` takes both lists, `[pair]` \
+         opens a block's capture list and `values[0]` indexes: {diagnostics:?}"
+    );
+    let spaced = "scope main;\n\nconst spaced := fn(values: u32[2]) -> u32 {\n    return values [0];\n};\n";
+    let (code, diagnostics) = checked(spaced);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(spaced, "values [0]")])),
+        "a `[` after a space opens a capture list, never the index `values[0]` is: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_clause_is_one_pure_conjunction() {
+    let source = r#"scope main;
+
+const Counter := struct {
+    hits: u32;
+};
+
+const touch := fn(counter: *mut Counter) -> b8 {
+    counter.hits = counter.hits + 1;
+    return true;
+};
+
+const either := fn(left: u32, right: u32) -> u32
+requires left > 0 or right > 0
+{
+    return left;
+};
+
+const grouped := fn(left: u32, right: u32) -> u32
+requires (left > 0 or right > 0) and left < 100
+{
+    return left;
+};
+
+const guarded := fn(counter: *mut Counter) -> u32
+requires touch(counter)
+{
+    return counter.hits;
+};
+
+const decided_at_run_time := fn() -> u32 {
+    let mut health: u32 = 150 requires health <= 100;
+    return health;
+};
+
+#context.State
+const Clicks := struct {
+    clicks: u32 = 0;
+};
+
+const clicked := fn() -> b8 {
+    context.state.clicks += 1;
+    return true;
+};
+
+const counted := fn(value: u32) -> u32
+requires clicked()
+{
+    return value;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "requires left > 0 or right > 0"),
+        source_line_of(source, "requires touch(counter)"),
+        source_line_of(source, "requires clicked()"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "an `or` outside parentheses, a clause taking a `*mut` and one writing the context are errors, and an entry \
+         reading a variable is left to run time: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_mut_borrow_of_a_clause_read_place_only_as_call_argument() {
+    let source = r#"scope main;
+
+const Stock := struct {
+    count: u32;
+    capacity: u32;
+} requires count <= capacity;
+
+const heal := fn(health: *mut u32) {
+    *health = 100;
+};
+
+const fill := fn(count: *mut u32) {
+    *count = 1;
+};
+
+const borrows := fn() {
+    let mut health: u32 = 100 requires health <= 100;
+    heal(&mut health);
+    let held := &mut health;
+    let mut stock: Stock = .{ count = 1, capacity = 4 };
+    fill(&mut stock.count);
+    let field := &mut stock.count;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[source_line_of(source, "let held"), source_line_of(source, "let field")]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "`&mut` of a clause's variable or of a field its struct's clause reads stands only as a call argument: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_scope_parameter_clause_fails_at_the_import_that_sets_it() {
+    let platform = platform_with_std(Seed(0));
+    let job = b"scope job(workers_max: u64 = 8) requires workers_max > 0;\n\npub const workers := fn() -> u64 {\n    return workers_max;\n};\n";
+    platform.files.write(Path::new("/project/job.nl"), job).expect("the simulated file system writes");
+    let source = r#"scope main;
+
+const defaulted := scope "job"(.{});
+const four := scope "job"(.{ workers_max = 4 });
+const none := scope "job"(.{ workers_max = 0 });
+
+const main := fn() {
+    let eight := defaulted.workers();
+    let counted := four.workers();
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "const none")])),
+        "the clause holds for the default and for 4, and fails at the import setting 0: {diagnostics:?}"
+    );
+    let text = diagnostic_text(&diagnostics[0]);
+    assert!(text.contains("workers_max > 0"), "the error names the entry: {text}");
+}
+
+#[test]
+fn r240_function_clause_stands_between_signature_and_body() {
+    let source = r#"scope main;
+
+const early := fn(value: u32) -> u32
+requires value > 0
+{
+    return value;
+};
+
+const late := fn(value: u32) -> u32 {
+    return value;
+} requires value > 0;
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "} requires value > 0")])),
+        "a function's clause trailing its body is an error: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r240_assert_condition_is_pure() {
+    let source = r#"scope main;
+
+const Counter := struct {
+    hits: u32;
+};
+
+const touch := fn(counter: *mut Counter) -> b8 {
+    counter.hits = counter.hits + 1;
+    return true;
+};
+
+const asserts := fn(counter: *mut Counter) {
+    assert counter.hits < 100;
+    assert touch(counter);
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "assert touch(counter)")])),
+        "an `assert` whose condition takes a `*mut` is an error: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r067_recursion_and_unbounded_loops_warn_unless_limited() {
+    let unbounded = r#"scope main;
+
+const countdown := fn(remaining: u32) -> u32 {
+    if remaining == 0 {
+        return 0;
+    }
+    return countdown(remaining - 1) + 1;
+};
+
+const spin := fn() {
+    let mut running: b8 = true;
+    while running {
+        running = false;
+    }
+    loop {
+        break;
+    }
+};
+"#;
+    let (code, diagnostics) = checked(unbounded);
+    assert_eq!(code, 0, "warnings compile: {diagnostics:?}");
+    let lines = severity_lines(&diagnostics);
+    assert_eq!(lines.len(), 3, "the recursion, the `while` and the `loop` each warn once: {diagnostics:?}");
+    assert!(lines.iter().all(|(severity, _)| severity == "warning"), "{diagnostics:?}");
+    for needle in ["while running", "loop {"] {
+        let line = Some(source_line_of(unbounded, needle));
+        assert!(lines.iter().any(|(_, at)| *at == line), "a warning stands at `{needle}` as written: {diagnostics:?}");
+    }
+    let recursion =
+        [Some(source_line_of(unbounded, "const countdown")), Some(source_line_of(unbounded, "return countdown("))];
+    assert_eq!(
+        lines.iter().filter(|(_, at)| recursion.contains(at)).count(),
+        1,
+        "the recursion's warning stands at `countdown`'s declaration or its recursive call: {diagnostics:?}"
+    );
+    let bounded = r#"scope main;
+
+const countdown := fn(remaining: u32) -> u32
+limit depth 8
+{
+    if remaining == 0 {
+        return 0;
+    }
+    return countdown(remaining - 1) + 1;
+};
+
+const descend := fn(remaining: u32) -> u32
+requires remaining < 100 and remaining != 50
+limit depth 100
+{
+    if remaining == 0 {
+        return 0;
+    }
+    return descend(remaining - 1) + 1;
+};
+
+const twice := fn(remaining: u32) -> u32
+limit depth 8 and calls 1000
+{
+    if remaining == 0 {
+        return 0;
+    }
+    return twice(remaining - 1) + 1;
+};
+
+const forever := fn(remaining: u32) -> u32
+limit none
+{
+    if remaining == 0 {
+        return 0;
+    }
+    return forever(remaining - 1) + 1;
+};
+
+const spin := fn() {
+    let mut running: b8 = true;
+    while running limit iterations 4 {
+        running = false;
+    }
+    loop limit none {
+        break;
+    }
+};
+"#;
+    let (code, diagnostics) = checked(bounded);
+    assert_eq!(
+        (code, diagnostics.len()),
+        (0, 0),
+        "a bound or `limit none` marks each place, entries join with `and`, and `limit` stands on the line after \
+         `requires`: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r311_parameters_take_only_keyable_values() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Pointed := struct(target: *u8) {
+    count: u64;
+};
+
+const Boxed := struct(value: meta.Any) {
+    count: u64;
+};
+
+const Filter := struct(cutoff: f32) {
+    gain: f32;
+};
+
+const Label := struct(name: String) {
+    width: u32;
+};
+
+const Mode := enum u8 {
+    fast;
+    slow;
+};
+
+const Range := struct {
+    low: u32;
+    high: u32;
+};
+
+const geometry := scope {
+    pub const unit := fn() -> u64 {
+        return 1;
+    };
+};
+
+const step := fn(value: u64) -> u64 {
+    return value + 1;
+};
+
+const ByMode := struct(mode: Mode) {
+    count: u64;
+};
+
+const ByFlag := struct(flag: b8) {
+    count: u64;
+};
+
+const ByLetter := struct(letter: char) {
+    count: u64;
+};
+
+const ByScope := struct(shapes: scope) {
+    count: u64;
+};
+
+const ByFunction := struct(advance: fn(value: u64) -> u64) {
+    count: u64;
+};
+
+const ByRange := struct(range: Range) {
+    count: u64;
+};
+
+const ByPair := struct(pair: (u32, u32)) {
+    count: u64;
+};
+
+const BySizes := struct(sizes: u32[2]) {
+    count: u64;
+};
+
+const uses := fn() {
+    let mode: ByMode(.fast) = .{ count = 1 };
+    let flag: ByFlag(true) = .{ count = 1 };
+    let letter: ByLetter('a') = .{ count = 1 };
+    let scoped: ByScope(geometry) = .{ count = 1 };
+    let advanced: ByFunction(step) = .{ count = 1 };
+    let ranged: ByRange(.{ low = 1, high = 2 }) = .{ count = 1 };
+    let paired: ByPair((1, 2)) = .{ count = 1 };
+    let sized: BySizes(.{ 1, 2 }) = .{ count = 1 };
+    let filtered: Filter(0.5) = .{ gain = 1.0 };
+    let labelled: Label("ok") = .{ width = 2 };
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected =
+        errors_at(&[source_line_of(source, "struct(target: *u8)"), source_line_of(source, "struct(value: meta.Any)")]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "a raw pointer and a `meta.Any` parameter are errors at the declaration, and an enum, `b8`, `char`, \
+         `scope`, a function by its declaration, a float, a `String`, and a struct, tuple and array of keyable \
+         values each key a type: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r311_float_and_string_arguments_key_by_content_and_bits() {
+    let source = r#"scope main;
+
+const Filter := struct(cutoff: f32) {
+    gain: f32;
+};
+
+const Label := struct(name: String) {
+    width: u32;
+};
+
+const ZERO: f32 = 0.0;
+const NAN_POSITIVE: f32 = ZERO / ZERO;
+const NAN_NEGATIVE: f32 = -NAN_POSITIVE;
+
+const identities := fn() {
+    let zero: Filter(0.0) = .{ gain = 1.0 };
+    let same: Filter(0.0) = zero;
+    let negative: Filter(-0.0) = zero;
+    let quiet: Filter(NAN_POSITIVE) = .{ gain = 1.0 };
+    let signed: Filter(NAN_NEGATIVE) = quiet;
+    let named: Label("ok") = .{ width = 2 };
+    let renamed: Label("ok") = named;
+    let other: Label("no") = named;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[source_line_of(source, "let negative"), source_line_of(source, "let other")]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "`Filter(0.0)` and `Filter(-0.0)` are two types, two NaNs of different sign bits one, equal strings one: \
+         {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r311_function_arguments_key_by_declaration_and_instance() {
+    let source = r#"scope main;
+
+const identity := fn(value: $T) -> T {
+    return value;
+};
+
+const step := fn(value: u64) -> u64 {
+    return value + 1;
+};
+
+const ByFunction := struct(advance: fn(value: u64) -> u64) {
+    count: u64;
+};
+
+const ByUnary := struct(T: type, advance: fn(value: T) -> T) {
+    count: u64;
+};
+
+const identities := fn() {
+    let kept: ByFunction(identity) = .{ count = 1 };
+    let same: ByFunction(identity) = kept;
+    let stepped: ByFunction(step) = kept;
+    let wide: ByUnary(u64, identity) = .{ count = 1 };
+    let again: ByUnary(u64, identity) = wide;
+    let narrow: ByUnary(u32, identity) = wide;
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[source_line_of(source, "let stepped"), source_line_of(source, "let narrow")]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "a generic function's instance keys a type as a plain function does: one instance one type, another \
+         declaration or another instance of `identity` another type: {diagnostics:?}"
+    );
+}
+
+/// Holds that `diagnostic` is its code's golden, R-145: `tests/diagnostics/<code>.nl` holds `source`, and checking it
+/// `-format human`, as `tests/diagnostics.rs` renders every golden, gives `<code>.expected` byte for byte. The code is
+/// allocated at first use, R-145, so the gate cannot name the file's text ahead of it; what the rendering must hold is
+/// stated here instead: one error, its `-->` line at `line` of the golden, naming the depth `64` and the growing
+/// argument `Element[2]`.
+fn depth_error_matches_its_golden(diagnostic: &serde_json::Value, source: &str, line: u64) {
+    let code = diagnostic["code"].as_str().expect("the diagnostic has a code");
+    let files = RealFileSystem::new();
+    let golden = Path::new("tests/diagnostics").join(format!("{code}.nl"));
+    let golden_source = files.read(&golden).unwrap_or_else(|_| panic!("{} holds the golden", golden.display()));
+    assert_eq!(String::from_utf8_lossy(&golden_source), source, "the golden of {code} is this program");
+    let expected = files.read(&golden.with_extension("expected")).unwrap_or_default();
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+    platform.files.write(&golden, source.as_bytes()).expect("the simulated file system writes");
+    let path = golden.to_string_lossy().into_owned();
+    cli::run(&["check".to_owned(), path.clone(), "-format".to_owned(), "human".to_owned()], &platform);
+    let rendered = String::from_utf8_lossy(&console.output()).into_owned();
+    assert_eq!(rendered, String::from_utf8_lossy(&expected), "the depth error renders as its golden");
+    let head = format!("error[{code}]: ");
+    assert_eq!(rendered.matches("error[").count(), 1, "the golden renders one error: {rendered}");
+    assert!(rendered.starts_with(&head), "the golden opens with its error: {rendered}");
+    assert!(
+        rendered.contains(&format!(" --> {path}:{line}:")),
+        "the error points at the growing argument's line: {rendered}"
+    );
+    assert!(
+        rendered.contains("64") && rendered.contains("Element[2]"),
+        "the rendering names the depth 64 and the growing argument `Element[2]`: {rendered}"
+    );
+}
+
+#[test]
+fn r311_instantiation_nests_at_most_64_unless_limit_depth_raises_it() {
+    let growing = r#"scope main;
+
+const Nested := struct(Element: type) {
+    inner: ?*Nested(Element[2]);
+};
+
+const deep := fn() {
+    let nested: Nested(u8) = .{ inner = .none };
+};
+"#;
+    let (code, diagnostics) = checked(growing);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(growing, "inner: ?*Nested(Element[2])")])),
+        "polymorphic recursion is one error at the growing argument: {diagnostics:?}"
+    );
+    let text = diagnostic_text(&diagnostics[0]);
+    assert!(
+        text.contains("64") && text.contains("Element[2]"),
+        "the error names the depth and the growing argument: {text}"
+    );
+    depth_error_matches_its_golden(&diagnostics[0], growing, source_line_of(growing, "inner: ?*Nested(Element[2])"));
+    let limited = growing.replace("};\n\nconst deep", "} limit depth 12;\n\nconst deep");
+    let (code, diagnostics) = checked(&limited);
+    assert_eq!((code, diagnostics.len()), (1, 1), "the lowered bound fails the same way: {diagnostics:?}");
+    let text = diagnostic_text(&diagnostics[0]);
+    assert!(
+        text.contains("12") && !text.contains("64") && text.contains("Element[2]"),
+        "`limit depth 12` sets the bound the error names: {text}"
+    );
+}
+
+#[test]
+fn r311_error_inside_an_instance_names_innermost_four_and_outermost() {
+    let source = r#"scope main;
+
+const level_one := fn(value: $T) -> T {
+    return level_two(value);
+};
+
+const level_two := fn(value: $T) -> T {
+    return level_three(value);
+};
+
+const level_three := fn(value: $T) -> T {
+    return level_four(value);
+};
+
+const level_four := fn(value: $T) -> T {
+    return level_five(value);
+};
+
+const level_five := fn(value: $T) -> T {
+    return level_six(value);
+};
+
+const level_six := fn(value: $T) -> T {
+    return value + value;
+};
+
+const main := fn() {
+    let text := level_one("text");
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(
+        (code, severity_lines(&diagnostics)),
+        (1, errors_at(&[source_line_of(source, "return value + value")])),
+        "the error is found inside the innermost instance: {diagnostics:?}"
+    );
+    let notes: Vec<String> = diagnostics[0]["notes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|note| note["text"].as_str().map(str::to_owned))
+        .filter(|text| text.contains("level_"))
+        .collect();
+    assert_eq!(notes.len(), 5, "one instantiation note each for the innermost four and the outermost: {notes:?}");
+    let mut instances: Vec<String> = notes
+        .iter()
+        .map(|note| {
+            let start = note.find("level_").expect("the note names a level");
+            note[start..]
+                .chars()
+                .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+                .collect()
+        })
+        .collect();
+    instances.sort();
+    assert_eq!(
+        instances,
+        ["level_five", "level_four", "level_one", "level_six", "level_three"],
+        "each note names, first, one instance of the innermost four and the outermost, and none `level_two`'s, which \
+         lies between: {notes:?}"
+    );
+}
+
+/// The declarations of the identity case: type constructors over float, string and slice arguments and functions
+/// whose signatures hold their instances; the last is the edit's target.
+const IDENTITY_DECLARATIONS: &[&str] = &[
+    "const Filter := struct(cutoff: f32) {\n    gain: f32;\n};\n",
+    "const Label := struct(name: String) {\n    width: u32;\n};\n",
+    "const Window := struct(sizes: Slice(*u32)) {\n    count: u32;\n};\n",
+    "const low := fn(filter: Filter(0.25)) -> f32 {\n    return filter.gain;\n};\n",
+    "const zero := fn(filter: Filter(0.0)) -> f32 {\n    return filter.gain;\n};\n",
+    "const negative_zero := fn(filter: Filter(-0.0)) -> f32 {\n    return filter.gain;\n};\n",
+    "const named := fn(label: Label(\"ok\")) -> u32 {\n    return label.width;\n};\n",
+    "const windowed := fn(window: Window(.{ 1, 2 })) -> u32 {\n    return window.count;\n};\n",
+    "const main := fn() {\n    let a := low(.{ gain = 1.0 });\n    let b := zero(.{ gain = 1.0 });\n    let c := negative_zero(.{ gain = 1.0 });\n    let d := named(.{ width = 2 });\n    let e := windowed(.{ count = 3 });\n    let f := unrelated();\n};\n",
+    "const unrelated := fn() -> u32 {\n    return 1;\n};\n",
+];
+
+/// The stable symbols of every function `nya check -compiler_dump codegen` lowers from `source`, written over
+/// `SOURCE_PATH` on `platform`: a check after an earlier one on the same platform is a warm revision of that project,
+/// reading the types, signatures and constants the earlier run cached under its `out/cache/`, R-017, R-289. The dump
+/// prints the lowered `Module::items`, which `check` joins to its dump stages once it lowers, PROJECT_SPEC's week-4
+/// backend decision; no TargetMachine is made for it.
+fn codegen_symbols(platform: &Platform, source: &str) -> Result<std::collections::BTreeSet<String>, String> {
+    let (_, code, events) = check_events(platform, source.as_bytes(), &["-compiler_dump", "codegen"]);
+    if code != 0 {
+        return Err(format!("nya check exits {code}: {events:?}"));
+    }
+    Ok(events
+        .iter()
+        .filter(|event| event["event"] == "dump" && event["stage"] == "codegen")
+        .filter_map(|event| event["function"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// Each seed checks a shuffle of the declarations, then, on the same platform, the same shuffle with `unrelated`'s body
+/// edited: the second check is the incremental revision after an edit elsewhere, and both give the baseline's symbols.
+#[test]
+fn r311_type_identity_unchanged_by_shuffle_and_edit_for_10000_seeds() {
+    let platform = platform_with_std(Seed(0));
+    let baseline = format!("scope main;\n\n{}", IDENTITY_DECLARATIONS.join("\n"));
+    let expected = codegen_symbols(&platform, &baseline).expect("the identity case checks");
+    for name in ["main.low(", "main.zero(", "main.negative_zero(", "main.named(", "main.windowed("] {
+        assert_eq!(
+            expected.iter().filter(|symbol| symbol.starts_with(name)).count(),
+            1,
+            "one symbol for `{name}`: {expected:?}"
+        );
+    }
+    let test =
+        SeededTest::new("frontend", "check::r311_type_identity_unchanged_by_shuffle_and_edit_for_10000_seeds", 10_000);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut declarations: Vec<String> = IDENTITY_DECLARATIONS.iter().map(|text| (*text).to_owned()).collect();
+        for index in (1..declarations.len()).rev() {
+            let other = random.below(index as u64 + 1) as usize;
+            declarations.swap(index, other);
+        }
+        let shuffled = format!("scope main;\n\n{}", declarations.join("\n"));
+        let symbols = codegen_symbols(&platform, &shuffled)?;
+        if symbols != expected {
+            return Err(format!("the shuffle moved the symbols: {symbols:?} against {expected:?}"));
+        }
+        let unrelated = declarations
+            .iter()
+            .position(|text| text.starts_with("const unrelated"))
+            .ok_or("the case holds `unrelated`")?;
+        declarations[unrelated] =
+            format!("const unrelated := fn() -> u32 {{\n    return {};\n}};\n", 2 + random.below(1000));
+        let edited = format!("scope main;\n\n{}", declarations.join("\n"));
+        let symbols = codegen_symbols(&platform, &edited)?;
+        if symbols != expected {
+            return Err(format!("the edit elsewhere moved the symbols: {symbols:?} against {expected:?}"));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn r374_underscore_leaves_a_parameter_open_as_a_constructor() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Pair := struct(A: type, B: type) {
+    first: A;
+    second: B;
+};
+
+const WithCount := Pair(_, u64);
+const Both := Pair(_, _);
+
+const Lift := fn(M: fn(T: type) -> type, A: type) -> type {
+    return M(A);
+};
+
+const rewrapped := fn(value: $M($A)) -> M(u16) {
+    return meta.zero(M(u16));
+};
+
+const payload := fn(value: $M($A)) -> A {
+    return meta.zero(A);
+};
+
+const sections := fn(pair: Pair(u8, u64)) {
+    let counted: WithCount(u8) = pair;
+    let applied: Pair(_, u64)(u8) = pair;
+    let both: Both(u8, u64) = pair;
+    let lifted: Lift(WithCount, u8) = pair;
+    let swapped: Both(u64, u8) = pair;
+    let unary: Lift(Both, u8) = pair;
+    let wide: Pair(u16, u64) = rewrapped(pair);
+    let narrow: Pair(u16, u8) = rewrapped(pair);
+    let first: u8 = payload(pair);
+    let second: s8 = payload(pair);
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let swapped"),
+        source_line_of(source, "let unary"),
+        source_line_of(source, "let narrow"),
+        source_line_of(source, "let second"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "a section applies as its constructor, two `_` keep their order, a two-parameter section is no \
+         `fn(T: type) -> type`, and `$M($A)` over a `Pair(u8, u64)` binds `M` to `Pair(_, u64)` and `A` to the \
+         first `type` parameter, `u8`: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn r374_section_leaves_a_later_or_a_type_parameter_open_beside_values() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const Pair := struct(A: type, B: type) {
+    first: A;
+    second: B;
+};
+
+const Stack := struct(T: type, capacity: u64) {
+    count: u64;
+    top: T;
+};
+
+const Trailing := Pair(u8, _);
+const Four := Stack(_, 4);
+
+const rewrapped := fn(value: $M($A)) -> M(u16) {
+    return meta.zero(M(u16));
+};
+
+const payload := fn(value: $M($A)) -> A {
+    return meta.zero(A);
+};
+
+const sections := fn(pair: Pair(u8, u64), stack: Stack(u32, 4)) {
+    let trailing: Trailing(u64) = pair;
+    let applied: Pair(u8, _)(u64) = pair;
+    let mismatched: Pair(u8, _)(u8) = pair;
+    let four: Four(u32) = stack;
+    let direct: Stack(_, 4)(u32) = stack;
+    let eight: Stack(_, 8)(u32) = stack;
+    let top: u32 = payload(stack);
+    let wrong_top: s32 = payload(stack);
+    let widened: Stack(u16, 4) = rewrapped(stack);
+    let resized: Stack(u16, 8) = rewrapped(stack);
+    let first: u8 = payload(pair);
+};
+"#;
+    let (code, diagnostics) = checked(source);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    let expected = errors_at(&[
+        source_line_of(source, "let mismatched"),
+        source_line_of(source, "let eight"),
+        source_line_of(source, "let wrong_top"),
+        source_line_of(source, "let resized"),
+    ]);
+    assert_eq!(
+        severity_lines(&diagnostics),
+        expected,
+        "`Pair(u8, _)(u64)` is `Pair(u8, u64)`, `Stack(_, 4)(u32)` is `Stack(u32, 4)`, and `$M($A)` over a \
+         `Stack(u32, 4)` binds `A` to its one `type` parameter, `u32`, and `M` to `Stack(_, 4)`: {diagnostics:?}"
+    );
+}
+
+// ------------------------------------------------------------------------------------------------------ P5's gate
+
+#[test]
+fn r053_a_literal_sees_only_its_capture_list_and_writes_only_mut_captures() {
+    let apply = "scope main;\n\nconst apply := fn(value: u32, $transform: fn(item: u32) -> u32) -> u32 {\n    return transform(value);\n};\n\n";
+    let uncaptured = format!(
+        "{apply}const shifted := fn(value: u32) -> u32 {{\n    let offset: u32 = 4;\n    return apply(value, fn(item) item + offset);\n}};\n"
+    );
+    assert_eq!(crate::check_source(uncaptured.as_bytes()).error_lines(), [9], "`offset` is not in the capture list");
+    let captured = format!(
+        "{apply}const shifted := fn(value: u32) -> u32 {{\n    let offset: u32 = 4;\n    return apply(value, fn[offset](item) item + offset);\n}};\n"
+    );
+    let outcome = crate::check_source(captured.as_bytes());
+    assert_eq!((outcome.code, outcome.error_lines()), (0, vec![]), "a captured local is seen");
+    let read_only = format!(
+        "{apply}const counted := fn(value: u32) -> u32 {{\n    let mut calls: u32 = 0;\n    calls += 1;\n    let result := apply(value, fn[calls](item) {{ calls += 1; return item; }});\n    return result + calls;\n}};\n"
+    );
+    assert_eq!(crate::check_source(read_only.as_bytes()).error_lines(), [10], "a capture without `mut` is read-only");
+    let writable = format!(
+        "{apply}const counted := fn(value: u32) -> u32 {{\n    let mut calls: u32 = 0;\n    calls += 1;\n    let result := apply(value, fn[mut calls](item) {{ calls += 1; return item; }});\n    return result + calls;\n}};\n"
+    );
+    let outcome = crate::check_source(writable.as_bytes());
+    assert_eq!((outcome.code, outcome.error_lines()), (0, vec![]), "a `mut` capture may be written");
+}
+
+#[test]
+fn r053_a_literal_with_captures_stands_only_as_a_call_argument() {
+    let source = b"scope main;
+
+const apply := fn(value: u32, $transform: fn(item: u32) -> u32) -> u32 {
+    return transform(value);
+};
+
+const scaled := fn(value: u32) -> u32 {
+    let factor: u32 = 3;
+    let scale := fn[factor](item: u32) -> u32 { return item * factor; };
+    return apply(value, fn[factor](item) item * factor);
+};
+";
+    let outcome = crate::check_source(source);
+    assert_eq!(
+        (outcome.code, outcome.error_lines()),
+        (1, vec![9]),
+        "a capturing literal bound by `let`: {:?}",
+        outcome.errors()
+    );
+}
+
+#[test]
+fn r053_a_constants_literal_captures_nothing_and_sees_constants_only() {
+    let source = |body: &str| {
+        format!(
+            "scope main;\n\nconst apply := fn(value: u32, $transform: fn(item: u32) -> u32) -> u32 {{\n    return transform(value);\n}};\n\nconst limit: u32 = 4;\n\nconst shifted := fn(value: u32) -> u32 {{\n    let offset: u32 = 4;\n    const add := fn(item: u32) -> u32 {{ return item + {body}; }};\n    return apply(value, add) + offset;\n}};\n"
+        )
+    };
+    let local = crate::check_source(source("offset").as_bytes());
+    assert_eq!(
+        (local.code, local.error_lines()),
+        (1, vec![11]),
+        "a constant's literal reads the enclosing local `offset`: {:?}",
+        local.errors()
+    );
+    let constant = crate::check_source(source("limit").as_bytes());
+    assert_eq!(
+        (constant.code, constant.error_lines()),
+        (0, vec![]),
+        "a constant's literal reads a constant: {:?}",
+        constant.errors()
+    );
+}
+
+#[test]
+fn r053_captures_read_and_write_the_callers_locals_through_dollar_and_closure_parameters() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const each_compile_time := fn($visit: fn(item: u32)) {
+    visit(1);
+    visit(2);
+};
+
+const each_run_time := fn(visit: fn(item: u32)) {
+    visit(10);
+    visit(20);
+};
+
+const main := fn() {
+    let step: u32 = 3;
+    let mut total: u32 = 0;
+    each_compile_time(fn[step, mut total](item) { total += item * step; });
+    io.print_line(f\"{total}\");
+    each_run_time(fn[mut total](item) { total += item; });
+    io.print_line(f\"{total}\");
+    each_run_time(fn[step](item) { io.print_line(f\"{step + item}\"); });
+};
+";
+    let outcome = crate::run_source("r053_captures", source, &[]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "9\n39\n13\n23\n"), "{:?}", outcome.errors());
+}
+
+#[test]
+fn r066_a_capture_block_sees_only_its_list_and_constants_and_writes_only_mut_captures() {
+    let block = |list: &str| {
+        format!(
+            "scope main;\n\nconst limit: u64 = 10;\n\nconst summed := fn(count: u64) -> u64 {{\n    let mut total: u64 = 0;\n    let step: u64 = 2;\n    {list} {{\n        total += count * step + limit;\n    }}\n    return total;\n}};\n"
+        )
+    };
+    let unlisted = crate::check_source(block("[count, mut total]").as_bytes());
+    assert_eq!((unlisted.code, unlisted.error_lines()), (1, vec![9]), "`step` is not listed: {:?}", unlisted.errors());
+    let read_only = crate::check_source(block("[count, total, step]").as_bytes());
+    assert_eq!((read_only.code, read_only.error_lines()), (1, vec![9]), "`total` is listed without `mut`");
+    let listed = crate::check_source(block("[count, mut total, step]").as_bytes());
+    assert_eq!((listed.code, listed.error_lines()), (0, vec![]), "listed locals and a constant: {:?}", listed.errors());
+    let bare = crate::check_source(block("").as_bytes());
+    assert_eq!((bare.code, bare.error_lines()), (0, vec![]), "a bare block sees every local: {:?}", bare.errors());
+}
+
+#[test]
+fn r066_a_capture_block_has_its_last_value_and_return_break_and_continue_act_on_the_enclosing_function_and_loop() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const first_square_above := fn(threshold: u64) -> u64 {
+    let count: u64 = 10;
+    for index in 0..count {
+        [index, threshold] {
+            if index * index > threshold {
+                return index;
+            }
+        }
+    }
+    return 0;
+};
+
+const steps_before := fn(stop: u64) -> u64 {
+    let count: u64 = 10;
+    let mut taken: u64 = 0;
+    for index in 0..count {
+        [index, stop, mut taken] {
+            if index == stop {
+                break;
+            }
+            taken += 1;
+        }
+    }
+    return taken;
+};
+
+const odd_sum := fn(count: u64) -> u64 {
+    let mut total: u64 = 0;
+    for index in 0..count {
+        [index, mut total] {
+            if index % 2 == 0 {
+                continue;
+            }
+            total += index;
+        }
+    }
+    return total;
+};
+
+const main := fn() {
+    let count: u64 = 4;
+    let mut total: u64 = 0;
+    let doubled := [count, mut total] {
+        for index in 0..count {
+            total += index;
+        }
+        total * 2
+    };
+    io.print_line(f\"{total} {doubled}\");
+    io.print_line(f\"{first_square_above(10)} {steps_before(3)} {odd_sum(6)}\");
+};
+";
+    let outcome = crate::run_source("r066_capture_block", source, &[]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "6 12\n4 3 9\n"), "{:?}", outcome.errors());
+}
+
+/// A capture block free of `return`, `break` and `continue` at lines 4 to 6, zero based, and one holding a `return` at
+/// lines 11 to 15.
+const EXTRACTED: &str = "scope main;\n\nconst summed := fn(count: u64) -> u64 {\n    let mut total: u64 = 0;\n    [count, mut total] {\n        total += count * 2;\n    }\n    return total;\n};\n\nconst found := fn(count: u64) -> u64 {\n    [count] {\n        if count > 3 {\n            return count;\n        }\n    }\n    return 0;\n};\n";
+const EXTRACTED_URI: &str = "file:///project/main.nl";
+
+#[test]
+fn r066_the_language_server_moves_a_capture_block_without_control_flow_out_into_a_function() {
+    let platform = platform_with_std(Seed(0));
+    let (_, code, diagnostics) = check_run(&platform, EXTRACTED.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "both capture blocks check: {diagnostics:?}");
+    let range = |first: u32, last: u32| serde_json::json!({"start": {"line": first, "character": 4}, "end": {"line": last, "character": 5}});
+    let messages = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": "file:///project", "capabilities": {}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": EXTRACTED_URI, "languageId": "nya", "version": 1, "text": EXTRACTED}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": EXTRACTED_URI}, "range": range(4, 6), "context": {"diagnostics": []}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/codeAction", "params": {"textDocument": {"uri": EXTRACTED_URI}, "range": range(11, 15), "context": {"diagnostics": []}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "shutdown"}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "exit"}),
+    ];
+    let input: Vec<u8> = messages.iter().flat_map(crate::lsp_frame).collect();
+    let console = Arc::new(SimulatedConsole::with_input(input));
+    let session = Platform { console: console.clone(), ..platform };
+    assert_eq!(cli::run(&["lsp".to_owned()], &session), 0, "the session ends with `shutdown` and `exit`");
+    let replies = crate::lsp_messages(&console.output());
+    // The texts an answer's actions insert into the open file, one entry per action that declares a function.
+    let extractions = |id: u64| -> Vec<String> {
+        let reply = replies.iter().find(|message| message["id"] == id).expect("the code action request is answered");
+        let actions = reply["result"].as_array().unwrap_or_else(|| panic!("the reply lists code actions: {reply}"));
+        actions
+            .iter()
+            .map(|action| {
+                let edits = action["edit"]["changes"][EXTRACTED_URI].as_array().cloned().unwrap_or_default();
+                edits.iter().filter_map(|edit| edit["newText"].as_str()).collect::<Vec<_>>().concat()
+            })
+            .filter(|text| text.contains(":= fn("))
+            .collect()
+    };
+    let offered = extractions(2);
+    assert_eq!(offered.len(), 1, "one extraction is offered for the block without control flow: {offered:?}");
+    assert!(
+        offered[0].contains("fn(count: u64, total: *mut u64)"),
+        "each capture becomes a parameter, the `mut` one a `*mut`: {offered:?}"
+    );
+    assert_eq!(extractions(3), Vec::<String>::new(), "a block holding `return` is not offered");
+}
+
+#[test]
+fn r083_two_tables_give_two_types_and_one_table_one() {
+    let source = b"scope main;
+
+const Order := struct {
+    less: fn(left: u32, right: u32) -> b8;
+};
+
+const Ranked := struct(order: Order) {
+    best: u32 = 0;
+};
+
+const ascending: Order = .{ less = fn(left, right) left < right };
+const descending: Order = .{ less = fn(left, right) left > right };
+
+const keep := fn(ranked: Ranked(ascending)) -> u32 {
+    return ranked.best;
+};
+
+const total := fn() -> u32 {
+    let low: Ranked(ascending) = .{};
+    let high: Ranked(descending) = .{};
+    return keep(low) + keep(high);
+};
+";
+    let outcome = crate::check_source(source);
+    assert_eq!(
+        (outcome.code, outcome.error_lines()),
+        (1, vec![21]),
+        "a descending table for an ascending one: {:?}",
+        outcome.errors()
+    );
+}
+
+#[test]
+fn r083_a_type_built_around_a_table_calls_that_tables_functions() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const Order := struct {
+    less: fn(left: u32, right: u32) -> b8;
+};
+
+const Ranked := struct(order: Order) {
+    best: u32 = 0;
+};
+
+const Ranked.pick := fn(ranked: *Ranked($order), left: u32, right: u32) -> u32 {
+    if order.less(left, right) {
+        return left;
+    }
+    return right + ranked.best;
+};
+
+const ascending: Order = .{ less = fn(left, right) left < right };
+const descending: Order = .{ less = fn(left, right) left > right };
+
+const main := fn() {
+    let low: Ranked(ascending) = .{};
+    let high: Ranked(descending) = .{};
+    io.print_line(f\"{low.pick(3, 5)} {high.pick(3, 5)}\");
+};
+";
+    let outcome = crate::run_source("r083_table", source, &[]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "3 5\n"), "{:?}", outcome.errors());
+}
+
+#[test]
+fn r197_a_dead_branch_is_checked_for_names_types_and_signatures() {
+    let source = |condition: &str, statement: &str| {
+        format!(
+            "scope main;\n\nconst .{{ build, io }} := scope \"std\";\n\nconst main := fn() {{\n    if {condition} {{\n        {statement}\n    }}\n    io.print_line(\"linux\");\n}};\n\nconst attach := fn(handle: u32) -> u32 {{\n    return handle;\n}};\n"
+        )
+    };
+    let dead = ["build.target.os == .windows", "build.target.os == .android"];
+    for condition in dead {
+        let mistyped = crate::check_source(source(condition, "let handle: u32 = \"console\";").as_bytes());
+        assert_eq!((mistyped.code, mistyped.error_lines()), (1, vec![7]), "a type error under `{condition}`");
+        let unknown = crate::check_source(source(condition, "console_open();").as_bytes());
+        assert_eq!((unknown.code, unknown.error_lines()), (1, vec![7]), "an unknown name under `{condition}`");
+        let arity = crate::check_source(source(condition, "_ = attach(1, 2);").as_bytes());
+        assert_eq!((arity.code, arity.error_lines()), (1, vec![7]), "a call against its signature under `{condition}`");
+    }
+}
+
+#[test]
+fn r197_a_dead_branch_runs_no_requires_creates_no_instance_and_expands_no_macro() {
+    let source = |condition: &str| {
+        format!(
+            "scope main;
+
+const .{{ build, io }} := scope \"std\";
+
+const Marker := struct {{
+    id: u32 = 0;
+}};
+
+const console_attach := fn() -> u64
+requires build.target.os == .windows
+{{
+    return size_of(c_long);
+}};
+
+const doubled := fn(value: $T) -> T {{
+    return value + value;
+}};
+
+const main := fn() {{
+    if {condition} {{
+        let bytes := console_attach();
+        let marker := doubled(Marker.{{}});
+        let name: String = \"console\";
+        io.print_line(f\"{{bytes}} {{marker.id}} {{name:x}}\");
+    }}
+    io.print_line(\"linux\");
+}};
+"
+        )
+    };
+    let dead = crate::check_source(source("build.target.os == .windows").as_bytes());
+    assert_eq!((dead.code, dead.error_lines()), (0, vec![]), "the Windows side on Linux: {:?}", dead.errors());
+    let live = crate::check_source(source("build.target.os == .linux").as_bytes());
+    let mut live_lines = live.error_lines();
+    live_lines.sort_unstable();
+    assert_eq!(
+        (live.code, live_lines),
+        (1, vec![16, 21, 24]),
+        "live on Linux: `Marker + Marker` in the instance's body, the Windows-only `requires` at the call, the hex \
+         option on a String at the literal: {:?}",
+        live.errors()
+    );
+    let requires = live.errors().into_iter().find(|(_, line)| *line == 21).map(|(message, _)| message);
+    assert!(
+        requires.is_some_and(|message| message.contains("build.target.os == .windows")),
+        "the failed `requires` names its entry: {:?}",
+        live.errors()
+    );
+}
+
+#[test]
+fn r197_a_dead_branch_evaluates_no_constant_used_only_there() {
+    let source = |condition: &str| {
+        format!(
+            "scope main;
+
+const .{{ build, io }} := scope \"std\";
+
+const share := fn(count: u64) -> u64 {{
+    return 100 / count;
+}};
+
+const console_share := share(0);
+
+const main := fn() {{
+    if {condition} {{
+        io.print_line(f\"{{console_share}}\");
+    }}
+    io.print_line(\"linux\");
+}};
+"
+        )
+    };
+    let dead = crate::check_source(source("build.target.os == .windows").as_bytes());
+    assert_eq!(
+        (dead.code, dead.error_lines()),
+        (0, vec![]),
+        "a constant only the Windows side uses: {:?}",
+        dead.errors()
+    );
+    let live = crate::check_source(source("build.target.os == .linux").as_bytes());
+    let errors = live.errors();
+    assert_eq!((live.code, live.error_lines()), (1, vec![9]), "the same constant on a live side: {errors:?}");
+    assert!(errors[0].0.contains("division"), "the compile time trap names its kind: {errors:?}");
+}
+
+#[test]
+fn r197_a_dead_switch_arm_is_checked_and_runs_nothing() {
+    let source = |os: &str, statement: &str| {
+        format!(
+            "scope main;
+
+const .{{ build, io }} := scope \"std\";
+
+const console_attach := fn() -> u64
+requires build.target.os == .windows
+{{
+    return size_of(c_long);
+}};
+
+const main := fn() {{
+    switch build.target.os {{
+        case .{os} {{
+            {statement}
+        }}
+        case _ {{}}
+    }}
+    io.print_line(\"linux\");
+}};
+"
+        )
+    };
+    let attach = "io.print_line(f\"{console_attach()}\");";
+    let dead = crate::check_source(source("windows", attach).as_bytes());
+    assert_eq!((dead.code, dead.error_lines()), (0, vec![]), "the Windows arm on Linux: {:?}", dead.errors());
+    let mistyped = crate::check_source(source("windows", "let handle: u32 = \"console\";").as_bytes());
+    assert_eq!((mistyped.code, mistyped.error_lines()), (1, vec![14]), "a type error in the dead arm");
+    let live = crate::check_source(source("linux", attach).as_bytes());
+    assert_eq!(
+        (live.code, live.error_lines()),
+        (1, vec![14]),
+        "the Linux arm runs the Windows-only `requires`: {:?}",
+        live.errors()
+    );
+}
+
+#[test]
+fn r197_an_unroll_for_copy_drops_its_if_let_over_a_compile_time_none_unchecked() {
+    let source = |name_tag: &str| {
+        format!(
+            "scope main;
+
+const .{{ io, math, meta }} := scope \"std\";
+
+const Bounds := struct {{
+    minimum: u32;
+    maximum: u32;
+}};
+
+const Settings := struct {{
+    #Bounds.{{ minimum = 1, maximum = 9 }}
+    volume: u32 = 20;
+{name_tag}
+    name: String = \"player\";
+}};
+
+const Settings.clamp := fn(settings: *mut Settings) {{
+    unroll for field in meta.fields(Settings) {{
+        if let .some(range) := meta.tag_find(field, Bounds) {{
+            let value := meta.field_get(*settings, field);
+            meta.field_set(settings, field, math.clamp(value, range.minimum..=range.maximum));
+        }}
+    }}
+}};
+
+const main := fn() {{
+    let mut settings := Settings.{{}};
+    settings.clamp();
+    io.print_line(f\"{{settings.volume}} {{settings.name}}\");
+}};
+"
+        )
+    };
+    let untagged = crate::run_source("r197_unroll_none", source("").as_bytes(), &[]);
+    assert_eq!(
+        (untagged.code, untagged.stdout.as_str()),
+        (0, "9 player\n"),
+        "the String field's copy never meets `math.clamp`: {:?}",
+        untagged.errors()
+    );
+    let tagged = crate::check_source(source("    #Bounds.{ minimum = 1, maximum = 9 }").as_bytes());
+    assert_eq!(
+        (tagged.code, tagged.error_lines()),
+        (1, vec![21]),
+        "a tag on the String field makes its copy's arm live and checked: {:?}",
+        tagged.errors()
+    );
+}
+
+#[test]
+fn r200_a_tagged_context_field_starts_from_its_defaults_and_with_replaces_it_in_place_for_its_block() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+#context.Field.{ name = \"counters\" }
+const Counters := struct {
+    frames: u64 = 5;
+};
+
+const tick := fn() {
+    context.counters.frames += 1;
+};
+
+const report := fn() {
+    io.print_line(f\"{context.counters.frames}\");
+};
+
+const each := fn(visit: fn(item: u64)) {
+    visit(100);
+};
+
+const main := fn() {
+    tick();
+    tick();
+    report();
+    let stored := context;
+    let offset: u64 = 1;
+    with context.counters = .{ frames = 40 } {
+        report();
+        each(fn[offset](item) { io.print_line(f\"{context.counters.frames + item + offset}\"); });
+        io.print_line(f\"{stored.counters.frames}\");
+    }
+    report();
+};
+";
+    let outcome = crate::run_source("r200_context_field", source, &[]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "7\n40\n141\n40\n7\n"), "{:?}", outcome.errors());
+}
+
+#[test]
+fn r200_check_context_lists_the_context_fields_each_function_and_its_callees_reach() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+#context.Field.{ name = \"counters\" }
+const Counters := struct {
+    frames: u64 = 5;
+};
+
+const tick := fn() {
+    context.counters.frames += 1;
+};
+
+const report := fn() {
+    io.print_line(f\"{context.counters.frames}\");
+};
+
+const quiet := fn(value: u64) -> u64 {
+    return value + 1;
+};
+
+const main := fn() {
+    tick();
+    report();
+    _ = quiet(1);
+};
+";
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let console = Arc::new(SimulatedConsole::new());
+    let session = Platform { console: console.clone(), ..platform };
+    let arguments = ["check", SOURCE_PATH, "+context", "-format", "short"].map(str::to_owned);
+    assert_eq!(cli::run(&arguments, &session), 0, "the program checks");
+    let output = String::from_utf8_lossy(&console.output()).into_owned();
+    let line_of = |symbol: &str| {
+        output.lines().find(|line| line.contains(symbol)).unwrap_or_else(|| panic!("{symbol} is listed: {output}"))
+    };
+    for symbol in ["main.tick() -> void", "main.report() -> void", "main.main() -> void"] {
+        assert!(line_of(symbol).contains("counters"), "{symbol} reaches `context.counters`: {output}");
+    }
+    let quiet = output.lines().filter(|line| line.contains("main.quiet(u64) -> u64"));
+    assert!(quiet.into_iter().all(|line| !line.contains("counters")), "`quiet` reaches no context field: {output}");
+}
+
+#[test]
+fn r200_the_context_environment_holds_the_program_arguments() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const main := fn() {
+    let arguments := context.environment.arguments;
+    io.print_line(f\"{arguments.count}\");
+    io.print_line(arguments[1]);
+};
+";
+    let outcome = crate::run_source("r200_environment", source, &["first", "second"]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "2\nsecond\n"), "{:?}", outcome.errors());
+}
+
+#[test]
+fn r200_the_context_environment_holds_the_program_name_executable_working_directory_and_process_id() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const main := fn() {
+    let environment := context.environment;
+    io.print_line(environment.program);
+    io.print_line(environment.executable);
+    io.print_line(environment.working_directory);
+    if environment.process_id != 0 {
+        io.print_line(\"a process\");
+    }
+};
+";
+    let platform = harness::sim::Platform::real();
+    let current = platform.environment.current_directory().expect("the test's working directory");
+    let directory = current.join(crate::case_write(&platform, "r200_environment_start", &[("main.nl", source)]));
+    let executable = directory.join("out/bin/main");
+    if platform.files.exists(&executable) {
+        platform.files.remove_file(&executable).expect("the last executable is removed");
+    }
+    let built = crate::nya(&platform, &["build", crate::word(&directory.join("main.nl"))]);
+    assert_eq!(built.code, 0, "nya build: {:?}", built.errors());
+    let output = platform
+        .processes
+        .run(&harness::sim::ProcessCommand {
+            program: std::path::PathBuf::from("./out/bin/main"),
+            arguments: vec!["first".to_owned()],
+            directory: Some(directory.clone()),
+            environment: Vec::new(),
+        })
+        .expect("the executable starts under a relative name");
+    let expected = format!(
+        "./out/bin/main\n{executable}\n{working_directory}\na process\n",
+        executable = crate::word(&executable),
+        working_directory = crate::word(&directory)
+    );
+    assert_eq!((output.code, String::from_utf8_lossy(&output.stdout).into_owned()), (Some(0), expected));
+}
+
+#[test]
+fn r200_with_restores_the_field_when_its_block_is_left_by_return() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+#context.Field.{ name = \"counters\" }
+const Counters := struct {
+    frames: u64 = 5;
+};
+
+const peek := fn() -> u64 {
+    with context.counters = .{ frames = 90 } {
+        if context.counters.frames == 90 {
+            return context.counters.frames;
+        }
+    }
+    return 0;
+};
+
+const main := fn() {
+    io.print_line(f\"{peek()}\");
+    io.print_line(f\"{context.counters.frames}\");
+};
+";
+    let outcome = crate::run_source("r200_with_return", source, &[]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "90\n5\n"), "{:?}", outcome.errors());
+}
+
+#[test]
+fn r197_a_dead_branch_error_fails_the_build_in_every_mode() {
+    let source = b"scope main;
+
+const .{ build, io } := scope \"std\";
+
+const main := fn() {
+    if build.target.os == .windows {
+        let handle: u32 = \"console\";
+    }
+    io.print_line(\"linux\");
+};
+";
+    let platform = harness::sim::Platform::real();
+    let directory = crate::case_write(&platform, "r197_every_mode", &[("main.nl", source)]);
+    let path = directory.join("main.nl");
+    for mode in ["debug", "dev", "release", "test", "bench", "fuzz", "coverage", "profile"] {
+        let outcome = crate::nya(&platform, &["build", crate::word(&path), "-mode", mode]);
+        assert_eq!(
+            (outcome.code, outcome.error_lines()),
+            (1, vec![7]),
+            "nya build -mode {mode}: {:?}",
+            outcome.errors()
+        );
+    }
+}
+
+const TAGGED_SETTINGS: &str = "const Bounds := struct {
+    minimum: u32;
+    maximum: u32;
+};
+
+const Command := struct {
+    #tag.Key
+    name: String;
+    summary: String = \"\";
+};
+
+#Command.{ name = \"quit\" }
+const command_quit := fn() {};
+
+const NONE_FOUND: Bounds = .{ minimum = 99, maximum = 99 };
+
+const LOUD: Bounds = .{ minimum = 5, maximum = 6 };
+
+const bounds_up_to := fn(maximum: u32 = 1) -> Bounds {
+    return .{ minimum = 0, maximum = maximum };
+};
+
+const Settings := struct {
+    #Bounds.{ minimum = 0, maximum = 10 }
+    volume: u32 = 8;
+
+    #bounds_up_to
+    muted: u32 = 0;
+
+    #bounds_up_to(4)
+    level: u32 = 2;
+
+    #LOUD
+    alarm: u32 = 5;
+};
+
+@must_use
+const volume_clamp := fn(#Bounds.{ minimum = 0, maximum = 10 } volume: u32) -> #Bounds.{ minimum = 0, maximum = 10 } u32 {
+    return volume;
+};
+";
+
+#[test]
+fn r073_tags_take_struct_values_constants_and_calls_and_a_misspelt_mark_or_tag_is_undefined() {
+    let platform = platform_with_std(Seed(0));
+    facts_hold(
+        &platform,
+        TAGGED_SETTINGS,
+        &[
+            "meta.tag_find(meta.fields(Settings)[0], Bounds).or(NONE_FOUND).maximum == 10",
+            "meta.tag_find(meta.fields(Settings)[1], Bounds).or(NONE_FOUND).maximum == 1",
+            "meta.tag_find(meta.fields(Settings)[2], Bounds).or(NONE_FOUND).maximum == 4",
+            "meta.tag_find(meta.fields(Settings)[3], Bounds).or(NONE_FOUND).minimum == 5",
+            "meta.tag_find(meta.parameters(volume_clamp)[0], Bounds).or(NONE_FOUND).maximum == 10",
+            "meta.tag_find(meta.result(volume_clamp), Bounds).or(NONE_FOUND).minimum == 0",
+            "meta.tag_find(meta.result(volume_clamp), Bounds).or(NONE_FOUND).maximum == 10",
+        ],
+    );
+    let head = "scope main;\n\nconst meta := scope \"std/meta\";\n\n";
+    let mark = format!("{head}{}", TAGGED_SETTINGS.replacen("@must_use", "@must_uze", 1));
+    check_one_error(&platform, mark.as_bytes(), "@must_uze", "a misspelt mark is an undefined name");
+    let tag = format!(
+        "{head}{}",
+        TAGGED_SETTINGS.replacen(
+            "#Bounds.{ minimum = 0, maximum = 10 }\n",
+            "#Bound.{ minimum = 0, maximum = 10 }\n",
+            1
+        )
+    );
+    check_one_error(&platform, tag.as_bytes(), "#Bound.{", "a misspelt tag is an undefined name");
+    let trailing =
+        format!("{head}{}", TAGGED_SETTINGS.replacen("    #LOUD\n    alarm: u32 = 5;", "    alarm: u32 = 5 #LOUD;", 1));
+    assert_ne!(trailing, format!("{head}{TAGGED_SETTINGS}"), "the tag moves after its field");
+    check_one_error(&platform, trailing.as_bytes(), "alarm: u32 = 5 #LOUD;", "a tag stands before what it annotates");
+    let argument = format!("{head}{}", TAGGED_SETTINGS.replacen("@must_use", "@deprecated(1)", 1));
+    check_one_error(
+        &platform,
+        argument.as_bytes(),
+        "@deprecated(1)",
+        "`@deprecated` takes a `String`, never an integer",
+    );
+    let body = "const value := fn() -> u32 {\n    return 1;\n};\n";
+    checks_clean(&platform, &format!("scope main;\n@single\n\n{body}"), "`@single` follows the scope line");
+    let above = format!("@single\nscope main;\n\n{body}");
+    check_one_error(&platform, above.as_bytes(), "@single", "`@single` above the scope line is an error");
+    let traced = "scope main;\n\nconst total := fn(count: u64) -> u64 {\n    let mut total: u64 = 0;\n    \
+                  @trace(\"sum\") {\n        for index in 0..count {\n            total += index;\n        }\n    }\n    \
+                  return total;\n};\n";
+    checks_clean(&platform, traced, "`@trace` stands before a block");
+    let key = format!("{head}{}", TAGGED_SETTINGS.replacen("#tag.Key", "#tag.Kee", 1));
+    check_one_error(&platform, key.as_bytes(), "#tag.Kee", "a tag type's key field is marked `#tag.Key`, R-064");
+    checks_clean(
+        &platform,
+        &format!("scope main;\n@override_syntax\n\n{body}"),
+        "`@override_syntax` follows the scope line",
+    );
+    let override_above = format!("@override_syntax\nscope main;\n\n{body}");
+    check_one_error(
+        &platform,
+        override_above.as_bytes(),
+        "@override_syntax",
+        "`@override_syntax` above the scope line",
+    );
+}
+
+const UNROLLED: &str = "const Counted := struct {};
+
+const Pair := struct {
+    #Counted.{}
+    count: u32;
+    flag: b8;
+};
+
+const counted_sum := fn(pair: Pair) -> u32 {
+    let mut total: u32 = 0;
+    unroll for field in meta.fields(Pair) {
+        if let .some(_) := meta.tag_find(field, Counted) {
+            total += meta.field_get(pair, field);
+        }
+    }
+    return total;
+};
+
+const Triple := struct {
+    first: u8;
+    second: u16;
+    third: u32;
+};
+
+const before_second := fn() -> u64 {
+    let mut seen: u64 = 0;
+    unroll for field in meta.fields(Triple) {
+        if field.name == \"second\" {
+            break;
+        }
+        seen += 1;
+    }
+    return seen;
+};
+
+const except_second := fn() -> u64 {
+    let mut seen: u64 = 0;
+    unroll for field in meta.fields(Triple) {
+        if field.name == \"second\" {
+            continue;
+        }
+        seen += 1;
+    }
+    return seen;
+};
+";
+
+#[test]
+fn r075_unroll_for_copies_its_body_per_element_and_drops_a_compile_time_none_arm() {
+    let platform = platform_with_std(Seed(0));
+    facts_hold(
+        &platform,
+        UNROLLED,
+        &["before_second() == 1", "except_second() == 2", "counted_sum(.{ count = 4, flag = true }) == 4"],
+    );
+    let head = "scope main;\n\nconst meta := scope \"std/meta\";\n\n";
+    let checked_arm = format!(
+        "{head}{}",
+        UNROLLED.replacen(
+            "if let .some(_) := meta.tag_find(field, Counted) {",
+            "if meta.tag_find(field, Counted) is .some(_) {",
+            1
+        )
+    );
+    check_one_error(&platform, checked_arm.as_bytes(), "total += meta.field_get", "the `flag` copy adds a b8 to a u32");
+    let plain = format!(
+        "{head}{UNROLLED}\nconst plain_sum := fn(pair: Pair) -> u32 {{\n    let mut sum: u32 = 0;\n    \
+         for field in meta.fields(Pair) {{\n        sum += meta.field_get(pair, field);\n    }}\n    return sum;\n}};\n"
+    );
+    check_one_error(
+        &platform,
+        plain.as_bytes(),
+        "sum += meta.field_get",
+        "a plain `for` over a constant stays a run time loop",
+    );
+}
+
+const PURE_HEAD: &str = "scope main;
+
+#context.Field.{ name = \"counters\" }
+const Counters := struct {
+    frames: u64 = 0;
+};
+
+const frame_count := fn() {
+    context.counters.frames += 1;
+};
+
+const step := fn() {
+    frame_count();
+};
+
+@c_import const strlen: fn(bytes: *u8) -> u64;
+
+const fill := fn(values: *mut u64[], count: u64) {
+    for index in 0..count {
+        _ = values.push(index);
+    }
+};
+
+const Holder := struct {
+    values: *mut u64[];
+};
+
+";
+
+#[test]
+fn r391_pure_functions_are_checked_through_the_call_graph() {
+    let platform = platform_with_std(Seed(0));
+    let filling = format!(
+        "{PURE_HEAD}#pure const squares := fn(count: u64) -> u64[] {{\n    let mut values: u64[] = .{{}};\n    \
+         for index in 0..count {{\n        _ = values.push(index * index);\n    }}\n    return values;\n}};\n"
+    );
+    checks_clean(&platform, &filling, "a pure function fills a local DynamicArray and returns it");
+    let path =
+        format!("{PURE_HEAD}#pure const total := fn(value: u64) -> u64 {{\n    step();\n    return value;\n}};\n");
+    let (_, code, diagnostics) = check_run(&platform, path.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a context write two calls away: {diagnostics:?}");
+    let line = line_of(path.as_bytes(), "#pure const total");
+    let (file, found, _) = diagnostic_position(&diagnostics[0]);
+    assert_eq!((file, found), (Some(SOURCE_PATH), Some(line)), "the error is at the pure function");
+    let message = diagnostics[0]["message"].as_str().expect("a message");
+    let step = message.find("step").expect("the path names `step`");
+    let frame_count = message.find("frame_count").expect("the path names `frame_count`");
+    assert!(step < frame_count, "the path runs from `step` to `frame_count`: {message}");
+    let untrusted = format!("{PURE_HEAD}#pure const length := fn() -> u64 {{\n    return strlen(\"four\");\n}};\n");
+    check_one_error(&platform, untrusted.as_bytes(), "#pure const length", "an unmarked C import is impure");
+    let trusted = untrusted.replacen("@c_import const strlen", "#pure(.{ trusted = true }) @c_import const strlen", 1);
+    checks_clean(&platform, &trusted, "a C import stating trusted purity is pure");
+    let pointer = format!("{PURE_HEAD}#pure const reset := fn(value: *mut u64) {{\n    *value = 0;\n}};\n");
+    check_one_error(&platform, pointer.as_bytes(), "#pure const reset", "a pure function takes no `*mut`");
+    let reading =
+        format!("{PURE_HEAD}#pure const frames := fn() -> u64 {{\n    return context.counters.frames;\n}};\n");
+    check_one_error(&platform, reading.as_bytes(), "#pure const frames", "a pure function reads no context field");
+    let trapping = format!(
+        "{PURE_HEAD}const meta := scope \"std/meta\";\n\n#pure const nonzero := fn(value: u64) -> u64 {{\n    \
+         if value == 0 {{\n        meta.trap(.bounds, \"zero\");\n    }}\n    return value;\n}};\n"
+    );
+    check_one_error(&platform, trapping.as_bytes(), "#pure const nonzero", "an intrinsic with an effect is impure");
+    let local = format!(
+        "{PURE_HEAD}#pure const filled := fn(count: u64) -> u64[] {{\n    let mut values: u64[] = .{{}};\n    \
+         fill(&mut values, count);\n    return values;\n}};\n"
+    );
+    checks_clean(&platform, &local, "a helper writing only through `&mut` of the caller's own local is pure");
+    let allocators = format!(
+        "{PURE_HEAD}#pure const allocators_held := fn(count: u64) -> u64 {{\n    _ = context.allocator;\n    \
+         _ = context.temporary;\n    return count;\n}};\n"
+    );
+    checks_clean(&platform, &allocators, "a pure function reads its allocators, the context fields it may read");
+    let shared = format!("{PURE_HEAD}#pure const refill := fn(holder: *Holder) {{\n    fill(holder.values, 3);\n}};\n");
+    check_one_error(
+        &platform,
+        shared.as_bytes(),
+        "#pure const refill",
+        "a helper writing through a `*mut` of non-local data",
+    );
+}
+#[test]
+fn r277_shorthand_names_dynamic_array_without_import() {
+    let platform = platform_with_std(Seed(0));
+    let unimported = b"scope main;\n\nconst total := fn(values: *u32[]) -> u32 {\n    let mut sum: u32 = 0;\n    for value in values.items {\n        sum = sum + value;\n    }\n    return sum;\n};\n\nconst caller := fn() -> u32 {\n    let values: u32[] = .{};\n    return total(&values);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, unimported);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`u32[]` needs no import of std/list: {diagnostics:?}");
+    let same = b"scope main;\n\nconst list := scope \"std/list\";\n\nconst same := fn(values: list.DynamicArray(u32)) -> u32[] {\n    return values;\n};\n\nconst nothing := fn() -> ?u32[] {\n    return .none;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, same);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`u32[]` is `list.DynamicArray(u32)`: {diagnostics:?}");
+    let other = "scope main;\n\nconst list := scope \"std/list\";\n\nconst other := fn(values: list.Fixed(u32, 4)) -> u32[] {\n    return values;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, other.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "`u32[]` is no `list.Fixed(u32, 4)`: {diagnostics:?}");
+    let span = &diagnostics[0]["spans"][0];
+    assert_eq!((span["line"].as_u64(), span["column"].as_u64()), (Some(6), Some(12)), "the error is at `values`");
+}
+
+/// A dead-branch fixture: its program, then the exit code and the 1-based line of each error `nya check` gives on the
+/// host's Linux target.
+struct DeadBranch {
+    name: &'static str,
+    source: &'static [u8],
+    code: u8,
+    lines: &'static [u64],
+}
+
+const DEAD_BRANCHES: &[DeadBranch] = &[
+    DeadBranch {
+        name: "a Windows-only requires behind a false compile time condition",
+        source: b"scope main;\n\nconst .{ build } := scope \"std\";\n\nconst console_attach := fn()\nrequires build.target.os == .windows\n{\n};\n\nconst main := fn() {\n    if build.target.os == .windows {\n        console_attach();\n    }\n};\n",
+        code: 0,
+        lines: &[],
+    },
+    DeadBranch {
+        name: "a type error on the dead side",
+        source: b"scope main;\n\nconst .{ build } := scope \"std\";\n\nconst console_attach := fn()\nrequires build.target.os == .windows\n{\n};\n\nconst main := fn() {\n    if build.target.os == .windows {\n        console_attach(1);\n    }\n};\n",
+        code: 1,
+        lines: &[12],
+    },
+    DeadBranch {
+        name: "a size on the dead side checked as a type and never evaluated, a missing one an error",
+        source: b"scope main;\n\nconst .{ build } := scope \"std\";\n\nconst main := fn() {\n    if build.target.os == .windows {\n        _ = size_of(u64);\n        _ = size_of(Missing);\n    }\n};\n",
+        code: 1,
+        lines: &[8],
+    },
+    DeadBranch {
+        name: "the Windows-only requires on the live side",
+        source: b"scope main;\n\nconst .{ build } := scope \"std\";\n\nconst console_attach := fn()\nrequires build.target.os == .windows\n{\n};\n\nconst main := fn() {\n    console_attach();\n};\n",
+        code: 1,
+        lines: &[11],
+    },
+];
+
+/// On the side of an `if` whose compile time condition is false, names, types and signatures are checked and nothing
+/// runs: a Windows-only `requires` passes on Linux there and fails on the live side, R-197.
+#[test]
+fn r197_dead_branch_fixtures_with_a_windows_only_requires() {
+    let platform = platform_with_std(Seed(0));
+    for fixture in DEAD_BRANCHES {
+        let (_, code, diagnostics) = check_run(&platform, fixture.source);
+        let lines: Vec<u64> =
+            diagnostics.iter().filter_map(|diagnostic| diagnostic["spans"][0]["line"].as_u64()).collect();
+        assert_eq!((code, lines.as_slice()), (fixture.code, fixture.lines), "{}: {diagnostics:?}", fixture.name);
     }
 }

@@ -127,6 +127,11 @@ pub trait FileSystem: Send + Sync {
     fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
     fn exists(&self, path: &Path) -> bool;
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+    /// Makes `link` a symbolic link to `target`, creating its parent directories, so a read of `link` reaches
+    /// `target`: R-105's escape through a symlink, on the simulated platform as on the real one.
+    fn symlink(&self, _target: &Path, _link: &Path) -> io::Result<()> {
+        crate::not_supported("P5")
+    }
     /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a file system without fault
     /// points has nothing to reseed.
     fn fault_points_reseed(&self, _seed: Seed) {}
@@ -179,6 +184,19 @@ pub fn directory_copy(
     Ok(())
 }
 
+/// Every file under `directory` of `files`, depth first in path order, an entry that lists as a directory descended
+/// into; a directory that does not list is its error.
+pub fn directory_files(files: &dyn FileSystem, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    for path in files.read_dir(directory)? {
+        match files.read_dir(&path) {
+            Ok(_) => found.extend(directory_files(files, &path)?),
+            Err(_) => found.push(path),
+        }
+    }
+    Ok(found)
+}
+
 /// Monotonic time in nanoseconds since the clock's creation.
 pub trait Clock: Send + Sync {
     fn now_ns(&self) -> u64;
@@ -223,9 +241,60 @@ pub struct ProcessOutput {
     pub stderr: Vec<u8>,
 }
 
+/// A child process started by `Processes::spawn`, spoken to over its standard input and output: the macro host of
+/// R-081, which the language server restarts when it dies.
+pub trait Child: Send {
+    /// Writes all of `bytes` to the child's standard input; a child that died is a `BrokenPipe` error.
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Reads what the child wrote to its standard output into `buffer`, blocking until some arrives; 0 at its end.
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize>;
+    /// Ends the child at once, as a crash would.
+    fn kill(&mut self) -> io::Result<()>;
+}
+
 pub trait Processes: Send + Sync {
     /// Runs the command to its end and returns its exit code and output.
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput>;
+
+    /// Starts the command as a child that lives until it exits or is killed, R-081; processes that start no child
+    /// refuse with an `Unsupported` error naming the program.
+    fn spawn(&self, command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("{}: these processes start no child", command.program.display()),
+        ))
+    }
+}
+
+/// A git commit's SHA-1 id, R-292: v1 reads SHA-1 repositories only.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct GitCommit(pub [u8; 20]);
+
+/// One entry of a commit's tree as the remote serves it, before the checkout writes or refuses it, R-292.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum GitEntry {
+    File {
+        bytes: Vec<u8>,
+        executable: bool,
+    },
+    /// A symbolic link and the target it points to.
+    Symlink(Vec<u8>),
+    /// A nested submodule: the commit the tree records for it.
+    Gitlink(GitCommit),
+}
+
+/// The network side of a git import, R-286: `gix` over `rustls` for real, seeded repositories for the simulation.
+/// A repository is named by its HTTPS URL, `https://<host>/<path>`.
+pub trait GitRemote: Send + Sync {
+    /// The repository's URL as the remote reports it after redirects, R-291; a missing repository, a SHA-256 one,
+    /// R-292, an unreachable host and a refused login are errors naming them. The loader probes the prefixes of an
+    /// import without `@` with it, R-286.
+    fn location(&self, url: &str) -> io::Result<String>;
+    /// The commit that `name`, a tag, a full 40 hex digit commit id or `HEAD` for the default branch, names in the
+    /// repository now; a missing repository or name and an unreachable host are errors naming them.
+    fn resolve(&self, url: &str, name: &str) -> io::Result<GitCommit>;
+    /// The commit's tree, fetched shallow: every path, as raw bytes, with its entry, in the tree's order.
+    fn fetch(&self, url: &str, commit: GitCommit) -> io::Result<Vec<(Vec<u8>, GitEntry)>>;
 }
 
 /// Removes every file under `directory`, so a build there starts with no cache; a directory that does not exist holds
@@ -444,6 +513,34 @@ impl Processes for RealProcesses {
         }
         let output = process.output()?;
         Ok(ProcessOutput { code: output.status.code(), stdout: output.stdout, stderr: output.stderr })
+    }
+
+    fn spawn(&self, _command: &ProcessCommand) -> io::Result<Box<dyn Child>> {
+        crate::not_supported("P5")
+    }
+}
+
+/// `gix` over `rustls`, shallow fetches of one commit, R-286.
+#[derive(Default)]
+pub struct RealGitRemote {}
+
+impl RealGitRemote {
+    pub fn new() -> Self {
+        Self {}
+    }
+}
+
+impl GitRemote for RealGitRemote {
+    fn location(&self, _url: &str) -> io::Result<String> {
+        crate::not_supported("P5")
+    }
+
+    fn resolve(&self, _url: &str, _name: &str) -> io::Result<GitCommit> {
+        crate::not_supported("P5")
+    }
+
+    fn fetch(&self, _url: &str, _commit: GitCommit) -> io::Result<Vec<(Vec<u8>, GitEntry)>> {
+        crate::not_supported("P5")
     }
 }
 
@@ -883,6 +980,140 @@ impl SimulatedProgram {
 
 impl AgentLink for SimulatedProgram {}
 
+/// A dependency a git repository records as a submodule: its checkout under the root, `vendor/<host>/<path>`, the
+/// HTTPS remote `.gitmodules` lists for it and the commit the root's head records, R-286, R-291.
+pub struct Submodule {
+    pub path: PathBuf,
+    pub url: String,
+    pub commit: [u8; 20],
+}
+
+/// Makes `root` on `files` a git repository whose head commit holds the files already under it and records each of
+/// `submodules` at its commit, listed in `.gitmodules`, with the submodule's own repository at that commit holding the
+/// files already under its path, as a clone with its submodules leaves a pinned project, R-286.
+pub fn git_repository_write(_files: &dyn FileSystem, _root: &Path, _submodules: &[Submodule]) -> io::Result<()> {
+    crate::not_supported("P5")
+}
+
+/// The seeded remote's failure rates, each in draws per thousand at its probe point, COMPILER_SPEC, Failure modes: a
+/// host refusing to connect at a resolve or a fetch, and a fetch cut at a seeded byte.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct GitFaults {
+    pub unreachable_per_mille: u16,
+    pub cut_per_mille: u16,
+}
+
+impl GitFaults {
+    pub const NONE: Self = Self { unreachable_per_mille: 0, cut_per_mille: 0 };
+
+    /// The rates the simulation suites run under.
+    pub const STANDARD: Self = Self { unreachable_per_mille: 100, cut_per_mille: 100 };
+}
+
+/// A failure the simulated remote gives every request to one host, beside the seeded ones of `GitFaults`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GitFailure {
+    /// The host refuses to connect, as offline.
+    Unreachable,
+    /// The host refuses the login: no credential helper answered, R-286.
+    LoginRefused,
+}
+
+/// Seeded in-memory repositories: commits, tags and failures drawn from the seed, so a compile fetching git imports
+/// replays from it, R-286.
+pub struct SimulatedGitRemote {}
+
+impl SimulatedGitRemote {
+    /// No repository yet; resolves and fetches fail at `faults`' rates, drawn from `seed`.
+    pub fn new(_seed: Seed, _faults: GitFaults) -> Self {
+        crate::not_supported("P5")
+    }
+
+    /// Adds a commit holding `tree` to the repository at `url`, creating the repository, and returns its id; the
+    /// first commit added is the default branch's, `main`.
+    pub fn commit_add(&self, _url: &str, _tree: Vec<(Vec<u8>, GitEntry)>) -> GitCommit {
+        crate::not_supported("P5")
+    }
+
+    /// Points the tag at the commit, moving it where it already names another, as an upstream moving a tag does.
+    pub fn tag_set(&self, _url: &str, _tag: &str, _commit: GitCommit) {
+        crate::not_supported("P5")
+    }
+
+    /// How many fetches reached the remote so far, so a test sees that a command fetched nothing.
+    pub fn fetch_count(&self) -> u64 {
+        crate::not_supported("P5")
+    }
+
+    /// Points the branch at the commit, creating or moving it; `main` is the default branch, R-286.
+    pub fn branch_set(&self, _url: &str, _branch: &str, _commit: GitCommit) {
+        crate::not_supported("P5")
+    }
+
+    /// Answers every request for `from` with the repository at `to`, as an HTTP redirect of a renamed upstream does,
+    /// R-291.
+    pub fn redirect(&self, _from: &str, _to: &str) {
+        crate::not_supported("P5")
+    }
+
+    /// Makes the repository at `url` a SHA-256 one, which v1 refuses, R-292.
+    pub fn object_format_sha256(&self, _url: &str) {
+        crate::not_supported("P5")
+    }
+
+    /// Fails every later request to `host` with `failure`, or serves it again with `None`.
+    pub fn host_failure(&self, _host: &str, _failure: Option<GitFailure>) {
+        crate::not_supported("P5")
+    }
+
+    /// Every fetch that reached the remote so far, in order: the URL asked for and the commit.
+    pub fn fetches(&self) -> Vec<(String, GitCommit)> {
+        crate::not_supported("P5")
+    }
+}
+
+impl GitRemote for SimulatedGitRemote {
+    fn location(&self, _url: &str) -> io::Result<String> {
+        crate::not_supported("P5")
+    }
+
+    fn resolve(&self, _url: &str, _name: &str) -> io::Result<GitCommit> {
+        crate::not_supported("P5")
+    }
+
+    fn fetch(&self, _url: &str, _commit: GitCommit) -> io::Result<Vec<(Vec<u8>, GitEntry)>> {
+        crate::not_supported("P5")
+    }
+}
+
+/// The remote of a platform with no network: every host refuses to connect.
+#[derive(Default)]
+pub struct UnreachableGitRemote {}
+
+impl UnreachableGitRemote {
+    pub fn new() -> Self {
+        Self {}
+    }
+}
+
+impl GitRemote for UnreachableGitRemote {
+    fn location(&self, url: &str) -> io::Result<String> {
+        Err(unreachable_error(url))
+    }
+
+    fn resolve(&self, url: &str, _name: &str) -> io::Result<GitCommit> {
+        Err(unreachable_error(url))
+    }
+
+    fn fetch(&self, url: &str, _commit: GitCommit) -> io::Result<Vec<(Vec<u8>, GitEntry)>> {
+        Err(unreachable_error(url))
+    }
+}
+
+fn unreachable_error(url: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionRefused, format!("{url}: the platform reaches no network"))
+}
+
 // --------------------------------------------------------------------------------------------------------- platform
 
 const STREAM_FILES: u64 = 1;
@@ -904,6 +1135,7 @@ pub struct Platform {
     pub sockets: Arc<dyn LocalSocket>,
     /// The link to the agent of the program `nya watch` and `nya run` run.
     pub agent: Arc<dyn AgentLink>,
+    pub git: Arc<dyn GitRemote>,
 }
 
 impl Platform {
@@ -923,6 +1155,7 @@ impl Platform {
             processes: Arc::new(RealProcesses::new()),
             sockets: Arc::new(RealLocalSocket::new()),
             agent: Arc::new(RealAgentLink::new()),
+            git: Arc::new(RealGitRemote::new()),
         }
     }
 
@@ -934,7 +1167,7 @@ impl Platform {
 
     /// The seeded implementations: files in memory with `faults`, virtual time, a fixed environment of one thread and
     /// no variables, a captured console, entropy drawn from the seed, processes that refuse to spawn, sockets
-    /// in memory and a program of no steps.
+    /// in memory, a program of no steps and a network that no host answers on.
     pub fn simulated(seed: Seed, faults: Faults) -> Self {
         let files = SimulatedFileSystem::new(seed.stream(STREAM_FILES), faults);
         let clock = files.clock();
@@ -949,6 +1182,7 @@ impl Platform {
             processes: Arc::new(SimulatedProcesses::new()),
             sockets: Arc::new(SimulatedLocalSocket::new()),
             agent: Arc::new(SimulatedProgram::new(Vec::new())),
+            git: Arc::new(UnreachableGitRemote::new()),
         }
     }
 }

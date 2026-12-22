@@ -342,9 +342,10 @@ const main := fn() {
       without `@`, since only the root's submodule records the choice; a package's import without `@` is an error.
       The repository key is the host lowercased plus the path as the remote reports it after redirects, so
       `github.com/A/engine`, `github.com/a/engine` and a `.git` suffix name one repository, and an import with a
-      spelling other than the key's warns. A renamed upstream, an HTTP redirect to a new path, is followed once, the
-      submodule records the new URL, and a warning names the old import text. A package importing the root project
-      back is an import cycle, R-024, through the root's own checkout, never a second clone.
+      spelling other than the key's warns. A redirect that only changes case or drops `.git` is such a spelling, never
+      a rename, and the submodule records the key's URL. A renamed upstream, an HTTP redirect to a new path, is
+      followed once, the submodule records the new URL, and a warning names the old import text. A package importing
+      the root project back is an import cycle, R-024, through the root's own checkout, never a second clone.
 - [ ] **R-292** A checkout writes the dependency's tree and runs nothing: no hook, no nested submodule of the
       dependency, R-291, and it refuses a symlink pointing outside the dependency's directory, a path holding `..`, a
       carriage return or a `.git` component, and two paths differing only by case, R-306, on every host, so a Windows
@@ -3879,7 +3880,11 @@ const debugging_tour := fn() {
 
 - [ ] **R-072** `std/meta` reflects over declarations: their fields, types, names, marks, tags, sizes and padding,
       and every declaration in the program that carries a given tag. `meta.fields(T)` lists a struct's fields in
-      declaration order, as `meta.values` lists an enum's, R-037. R-160 extends it to every entity.
+      declaration order, as `meta.values` lists an enum's, R-037. `meta.marks(declaration)` lists a declaration's
+      marks as `meta.tags` lists its tags, R-175; `meta.parameters(function)` and `meta.result(function)` read a
+      function's parameters and return type as `meta.fields` reads fields, each with its tags and marks, R-073; and a
+      field's `padding` counts the bytes after it before the next field or the struct's end. R-160 extends it to every
+      entity.
 - [ ] **R-160** Everything the language has is a first class value at compile time: `meta.Scope`, `meta.Function`,
       `meta.Struct`, `meta.Union`, `meta.Enum`, `meta.Constant` and `meta.Local`. Each carries its name, type, marks,
       tags, documentation and source location, and a function also its signature, frame size, callers and callees.
@@ -4004,7 +4009,8 @@ const settings_default := meta.scope_make(meta.fields(Settings) |> iter.map(fn(f
       value, type, function or scope, so compile time code or a macro, R-255, constructs declarations and its caller
       binds the scope, `const settings_with := setters_derive(Settings);`. A function value is a generic instance,
       R-071, named by the entry. It never adds to a scope someone wrote, R-074. A build's message loop may hand such a
-      scope to `build.add_scope` at any message, its declarations delivered in the same round or a new one, R-260.
+      scope to `build.add_scope` at any message, its declarations delivered in the same round or a new one, R-260. An
+      entry naming a tagged declaration carries its tags, which `meta.tagged_in` on the made scope reaches, R-175.
 - [ ] **R-252** `meta.struct_make` takes a layout, each field's offset and the size and alignment, so a library computes
       one: `std/gpu`'s for the mark `@gpu.layout(.std140)` or `.std430`, R-092, and packing.
 
@@ -4036,16 +4042,24 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       `@implicit` wrap, the type it converts to. Compile time code reads it; nothing writes it back. `meta.body`,
       `meta.uses`, R-245, `meta.files`, R-248, and a function's frame size, callers and callees, R-160, are read only
       from `@check` functions, R-246, tag checks, R-175, and message handlers, R-260, never from code a constant's
-      type depends on, so a body edit never changes a signature.
+      type depends on, so a body edit never changes a signature. The tree reads as `statements` and `expressions`, the
+      latter every expression of the body in source order, each a `meta.Expression` with `type`, `span`, `callee`, a
+      `?meta.Declaration`, and `converted_to`, a `?type`.
 - [ ] **R-251** A `name: meta.Expression` parameter receives its argument's typed tree, R-244, beside its value,
       computed at the call as usual, and `meta.value(T, expression)` reads the value; a function that does not return
       `meta.Code` never splices the tree; a `$` splice of its tree in such a function is one error at the `$`, R-142,
-      and the `quote` holding it reports nothing more. The tree is known at compile time and the value at run time, so
-      the parameter takes no `$`. Producing code is a macro's job, R-255.
+      and the `quote` holding it reports nothing more. An argument already of type `meta.Expression`, such a
+      parameter, an entry of `meta.body(function).expressions` or of `meta.clause(declaration)`, passes its tree on
+      unchanged, as `meta.source(condition)` reads the source of `condition`'s argument. The tree is known at compile
+      time and the value at run time, so the parameter takes no `$`. Producing code is a macro's job, R-255.
 - [ ] **R-370** `meta.clause(declaration)` returns a declaration's `requires` clause as its entries, each a typed tree,
       R-244, with the names it reads and, for a comparison, its operator and both sides, so a library reads a contract
       without parsing text. A clause stands in the declaration's head, never its body, R-240, so compile time code
-      anywhere may read it and a body edit never changes it. `std/test` reads it to narrow its draws, R-371.
+      anywhere may read it and a body edit never changes it. Each entry is a `meta.Expression` with `names`, the names
+      it reads, and `operator`, a `meta.Operator`, `.none` on an entry that is no comparison, else `.equal`,
+      `.not_equal`, `.less`, `.less_equal`, `.greater` or `.greater_equal` for `==`, `!=`, `<`, `<=`, `>` and `>=`; a
+      comparison alone has its `left` and `right` sides, and reading either on another entry is an error. `std/test`
+      reads it to narrow its draws, R-371.
 - [ ] **R-255** A function whose return type is `meta.Code` is a macro, with no other mark: it runs at compile time and
       returns code, a typed tree, never text, carrying its kind: expression, statements, arms, pattern, type or entries.
       A call to a macro expands where it stands, except inside the body of another function returning `meta.Code`, where
@@ -4139,7 +4153,8 @@ const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
 };
 ```
 
-- [ ] **R-245** A diagnostic from compile time code is `meta.Diagnostic`, R-140, with severity, code, spans and edits.
+- [ ] **R-245** A diagnostic from compile time code is `meta.Diagnostic`, R-140, with severity, code, spans and edits;
+      `meta.Diagnostic.error(span, message)` and `meta.Diagnostic.warning(span, message)` make one of either severity.
       Its span is any `meta.Span`: a declaration's, a use's from `meta.uses(declaration)`, which takes a
       `meta.Declaration` and yields one record per use, its `.span` the use's name as written, as `checked.calls` gives
       each call's `.span`, or a byte of a `$` string argument. Every check returns its findings as
@@ -4177,6 +4192,10 @@ const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
         executable after it.
       - `.complete(outcome)`, last: success or failure, with the counts of errors and warnings.
 
+      A `.file`'s value carries `path` and `span`; a `.declaration`'s carries `name`, an instance's being its
+      generic's, and `symbol`, its stable symbol, R-025; `artifact` carries `path`, `size` in bytes and `hash`, the
+      xxh3-128 of the executable's bytes; `outcome` carries `success`, `errors` and `warnings`.
+
       The order is a function of the source alone, never of thread count, timing or the cache, so a parallel build and a
       replayed cache deliver the same stream. A handler is compile time code, R-078. It reads every message and, through
       `meta`, everything a `@check` reads, R-244. It reports with `build.report(builder, diagnostic)`, R-245, and an
@@ -4198,8 +4217,9 @@ const layering_check := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic) {
       one whose handler added the scope, so no check ever waits on a message and the loop cannot deadlock. A generated
       scope may import another, and the rule applies transitively; a pending import no handler has added by the last
       round, a cycle of pending imports included, is the missing-import error. A scope added in round `n` may not hold a
-      declaration tagged with a type whose `meta.tagged` set was read in a round before `n`, R-175: that is an error
-      naming the tag, the reader and the scope, so a set never misses a member or changes after a handler read it. It
+      declaration tagged with a type whose `meta.tagged` set was read in a round before `n`, R-175: that is an error at
+      the `build.add_scope` call that added the scope, naming the tag, the reader and the scope, the reader's
+      `meta.tagged` read its second span, so a set never misses a member or changes after a handler read it. It
       never changes code someone wrote: it inserts no source text, adds no declaration to an existing scope, sets no
       constant, R-074, and silences no warning, R-144. A request may not write a file the build reads as source or
       through `file.embed`, R-105, such a request being an error at the call that made it, naming the file, so no output
@@ -4656,7 +4676,9 @@ const main := fn(builder: *mut build.Builder) {
       functions run only where the root `build.nl` calls them, and every `Builder` request carries the package its
       code came from. A request from a vendored package to run a process, or to write outside `out/`, needs a grant in
       the root `build.nl`, `build.grant_requests(builder, "github.com/someone/engine", .{ .run })`, and without one is
-      an error naming the package and the request. Grants of native macros, R-274, are stated the same way.
+      an error naming the package and the request. `build.request_run(builder, .{ "program", "argument" })` asks to
+      run a process by its argument vector, R-317; a grant names the kinds it allows, `.run` for a run request and
+      `.write` for a write outside `out/`. Grants of native macros, R-274, are stated the same way.
 
 ### The build's message loop
 

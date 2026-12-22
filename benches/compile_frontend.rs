@@ -1,6 +1,7 @@
 //! The `divan` benches of every row's input, reporting time and lines per second, or items per second for an
-//! infrastructure row. `-wall` instead times each input's fastest of a few runs and prints `wall <input> <ns>` per
-//! input, which `cargo xtask bench` reports beside the instruction counts.
+//! infrastructure row, each timing only the part its input's preparation leaves. `-wall` instead times each input's
+//! fastest of a few runs and prints `wall <input> <ns>` per input, which `cargo xtask bench` reports beside the
+//! instruction counts.
 
 mod inputs;
 
@@ -17,10 +18,10 @@ fn input(bencher: Bencher, name: &str) {
     let Some(input) = inputs::INPUTS.iter().find(|input| input.name == name) else {
         panic!("{name} is no input of benches/inputs.rs");
     };
-    if let Some(prepare) = input.prepare {
-        prepare();
-    }
-    bencher.counter(ItemsCount::new(input.items)).bench(input.run);
+    bencher
+        .counter(ItemsCount::new(input.items))
+        .with_inputs(|| inputs::measured(input))
+        .bench_values(|measured| measured());
 }
 
 /// Each input's fastest run of `WALL_RUNS`, after one to warm up; `open <row> <phase>` for one whose first run reaches
@@ -38,9 +39,12 @@ fn wall_print() {
         }
         let fastest = (0..WALL_RUNS)
             .map(|_| {
+                let measured = inputs::measured(input);
                 let start = clock.now_ns();
-                (input.run)();
-                clock.now_ns() - start
+                let kept = measured();
+                let elapsed = clock.now_ns() - start;
+                drop(kept);
+                elapsed
             })
             .min()
             .unwrap_or_default();

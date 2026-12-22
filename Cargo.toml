@@ -65,6 +65,7 @@ path = "tests/backend/main.rs"
 
 # The test targets `./ci full` alone runs, in release: the simulation and fuzz tiers, and every target spawning
 # `NYA_BIN`; every other target is fast, PROJECT_SPEC, Development.
+
 [package.metadata.ci]
 full = ["cli", "determinism", "editors", "fuzz", "golden", "lsp", "simulation"]
 # The listed tests that exist only under `--cfg shuttle`, which `./ci full`'s shuttle step alone builds and runs.
@@ -117,6 +118,7 @@ path = "tests/fuzz/main.rs"
 [[test]]
 name = "incremental"
 path = "tests/incremental.rs"
+
 [[test]]
 name = "lsp"
 path = "tests/lsp/main.rs"

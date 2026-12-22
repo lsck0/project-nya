@@ -847,7 +847,7 @@ address comparison, lowering to `compare_eq` on `ptr`, R-110. A new name is a ro
 | volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
 | target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
 | `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order` among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213, R-247, R-267, R-277 |
-| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310 |
+| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310 |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
 | GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil` and the shader builtins                     | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094 |
@@ -1011,8 +1011,9 @@ The interpreter's arena, frames included, is checkpointed copy-on-write every 10
 resume never re-runs more than 1024 messages of handler code.
 
 The language server runs the same loop on save, never per keystroke, to its last `.checked`, then `.complete`, never
-`.linked`, R-081, and shows its diagnostics; between saves it shows the last journal's. Writes and run requests stay
-in the journal and are never carried out.
+`.linked`, R-081, and shows its diagnostics: once the loop ends it publishes each open file's diagnostics at the
+file's current version, changed or not, so a client and a test see when the save's work is done; between saves it
+shows the last journal's. Writes and run requests stay in the journal and are never carried out.
 
 The simulated build drives the loop with a seeded message stream from a generated program and asserts three
 properties: release order equals canonical order under every job order and every round count up to the limit; a

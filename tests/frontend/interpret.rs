@@ -16,17 +16,25 @@
 //!
 //! The compile time interpreter of `crates/frontend/src/interpret.rs`: a hot compile time function tiers up to ORC
 //! `-O0` in the compiler's process and gives the interpreter's result, R-345.
+//!
+//! `crates/frontend/src/interpret.rs` from outside: compile time functions derive what their callers bind with
+//! `const`, and compile time code has no effects, no clock and no entropy, R-074, R-078, R-079.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fuzz::executors::{Call, Executor, Outcome, RunOptions, Value, calls_run};
-use harness::sim::{FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole};
+use harness::sim::{
+    Environment, FileSystem, Platform, RealEnvironment, RealFileSystem, Seed, SimulatedClock, SimulatedConsole,
+    SimulatedEntropy,
+};
 
 use super::check::{check_run, no_diagnostic, one_error_at, platform_with_std};
 use super::constant::{
     diagnostic_text, diagnostics_of, primary_position, real_run, real_run_with, span_lines, standard_output,
 };
+use crate::{case_write, check_source, nya, run_source, word};
 
 const SEMANTICS_DIRECTORY: &str = "tests/semantics";
 /// Where the twins and probes written here go, under the build's own directory.
@@ -871,4 +879,255 @@ fn r345_hot_compile_time_function_tiers_up_to_orc_and_gives_the_interpreters_res
         .filter_map(|event| event["args"]["value"].as_u64())
         .next_back();
     assert_eq!(native_calls, Some(1), "WARM_SUM's call of sum_below runs the tiered-up code");
+}
+#[test]
+fn r074_a_compile_time_function_derives_a_type_and_a_value_its_caller_binds_with_const() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const pair_make := fn(T: type) -> type {
+    return struct {
+        first: T;
+        second: T;
+    };
+};
+
+const squares_sum := fn(count: u64) -> u64 {
+    let mut total: u64 = 0;
+    for index in 0..count {
+        total += index * index;
+    }
+    return total;
+};
+
+const Pair := pair_make(u32);
+const square_total := squares_sum(4);
+
+const main := fn() {
+    let pair := Pair.{ first = 2, second = 3 };
+    io.print_line(f\"{pair.first + pair.second} {square_total}\");
+};
+";
+    let outcome = run_source("r074_derive", source, &[]);
+    assert_eq!((outcome.code, outcome.stdout.as_str()), (0, "5 14\n"), "{:?}", outcome.errors());
+}
+
+#[test]
+fn r074_a_compile_time_function_derives_a_generic_instance_and_a_constructed_scope_its_caller_binds_with_const() {
+    let source = b"scope main;
+
+const .{ io, list, meta } := scope \"std\";
+
+const limit: u64 = 4;
+
+const numbers_of := fn(T: type) -> type {
+    return list.DynamicArray(T);
+};
+
+const Numbers := numbers_of(u64);
+const extra := meta.scope_make(.{ (\"limit\", 9) });
+
+const main := fn() {
+    let mut numbers := Numbers.create(context.allocator);
+    _ = numbers.push(limit);
+    _ = numbers.push(extra.limit);
+    io.print_line(f\"{numbers.items.count} {numbers.items[0]} {numbers.items[1]} {limit}\");
+};
+";
+    let outcome = run_source("r074_instance_and_scope", source, &[]);
+    assert_eq!(
+        (outcome.code, outcome.stdout.as_str()),
+        (0, "2 4 9 4\n"),
+        "the constructed scope's `limit` joins no scope someone wrote: {:?}",
+        outcome.errors()
+    );
+}
+
+#[test]
+fn r074_a_declaration_inside_a_compile_time_function_never_joins_the_callers_scope() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const wrapper_make := fn(T: type) -> type {
+    const Inner := struct {
+        value: T;
+    };
+    return Inner;
+};
+
+const Wrapped := wrapper_make(u32);
+
+const main := fn() {
+    let made: Wrapped = .{ value = 1 };
+    let leaked: Inner = .{ value = 2 };
+    io.print_line(f\"{made.value + leaked.value}\");
+};
+";
+    let outcome = check_source(source);
+    assert_eq!(
+        (outcome.code, outcome.error_lines()),
+        (1, vec![16]),
+        "`Inner` is the function's own: {:?}",
+        outcome.errors()
+    );
+}
+
+#[test]
+fn r078_compile_time_code_writing_output_is_an_error_at_the_constant() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const greet := fn() -> u32 {
+    io.print_line(\"compile time\");
+    return 1;
+};
+
+const greeted := greet();
+
+const main := fn() {
+    io.print_line(f\"{greeted}\");
+};
+";
+    let outcome = check_source(source);
+    assert_eq!(
+        (outcome.code, outcome.error_lines()),
+        (1, vec![10]),
+        "an effect at compile time: {:?}",
+        outcome.errors()
+    );
+}
+
+#[test]
+fn r078_compile_time_code_reads_files_only_through_embed() {
+    let source = b"scope main;
+
+const .{ file, io, meta } := scope \"std\";
+
+const settings := file.read_all(\"settings.txt\", meta.arena());
+
+const main := fn() {
+    io.print_line(\"started\");
+};
+";
+    let platform = crate::check::platform_with_std(Seed(0));
+    platform.files.write(Path::new("/project/settings.txt"), b"volume = 3").expect("the simulated file system writes");
+    platform.files.write(Path::new(crate::SOURCE_PATH), source).expect("the simulated file system writes");
+    let outcome = nya(&platform, &["check", crate::SOURCE_PATH]);
+    assert_eq!(
+        (outcome.code, outcome.error_lines()),
+        (1, vec![5]),
+        "a file read at compile time outside `file.embed`: {:?}",
+        outcome.errors()
+    );
+}
+
+#[test]
+fn r079_compile_time_code_reading_the_clock_is_an_error_at_the_constant() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const started := context.clock.now();
+
+const main := fn() {
+    io.print_line(f\"{started}\");
+};
+";
+    let outcome = check_source(source);
+    assert_eq!((outcome.code, outcome.error_lines()), (1, vec![5]), "a clock at compile time: {:?}", outcome.errors());
+}
+
+#[test]
+fn r079_compile_time_code_drawing_entropy_is_an_error_at_the_constant() {
+    let source = b"scope main;
+
+const io := scope \"std/io\";
+
+const key_draw := fn() -> u8 {
+    let mut bytes: u8[8] = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    context.entropy.fill(bytes[..]);
+    return bytes[0];
+};
+
+const key := key_draw();
+
+const main := fn() {
+    io.print_line(f\"{key}\");
+};
+";
+    let outcome = check_source(source);
+    assert_eq!((outcome.code, outcome.error_lines()), (1, vec![11]), "entropy at compile time: {:?}", outcome.errors());
+}
+
+/// The real environment with `SOURCE_DATE_EPOCH` set to the build's own value.
+struct EpochEnvironment {
+    real: RealEnvironment,
+    epoch: &'static str,
+}
+
+impl Environment for EpochEnvironment {
+    fn arguments(&self) -> io::Result<Vec<String>> {
+        self.real.arguments()
+    }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        if name == "SOURCE_DATE_EPOCH" { Some(self.epoch.to_owned()) } else { self.real.variable(name) }
+    }
+
+    fn thread_count(&self) -> usize {
+        self.real.thread_count()
+    }
+
+    fn current_directory(&self) -> io::Result<PathBuf> {
+        self.real.current_directory()
+    }
+
+    fn executable_path(&self) -> io::Result<PathBuf> {
+        self.real.executable_path()
+    }
+
+    fn temporary_directory(&self) -> PathBuf {
+        self.real.temporary_directory()
+    }
+}
+
+/// `nya build` of `main.nl` in `directory` under `SOURCE_DATE_EPOCH=epoch`, a clock already `elapsed_ns` in and
+/// entropy drawn from `entropy`; returns the executable's bytes.
+fn executable_built(directory: &Path, epoch: &'static str, elapsed_ns: u64, entropy: Seed) -> Vec<u8> {
+    let clock = SimulatedClock::new();
+    clock.advance(elapsed_ns);
+    let platform = Platform {
+        clock: Arc::new(clock),
+        entropy: Arc::new(SimulatedEntropy::new(entropy)),
+        environment: Arc::new(EpochEnvironment { real: RealEnvironment::new(), epoch }),
+        ..Platform::real()
+    };
+    let executable = directory.join("out/bin/main");
+    if platform.files.exists(&executable) {
+        platform.files.remove_file(&executable).expect("the last executable is removed");
+    }
+    let outcome = nya(&platform, &["build", word(&directory.join("main.nl"))]);
+    assert_eq!(outcome.code, 0, "nya build under SOURCE_DATE_EPOCH={epoch}: {:?}", outcome.errors());
+    platform.files.read(&executable).expect("the executable is written")
+}
+
+#[test]
+fn r079_a_build_reading_build_metadata_reproduces_bit_for_bit_under_another_clock_and_entropy() {
+    let source = b"scope main;
+
+const .{ build, io } := scope \"std\";
+
+const main := fn() {
+    io.print_line(f\"{build.metadata:?}\");
+};
+";
+    let directory = case_write(&Platform::real(), "r079_metadata", &[("main.nl", source)]);
+    let first = executable_built(&directory, "1700000000", 0, Seed(1));
+    let second = executable_built(&directory, "1700000000", 3_600_000_000_000, Seed(2));
+    assert!(first == second, "one source and one SOURCE_DATE_EPOCH give one executable");
+    let later = executable_built(&directory, "1800000000", 0, Seed(1));
+    assert!(first != later, "build.metadata holds SOURCE_DATE_EPOCH, so another epoch gives another executable");
 }

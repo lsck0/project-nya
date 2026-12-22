@@ -13,14 +13,23 @@
 //! spelling of a labelled `loop` being unstated. Expansions keep the identity of the form they came from: an error
 //! inside one names the form as written, at the use, with no note showing the prelude's expansion and one showing a
 //! user operator's, R-272.
+//!
+//! P5's gate for expansion: prefixed literals over compile time functions and macros, R-195; `f"..."` and its hole
+//! options, R-209, R-281; user macros built with `quote`, R-255, R-267; the `requires` of prelude operators, R-268;
+//! `nya query expand`, R-272; re-expansion to depth 64 and the bounds macros run in, R-274; `unroll for`, R-275; and
+//! the `(.{ _ })` hooks, R-280. The language server's side of R-255, R-272, R-274 and R-345 is `tests/lsp/`. An
+//! expansion that needs itself to be computed is the one real cycle, an error naming each step, reported once and alike
+//! under any schedule, R-198.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fuzz::targets::{Plant, expansion_compare};
 use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, seeded_run};
+use serde_json::Value;
 
 use super::check::{ProgramRun, STD_PATH, check_run, platform_with_std, primary_of, program_path, program_run};
+use crate::build_loop::{PROJECT, files_write, message, nya_json};
 
 /// Words of the core forms the prelude's `if`, `if let` and `for` expand to, which the tests' sources never write, so
 /// a span or note holding one shows an expansion.
@@ -116,7 +125,7 @@ fn passed(stdout: &str) -> ProgramRun {
 }
 
 /// The 1-based line and column of the first `needle` in `source`.
-fn position(source: &str, needle: &str) -> (u64, u64) {
+pub fn position(source: &str, needle: &str) -> (u64, u64) {
     let start = source.find(needle).unwrap_or_else(|| panic!("`{needle}` stands in the source"));
     let before = &source[..start];
     let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
@@ -124,13 +133,12 @@ fn position(source: &str, needle: &str) -> (u64, u64) {
 }
 
 /// The errors `nya check` reports over `source` on the simulated platform, and its exit code.
-fn check_errors(source: &str) -> (u8, Vec<serde_json::Value>) {
-    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-    (code, diagnostics.into_iter().filter(|diagnostic| diagnostic["severity"] == "error").collect())
+pub fn check_errors(source: &str) -> (u8, Vec<Value>) {
+    check_errors_beside(source, &[])
 }
 
 /// The line and column of a diagnostic's primary span.
-fn primary_position(diagnostic: &serde_json::Value) -> (Option<u64>, Option<u64>) {
+pub fn primary_position(diagnostic: &serde_json::Value) -> (Option<u64>, Option<u64>) {
     let span = &diagnostic["spans"][0];
     (span["line"].as_u64(), span["column"].as_u64())
 }
@@ -2159,4 +2167,1217 @@ const main := fn() {
 #[test]
 fn r271_labelled_for_continues_and_breaks_its_outer_loop_as_its_walk_loop_expansion() {
     differential("for_label", FOR_LABEL_TEMPLATE, FOR_LABEL_CORE, "cell\ncell\ncell\nrow end\nafter\n");
+}
+
+// ------------------------------------------------------------------------------------------------------ P5's gate
+
+const PROGRAM_DIRECTORY: &str = "target/frontend/expand";
+const EXPANSION_DEPTH_MAX: usize = 64;
+
+/// What `nya run -format json` gave for one program: the exit code its summary names and the program's standard
+/// output and standard error.
+#[derive(PartialEq, Debug)]
+pub struct ExpandRun {
+    pub exit_code: Option<u64>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// The directory `program_run` writes the program `name` to.
+fn program_directory(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(PROGRAM_DIRECTORY).join(name)
+}
+
+/// Writes `source` as `main.nl` into `target/frontend/expand/<name>/` and runs it through `cli::run` on the real
+/// platform, a single file program.
+pub fn expand_run(name: &str, source: &str) -> ExpandRun {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let directory = program_directory(name);
+    let path = directory.join("main.nl");
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned);
+    cli::run(&arguments, &platform);
+    let events: Vec<Value> = String::from_utf8_lossy(&console.output())
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("every line is one JSON event: {line}")))
+        .collect();
+    let stream = |name: &str| -> String {
+        events
+            .iter()
+            .filter(|event| event["event"] == "output" && event["stream"] == name)
+            .filter_map(|event| event["text"].as_str())
+            .collect()
+    };
+    let exit_code =
+        events.last().filter(|event| event["event"] == "summary").and_then(|event| event["exit_code"].as_u64());
+    ExpandRun { exit_code, stdout: stream("stdout"), stderr: stream("stderr") }
+}
+
+/// A run that exits 0 having printed `stdout` and nothing to standard error.
+pub fn expand_passed(stdout: &str) -> ExpandRun {
+    ExpandRun { exit_code: Some(0), stdout: stdout.to_owned(), stderr: String::new() }
+}
+
+/// `check_errors` with each `(path, text)` of `files` written beside `SOURCE_PATH` first, under the project root
+/// `/project`, the simulated working directory.
+pub fn check_errors_beside(source: &str, files: &[(&str, &str)]) -> (u8, Vec<Value>) {
+    let platform = platform_with_std(Seed(0));
+    for (path, text) in files {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    }
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    (code, diagnostics.into_iter().filter(|diagnostic| diagnostic["severity"] == "error").collect())
+}
+
+/// The texts of a diagnostic's notes of `kind`, `note` or `help`, and of its edits when `kind` is `help`.
+pub fn note_texts(diagnostic: &Value, kind: &str) -> Vec<String> {
+    let notes = diagnostic["notes"].as_array().into_iter().flatten();
+    let mut texts: Vec<String> =
+        notes.filter(|note| note["kind"] == kind).filter_map(|note| note["text"].as_str()).map(str::to_owned).collect();
+    if kind == "help" {
+        let edits = diagnostic["edits"].as_array().into_iter().flatten();
+        texts.extend(edits.filter_map(|edit| edit["text"].as_str()).map(str::to_owned));
+    }
+    texts
+}
+
+/// Asserts that `source` gives exactly one error, at the first `needle`, and returns it.
+fn one_error_at(source: &str, needle: &str, case: &str) -> Value {
+    let (code, errors) = check_errors(source);
+    assert_eq!((code, errors.len()), (1, 1), "{case} is one error: {errors:?}");
+    let (line, column) = position(source, needle);
+    assert_eq!(primary_position(&errors[0]), (Some(line), Some(column)), "{case}: the error is at `{needle}`");
+    errors.into_iter().next().expect("one error")
+}
+
+#[test]
+fn r195_prefixed_literal_hands_raw_text_to_compile_time_function() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+/// The bytes of `0`, `9` and `A`: a `char` has no arithmetic, R-108, so the digits are compared as `u8`s.
+const DIGIT_ZERO: u8 = 48;
+const DIGIT_NINE: u8 = 57;
+const LETTER_A: u8 = 65;
+
+const base36 := fn($text: String) -> u64 {
+    let bytes := text.bytes();
+    let mut value: u64 = 0;
+    for index in 0..bytes.count {
+        let byte: u8 = bytes[index];
+        let mut digit: u64 = 0;
+        if byte >= DIGIT_ZERO and byte <= DIGIT_NINE {
+            digit = u64.(byte - DIGIT_ZERO);
+        } else {
+            digit = u64.(byte - LETTER_A) + 10;
+        }
+        value = value * 36 + digit;
+    }
+    return value;
+};
+
+const byte_count := fn($text: String) -> u64 {
+    return text.count;
+};
+
+const width := fn($text: String) -> type {
+    if text == "byte" {
+        return u8;
+    }
+    return u64;
+};
+
+const increment := fn(value: u32) -> u32 {
+    return value + 1;
+};
+
+const named := fn($text: String) -> fn(value: u32) -> u32 {
+    return increment;
+};
+
+const main := fn() {
+    let zz: u64 = base36"ZZ";
+    let raw: u64 = byte_count"a\"b\n";
+    let small: width"byte" = 255;
+    let step := named"increment";
+    io.print_line(f"{zz} {raw}");
+    io.print_line(f"{small} {step(41)}");
+};
+"#;
+    let run = expand_run("r195_raw_text", source);
+    let message =
+        "`base36\"ZZ\"` is 1295, the raw `a\\\"b\\n` five bytes, and a literal gives a value, a type or a function";
+    assert_eq!(run, expand_passed("1295 5\n255 42\n"), "{message}");
+    let typed = source.replace("let small: width\"byte\" = 255;", "let small: width\"byte\" = 256;");
+    one_error_at(&typed, "256;", "256 into the `u8` that `width\"byte\"` returns");
+}
+
+#[test]
+fn r195_function_error_points_at_its_byte_in_the_literal() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+/// The bytes of `0` and `9`, compared as `u8`s since a `char` has no arithmetic, R-108.
+const DIGIT_ZERO: u8 = 48;
+const DIGIT_NINE: u8 = 57;
+
+const decimal := fn($text: String) -> u64 {
+    let bytes := text.bytes();
+    let mut value: u64 = 0;
+    for index in 0..bytes.count {
+        let byte: u8 = bytes[index];
+        if byte < DIGIT_ZERO or byte > DIGIT_NINE {
+            meta.fail_at(text, index, "not a decimal digit");
+        }
+        value = value * 10 + u64.(byte - DIGIT_ZERO);
+    }
+    return value;
+};
+
+const parsed := fn() -> u64 {
+    return decimal"12x4";
+};
+"#;
+    let error = one_error_at(source, "x4\"", "a byte `decimal` refuses");
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.contains("not a decimal digit"), "the error is the function's own: {message}");
+}
+
+#[test]
+fn r195_hole_bound_as_value_never_spliced_as_text() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let brace: String = "} {count";
+    let count: u32 = 3;
+    io.print_line(f"{{ {brace} {count}");
+};
+"#;
+    let run = expand_run("r195_hole_value", source);
+    assert_eq!(run, expand_passed("{ } {count 3\n"), "`{{{{` is a brace, and a hole's text is a value, never source");
+}
+
+#[test]
+fn r195_formatter_leaves_literal_text_as_it_is() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let count: u32 = 3;
+    io.print_line(f"sum {count+1}   {  count  :>4}");
+};
+"#;
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let console = Arc::new(SimulatedConsole::new());
+    let captured = Platform { console: console.clone(), ..platform.clone() };
+    let check = ["format", "-check", SOURCE_PATH].map(str::to_owned);
+    assert_eq!(cli::run(&check, &captured), 0, "`nya format -check` finds no difference inside the literal");
+    let write = ["format", SOURCE_PATH].map(str::to_owned);
+    assert_eq!(cli::run(&write, &captured), 0, "`nya format` formats the file");
+    let formatted = platform.files.read(Path::new(SOURCE_PATH)).expect("the file reads");
+    assert_eq!(String::from_utf8_lossy(&formatted), source, "the literal's text is kept byte for byte");
+    let run = expand_run("r195_format", source);
+    assert_eq!(run, expand_passed("sum 4      3\n"), "the holes as written still read as code");
+}
+
+#[test]
+fn r209_hole_options_format_values() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let ratio: f64 = 3.14159;
+    let count: u32 = 42;
+    let mask: u32 = 255;
+    let width: u32 = 5;
+    io.print_line(f"[{ratio:.2}]");
+    io.print_line(f"[{count:>8}]");
+    io.print_line(f"[{count:<6}]");
+    io.print_line(f"[{count:^6}]");
+    io.print_line(f"[{count:*^6}]");
+    io.print_line(f"[{mask:x}]");
+    io.print_line(f"[{mask:0>8x}]");
+    io.print_line(f"[{count:0>{width}}]");
+    io.print_line(f"[{if count > 10 { \"big\" } else { \"small\" }}]");
+};
+"#;
+    let run = expand_run("r209_options", source);
+    let expected = "[3.14]\n[      42]\n[42    ]\n[  42  ]\n[**42**]\n[ff]\n[000000ff]\n[00042]\n[big]\n";
+    assert_eq!(run, expand_passed(expected), "precision, fill, align, width, `x`, a width hole and an `if` hole");
+}
+
+#[test]
+fn r209_default_forms_print_each_scalar() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let negative: s32 = -7;
+    let tenth: f32 = 0.1;
+    let whole: f64 = 2.0;
+    let negative_zero: f64 = -0.0;
+    let zero: f64 = 0.0;
+    let one: f64 = 1.0;
+    let yes: b8 = true;
+    let bit: b1 = false;
+    let letter: char = 'q';
+    let word: String = "plain";
+    io.print_line(f"{negative} {tenth} {whole} {negative_zero}");
+    io.print_line(f"{one / zero} {-one / zero} {zero / zero}");
+    io.print_line(f"{yes} {bit} {letter} {word}");
+};
+"#;
+    let run = expand_run("r209_defaults", source);
+    let expected = "-7 0.1 2.0 -0.0\ninf -inf nan\ntrue false q plain\n";
+    let message =
+        "decimal integers, the shortest float reading back to its bits, booleans, a char and a String's bytes";
+    assert_eq!(run, expand_passed(expected), "{message}");
+}
+
+#[test]
+fn r209_debug_form_quotes_and_reflects() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const Direction := enum u8 {
+    north;
+    south;
+};
+
+const Point := struct {
+    x: s32;
+    y: s32;
+};
+
+const main := fn() {
+    let quoted: String = "say \"hi\"\n";
+    let tab: char = '\t';
+    let heading: Direction = .south;
+    let point: Point = .{ x = 1, y = -2 };
+    io.print_line(f"{quoted:?} {tab:?} {heading:?}");
+    io.print_line(f"{point:?} {point}");
+};
+"#;
+    let run = expand_run("r209_debug", source);
+    let expected = "\"say \\\"hi\\\"\\n\" '\\t' .south\nPoint.{ x = 1, y = -2 } Point.{ x = 1, y = -2 }\n";
+    let message = "`?` quotes with R-106's escapes and reflects, and a bare hole without `format` reflects too";
+    assert_eq!(run, expand_passed(expected), "{message}");
+}
+
+#[test]
+fn r209_print_fields_prints_one_logfmt_line() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let count: u32 = 3;
+    let ready: b8 = true;
+    io.print_fields("request", .{ count, ready });
+};
+"#;
+    let run = expand_run("r209_print_fields", source);
+    assert_eq!((run.exit_code, run.stderr.as_str()), (Some(0), ""), "the program passes quietly: {run:?}");
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "one line: {:?}", run.stdout);
+    let line = lines[0];
+    let (label, count, ready) = (line.find("request"), line.find("count=3"), line.find("ready=true"));
+    let ordered = matches!((label, count, ready), (Some(l), Some(c), Some(r)) if l < c && c < r);
+    assert!(ordered, "the label, then `count=3` and `ready=true` in field order: {line}");
+}
+
+#[test]
+fn r209_option_not_fitting_its_value_fails_at_its_byte() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let ready: b8 = true;
+    io.print_line(f"state {ready:x}");
+};
+"#;
+    one_error_at(source, "x}", "`x` on a `b8`");
+}
+
+#[test]
+fn r209_variadic_values_keep_their_types_and_pass_on_whole() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const describe := fn(values: ..$Values) {
+    unroll for value in values {
+        io.print_line(f"{value}");
+    }
+};
+
+const forward := fn(values: ..$Values) {
+    describe(..values);
+};
+
+const main := fn() {
+    let count: u32 = 7;
+    forward(count, "seven", true, 2.5);
+};
+"#;
+    let run = expand_run("r209_variadic", source);
+    let message = "`..$Values` keeps each value's type through `..values`, and `unroll for` walks them";
+    assert_eq!(run, expand_passed("7\nseven\ntrue\n2.5\n"), "{message}");
+}
+
+#[test]
+fn r281_hole_is_typed_tree_and_quote_splices_into_it() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const shout := fn($value: meta.Code) -> meta.Code {
+    let label: String = "value";
+    return quote {
+        io.print_line(f"{$label}: {$value}")
+    };
+};
+
+const main := fn() {
+    let two: u32 = 2;
+    shout(two + 1);
+    let line: String = f"{two} items";
+    io.print_line(line);
+};
+"#;
+    let run = expand_run("r281_quote_hole", source);
+    assert_eq!(
+        run,
+        expand_passed("value: 3\n2 items\n"),
+        "`$` splices into a hole, and `f\"...\"` alone is a `String`"
+    );
+}
+
+#[test]
+fn r281_error_in_a_hole_points_into_the_literal() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let count: u32 = 2;
+    io.print_line(f"total {count} {missing}");
+};
+"#;
+    one_error_at(source, "missing", "an unknown name in a hole");
+}
+
+#[test]
+fn r255_macro_expands_where_it_stands_and_helpers_return_trees() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const twice := fn($part: meta.Code) -> meta.Code {
+    return quote {
+        $part;
+        $part;
+    };
+};
+
+const four_times := fn($part: meta.Code) -> meta.Code {
+    let doubled := twice(part);
+    return quote {
+        $doubled;
+        $doubled;
+    };
+};
+
+const repeated := fn($count: u64, $part: meta.Code) -> meta.Code {
+    let mut code := meta.Code.empty(.statements);
+    for index in 0..count {
+        code.append(quote {
+            $part;
+        });
+    }
+    return code;
+};
+
+const main := fn() {
+    four_times(io.print_line("four"));
+    repeated(2, io.print_line("two"));
+};
+"#;
+    let run = expand_run("r255_helpers", source);
+    let message = "`twice` inside `four_times` returns its tree, and an accumulator appends one copy per pass";
+    assert_eq!(run, expand_passed("four\nfour\nfour\nfour\ntwo\ntwo\n"), "{message}");
+}
+
+#[test]
+fn r255_names_in_a_quote_never_capture_caller_names() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const traced := fn($value: meta.Code) -> meta.Code {
+    let label: String = "traced";
+    return quote {
+        let hidden: u32 = 100;
+        io.print_line(f"{$label} {$value} {hidden}")
+    };
+};
+
+const main := fn() {
+    let hidden: u32 = 1;
+    traced(hidden + 1);
+    io.print_line(f"{hidden}");
+};
+"#;
+    let run = expand_run("r255_hygiene", source);
+    assert_eq!(run, expand_passed("traced 2 100\n1\n"), "the quote's `hidden` and the caller's are two names");
+}
+
+#[test]
+fn r255_free_name_in_a_quote_resolves_where_the_macro_is_defined() {
+    let macros = r#"scope macros;
+
+const meta := scope "std/meta";
+
+const GREETING: u32 = 7;
+
+pub const greet := fn() -> meta.Code {
+    return quote {
+        GREETING
+    };
+};
+"#;
+    let caller = |returned: &str| {
+        format!(
+            "scope main;\n\nconst macros := scope \"macros\";\n\nconst GREETING: String = \"from main\";\n\nconst \
+             greeting := fn() -> {returned} {{\n    return macros.greet();\n}};\n"
+        )
+    };
+    let files = [("/project/macros.nl", macros)];
+    let (code, errors) = check_errors_beside(&caller("u32"), &files);
+    assert_eq!((code, errors.len()), (0, 0), "`GREETING` in the quote is the macro file's `u32`: {errors:?}");
+    let as_caller = caller("String");
+    let (code, errors) = check_errors_beside(&as_caller, &files);
+    assert_eq!((code, errors.len()), (1, 1), "the caller's `String` `GREETING` is never the one read: {errors:?}");
+    let (line, column) = position(&as_caller, "macros.greet()");
+    assert_eq!(primary_position(&errors[0]), (Some(line), Some(column)), "the error names the call as written");
+}
+
+#[test]
+fn r255_spliced_name_binds_in_the_caller() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const bump := fn($target: meta.Code) -> meta.Code {
+    return quote {
+        $target = $target + 1
+    };
+};
+
+const main := fn() {
+    let mut count: u32 = 1;
+    bump(count);
+    bump(count);
+    io.print_line(f"{count}");
+};
+"#;
+    let run = expand_run("r255_spliced_name", source);
+    assert_eq!(run, expand_passed("3\n"), "the spliced `count` is the caller's, so each expansion writes it");
+}
+
+#[test]
+fn r255_quote_of_several_statements_is_a_hygienic_block_valued_by_its_last() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const doubled_plus_one := fn($value: meta.Code) -> meta.Code {
+    return quote {
+        let twice: u32 = $value * 2;
+        twice + 1
+    };
+};
+
+const main := fn() {
+    let twice: u32 = 100;
+    let three: u32 = 3;
+    let result: u32 = doubled_plus_one(three);
+    io.print_line(f"{result} {twice}");
+};
+"#;
+    let run = expand_run("r255_block_value", source);
+    let message = "the block's value is its last statement's, and its `twice` never touches the caller's";
+    assert_eq!(run, expand_passed("7 100\n"), "{message}");
+}
+
+#[test]
+fn r255_expression_parameter_places_its_tree() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const squared := fn(value: meta.Expression) -> meta.Code {
+    return quote {
+        $value * $value
+    };
+};
+
+const next := fn(counter: *mut u32) -> u32 {
+    *counter = *counter + 1;
+    return *counter;
+};
+
+const main := fn() {
+    let mut counter: u32 = 0;
+    let product: u32 = squared(next(&mut counter));
+    io.print_line(f"{product} {counter}");
+};
+"#;
+    let run = expand_run("r255_expression_tree", source);
+    let message = "`$value` places the argument's tree twice, so `next` runs twice, 1 * 2, never its value squared";
+    assert_eq!(run, expand_passed("2 2\n"), "{message}");
+}
+
+#[test]
+fn r255_name_built_with_meta_name_binds_in_the_caller() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const add_to_count := fn($amount: u32) -> meta.Code {
+    let target := meta.name("count");
+    return quote {
+        $target = $target + $amount
+    };
+};
+
+const main := fn() {
+    let mut count: u32 = 1;
+    add_to_count(4);
+    io.print_line(f"{count}");
+};
+"#;
+    let run = expand_run("r255_built_name", source);
+    assert_eq!(run, expand_passed("5\n"), "`meta.name(\"count\")` is the caller's `count`, which the expansion writes");
+}
+
+#[test]
+fn r255_macro_with_several_outputs_returns_a_scope_the_caller_binds() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const bounds_derive := fn($base: u32) -> scope {
+    return meta.scope_make(.{ ("low", base), ("high", base + 10) });
+};
+
+const bounds := bounds_derive(5);
+
+const main := fn() {
+    io.print_line(f"{bounds.low} {bounds.high}");
+};
+"#;
+    let run = expand_run("r255_scope_make", source);
+    assert_eq!(
+        run,
+        expand_passed("5 15\n"),
+        "the caller binds the scope `meta.scope_make` built and reads both outputs"
+    );
+}
+
+#[test]
+fn r255_quote_reaches_caller_locals_only_through_arguments() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const peek := fn() -> meta.Code {
+    return quote {
+        secret + 1
+    };
+};
+
+const leaked := fn() -> u32 {
+    let secret: u32 = 1;
+    return peek();
+};
+"#;
+    let error = one_error_at(source, "peek();", "a quote naming a local of its caller");
+    let mut texts = note_texts(&error, "note");
+    texts.push(error["message"].as_str().unwrap_or_default().to_owned());
+    assert!(texts.iter().any(|text| text.contains("secret")), "the error names `secret`: {texts:?}");
+}
+
+#[test]
+fn r255_splice_of_the_wrong_kind_is_an_error_at_the_splice() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const typed := fn($value: meta.Code) -> meta.Code {
+    return quote {
+        let held: $value = 1;
+        held
+    };
+};
+
+const used := fn() -> u32 {
+    return typed(1 + 2);
+};
+"#;
+    one_error_at(source, "$value = 1", "an expression spliced where a type stands");
+}
+
+#[test]
+fn r255_error_in_an_expansion_names_the_call_with_a_note() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const doubled := fn($value: meta.Code) -> meta.Code {
+    return quote {
+        $value + $value
+    };
+};
+
+const both := fn() -> String {
+    let word: String = "nya";
+    return doubled(word);
+};
+"#;
+    let error = one_error_at(source, "doubled(word)", "`+` over two `String`s in an expansion");
+    let notes = note_texts(&error, "note");
+    assert!(notes.iter().any(|note| note.contains("word + word")), "a note shows the expansion: {notes:?}");
+}
+
+#[test]
+fn r255_kinds_checked_at_the_splice_and_code_only_at_compile_time() {
+    let wrong_kind = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const arms_built := fn() -> meta.Code {
+    let mut arms := meta.Code.empty(.arms);
+    arms.append(quote {
+        io.print_line("not an arm");
+    });
+    return arms;
+};
+
+const main := fn() {
+    arms_built();
+};
+"#;
+    one_error_at(wrong_kind, "arms.append", "statements appended to an `.arms` accumulator");
+    let run_time = r#"scope main;
+
+const meta := scope "std/meta";
+
+const main := fn() {
+    let code := meta.Code.empty(.statements);
+};
+"#;
+    let (code, errors) = check_errors(run_time);
+    assert_eq!((code, errors.len()), (1, 1), "a `meta.Code` in a run time local is one error: {errors:?}");
+    let (line, _) = position(run_time, "let code");
+    assert_eq!(primary_position(&errors[0]).0, Some(line), "the error is at the local");
+}
+
+#[test]
+fn r255_macros_and_literal_functions_are_never_overloaded() {
+    let macros = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const shout := fn($value: meta.Code) -> meta.Code {
+    return quote {
+        io.print_line("code")
+    };
+};
+
+const shout := fn($count: u64) -> meta.Code {
+    return quote {
+        io.print_line("count")
+    };
+};
+"#;
+    let (code, errors) = check_errors(macros);
+    assert_eq!((code, errors.len()), (1, 1), "a second `shout` returning `meta.Code` is one error: {errors:?}");
+    let second = macros.rfind("const shout").expect("two declarations");
+    let (line, _) = position(&macros[second..], "const shout");
+    let line = line + macros[..second].matches('\n').count() as u64;
+    assert_eq!(primary_position(&errors[0]).0, Some(line), "the error is at the second declaration");
+    let literals = r#"scope main;
+
+const word := fn($text: String) -> u64 {
+    return text.count;
+};
+
+const word := fn(value: u32) -> u64 {
+    return value;
+};
+
+const counted := fn() -> u64 {
+    return word"abc";
+};
+"#;
+    let (code, errors) = check_errors(literals);
+    let message = "`word` overloaded by type, `String` against `u32`, is one error: R-255's, never an ambiguity";
+    assert_eq!((code, errors.len()), (1, 1), "{message}: {errors:?}");
+    let (line, column) = position(literals, "word\"abc\"");
+    assert_eq!(primary_position(&errors[0]), (Some(line), Some(column)), "the error is at the literal");
+    let text = errors[0]["message"].as_str().unwrap_or_default();
+    let message = "the error says a compile time literal function is never overloaded and names `word`";
+    assert!(text.contains("word") && text.contains("overload") && text.contains("literal"), "{message}: {text}");
+}
+
+#[test]
+fn r267_quote_and_user_macro_run_compile_time_code() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const sum_to := fn($count: u64) -> meta.Code {
+    let mut total: u64 = 0;
+    for index in 0..count + 1 {
+        total = total + index;
+    }
+    return quote {
+        $total
+    };
+};
+
+const main := fn() {
+    let total: u64 = sum_to(10);
+    io.print_line(f"{total}");
+};
+"#;
+    let run = expand_run("r267_macro", source);
+    assert_eq!(run, expand_passed("55\n"), "the macro's loop runs at compile time and `quote` places its result");
+}
+
+#[test]
+fn r268_prelude_operator_requires_fails_at_the_form() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const Lone := struct {
+    value: u32;
+};
+
+const main := fn() {
+    let lone: Lone = .{ value = 1 };
+    for item in lone {
+        io.print_line("never");
+    }
+};
+"#;
+    let error = one_error_at(source, "for item", "a `for` over a type with no `walk`");
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.contains("walk"), "the error names what `for` requires: {message}");
+}
+
+#[test]
+fn r268_user_operator_running_code_evaluates_its_eager_operand_once() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const (report _ {_}) := fn(value: u32, $after: meta.Code) -> meta.Code {
+    let label: String = "value";
+    return quote {
+        io.print_line(f"{$label} {$value}");
+        io.print_line(f"{$label} {$value}");
+        $after;
+    };
+};
+
+const next := fn(counter: *mut u32) -> u32 {
+    *counter = *counter + 1;
+    return *counter;
+};
+
+const main := fn() {
+    let mut counter: u32 = 0;
+    report next(&mut counter) {
+        io.print_line(f"calls {counter}");
+    }
+};
+"#;
+    let run = expand_run("r268_user_operator", source);
+    let message = "the operator's body runs code before its `quote`, and `$value`, spliced twice, is one evaluation";
+    assert_eq!(run, expand_passed("value 1\nvalue 1\ncalls 1\n"), "{message}");
+}
+
+/// Every string anywhere in `value`.
+fn strings_in(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| strings_in(item, found)),
+        Value::Object(fields) => fields.values().for_each(|field| strings_in(field, found)),
+        _ => {}
+    }
+}
+
+/// A span's file, line and column.
+type SpanAt = (String, u64, u64);
+
+/// Every span in R-336's form anywhere in `value`, as its file, line and column.
+fn spans_in(value: &Value, found: &mut Vec<SpanAt>) {
+    match value {
+        Value::Array(items) => items.iter().for_each(|item| spans_in(item, found)),
+        Value::Object(fields) => {
+            if let (Some(file), Some(line), Some(column)) =
+                (value["file"].as_str(), value["line"].as_u64(), value["column"].as_u64())
+            {
+                found.push((file.to_owned(), line, column));
+            }
+            fields.values().for_each(|field| spans_in(field, found));
+        }
+        _ => {}
+    }
+}
+
+/// `nya query expand -at <SOURCE_PATH:line:column> -format json` over `source` on the simulated platform: the exit
+/// code, every string and every span of its events before the summary, and whether exactly one summary ends them.
+fn query_expand(source: &str, at: (u64, u64)) -> (u8, Vec<String>, Vec<SpanAt>, bool) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let location = format!("{SOURCE_PATH}:{}:{}", at.0, at.1);
+    let arguments = ["query", "expand", "-at", &location, "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let events: Vec<Value> = String::from_utf8_lossy(&console.output())
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("every line is one JSON event: {line}")))
+        .collect();
+    let summaries = events.iter().filter(|event| event["event"] == "summary").count();
+    let summary_last = summaries == 1 && events.last().is_some_and(|event| event["event"] == "summary");
+    let (mut strings, mut spans) = (Vec::new(), Vec::new());
+    for event in events.iter().filter(|event| event["event"] != "summary") {
+        strings_in(event, &mut strings);
+        spans_in(event, &mut spans);
+    }
+    (code, strings, spans, summary_last)
+}
+
+#[test]
+fn r272_query_expand_shows_the_expansion_with_its_spans() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+const doubled := fn($value: meta.Code) -> meta.Code {
+    return quote {
+        $value + $value
+    };
+};
+
+const four := fn() -> u32 {
+    let two: u32 = 2;
+    let mut total: u32 = doubled(two);
+    for index in 0..two {
+        total = total + index;
+    }
+    return total;
+};
+"#;
+    let (code, strings, spans, summary_last) = query_expand(source, position(source, "doubled(two)"));
+    assert_eq!((code, summary_last), (0, true), "the query answers and ends in one summary");
+    assert!(strings.iter().any(|text| text.contains("two + two")), "the answer holds the expansion: {strings:?}");
+    let operand = position(source, "two);");
+    let plus = position(source, "+ $value");
+    let has = |(line, column): (u64, u64)| {
+        spans.iter().any(|span| (span.0.as_str(), span.1, span.2) == (SOURCE_PATH, line, column))
+    };
+    assert!(has(operand), "the operand keeps the user's span {operand:?}: {spans:?}");
+    assert!(has(plus), "the quote's `+` keeps the definition's span {plus:?}: {spans:?}");
+    let (code, strings, spans, summary_last) = query_expand(source, position(source, "for index"));
+    assert_eq!((code, summary_last), (0, true), "a prelude form's expansion answers too");
+    assert!(strings.iter().any(|text| text.contains("walk")), "`for` expands over `walk`: {strings:?}");
+    let core = format!("{STD_PATH}/{CORE_FILE}");
+    assert!(spans.iter().any(|span| span.0 == core), "the template's tokens keep std/core.nl's spans: {spans:?}");
+}
+
+#[test]
+fn r274_expansion_reexpands_to_depth_64_then_errors_with_its_chain() {
+    let template = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const nest := fn($depth: u64) -> meta.Code {
+    if depth == 1 {
+        return quote {
+            1
+        };
+    }
+    let inner: u64 = depth - 1;
+    return quote {
+        nest($inner) + 1
+    };
+};
+
+const main := fn() {
+    let nested: u64 = nest(DEPTH);
+    io.print_line(f"{nested}");
+};
+"#;
+    let deepest = template.replace("DEPTH", &EXPANSION_DEPTH_MAX.to_string());
+    let run = expand_run("r274_depth_64", &deepest);
+    let message = "`nest(64)` is 64 nested expansions, each holding the next call, the last `1`";
+    assert_eq!(run, expand_passed(&format!("{EXPANSION_DEPTH_MAX}\n")), "{message}");
+    let past = EXPANSION_DEPTH_MAX + 1;
+    let deep = template.replace("DEPTH", &past.to_string());
+    let error = one_error_at(&deep, &format!("nest({past})"), "an expansion past depth 64");
+    let notes = note_texts(&error, "note");
+    let chain: Vec<usize> = notes.iter().filter_map(|note| nest_argument(note)).collect();
+    let outermost_first: Vec<usize> = (1..=past).rev().collect();
+    let innermost_first: Vec<usize> = (1..=past).collect();
+    let message =
+        "the chain names each use of `nest` once in order, the 64 expanded, 65 to 2, and the refused `nest(1)`";
+    assert!(chain == outermost_first || chain == innermost_first, "{message}: {notes:?}");
+}
+
+/// The argument of the first `nest(<n>)` a note shows.
+fn nest_argument(note: &str) -> Option<usize> {
+    let start = note.find("nest(")? + "nest(".len();
+    let digits: String = note[start..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+#[test]
+fn r274_macro_reaching_c_import_is_error_at_the_call() {
+    let source = r#"scope main;
+
+const meta := scope "std/meta";
+
+@c_import const getpid: fn() -> s32;
+
+const pid_baked := fn() -> meta.Code {
+    let pid := getpid();
+    return quote {
+        $pid
+    };
+};
+
+const pid := fn() -> s32 {
+    return pid_baked();
+};
+"#;
+    let error = one_error_at(source, "pid_baked();", "a macro reaching `@c_import`");
+    let mut texts = note_texts(&error, "note");
+    texts.push(error["message"].as_str().unwrap_or_default().to_owned());
+    assert!(texts.iter().any(|text| text.contains("getpid")), "the error names the call path: {texts:?}");
+}
+
+#[test]
+fn r274_macro_with_an_effect_is_error_at_the_call() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const noisy := fn() -> meta.Code {
+    io.print_line("at compile time");
+    return quote {
+        1
+    };
+};
+
+const one := fn() -> u32 {
+    return noisy();
+};
+"#;
+    one_error_at(source, "noisy();", "a macro printing, an effect compile time code never has, R-078");
+}
+
+#[test]
+fn r275_unroll_for_checks_each_copy_for_its_element() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Settings := struct {
+    width: u32;
+    title: String;
+    ratio: f64;
+};
+
+const STEPS: u32[4] = .{ 1, 2, 3, 4 };
+
+const main := fn() {
+    let settings: Settings = .{ width = 640, title = "nya", ratio = 1.5 };
+    unroll for field in meta.fields(Settings) {
+        io.print_line(f"{field.name} = {meta.field_get(settings, field)}");
+    }
+    unroll for step in STEPS {
+        if step == 2 {
+            continue;
+        }
+        if step == 4 {
+            break;
+        }
+        io.print_line(f"step {step}");
+    }
+    io.print_line("after");
+};
+"#;
+    let run = expand_run("r275_unroll", source);
+    let expected = "width = 640\ntitle = nya\nratio = 1.5\nstep 1\nstep 3\nafter\n";
+    let message = "each copy meets its field's own type; `continue` leaves one copy and `break` leaves them all";
+    assert_eq!(run, expand_passed(expected), "{message}");
+}
+
+#[test]
+fn r280_hook_builds_literals_and_never_reenters() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Tally := struct {
+    total: u32;
+};
+
+const Tally.bumped := fn(tally: Tally) -> Tally {
+    let mut made := tally;
+    made.total = made.total + 100;
+    return made;
+};
+
+const Tally.(.{ _ }) := fn($literal: meta.Literal) -> meta.Code {
+    return quote {
+        Tally.bumped(meta.storage_literal(Tally, $literal))
+    };
+};
+
+const main := fn() {
+    let first: Tally = .{ total = 1 };
+    let second := Tally.{ total = 2 }.total;
+    io.print_line(f"{first.total} {second}");
+};
+"#;
+    let run = expand_run("r280_hook", source);
+    let message = "`.{ }` and `T.{ }` build through the hook, and `meta.storage_literal` never calls it again";
+    assert_eq!(run, expand_passed("101 102\n"), "{message}");
+}
+
+#[test]
+fn r280_prelude_hooks_repeat_defaults_and_build_empty_slices() {
+    let source = r#"scope main;
+
+const io := scope "std/io";
+
+const Cell := struct {
+    value: u32 = 7;
+};
+
+const main := fn() {
+    let cells: Cell[3] = .{};
+    let none: Slice(*u32) = .{};
+    let writing: Slice(*mut u32) = .{};
+    let constant: Slice(*u32) = .{ 1, 2, 3 };
+    io.print_line(f"{cells[0].value} {cells[2].value} {none.count} {writing.count}");
+    io.print_line(f"{constant.count} {constant[0]} {constant[1]} {constant[2]}");
+};
+"#;
+    let run = expand_run("r280_prelude_hooks", source);
+    let message = "`Array`'s `.{}` repeats the element's default, `Slice`'s is empty, writing or not, and a list is a \
+                   constant array";
+    assert_eq!(run, expand_passed("7 7 0 0\n3 1 2 3\n"), "{message}");
+}
+
+#[test]
+fn r280_run_time_list_for_a_slice_errors_with_help() {
+    let header = r#"scope main;
+
+const total := fn(values: Slice(*u32)) -> u32 {
+    let mut sum: u32 = 0;
+    for value in values {
+        sum = sum + value;
+    }
+    return sum;
+};
+"#;
+    let pair = format!("{header}\nconst pair := fn(first: u32) -> u32 {{\n    return total(.{{ first, 4 }});\n}};\n");
+    let error = one_error_at(&pair, ".{ first, 4 }", "a list holding a run time value where a slice is expected");
+    let help = note_texts(&error, "help");
+    assert!(help.iter().any(|text| text.contains("[..]")), "the help slices a local array: {help:?}");
+    let single = format!("{header}\nconst single := fn(first: u32) -> u32 {{\n    return total(.{{ first }});\n}};\n");
+    let error = one_error_at(&single, ".{ first }", "a one-value list of a run time value where a slice is expected");
+    let help = note_texts(&error, "help");
+    assert!(help.iter().any(|text| text.contains("slice.of_one(&first)")), "the help writes `slice.of_one`: {help:?}");
+}
+
+/// The schedule seeds the cycle's text is compared over.
+const SCHEDULE_SEEDS: u64 = 100;
+
+/// `SIZE`'s value needs the expansion of `sized()`, and computing that expansion reads `SIZE`.
+const EXPANSION_CYCLE: &str = r#"scope main;
+
+const meta := scope "std/meta";
+
+const sized := fn() -> meta.Code {
+    let base: u32 = SIZE;
+    return quote { $base + 1 };
+};
+
+const SIZE: u32 = sized();
+
+const run := fn() -> u32 {
+    return SIZE;
+};
+"#;
+
+/// `nya check /project/main.nl -compiler_seed <seed>` over `source`.
+fn check_seeded(source: &str, seed: Seed) -> (u8, Vec<serde_json::Value>) {
+    let platform = platform_with_std(seed);
+    files_write(&platform, Path::new(PROJECT), &[("main.nl", source)]);
+    nya_json(&platform, &["check", "/project/main.nl", "-compiler_seed", &seed.0.to_string()])
+}
+
+#[test]
+fn r198_expansion_needing_itself_is_one_cycle_error_naming_each_step() {
+    let (code, cycle) = check_seeded(EXPANSION_CYCLE, Seed(0));
+    assert_eq!((code, cycle.len()), (1, 1), "the cycle is one error: {cycle:?}");
+    assert_eq!(cycle[0]["severity"], "error");
+    let text = message(&cycle[0]);
+    assert!(text.contains("SIZE") && text.contains("sized"), "the error names the constant and the expansion: {text}");
+    let broken = EXPANSION_CYCLE.replace("let base: u32 = SIZE;", "let base: u32 = 41;");
+    let (code, diagnostics) = check_seeded(&broken, Seed(0));
+    assert_eq!((code, diagnostics.len()), (0, 0), "an expansion that never reads `SIZE` is no cycle: {diagnostics:?}");
+    for seed in 1..SCHEDULE_SEEDS {
+        let (code, seeded) = check_seeded(EXPANSION_CYCLE, Seed(seed));
+        assert_eq!(
+            (code, &seeded),
+            (1, &cycle),
+            "nya check /project/main.nl -compiler_seed {seed} gives the same error"
+        );
+    }
 }

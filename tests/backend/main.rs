@@ -11,6 +11,7 @@ mod ir;
 mod lines;
 mod link;
 mod lower;
+mod macro_native;
 #[path = "../../benches/watch_session.rs"]
 mod watch_session;
 

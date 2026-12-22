@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use fuzz::targets::LanguageItemOracle;
 use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
 
 use super::check::{SOURCE_PATH, STD_PATH, assert_one_error, check_run, platform_with_std, project_check_on};
@@ -37,12 +38,10 @@ fn r401_lang_items_found_by_mark_and_only_in_std() {
 
 const PROBE_FILE: &str = "probe.nl";
 const PROBE_USE: &str = "scope main;\n\nconst probe := scope \"std/probe\";\n\nconst main := fn() {\n    let value := probe.combine(1, 2);\n};\n";
-
 /// `std/probe.nl` holding `declaration` under the name `combine`.
 fn probe_source(declaration: &str) -> String {
     format!("scope probe;\n\n{declaration}\n")
 }
-
 /// `nya check` over `PROBE_USE` with `std/probe.nl` holding `probe`.
 fn probe_check(probe: &str) -> (u8, Vec<serde_json::Value>) {
     let platform = platform_with_std(Seed(0));
@@ -50,7 +49,6 @@ fn probe_check(probe: &str) -> (u8, Vec<serde_json::Value>) {
     platform.files.write(&path, probe.as_bytes()).expect("the simulated file system writes");
     project_check_on(&platform, &[("main.nl", PROBE_USE)])
 }
-
 #[test]
 fn r247_intrinsic_is_declared_only_in_std_under_a_listed_name_and_signature() {
     let listed = probe_source("@intrinsic(\"u32.add_wrap\") pub const combine: fn(left: u32, right: u32) -> u32;");
@@ -73,7 +71,6 @@ fn r247_intrinsic_is_declared_only_in_std_under_a_listed_name_and_signature() {
     let files = [("main.nl", outside)];
     assert_one_error(project_check_on(&platform, &files), &files, "main.nl", "@intrinsic", "an intrinsic outside std");
 }
-
 #[test]
 fn r401_native_widen_and_relations_keep_their_laws_on_generated_types() {
     let test = SeededTest::new(
@@ -250,4 +247,15 @@ fn r401_literal_struct_item_is_checked_against_its_row_and_missing_where_first_n
     let duplicate = "@lang(.literal_struct) pub const Twin.(.{ _ }) := fn(literal: meta.Literal) -> meta.Code {\n    return meta.storage_literal(Twin, literal);\n};\n\npub const Twin := struct {\n    value: u32;\n};\n";
     item_error_at_appended_declaration(mark, false, duplicate, "literal_struct", "a second `literal_struct`");
     missing_item_error_at_first_need(mark, LITERAL_STRUCT_USE, 9, uses_literal_struct, "literal_struct");
+}
+#[test]
+fn r401_every_mirror_equals_interpreted_std_body() {
+    let test = SeededTest::new("frontend", "lang::r401_every_mirror_equals_interpreted_std_body", 10_000);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let length = random.below(INPUT_LENGTH_MAX + 1);
+        let bytes: Vec<u8> = (0..length).map(|_| random.next_u64().to_le_bytes()[0]).collect();
+        std::panic::catch_unwind(|| fuzz::targets::language_item_against(&bytes, LanguageItemOracle::Interpreted))
+            .map_err(|_| format!("input {bytes:?}"))
+    });
 }

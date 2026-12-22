@@ -369,3 +369,107 @@ fn r019_std_hot_declares_the_safe_point_slot_swap_and_token_check_in_nya() {
     let (_, code, diagnostics) = crate::check::check_run(&platform, HOT_CALLER);
     assert_eq!((code, diagnostics.len()), (0, 0), "std/hot checks through its caller: {diagnostics:?}");
 }
+
+/// The backticked `meta.` names of the `meta` row named `family` of COMPILER_SPEC's Intrinsics table, its second cell.
+fn intrinsic_meta_names(family: &str) -> Vec<String> {
+    let spec = RealFileSystem::new().read(Path::new(COMPILER_SPEC_PATH)).expect("COMPILER_SPEC reads");
+    let spec = String::from_utf8(spec).expect("COMPILER_SPEC is UTF-8");
+    let section = spec.split("\n### Intrinsics\n").nth(1).expect("COMPILER_SPEC has an Intrinsics section");
+    let row = section
+        .lines()
+        .find(|line| line.starts_with(&format!("| `meta` {family} ")))
+        .unwrap_or_else(|| panic!("the Intrinsics table has the `meta` {family} row"));
+    let names = row.split('|').nth(2).expect("the row has a names cell");
+    names.split('`').skip(1).step_by(2).filter(|name| name.starts_with("meta.")).map(str::to_owned).collect()
+}
+
+/// The one declaration of `std/meta.nl` carrying the mark `@intrinsic("<name>"`, with or without options.
+fn intrinsic_declaration(declarations: &[String], name: &str) -> String {
+    let mark = format!("@ intrinsic ( \"{name}\"");
+    let found: Vec<&String> = declarations
+        .iter()
+        .filter(|text| text.split(&mark).nth(1).is_some_and(|rest| rest.starts_with(" )") || rest.starts_with(" ,")))
+        .collect();
+    assert_eq!(found.len(), 1, "std/meta.nl declares `{name}` once as an intrinsic: {found:?}");
+    found[0].clone()
+}
+
+/// The `meta` primitives P5's gate fixtures call beyond those the Intrinsics table names, each one `std/meta` declares,
+/// since it lists the whole primitive set, R-247.
+const META_PRIMITIVES_CALLED: &[&str] = &[
+    "meta.marks",
+    "meta.parameters",
+    "meta.result",
+    "meta.tags",
+    "meta.tag_find",
+    "meta.tagged_in",
+    "meta.scope_make",
+    "meta.type_info",
+    "meta.any",
+    "meta.cast",
+    "meta.body",
+    "meta.uses",
+    "meta.files",
+    "meta.imports",
+    "meta.clause",
+    "meta.source",
+    "meta.value",
+    "meta.fail_at",
+    "meta.fail_at_value",
+    "meta.declaration",
+    "meta.size_of",
+    "meta.arena",
+    "meta.field_get",
+];
+
+#[test]
+fn r247_std_meta_declares_every_meta_primitive_and_type_as_a_bodiless_intrinsic() {
+    let declarations = declarations(&std_source("meta"));
+    let primitives = intrinsic_meta_names("primitives");
+    let types = intrinsic_meta_names("types");
+    assert!(primitives.len() >= 15 && types.len() >= 15, "the rows list the primitives {primitives:?} and {types:?}");
+    let called = META_PRIMITIVES_CALLED.iter().map(|name| (*name).to_owned());
+    let mut names: Vec<String> = primitives.iter().chain(&types).cloned().chain(called).collect();
+    names.sort();
+    names.dedup();
+    for name in &names {
+        let declaration = intrinsic_declaration(&declarations, name);
+        let short = name.strip_prefix("meta.").expect("a meta name");
+        assert!(declaration.contains(&format!(") pub const {short} :")), "`{name}` is declared `pub const {short}:`");
+        assert!(!declaration.contains(":="), "`{name}` has no body: {declaration}");
+    }
+    for name in ["meta.trap", "meta.check"] {
+        let declaration = intrinsic_declaration(&declarations, name);
+        let effect = format!("@ intrinsic ( \"{name}\" , . {{ effect = true }} )");
+        assert!(declaration.contains(&effect), "`{name}` has an effect: {declaration}");
+    }
+    for name in ["meta.fields", "meta.tagged", "meta.same", "meta.element"] {
+        let declaration = intrinsic_declaration(&declarations, name);
+        assert!(declaration.contains(&format!("@ intrinsic ( \"{name}\" )")), "`{name}` is pure: {declaration}");
+    }
+}
+
+#[test]
+fn r248_std_declares_the_executable_root_as_a_language_item_by_mode() {
+    let roots: Vec<String> = std_sources()
+        .into_iter()
+        .flat_map(|(_, source)| declarations(&source))
+        .filter(|text| text.contains("@ lang ( . root )"))
+        .collect();
+    assert_eq!(roots.len(), 1, "one std declaration is the root item: {roots:?}");
+    assert!(roots[0].contains(":= fn ( mode : build . Mode )"), "the root takes the build mode: {}", roots[0]);
+}
+
+#[test]
+fn r248_std_core_declares_slice_as_the_slice_language_item() {
+    let slices: Vec<String> =
+        declarations(&std_source("core")).into_iter().filter(|text| text.contains("@ lang ( . slice )")).collect();
+    assert_eq!(slices.len(), 1, "one std/core declaration is the slice item: {slices:?}");
+    let slice = &slices[0];
+    for part in ["pub const Slice := struct ( P", "start :", "count :"] {
+        assert!(
+            slice.contains(part),
+            "the slice item is `Slice(P)` with `start` and `count`, holding `{part}`: {slice}"
+        );
+    }
+}
