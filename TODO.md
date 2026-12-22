@@ -10,21 +10,27 @@ P0, week 1. Landed: the skeleton, P0's gate commit, `sim.rs` and `jobs.rs` (simu
 executors, job context hooks), `trace.rs`, `log.rs` and `crash.rs` (trace rings, logger, crash funnel; every job
 enters its spawner's trace session), the lexer with the diagnostic renderer's first cut, and the CLI: `cli::run`, the
 command table of R-001 with R-178's flags and `-help`, `version`, `check` with `N0001`, `N0002` and `-compiler_dump
-tokens`, and `crates/cli/build.rs` recording R-010's metadata. `./ci` passes; `r010_*`, the three `r337_*`, both
-`r378_trace_sequence_*` and `r378_job_graph_*` pass, the other 13 listed gate tests are `ci: open`. R-010 and R-337
-stay unticked: P0 closes only part of each.
+tokens`, and `crates/cli/build.rs` recording R-010's metadata; `crates/fuzz`'s seeded byte mutator and
+`harness::jobs::watched_run`, which turns a hung call into a finding; the benches (`benches/inputs.rs` with `lex`,
+`trace_ring`, `command_parse` and `mutate`, the divan and gungraun benches), `cargo xtask bench` with `--check` and the
+ratchet, `cargo xtask structure`, and every row of `budgets.toml` measured. `./ci` passes; `r010_*`, the three
+`r337_*`, both `r378_trace_sequence_*`, `r378_job_graph_*`, `r378_mutator_million_inputs_never_panic`,
+`r378_bench_check_fails_planted_regression` and `r378_budgets_name_reference_machine_and_tools` pass, the other 10
+listed gate tests are `ci: open`. R-010 and R-337 stay unticked: P0 closes only part of each.
 
 ## Next
 
-- Week 1's remaining items in order: `crates/fuzz`, the benches and `budgets.toml`, `tests/checklist.rs`,
-  `tests/determinism.rs`, the dotfiles request.
+- Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
+- `r378_checklist_passes_over_every_crate` stays open through week 1: the `parse`, `load`, `check` and `codegen` stage
+  rows arrive in weeks 2 to 4.
 - The `lex` fuzz target's `cargo fuzz` wrapper, `fuzz/fuzz_targets/lex.rs`, with week 3's `fuzz/` package and
   `cargo xtask fuzz-smoke`.
-- The driver's infrastructure row and its bench `compile_frontend::command_parse` with the benches item.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
 - `N0002`'s golden by P2, R-145: the golden runner renders on a fault-free platform, so it needs a way to fail a read.
 - A panic in a `ThreadExecutor` worker prints through the default hook before `catch` reports it, since the hook's
   catch depth is per thread; the worker's job catch should count as a catch.
+- The `mutate` bench calls `Mutator::batch` and the lex target directly, 16 batches of 4096 inputs, without
+  `watched_run`, whose watchdog wakes as the scheduler lets it; `mutation_run` itself has no instruction gate.
 - `RealEnvironment::variable` reads a variable that is not UTF-8 as absent; decide whether it should be an error, as
   `Environment::arguments` is.
 
@@ -41,6 +47,7 @@ stay unticked: P0 closes only part of each.
 
 ## Last stop
 
-2026-12-22: landed the CLI on `wip/cli`: `cli::run`, the command table and its parser in `commands.rs`, `version`,
-`check`, the three output forms and `build.rs`; a simulated read now faults only inside a trace session. Next is
-`crates/fuzz`.
+2026-12-22: landed the CLI, `crates/fuzz` with `watched_run`, and the benches with the bench gate on `master`, each as
+one commit. Integration moved the `command_parse` bench onto the landed `cli::commands::parse`, and the `mutate` bench
+onto `Mutator` and the lex target; the first `./ci` wrote the driver's and the generator's budgets. Next is
+`tests/checklist.rs`.
