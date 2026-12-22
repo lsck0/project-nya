@@ -46,6 +46,19 @@ fn lex_numbers_as_one_wide_token_by_r262() {
 }
 
 #[test]
+fn lex_hex_member_call_hex_float_and_member_digit_by_r262() {
+    let cases: &[(&[u8], &[&str])] = &[
+        (b"0xFF.abs()", &["0xFF", ".", "abs", "(", ")"]),
+        (b"0x1.FFFFFEp127", &["0x1.FFFFFEp127"]),
+        (b"0x1p-126", &["0x1p-126"]),
+        (b"x.0", &["x", ".", "0"]),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(significant_texts(&lex(source), source), *expected, "{}", String::from_utf8_lossy(source));
+    }
+}
+
+#[test]
 fn lex_invalid_bytes_as_error_tokens_without_panic() {
     let source = [0xFF, b'x', 0xC0, b'"', 0xFF, b'"'];
     let tokens = lex(&source);
