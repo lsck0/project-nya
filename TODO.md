@@ -27,6 +27,17 @@ Chrome trace JSON, `-compiler_fault lex` exits 4 with a crash report and its rep
 The devenv landed: every tool and LLVM, clang and lld 23.1.7 with static archives come from `devenv.nix`, `./ci` runs
 inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
 
+Landed on 2026-12-22 from reviewed branches: `cargo xtask lines` with the 24 component rows; `./ci fast` and `./ci
+full` with `cargo xtask parent` and `cargo xtask trace`, `./ci` re-entering `fence devenv shell` from any shell and
+reading LLVM's version from `$LLVM_SYS_231_PREFIX/bin/llvm-config`; the `fuzz/` package with the `lex` wrapper and
+`cargo xtask fuzz-smoke` through the devenv's `cargo-fuzz-nightly` (every wrapper each run; `names_pick` dropped with
+the sample mode); the reducer, `crates/fuzz/src/reduce.rs`; week 4's `std/core.nl`, `std/io.nl` and `std/meta.nl`;
+week 4's backend, `crates/backend` and `crates/nya_native`, its `nya_native/build.rs` reading LLVM only from the
+devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate tests stay `ci: open`:
+`r044`, `r057`, `r106_string_literal_*` and both `r401_*` wait for `check.rs`, the three `r106_hello_*` and
+`r106_literal_*` for `nya build` and `nya run`, `r145` for `N0001`'s golden, `r378_checklist_*` for the `parse`,
+`load` and `check` rows and `-compiler_dump codegen`.
+
 ## Next
 
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
@@ -150,3 +161,10 @@ the days; it skipped lines (no `cargo xtask lines` yet), nvim (P4), reference (o
 whether it fails being a question; twice the timebox passes once the header's `timebox_decision:` dates the decision;
 the reference check skips when the user's service manager cannot list `fence` jobs; the scratch repository of the
 parent test reads no global git configuration or hooks. `./ci fast` and `./ci full` print `ci: PASS`.
+2026-12-22: integrated `wip/lines`, `wip/ci-checks`, `wip/cargo-fuzz`, `wip/reduce`, `wip/std` and `wip/backend` onto
+master as one commit each. Adjusted while landing: the frozen-hash `hash` slices the text `syn` parsed past a byte
+order mark or shebang (`cargo xtask hash --check` unchanged); fuzz-smoke runs through `cargo-fuzz-nightly` with the
+nightly's `rustc` named by the devenv's new `NYA_FUZZ_RUSTC`; the `codegen` row's first budget is its devenv count,
+183924500, recorded in the backend Decisions entry; its log names `link.failed`, the event the bench emits. `./ci
+full` passed with reference, nya-sim, mutants and nvim skipped. Open: the TODO Questions (shifts, `print_line`'s write
+results, the `String` decoy in the r401 gate, the removed modes in frozen gates), `lower.rs` and `check.rs`.
