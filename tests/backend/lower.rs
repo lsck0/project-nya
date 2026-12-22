@@ -3,11 +3,37 @@
 //! blocks and their values, and each operator's check lowered to a trap of its own kind and site; arrays and slices of
 //! `std/core`, indexing and slicing as places, the bounds trap of `std`'s index operators and `meta.storage_literal`,
 //! a few of their clauses running from the later phase that makes them reachable, each saying which.
+//!
+//! What lowered programs do at run time over memory: the null address as `.none`, R-254, R-266; pointer order across
+//! provenances, R-327; arena fills, R-328; the `tag` check on a value crossing in from C or read from an unwritten
+//! `push_uninitialized` slot, R-329. Each program builds and runs through `nya run` on the real platform. The LLVM
+//! modules the backend hands to LLVM's pass manager, before any pass runs, read through `nya build -compiler_dump
+//! llvm`, carry no attribute or metadata whose violation is off R-325's closed list, intrinsic declarations skipped.
+//!
+//! `crates/backend/src/lower.rs`: checked bodies to nya IR, each `defer` expanded into cleanup edges, R-056, and
+//! `tail` and a self call as a `return` operand lowered to frames that replace their callers', R-390; every program
+//! built through `cli::run` and run as an executable.
+//!
+//! `crates/backend/src/lower.rs`: numeric programs built by `nya run` in each build mode give the values and traps of
+//! R-032, R-042, R-045 and R-199, compile time constants equal to the run time values, each vector trap naming its
+//! first failing lane, and a `wasm64-web` build uses no relaxed SIMD.
+//!
+//! Function values at run time come only from naming a function: `std/registry`'s entries in a constant slice, an
+//! overloaded name resolved from the entry's type, a call through an entry taking every argument, and no function value
+//! made any other way, R-263.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use harness::sim::{Platform, SimulatedConsole};
+use serde_json::Value;
 
 use crate::lines::line_of;
-use crate::{ProgramRun, program_run, project_run, source_run, source_run_with};
+use crate::{
+    BUILD_DIRECTORY, ProgramRun, executable_run, program_build, program_run, program_source, project_run, source_run,
+    source_run_with,
+};
 
 /// The status a trap ends the process with, which no `exit_code` uses, R-121.
 const EXIT_TRAP: u8 = 101;
@@ -388,6 +414,1975 @@ fn r121_division_and_shift_trap_with_their_kinds() {
         let source = trapping(function, body, "u32", arguments);
         let name = format!("r121_{kind}_{function}");
         assert_traps(&source_run(&name, &source), &source, kind, body.trim(), operator);
+    }
+}
+
+/// What one `nya run -mode <mode>` gave: its exit code and the program's standard output and standard error.
+struct ModeRun {
+    code: u8,
+    stdout: String,
+    stderr: String,
+}
+
+/// Writes `source` as `BUILD_DIRECTORY/lower/<name>/main.nl` and runs it with `nya run -mode <mode> -format json`; the
+/// program's `out/`, `profile`'s traces and the crash reports of its trap among them, sits beside it under `target/`,
+/// as hello's does beside `examples/hello/main.nl`.
+fn mode_run(name: &str, source: &str, mode: &str) -> ModeRun {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let path = format!("{BUILD_DIRECTORY}/lower/{name}/main.nl");
+    platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
+    let arguments = ["run", path.as_str(), "-mode", mode, "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let events: Vec<serde_json::Value> = String::from_utf8(console.output())
+        .expect("json lines are UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("every line is one JSON event"))
+        .collect();
+    let stream = |name: &str| -> String {
+        let outputs = events.iter().filter(|event| event["event"] == "output" && event["stream"] == name);
+        outputs.map(|event| event["text"].as_str().unwrap_or_default()).collect()
+    };
+    let summary = events.last().expect("a summary closes the output");
+    assert_eq!(summary["event"], "summary", "{name} in {mode}: {events:?}");
+    let exit_code = summary["exit_code"].as_u64().expect("the summary carries the exit code");
+    assert_eq!(u64::from(code), exit_code, "{name} in {mode}: nya run exits with the program's code");
+    ModeRun { code, stdout: stream("stdout"), stderr: stream("stderr") }
+}
+
+/// Writes `source` to `BUILD_DIRECTORY/lower/<name>/main.nl` and builds it with `nya build -mode <mode>
+/// -compiler_dump llvm -format json`: the exit code and the `text` of each `llvm` dump event, one per LLVM module.
+fn llvm_texts(name: &str, source: &str, mode: &str) -> (u8, Vec<String>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let path = format!("{BUILD_DIRECTORY}/lower/{name}/main.nl");
+    platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
+    let arguments =
+        ["build", path.as_str(), "-mode", mode, "-compiler_dump", "llvm", "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let output = String::from_utf8_lossy(&console.output()).into_owned();
+    let texts = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "dump" && event["stage"] == "llvm")
+        .filter_map(|event| event["text"].as_str().map(str::to_owned))
+        .collect();
+    (code, texts)
+}
+
+/// The lines of the body of the function whose `define` line names `function`, across `texts`.
+fn function_body<'text>(texts: &'text [String], function: &str) -> Vec<&'text str> {
+    let mut body = Vec::new();
+    for text in texts {
+        let mut inside = false;
+        for line in text.lines() {
+            if line.starts_with("define ") && line.contains(function) {
+                inside = true;
+            } else if inside && line.starts_with('}') {
+                inside = false;
+            } else if inside {
+                body.push(line);
+            }
+        }
+    }
+    body
+}
+
+/// The 1-based line and column of the first `needle` in `source`.
+fn site_of(source: &str, needle: &str) -> (usize, usize) {
+    source
+        .lines()
+        .enumerate()
+        .find_map(|(index, line)| line.find(needle).map(|column| (index + 1, column + 1)))
+        .expect("the needle is in the source")
+}
+
+const NULL_FROM_C: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+
+@c_import(.{ library = \"c\" })
+const strchr: fn(text: *u8, character: s32) -> ?*u8;
+
+const found_print := fn(found: ?*u8) {
+    switch found {
+        case .some(character) {
+            if *character == 98 {
+                io.print_line(\"b\");
+            }
+        }
+        case .none { io.print_line(\"none\"); }
+    }
+};
+
+const main := fn() {
+    found_print(strchr(\"abc\", 98));
+    found_print(strchr(\"abc\", 122));
+};
+";
+
+#[test]
+fn r254_null_from_c_reads_as_none() {
+    for mode in ["debug", "release"] {
+        let run = mode_run("null_from_c", NULL_FROM_C, mode);
+        assert_eq!((run.code, run.stdout.as_str()), (0, "b\nnone\n"), "C's null is `.none` in {mode}: {}", run.stderr);
+    }
+}
+
+const NULL_FUNCTION_FROM_C: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+
+@c_import(.{ library = \"c\" })
+const dlsym: fn(handle: ?*u8, name: *u8) -> ?c_fn(value: s32) -> s32;
+
+const found_print := fn(found: ?c_fn(value: s32) -> s32) {
+    switch found {
+        case .some(_) { io.print_line(\"some\"); }
+        case .none { io.print_line(\"none\"); }
+    }
+};
+
+const main := fn() {
+    found_print(dlsym(.none, \"abs\"));
+    found_print(dlsym(.none, \"nya_no_such_symbol\"));
+};
+";
+
+#[test]
+fn r254_null_c_function_from_c_reads_as_none() {
+    for mode in ["debug", "release"] {
+        let run = mode_run("null_function_from_c", NULL_FUNCTION_FROM_C, mode);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (0, "some\nnone\n"),
+            "a null C function pointer is `.none` of ?c_fn(...) in {mode}: {}",
+            run.stderr
+        );
+    }
+}
+
+const ZERO_POINTER: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+const meta := scope \"std/meta\";
+
+const Walk := struct {
+    pending: (?*u32)[4] = .{};
+    count: u64 = 0;
+};
+
+const COMPILED: ?*u32 = meta.zero(?*u32);
+const COMPILED_WALK: Walk = meta.zero(Walk);
+
+const none_print := fn(target: ?*u32) {
+    switch target {
+        case .some(_) { io.print_line(\"some\"); }
+        case .none { io.print_line(\"none\"); }
+    }
+};
+
+const main := fn() {
+    none_print(COMPILED);
+    none_print(meta.zero(?*u32));
+    none_print(COMPILED_WALK.pending[3]);
+    let walk: Walk = .{};
+    none_print(walk.pending[0]);
+    let zeroed := meta.zero(Walk);
+    none_print(zeroed.pending[2]);
+    let value: u32 = 1;
+    none_print(&value);
+};
+";
+
+#[test]
+fn r266_zero_optional_pointer_is_none_in_both_executors() {
+    for mode in ["debug", "release"] {
+        let run = mode_run("zero_pointer", ZERO_POINTER, mode);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (0, "none\nnone\nnone\nnone\nnone\nsome\n"),
+            "compile time and run time zeros of ?*u32 agree in {mode}: {}",
+            run.stderr
+        );
+    }
+}
+
+const ADDRESS_ORDER: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+const meta := scope \"std/meta\";
+
+const order_code := fn(order: Order) -> u8 {
+    return switch order {
+        case .less { 1 }
+        case .equal { 2 }
+        case .greater { 3 }
+    };
+};
+
+const main := fn() {
+    let first: u32 = 1;
+    let second: u32 = 2;
+    let before := order_code(meta.address_order(&first, &second));
+    let again := order_code(meta.address_order(&first, &second));
+    if before == again {
+        io.print_line(\"fixed\");
+    }
+    if before != 2 {
+        io.print_line(\"ordered\");
+    }
+    if meta.same(&first, &second) == false {
+        io.print_line(\"distinct\");
+    }
+};
+";
+
+#[test]
+fn r327_address_order_across_provenances_is_fixed_for_the_run_and_never_traps() {
+    for mode in ["debug", "dev", "release"] {
+        let run = mode_run("address_order", ADDRESS_ORDER, mode);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (0, "fixed\nordered\ndistinct\n"),
+            "two locals order less or greater, fixed for the run, in {mode}: {}",
+            run.stderr
+        );
+    }
+}
+
+const ARENA_FILL: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+const arena := scope \"std/arena\";
+
+const Settings := struct {
+    volume: u32 = 7;
+    muted: b8 = true;
+};
+
+const limit_print := fn(limit: ?u32) {
+    switch limit {
+        case .some(_) { io.print_line(\"some\"); }
+        case .none { io.print_line(\"none\"); }
+    }
+};
+
+const fill := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
+    let settings := memory.push_slice(Settings, 2)!;
+    if settings[1].volume == 7 {
+        io.print_line(\"volume 7\");
+    }
+    if settings[1].muted {
+        io.print_line(\"muted\");
+    }
+    let limits := memory.push_slice(?u32, 3)!;
+    limit_print(limits[2]);
+    let counts := memory.push_slice(u64, 4)!;
+    if counts[3] == 0 {
+        io.print_line(\"zero\");
+    }
+};
+
+const main := fn() {
+    switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
+        case .value(created) {
+            let mut memory := created;
+            defer memory.destroy();
+            switch fill(&mut memory) {
+                case .value(_) { io.print_line(\"filled\"); }
+                case .error(_) { io.print_line(\"out of memory\"); }
+            }
+        }
+        case .error(_) { io.print_line(\"no reservation\"); }
+    }
+};
+";
+
+#[test]
+fn r328_arena_push_is_filled_with_the_default() {
+    for mode in ["debug", "release"] {
+        let run = mode_run("arena_fill", ARENA_FILL, mode);
+        assert_eq!(
+            (run.code, run.stdout.as_str()),
+            (0, "volume 7\nmuted\nnone\nzero\nfilled\n"),
+            "each pushed slot holds meta.default of its type in {mode}: {}",
+            run.stderr
+        );
+    }
+}
+
+const UNINITIALIZED_PATTERN: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+const arena := scope \"std/arena\";
+
+@c_import(.{ library = \"c\" })
+const memcmp: fn(left: *u8, right: *u8, count: u64) -> s32;
+
+const PATTERN: u8[4] = .{ 0xaa, 0xaa, 0xaa, 0xaa };
+
+const compare := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
+    let slots := memory.push_uninitialized(u8, 4)!;
+    if memcmp(slots.start, &PATTERN[0], 4) == 0 {
+        io.print_line(\"0xaa\");
+    }
+};
+
+const main := fn() {
+    switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
+        case .value(created) {
+            let mut memory := created;
+            defer memory.destroy();
+            switch compare(&mut memory) {
+                case .value(_) { io.print_line(\"compared\"); }
+                case .error(_) { io.print_line(\"out of memory\"); }
+            }
+        }
+        case .error(_) { io.print_line(\"no reservation\"); }
+    }
+};
+";
+
+#[test]
+fn r328_push_uninitialized_bytes_are_0xaa_in_debug() {
+    let run = mode_run("uninitialized_pattern", UNINITIALIZED_PATTERN, "debug");
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, "0xaa\ncompared\n"),
+        "an unwritten push_uninitialized slot holds 0xaa in debug, never zero: {}",
+        run.stderr
+    );
+}
+
+const C_BOOL_OF_TWO: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+
+@c_import(.{ library = \"c\" })
+const memset: fn(target: *mut b8, value: s32, count: u64) -> *mut b8;
+
+const main := fn() {
+    let mut ready: b8 = false;
+    let filled := memset(&mut ready, 2, 1);
+    if *filled {
+        io.print_line(\"read\");
+    }
+};
+";
+
+#[test]
+fn r329_c_bool_of_2_traps_with_tag_in_every_build() {
+    let (line, column) = site_of(C_BOOL_OF_TWO, "*filled");
+    let site = format!("main.nl:{line}:{column}");
+    for mode in ["debug", "dev", "release"] {
+        let run = mode_run("c_bool_of_two", C_BOOL_OF_TWO, mode);
+        assert_eq!((run.code, run.stdout.as_str()), (EXIT_TRAP, ""), "a b8 of 2 from C traps in {mode}");
+        let first = run.stderr.lines().next().unwrap_or_default();
+        assert!(
+            first.starts_with("trap: tag at ") && first.ends_with(&site),
+            "the trap line names `tag` and the read at {site} in {mode}: {first:?}"
+        );
+    }
+}
+
+const ENUM_FROM_C: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+
+const Mode := enum u8 {
+    idle;
+    running;
+};
+
+@c_import(.{ library = \"c\" })
+const memset: fn(target: *mut Mode, value: s32, count: u64) -> *mut Mode;
+
+const main := fn() {
+    let mut mode: Mode = .idle;
+    let filled := memset(&mut mode, 7, 1);
+    switch *filled {
+        case .idle { io.print_line(\"idle\"); }
+        case .running { io.print_line(\"running\"); }
+    }
+};
+";
+
+const UNION_TAG_FROM_C: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+const meta := scope \"std/meta\";
+
+const Shape := union {
+    circle: u32;
+    square: u32;
+};
+
+@c_import(.{ library = \"c\" })
+const memset: fn(target: *mut Shape, value: s32, count: u64) -> *mut Shape;
+
+const main := fn() {
+    let mut shape: Shape = .circle(1);
+    let filled := memset(&mut shape, 255, meta.size_of(Shape));
+    switch *filled {
+        case .circle(_) { io.print_line(\"circle\"); }
+        case .square(_) { io.print_line(\"square\"); }
+    }
+};
+";
+
+const CHAR_FROM_C: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+
+const SURROGATE: u32 = 0xd800;
+
+@c_import(.{ library = \"c\" })
+const memcpy: fn(target: *mut char, source: *u32, count: u64) -> *mut char;
+
+const main := fn() {
+    let mut letter: char = 'a';
+    let copied := memcpy(&mut letter, &SURROGATE, 4);
+    if *copied == 'a' {
+        io.print_line(\"a\");
+    }
+};
+";
+
+const NICHE_FROM_C: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+
+@niche(0)
+const Slot := struct {
+    index: u32;
+};
+
+@c_import(.{ library = \"c\" })
+const memset: fn(target: *mut Slot, value: s32, count: u64) -> *mut Slot;
+
+const main := fn() {
+    let mut slot: Slot = .{ index = 3 };
+    let filled := memset(&mut slot, 0, 4);
+    let read := *filled;
+    if read.index == 3 {
+        io.print_line(\"3\");
+    }
+};
+";
+
+/// The programs reading a value C wrote outside its type's patterns, each with the read that first sees it.
+const VALUES_FROM_C: &[(&str, &str, &str)] = &[
+    ("c_bool_of_two", C_BOOL_OF_TWO, "*filled"),
+    ("enum_from_c", ENUM_FROM_C, "*filled"),
+    ("union_tag_from_c", UNION_TAG_FROM_C, "*filled"),
+    ("char_from_c", CHAR_FROM_C, "*copied"),
+    ("niche_from_c", NICHE_FROM_C, "*filled"),
+];
+
+#[test]
+fn r329_closed_enum_union_tag_char_and_niche_from_c_trap_with_tag_in_every_build() {
+    for (name, source, read) in &VALUES_FROM_C[1..] {
+        let (line, column) = site_of(source, read);
+        let site = format!("main.nl:{line}:{column}");
+        for mode in ["debug", "dev", "release"] {
+            let run = mode_run(name, source, mode);
+            assert_eq!((run.code, run.stdout.as_str()), (EXIT_TRAP, ""), "{name} traps in {mode}");
+            let first = run.stderr.lines().next().unwrap_or_default();
+            assert!(
+                first.starts_with("trap: tag at ") && first.ends_with(&site),
+                "{name}'s trap line names `tag` and the read at {site} in {mode}: {first:?}"
+            );
+        }
+    }
+}
+
+/// The lines of `texts` the scans of R-325 and R-348 read: every line but the intrinsic declarations, `declare` lines
+/// naming `@llvm.`, which carry their attributes by LLVM's contract.
+fn scanned_lines(texts: &[String]) -> impl Iterator<Item = &str> {
+    texts.iter().flat_map(|text| text.lines()).filter(|line| !(line.starts_with("declare ") && line.contains("@llvm.")))
+}
+
+/// Every scanned line of `texts`, `declare` lines of C imports included, that puts range metadata or a `range`
+/// attribute on a value.
+fn range_lines(texts: &[String]) -> Vec<String> {
+    scanned_lines(texts).filter(|line| line.contains("!range") || line.contains(" range(")).map(str::to_owned).collect()
+}
+
+const UNWRITTEN_B8: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+const arena := scope \"std/arena\";
+
+const flag_read := fn(memory: *mut arena.Arena) -> Result(void, arena.OutOfMemory) {
+    let flags := memory.push_uninitialized(b8, 1)!;
+    if flags[0] {
+        io.print_line(\"set\");
+    }
+};
+
+const main := fn() {
+    switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
+        case .value(created) {
+            let mut memory := created;
+            defer memory.destroy();
+            switch flag_read(&mut memory) {
+                case .value(_) { io.print_line(\"read\"); }
+                case .error(_) { io.print_line(\"out of memory\"); }
+            }
+        }
+        case .error(_) { io.print_line(\"no reservation\"); }
+    }
+};
+";
+
+#[test]
+fn r329_unwritten_push_uninitialized_b8_traps_with_tag_at_its_first_read_in_debug() {
+    let (line, column) = site_of(UNWRITTEN_B8, "flags[0]");
+    let site = format!("main.nl:{line}:{column}");
+    let run = mode_run("unwritten_b8", UNWRITTEN_B8, "debug");
+    assert_eq!((run.code, run.stdout.as_str()), (EXIT_TRAP, ""), "a b8 slot of 0xaa traps at its first read");
+    let first = run.stderr.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with("trap: tag at ") && first.ends_with(&site),
+        "the trap line names `tag` and the read at {site}: {first:?}"
+    );
+}
+
+#[test]
+fn r329_loads_of_values_from_c_carry_no_range_metadata() {
+    for (name, source, _) in VALUES_FROM_C {
+        for mode in ["debug", "dev", "release"] {
+            let (code, texts) = llvm_texts(name, source, mode);
+            assert_eq!(code, 0, "{name} builds in {mode}");
+            assert!(!texts.is_empty(), "{name} dumps its LLVM modules in {mode}");
+            assert_eq!(range_lines(&texts), Vec::<String>::new(), "no range on a value from C in {name}, {mode}");
+        }
+    }
+}
+
+const ELEMENT_STEP: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+const meta := scope \"std/meta\";
+
+const element_step := fn(first: *u32, index: u64) -> u32 {
+    return *meta.element(first, index);
+};
+
+const main := fn() {
+    let items: u32[4] = .{ 1, 2, 3, 4 };
+    if element_step(&items[0], 3) == 4 {
+        io.print_line(\"4\");
+    }
+};
+";
+
+const C_POINTER_LOAD: &str = "\
+scope main;
+
+const io := scope \"std/io\";
+
+@c_import(.{ library = \"c\" })
+const calloc: fn(count: u64, size: u64) -> ?*mut *u8;
+
+@c_import(.{ library = \"c\" })
+const memcpy: fn(target: *mut *u8, source: **u8, count: u64) -> *mut *u8;
+
+@c_import(.{ library = \"c\" })
+const free: fn(memory: *mut *u8);
+
+const NAME: u8[2] = .{ 110, 0 };
+
+const c_pointer_read := fn(slot: *mut *u8) -> u8 {
+    let name := *slot;
+    return *name;
+};
+
+const main := fn() {
+    switch calloc(1, 8) {
+        case .some(slot) {
+            let first: *u8 = &NAME[0];
+            let copied := memcpy(slot, &first, 8);
+            if c_pointer_read(copied) == 110 {
+                io.print_line(\"n\");
+            }
+            free(slot);
+        }
+        case .none { io.print_line(\"none\"); }
+    }
+};
+";
+
+/// The attributes and metadata R-325 names as adding undefinedness off its closed list, looked for on every scanned
+/// line of the modules before any pass runs, `define`, `declare` of a C import, call and load alike: `noundef` as an attribute or as `!noundef` metadata, and `range` as
+/// an attribute or as `!range` metadata. `inbounds` on `meta.element` and `!nonnull` on loads from C memory are looked
+/// for in the functions that make them.
+const OFF_THE_LIST: &[&str] = &["noundef", " range(", "!range"];
+
+#[test]
+fn r325_emitted_modules_carry_no_attribute_off_the_closed_list() {
+    let mut corpus: Vec<(&str, &str)> = VALUES_FROM_C.iter().map(|(name, source, _)| (*name, *source)).collect();
+    corpus.extend([
+        ("null_from_c", NULL_FROM_C),
+        ("null_function_from_c", NULL_FUNCTION_FROM_C),
+        ("zero_pointer", ZERO_POINTER),
+        ("address_order", ADDRESS_ORDER),
+        ("element_step", ELEMENT_STEP),
+        ("c_pointer_load", C_POINTER_LOAD),
+    ]);
+    let mut violations = Vec::new();
+    for (name, source) in &corpus {
+        for mode in ["debug", "dev", "release"] {
+            let (code, texts) = llvm_texts(name, source, mode);
+            assert_eq!(code, 0, "{name} builds in {mode}");
+            assert!(!texts.is_empty(), "{name} dumps its LLVM modules in {mode}");
+            for line in scanned_lines(&texts) {
+                if OFF_THE_LIST.iter().any(|attribute| line.contains(attribute)) {
+                    violations.push(format!("{name} {mode}: {line}"));
+                }
+            }
+            if *name == "element_step" {
+                for line in function_body(&texts, "element_step") {
+                    if line.contains("getelementptr inbounds") {
+                        violations.push(format!("{name} {mode}: inbounds on meta.element: {line}"));
+                    }
+                }
+            }
+            if *name == "c_pointer_load" {
+                let body = function_body(&texts, "c_pointer_read");
+                assert!(body.iter().any(|line| line.contains(" = load ")), "c_pointer_read loads in {mode}");
+                for line in body {
+                    if line.contains(" = load ") && line.contains("!nonnull") {
+                        violations.push(format!("{name} {mode}: !nonnull on a load from C memory: {line}"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(violations, Vec::<String>::new(), "only nonnull on *T, alignment and R-087's alias scopes are emitted");
+}
+
+/// The stack the tail call programs run on, R-390.
+const STACK_KIB: u32 = 64;
+
+/// R-056's ordering cases, each run at run time and at compile time, the interpreter expanding the same cleanup edges.
+const DEFERS_SOURCE: &[u8] = b"scope defers;
+
+const io := scope \"std/io\";
+
+const record := fn(digits: *mut u64, digit: u64) {
+    *digits = *digits * 10 + digit;
+};
+
+const report := fn(passed: b8, name: String) {
+    if passed {
+        io.print_line(name);
+    } else {
+        io.print_line(\"wrong\");
+    }
+};
+
+const ordered := fn() -> u64 {
+    let mut digits: u64 = 0;
+    {
+        defer record(&mut digits, 1);
+        defer record(&mut digits, 2);
+        record(&mut digits, 3);
+    }
+    return digits;
+};
+
+const evaluated_late := fn() -> u64 {
+    let mut digits: u64 = 0;
+    {
+        let mut digit: u64 = 1;
+        defer record(&mut digits, digit);
+        digit = 7;
+    }
+    return digits;
+};
+
+const early_into := fn(digits: *mut u64, leave: b8) {
+    defer record(digits, 9);
+    if leave {
+        return;
+    }
+    record(digits, 5);
+};
+
+const early := fn() -> u64 {
+    let mut digits: u64 = 0;
+    early_into(&mut digits, true);
+    early_into(&mut digits, false);
+    return digits;
+};
+
+const returned := fn() -> u64 {
+    let mut value: u64 = 1;
+    defer value = 2;
+    return value;
+};
+
+const looped := fn() -> u64 {
+    let mut digits: u64 = 0;
+    let count: u64 = 5;
+    for index in 0..count {
+        defer record(&mut digits, 1);
+        if index == 1 {
+            continue;
+        }
+        if index == 3 {
+            break;
+        }
+        record(&mut digits, 2);
+    }
+    return digits;
+};
+
+const nested := fn() -> u64 {
+    let mut digits: u64 = 0;
+    {
+        defer record(&mut digits, 1);
+        {
+            defer record(&mut digits, 2);
+            record(&mut digits, 3);
+        }
+        record(&mut digits, 4);
+    }
+    return digits;
+};
+
+const ORDERED := ordered();
+const EVALUATED_LATE := evaluated_late();
+const EARLY := early();
+const RETURNED := returned();
+const LOOPED := looped();
+const NESTED := nested();
+
+const main := fn() {
+    report(ordered() == 321 and ORDERED == 321, \"last in, first out\");
+    report(evaluated_late() == 7 and EVALUATED_LATE == 7, \"evaluated at the exit\");
+    report(early() == 959 and EARLY == 959, \"every path\");
+    report(returned() == 1 and RETURNED == 1, \"value built first\");
+    report(looped() == 211211 and LOOPED == 211211, \"each iteration\");
+    report(nested() == 3241 and NESTED == 3241, \"innermost first\");
+};
+";
+
+const DEFERS_OUTPUT: &str =
+    "last in, first out\nevaluated at the exit\nevery path\nvalue built first\neach iteration\ninnermost first\n";
+
+#[test]
+fn r056_defers_run_last_in_first_out_at_every_block_exit() {
+    let output = executable_run(&program_build("r056_defers", DEFERS_SOURCE, "debug"), None);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), DEFERS_OUTPUT);
+    assert_eq!(output.code, Some(0));
+}
+
+/// Where both trap programs' `increment` overflows: the `+` of `return value + 1;`, line 6, byte column 18.
+const OVERFLOW_SITE: &str = "6:18";
+
+/// A trap in the body: the defer written before it never runs.
+const BODY_TRAP_SOURCE: &[u8] = b"scope body_trap;
+
+const io := scope \"std/io\";
+
+const increment := fn(value: u8) -> u8 {
+    return value + 1;
+};
+
+const main := fn() {
+    defer io.print_line(\"deferred\");
+    io.print_line(\"body\");
+    let next := increment(255);
+};
+";
+
+/// A deferred statement that traps: the defer written before it, which would run after it, never runs.
+const DEFER_TRAP_SOURCE: &[u8] = b"scope defer_trap;
+
+const io := scope \"std/io\";
+
+const increment := fn(value: u8) -> u8 {
+    return value + 1;
+};
+
+const overflow := fn(value: u8) {
+    let next := increment(value);
+};
+
+const main := fn() {
+    defer io.print_line(\"earlier defer\");
+    defer overflow(255);
+    io.print_line(\"body\");
+};
+";
+
+#[test]
+fn r056_a_trap_runs_no_defer_and_a_trapping_defer_leaves_the_later_ones_unrun() {
+    for (name, source) in [("r056_body_trap", BODY_TRAP_SOURCE), ("r056_defer_trap", DEFER_TRAP_SOURCE)] {
+        let output = executable_run(&program_build(name, source, "debug"), None);
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "body\n", "{name}: only the body prints");
+        let site = format!("trap: overflow at {}:{OVERFLOW_SITE}\n", program_source(name).display());
+        assert_eq!(String::from_utf8_lossy(&output.stderr), site, "{name}: the default handler's one line, R-121");
+        assert_eq!(output.code, Some(i32::from(EXIT_TRAP)), "{name}: the overflow traps");
+    }
+}
+
+/// `defer(.error)` and `defer(.success)` over a returned value whose type has `Fallible`'s `is_failure`.
+const OUTCOME_SOURCE: &[u8] = b"scope outcomes;
+
+const io := scope \"std/io\";
+
+const Outcome := struct {
+    failed: b8;
+};
+
+const Outcome.is_failure := fn(outcome: *Outcome) -> b8 {
+    return outcome.failed;
+};
+
+const attempt := fn(fail: b8) -> Outcome {
+    defer(.error) io.print_line(\"error defer\");
+    defer(.success) io.print_line(\"success defer\");
+    defer io.print_line(\"plain defer\");
+    return .{ failed = fail };
+};
+
+const main := fn() {
+    let failed := attempt(true);
+    let succeeded := attempt(false);
+};
+";
+
+#[test]
+fn r056_error_and_success_defers_follow_the_returned_value() {
+    let output = executable_run(&program_build("r056_outcomes", OUTCOME_SOURCE, "debug"), None);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "plain defer\nerror defer\nplain defer\nsuccess defer\n");
+    assert_eq!(output.code, Some(0));
+}
+
+/// A tail cycle of two functions, one over an aggregate argument, and a self call without `tail`, each 10^8 calls.
+const TAILS_SOURCE: &[u8] = b"scope tails;
+
+const io := scope \"std/io\";
+
+const COUNT: u64 = 100_000_000;
+
+const Walk := struct {
+    count: u64;
+    steps: u64;
+};
+
+const report := fn(passed: b8, name: String) {
+    if passed {
+        io.print_line(name);
+    } else {
+        io.print_line(\"wrong\");
+    }
+};
+
+const even := fn(count: u64, steps: u64) -> u64 {
+    if count == 0 {
+        return steps;
+    }
+    return tail odd(count - 1, steps + 1);
+};
+
+const odd := fn(count: u64, steps: u64) -> u64 {
+    if count == 0 {
+        return steps;
+    }
+    return tail even(count - 1, steps + 1);
+};
+
+const walk_forth := fn(walk: Walk) -> u64 {
+    if walk.count == 0 {
+        return walk.steps;
+    }
+    return tail walk_back(.{ count = walk.count - 1, steps = walk.steps + 1 });
+};
+
+const walk_back := fn(walk: Walk) -> u64 {
+    if walk.count == 0 {
+        return walk.steps;
+    }
+    return tail walk_forth(.{ count = walk.count - 1, steps = walk.steps + 1 });
+};
+
+const countdown := fn(count: u64, steps: u64) -> u64 {
+    if count == 0 {
+        return steps;
+    }
+    return countdown(count - 1, steps + 1);
+};
+
+const main := fn() {
+    report(even(COUNT, 0) == COUNT, \"tail cycle\");
+    report(walk_forth(.{ count = COUNT, steps = 0 }) == COUNT, \"aggregate tail cycle\");
+    report(countdown(COUNT, 0) == COUNT, \"self call\");
+};
+";
+
+const TAILS_OUTPUT: &str = "tail cycle\naggregate tail cycle\nself call\n";
+
+/// The same cycle without `tail`: no call reuses its frame but those R-390 names, so it overflows the stack.
+const FRAMES_SOURCE: &[u8] = b"scope frames;
+
+const io := scope \"std/io\";
+
+const COUNT: u64 = 100_000_000;
+
+const even := fn(count: u64, steps: u64) -> u64 {
+    if count == 0 {
+        return steps;
+    }
+    return odd(count - 1, steps + 1);
+};
+
+const odd := fn(count: u64, steps: u64) -> u64 {
+    if count == 0 {
+        return steps;
+    }
+    return even(count - 1, steps + 1);
+};
+
+const main := fn() {
+    if even(COUNT, 0) == COUNT {
+        io.print_line(\"tail cycle\");
+    }
+};
+";
+
+#[test]
+fn r390_tail_cycle_and_self_call_run_on_a_64_kib_stack_in_debug_and_release() {
+    for mode in ["debug", "release"] {
+        let tails = program_build(&format!("r390_tails_{mode}"), TAILS_SOURCE, mode);
+        let output = executable_run(&tails, Some(STACK_KIB));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), TAILS_OUTPUT, "{mode}");
+        assert_eq!(output.code, Some(0), "{mode}: {}", String::from_utf8_lossy(&output.stderr));
+        let frames = program_build(&format!("r390_frames_{mode}"), FRAMES_SOURCE, mode);
+        let output = executable_run(&frames, Some(STACK_KIB));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "", "{mode}: a cycle of ordinary calls keeps its frames");
+        // How the overflow ends, a `stack` trap through the default handler, is R-316's at P9: here only that it fails.
+        assert_ne!(output.code, Some(0), "{mode}: a cycle of ordinary calls overflows {STACK_KIB} KiB");
+    }
+}
+
+/// Three functions, one holding a `defer`, so lowering emits cleanup edges the verifier checks.
+const VERIFIED_SOURCE: &[u8] = b"scope verified;
+
+const io := scope \"std/io\";
+
+const twice := fn(value: u64) -> u64 {
+    return value + value;
+};
+
+const announce := fn(value: u64) {
+    defer io.print_line(\"announced\");
+    if twice(value) == 4 {
+        io.print_line(\"four\");
+    }
+};
+
+const main := fn() {
+    announce(2);
+};
+";
+
+/// The `B` events named `name` in the trace `events`: each one's argument and timestamp, in order.
+fn span_begins(events: &[serde_json::Value], name: &str) -> Vec<(u64, f64)> {
+    events
+        .iter()
+        .filter(|event| event["name"] == name && event["ph"] == "B")
+        .map(|event| {
+            let argument = event["args"]["argument"].as_u64().expect("a span's argument");
+            (argument, event["ts"].as_f64().expect("a span's timestamp"))
+        })
+        .collect()
+}
+
+/// The backend tier runs in the compiler's debug build alone, `./ci` building no other for it, so `cli::run` here is
+/// that build's.
+#[test]
+fn r347_verifier_runs_after_every_lowering_in_the_compilers_debug_build() {
+    let platform = Platform::real();
+    let source_path = program_source("r347_verified");
+    let trace_path = Path::new(BUILD_DIRECTORY).join("r347_verified").join("trace.json");
+    platform.files.write(&source_path, VERIFIED_SOURCE).expect("the program writes");
+    let arguments = [
+        "build",
+        source_path.to_str().expect("a UTF-8 path"),
+        "-mode",
+        "debug",
+        "-compiler_trace",
+        trace_path.to_str().expect("a UTF-8 path"),
+    ]
+    .map(str::to_owned);
+    assert_eq!(cli::run(&arguments, &platform), 0, "nya build lowers, verifies and builds the program");
+    let trace: serde_json::Value =
+        serde_json::from_slice(&platform.files.read(&trace_path).expect("the trace is written")).expect("JSON");
+    let events = trace["traceEvents"].as_array().expect("traceEvents");
+    let (lowered, verified) = (span_begins(events, "lower"), span_begins(events, "ir.verify"));
+    assert!(lowered.len() >= 3, "the program's three functions are lowered: {lowered:?}");
+    let symbols = |spans: &[(u64, f64)]| {
+        let mut symbols: Vec<u64> = spans.iter().map(|(symbol, _)| *symbol).collect();
+        symbols.sort_unstable();
+        symbols
+    };
+    assert_eq!(symbols(&verified), symbols(&lowered), "one `ir.verify` per lowered function, R-347");
+    for (symbol, lowered_at) in &lowered {
+        let verified_at = verified.iter().find(|(verified_symbol, _)| verified_symbol == symbol).map(|(_, at)| *at);
+        assert!(verified_at.is_some_and(|at| at >= *lowered_at), "symbol {symbol} is verified after its lowering");
+    }
+}
+
+/// The build modes of R-134 that `nya run` takes, each of which keeps the overflow checks and the float semantics;
+/// `test`, `bench`, `fuzz` and `coverage` build through `nya test`, `nya bench` and `nya fuzz`, whose gates at P7 run
+/// these programs too.
+const MODES: &[&str] = &["debug", "dev", "release", "profile"];
+/// The modes a program runs in when its clause names no mode.
+const MODES_FIRST_AND_LAST: &[&str] = &["debug", "release"];
+
+/// Requires `run` to have printed `stdout`, then trapped once with `kind` on the line holding `marker`: the one
+/// `trap: <kind> at path:line:column` line first on standard error, and status 101.
+fn trap_check(run: &ModeRun, what: &str, stdout: &str, kind: &str, source: &str, marker: &str) {
+    assert_eq!(run.stdout, stdout, "{what}: the output before the trap");
+    assert_eq!(run.code, EXIT_TRAP, "{what}: a trap ends the process with 101; stderr: {}", run.stderr);
+    let traps: Vec<&str> = run.stderr.lines().filter(|line| line.starts_with("trap: ")).collect();
+    assert_eq!(traps.len(), 1, "{what}: one trap line: {}", run.stderr);
+    assert_eq!(run.stderr.lines().next(), Some(traps[0]), "{what}: the trap line comes first: {}", run.stderr);
+    let site = traps[0].strip_prefix(&format!("trap: {kind} at ")).unwrap_or_else(|| {
+        panic!("{what}: the trap names kind `{kind}`: {}", traps[0]);
+    });
+    let mut parts = site.rsplitn(3, ':');
+    let column = parts.next().unwrap_or_default();
+    let line = parts.next().unwrap_or_default();
+    let path = parts.next().unwrap_or_default();
+    assert!(path.ends_with("main.nl"), "{what}: the site names the file: {site}");
+    assert_eq!(line.parse::<u64>().ok(), Some(line_of(source, marker)), "{what}: the site is `{marker}`: {site}");
+    assert!(column.parse::<u64>().is_ok_and(|column| column > 0), "{what}: the site has a column: {site}");
+}
+
+const OVERFLOW_UNSIGNED: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const add := fn(left: u8, right: u8) -> u8 {
+    return left + right;
+};
+
+const main := fn() {
+    let base: u8 = 200;
+    let step: u8 = 55;
+    let fits := add(base, step);
+    assert fits == 255;
+    io.print_line(\"fits\");
+    let one: u8 = 1;
+    let over := add(fits, one);
+    assert over == 0;
+    io.print_line(\"not reached\");
+};
+";
+
+const OVERFLOW_SIGNED: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const scale := fn(value: s64, factor: s64) -> s64 {
+    return value * factor;
+};
+
+const main := fn() {
+    let big: s64 = 4611686018427387904;
+    let factor: s64 = -2;
+    let fits := scale(big, factor);
+    assert fits == -9223372036854775808;
+    io.print_line(\"fits\");
+    let flip: s64 = -1;
+    let over := scale(fits, flip);
+    assert over == fits;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r032_integer_overflow_traps_in_every_build_mode() {
+    for mode in MODES {
+        let run = mode_run(&format!("overflow_unsigned_{mode}"), OVERFLOW_UNSIGNED, mode);
+        let what = format!("u8 255 + 1 in {mode}");
+        trap_check(&run, &what, "fits\n", "overflow", OVERFLOW_UNSIGNED, "return left + right;");
+        let run = mode_run(&format!("overflow_signed_{mode}"), OVERFLOW_SIGNED, mode);
+        let what = format!("s64 minimum * -1 in {mode}");
+        trap_check(&run, &what, "fits\n", "overflow", OVERFLOW_SIGNED, "return value * factor;");
+    }
+}
+
+const WRAPPING: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const wrapped := fn(top: u8, low: s32, lanes: u32x4) -> b8 {
+    let sum := top +% 1;
+    let difference := low -% 1;
+    let product := top *% top;
+    let twice := lanes +% lanes;
+    let squared := lanes *% lanes;
+    let lowered := lanes -% lanes -% lanes;
+    return sum == 0 and difference == 2147483647 and product == 1 and twice == .{ 4294967294, 0, 2, 4 }
+        and squared == .{ 1, 0, 1, 4 } and lowered == .{ 2147483649, 2147483648, 4294967295, 4294967294 };
+};
+
+const doubled := fn(lanes: u32x4) -> u32x4 {
+    return lanes + lanes;
+};
+
+const main := fn() {
+    let top: u8 = 255;
+    let low: s32 = -2147483648;
+    let lanes: u32x4 = .{ 2147483647, 2147483648, 1, 2 };
+    assert wrapped(top, low, lanes);
+    io.print_line(\"wrapped\");
+    let fitting: u32x4 = .{ 1, 2, 3, 4 };
+    assert doubled(fitting) == .{ 2, 4, 6, 8 };
+    io.print_line(\"doubled\");
+    let over: u32x4 = .{ 1, 2147483648, 4294967295, 3 };
+    assert doubled(over) == fitting;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r032_wrapping_operators_wrap_and_a_vector_overflow_traps_once() {
+    for mode in MODES {
+        let run = mode_run(&format!("wrapping_{mode}"), WRAPPING, mode);
+        let what = format!("wrapping and vector overflow in {mode}");
+        trap_check(&run, &what, "wrapped\ndoubled\n", "overflow", WRAPPING, "return lanes + lanes;");
+    }
+}
+
+const SUMS: &str = "scope main;
+
+const io := scope \"std/io\";
+const math := scope \"std/math\";
+
+const checked_sum := fn(values: Slice(*u32)) -> u32 {
+    let mut total: u32 = 0;
+    for value in values {
+        total += value;
+    }
+    return total;
+};
+
+const main := fn() {
+    let small: u32[4] = .{ 1, 2, 3, 4 };
+    assert math.sum_wrap(small[..]) == 10;
+    assert checked_sum(small[..]) == 10;
+    let large: u32[4] = .{ 4294967295, 2, 3, 4 };
+    assert math.sum_wrap(large[..]) == 8;
+    io.print_line(\"wrapped\");
+    assert checked_sum(large[..]) == 8;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r032_sum_wrap_wraps_where_the_checked_loop_traps() {
+    for mode in MODES {
+        let run = mode_run(&format!("sums_{mode}"), SUMS, mode);
+        let what = format!("math.sum_wrap against the checked loop in {mode}");
+        trap_check(&run, &what, "wrapped\n", "overflow", SUMS, "total += value;");
+    }
+}
+
+const FLOATS: &str = "scope main;
+
+const convert := scope \"std/convert\";
+const io := scope \"std/io\";
+const math := scope \"std/math\";
+
+const quotient := fn(value: f32, divisor: f32) -> f32 {
+    return value / divisor;
+};
+
+const product_sum := fn(a: f64, b: f64, c: f64) -> f64 {
+    return a * b + c;
+};
+
+const fused := fn(a: f64, b: f64, c: f64) -> f64 {
+    return math.fma(a, b, c);
+};
+
+const not_a_number := fn(zero: f32) -> f32 {
+    return zero / zero;
+};
+
+const added := fn(a: f64, b: f64) -> f64 {
+    return a + b;
+};
+
+const SUBNORMAL_BITS := convert.bits(quotient(0x1p-126, 4.0));
+const UNFUSED_BITS := convert.bits(product_sum(0x1.0000002p0, 0x1.0000002p0, -0x1.0000004p0));
+const FUSED_BITS := convert.bits(fused(0x1.0000002p0, 0x1.0000002p0, -0x1.0000004p0));
+const NAN_BITS := convert.bits(not_a_number(0.0));
+const TIE_TO_EVEN_DOWN_BITS := convert.bits(added(1.0, 0x1p-53));
+const TIE_TO_EVEN_UP_BITS := convert.bits(added(0x1.0000000000001p0, 0x1p-53));
+
+const main := fn() {
+    let smallest_normal: f32 = 0x1p-126;
+    let four: f32 = 4.0;
+    let subnormal := convert.bits(quotient(smallest_normal, four));
+    assert subnormal == SUBNORMAL_BITS;
+    assert subnormal == 0x200000;
+    let a: f64 = 0x1.0000002p0;
+    let c: f64 = -0x1.0000004p0;
+    let unfused := convert.bits(product_sum(a, a, c));
+    assert unfused == UNFUSED_BITS;
+    assert unfused == 0;
+    let fused_bits := convert.bits(fused(a, a, c));
+    assert fused_bits == FUSED_BITS;
+    assert fused_bits == 0x3C90000000000000;
+    let one_wide: f64 = 1.0;
+    let odd: f64 = 0x1.0000000000001p0;
+    let half_unit: f64 = 0x1p-53;
+    let down := convert.bits(added(one_wide, half_unit));
+    assert down == TIE_TO_EVEN_DOWN_BITS;
+    assert down == 0x3FF0000000000000;
+    let up := convert.bits(added(odd, half_unit));
+    assert up == TIE_TO_EVEN_UP_BITS;
+    assert up == 0x3FF0000000000002;
+    let zero: f32 = 0.0;
+    let nan := not_a_number(zero);
+    assert math.is_nan(nan);
+    assert convert.bits(nan) == NAN_BITS;
+    assert convert.bits(nan) == 0x7FC00000;
+    assert convert.bits(-nan) == 0x7FC00000;
+    let one: f32 = 1.0;
+    assert one ~= 1.0000005;
+    assert not (one ~= 1.000002);
+    assert zero ~= 1e-10;
+    assert not (zero ~= 1e-8);
+    let precise: f64 = 1.0;
+    assert precise ~= 1.0000000000005;
+    assert not (precise ~= 1.000000000002);
+    let nothing: f64 = 0.0;
+    assert nothing ~= 5e-16;
+    assert not (nothing ~= 2e-15);
+    io.print_line(\"floats agree\");
+};
+";
+
+#[test]
+fn r042_floats_are_the_same_at_compile_time_and_in_every_build_mode() {
+    for mode in MODES {
+        let run = mode_run(&format!("floats_{mode}"), FLOATS, mode);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (0, "floats agree\n", ""),
+            "subnormals kept, ties to even, no contraction, fma fused, NaN canonical, ~= within its defaults in {mode}"
+        );
+    }
+}
+
+const FLOAT_LIBRARY: &str = "scope main;
+
+const convert := scope \"std/convert\";
+const io := scope \"std/io\";
+const math := scope \"std/math\";
+
+const root := fn(value: f64) -> f64 {
+    return math.sqrt(value);
+};
+
+const root_single := fn(value: f32) -> f32 {
+    return math.sqrt(value);
+};
+
+const sine := fn(value: f64) -> f64 {
+    return math.sin(value);
+};
+
+const cosine := fn(value: f32) -> f32 {
+    return math.cos(value);
+};
+
+const tangent := fn(value: f64) -> f64 {
+    return math.tan(value);
+};
+
+const halved := fn(value: f32, divisor: f32) -> f32 {
+    return value / divisor;
+};
+
+const ROOT_BITS := convert.bits(root(2.0));
+const ROOT_SINGLE_BITS := convert.bits(root_single(2.0));
+const SINE_BITS := convert.bits(sine(0.5));
+const COSINE_BITS := convert.bits(cosine(0.5));
+const TANGENT_BITS := convert.bits(tangent(0.5));
+const SUBNORMAL_INPUT_BITS := convert.bits(halved(0x1p-148, 2.0));
+
+const main := fn() {
+    let two: f64 = 2.0;
+    let two_single: f32 = 2.0;
+    let half: f64 = 0.5;
+    let half_single: f32 = 0.5;
+    assert convert.bits(root(two)) == ROOT_BITS;
+    assert ROOT_BITS == 0x3FF6A09E667F3BCD;
+    assert convert.bits(root_single(two_single)) == ROOT_SINGLE_BITS;
+    assert ROOT_SINGLE_BITS == 0x3FB504F3;
+    assert convert.bits(sine(half)) == SINE_BITS;
+    assert sine(half) ~= 0.479425538604203;
+    assert convert.bits(sine(0.5)) == SINE_BITS;
+    assert convert.bits(cosine(half_single)) == COSINE_BITS;
+    assert cosine(half_single) ~= 0.87758256;
+    assert convert.bits(cosine(0.5)) == COSINE_BITS;
+    assert convert.bits(tangent(half)) == TANGENT_BITS;
+    assert tangent(half) ~= 0.546302489843790;
+    assert convert.bits(tangent(0.5)) == TANGENT_BITS;
+    let tiny: f32 = 0x1p-148;
+    let one: f32 = 1.0;
+    assert convert.bits(halved(tiny, two_single)) == SUBNORMAL_INPUT_BITS;
+    assert SUBNORMAL_INPUT_BITS == 1;
+    assert convert.bits(tiny * one) == 2;
+    assert convert.bits(tiny + tiny) == 4;
+    let a: f64 = 0x1.0000002p0;
+    let c: f64 = -0x1.0000004p0;
+    let fast := convert.bits(math.mul_add_fast(a, a, c));
+    assert fast == 0 or fast == 0x3C90000000000000;
+    let unit: f64 = 1.0;
+    assert math.close(unit, 1.4, .{ absolute = 0.5, relative = 0.0 });
+    assert not math.close(unit, 1.6, .{ absolute = 0.5, relative = 0.0 });
+    let hundred: f64 = 100.0;
+    assert math.close(hundred, 109.0, .{ absolute = 0.0, relative = 0.1 });
+    assert not math.close(hundred, 112.0, .{ absolute = 0.0, relative = 0.1 });
+    let nothing: f64 = 0.0;
+    assert not math.close(nothing, 1e-300, .{ absolute = 0.0, relative = 0.5 });
+    assert math.close(nothing, 1e-300, .{ absolute = 1e-299, relative = 0.0 });
+    io.print_line(\"library agrees\");
+};
+";
+
+#[test]
+fn r042_std_math_is_one_library_at_compile_time_and_in_every_build_mode() {
+    for mode in MODES {
+        let run = mode_run(&format!("float_library_{mode}"), FLOAT_LIBRARY, mode);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (0, "library agrees\n", ""),
+            "sqrt correctly rounded, sin, cos and tan within `~=` of the reference and the same bits at compile time and \
+             run time, subnormal inputs kept, mul_add_fast fused or not, math.close within the tolerances it is given in \
+             {mode}"
+        );
+    }
+}
+
+const VECTORS: &str = "scope main;
+
+const io := scope \"std/io\";
+const math := scope \"std/math\";
+
+const divided := fn(values: u32x4, divisors: u32x4) -> u32x4 {
+    return values / divisors;
+};
+
+const main := fn() {
+    let velocity: f32x3 = .{ 3, 4, 0 };
+    let ground: f32x2 = velocity.xy;
+    let flipped: f32x3 = .{ ground.yx, velocity.z };
+    assert flipped == .{ 4, 3, 0 };
+    assert velocity * 2 == .{ 6, 8, 0 };
+    assert 2 * velocity == velocity + velocity;
+    let mut position: f32x4 = .{ 1, 2, 3, 4 };
+    position.xy = ground;
+    position[3] += 1;
+    position.z -= 1;
+    assert position == .{ 3, 4, 2, 5 };
+    assert position.wzyx == .{ 5, 2, 4, 3 };
+    assert position.xxx == .{ 3, 3, 3 };
+    let numerators: u32x4 = .{ 7, 9, 10, 31 };
+    let denominators: u32x4 = .{ 2, 3, 4, 5 };
+    assert numerators / denominators == .{ 3, 3, 2, 6 };
+    assert numerators % denominators == .{ 1, 0, 2, 1 };
+    assert (numerators & denominators) == .{ 2, 1, 0, 5 };
+    assert (numerators | denominators) == .{ 7, 11, 14, 31 };
+    let ones: u32x4 = .{ 1, 1, 1, 1 };
+    assert divided(numerators, ones) == numerators;
+    let signed: s32x4 = .{ -7, 9, -10, 31 };
+    let twos: s32x4 = .{ 2, 2, 2, 2 };
+    assert math.div_truncate(signed, twos) == .{ -3, 4, -5, 15 };
+    assert signed * twos - twos == .{ -16, 16, -22, 60 };
+    let less := math.lanes_less(numerators, denominators * 3);
+    assert math.any(less) and not math.all(less);
+    assert less != math.lanes_less(denominators, numerators);
+    assert math.all(math.lanes_less(denominators, numerators));
+    let halves: f64x2 = .{ 1, 3 };
+    assert halves / 2 == .{ 0.5, 1.5 };
+    let byte_index: u8 = 1;
+    let signed_index: s32 = 2;
+    let wide_index: u64 = 3;
+    assert numerators[byte_index] == 9 and numerators[signed_index] == 10 and numerators[wide_index] == 31;
+    io.print_line(\"lanes agree\");
+    let zero_lane: u32x4 = .{ 1, 0, 0, 3 };
+    assert divided(ones, zero_lane) == ones;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r045_vector_arithmetic_runs_lane_by_lane_and_a_lane_traps_as_its_scalar() {
+    for mode in MODES_FIRST_AND_LAST {
+        let run = mode_run(&format!("vectors_{mode}"), VECTORS, mode);
+        let what = format!("vector lanes in {mode}");
+        trap_check(&run, &what, "lanes agree\n", "division", VECTORS, "return values / divisors;");
+    }
+}
+
+/// Vector shifts, which land with the shifts at P5, R-116: a vector count shifts each lane by its own, a scalar count
+/// every lane, and a count at or past the lane's width traps as the scalar shift does, with kind `shift`.
+const VECTOR_SHIFTS: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const shifted := fn(values: u32x4, counts: u32x4) -> u32x4 {
+    return values << counts;
+};
+
+const main := fn() {
+    let numerators: u32x4 = .{ 7, 9, 10, 31 };
+    let ones: u32x4 = .{ 1, 1, 1, 1 };
+    let counts: u32x4 = .{ 1, 2, 3, 31 };
+    assert shifted(ones, counts) == .{ 2, 4, 8, 2147483648 };
+    let count: u8 = 4;
+    assert numerators << count == .{ 112, 144, 160, 496 };
+    assert (numerators >> count) == .{ 0, 0, 0, 1 };
+    io.print_line(\"shifts agree\");
+    let too_far: u32x4 = .{ 1, 40, 32, 3 };
+    assert shifted(ones, too_far) == ones;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r045_vector_shifts_run_lane_by_lane_and_trap_past_the_width() {
+    for mode in MODES_FIRST_AND_LAST {
+        let run = mode_run(&format!("vector_shifts_{mode}"), VECTOR_SHIFTS, mode);
+        let what = format!("vector shifts in {mode}");
+        trap_check(&run, &what, "shifts agree\n", "shift", VECTOR_SHIFTS, "return values << counts;");
+    }
+}
+
+const LANE_STORES: &str = "scope main;
+
+const io := scope \"std/io\";
+const meta := scope \"std/meta\";
+
+const Holder := struct {
+    lanes: f32x3;
+    scale: f32x4;
+};
+
+const zero_at := fn(bytes: Slice(*u8), start: u64) -> b8 {
+    return bytes[start] == 0 and bytes[start + 1] == 0 and bytes[start + 2] == 0 and bytes[start + 3] == 0;
+};
+
+const lane := fn(lanes: f32x4, index: u64) -> f32 {
+    return lanes[index];
+};
+
+const main := fn() {
+    let position: f32x4 = .{ 1, 2, 3, 9 };
+    let mut holder: Holder = .{ lanes = position.xyz, scale = position };
+    assert meta.size_of(Holder) == 32;
+    assert zero_at(meta.bytes(&holder), 12);
+    holder.lanes = position.wzy;
+    assert zero_at(meta.bytes(&holder), 12);
+    holder.lanes.z = 7;
+    holder.lanes[1] += 1;
+    assert holder.lanes == .{ 9, 4, 7 };
+    assert zero_at(meta.bytes(&holder), 12);
+    let mut m: f32x3x3 = .{ position.xyz, position.yzw, position.wzy };
+    assert zero_at(meta.bytes(&m), 12) and zero_at(meta.bytes(&m), 28) and zero_at(meta.bytes(&m), 44);
+    m[1] = position.wwz;
+    m[2][0] += 1;
+    assert m[1] == .{ 9, 9, 3 } and m[2] == .{ 10, 3, 2 };
+    assert zero_at(meta.bytes(&m), 12) and zero_at(meta.bytes(&m), 28) and zero_at(meta.bytes(&m), 44);
+    let last: u64 = 3;
+    assert lane(position, last) == 9;
+    io.print_line(\"fourth lanes zero\");
+    let past: u64 = 4;
+    assert lane(position, past) == 9;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r045_fourth_lanes_store_zero_and_a_lane_past_the_last_traps() {
+    for mode in MODES_FIRST_AND_LAST {
+        let run = mode_run(&format!("lane_stores_{mode}"), LANE_STORES, mode);
+        let what = format!("three-lane stores and lane indexes in {mode}");
+        trap_check(&run, &what, "fourth lanes zero\n", "bounds", LANE_STORES, "return lanes[index];");
+    }
+}
+
+const MATRICES: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const column := fn(matrix: f32x2x2, index: u64) -> f32x2 {
+    return matrix[index];
+};
+
+const main := fn() {
+    let m: f32x2x2 = .{ .{ 1, 2 }, .{ 3, 4 } };
+    let flat: f32x2x2 = .{ 1, 2, 3, 4 };
+    assert m == flat;
+    let v: f32x2 = .{ 5, 7 };
+    assert m * v == .{ 26, 38 };
+    assert v * m == .{ 19, 43 };
+    let swap: f32x2x2 = .{ .{ 0, 1 }, .{ 1, 0 } };
+    let identity: f32x2x2 = .{ .{ 1, 0 }, .{ 0, 1 } };
+    assert swap * swap == identity;
+    assert m * swap == .{ .{ 3, 4 }, .{ 1, 2 } };
+    assert m + identity - swap == .{ .{ 2, 1 }, .{ 2, 5 } };
+    assert m * 2 == .{ .{ 2, 4 }, .{ 6, 8 } };
+    let index: u64 = 1;
+    assert column(m, index) == .{ 3, 4 };
+    assert m[1][0] == 3;
+    let mut moved := m;
+    moved[1][0] = 9;
+    assert moved[1] == .{ 9, 4 };
+    assert moved != m;
+    io.print_line(\"matrices agree\");
+    let past: u64 = 2;
+    assert column(m, past) == v;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r045_matrices_multiply_column_major_and_trap_past_the_last_column() {
+    for mode in MODES_FIRST_AND_LAST {
+        let run = mode_run(&format!("matrices_{mode}"), MATRICES, mode);
+        let what = format!("matrices in {mode}");
+        trap_check(&run, &what, "matrices agree\n", "bounds", MATRICES, "return matrix[index];");
+    }
+}
+
+const INTEGERS_128: &str = "scope main;
+
+const convert := scope \"std/convert\";
+const io := scope \"std/io\";
+
+const square := fn(value: u128) -> u128 {
+    return value * value;
+};
+
+const main := fn() {
+    let large: u128 = 18446744073709551615;
+    assert square(large) == 340282366920938463426481119284349108225;
+    let low: u64 = 18446744073709551615;
+    let widened: u128 = low;
+    assert widened + 1 == 18446744073709551616;
+    let smallest: s128 = -170141183460469231731687303715884105728;
+    let one: s128 = 1;
+    assert smallest + one == -170141183460469231731687303715884105727;
+    assert smallest +% -one == 170141183460469231731687303715884105727;
+    let tenth: f32 = 0.1;
+    let half: f16 = convert.round_nearest(f16, tenth);
+    assert convert.exact(f32, half) == 0.0999755859375;
+    io.print_line(\"fits\");
+    let over: u128 = 18446744073709551616;
+    assert square(over) == 0;
+    io.print_line(\"not reached\");
+};
+";
+
+#[test]
+fn r199_128_bit_integers_compute_and_trap_and_f16_round_trips() {
+    for mode in MODES_FIRST_AND_LAST {
+        let run = mode_run(&format!("integers_128_{mode}"), INTEGERS_128, mode);
+        let what = format!("128-bit integers in {mode}");
+        trap_check(&run, &what, "fits\n", "overflow", INTEGERS_128, "return value * value;");
+    }
+}
+
+/// A `@crash_handler` that prints the trap's message as the program's last line of output and ends with status 101,
+/// so a test reads what the trap names; appended to a program importing `std/io` and neither `std/meta` nor
+/// `std/process`.
+const MESSAGE_HANDLER: &str = "
+const meta := scope \"std/meta\";
+const process := scope \"std/process\";
+
+@crash_handler
+const crashed := fn(trap: *meta.Trap) -> noreturn {
+    io.print_line(trap.message);
+    process.exit(101);
+};
+";
+
+/// Whether `message` names lane `lane` as `lane <n>`, the number not continued by another digit.
+fn names_lane(message: &str, lane: u64) -> bool {
+    let named = format!("lane {lane}");
+    message.match_indices(named.as_str()).any(|(start, _)| {
+        let after = message[start + named.len()..].chars().next();
+        !after.is_some_and(|next| next.is_ascii_digit())
+    })
+}
+
+/// Runs `source` with [`MESSAGE_HANDLER`] appended in `mode` and requires it to print `stdout`, then the trap's
+/// message naming lane 1 and not lane 2, the two lanes of each program that fail, and to end with status 101.
+fn first_lane_check(name: &str, source: &str, mode: &str, stdout: &str) {
+    let program = format!("{source}{MESSAGE_HANDLER}");
+    let run = mode_run(&format!("{name}_{mode}"), &program, mode);
+    let what = format!("{name} in {mode}");
+    assert_eq!(run.code, EXIT_TRAP, "{what}: the handler exits with 101; stderr: {}", run.stderr);
+    let message = run.stdout.strip_prefix(stdout).unwrap_or_else(|| {
+        panic!("{what}: the output before the trap is {stdout:?}: {:?}", run.stdout);
+    });
+    let message = message.strip_suffix('\n').unwrap_or(message);
+    assert!(!message.is_empty() && !message.contains('\n'), "{what}: the handler prints one message line: {message:?}");
+    assert!(names_lane(message, 1), "{what}: the trap names lane 1, the first that failed: {message}");
+    assert!(!names_lane(message, 2), "{what}: the trap names only the first failing lane: {message}");
+}
+
+#[test]
+fn r032_a_vector_overflow_trap_names_the_first_overflowing_lane() {
+    for mode in MODES {
+        first_lane_check("first_lane_overflow", WRAPPING, mode, "wrapped\ndoubled\n");
+    }
+}
+
+#[test]
+fn r045_a_vector_shift_trap_names_the_first_failing_lane() {
+    for mode in MODES_FIRST_AND_LAST {
+        first_lane_check("first_lane_shift", VECTORS, mode, "lanes agree\n");
+    }
+}
+
+const CHECKED: &str = "scope main;
+
+const io := scope \"std/io\";
+const math := scope \"std/math\";
+
+const area := fn(width: u32, height: u32) -> Result(u32, union { overflow; }) {
+    return math.mul_checked(width, height)!;
+};
+
+const report := fn(result: Result(u32, union { overflow; }), expected: u32) {
+    switch result {
+        case .value(value) {
+            assert value == expected;
+            io.print_line(\"value\");
+        }
+        case .error(.overflow) {
+            io.print_line(\"overflow\");
+        }
+    }
+};
+
+const main := fn() {
+    let top: u32 = 4294967295;
+    let one: u32 = 1;
+    report(math.add_checked(top, one), 0);
+    report(math.add_checked(one, one), 2);
+    report(math.sub_checked(one, top), 0);
+    report(math.sub_checked(top, one), 4294967294);
+    let side: u32 = 65536;
+    let shorter: u32 = 65535;
+    report(math.mul_checked(side, shorter), 4294901760);
+    report(area(side, shorter), 4294901760);
+    report(area(side, side), 0);
+};
+";
+
+#[test]
+fn r032_checked_math_returns_overflow_and_propagates() {
+    for mode in MODES {
+        let run = mode_run(&format!("checked_{mode}"), CHECKED, mode);
+        assert_eq!(
+            (run.code, run.stdout.as_str(), run.stderr.as_str()),
+            (0, "overflow\nvalue\noverflow\nvalue\nvalue\nvalue\noverflow\n", ""),
+            "add_checked, sub_checked and mul_checked report overflow as a Result and `!` propagates it in {mode}"
+        );
+    }
+}
+
+const WEB_FLOATS: &str = "scope main;
+
+const io := scope \"std/io\";
+const math := scope \"std/math\";
+
+const blended := fn(a: f32x4, b: f32x4, c: f32x4) -> f32x4 {
+    return a * b + c;
+};
+
+const fast := fn(a: f64, b: f64, c: f64) -> f64 {
+    return math.mul_add_fast(a, b, c);
+};
+
+const main := fn() {
+    let a: f32x4 = .{ 1, 2, 3, 4 };
+    let c: f32x4 = .{ 0.5, 0.5, 0.5, 0.5 };
+    assert blended(a, a, c) == .{ 1.5, 4.5, 9.5, 16.5 };
+    let x: f64 = 3.0;
+    assert fast(x, x, 1.0) == 10.0;
+    io.print_line(\"floats\");
+};
+";
+
+/// Every file under `directory` whose bytes start with WebAssembly's magic and version 1.
+fn wasm_modules(platform: &Platform, directory: &Path) -> Vec<Vec<u8>> {
+    let Ok(entries) = platform.files.read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut modules = Vec::new();
+    for entry in entries {
+        match platform.files.read(&entry) {
+            Ok(bytes) if bytes.starts_with(b"\0asm\x01\0\0\0") => modules.push(bytes),
+            Ok(_) => {}
+            Err(_) => modules.extend(wasm_modules(platform, &entry)),
+        }
+    }
+    modules
+}
+
+/// One unsigned LEB128 number at `*at`, which moves past it; `None` past the end or past 64 bits.
+fn leb128_read(bytes: &[u8], at: &mut usize) -> Option<u64> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*at)?;
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// The names of the features a module's `target_features` custom section lists as used, `+` prefixed, which lld
+/// writes from the features each object was compiled with; `None` when the module has no such section or it is
+/// malformed.
+fn features_used(module: &[u8]) -> Option<Vec<String>> {
+    let mut at = 8;
+    while at < module.len() {
+        let id = module[at];
+        at += 1;
+        let size = usize::try_from(leb128_read(module, &mut at)?).ok()?;
+        let end = at.checked_add(size)?;
+        let section = module.get(at..end)?;
+        at = end;
+        if id != 0 {
+            continue;
+        }
+        let mut inner = 0;
+        let name_length = usize::try_from(leb128_read(section, &mut inner)?).ok()?;
+        let name = section.get(inner..inner + name_length)?;
+        inner += name_length;
+        if name != b"target_features" {
+            continue;
+        }
+        let count = leb128_read(section, &mut inner)?;
+        let mut features = Vec::new();
+        for _ in 0..count {
+            let prefix = *section.get(inner)?;
+            inner += 1;
+            let length = usize::try_from(leb128_read(section, &mut inner)?).ok()?;
+            let feature = section.get(inner..inner + length)?;
+            inner += length;
+            if prefix == b'+' {
+                features.push(String::from_utf8_lossy(feature).into_owned());
+            }
+        }
+        return Some(features);
+    }
+    None
+}
+
+#[test]
+fn r042_wasm64_web_emits_no_relaxed_simd() {
+    for mode in MODES_FIRST_AND_LAST {
+        let platform = Platform { console: Arc::new(SimulatedConsole::new()), ..Platform::real() };
+        let directory = format!("{BUILD_DIRECTORY}/lower/web_floats_{mode}");
+        let path = format!("{directory}/main.nl");
+        platform.files.write(Path::new(&path), WEB_FLOATS.as_bytes()).expect("the program writes");
+        let arguments = ["build", path.as_str(), "-mode", mode, "-target", "wasm64-web"].map(str::to_owned);
+        assert_eq!(cli::run(&arguments, &platform), 0, "float vectors build for wasm64-web in {mode}");
+        let modules = wasm_modules(&platform, Path::new(&directory));
+        assert_eq!(modules.len(), 1, "one WebAssembly module under {directory} in {mode}");
+        let features = features_used(&modules[0]);
+        let features = features.unwrap_or_else(|| panic!("the module lists its target features in {mode}"));
+        assert!(features.iter().any(|feature| feature == "memory64"), "a wasm64 module uses memory64: {features:?}");
+        assert!(
+            !features.iter().any(|feature| feature == "relaxed-simd"),
+            "no relaxed SIMD feature, so no relaxed SIMD instruction, on wasm64-web in {mode}: {features:?}"
+        );
+    }
+}
+
+/// Writes `source` as `main.nl` under `BUILD_DIRECTORY/<name>` and runs `nya <command> <it> -format json` on the real
+/// platform: the exit code and every event.
+fn real_run(command: &str, name: &str, source: &[u8]) -> (u8, Vec<Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let path = Path::new(BUILD_DIRECTORY).join(name).join("main.nl");
+    platform.files.write(&path, source).expect("the program writes");
+    let path_text = path.to_str().expect("the program's path is UTF-8").to_owned();
+    let code = cli::run(&[command.to_owned(), path_text, "-format".to_owned(), "json".to_owned()], &platform);
+    let events = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    (code, events)
+}
+
+fn events_of<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    events.iter().filter(|event| event["event"] == kind).collect()
+}
+
+const OPERATIONS_SOURCE: &[u8] = b"scope main;
+
+const io := scope \"std/io\";
+const registry := scope \"std/registry\";
+
+const double := fn(value: u64) -> u64 {
+    return value * 2;
+};
+
+const double := fn(value: u32) -> u32 {
+    return value * 2;
+};
+
+const square := fn(value: u64) -> u64 {
+    return value * value;
+};
+
+const OPERATIONS: Slice(*registry.Entry(fn(value: u64) -> u64)) = .{
+    .{ name = \"double\", function = double },
+    .{ name = \"square\", function = square },
+};
+
+const main := fn() {
+    if let .some(entry) := OPERATIONS.find(\"square\") {
+        if entry.function(7) == 49 {
+            io.print_line(\"square 49\");
+        }
+    }
+    if let .some(entry) := OPERATIONS.find(\"double\") {
+        if entry.function(7) == 14 {
+            io.print_line(\"double 14\");
+        }
+    }
+    if let .some(_) := OPERATIONS.find(\"cube\") {
+        io.print_line(\"cube found\");
+    } else {
+        io.print_line(\"cube missing\");
+    }
+};
+";
+
+#[test]
+fn r263_registry_entries_call_the_functions_they_name() {
+    let (code, events) = real_run("run", "r263_operations", OPERATIONS_SOURCE);
+    assert_eq!(code, 0, "nya run: {:?}", events_of(&events, "diagnostic"));
+    let output: String = events_of(&events, "output")
+        .iter()
+        .filter(|event| event["stream"] == "stdout")
+        .filter_map(|event| event["text"].as_str())
+        .collect();
+    assert_eq!(output, "square 49\ndouble 14\ncube missing\n", "find picks by name, the overload by the entry's type");
+}
+
+fn scalers_source(call: &str) -> Vec<u8> {
+    format!(
+        "scope main;
+
+const registry := scope \"std/registry\";
+
+const scaled := fn(value: u64, scale: u64 = 3) -> u64 {{
+    return value * scale;
+}};
+
+const SCALERS: Slice(*registry.Entry(fn(value: u64, scale: u64) -> u64)) = .{{
+    .{{ name = \"scaled\", function = scaled }},
+}};
+
+const direct := fn() -> u64 {{
+    return scaled(7);
+}};
+
+const through_entry := fn() -> u64 {{
+    if let .some(entry) := SCALERS.find(\"scaled\") {{
+        return {call};
+    }}
+    return 0;
+}};
+"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn r263_call_through_entry_takes_every_argument() {
+    let (code, events) = real_run("check", "r263_scalers_every", &scalers_source("entry.function(7, 3)"));
+    let diagnostics = events_of(&events, "diagnostic");
+    assert_eq!((code, diagnostics.len()), (0, 0), "every argument through the entry checks: {diagnostics:?}");
+    let (code, events) = real_run("check", "r263_scalers_default", &scalers_source("entry.function(7)"));
+    let diagnostics = events_of(&events, "diagnostic");
+    assert_eq!((code, diagnostics.len()), (1, 1), "the default stays with the declaration: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(19), "the error is at the call through the entry");
+}
+
+fn operation_source(made: &str) -> Vec<u8> {
+    format!(
+        "scope main;
+
+const meta := scope \"std/meta\";
+
+const Operation := fn(value: u64) -> u64;
+
+const square := fn(value: u64) -> u64 {{
+    return value * value;
+}};
+
+const operation_make := fn() -> Operation {{
+    return {made};
+}};
+"
+    )
+    .into_bytes()
+}
+
+/// A function value of a type other than `c_fn` comes only from naming a function: neither a conversion from an
+/// integer nor a zero makes one.
+#[test]
+fn r263_function_value_made_other_than_by_naming_is_error() {
+    let cases = [
+        ("named", "square", (0, 0)),
+        ("converted", "Operation.(0x1000)", (1, 1)),
+        ("zero", "meta.zero(Operation)", (1, 1)),
+    ];
+    for (name, made, expected) in cases {
+        let (code, events) = real_run("check", &format!("r263_operation_{name}"), &operation_source(made));
+        let diagnostics = events_of(&events, "diagnostic");
+        assert_eq!((code, diagnostics.len()), expected, "an Operation from `{made}`: {diagnostics:?}");
+        if expected.1 == 1 {
+            assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(12), "the error is at `{made}`");
+        }
     }
 }
 

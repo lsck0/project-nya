@@ -574,6 +574,24 @@ impl FunctionBuilder {
         self.instruction_push(Opcode::Return, Type::VOID, [value.unwrap_or(Value::NONE).0, Value::NONE.0]);
     }
 
+    /// A `jump` to the block `target` passing `arguments`, the terminator of the block begun last; nya IR complete
+    /// from P3, R-347.
+    pub fn jump(&mut self, _target: u32, _arguments: &[Value]) {
+        harness::not_supported("P3")
+    }
+
+    /// A `branch` on the `b1` `condition`, to `then`'s block with its arguments when true and to `otherwise`'s when
+    /// false, the terminator of the block begun last, R-347.
+    pub fn branch(&mut self, _condition: Value, _then: (u32, &[Value]), _otherwise: (u32, &[Value])) {
+        harness::not_supported("P3")
+    }
+
+    /// A `tail_call` of `callee` with `arguments`, whose frame replaces the caller's and whose result the caller
+    /// returns: the terminator of the block begun last, LLVM `musttail` then `ret`, R-390.
+    pub fn tail_call(&mut self, _callee: SymbolIndex, _arguments: &[Value]) {
+        harness::not_supported("P3")
+    }
+
     pub fn finish(self) -> IrFunction {
         self.function
     }

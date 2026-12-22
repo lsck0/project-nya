@@ -1,4 +1,4 @@
-//! The command table, its flags and exit codes, through `cli::run`.
+//! The command table, its flags and exit codes, and what `nya run` and `nya build` give, through `cli::run`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -938,6 +938,804 @@ fn r001_develop_corpus_writes_the_line_count_in_core_programs_that_check() {
         corpora.push(files);
     }
     assert!(corpora[0] != corpora[1], "seeds {CORPUS_SEEDS:?} wrote one corpus");
+}
+
+/// The `answer` function every text program prints its checks through, a `b8` as `true` or `false`.
+const TEXT_ANSWER: &str = r#"
+const answer := fn(holds: b8) -> String {
+    if holds {
+        return "true";
+    }
+    return "false";
+};
+"#;
+
+/// What one `nya run` of a text program gave: its exit code and what it wrote to each stream.
+struct TextRun {
+    code: u8,
+    stdout: String,
+    stderr: String,
+}
+
+/// The path a text program named `name` is written to.
+fn text_program_path(name: &str) -> String {
+    format!("target/cli/{name}/main.nl")
+}
+
+/// `nya run` over `source` and `TEXT_ANSWER`, written to `text_program_path(name)`.
+fn text_program_run(name: &str, source: &str) -> TextRun {
+    let (platform, console) = platform_real_captured();
+    let path = text_program_path(name);
+    let program = format!("{source}{TEXT_ANSWER}");
+    platform.files.write(Path::new(&path), program.as_bytes()).expect("the program writes");
+    let code = cli::run(&arguments(&["run", path.as_str(), "-format", "json"]), &platform);
+    let events = json_events(&console);
+    let stream = |name: &str| -> String {
+        events
+            .iter()
+            .filter(|event| event["event"] == "output" && event["stream"] == name)
+            .filter_map(|event| event["text"].as_str())
+            .collect()
+    };
+    TextRun { code, stdout: stream("stdout"), stderr: stream("stderr") }
+}
+
+#[test]
+fn r059_for_walks_arrays_strings_character_ranges_and_iterators() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Countdown := struct {
+    left: u32;
+};
+
+const Countdown.next := fn(state: *mut Countdown) -> ?u32 {
+    if state.left == 0 {
+        return .none;
+    }
+    state.left -= 1;
+    return .some(state.left);
+};
+
+const Countdown.walk := fn(countdown: Countdown) -> Countdown {
+    return countdown;
+};
+
+const Tree := struct {
+    values: u32[7];
+};
+
+const TreeWalk := struct {
+    tree: Tree;
+    pending: u64[3];
+    depth: u64;
+    at: u64;
+};
+
+const Tree.walk := fn(tree: Tree) -> TreeWalk {
+    return .{ tree = tree, pending = .{ 0, 0, 0 }, depth = 0, at = 0 };
+};
+
+const TreeWalk.next := fn(state: *mut TreeWalk) -> ?u32 {
+    while state.at < 7 limit iterations 3 {
+        state.pending[state.depth] = state.at;
+        state.depth += 1;
+        state.at = state.at * 2 + 1;
+    }
+    if state.depth == 0 {
+        return .none;
+    }
+    state.depth -= 1;
+    let node: u64 = state.pending[state.depth];
+    state.at = node * 2 + 2;
+    return .some(state.tree.values[node]);
+};
+
+const main := fn() {
+    let values: u32[4] = .{ 1, 2, 3, 4 };
+    let mut sum: u32 = 0;
+    for value in values {
+        sum += value;
+    }
+    io.print_line(answer(sum == 10));
+    let mut letters: u32 = 0;
+    for letter in 'a'..='z' {
+        letters += 1;
+    }
+    io.print_line(answer(letters == 26));
+    let mut scalars: u32 = 0;
+    for character in "a\u{E9}\u{20AC}" {
+        scalars += 1;
+    }
+    io.print_line(answer(scalars == 3));
+    let countdown: Countdown = .{ left = 4 };
+    let mut counted: u32 = 0;
+    for left in countdown {
+        counted += left;
+    }
+    io.print_line(answer(counted == 6));
+    let tree: Tree = .{ values = .{ 4, 2, 6, 1, 3, 5, 7 } };
+    let mut previous: u32 = 0;
+    let mut ascending: b8 = true;
+    let mut nodes: u32 = 0;
+    for value in tree {
+        if value != previous + 1 {
+            ascending = false;
+        }
+        previous = value;
+        nodes += 1;
+    }
+    io.print_line(answer(ascending and nodes == 7));
+    let mut pairs: u32 = 0;
+    for row in 0..3 {
+        for column in 0..3 {
+            if column == 2 {
+                break;
+            }
+            if column == row {
+                continue;
+            }
+            pairs += 1;
+        }
+    }
+    io.print_line(answer(pairs == 4));
+    let mut pending: u32 = 3;
+    let mut rounds: u32 = 0;
+    while pending > 0 limit iterations 3 {
+        pending -= 1;
+        rounds += 1;
+    }
+    io.print_line(answer(rounds == 3));
+    let mut halves: u32 = 64;
+    let mut steps: u32 = 0;
+    while halves > 1 {
+        halves /= 2;
+        steps += 1;
+    }
+    io.print_line(answer(steps == 6));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("walks", SOURCE);
+    assert_eq!(code, 0, "the walks program runs");
+    assert_eq!(
+        stdout, "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n",
+        "an array, `'a'..='z'`, a `String`, an iterator, a tree walked in order, nested loops, a `while` at its `limit` \
+         and one without"
+    );
+}
+
+#[test]
+fn r100_character_literal_holds_its_scalar_value_at_run_time() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let byte: u8 = 'a';
+    io.print_line(answer(byte == 97));
+    let next: u32 = 'a' + 1;
+    io.print_line(answer(next == 98));
+    let span: u32 = 'z' - 'a';
+    io.print_line(answer(span == 25));
+    let emoji := '\u{1F600}';
+    io.print_line(answer(emoji.value() == 0x1F600));
+    let control: char = '\x7F';
+    io.print_line(answer(control.value() == 127));
+    let quote := '\'';
+    io.print_line(answer(quote.value() == 39));
+    let wide: u32 = '\u{E9}';
+    io.print_line(answer(wide == 233));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("characters", SOURCE);
+    assert_eq!(code, 0, "the characters program runs");
+    assert_eq!(stdout, "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n", "each literal holds its scalar value");
+}
+
+#[test]
+fn r106_string_bytes_start_passes_to_c_and_escapes_give_their_bytes() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+
+const say := fn(line: String) {
+    let written := write(1, line.bytes().start, line.bytes().count);
+};
+
+const main := fn() {
+    let escaped := "\n\t\0\\\"\'\u{1F600}";
+    let bytes := escaped.bytes();
+    say("passed through bytes().start\n");
+    io.print_line(answer(bytes.count == 10));
+    io.print_line(answer(bytes[0] == 0x0A));
+    io.print_line(answer(bytes[1] == 0x09));
+    io.print_line(answer(bytes[2] == 0x00));
+    io.print_line(answer(bytes[3] == 0x5C));
+    io.print_line(answer(bytes[4] == 0x22));
+    io.print_line(answer(bytes[5] == 0x27));
+    io.print_line(answer(bytes[6] == 0xF0));
+    io.print_line(answer(bytes[7] == 0x9F));
+    io.print_line(answer(bytes[8] == 0x98));
+    io.print_line(answer(bytes[9] == 0x80));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("escapes", SOURCE);
+    assert_eq!(code, 0, "the escapes program runs");
+    assert_eq!(
+        stdout, "passed through bytes().start\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\n",
+        "a `String` value reaches C through `.bytes().start`, written before any buffered line, and each escape is its bytes"
+    );
+}
+
+#[test]
+fn r107_text_views_at_run_time() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+const text := scope "std/text";
+
+const found_at := fn(found: ?u64, expected: u64) -> String {
+    let mut verdict: String = "none";
+    switch found {
+        case .some(at) {
+            verdict = answer(at == expected);
+        }
+        case .none {}
+    }
+    return verdict;
+};
+
+const shown := fn(found: ?String) -> String {
+    let mut result: String = "none";
+    switch found {
+        case .some(view) {
+            result = view;
+        }
+        case .none {}
+    }
+    return result;
+};
+
+const main := fn() {
+    let line: String = "h\u{E9}llo, w\u{F6}rld";
+    io.print_line(answer(line.count == 14));
+    io.print_line(answer(line.bytes().count == 14));
+    io.print_line(answer(line.bytes()[1] == 0xC3));
+    io.print_line(line[0..3]);
+    let viewed: String = line.view();
+    io.print_line(answer(viewed == line));
+    for part in text.split("a.b.c", '.') {
+        io.print_line(part);
+    }
+    for part in text.split("a--b", "--") {
+        io.print_line(part);
+    }
+    for word in text.fields("  one   two ") {
+        io.print_line(word);
+    }
+    for row in text.lines("first\nsecond") {
+        io.print_line(row);
+    }
+    io.print_line(text.trim("  pad  "));
+    io.print_line(found_at(text.find("haystack", "st"), 3));
+    io.print_line(found_at(text.find("haystack".bytes(), "st".bytes()), 3));
+    io.print_line(found_at(text.find("haystack", "needle"), 0));
+    io.print_line(answer(text.contains("haystack", "ays")));
+    io.print_line(answer(text.starts_with("haystack", "hay")));
+    io.print_line(answer(text.ends_with("haystack", "stack")));
+    io.print_line(answer(text.ends_with("haystack", "hay")));
+    io.print_line(shown(text.strip_prefix("prefix-rest", "prefix-")));
+    io.print_line(shown(text.strip_suffix("rest.nl", ".nl")));
+    io.print_line(shown(text.strip_prefix("rest", "prefix-")));
+    io.print_line(found_at(text.find_with("Hello hello", "HELLO", .{ ignore_ascii_case = true, from = 1 }), 6));
+    let continuation: u8[1] = .{ 0xA9 };
+    io.print_line(found_at(text.find("\u{E9}".bytes(), continuation[..]), 1));
+    io.print_line(answer(text.contains("haystack".bytes(), "ays".bytes())));
+    io.print_line(answer(text.starts_with("haystack".bytes(), "hay".bytes())));
+    io.print_line(answer(text.ends_with("haystack".bytes(), "stack".bytes())));
+    switch text.strip_prefix("prefix-rest".bytes(), "prefix-".bytes()) {
+        case .some(rest) {
+            io.print_line(answer(rest.count == 4));
+        }
+        case .none {
+            io.print_line("none");
+        }
+    }
+    switch text.strip_suffix("rest.nl".bytes(), ".nl".bytes()) {
+        case .some(rest) {
+            io.print_line(answer(rest.count == 4));
+        }
+        case .none {
+            io.print_line("none");
+        }
+    }
+    io.print_line(
+        found_at(text.find_with("Hello hello".bytes(), "HELLO".bytes(), .{ ignore_ascii_case = true, from = 1 }), 6),
+    );
+};
+"#;
+    const OUTPUT: &str = "true\ntrue\ntrue\nh\u{e9}\ntrue\na\nb\nc\na\nb\none\ntwo\nfirst\nsecond\npad\n\
+                          true\ntrue\nnone\ntrue\ntrue\ntrue\nfalse\nrest\nrest\nnone\ntrue\ntrue\ntrue\ntrue\ntrue\n\
+                          true\ntrue\ntrue\n";
+    let TextRun { code, stdout, .. } = text_program_run("views", SOURCE);
+    assert_eq!(code, 0, "the views program runs");
+    assert_eq!(
+        stdout, OUTPUT,
+        "every `std/text` view over `String` and `Slice(*u8)` and each separator type's overload"
+    );
+}
+
+/// Held unlisted until TODO.md's question on `Result` at P3 is answered: `text.from_utf8` and `text.from_c` return one.
+#[test]
+fn r107_from_utf8_and_from_c_validate_at_run_time() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+const text := scope "std/text";
+
+const main := fn() {
+    let valid: u8[3] = .{ 0x61, 0xC3, 0xA9 };
+    switch text.from_utf8(valid[..]) {
+        case .value(decoded) {
+            io.print_line(decoded);
+        }
+        case .error(_) {
+            io.print_line("invalid");
+        }
+    }
+    let broken: u8[4] = .{ 0x61, 0x62, 0xFF, 0x63 };
+    switch text.from_utf8(broken[..]) {
+        case .value(_) {
+            io.print_line("valid");
+        }
+        case .error(failure) {
+            switch failure {
+                case .invalid_utf8(offset) {
+                    io.print_line(answer(offset == 2));
+                }
+            }
+        }
+    }
+    switch text.from_c("zero") {
+        case .value(view) {
+            io.print_line(view);
+        }
+        case .error(_) {
+            io.print_line("invalid");
+        }
+    }
+    let broken_c: u8[4] = .{ 0x61, 0xFF, 0x62, 0x00 };
+    switch text.from_c(broken_c[..].start) {
+        case .value(_) {
+            io.print_line("valid");
+        }
+        case .error(failure) {
+            switch failure {
+                case .invalid_utf8(offset) {
+                    io.print_line(answer(offset == 1));
+                }
+            }
+        }
+    }
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("validation", SOURCE);
+    assert_eq!(code, 0, "the validation program runs");
+    assert_eq!(
+        stdout, "a\u{e9}\ntrue\nzero\ntrue\n",
+        "`text.from_utf8` and `text.from_c` give the view of valid bytes and the offset of the first invalid one"
+    );
+}
+
+/// Held unlisted until TODO.md's question on `text.cut` at P3 is answered: it returns a tuple, R-213 at P6.
+#[test]
+fn r107_text_cut_splits_at_the_first_separator() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+const text := scope "std/text";
+
+const halves := fn(cut: ?(String, String)) {
+    switch cut {
+        case .some(pair) {
+            io.print_line(pair.0);
+            io.print_line(pair.1);
+        }
+        case .none {
+            io.print_line("none");
+        }
+    }
+};
+
+const main := fn() {
+    halves(text.cut("key=value=more", '='));
+    halves(text.cut("key", '='));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("cut", SOURCE);
+    assert_eq!(code, 0, "the cut program runs");
+    assert_eq!(stdout, "key\nvalue=more\nnone\n", "`text.cut` splits at the first separator, `.none` without one");
+}
+
+#[test]
+fn r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena() {
+    const SOURCE: &str = r#"scope main;
+
+const arena := scope "std/arena";
+const io := scope "std/io";
+const text := scope "std/text";
+
+const written := fn(done: Result(void, arena.OutOfMemory)) {
+    switch done {
+        case .value(_) {}
+        case .error(_) {
+            io.print_line("out of memory");
+        }
+    }
+};
+
+const kept := fn(made: Result(String, arena.OutOfMemory)) -> String {
+    let mut view: String = "out of memory";
+    switch made {
+        case .value(made_view) {
+            view = made_view;
+        }
+        case .error(_) {}
+    }
+    return view;
+};
+
+const allocations := fn(memory: *mut arena.Arena) {
+    let mut buffer := text.Buffer.create(memory);
+    written(buffer.write("ab"));
+    written(buffer.write('\u{E7}'));
+    written(buffer.write("d"));
+    io.print_line(buffer.view());
+    let line: String = "h\u{E9}llo, w\u{F6}rld";
+    io.print_line(kept(line[8..14].copy(memory)));
+    let broken: u8[4] = .{ 0x61, 0x62, 0xFF, 0x63 };
+    io.print_line(kept(text.from_utf8_lossy(memory, broken[..])));
+    switch text.c_string(memory, "stop here"[0..4]) {
+        case .value(terminated) {
+            switch text.from_c(terminated) {
+                case .value(view) {
+                    io.print_line(view);
+                }
+                case .error(_) {
+                    io.print_line("invalid");
+                }
+            }
+        }
+        case .error(_) {
+            io.print_line("out of memory");
+        }
+    }
+};
+
+const main := fn() {
+    switch arena.Arena.create(.{ capacity_bytes = 65536 }) {
+        case .value(made) {
+            let mut memory := made;
+            allocations(&mut memory);
+            memory.destroy();
+        }
+        case .error(_) {
+            io.print_line("no arena");
+        }
+    }
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("allocations", SOURCE);
+    assert_eq!(code, 0, "the allocations program runs");
+    assert_eq!(
+        stdout, "ab\u{e7}d\nw\u{f6}rld\nab\u{fffd}c\nstop\n",
+        "a `text.Buffer` writes `String`s and a `char`, `copy` keeps a view, the lossy constructor writes U+FFFD and \
+         `text.c_string` ends its copy with a zero byte `text.from_c` stops at"
+    );
+}
+
+#[test]
+fn r109_string_walk_yields_each_scalar_value() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let line: String = "h\u{E9}llo";
+    let mut characters: u32 = 0;
+    let mut accented: u32 = 0;
+    for character in line {
+        characters += 1;
+        if character == '\u{E9}' {
+            accented += 1;
+        }
+    }
+    io.print_line(answer(characters == 5));
+    io.print_line(answer(accented == 1));
+    let mut bytes: u32 = 0;
+    for byte in line.bytes() {
+        bytes += 1;
+    }
+    io.print_line(answer(bytes == 6));
+    io.print_line(answer(line.bytes()[1] == 0xC3));
+    let mut last: u32 = 0;
+    for character in "a\u{1F600}" {
+        last = character.value();
+    }
+    io.print_line(answer(last == 0x1F600));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("string_walk", SOURCE);
+    assert_eq!(code, 0, "the string walk program runs");
+    assert_eq!(stdout, "true\ntrue\ntrue\ntrue\ntrue\n", "a `String` walks as `char`s, its bytes as `u8`s");
+}
+
+#[test]
+fn r110_strings_compare_by_bytes_pointers_by_pointee_and_nan_unequal() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const Meters := distinct u32;
+
+const self_equal := fn(value: f64) -> b8 {
+    return value == value;
+};
+
+const main := fn() {
+    let apple: String = "apple";
+    let banana: String = "banana";
+    let built: String = "apple pie"[0..5];
+    let accented: String = "\u{E9}";
+    let last: String = "z";
+    io.print_line(answer(apple == built));
+    io.print_line(answer(apple != banana));
+    io.print_line(answer(apple == banana));
+    io.print_line(answer(apple.compare(&banana) == .less));
+    io.print_line(answer(accented.compare(&last) == .greater));
+    io.print_line(answer(apple.compare(&built) == .equal));
+    let left: u32 = 7;
+    let right: u32 = 7;
+    io.print_line(answer(&left == &right));
+    io.print_line(answer(meta.same(&left, &right)));
+    io.print_line(answer(meta.same(&left, &left)));
+    io.print_line(answer(Meters.(5) == Meters.(5)));
+    let order: Order = .less;
+    io.print_line(answer(order == .less));
+    io.print_line(answer(order == Order.greater));
+    io.print_line(answer(order != .greater));
+    let near: f32x3 = .{ 1, 2, 3 };
+    let far: f32x3 = .{ 1, 2, 4 };
+    io.print_line(answer(near == far));
+    io.print_line(answer(near == near));
+    let zero: f64 = 0.0;
+    io.print_line(answer(self_equal(zero / zero)));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("equality", SOURCE);
+    assert_eq!(code, 0, "the equality program runs");
+    assert_eq!(
+        stdout, "true\ntrue\nfalse\ntrue\ntrue\ntrue\ntrue\nfalse\ntrue\ntrue\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\n",
+        "`String`s compare by bytes, pointers by pointee, `meta.same` by address, enums by value, NaN is unequal to itself"
+    );
+}
+
+#[test]
+fn r111_string_switch_matches_by_bytes() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const rank := fn(word: String) -> String {
+    let mut found: String = "other";
+    switch word {
+        case "alpha" {
+            found = "first";
+        }
+        case "beta" {
+            found = "second";
+        }
+        case "\u{E9}" {
+            found = "composed";
+        }
+        case _ {}
+    }
+    return found;
+};
+
+const main := fn() {
+    io.print_line(rank("alpha"));
+    io.print_line(rank("alphabet"[0..5]));
+    io.print_line(rank("beta"));
+    io.print_line(rank("alph"));
+    io.print_line(rank("\u{E9}"));
+    io.print_line(rank("e\u{301}"));
+    io.print_line(rank(""));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("string_switch", SOURCE);
+    assert_eq!(code, 0, "the string switch program runs");
+    assert_eq!(
+        stdout, "first\nfirst\nsecond\nother\ncomposed\nother\nother\n",
+        "a `String` matches the literal case of its bytes, any other the `case _`"
+    );
+}
+
+#[test]
+fn r112_join_writes_the_parts_into_an_arena() {
+    const SOURCE: &str = r#"scope main;
+
+const arena := scope "std/arena";
+const io := scope "std/io";
+const text := scope "std/text";
+
+const kept := fn(made: Result(String, arena.OutOfMemory)) -> String {
+    let mut view: String = "out of memory";
+    switch made {
+        case .value(made_view) {
+            view = made_view;
+        }
+        case .error(_) {}
+    }
+    return view;
+};
+
+const joined := fn(memory: *mut arena.Arena) {
+    let parts: String[3] = .{ "ab", "\u{E7}", "d" };
+    let line := kept(text.join(memory, parts[..]));
+    io.print_line(line);
+    io.print_line(answer(line.bytes().count == 5));
+    let empty: String[0] = .{};
+    let nothing := kept(text.join(memory, empty[..]));
+    io.print_line(answer(nothing.count == 0));
+};
+
+const main := fn() {
+    switch arena.Arena.create(.{ capacity_bytes = 4096 }) {
+        case .value(made) {
+            let mut memory := made;
+            joined(&mut memory);
+            memory.destroy();
+        }
+        case .error(_) {
+            io.print_line("no arena");
+        }
+    }
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("join", SOURCE);
+    assert_eq!(code, 0, "the join program runs");
+    assert_eq!(stdout, "ab\u{e7}d\ntrue\ntrue\n", "`text.join` writes the parts in order into the arena");
+}
+
+#[test]
+fn r107_string_slice_off_a_character_boundary_traps_with_bounds() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const cut := fn(line: String, end: u64) -> String {
+    return line[0..end];
+};
+
+const main := fn() {
+    io.print_line(cut("h\u{E9}llo", 3));
+    io.print_line(cut("h\u{E9}llo", 2));
+    io.print_line("unreached");
+};
+"#;
+    const EXIT_TRAP: u8 = 101;
+    let TextRun { code, stdout, stderr } = text_program_run("slice_trap", SOURCE);
+    assert_eq!(code, EXIT_TRAP, "a trap ends the program with status 101, R-121: {stderr}");
+    assert!(!stdout.contains("unreached"), "the slice inside `é` never returns: {stdout}");
+    let slice_line = SOURCE.lines().position(|line| line.contains("return line[0..end];")).expect("the slice") + 1;
+    let first = stderr.lines().next().unwrap_or_default();
+    let site = format!("{}:{slice_line}:", text_program_path("slice_trap"));
+    assert!(first.starts_with("trap: bounds at "), "the first line names the kind `bounds`: {stderr}");
+    assert!(first.contains(&site), "the trap is at the slice, {site}: {stderr}");
+}
+
+#[test]
+fn r108_char_walk_skips_surrogates_and_from_checks_the_scalar_range() {
+    const SOURCE: &str = r#"scope main;
+
+const io := scope "std/io";
+const meta := scope "std/meta";
+
+const capital := fn(checked: ?char) -> String {
+    let mut verdict: String = "none";
+    switch checked {
+        case .some(found) {
+            verdict = answer(found == 'A');
+        }
+        case .none {}
+    }
+    return verdict;
+};
+
+const main := fn() {
+    let mut scalars: u32 = 0;
+    let mut first: u32 = 0;
+    let mut last: u32 = 0;
+    for character in '\u{D7FF}'..='\u{E000}' {
+        if scalars == 0 {
+            first = character.value();
+        }
+        last = character.value();
+        scalars += 1;
+    }
+    io.print_line(answer(scalars == 2));
+    io.print_line(answer(first == 0xD7FF));
+    io.print_line(answer(last == 0xE000));
+    io.print_line(capital(char.from(0xD800)));
+    io.print_line(capital(char.from(0xDFFF)));
+    io.print_line(capital(char.from(0x110000)));
+    io.print_line(capital(char.from(0x10FFFF)));
+    io.print_line(capital(char.from(0x41)));
+    io.print_line(answer(meta.size_of(?char) == 4));
+};
+"#;
+    let TextRun { code, stdout, .. } = text_program_run("char_values", SOURCE);
+    assert_eq!(code, 0, "the char program runs");
+    assert_eq!(
+        stdout, "true\ntrue\ntrue\nnone\nnone\nnone\nfalse\ntrue\ntrue\n",
+        "the walk steps over U+D800 to U+DFFF, `char.from` refuses surrogates and 0x110000, `?char` is four bytes"
+    );
+}
+
+/// The `rank` function of R-111's lookup test over `cases` string literal cases, each setting its own number.
+fn string_switch_source(cases: &[&str]) -> String {
+    let arms: String = cases
+        .iter()
+        .enumerate()
+        .map(|(index, case)| format!("        case \"{case}\" {{\n            found = {};\n        }}\n", index + 1))
+        .collect();
+    format!(
+        "scope main;\n\nconst rank := fn(word: String) -> u32 {{\n    let mut found: u32 = 0;\n    switch word {{\n\
+         {arms}        case _ {{}}\n    }}\n    return found;\n}};\n\nconst main := fn() {{\n    \
+         let found := rank(\"beta\");\n}};\n"
+    )
+}
+
+/// The opcodes of `rank` in the IR `-compiler_dump codegen` prints for `source`, built under `target/cli/<name>/`.
+fn rank_opcodes(name: &str, source: &str) -> Vec<String> {
+    let (platform, console) = platform_real_captured();
+    let path = text_program_path(name);
+    platform.files.write(Path::new(&path), source.as_bytes()).expect("the program writes");
+    let code =
+        cli::run(&arguments(&["build", path.as_str(), "-compiler_dump", "codegen", "-format", "json"]), &platform);
+    assert_eq!(code, 0, "the string switch builds");
+    let opcodes: Vec<String> = json_events(&console)
+        .into_iter()
+        .filter(|event| event["event"] == "dump" && event["stage"] == "codegen")
+        .filter(|event| event["function"].as_str().is_some_and(|function| function.ends_with("rank")))
+        .filter_map(|event| event["opcode"].as_str().map(str::to_owned))
+        .collect();
+    assert!(!opcodes.is_empty(), "the dump holds `rank`'s instructions");
+    opcodes
+}
+
+#[test]
+fn r111_string_switch_is_one_lookup_built_at_compile_time() {
+    const FEW: &[&str] = &["alpha", "beta"];
+    const MANY: &[&str] = &["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"];
+    let switches = |opcodes: &[String]| opcodes.iter().filter(|opcode| *opcode == "switch").count();
+    let few = rank_opcodes("string_switch_few", &string_switch_source(FEW));
+    let many = rank_opcodes("string_switch_many", &string_switch_source(MANY));
+    assert_eq!(
+        switches(&few),
+        1,
+        "two cases dispatch through one `switch` on what the compile time lookup finds, not a chain of tries: {few:?}"
+    );
+    assert_eq!(
+        switches(&many),
+        1,
+        "eight cases dispatch through one `switch` on what the compile time lookup finds, not a chain of tries: {many:?}"
+    );
 }
 
 /// The exit status of a program that trapped, R-121.

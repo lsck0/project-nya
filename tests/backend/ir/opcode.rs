@@ -64,3 +64,29 @@ fn week_four_rows_are_declared() {
         assert!(names.contains(&name), "{name}");
     }
 }
+
+/// The trap names a traps cell writes in backticks.
+fn backticked(cell: &str) -> Vec<String> {
+    cell.split('`').skip(1).step_by(2).map(str::to_owned).collect()
+}
+
+#[test]
+fn r347_opcode_file_declares_every_row_of_the_table() {
+    let rows = spec_rows();
+    let mut spec_names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+    spec_names.sort_unstable();
+    let mut declared: Vec<&str> = OPCODES.iter().map(|row| row.name).collect();
+    declared.sort_unstable();
+    assert_eq!(declared, spec_names, "opcode.rs declares exactly the opcodes of {SPEC_PATH}'s table");
+    for row in OPCODES {
+        let (_, traps) = rows.iter().find(|(name, _)| name == row.name).expect("the row exists");
+        if traps.starts_with("its kind") {
+            continue;
+        }
+        let mut expected = if traps.starts_with("none") { Vec::new() } else { backticked(traps) };
+        expected.sort_unstable();
+        let mut trapped: Vec<String> = row.traps.iter().map(|trap| trap.name().to_owned()).collect();
+        trapped.sort_unstable();
+        assert_eq!(trapped, expected, "`{}` traps what its row of {SPEC_PATH} names", row.name);
+    }
+}

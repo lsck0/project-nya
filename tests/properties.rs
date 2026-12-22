@@ -1,5 +1,5 @@
 //! Properties over seeded inputs, the lexer lossless and every generated program formatting idempotently, R-004, and
-//! the tree-sitter grammar of R-007 knowing no operator and no form of `std`.
+//! the tree-sitter grammar of R-007 knowing no operator and no form of `std`; compile time values have one canonical encoding, R-289.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -388,4 +388,174 @@ fn r004_generated_programs_format_idempotently_over_10k_seeds() {
         }
         Ok(())
     });
+}
+
+const STD_PATH: &str = "/toolchain/std";
+const STD_SOURCE_DIRECTORY: &str = "std";
+const SOURCE_PATH: &str = "/project/main.nl";
+/// The most elements either array of a generated pair holds.
+const ELEMENT_COUNT_MAX: u64 = 4;
+/// Generated elements stay below this, so the bumped one never overflows.
+const ELEMENT_BOUND: u64 = 1 << 31;
+
+/// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
+fn platform_with_std(seed: Seed) -> Platform {
+    let platform = Platform::simulated(seed, Faults::NONE);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    let platform = Platform { environment: Arc::new(environment), ..platform };
+    let files = RealFileSystem::new();
+    for path in files.read_dir(Path::new(STD_SOURCE_DIRECTORY)).expect("std/ lists") {
+        let name = path.file_name().expect("a std file has a name");
+        let bytes = files.read(&path).expect("a std file reads");
+        platform.files.write(&Path::new(STD_PATH).join(name), &bytes).expect("the simulated file system writes");
+    }
+    platform
+}
+
+/// `count` elements below `ELEMENT_BOUND`, written as a list's items.
+fn elements_draw(random: &mut Random) -> String {
+    let count = 1 + random.below(ELEMENT_COUNT_MAX);
+    (0..count).map(|_| random.below(ELEMENT_BOUND).to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// A program whose `FIRST` and `SECOND` hold one value graph built in two allocation orders, `CHANGED` the graph with
+/// one element bumped, and the zeros and NaNs of either sign.
+fn encoding_source(random: &mut Random) -> Vec<u8> {
+    let (left, right) = (elements_draw(random), elements_draw(random));
+    let (left_count, right_count) = (left.split(", ").count(), right.split(", ").count());
+    format!(
+        "scope main;
+
+const meta := scope \"std/meta\";
+
+const Pair := struct {{
+    left: Slice(*u32);
+    right: Slice(*u32);
+}};
+
+const pair_make := fn(left_first: b8, bump: u32) -> Pair {{
+    let mut left: u32[{left_count}] = .{{ {left} }};
+    let right: u32[{right_count}] = .{{ {right} }};
+    left[0] = left[0] + bump;
+    if left_first {{
+        let left_copy := meta.arena().copy(left[..]);
+        return .{{ left = left_copy, right = meta.arena().copy(right[..]) }};
+    }}
+    let right_copy := meta.arena().copy(right[..]);
+    return .{{ left = meta.arena().copy(left[..]), right = right_copy }};
+}};
+
+const FIRST: Pair = pair_make(true, 0);
+const SECOND: Pair = pair_make(false, 0);
+const CHANGED: Pair = pair_make(true, 1);
+
+const ZERO: f32 = 0.0;
+const NEGATIVE_ZERO: f32 = -ZERO;
+const NAN: f32 = ZERO / ZERO;
+const NEGATIVE_NAN: f32 = -NAN;
+"
+    )
+    .into_bytes()
+}
+
+/// `nya check -compiler_dump constant -format json` over `source`: each constant's stable name to its canonical
+/// encoding, from one `dump` event per constant.
+fn encodings_dumped(platform: &Platform, source: &[u8]) -> Result<BTreeMap<String, String>, String> {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let arguments = ["check", SOURCE_PATH, "-compiler_dump", "constant", "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let output = String::from_utf8_lossy(&console.output()).into_owned();
+    if code != 0 {
+        return Err(format!("nya check exits {code}: {output}"));
+    }
+    let events = output.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+    Ok(events
+        .filter(|event| event["event"] == "dump" && event["stage"] == "constant")
+        .filter_map(|event| Some((event["name"].as_str()?.to_owned(), event["encoding"].as_str()?.to_owned())))
+        .collect())
+}
+
+/// The encodings of `left` and `right` are equal exactly when `equal` says.
+fn encodings_compare(encodings: &BTreeMap<String, String>, left: &str, right: &str, equal: bool) -> Result<(), String> {
+    let encoding = |name: &str| {
+        encodings
+            .get(&format!("main.{name}"))
+            .ok_or_else(|| format!("no `constant` dump for main.{name}: {encodings:?}"))
+    };
+    let (left_encoding, right_encoding) = (encoding(left)?, encoding(right)?);
+    if (left_encoding == right_encoding) == equal {
+        Ok(())
+    } else {
+        let relation = if equal { "equal" } else { "different" };
+        Err(format!("{left} {left_encoding} and {right} {right_encoding} should encode {relation}"))
+    }
+}
+
+/// Two equal value graphs whose allocations were made in different orders encode equally, a changed element does not,
+/// `-0.0` and `0.0` encode differently and the NaNs of either sign as one.
+#[test]
+fn r289_relabelled_value_graphs_encode_equally() {
+    let test = SeededTest {
+        target: "properties",
+        name: "r289_relabelled_value_graphs_encode_equally",
+        seeds_full: 1_000,
+        seeds_nightly: 100_000,
+    };
+    let platform = platform_with_std(Seed(0));
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let source = encoding_source(&mut random);
+        let encodings = encodings_dumped(&platform, &source)?;
+        encodings_compare(&encodings, "FIRST", "SECOND", true)?;
+        encodings_compare(&encodings, "FIRST", "CHANGED", false)?;
+        encodings_compare(&encodings, "ZERO", "NEGATIVE_ZERO", false)?;
+        encodings_compare(&encodings, "NAN", "NEGATIVE_NAN", true)
+    });
+}
+
+/// `bits_of` called on `0.0` and `-0.0`, which are two memo keys, and on two NaNs, which are one; each result beside a
+/// constant holding the bits it must have.
+const MEMO_SOURCE: &[u8] = b"scope main;
+
+const convert := scope \"std/convert\";
+
+const bits_of := fn(value: f32) -> u32 {
+    return convert.bits(value);
+};
+
+const ZERO: f32 = 0.0;
+const NEGATIVE_ZERO: f32 = -ZERO;
+const NAN: f32 = ZERO / ZERO;
+const NEGATIVE_NAN: f32 = -NAN;
+
+const ZERO_BITS: u32 = bits_of(ZERO);
+const NEGATIVE_ZERO_BITS: u32 = bits_of(NEGATIVE_ZERO);
+const NAN_BITS: u32 = bits_of(NAN);
+const NEGATIVE_NAN_BITS: u32 = bits_of(NEGATIVE_NAN);
+
+const ZERO_EXPECTED: u32 = 0x0;
+const NEGATIVE_ZERO_EXPECTED: u32 = 0x80000000;
+const NAN_EXPECTED: u32 = 0x7fc00000;
+";
+
+/// Memo keys are the canonical encoding: a key by float equality would hand `-0.0` the result of `0.0`, and one by raw
+/// bits would keep two NaNs apart.
+#[test]
+fn r289_memo_keys_tell_negative_zero_from_zero() {
+    let encodings =
+        encodings_dumped(&platform_with_std(Seed(0)), MEMO_SOURCE).unwrap_or_else(|message| panic!("{message}"));
+    let cases = [
+        ("ZERO_BITS", "ZERO_EXPECTED", true),
+        ("NEGATIVE_ZERO_BITS", "NEGATIVE_ZERO_EXPECTED", true),
+        ("ZERO_BITS", "NEGATIVE_ZERO_BITS", false),
+        ("NAN_BITS", "NAN_EXPECTED", true),
+        ("NEGATIVE_NAN_BITS", "NAN_EXPECTED", true),
+    ];
+    for (left, right, equal) in cases {
+        if let Err(message) = encodings_compare(&encodings, left, right, equal) {
+            panic!("{message}");
+        }
+    }
 }

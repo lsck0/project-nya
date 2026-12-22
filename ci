@@ -68,7 +68,7 @@ def listed_tests [] {
             let relative = $path | str replace "tests/" ""
             let target = if ($relative | str contains "/") { $relative | split row "/" | first } else { $relative | str replace ".rs" "" }
             let name = if ($relative | str contains "/") {
-                [($relative | split row "/" | last | str replace ".rs" "") ($parts | skip 1 | str join "::")] | str join "::"
+                [($relative | str replace --regex '\.rs$' "" | split row "/" | skip 1 | str join "::") ($parts | skip 1 | str join "::")] | str join "::"
             } else { $parts | skip 1 | str join "::" }
             {test: $entry.test, phase: $entry.phase, target: $target, name: $name}
         }

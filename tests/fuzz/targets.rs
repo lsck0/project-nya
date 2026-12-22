@@ -26,6 +26,8 @@ const OVERLOAD_OUTCOME_SEEDS: u64 = 1_000;
 /// The most nodes a generated overload expression holds, P2's harness column.
 const OVERLOAD_NODES_MAX: u32 = 8;
 const SEEDED_INPUT_LENGTH_MAX: u64 = 1024;
+/// The longest input the seeded drivers give a target.
+const INPUT_LENGTH_MAX: u64 = 256;
 
 const LEX_INPUTS: &[&[u8]] = &[
     b"",
@@ -82,6 +84,22 @@ fn codegen_target_holds_over_every_function_count() {
     for count in 0..CODEGEN_COUNT_BYTES {
         fuzz::targets::codegen(&[0x5a, 0xa5, 0x3c, 0xc3, 0x0f, 0xf0, 0x69, 0x96, count]);
     }
+}
+
+/// The `interpret` target over seeded inputs, each a generator seed's 8 bytes little endian, R-042, R-347: its
+/// differential holds on each and it never panics.
+#[test]
+fn r042_interpret_target_holds_on_seeded_inputs() {
+    let test = harness::sim::SeededTest {
+        target: "fuzz",
+        name: "targets::r042_interpret_target_holds_on_seeded_inputs",
+        seeds_full: 1_000,
+        seeds_nightly: 1_000,
+    };
+    harness::sim::seeded_run(&test, |seed| {
+        let input = seed.0.to_le_bytes();
+        catch_unwind(|| fuzz::targets::interpret(&input)).map_err(|_| format!("input {input:?}"))
+    });
 }
 
 #[test]
@@ -327,4 +345,109 @@ fn r271_hygiene_target_alpha_equivalent_under_caller_renames_for_10k_seeds() {
 fn r271_hygiene_target_finds_a_planted_capture_of_a_caller_name() {
     let found = planted_found(fuzz::targets::hygiene_compare, Plant::HygieneCallerCaptures);
     assert!(found.is_some(), "a resolver capturing a caller's name is found within {PLANTED_SEED_BUDGET} seeds");
+}
+
+/// The planted lowering bugs' program: a `defer` in a loop body left by `continue` and by its end, so its scope has
+/// cleanup edges, checked `add`s, and blocks a branch joins.
+const PLANTED_SOURCE: &[u8] = b"scope planted;
+
+const record := fn(digits: *mut u64, digit: u64) {
+    *digits = *digits * 10 + digit;
+};
+
+const result := fn() -> u64 {
+    let mut digits: u64 = 0;
+    let count: u64 = 3;
+    for index in 0..count {
+        defer record(&mut digits, 1);
+        if index == 1 {
+            continue;
+        }
+        record(&mut digits, index + 2);
+    }
+    return digits + 1;
+};
+";
+
+#[test]
+fn r347_planted_lowering_bugs_are_caught_by_the_verifier_before_the_differential() {
+    use backend::ir::opcode::Opcode;
+    use fuzz::executors::LoweringBug;
+    use fuzz::targets::{DifferentialFinding, interpret_source};
+
+    assert_eq!(interpret_source(PLANTED_SOURCE, None), Ok(()), "the program unplanted passes the differential");
+    // Each bug with the word of R-347's check its rule names, and the opcode of the instruction it names, if one.
+    let bugs = [
+        (LoweringBug::CleanupEdgeDropped, "cleanup edge", None),
+        (LoweringBug::AddMistyped, "type", Some(Opcode::Add)),
+        (LoweringBug::TerminatorDropped, "terminator", None),
+        (LoweringBug::InstructionUsesItself, "domina", None),
+        (LoweringBug::BlockArgumentMismatched, "block argument", None),
+    ];
+    for (bug, word, opcode) in bugs {
+        match interpret_source(PLANTED_SOURCE, Some(bug)) {
+            Err(DifferentialFinding::Verifier(error)) => {
+                assert_eq!(error.function, "planted.result", "{bug:?}: the error names the planted function: {error}");
+                assert!(error.rule.contains(word), "{bug:?}: the rule names `{word}`: {error}");
+                if let Some(opcode) = opcode {
+                    assert_eq!(error.instruction.map(|(_, named)| named), Some(opcode), "{bug:?}: {error}");
+                }
+            }
+            other => panic!("{bug:?} is caught by the IR verifier before the differential runs, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn r347_verifier_catches_a_planted_bug_on_the_generator_target_before_codegen() {
+    use backend::codegen_llvm::CodegenError;
+    use fuzz::executors::LoweringBug;
+    use fuzz::targets::{codegen, codegen_planted};
+
+    for seed in 0..16u64 {
+        // The generator's seed, then one function, as the `codegen` target reads its input.
+        let mut input = seed.to_le_bytes().to_vec();
+        input.push(0);
+        codegen(&input);
+        match codegen_planted(&input, LoweringBug::TerminatorDropped) {
+            Err(CodegenError::Invalid(error)) => {
+                assert_eq!(error.module, "generated", "seed {seed}: {error}");
+                assert_eq!(error.function, "generated.f0", "seed {seed}: the planted function: {error}");
+                assert!(error.rule.contains("terminator"), "seed {seed}: the rule names `terminator`: {error}");
+            }
+            other => panic!("seed {seed}: the IR verifier rejects the planted module before LLVM, got {other:?}"),
+        }
+    }
+}
+
+/// Seeded inputs of up to `INPUT_LENGTH_MAX` bytes through a fuzz target, each failure naming its input.
+fn target_seeded(test: &SeededTest, target: fn(&[u8])) {
+    seeded_run(test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let length = random.below(INPUT_LENGTH_MAX + 1);
+        let bytes: Vec<u8> = (0..length).map(|_| random.next_u64().to_le_bytes()[0]).collect();
+        catch_unwind(|| target(&bytes)).map_err(|_| format!("input {bytes:?}"))
+    });
+}
+
+#[test]
+fn r290_constant_serializer_round_trips_byte_equal_across_thread_counts() {
+    let test = SeededTest {
+        target: "fuzz",
+        name: "targets::r290_constant_serializer_round_trips_byte_equal_across_thread_counts",
+        seeds_full: 10_000,
+        seeds_nightly: 1_000_000,
+    };
+    target_seeded(&test, fuzz::targets::serialize_constant);
+}
+
+#[test]
+fn r289_canonical_encoding_target_holds_on_seeded_inputs() {
+    let test = SeededTest {
+        target: "fuzz",
+        name: "targets::r289_canonical_encoding_target_holds_on_seeded_inputs",
+        seeds_full: 10_000,
+        seeds_nightly: 1_000_000,
+    };
+    target_seeded(&test, fuzz::targets::canonical_encoding);
 }

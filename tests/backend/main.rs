@@ -198,3 +198,39 @@ pub fn llvm_dump(
         .collect();
     (code, dumps)
 }
+
+/// Writes `source` as `BUILD_DIRECTORY/<name>/main.nl`, builds it with `nya build -mode <mode>` through `cli::run` on
+/// the real platform and returns the executable's path, `<name>/out/bin/main`.
+pub fn program_build(name: &str, source: &[u8], mode: &str) -> PathBuf {
+    let platform = Platform::real();
+    let source_path = program_source(name);
+    let executable = Path::new(BUILD_DIRECTORY).join(name).join("out/bin/main");
+    platform.files.write(&source_path, source).expect("the program writes");
+    if platform.files.exists(&executable) {
+        platform.files.remove_file(&executable).expect("the last executable is removed");
+    }
+    let path_text = source_path.to_string_lossy().into_owned();
+    let arguments = ["build".to_owned(), path_text, "-mode".to_owned(), mode.to_owned()];
+    assert_eq!(cli::run(&arguments, &platform), 0, "nya build -mode {mode} builds {name}");
+    executable
+}
+
+/// Where `program_build` writes the program `name`, `BUILD_DIRECTORY/<name>/main.nl`, the path its diagnostics and
+/// traps name.
+pub fn program_source(name: &str) -> PathBuf {
+    Path::new(BUILD_DIRECTORY).join(name).join("main.nl")
+}
+
+/// Runs `executable` through `Processes`; with `stack_kib`, on a main thread stack of that many KiB, `ulimit -s`
+/// set by `sh` before it execs the program.
+pub fn executable_run(executable: &Path, stack_kib: Option<u32>) -> ProcessOutput {
+    let path_text = executable.to_string_lossy().into_owned();
+    let (program, arguments) = match stack_kib {
+        Some(kib) => (PathBuf::from("sh"), vec!["-c".to_owned(), format!("ulimit -s {kib} && exec \"$0\""), path_text]),
+        None => (executable.to_path_buf(), Vec::new()),
+    };
+    Platform::real()
+        .processes
+        .run(&ProcessCommand { program, arguments, directory: None, environment: Vec::new() })
+        .expect("the executable runs")
+}

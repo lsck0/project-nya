@@ -11,11 +11,12 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::lines::line_of;
 use harness::sim::{
-    Faults, FileSystem, Platform, ProcessCommand, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment,
-    directory_copy, wall_time_clause_runs,
+    Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, RealFileSystem, Seed, SimulatedConsole,
+    SimulatedEnvironment, directory_copy, wall_time_clause_runs,
 };
+
+use crate::lines::line_of;
 
 pub const STD_PATH: &str = "/toolchain/std";
 const STD_SOURCE_DIRECTORY: &str = "std";
@@ -1419,13 +1420,20 @@ const smallest: f32 = 0x1p-126;\nconst wide: f64 = 0.1;\nconst odd_wide: f64 = 1
 // ------------------------------------------------------------------------------------------------------ P1a's gate
 
 const INVENTORY_PATH: &str = "/project/inventory.nl";
+
 const INVENTORY: &[u8] = b"scope inventory;\n\npub const capacity := fn() -> u32 {\n    return weight_limit() * 2;\n};\n\nconst weight_limit := fn() -> u32 {\n    return 40;\n};\n";
+
 const SYMBOLS_DIRECTORY: &str = "target/p1a_gate/r025";
+
 const SYMBOLS_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(width: u32, height: u32) -> u32 {\n    return width * height;\n};\n\npub const touch := fn(flag: b8) {};\n";
+
 const SYMBOLS_MAIN: &[u8] = b"scope main;\n\nconst shapes := scope \"geometry/shapes\";\n\nconst sum := fn(left: u32, right: u32) -> u32 {\n    return left + right;\n};\n\nconst count := fn(text: String) -> u64 {\n    return text.count;\n};\n\nconst main := fn() {\n    let total := sum(shapes.area(2, 3), 4);\n    let length := count(\"symbols\");\n    shapes.touch(true);\n};\n";
+
 /// `SYMBOLS_MAIN` with `sum` over `u64`, and a new function beside `area`.
 const SYMBOLS_MAIN_CHANGED: &[u8] = b"scope main;\n\nconst shapes := scope \"geometry/shapes\";\n\nconst sum := fn(left: u64, right: u64) -> u64 {\n    return left + right;\n};\n\nconst count := fn(text: String) -> u64 {\n    return text.count;\n};\n\nconst main := fn() {\n    let total := sum(u64.(shapes.area(2, 3)), 4);\n    let length := count(\"symbols\");\n    shapes.touch(shapes.even(2));\n};\n";
+
 const SYMBOLS_SHAPES_CHANGED: &[u8] = b"scope shapes;\n\npub const area := fn(width: u32, height: u32) -> u32 {\n    return width * height;\n};\n\npub const even := fn(value: u32) -> b8 {\n    return (value % 2) == 0;\n};\n\npub const touch := fn(flag: b8) {};\n";
+
 /// The symbols both builds keep: `<scope path>.<name>(<parameter types>) -> <return type>`, R-025.
 const SYMBOLS_KEPT: &[&str] = &[
     "main.main() -> void",
@@ -4399,4 +4407,1961 @@ const total := fn() {
     assert_checks(&platform, TEMPORARY_RECEIVER, "`sample().doubled()` passes a temporary to a `*Reading` receiver");
     assert_one_error_at(&platform, ADDRESS_OF_A_VALUE, 13, "`&` written by hand over a call's value");
     assert_one_error_at(&platform, MUT_RECEIVER_ON_A_VALUE, 17, "a `*mut` receiver from a call's value");
+}
+
+/// The error diagnostics of `nya check` over `source`, after its exit code; warnings are left out.
+fn errors_of(platform: &Platform, source: &[u8]) -> (u8, Vec<serde_json::Value>) {
+    let (_, code, diagnostics) = check_run(platform, source);
+    (code, diagnostics.into_iter().filter(|diagnostic| diagnostic["severity"] == "error").collect())
+}
+
+/// Asserts `source` checks to exactly one error, on `line`; returns it.
+fn one_error_on(platform: &Platform, source: &[u8], line: u64, case: &str) -> serde_json::Value {
+    let (code, mut errors) = errors_of(platform, source);
+    assert_eq!((code, errors.len()), (1, 1), "{case} is one error: {errors:?}");
+    assert_eq!(errors[0]["spans"][0]["line"].as_u64(), Some(line), "{case}: the error is on line {line}");
+    errors.remove(0)
+}
+
+#[test]
+fn r056_return_break_and_continue_in_a_deferred_statement_are_errors() {
+    let platform = platform_with_std(Seed(0));
+    let cases: [(&str, &[u8], u64); 3] = [
+        ("`return` in a defer", b"scope main;\n\nconst leave := fn() {\n    defer return;\n};\n", 4),
+        (
+            "`break` in a defer",
+            b"scope main;\n\nconst leave := fn() {\n    let count: u64 = 2;\n    for index in 0..count {\n        defer break;\n    }\n};\n",
+            6,
+        ),
+        (
+            "`continue` in a defer",
+            b"scope main;\n\nconst leave := fn() {\n    let count: u64 = 2;\n    for index in 0..count {\n        defer continue;\n    }\n};\n",
+            6,
+        ),
+    ];
+    for (case, source, line) in cases {
+        one_error_on(&platform, source, line, case);
+    }
+}
+
+#[test]
+fn r056_error_and_success_defers_need_a_fallible_return() {
+    let platform = platform_with_std(Seed(0));
+    for kind in ["error", "success"] {
+        let source = format!(
+            "scope main;\n\nconst count := fn() -> u64 {{\n    let mut value: u64 = 1;\n    defer(.{kind}) value = 2;\n    return value;\n}};\n"
+        );
+        one_error_on(&platform, source.as_bytes(), 5, &format!("`defer(.{kind})` returning a `u64`"));
+    }
+    let fallible = b"scope main;\n\nconst Outcome := struct {\n    failed: b8;\n};\n\nconst Outcome.is_failure := fn(outcome: *Outcome) -> b8 {\n    return outcome.failed;\n};\n\nconst attempt := fn(value: *mut u64) -> Outcome {\n    defer(.error) *value = 0;\n    defer(.success) *value = 1;\n    return .{ failed = true };\n};\n";
+    let (code, errors) = errors_of(&platform, fallible);
+    assert_eq!((code, errors.len()), (0, 0), "a return type with `is_failure` takes both: {errors:?}");
+}
+
+/// A form whose leading word is `tail`, declared on line 3 after `scope main;` and a blank line.
+const TAIL_FORM: &str =
+    "scope main;\n\nconst (tail _ twice) := fn(value: u64) -> u64 {\n    return value + value;\n};\n";
+
+/// A use of `TAIL_FORM`'s form.
+const TAIL_FORM_USE: &str = "\nconst doubled := fn() -> u64 {\n    let value := tail 3 twice;\n    return value;\n};\n";
+
+#[test]
+fn r390_tail_is_reserved_as_if_is() {
+    let platform = platform_with_std(Seed(0));
+    one_error_on(&platform, TAIL_FORM.as_bytes(), 3, "a form opening at `tail` without `@override_syntax`");
+    let overridden =
+        format!("{}{TAIL_FORM_USE}", TAIL_FORM.replacen("scope main;\n", "scope main;\n@override_syntax\n", 1));
+    let (code, errors) = errors_of(&platform, overridden.as_bytes());
+    assert_eq!((code, errors.len()), (0, 0), "`@override_syntax` after the scope line frees `tail`: {errors:?}");
+}
+
+const GOLDEN_DIRECTORY: &str = "tests/diagnostics";
+
+/// Each `tail` R-390 refuses at P3: the case, the reason of R-390's list it breaks, the program and the line of its
+/// `tail`.
+const REFUSED_TAILS: &[(&str, &str, &[u8], u64)] = &[
+    ("an operand that is not a call", "call", b"scope main;\n\nconst next := fn(count: u64) -> u64 {\n    return tail count + 1;\n};\n", 4),
+    (
+        "a `@c_import` callee",
+        "convention",
+        b"scope main;\n\n@c_import const labs: fn(value: s64) -> s64;\n\nconst magnitude := fn(value: s64) -> s64 {\n    return tail labs(value);\n};\n",
+        6,
+    ),
+    (
+        "a `defer` live at the return",
+        "cleanup",
+        b"scope main;\n\nconst record := fn(digits: *mut u64) {\n    *digits = *digits + 1;\n};\n\nconst countdown := fn(count: u64, digits: *mut u64) -> u64 {\n    defer record(digits);\n    if count == 0 {\n        return 0;\n    }\n    return tail countdown(count - 1, digits);\n};\n",
+        12,
+    ),
+    (
+        "a callee of other parameter types",
+        "signature",
+        b"scope main;\n\nconst widen := fn(count: u32) -> u64 {\n    return u64.(count);\n};\n\nconst forward := fn(count: u32, extra: u32) -> u64 {\n    return tail widen(count);\n};\n",
+        8,
+    ),
+    (
+        "a callee of another return type",
+        "signature",
+        b"scope main;\n\nconst same := fn(count: u32) -> u32 {\n    return count;\n};\n\nconst widened := fn(count: u32) -> u64 {\n    return tail same(count);\n};\n",
+        8,
+    ),
+    (
+        "`&` of a local",
+        "frame",
+        b"scope main;\n\nconst read := fn(place: *u64) -> u64 {\n    return *place;\n};\n\nconst reread := fn(place: *u64) -> u64 {\n    let local: u64 = *place;\n    return tail read(&local);\n};\n",
+        9,
+    ),
+    (
+        "`&mut` of a local",
+        "frame",
+        b"scope main;\n\nconst bump := fn(count: *mut u64) -> u64 {\n    *count += 1;\n    return *count;\n};\n\nconst bump_copy := fn(count: *mut u64) -> u64 {\n    let mut local: u64 = *count;\n    return tail bump(&mut local);\n};\n",
+        10,
+    ),
+    (
+        "a slice of a local",
+        "frame",
+        b"scope main;\n\nconst first := fn(values: Slice(*u64)) -> u64 {\n    return 0;\n};\n\nconst first_of_copy := fn(values: Slice(*u64)) -> u64 {\n    let local: u64[2] = .{ 1, 2 };\n    return tail first(local[..]);\n};\n",
+        9,
+    ),
+    (
+        "a local passed as a `*T` receiver",
+        "frame",
+        b"scope main;\n\nconst Counter := struct {\n    count: u64;\n};\n\nconst Counter.value := fn(counter: *Counter) -> u64 {\n    return counter.count;\n};\n\nconst Counter.copied_value := fn(counter: *Counter) -> u64 {\n    let local: Counter = *counter;\n    return tail local.value();\n};\n",
+        13,
+    ),
+    (
+        "`&` of a parameter",
+        "frame",
+        b"scope main;\n\nconst read := fn(place: *u64, value: u64) -> u64 {\n    return *place + value;\n};\n\nconst read_value := fn(place: *u64, value: u64) -> u64 {\n    return tail read(&value, value);\n};\n",
+        8,
+    ),
+    (
+        "a slice of a parameter",
+        "frame",
+        b"scope main;\n\nconst first := fn(values: u64[2], view: Slice(*u64)) -> u64 {\n    return values[0] + view[0];\n};\n\nconst first_of_own := fn(values: u64[2], view: Slice(*u64)) -> u64 {\n    return tail first(values, values[..]);\n};\n",
+        8,
+    ),
+    (
+        "a local passed as a `*T` operand",
+        "frame",
+        b"scope main;\n\nconst Counter := struct {\n    count: u64;\n};\n\nconst Counter.(-_) := fn(counter: *Counter) -> u64 {\n    return counter.count;\n};\n\nconst Counter.negated_copy := fn(counter: *Counter) -> u64 {\n    let local: Counter = *counter;\n    return tail -local;\n};\n",
+        13,
+    ),
+    (
+        "`tail` that is not a `return` operand",
+        "position",
+        b"scope main;\n\nconst countdown := fn(count: u64) -> u64 {\n    if count == 0 {\n        return 0;\n    }\n    let next := tail countdown(count - 1);\n    return next;\n};\n",
+        7,
+    ),
+];
+
+#[test]
+fn r390_refused_tail_gives_its_golden_error() {
+    let platform = platform_with_std(Seed(0));
+    let files = RealFileSystem::new();
+    let mut codes: Vec<(&str, &str, String)> = Vec::new();
+    for (case, reason, source, line) in REFUSED_TAILS {
+        let error = one_error_on(&platform, source, *line, case);
+        let code = error["code"].as_str().expect("the error has a code").to_owned();
+        for extension in ["nl", "expected"] {
+            let golden = Path::new(GOLDEN_DIRECTORY).join(format!("{code}.{extension}"));
+            assert!(files.exists(&golden), "{case}: `{code}` has its golden {}", golden.display());
+        }
+        codes.push((case, reason, code));
+    }
+    // The error names its reason: two cases breaking different rules never share a code.
+    for (index, (case, reason, code)) in codes.iter().enumerate() {
+        for (other_case, other_reason, other_code) in &codes[index + 1..] {
+            if reason != other_reason {
+                assert_ne!(code, other_code, "{case} and {other_case} break different rules of R-390");
+            }
+        }
+    }
+    let accepted = b"scope main;\n\nconst countdown := fn(count: u64, steps: u64) -> u64 {\n    if count == 0 {\n        return steps;\n    }\n    return tail countdown(count - 1, steps + 1);\n};\n";
+    let (code, errors) = errors_of(&platform, accepted);
+    assert_eq!((code, errors.len()), (0, 0), "a `tail` meeting every rule checks: {errors:?}");
+}
+
+/// `countdown` with its recursive call wrapped in `meta.tail_call` as `WRAPPED_CALL` places it, R-267, R-390.
+const PRIMITIVE_SOURCE: &str = "scope main;\n\nconst meta := scope \"std/meta\";\n\nconst record := fn(digits: *mut u64) {\n    *digits = *digits + 1;\n};\n\nconst countdown := fn(count: u64, digits: *mut u64) -> u64 {\n    if count == 0 {\n        return 0;\n    }\nBODY};\n";
+
+/// Where `PRIMITIVE_SOURCE`'s body goes; its first line is line 13.
+const PRIMITIVE_BODY: &str = "BODY";
+
+#[test]
+fn r390_tail_is_a_std_core_template_over_meta_tail_call() {
+    let platform = platform_with_std(Seed(0));
+    let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("std/core.nl reads");
+    let core = String::from_utf8(core).expect("std/core.nl is UTF-8");
+    assert!(core.contains("const (tail _) := "), "std/core declares the template `(tail _)`, R-268");
+    let program = |body: &str| PRIMITIVE_SOURCE.replace(PRIMITIVE_BODY, body);
+    let accepted = program("    return meta.tail_call(countdown(count - 1, digits));\n");
+    let (code, errors) = errors_of(&platform, accepted.as_bytes());
+    assert_eq!((code, errors.len()), (0, 0), "`meta.tail_call` as a `return` operand checks: {errors:?}");
+    // Each refusal of the primitive has the code of the same refusal written with `tail`.
+    // Each case: its body, `X` standing for the call, and the line of the call.
+    let refusals = [
+        ("not a `return` operand", "    let next := X;\n    return next;\n", 13),
+        ("a `defer` live at the return", "    defer record(digits);\n    return X;\n", 14),
+    ];
+    for (case, body, line) in refusals {
+        let primitive = program(&body.replace('X', "meta.tail_call(countdown(count - 1, digits))"));
+        let template = program(&body.replace('X', "tail countdown(count - 1, digits)"));
+        let primitive_error = one_error_on(&platform, primitive.as_bytes(), line, case);
+        let template_error = one_error_on(&platform, template.as_bytes(), line, case);
+        assert_eq!(primitive_error["code"], template_error["code"], "{case}: `tail` is `meta.tail_call` underneath");
+    }
+}
+
+/// The line of `source` that starts with `prefix` after its indentation.
+fn line_starting_with<'a>(source: &'a str, prefix: &str) -> &'a str {
+    source.lines().find(|line| line.trim_start().starts_with(prefix)).unwrap_or_else(|| panic!("a line {prefix:?}"))
+}
+
+/// Checks `source` and requires exactly one error, its primary span on the line holding `marker`; returns its message.
+pub fn one_error_at(platform: &Platform, source: &str, marker: &str) -> String {
+    let (_, code, diagnostics) = check_run(platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "`{marker}` is one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error", "`{marker}`: {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(line_of(source, marker)),
+        "the error is at `{marker}`"
+    );
+    diagnostics[0]["message"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Checks `source` and requires no diagnostic at all.
+pub fn no_diagnostic(platform: &Platform, source: &str, what: &str) {
+    let (_, code, diagnostics) = check_run(platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{what}: {diagnostics:?}");
+}
+
+const INTEGERS_128_VALID: &str = "scope main;
+
+const ordered := fn(low: u64, high: u128, signed: s128, small: u32) -> b8 {
+    let sum: u128 = high + low;
+    let wide: s128 = low;
+    let product := signed * small - wide;
+    return sum >= high and product < wide;
+};
+";
+
+const INTEGERS_128_INVALID: &[(&str, &str)] = &[
+    (
+        "scope main;\n\nconst mixed := fn(high: u128, signed: s128) -> b8 {\n    return high < signed;\n};\n",
+        "return high < signed;",
+    ),
+    (
+        "scope main;\n\nconst narrowed := fn(high: u128) -> u64 {\n    let narrow: u64 = high;\n    return narrow;\n};\n",
+        "let narrow: u64 = high;",
+    ),
+    (
+        "scope main;\n\nconst crossed := fn(signed: s128) -> u128 {\n    let unsigned: u128 = signed;\n    return unsigned;\n};\n",
+        "let unsigned: u128 = signed;",
+    ),
+    (
+        "scope main;\n\nconst counted := fn(high: u128) -> b8 {\n    let flag: b8 = high;\n    return flag;\n};\n",
+        "let flag: b8 = high;",
+    ),
+];
+
+const B8_VECTORS_VALID: &str = "scope main;
+
+const math := scope \"std/math\";
+
+const compared := fn(bytes: u8x64, others: u8x64, lanes: f32x4, more: f32x4, pair: u64x2) -> b8 {
+    let narrow: b8x64 = math.lanes_less(bytes, others);
+    let wide: b8x4 = math.lanes_less(lanes, more);
+    let two: b8x2 = math.lanes_less(pair, pair);
+    let same := narrow == math.lanes_less(others, bytes);
+    let different := wide != math.lanes_less(more, lanes);
+    return (math.all(narrow) and math.any(wide)) or (same and different and math.any(two));
+};
+";
+
+/// Each source makes `masks` by a lane-wise comparison, then does one thing a `b8` vector does not have.
+const B8_VECTORS_INVALID: &[(&str, &str)] = &[
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst summed := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.all(masks + masks);\n};\n",
+        "return math.all(masks + masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst ordered := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return masks < masks;\n};\n",
+        "return masks < masks;",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst masked := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.any(masks & masks);\n};\n",
+        "return math.any(masks & masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst joined := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return masks and masks;\n};\n",
+        "return masks and masks;",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst negated := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.all(not masks);\n};\n",
+        "return math.all(not masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst merged := fn(lanes: u32x4) -> b8 {\n    let masks := math.lanes_less(lanes, lanes);\n    return math.any(masks | masks);\n};\n",
+        "return math.any(masks | masks);",
+    ),
+    (
+        "scope main;\n\nconst math := scope \"std/math\";\n\nconst written := fn() -> b8 {\n    let made: b8x4 = .{ true, false, true, true };\n    return math.all(made);\n};\n",
+        "let made: b8x4 = .{ true, false, true, true };",
+    ),
+];
+
+#[test]
+fn r030_128_bit_integers_and_b8_vectors_check() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, INTEGERS_128_VALID, "u128 and s128 join and widen as the narrower integers do");
+    for (source, marker) in INTEGERS_128_INVALID {
+        one_error_at(&platform, source, marker);
+    }
+    no_diagnostic(&platform, B8_VECTORS_VALID, "b8x2 to b8x64 come from lane-wise comparisons, read by all and any");
+    for (source, marker) in B8_VECTORS_INVALID {
+        one_error_at(&platform, source, marker);
+    }
+}
+
+const FLOATS_VALID: &str = "scope main;
+
+const scaled := fn(count: u16, offset: s16, small: u32, signed: s32, ratio: f32, precise: f64) -> f64 {
+    let product := count * ratio;
+    let shifted := offset + ratio;
+    let wide: f64 = product - shifted;
+    let counted: f64 = small;
+    let signed_wide: f64 = signed;
+    return wide * precise + counted - signed_wide;
+};
+";
+
+const FLOATS_INVALID: &[(&str, &str)] = &[
+    (
+        "scope main;\n\nconst mixed := fn(small: u32, ratio: f32) -> f32 {\n    return small * ratio;\n};\n",
+        "return small * ratio;",
+    ),
+    (
+        "scope main;\n\nconst narrowed := fn(precise: f64) -> f32 {\n    let narrow: f32 = precise;\n    return narrow;\n};\n",
+        "let narrow: f32 = precise;",
+    ),
+    (
+        "scope main;\n\nconst rounded := fn(count: u64) -> f64 {\n    let big: f64 = count;\n    return big;\n};\n",
+        "let big: f64 = count;",
+    ),
+    (
+        "scope main;\n\nconst rounded := fn(count: s32) -> f32 {\n    let big: f32 = count;\n    return big;\n};\n",
+        "let big: f32 = count;",
+    ),
+    (
+        "scope main;\n\nconst tested := fn(ratio: f32) -> b8 {\n    let flag: b8 = ratio;\n    return flag;\n};\n",
+        "let flag: b8 = ratio;",
+    ),
+];
+
+#[test]
+fn r043_floats_widen_only_where_every_value_converts() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, FLOATS_VALID, "8 and 16 bit integers widen to f32, up to 32 bit to f64, f32 to f64");
+    for (source, marker) in FLOATS_INVALID {
+        one_error_at(&platform, source, marker);
+    }
+}
+
+const VECTORS_VALID: &str = "scope main;
+
+const math := scope \"std/math\";
+
+const unsigned_lanes := fn(a: u32x4, b: u32x4) -> u32x4 {
+    let quotient := a / b;
+    let remainder := a % b;
+    let mixed := (a & b) | (a ^ ~b);
+    let wrapped := a +% b -% b *% b;
+    return quotient + remainder + mixed + wrapped + 2 * a + a * 2;
+};
+
+const signed_lanes := fn(a: s32x4, b: s32x4, wide: f64x8, bytes: u8x64, words: s16x32, floats: f32x16) -> b8 {
+    let sum := a * b - a + -b;
+    let quotient := math.div_truncate(a, b);
+    let halves := wide / wide * 0.5;
+    return sum == quotient and halves == wide and bytes == bytes and words != words and floats == floats;
+};
+
+const swizzled := fn(position: f32x4, target: f32x2) -> f32x4 {
+    let mut moved := position;
+    moved.xy = target;
+    moved.w += 1;
+    moved[2] = position.x;
+    let byte_index: u8 = 1;
+    let signed_index: s32 = 2;
+    moved[byte_index] += moved[signed_index];
+    let reversed: f32x4 = moved.wzyx;
+    let spread: f32x3 = position.xxx;
+    return .{ reversed.xy + spread.yz, target };
+};
+
+const matrices := fn(m: f32x4x4, n: f32x4x4, v: f32x4, k: f32) -> f32x4 {
+    let product := m * n + m - n;
+    let scaled := product * k;
+    let column: f32x4 = scaled[1];
+    let entry: f32 = scaled[1][2];
+    let row := v * m;
+    return m * v + row + column * entry;
+};
+
+const compared := fn(m: f64x3x3, n: f64x3x3) -> b8 {
+    let built: f32x2x2 = .{ .{ 1, 2 }, .{ 3, 4 } };
+    let flat: f32x2x2 = .{ 1, 2, 3, 4 };
+    return (m == n or m != n) and built == flat;
+};
+";
+
+/// Each source does one thing R-045 leaves a vector or matrix without.
+const VECTORS_INVALID: &[(&str, &str)] = &[
+    ("scope main;\n\nconst divided := fn(a: s32x4, b: s32x4) -> s32x4 {\n    return a / b;\n};\n", "return a / b;"),
+    ("scope main;\n\nconst remainder := fn(a: s32x4, b: s32x4) -> s32x4 {\n    return a % b;\n};\n", "return a % b;"),
+    ("scope main;\n\nconst masked := fn(f: f32x4) -> f32x4 {\n    return f & f;\n};\n", "return f & f;"),
+    ("scope main;\n\nconst masked := fn(a: s32x4, b: s32x4) -> s32x4 {\n    return a & b;\n};\n", "return a & b;"),
+    ("scope main;\n\nconst merged := fn(a: s32x4, b: s32x4) -> s32x4 {\n    return a | b;\n};\n", "return a | b;"),
+    ("scope main;\n\nconst toggled := fn(a: s32x4, b: s32x4) -> s32x4 {\n    return a ^ b;\n};\n", "return a ^ b;"),
+    ("scope main;\n\nconst inverted := fn(a: s32x4) -> s32x4 {\n    return ~a;\n};\n", "return ~a;"),
+    ("scope main;\n\nconst remainder := fn(f: f32x4) -> f32x4 {\n    return f % f;\n};\n", "return f % f;"),
+    (
+        "scope main;\n\nconst widened := fn(narrow: u16x4, wide: u32x4) -> u32x4 {\n    return narrow + wide;\n};\n",
+        "return narrow + wide;",
+    ),
+    (
+        "scope main;\n\nconst counted := fn(pair: f32x2, triple: f32x3) -> f32x3 {\n    return pair * triple;\n};\n",
+        "return pair * triple;",
+    ),
+    (
+        "scope main;\n\nconst repeated := fn(position: f32x4, target: f32x2) -> f32x4 {\n    let mut moved := position;\n    moved.xx = target;\n    return moved;\n};\n",
+        "moved.xx = target;",
+    ),
+    (
+        "scope main;\n\nconst addressed := fn(position: f32x4) -> b8 {\n    let pointer := &position.x;\n    return position.x == position.y;\n};\n",
+        "let pointer := &position.x;",
+    ),
+    (
+        "scope main;\n\nconst indexed := fn(position: f32x4) -> b8 {\n    let pointer := &position[1];\n    return position.x == position.y;\n};\n",
+        "let pointer := &position[1];",
+    ),
+    (
+        "scope main;\n\nconst columned := fn(m: f32x2x2) -> b8 {\n    let pointer := &m[1];\n    return m == m;\n};\n",
+        "let pointer := &m[1];",
+    ),
+    (
+        "scope main;\n\nconst colored := fn(position: f32x4) -> f32x3 {\n    let color: f32x3 = position.rgb;\n    return color;\n};\n",
+        "let color: f32x3 = position.rgb;",
+    ),
+    (
+        "scope main;\n\nconst textured := fn(position: f32x4) -> f32x2 {\n    let texture: f32x2 = position.st;\n    return texture;\n};\n",
+        "let texture: f32x2 = position.st;",
+    ),
+    (
+        "scope main;\n\nconst five := fn(position: f32x4) -> f32x4 {\n    let spread := position.xyzwx;\n    return spread;\n};\n",
+        "let spread := position.xyzwx;",
+    ),
+    (
+        "scope main;\n\nconst too_wide := fn(lanes: u8x128) -> b8 {\n    return lanes == lanes;\n};\n",
+        "const too_wide := fn(lanes: u8x128) -> b8 {",
+    ),
+    (
+        "scope main;\n\nconst single := fn(lane: u32x1) -> b8 {\n    return lane == lane;\n};\n",
+        "const single := fn(lane: u32x1) -> b8 {",
+    ),
+    (
+        "scope main;\n\nconst integral := fn(m: u32x4x4) -> b8 {\n    return m == m;\n};\n",
+        "const integral := fn(m: u32x4x4) -> b8 {",
+    ),
+    (
+        "scope main;\n\nconst oblong := fn(m: f32x2x3) -> b8 {\n    return m == m;\n};\n",
+        "const oblong := fn(m: f32x2x3) -> b8 {",
+    ),
+    (
+        "scope main;\n\nconst divided := fn(m: f32x4x4, n: f32x4x4) -> f32x4x4 {\n    return m / n;\n};\n",
+        "return m / n;",
+    ),
+    ("scope main;\n\nconst ordered := fn(m: f32x4x4, n: f32x4x4) -> b8 {\n    return m < n;\n};\n", "return m < n;"),
+];
+
+#[test]
+fn r045_vector_and_matrix_operators_follow_the_lane_type() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, VECTORS_VALID, "R-045's operators, swizzles, lane places, literals and matrices check");
+    let message = one_error_at(&platform, VECTORS_INVALID[0].0, VECTORS_INVALID[0].1);
+    assert!(message.contains("math.div_truncate"), "a signed vector `/` names math.div_truncate: {message}");
+    for (source, marker) in &VECTORS_INVALID[1..] {
+        one_error_at(&platform, source, marker);
+    }
+}
+
+/// Vector shifts, which land with the shifts at P5, R-116, R-045: an unsigned vector shifts by an unsigned vector of
+/// its lane count or by any unsigned scalar, and keeps its own type.
+const VECTOR_SHIFTS_VALID: &str = "scope main;
+
+const shifted := fn(a: u32x4, b: u32x4, count: u8) -> u32x4 {
+    let by_lanes := a << b;
+    return by_lanes >> count;
+};
+";
+
+/// Each source shifts a vector where R-045 leaves it without one: a signed lane type, a float lane type and a count of
+/// another lane count.
+const VECTOR_SHIFTS_INVALID: &[(&str, &str)] = &[
+    (
+        "scope main;\n\nconst shifted := fn(a: s32x4, counts: u32x4) -> s32x4 {\n    return a << counts;\n};\n",
+        "return a << counts;",
+    ),
+    (
+        "scope main;\n\nconst shifted := fn(f: f32x4, counts: u32x4) -> f32x4 {\n    return f << counts;\n};\n",
+        "return f << counts;",
+    ),
+    (
+        "scope main;\n\nconst shifted := fn(a: u32x4, counts: u32x2) -> u32x4 {\n    return a << counts;\n};\n",
+        "return a << counts;",
+    ),
+];
+
+#[test]
+fn r045_vector_shifts_follow_the_lane_type() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, VECTOR_SHIFTS_VALID, "an unsigned vector shifts by a vector or a scalar count");
+    for (source, marker) in VECTOR_SHIFTS_INVALID {
+        one_error_at(&platform, source, marker);
+    }
+}
+
+const PLAIN_VALID: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Holder := struct {
+    lanes: f32x3;
+};
+
+const viewed := fn(holder: Holder, matrix: f32x3x3, wide: f64x3x3) -> u64 {
+    let held := holder;
+    let columns := matrix;
+    let wide_columns := wide;
+    let held_bytes := meta.bytes(&held);
+    let column_bytes := meta.bytes(&columns);
+    let wide_bytes := meta.bytes(&wide_columns);
+    return held_bytes.count + column_bytes.count + wide_bytes.count;
+};
+";
+
+/// A struct with a `b8` field beside its vector is not `Plain`, R-331, so its bytes cannot be viewed.
+const PLAIN_INVALID: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Flagged := struct {
+    lanes: f32x3;
+    flag: b8;
+};
+
+const viewed := fn(flagged: Flagged) -> u64 {
+    let held := flagged;
+    let bytes := meta.bytes(&held);
+    return bytes.count;
+};
+";
+
+#[test]
+fn r045_a_struct_holding_a_three_lane_vector_and_a_matrix_are_plain() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, PLAIN_VALID, "a struct holding an f32x3, an f32x3x3 and an f64x3x3 are Plain");
+    one_error_at(&platform, PLAIN_INVALID, "let bytes := meta.bytes(&held);");
+}
+
+const HALVES_VALID: &str = "scope main;
+
+const convert := scope \"std/convert\";
+
+const halves := fn(value: f32) -> f32 {
+    let half: f16 = convert.round_nearest(f16, value);
+    let back: f32 = convert.exact(f32, half);
+    return back;
+};
+
+const repacked := fn(packed: f16x4) -> f16x4 {
+    let copy: f16x4 = packed;
+    return copy;
+};
+";
+
+const HALVES_INVALID: &[(&str, &str)] = &[
+    ("scope main;\n\nconst summed := fn(half: f16) -> f16 {\n    return half + half;\n};\n", "return half + half;"),
+    ("scope main;\n\nconst negated := fn(half: f16) -> f16 {\n    return -half;\n};\n", "return -half;"),
+    (
+        "scope main;\n\nconst multiplied := fn(packed: f16x4) -> f16x4 {\n    return packed * packed;\n};\n",
+        "return packed * packed;",
+    ),
+    (
+        "scope main;\n\nconst compared := fn(packed: f16x4) -> b8 {\n    return packed == packed;\n};\n",
+        "return packed == packed;",
+    ),
+];
+
+#[test]
+fn r199_f16_is_storage_converted_through_std_convert() {
+    let platform = platform_with_std(Seed(0));
+    no_diagnostic(&platform, HALVES_VALID, "f16 and f16x4 store, and f16 converts to and from f32 through std/convert");
+    for (source, marker) in HALVES_INVALID {
+        one_error_at(&platform, source, marker);
+    }
+}
+
+/// The 1-based line of the first line of `source` holding `needle`.
+fn text_line_of(source: &[u8], needle: &str) -> u64 {
+    let source = std::str::from_utf8(source).expect("a test source is UTF-8");
+    let index =
+        source.lines().position(|line| line.contains(needle)).unwrap_or_else(|| panic!("`{needle}` is in the source"));
+    u64::try_from(index + 1).expect("a line number fits")
+}
+
+/// `source` checks with no diagnostic.
+fn assert_text_checks(platform: &Platform, source: &[u8], what: &str) {
+    let (_, code, diagnostics) = check_run(platform, source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{what}: {diagnostics:?}");
+}
+
+/// `source` fails the check with exactly one error, on the line holding `needle`; the error is returned.
+fn assert_text_error_on(platform: &Platform, source: &[u8], needle: &str, what: &str) -> serde_json::Value {
+    let (_, code, diagnostics) = check_run(platform, source);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{what} is one error: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error", "{what}: {diagnostics:?}");
+    let line = text_line_of(source, needle);
+    assert_eq!(diagnostics[0]["spans"][0]["line"].as_u64(), Some(line), "{what}: the error is on line {line}");
+    diagnostics[0].clone()
+}
+
+/// `source` with the `certain` edits of `diagnostic` applied, last span first.
+fn text_certain_edits_applied(source: &[u8], diagnostic: &serde_json::Value) -> String {
+    let mut edits: Vec<(usize, usize, String)> = diagnostic["edits"]
+        .as_array()
+        .expect("a diagnostic carries its edits")
+        .iter()
+        .filter(|edit| edit["applicability"] == "certain")
+        .map(|edit| {
+            let start = edit["span"]["byte_start"].as_u64().expect("an edit span has a start");
+            let end = edit["span"]["byte_end"].as_u64().expect("an edit span has an end");
+            let text = edit["text"].as_str().expect("an edit has a text").to_owned();
+            (usize::try_from(start).expect("fits"), usize::try_from(end).expect("fits"), text)
+        })
+        .collect();
+    assert!(!edits.is_empty(), "the error carries a certain edit: {diagnostic}");
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
+    let mut edited = source.to_vec();
+    for (start, end, text) in edits {
+        edited.splice(start..end, text.into_bytes());
+    }
+    String::from_utf8(edited).expect("an edited source is UTF-8")
+}
+
+#[test]
+fn r100_character_literal_is_an_untyped_scalar_value_defaulting_to_char() {
+    const TAKES_ITS_PLACE: &[u8] = br"scope main;
+
+const LETTER := 'a';
+
+const characters := fn() -> u32 {
+    let letter := 'a';
+    let named: char = letter;
+    let from_constant: char = LETTER;
+    let byte: u8 = 'a';
+    let wide: u32 = '\u{1F600}';
+    let control: char = '\x7F';
+    let emoji: char = '\u{1F600}';
+    let quote: char = '\'';
+    let newline: char = '\n';
+    let next: u32 = 'a' + 1;
+    let span: u8 = 'z' - 'a';
+    return wide + next + u32.(span) + u32.(byte);
+};
+";
+    const TWO_SCALARS: &[u8] = br"scope main;
+
+const pair := fn() -> char {
+    return 'ab';
+};
+";
+    const ESCAPE_PAST_ASCII: &[u8] = br"scope main;
+
+const high := fn() -> char {
+    return '\x80';
+};
+";
+    const SURROGATE: &[u8] = br"scope main;
+
+const half := fn() -> char {
+    return '\u{D800}';
+};
+";
+    const PAST_THE_LAST_SCALAR: &[u8] = br"scope main;
+
+const beyond := fn() -> char {
+    return '\u{110000}';
+};
+";
+    const PAST_THE_RANGE: &[u8] = br"scope main;
+
+const narrow := fn() -> u16 {
+    let c: u16 = '\u{1F600}';
+    return c;
+};
+";
+    const NOT_ASCII_INTO_U8: &[u8] = br"scope main;
+
+const byte := fn() -> u8 {
+    let c: u8 = '\u{E9}';
+    return c;
+};
+";
+    const INTEGER_INTO_CHAR: &[u8] = br"scope main;
+
+const letter := fn() -> char {
+    let c: char = 65;
+    return c;
+};
+";
+    const CONSTANT_ARITHMETIC_GIVES_AN_INTEGER: &[u8] = br"scope main;
+
+const LETTER := 'a';
+
+const next := fn() -> char {
+    let n: char = LETTER + 1;
+    return n;
+};
+";
+    const CHARACTER_INTO_FLOAT: &[u8] = br"scope main;
+
+const scale := fn() -> f32 {
+    let f: f32 = 'a';
+    return f;
+};
+";
+    const ARITHMETIC_GIVES_AN_INTEGER: &[u8] = br"scope main;
+
+const next := fn() -> char {
+    let c: char = 'a' + 1;
+    return c;
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(
+        &platform,
+        TAKES_ITS_PLACE,
+        "a character literal takes `char`, `u8` or `u32` and folds as an integer",
+    );
+    assert_text_error_on(&platform, TWO_SCALARS, "'ab'", "`'ab'`, two scalar values in one character literal");
+    assert_text_error_on(&platform, ESCAPE_PAST_ASCII, "'\\x80'", "`'\\x80'`, a `\\x` escape past `\\x7F`");
+    assert_text_error_on(&platform, SURROGATE, "'\\u{D800}'", "`'\\u{D800}'`, a surrogate and no scalar value");
+    assert_text_error_on(&platform, PAST_THE_LAST_SCALAR, "'\\u{110000}'", "`'\\u{110000}'`, past U+10FFFF");
+    let range = assert_text_error_on(&platform, PAST_THE_RANGE, "let c: u16", "U+1F600 into `u16`");
+    let message = range["message"].as_str().expect("a diagnostic has a message");
+    assert!(message.contains("65535"), "the error names the range of `u16`: {message}");
+    assert_text_error_on(&platform, NOT_ASCII_INTO_U8, "let c: u8", "a character past ASCII into `u8`");
+    let integer = assert_text_error_on(&platform, INTEGER_INTO_CHAR, "let c: char", "`65` into `char`");
+    let fixed = text_certain_edits_applied(INTEGER_INTO_CHAR, &integer);
+    assert!(fixed.contains("let c: char = 'A';"), "the certain help writes `'A'`: {fixed}");
+    let float = assert_text_error_on(&platform, CHARACTER_INTO_FLOAT, "let f: f32", "`'a'` into `f32`");
+    let fixed = text_certain_edits_applied(CHARACTER_INTO_FLOAT, &float);
+    assert!(fixed.contains("let f: f32 = 97.0;"), "the certain help writes `97.0`: {fixed}");
+    assert_text_error_on(
+        &platform,
+        ARITHMETIC_GIVES_AN_INTEGER,
+        "let c: char",
+        "`'a' + 1`, an untyped integer, into `char`",
+    );
+    assert_text_error_on(
+        &platform,
+        CONSTANT_ARITHMETIC_GIVES_AN_INTEGER,
+        "let n: char",
+        "`LETTER + 1`, an integer, into `char`, though `LETTER` alone is a `char`",
+    );
+}
+
+#[test]
+fn r107_string_slices_by_byte_range_and_has_no_integer_index() {
+    const BYTE_RANGE: &[u8] = r#"scope main;
+
+const FIRST_TWO: String = "héllo"[0..3];
+
+const tail := fn(line: String) -> String {
+    return line[1..3];
+};
+
+const byte := fn(line: String) -> u8 {
+    return line.bytes()[2];
+};
+"#
+    .as_bytes();
+    const INTEGER_INDEX: &[u8] = br"scope main;
+
+const byte := fn(line: String) -> u8 {
+    return line[2];
+};
+";
+    const OFF_A_BOUNDARY: &[u8] = r#"scope main;
+
+const CUT: String = "héllo"[0..2];
+"#
+    .as_bytes();
+    const BYTES_ARE_NO_STRING: &[u8] = br"scope main;
+
+const view := fn(line: String) -> String {
+    let made: String = line.bytes();
+    return made;
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(&platform, BYTE_RANGE, "a `String` slices by byte range and reads a byte through `bytes()`");
+    let index = assert_text_error_on(&platform, INTEGER_INDEX, "return line[2];", "`line[2]`, an integer index");
+    let fixed = text_certain_edits_applied(INTEGER_INDEX, &index);
+    assert!(fixed.contains("return line.bytes()[2];"), "the fix writes `line.bytes()[2]`: {fixed}");
+    let boundary = assert_text_error_on(&platform, OFF_A_BOUNDARY, "const CUT", "a constant slice inside `é`");
+    let message = boundary["message"].as_str().expect("a diagnostic has a message");
+    assert!(message.contains("bounds"), "the compile time trap names its kind `bounds`: {message}");
+    assert_text_error_on(&platform, BYTES_ARE_NO_STRING, "let made", "a `Slice(*u8)` where a `String` is wanted");
+}
+
+#[test]
+fn r108_char_compares_converts_and_has_no_arithmetic() {
+    const COMPARES_AND_CONVERTS: &[u8] = br"scope main;
+
+const classify := fn(c: char) -> u32 {
+    let mut found: u32 = 0;
+    if c == 'x' {
+        found = 1;
+    }
+    if c < 'b' {
+        found = 2;
+    }
+    let checked: ?char = char.from(c.value());
+    let letters: RangeInclusive(char) = 'a'..='z';
+    return found + c.value();
+};
+";
+    const NO_ARITHMETIC: &[u8] = br"scope main;
+
+const next := fn(c: char) -> char {
+    return c + 1;
+};
+";
+    const NO_HALF_OPEN_RANGE: &[u8] = br"scope main;
+
+const letters := fn(first: char, last: char) {
+    for letter in first..last {}
+};
+";
+    const VALUE_IS_U32: &[u8] = br"scope main;
+
+const narrow := fn(c: char) -> u8 {
+    return c.value();
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(
+        &platform,
+        COMPARES_AND_CONVERTS,
+        "`char` compares, converts through `value` and `char.from` and builds a `RangeInclusive(char)`",
+    );
+    assert_text_error_on(&platform, NO_ARITHMETIC, "return c + 1;", "`+` over a `char`");
+    assert_text_error_on(&platform, NO_HALF_OPEN_RANGE, "first..last", "`..` over `char`, which attaches none");
+    assert_text_error_on(&platform, VALUE_IS_U32, "return c.value();", "`char.value()`, a `u32`, as a `u8`");
+}
+
+#[test]
+fn r109_string_walks_as_chars_and_its_bytes_as_a_u8_slice() {
+    const WALKS: &[u8] = br"scope main;
+
+const count := fn(line: String) -> u64 {
+    let mut total: u64 = 0;
+    for character in line {
+        let scalar: char = character;
+        total += 1;
+    }
+    let bytes: Slice(*u8) = line.bytes();
+    for byte in line.bytes() {
+        let value: u8 = byte;
+        total += u64.(value);
+    }
+    return total;
+};
+";
+    const CHARACTER_IS_NO_BYTE: &[u8] = br"scope main;
+
+const count := fn(line: String) {
+    for character in line {
+        let byte: u8 = character;
+    }
+};
+";
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(&platform, WALKS, "`for` over a `String` binds `char`s, over `bytes()` `u8`s");
+    assert_text_error_on(&platform, CHARACTER_IS_NO_BYTE, "let byte: u8", "a `String` walk's `char` as a `u8`");
+}
+
+/// Held unlisted until TODO.md's question on R-110's hash at P3 is answered: `hash` takes R-226's `hash.Hasher`, P6.
+#[test]
+fn r108_char_attaches_hash() {
+    const HASH: &[u8] = b"scope main;\n\nconst CHAR_HASH := char.hash;\n";
+    const NO_HASH: &[u8] = b"scope main;\n\nconst CHAR_HASH := char.hash;\n\nconst FLOAT_HASH := f64.hash;\n";
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(&platform, HASH, "`char` attaches `Hashable`'s `hash`");
+    assert_text_error_on(&platform, NO_HASH, "f64.hash", "`hash` of a float, which attaches none, beside `char`'s");
+}
+
+/// Held unlisted until TODO.md's question on R-110's hash at P3 is answered: `hash` takes R-226's `hash.Hasher`, P6.
+#[test]
+fn r110_string_attaches_hash() {
+    const HASH: &[u8] = b"scope main;\n\nconst STRING_HASH := String.hash;\n";
+    const NO_HASH: &[u8] = b"scope main;\n\nconst STRING_HASH := String.hash;\n\nconst FLOAT_HASH := f64.hash;\n";
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(&platform, HASH, "`String` attaches `Hashable`'s `hash`");
+    assert_text_error_on(&platform, NO_HASH, "f64.hash", "`hash` of a float, which attaches none, beside `String`'s");
+}
+
+#[test]
+fn r110_equality_over_strings_pointers_and_floats_and_none_over_slices() {
+    const EQUATABLE: &[u8] = br#"scope main;
+
+const meta := scope "std/meta";
+
+const Meters := distinct u32;
+
+const orders := fn(left: Order, right: Order) -> b8 {
+    return left == right and left != .greater;
+};
+
+const absent := fn(maybe: ?*u32) -> b8 {
+    let mut empty: b8 = false;
+    switch maybe {
+        case .none {
+            empty = true;
+        }
+        case .some(_) {}
+    }
+    return empty;
+};
+
+const same_text := fn(left: String, right: String) -> b8 {
+    return left == right and left != "other";
+};
+
+const ordered := fn(left: String, right: String) -> b8 {
+    return left.compare(&right) == .less;
+};
+
+const pointees := fn(left: *u32, right: *u32) -> b8 {
+    return left == right and not meta.same(left, right);
+};
+
+const lengths := fn(left: Meters, right: Meters) -> b8 {
+    return left == right;
+};
+
+const vectors := fn(left: f32x3, right: f32x3) -> b8 {
+    return left == right;
+};
+
+const floats := fn(left: f64, right: f64) -> b8 {
+    return left == right or left < right;
+};
+"#;
+    const SLICES: &[u8] = br"scope main;
+
+const same := fn(left: Slice(*u8), right: Slice(*u8)) -> b8 {
+    return left == right;
+};
+";
+    const OPTIONAL_POINTER: &[u8] = br"scope main;
+
+const absent := fn(maybe: ?*u32) -> b8 {
+    return maybe == .none;
+};
+";
+    const FLOAT_COMPARE: &[u8] = br"scope main;
+
+const ordered := fn(left: f64, right: f64) -> b8 {
+    return left.compare(&right) == .less;
+};
+";
+    const FLOAT_HASH: &[u8] = br"scope main;
+
+const FLOAT_HASH := f64.hash;
+";
+    const FLOAT_PART: &[u8] = br"scope main;
+
+const Sample := struct {
+    value: f64;
+};
+
+const same := fn(left: Sample, right: Sample) -> b8 {
+    return left == right;
+};
+";
+    const POINTER_PART: &[u8] = br"scope main;
+
+const Link := struct {
+    next: *u32;
+};
+
+const same := fn(left: Link, right: Link) -> b8 {
+    return left == right;
+};
+";
+    const POINTER_PART_OWN_EQUALITY: &[u8] = br#"scope main;
+
+const meta := scope "std/meta";
+
+const Link := struct {
+    next: *u32;
+};
+
+const Link.(_ == _) := fn(left: Link, right: Link) -> b8 {
+    return meta.same(left.next, right.next);
+};
+
+const same := fn(left: Link, right: Link) -> b8 {
+    return left == right;
+};
+"#;
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(
+        &platform,
+        EQUATABLE,
+        "`==` over `String`s, enums, pointees, distinct types, vectors and floats, `compare`, `meta.same` and a \
+         `?*T` tested by pattern",
+    );
+    assert_text_error_on(&platform, SLICES, "return left == right;", "`==` over slices, which are `@not(Equatable)`");
+    assert_text_error_on(&platform, OPTIONAL_POINTER, "maybe == .none", "`==` over a `?*T`, tested by pattern");
+    assert_text_error_on(&platform, FLOAT_COMPARE, "left.compare", "`compare` over a float, which attaches none");
+    assert_text_error_on(&platform, FLOAT_HASH, "f64.hash", "`hash` of a float, which attaches none");
+    assert_text_error_on(&platform, FLOAT_PART, "return left == right;", "`==` over a struct with a float part");
+    assert_text_error_on(&platform, POINTER_PART, "return left == right;", "`==` over a struct with a pointer part");
+    assert_text_checks(
+        &platform,
+        POINTER_PART_OWN_EQUALITY,
+        "a struct with a pointer part compares through the `(_ == _)` its scope attaches",
+    );
+}
+
+#[test]
+fn r111_switch_over_string_takes_literal_cases_and_a_catch_all() {
+    const LITERAL_CASES: &[u8] = br#"scope main;
+
+const rank := fn(word: String) -> u32 {
+    let mut found: u32 = 0;
+    switch word {
+        case "alpha" {
+            found = 1;
+        }
+        case "beta" {
+            found = 2;
+        }
+        case _ {}
+    }
+    return found;
+};
+"#;
+    const INTEGER_CASE: &[u8] = br#"scope main;
+
+const rank := fn(word: String) -> u32 {
+    let mut found: u32 = 0;
+    switch word {
+        case 1 {
+            found = 1;
+        }
+        case _ {}
+    }
+    return found;
+};
+"#;
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(&platform, LITERAL_CASES, "a `switch` over a `String` with literal cases and `case _`");
+    assert_text_error_on(&platform, INTEGER_CASE, "case 1", "an integer case in a `switch` over a `String`");
+}
+
+#[test]
+fn r112_strings_have_no_concatenation_operator_and_join_into_an_arena() {
+    const JOINS: &[u8] = br#"scope main;
+
+const arena := scope "std/arena";
+const text := scope "std/text";
+
+const whole := fn(memory: *mut arena.Arena, parts: Slice(*String)) -> String {
+    let mut line: String = "out of memory";
+    switch text.join(memory, parts) {
+        case .value(joined) {
+            line = joined;
+        }
+        case .error(_) {}
+    }
+    return line;
+};
+"#;
+    const CONCATENATES: &[u8] = br#"scope main;
+
+const whole := fn(left: String, right: String) -> String {
+    return left + right;
+};
+"#;
+    let platform = platform_with_std(Seed(0));
+    assert_text_checks(&platform, JOINS, "`text.join(memory, parts)` gives a `String`, failing as an arena push does");
+    assert_text_error_on(&platform, CONCATENATES, "return left + right;", "`+` over two `String`s");
+}
+
+/// `square` is named as an `Operation` value, in a registry entry; `tripled` only as a `$` argument.
+const DISPATCH_SOURCE: &[u8] = b"scope main;
+
+const registry := scope \"std/registry\";
+
+const Operation := fn(value: u64) -> u64;
+
+const square := fn(value: u64) -> u64 {
+    return value * value;
+};
+
+const tripled := fn(value: u64) -> u64 {
+    return value * 3;
+};
+
+const OPERATIONS: Slice(*registry.Entry(Operation)) = .{
+    .{ name = \"square\", function = square },
+};
+
+const apply := fn(value: u64, $operation: Operation) -> u64 {
+    return operation(value);
+};
+
+const applied := fn() -> u64 {
+    return apply(7, tripled);
+};
+
+const dispatch := fn(name: String) -> u64 {
+    if let .some(entry) := OPERATIONS.find(name) {
+        return entry.function(7);
+    }
+    return 0;
+};
+";
+
+/// A call through an `Operation` value reaches every function named as one, and a function passed only as a `$`
+/// argument is not among them, R-263, R-340.
+#[test]
+fn r263_call_through_function_value_excludes_dollar_arguments() {
+    let platform = platform_with_std(Seed(0));
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform };
+    platform.files.write(Path::new(SOURCE_PATH), DISPATCH_SOURCE).expect("the simulated file system writes");
+    let arguments = ["query", "callees", "main.dispatch", "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let output = String::from_utf8_lossy(&console.output()).into_owned();
+    assert_eq!(code, 0, "nya query callees: {output}");
+    assert!(output.contains("main.square"), "the call through the entry reaches `square`: {output}");
+    assert!(!output.contains("main.tripled"), "`tripled`, named only as a `$` argument, is no target: {output}");
+}
+
+/// The 1-based line of the first occurrence of `needle` in `source`.
+pub fn needle_line(source: &str, needle: &str) -> u64 {
+    let offset = source.find(needle).unwrap_or_else(|| panic!("the program holds {needle:?}"));
+    1 + source[..offset].bytes().filter(|byte| *byte == b'\n').count() as u64
+}
+
+/// `nya check` over `source` gives no diagnostic.
+fn source_checks_clean(source: &str, what: &str) {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{what}: {diagnostics:?}");
+}
+
+/// `nya check` over `source` gives exactly one error, on the line of `needle`, and returns it.
+fn source_one_error_at(source: &str, needle: &str, what: &str) -> serde_json::Value {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "{what}: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error", "{what}: {diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(needle_line(source, needle)),
+        "{what}: {diagnostics:?}"
+    );
+    diagnostics[0].clone()
+}
+
+/// `nya build` of `source` as `<CARGO_TARGET_TMPDIR>/frontend/<case>/main.nl` on the real platform, then its
+/// executable `out/bin/main` run to its end: its exit code and raw output.
+pub fn program_built_run(case: &str, source: &str) -> ProcessOutput {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("frontend").join(case);
+    let source_path = directory.join("main.nl");
+    let executable_path = directory.join("out").join("bin").join("main");
+    platform.files.write(&source_path, source.as_bytes()).expect("the program writes");
+    if platform.files.exists(&executable_path) {
+        platform.files.remove_file(&executable_path).expect("the last executable is removed");
+    }
+    let path_text = source_path.to_str().expect("the target directory is UTF-8").to_owned();
+    let code = cli::run(&["build".to_owned(), path_text, "-format".to_owned(), "json".to_owned()], &platform);
+    assert_eq!(code, 0, "nya build of {case}: {}", String::from_utf8_lossy(&console.output()));
+    let command = ProcessCommand {
+        program: executable_path,
+        arguments: Vec::new(),
+        directory: Some(directory),
+        environment: Vec::new(),
+    };
+    platform.processes.run(&command).expect("the executable runs")
+}
+
+/// `bytes[range]` equals `expected`, named by `what` on failure.
+pub fn assert_bytes(output: &[u8], start: usize, expected: &[u8], what: &str) {
+    let end = start + expected.len();
+    assert!(output.len() >= end, "{what}: the output has {} bytes, fewer than {end}", output.len());
+    assert_eq!(&output[start..end], expected, "{what}: bytes {start}..{end}");
+}
+
+const SIZE_STRUCT: &str = "scope main;\n\nconst Size := struct {\n    width: u32;\n    height: u32 = 1;\n};\n\n";
+
+#[test]
+fn r049_struct_literal_names_every_field_without_default() {
+    let named =
+        format!("{SIZE_STRUCT}const square := fn(side: u32) -> Size {{\n    return .{{ width = side }};\n}};\n");
+    source_checks_clean(&named, "a field with a default may be left out");
+    let both = format!(
+        "{SIZE_STRUCT}const square := fn(side: u32) -> Size {{\n    return .{{ width = side, height = side }};\n}};\n"
+    );
+    source_checks_clean(&both, "a default field may be named");
+    let missing =
+        format!("{SIZE_STRUCT}const square := fn(side: u32) -> Size {{\n    return .{{ height = side }};\n}};\n");
+    source_one_error_at(&missing, "return .{ height", "width has no default and is not named");
+    let added = "scope main;\n\nconst Size := struct {\n    width: u32;\n    height: u32 = 1;\n    depth: u32;\n};\n\n\
+const square := fn(side: u32) -> Size {\n    return .{ width = side };\n};\n";
+    source_one_error_at(added, "return .{ width", "a field added without a default breaks the literal");
+}
+
+const VELOCITY_DECLARATIONS: &str = "scope main;
+
+const Velocity := struct {
+    x: u32;
+    y: u32;
+};
+
+const Body := struct {
+    velocity: Velocity = .{ x = 0, y = 0 };
+};
+
+const Direction := enum u8 {
+    north;
+    south;
+};
+
+const Velocity.sum := fn(velocity: Velocity) -> u32 {
+    return velocity.x + velocity.y;
+};
+
+const speed := fn(velocity: Velocity) -> u32 {
+    return velocity.x + velocity.y;
+};
+";
+
+#[test]
+fn r102_literal_takes_its_type_from_where_it_stands() {
+    let placed = format!(
+        "{VELOCITY_DECLARATIONS}
+const drift := fn(x: u32, y: u32) -> Velocity {{
+    let declared: Velocity = .{{ x = x, y = 1 }};
+    let body: Body = .{{ velocity = .{{ x, y }} }};
+    let total := speed(.{{ x = 2, y = 3 }}) + Velocity.{{ x = 4, y = 5 }}.sum() + declared.y + body.velocity.x;
+    let lanes := f32x4.{{ 1.0, 2.0, 3.0, 4.0 }} + f32x4.{{ 4.0, 3.0, 2.0, 1.0 }};
+    return .{{ x = total, y }};
+}};
+
+const heading := fn() -> Direction {{
+    let first: Direction = .north;
+    return .south;
+}};
+"
+    );
+    source_checks_clean(
+        &placed,
+        "a declared type, a field, a parameter, a return type, a receiver, an operand and an enum value",
+    );
+    let distinct = format!(
+        "{VELOCITY_DECLARATIONS}
+const Position := distinct Velocity;
+
+const start := fn() -> Position {{
+    return .{{ x = 1, y = 2 }};
+}};
+
+const moved := fn(x: u32) -> Position {{
+    return .{{ x = x, y = 2 }};
+}};
+"
+    );
+    source_checks_clean(
+        &distinct,
+        "a literal where a distinct type is expected, a run time value in the declaring module",
+    );
+    for (statement, what) in [
+        ("let wrong: Velocity = .{ x = 1, y = 2, z = 3 };", "a declared type has no field z"),
+        ("let wrong := speed(.{ x = 1, y = 2, z = 3 });", "a parameter's type has no field z"),
+        ("let wrong: Body = .{ velocity = .{ x = 1, y = 2, z = 3 } };", "a field's type has no field z"),
+        ("let wrong: Direction = .west;", "the expected enum has no value west"),
+    ] {
+        let source =
+            format!("{VELOCITY_DECLARATIONS}\nconst drift := fn() -> u32 {{\n    {statement}\n    return 0;\n}};\n");
+        source_one_error_at(&source, "let wrong", what);
+    }
+}
+
+const ANONYMOUS_FUNCTIONS: &str = "
+const same := fn(value: $T) -> T {
+    return value;
+};
+
+const both := fn(first: $T, second: T) -> u32 {
+    return 2;
+};
+
+const field_count := fn(value: $T) -> u32 {
+    return 2;
+};
+";
+
+#[test]
+fn r102_literal_given_to_a_generic_is_one_structural_type_never_nominal() {
+    let placed = format!(
+        "{VELOCITY_DECLARATIONS}{ANONYMOUS_FUNCTIONS}
+const shapes := fn(one: u32, two: u32) -> u32 {{
+    let first := same(.{{ x = one, y = two }});
+    let second := same(.{{ x = two, y = one }});
+    let typed := same(Velocity.{{ x = one, y = two }});
+    return both(first, second) + speed(typed);
+}};
+
+const labels := fn(small: u32, rounded: b8) -> u32 {{
+    return field_count(.{{ small, rounded }});
+}};
+"
+    );
+    source_checks_clean(
+        &placed,
+        "one anonymous type for two literals, the short field form and `T.{ ... }` as a generic argument",
+    );
+    for (statement, what) in [
+        ("let wrong: Velocity = same(.{ x = one, y = two });", "an anonymous struct never converts to a nominal one"),
+        ("let wrong := speed(same(.{ x = one, y = two }));", "an anonymous struct is no Velocity argument"),
+        (
+            "let wrong := both(same(.{ x = one, y = two }), same(.{ y = two, x = one }));",
+            "fields in another order are another type",
+        ),
+        (
+            "let wrong := both(same(.{ x = one, y = two }), same(.{ x = one, y = flag }));",
+            "fields of other types are another type",
+        ),
+    ] {
+        let source = format!(
+            "{VELOCITY_DECLARATIONS}{ANONYMOUS_FUNCTIONS}
+const shapes := fn(one: u32, two: u32, flag: b8) -> u32 {{
+    {statement}
+    return 0;
+}};
+"
+        );
+        source_one_error_at(&source, "let wrong", what);
+    }
+}
+
+#[test]
+fn r102_run_time_value_converts_into_a_distinct_type_only_in_its_module() {
+    let platform = platform_with_std(Seed(0));
+    let places = "scope places;
+
+pub const Velocity := struct {
+    x: u32;
+    y: u32;
+};
+
+pub const Position := distinct Velocity;
+";
+    platform.files.write(Path::new("/project/places.nl"), places.as_bytes()).expect("the simulated file system writes");
+    let source = "scope main;
+
+const places := scope \"places\";
+
+const start := fn() -> places.Position {
+    return .{ x = 1, y = 2 };
+};
+
+const shifted := fn(x: u32) -> places.Position {
+    return .{ x = x, y = 2 };
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "untyped literals convert in any module: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error", "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(needle_line(source, "return .{ x = x")),
+        "a run time value converts only in the declaring module: {diagnostics:?}"
+    );
+}
+
+/// `source` with the diagnostic's one edit applied: its span's bytes replaced by its text.
+fn edit_apply(source: &str, error: &serde_json::Value) -> String {
+    let edits = error["edits"].as_array().expect("a diagnostic carries its edits");
+    assert_eq!(edits.len(), 1, "one fix: {edits:?}");
+    let span = &edits[0]["span"];
+    let start = span["byte_start"].as_u64().expect("an edit's span starts") as usize;
+    let end = span["byte_end"].as_u64().expect("an edit's span ends") as usize;
+    let text = edits[0]["text"].as_str().expect("an edit carries its text");
+    format!("{}{text}{}", &source[..start], &source[end..])
+}
+
+#[test]
+fn r102_literal_without_expected_type_is_an_error_with_a_fix() {
+    let named = format!(
+        "{VELOCITY_DECLARATIONS}
+const origin := fn() -> u32 {{
+    let point := .{{ x = 1, y = 2 }};
+    return 0;
+}};
+"
+    );
+    let error = source_one_error_at(&named, "let point", "a named literal where no type is expected");
+    let fixed = edit_apply(&named, &error);
+    let line = line_starting_with(&fixed, "let point");
+    let typed = line.strip_prefix("    let point := ").and_then(|rest| rest.strip_suffix(".{ x = 1, y = 2 };"));
+    let typed =
+        typed.unwrap_or_else(|| panic!("the fix writes `T.{{ x = 1, y = 2 }}` in place of the literal: {line:?}"));
+    assert!(
+        typed.starts_with(|first: char| first.is_ascii_uppercase())
+            && typed.chars().all(|character| character.is_ascii_alphanumeric() || character == '_'),
+        "the fix names one type, in PascalCase, before the literal: {line:?}"
+    );
+    let positional = format!(
+        "{VELOCITY_DECLARATIONS}
+const origin := fn() -> u32 {{
+    let pair := .{{ 1, 2 }};
+    return 0;
+}};
+"
+    );
+    let error = source_one_error_at(&positional, "let pair", "a positional literal where no type is expected");
+    let fixed = edit_apply(&positional, &error);
+    assert_eq!(line_starting_with(&fixed, "let pair"), "    let pair := (1, 2);", "the fix offers the tuple `(1, 2)`");
+}
+
+#[test]
+fn r102_format_writes_the_placed_literal_and_the_short_field_form() {
+    let platform = platform_with_std(Seed(0));
+    let before = "scope main;
+
+const Size := struct {
+    width: u32;
+    height: u32;
+};
+
+const area := fn(width: u32, height: u32) -> u32 {
+    let size := Size.{ width = width, height = height };
+    let copy: Size = Size.{ width = size.width, height = 1 };
+    return copy.width * size.height;
+};
+";
+    let after = "scope main;
+
+const Size := struct {
+    width: u32;
+    height: u32;
+};
+
+const area := fn(width: u32, height: u32) -> u32 {
+    let size: Size = .{ width, height };
+    let copy: Size = .{ width = size.width, height = 1 };
+    return copy.width * size.height;
+};
+";
+    platform.files.write(Path::new(SOURCE_PATH), before.as_bytes()).expect("the simulated file system writes");
+    let code = cli::run(&["format", SOURCE_PATH].map(str::to_owned), &platform);
+    assert_eq!(code, 0, "nya format");
+    let formatted = platform.files.read(Path::new(SOURCE_PATH)).expect("the formatted file reads");
+    assert_eq!(String::from_utf8_lossy(&formatted), after);
+}
+
+const SHAPE_DECLARATIONS: &str = "scope main;
+
+const Circle := struct {
+    radius: u32;
+};
+
+const Shape := union {
+    circle: Circle;
+    point;
+};
+";
+
+#[test]
+fn r118_positional_literal_builds_arrays_slices_and_vectors_only() {
+    let positional = "scope main;
+
+const VALUES: Slice(*u32) = .{ 1, 2, 3 };
+
+const sums := fn() -> u32 {
+    let items: u32[3] = .{ 4, 5, 6 };
+    let lanes: f32x4 = .{ 1.0, 2.0, 3.0, 4.0 };
+    return items[0] + VALUES[1];
+};
+";
+    source_checks_clean(positional, "an array, a constant slice and a vector build from a list");
+    let structure = format!(
+        "{SHAPE_DECLARATIONS}
+const unit := fn() -> Circle {{
+    return .{{ 1 }};
+}};
+"
+    );
+    source_one_error_at(&structure, "return .{ 1 }", "a struct names its fields");
+    let bare = format!(
+        "{SHAPE_DECLARATIONS}
+const unit := fn(radius: u32) -> Circle {{
+    return .{{ radius }};
+}};
+"
+    );
+    source_checks_clean(&bare, "a bare name is the field of that name");
+}
+
+#[test]
+fn r118_union_values_are_variants_and_payload_variants_are_functions() {
+    let variants = format!(
+        "{SHAPE_DECLARATIONS}
+const shapes := fn() -> u32 {{
+    let round: Shape = .circle(.{{ radius = 2 }});
+    let dot: Shape = .point;
+    let written := Shape.circle(.{{ radius = 3 }});
+    let maybe: ?u32 = .some(3);
+    let missing: ?u32 = .none;
+    let typed := Option(u32).none;
+    let make: fn(payload: Circle) -> Shape = Shape.circle;
+    let made := make(.{{ radius = 4 }});
+    let constant := Shape.point;
+    return 0;
+}};
+"
+    );
+    source_checks_clean(&variants, "variants by expected type and through their type, a payload variant as a function");
+    for (statement, what) in [
+        ("let wrong := Shape.point();", "a variant without payload is no function to call"),
+        ("let wrong: fn() -> Shape = Shape.point;", "a variant without payload is a constant, no function value"),
+    ] {
+        let source =
+            format!("{SHAPE_DECLARATIONS}\nconst shapes := fn() -> u32 {{\n    {statement}\n    return 0;\n}};\n");
+        source_one_error_at(&source, "let wrong", what);
+    }
+    let attached = format!(
+        "{SHAPE_DECLARATIONS}
+const Shape.circle := fn(radius: u32) -> Shape {{
+    return .point;
+}};
+"
+    );
+    source_one_error_at(&attached, "const Shape.circle", "an attachment named like a variant");
+}
+
+const ZERO_DECLARATIONS: &str = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Config := struct {
+    width: u32 = 7;
+    height: u32 = 9;
+};
+
+const Partial := struct {
+    width: u32;
+    height: u32 = 1;
+};
+
+const Holder := struct {
+    bytes: *u8;
+};
+
+const Closed := enum u8 {
+    first = 1;
+    second = 2;
+};
+
+const Open := enum open u8 {
+    first = 1;
+};
+
+const Shape := union {
+    circle: u32;
+    square: u16;
+};
+
+const Failure := union {
+    empty;
+    bad: u8;
+};
+";
+
+/// A generic container filling its slots with `T`'s default, R-117, over P5's generics.
+const STACK_DECLARATION: &str = "
+const Stack := struct(T: type, N: u64) {
+    items: T[N] = meta.default(T[N]);
+    count: u64 = 0;
+};
+";
+
+#[test]
+fn r117_every_variable_is_initialized_where_declared() {
+    let declared =
+        format!("{ZERO_DECLARATIONS}\nconst count := fn() -> u32 {{\n    let total: u32;\n    return 0;\n}};\n");
+    source_one_error_at(&declared, "let total", "a variable without an initializer");
+    let defaults = format!(
+        "{ZERO_DECLARATIONS}
+const build := fn() -> u32 {{
+    let config: Config = .{{}};
+    let configs: Config[4] = .{{}};
+    let present: ?Config = .{{}};
+    let empty: Slice(*u32) = .{{}};
+    let text: String = meta.default(String);
+    let absent: ?u32 = meta.default(?u32);
+    return config.width;
+}};
+"
+    );
+    source_checks_clean(&defaults, "`.{}` and `meta.default` of types with declared defaults");
+    let partial = format!(
+        "{ZERO_DECLARATIONS}\nconst build := fn() -> u32 {{\n    let partial: Partial = .{{}};\n    return 0;\n}};\n"
+    );
+    source_one_error_at(&partial, "let partial", "`.{}` of a struct with a field without default");
+}
+
+#[test]
+fn r117_zero_exists_only_where_zero_is_a_value() {
+    let zeros = format!(
+        "{ZERO_DECLARATIONS}
+const build := fn() -> u32 {{
+    let config: Config = meta.zero(Config);
+    let partial: Partial = meta.zero(Partial);
+    let pointer: ?*u8 = meta.zero(?*u8);
+    let open: Open = meta.zero(Open);
+    let lanes: f32x4 = meta.zero(f32x4);
+    let character: char = meta.zero(char);
+    let nothing: void = meta.zero(void);
+    let flag: b8 = meta.zero(b8);
+    let ratio: f32 = meta.zero(f32);
+    let number: u32 = meta.default(u32);
+    let opened: Open = meta.default(Open);
+    let shape: Shape = .circle(3);
+    let result: Result(u32, Failure) = .value(7);
+    return config.width;
+}};
+"
+    );
+    source_checks_clean(
+        &zeros,
+        "zero of scalars, vectors, structs, `?*T`, an open enum, `char` and `void`, the default of a type with none \
+         declared, and the unions whose zero the next cases refuse",
+    );
+    for (expression, what) in [
+        ("meta.zero(Holder)", "a type holding a bare pointer"),
+        ("meta.zero(?u32)", "an optional over a non-pointer"),
+        ("meta.zero(Result(u32, Failure))", "a Result, a union with no zero"),
+        ("meta.zero(Shape)", "a user union, which has no zero"),
+        ("meta.zero(Closed)", "a closed enum naming no 0"),
+        ("meta.zero(Slice(*u8))", "a slice, which holds a bare pointer"),
+        ("meta.default(*u8)", "a pointer has neither a default nor a zero"),
+    ] {
+        let source = format!(
+            "{ZERO_DECLARATIONS}\nconst build := fn() -> u32 {{\n    let value := {expression};\n    return 0;\n}};\n"
+        );
+        source_one_error_at(&source, "let value", what);
+    }
+}
+
+#[test]
+fn r117_defaults_zeros_and_optional_defaults_at_run_time() {
+    let source = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Config := struct {
+    width: u32 = 0x44434241;
+    height: u16 = 0x4645;
+    depth: u8 = 0x47;
+};
+
+const Level := enum u8 {
+    high = 2;
+    low = 0;
+};
+
+const Open := enum open u8 {
+    first = 1;
+};
+
+@c_import(.{ symbol = \"write\" })
+const config_write: fn(descriptor: s32, value: *Config, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const configs_write: fn(descriptor: s32, value: *Config[2], count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const option_write: fn(descriptor: s32, value: *?Config, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const pointer_write: fn(descriptor: s32, value: *?*u8, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const level_write: fn(descriptor: s32, value: *Level, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const text_write: fn(descriptor: s32, value: *String, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const character_write: fn(descriptor: s32, value: *char, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const lanes_write: fn(descriptor: s32, value: *f32x4, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const flag_write: fn(descriptor: s32, value: *b8, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const ratio_write: fn(descriptor: s32, value: *f32, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const number_write: fn(descriptor: s32, value: *u32, count: u64) -> s64;
+@c_import(.{ symbol = \"write\" })
+const open_write: fn(descriptor: s32, value: *Open, count: u64) -> s64;
+@c_import
+const strlen: fn(bytes: *u8) -> u64;
+
+const main := fn() {
+    let defaults: Config = .{};
+    let zeroed: Config = meta.zero(Config);
+    let declared: Config = meta.default(Config);
+    let repeated: Config[2] = .{};
+    let present: ?Config = .{};
+    let absent: ?Config = meta.default(?Config);
+    let pointer: ?*u8 = meta.zero(?*u8);
+    let level: Level = meta.zero(Level);
+    let empty: String = meta.default(String);
+    let character: char = meta.zero(char);
+    let lanes: f32x4 = meta.zero(f32x4);
+    let mut flag: b8 = true;
+    let mut ratio: f32 = -1.0;
+    if strlen(\"\") == 0 {
+        flag = meta.zero(b8);
+        ratio = meta.zero(f32);
+    }
+    let number: u32 = meta.default(u32);
+    let opened: Open = meta.default(Open);
+    let missing: ?Config = .none;
+    config_write(1, &defaults, 8);
+    config_write(1, &zeroed, 8);
+    config_write(1, &declared, 8);
+    configs_write(1, &repeated, 16);
+    option_write(1, &present, 12);
+    option_write(1, &absent, 12);
+    pointer_write(1, &pointer, 8);
+    level_write(1, &level, 1);
+    text_write(1, &empty, 16);
+    character_write(1, &character, 4);
+    lanes_write(1, &lanes, 16);
+    flag_write(1, &flag, 1);
+    ratio_write(1, &ratio, 4);
+    number_write(1, &number, 4);
+    open_write(1, &opened, 1);
+    option_write(1, &missing, 12);
+};
+";
+    let output = program_built_run("r117_defaults_zeros", source);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let bytes = &output.stdout;
+    assert_eq!(bytes.len(), 131, "every write is whole");
+    for (start, what) in [(0, "`.{}`"), (16, "meta.default"), (24, "the first array element"), (32, "the second")] {
+        assert_bytes(bytes, start, b"ABCDEFG", what);
+    }
+    assert_bytes(bytes, 8, &[0; 7], "meta.zero ignores the field defaults");
+    assert_ne!(bytes[40], bytes[119], "`.{{}}` where `?T` is expected is `.some`, never `.none`");
+    assert_bytes(bytes, 44, b"ABCDEFG", "of T's default");
+    assert_eq!(bytes[52], bytes[119], "meta.default of `?T` carries the tag of `.none`");
+    assert_bytes(bytes, 64, &[0; 8], "meta.zero(?*u8) is `.none`, the null address");
+    assert_bytes(bytes, 72, &[0], "a closed enum's zero is the value naming 0");
+    assert_bytes(bytes, 81, &[0; 8], "meta.default(String) is empty, its count 0");
+    assert_bytes(bytes, 89, &[0; 4], "meta.zero(char) is U+0000");
+    assert_bytes(bytes, 93, &[0; 16], "meta.zero(f32x4) is +0.0 in every lane");
+    assert_bytes(bytes, 109, &[0], "meta.zero(b8), written at run time over `true`, is `false`");
+    assert_bytes(bytes, 110, &[0; 4], "meta.zero(f32), written at run time over -1.0, is +0.0, its sign bit clear");
+    assert_bytes(bytes, 114, &[0; 4], "meta.default(u32), a type with no declared default, is its zero");
+    assert_bytes(bytes, 118, &[0], "meta.default of an open enum is its zero");
+}
+
+#[test]
+fn r117_generic_fill_takes_the_element_default() {
+    let filled = format!(
+        "{ZERO_DECLARATIONS}{STACK_DECLARATION}
+const build := fn() -> u32 {{
+    let strings: Stack(String, 8) = .{{}};
+    let configs: Stack(Config, 8) = .{{}};
+    let options: Stack(?u32, 8) = .{{}};
+    return 0;
+}};
+"
+    );
+    source_checks_clean(&filled, "a generic fill over types with a declared default");
+    let instance = format!(
+        "{ZERO_DECLARATIONS}{STACK_DECLARATION}
+const build := fn() -> u32 {{
+    let pointers: Stack(*u8, 4) = .{{}};
+    return 0;
+}};
+"
+    );
+    let error = source_one_error_at(&instance, "let pointers", "a generic fill over a type with neither");
+    let message = error["message"].as_str().expect("a diagnostic carries its message");
+    assert!(message.contains("*u8"), "the error names the type: {message}");
+    let source = format!(
+        "{}{STACK_DECLARATION}
+@c_import(.{{ symbol = \"write\" }})
+const stack_write: fn(descriptor: s32, value: *Stack(?u32, 2), count: u64) -> s64;
+@c_import(.{{ symbol = \"write\" }})
+const option_write: fn(descriptor: s32, value: *?u32, count: u64) -> s64;
+
+const main := fn() {{
+    let options: Stack(?u32, 2) = .{{}};
+    let missing: ?u32 = .none;
+    let zero: ?u32 = .some(0);
+    stack_write(1, &options, 24);
+    option_write(1, &missing, 8);
+    option_write(1, &zero, 8);
+}};
+",
+        "scope main;\n\nconst meta := scope \"std/meta\";\n"
+    );
+    let output = program_built_run("r117_generic_fill", &source);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let bytes = &output.stdout;
+    assert_eq!(bytes.len(), 40, "every write is whole");
+    assert_eq!(bytes[0], bytes[24], "Stack(?u32, 2)'s first slot is `.none`");
+    assert_eq!(bytes[8], bytes[24], "its second slot is `.none`");
+    assert_ne!(bytes[0], bytes[32], "never `.some(0)`, the zero bytes' reading");
+    assert_bytes(bytes, 16, &[0; 8], "the count's default");
+}
+
+/// `nya build -target <target> -format json` of `source` on `platform`: the exit code and the diagnostic events.
+fn build_run(platform: &Platform, source: &str, target: &str) -> (u8, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+    let arguments = ["build", SOURCE_PATH, "-target", target, "-format", "json"].map(str::to_owned);
+    let code = cli::run(&arguments, &platform);
+    let diagnostics = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "diagnostic")
+        .collect();
+    (code, diagnostics)
+}
+
+/// clang 23.1.7 defines `_Float16` on every target of R-012 but `wasm64`, where it reports "_Float16 is not supported
+/// on this target", so there `f16` across C is an error, R-199.
+#[test]
+fn r303_f16_across_c_is_an_error_where_clang_has_no_float16() {
+    let source = "scope main;
+
+@c_import const half_ratio: fn(value: f32) -> f16;
+
+const main := fn() {
+    let ratio := half_ratio(1.5);
+};
+";
+    let (code, diagnostics) = build_run(&platform_with_std(Seed(0)), source, "wasm64-web");
+    assert_eq!((code, diagnostics.len()), (1, 1), "f16 crosses C only where clang defines _Float16: {diagnostics:?}");
+    assert_eq!(diagnostics[0]["severity"], "error", "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0]["spans"][0]["line"].as_u64(),
+        Some(needle_line(source, "@c_import const half_ratio")),
+        "the error is at the C signature: {diagnostics:?}"
+    );
+    let message = diagnostics[0]["message"].as_str().expect("a diagnostic carries its message");
+    assert!(message.contains("f16"), "the error names f16: {message}");
+}
+
+#[test]
+fn r303_struct_aligned_over_16_bytes_passed_by_value_is_an_error() {
+    let declarations = "scope main;
+
+@c_layout
+@align(16)
+const Even := struct {
+    value: u64;
+};
+
+@c_layout
+@align(32)
+const Wide := struct {
+    value: u64;
+};
+";
+    let even = format!("{declarations}\n@c_import const take_even: fn(value: Even) -> s32;\n");
+    source_checks_clean(&even, "a struct aligned to 16 bytes passes by value");
+    let wide_pointer = format!("{declarations}\n@c_import const take_wide: fn(value: *Wide) -> s32;\n");
+    source_checks_clean(&wide_pointer, "a struct aligned over 16 bytes passes by pointer");
+    let parameter = format!("{declarations}\n@c_import const take_wide: fn(value: Wide) -> s32;\n");
+    source_one_error_at(&parameter, "const take_wide", "a parameter aligned over 16 bytes by value");
+    let result = format!("{declarations}\n@c_import const make_wide: fn() -> Wide;\n");
+    source_one_error_at(&result, "const make_wide", "a result aligned over 16 bytes by value");
+}
+
+const TARGET_DECLARATIONS: &str = "scope main;
+
+const build := scope \"std/build\";
+const cpu := scope \"std/cpu\";
+
+const TARGET: build.Target = build.target;
+const ARCH: build.Arch = TARGET.arch;
+const OS: build.Os = TARGET.os;
+const FEATURES: Slice(*cpu.Feature) = TARGET.features;
+const FAST: b8 = cpu.Feature.avx2 in build.target.features;
+
+const arch_number := fn(arch: build.Arch) -> u32 {
+    return switch arch {
+        case .x86_64 { 1 }
+        case .aarch64 { 2 }
+        case .riscv64 { 3 }
+        case .wasm64 { 4 }
+    };
+};
+
+const os_number := fn(os: build.Os) -> u32 {
+    return switch os {
+        case .linux { 1 }
+        case .windows { 2 }
+        case .android { 3 }
+        case .none { 4 }
+        case .web { 5 }
+    };
+};
+
+const sum_path := fn() -> u32 {
+    if cpu.has(.avx2) {
+        return 2;
+    }
+    return 1;
+};
+";
+
+#[test]
+fn r232_build_target_is_arch_os_and_features() {
+    source_checks_clean(
+        TARGET_DECLARATIONS,
+        "build.target is a build.Target of its two closed enums and a feature slice, `in` over it a constant, \
+         cpu.has a run time test",
+    );
+    for (statement, what) in [
+        ("let wrong: build.Arch = .arm64;", "build.Arch names only .x86_64 .aarch64 .riscv64 .wasm64"),
+        ("let wrong: build.Os = .macos;", "build.Os names only .linux .windows .android .none .web"),
+    ] {
+        let source =
+            format!("{TARGET_DECLARATIONS}\nconst wrong_use := fn() -> u32 {{\n    {statement}\n    return 0;\n}};\n");
+        source_one_error_at(&source, "let wrong", what);
+    }
 }

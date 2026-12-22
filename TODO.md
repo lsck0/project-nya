@@ -114,6 +114,21 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   requirements place stand, one cause one diagnostic, files and imports, statements and blocks, constants, types and
   reflection, formatting, a variable's clause on its initializer, `std`'s implied functions, grants and the standard
   streams, tests and the command; PROJECT_SPEC, Decisions and Phases.
+- 2026-12-22, the P3 harness column's gate tests: `fuzz::executors::calls_run` and its outcomes, the edge-value corpus
+  written in the test, memory programs reading only written bytes, `convert.checked` through presence and value, the
+  compile time bench's per-item budgets under `[compile_time_execution.<item>]`, the aggregate C ABI differential left
+  to the layout branch, the generated programs behind `fuzz::executors::program_generated` with the operations they
+  cover, R-289's and R-290's gate tests left to the compile time branch, the oracle reporting the executable and
+  command line that built each C twin, the memory corpus over locals until the arena question is answered, '`<<` with
+  set high bits' moved to P5 with the shifts; PROJECT_SPEC, Decisions.
+- 2026-12-22, the rest of P3's gate: a string `switch` as one IR `switch`, R-111; `f16` across C refused on `wasm64`,
+  the pinned clang's measurement, R-303; `-compiler_dump constant`'s event; the niche trap at `.{`, R-330;
+  `std/math`'s trigonometric bounds by `~=`'s defaults; R-263's refused function values; the `target_features` read
+  of P8's `wasm64-web` test; one `LoweringBug` for every planted-bug path, R-347; PROJECT_SPEC, Decisions.
+- 2026-12-22, P3's requirements split by the phase landing what their clauses need: R-032 (checked math P6, the run
+  time lane P7), R-042 (`wasm64-web` P8), R-045 (the run time lane P7), R-080 (other targets' sizes P8), R-102, R-117,
+  R-232, R-263 and R-290 (generic and `type`-handle parts P5), R-330 (tuples P6, anonymous unions P10), and R-191's
+  oracle runner and arena and pool probe named in P3's row; PROJECT_SPEC, Decisions and Phases.
 
 ## Questions
 
@@ -160,14 +175,24 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 - Nightly's hour of fuzzing and its larger seed budgets have no mode now; `cargo-mutants` and `fuzz-smoke` moved to
   `./ci full`. Options: (a) drop them; (b) run them in the `./ci full` run of each gate only.
   Recommended: (b), so a gate still sees the long run.
-- The gates of P3, P8 and P9 name `benches/runtime_release`, which only P10's harness column adds; `cargo xtask trace`
-  fails P3's gate once P3 is current. Options: (a) move `benches/runtime_release` into P3's harness column; (b) drop it
-  from those gates. Recommended: (a), P3 being where the interpreter and release speed first meet.
+- P3's exit criteria name three spikes, `first_light` on `wasm64-web` under headless Chromium and Firefox, a compute
+  shader through `spirv-val`, naga, SPIRV-Cross and lavapipe, R-090, and SDL3's `.ni` offsets against clang's, but
+  the devenv pins none of the browsers, `spirv-val`, the SPIRV-Cross command, lavapipe or SDL3's headers, and the
+  shader, `wasm64-web` and `nya bind` requirements are P8's and P10's, so no P3 gate test holds them yet. Options: (a)
+  a gate test per spike, with those tools and SDL3's headers pinned in `devenv.nix` and COMPILER_SPEC, Dependencies;
+  (b) the spikes as dated measurements in Decisions beside the phase, not gate tests, since they exist to change the
+  plan while it is cheap. Recommended: (a), the exit criteria stating each as pass or fail.
 - Whether a vacuous test fails the run. Honesty rule 2 says it is reported, so `cargo xtask parent` prints `ci:
   vacuous <test>` and goes on; failing would turn red every test-only change over code that already works, a test
   tier, a property test over the lexer or a characterization test before a refactor. Options: (a) keep the report;
   (b) fail the run; (c) fail only a change that also touches sources outside `tests/`. Recommended: (c), a fix or
   feature with a test that never failed being what the rule is after.
+- P3's exit criterion has a module test find `Option._?`, `Result._!` and `Range.next` inlined at `-O2` and emitted
+  `linkonce_odr`, R-069, but `?` and `!` are R-036 over R-035's `Result` and `Option` unions, both P6, so a P3 program
+  cannot write them. Options: (a) move the `Option._?` and `Result._!` half of the criterion to P6's exit criteria,
+  where the operators land, P3's gate keeping `Range.next`; (b) pull R-035 and R-036 into P3, ahead of unions; (c)
+  keep the criterion, P3's gate unable to pass until P6. Recommendation: (a), a dated decision moving the two names;
+  P3's gate test `r069_release_inlines_range_next_and_emits_it_linkonce_odr` covers `Range.next` meanwhile.
 - `./ci full` builds `nya-sim` in release, and no spec names a seeded run of it beyond `-replay <seed>`. Options: (a)
   the simulation tier's tests spawn it, each a replayable seed; (b) a `nya-sim -seeds <n>` run, a new public flag.
   Recommended: (a), no syntax added.
@@ -1819,6 +1844,109 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   copy is unstated, so P1b's interning test asserts only that a second use of a shape in one file adds a hit and no
   copy. Options: (a) one table per compilation, shared across files; (b) per file. Recommended: (a), the copy being a
   property of the template and the shape alone.
+- P3's arena gates need what lands at P6. R-188 has `arena.Arena.create` return `Result(arena.Arena,
+  arena.OutOfMemory)` and every push fail with `arena.OutOfMemory`, so a program reaching R-328's fill, its `0xaa`
+  pattern, R-327's step across pushes or ended lifetime after `reset`, and R-329's unwritten `b8`, needs `Result`, `!`
+  and a `switch` over `.value` and `.error`; P2's row lands R-258 "but ... `!`, `?` and `Result`", which come at P6,
+  and `Result` is generic, P5. P3's exit criteria name those arena cases, so the P3 gate stays red until P6. The
+  fixtures `tests/semantics/cross_push_step.nl`, `ended_lifetime_reset.nl` and `push_uninitialized_read.nl` and
+  `tests/backend/lower.rs`'s `ARENA_FILL`, `UNINITIALIZED_PATTERN` and `UNWRITTEN_B8` are written against R-188 as it
+  stands and kept until this is answered, and the differential's memory corpus, `tests/fuzz/executors.rs`, leaves
+  `push_uninitialized` slots out until then. Options: (a) pull `Result`, `!` and the generics `Result` needs to P3,
+  moving part of P5 and P6 earlier; (b) give `std/arena` a P3 shape without `Result`, `create` and each push trapping
+  with kind `out_of_memory`, R-121, a temporary row until P6, the fixtures rewritten to it; (c) move the arena cases of
+  P3's exit criteria to P6, P3 keeping the local and constant cases. Recommendation: (b), since R-121's
+  `out_of_memory` kind already names the failure and it moves no phase; the gate edited once to that shape.
+- R-080 gives compile time execution "a step budget per top level evaluation" and no spec states its default or how a
+  program raises it, but P3's exit criterion runs a tail cycle and a self call of 10⁸ calls each as one constant in the
+  interpreter, R-390, about 10⁹ bytecode steps, and the gate test
+  `interpret::r390_tail_cycle_and_self_call_run_in_constant_stack_in_the_interpreter` evaluates them so. Options: (a)
+  state a default in R-080 large enough for the criterion, 2³² steps per top level evaluation, a budget of
+  `benches/budgets.toml`; (b) a per-declaration raise, an `@steps(n)` mark on the constant, a new public syntax; (c) a
+  `-compiler_steps <n>` flag of `nya build`, `nya run` and `nya check`, which the test passes. Recommendation: (a), since
+  a constant then fails at the same step cold, warm and in `nya lsp` with no flag to forget, R-080, and (b) or (c) can
+  follow when a program needs more.
+- P3's row lists R-056 whole, but several of its clauses stand on later phases: `!` and `?` inside a deferred statement
+  being errors and the `from_residual` a `return` builds before the defers, R-036 at P6; a failure dropped with `_ =`,
+  R-064 at P6; `Fallible` as a shape, R-223 at P6, which `defer(.error)` and `defer(.success)` test, and `std/core`
+  attaching it to `Result`, `Option` and `Branch`, R-035 at P6; `with` as a `defer`, R-200 at P5. Options: (a) split
+  R-056 in the Plan: P3 keeps `defer` itself, last in first out, evaluation at the exit, every path, loops with `break`
+  and `continue`, `return`, `break` and `continue` refused inside a deferred statement, and a trap running no defer;
+  the `Fallible`, `!`, `?`, `_ =` and `from_residual` clauses move to P6 and `with`'s place in the order to P5, a dated
+  decision; (b) pull R-223 and R-035 to R-037 into P3; (c) keep R-056 whole at P3, its gate unable to pass until P6.
+  Recommendation: (a). Under (a) the gate tests `check::r056_error_and_success_defers_need_a_fallible_return` and
+  `lower::r056_error_and_success_defers_follow_the_returned_value` move to P6's listing.
+- Whether the `std/text` calls that write into an arena can fail. R-188 has every push fail with
+  `arena.OutOfMemory`, but R-107 and R-112 give no result type for `text.Buffer.write`, `String.copy`,
+  `text.from_utf8_lossy`, `text.c_string` and `text.join`, and R-107 names no type for what `text.c_string` gives.
+  Options: (a) each returns `Result(T, arena.OutOfMemory)`, `text.c_string` a `*u8`, so R-064 asks `_ =` or a
+  `switch`, `!` being R-036 at P6; (b) each is infallible and traps with kind `memory` when the arena is full.
+  Recommended: (a), a push and what is built on it failing alike. P3's gate tests `r107_text_buffer_copy_lossy_and_c_string_write_into_an_arena`,
+  `r112_join_writes_the_parts_into_an_arena` and `r112_strings_have_no_concatenation_operator_and_join_into_an_arena`
+  are written to (a) and listed at P3 as the Plan stands; they move with the answer.
+- R-110 at P3 asks for `String.hash` over the bytes, R-108 for `char`'s `Hashable`, and R-110 for `==` induced part
+  by part over equatable parts, but `Hashable.hash` takes R-226's `*mut hash.Hasher` and `hash.of`, and induction is
+  R-237, all P6. Options: (a) P3's gate checks that a pointer part refuses `==` and that a struct attaching its own
+  `(_ == _)` compares through it; `String.hash`, `char.hash`, the hash over bytes and the induced `==` are tested at
+  P6 with R-226 and R-237; (b) pull a `hash.Hasher` and struct `==` induction to P3. Recommended: (a), marking R-108
+  and R-110 part at P3 and rest at P6. P3's gate tests `r108_char_attaches_hash` and `r110_string_attaches_hash` are
+  listed at P3 as the Plan stands; under (a) they move to P6.
+- Whether `Result` exists at P3. R-107's `text.from_utf8` and `text.from_c`, R-188's `arena.Arena.create` and every
+  arena push the text tests build on return a `Result`, but P2 holds `Result`, `!` and `?` back from R-258 to its P6
+  rest, and the `@implicit` `.value(.{})` at the end of a `Result(void, _)` body is R-035 and R-120, P6. P3's exit
+  criteria meanwhile name `Result._!` inlined at `-O2`, R-069. Options: (a) pull `Result` with its `.value` and
+  `.error` cases and their `switch` to P3, `!`, `?` and the implicit `.value(.{})` staying at P6; (b) move the
+  validating constructors and the arena-writing calls of R-107 and R-112 to P6. Recommended: (a), so `std/text`
+  validates where it lands and the `-O2` criterion has the type it names. P3's gate test
+  `r107_from_utf8_and_from_c_validate_at_run_time` and the arena tests of the question above are listed at P3 as
+  the Plan stands; under (b) they move to P6.
+- R-107 has `text.cut` return `?(String, String)`, but tuples are R-213, P6. Options: (a) pull R-213's tuple type,
+  its `(a, b)` construction and `.0`, `.1` to P3, destructuring by pattern staying at P6; (b) move `text.cut` to P6,
+  marking R-107 rest there. Recommended: (b), the tuple being a type of the language and P6 the phase of products by
+  pattern. P3's gate test `r107_text_cut_splits_at_the_first_separator` is listed at P3 as the Plan stands; under (b) it moves
+  to P6.
+- P3's CPU hours. Development has each later gate's CPU hours written with its gate tests, and no number is stated,
+  so `benches/budgets.toml` has `[gate.P3.tests]` but no `[gate.P3]` `cpu_hours`. Options: (a) 4, as recommended for
+  P1a; (b) 8, for the 10k generated programs through the interpreter, its reference mode and LLVM `-O0`, the oracle's
+  100 seeds per probe and the aggregate C ABI seeds; (c) the first green gate run's measurement. Recommended: (b),
+  checked against (c) at the gate.
+- How a trap names a vector's lane at run time. R-032 has one trap of a vector operation name the first lane that
+  overflowed, and R-045 a vector shift the first failing lane, but R-121 fixes the default handler's line as `trap:
+  <kind> at path:line:column`, with no lane, R-208's report is P10's, and a `@crash_handler` printing `trap.message`
+  needs `process.exit`, R-224, P7; no spec says how a message names the lane either. P3's gate checks the lane at
+  compile time, the diagnostic naming `lane 1` and no other, and lists the run time checks at P7
+  (`lower::r032_a_vector_overflow_trap_names_the_first_overflowing_lane`,
+  `lower::r045_a_vector_shift_trap_names_the_first_failing_lane`), each requiring `lane <n>` in `meta.Trap`'s message.
+  The Plan holds the split of (a) meanwhile, PROJECT_SPEC, Decisions. Options: (a) R-032 and R-045 at P3 but the run
+  time lane, P7, and the message's text `lane <n>` written into R-032; (b) the default handler's line gains `lane <n>`
+  after the site, a change to R-121's line, and the run time checks return to P3. Recommended: (a), R-121's line
+  staying one format for every kind.
+- The tag of `Option`'s `.none`. R-037 numbers a nominal union's tags from 0 in declaration order and R-034's listing
+  declares `none;` before `@implicit some: T;`, so `.none` is tag 0, while R-266 says zero bytes in a `?T` never read
+  as `.none` and COMPILER_SPEC's decision table says `.none is never a zero bit pattern`. Options: (a) reorder R-034's
+  listing so `some` comes first, `.none` tag 1; (b) keep the order and drop R-266's and COMPILER_SPEC's wording.
+  Recommended: (a), which drops nothing. P3's layout tests assert only that the two tags differ.
+- `c_fn` and variadic C signatures have no written syntax. R-330's `?c_fn` niche and R-303's `c_fn` signatures need
+  the type `c_fn(...)` spelled out, the spec giving only `c_fn(...)`, and R-303's variadic calls need a way to declare
+  a C function variadic, which it gives only for `.ni` files, R-227, P8; whether nya may call a `c_fn` it got from C is
+  unstated too, though COMPILER_SPEC's `call_c` opcode suggests it can. No gate test covers them. Options: (a) the
+  designer writes the `c_fn` type form, `c_fn(parameters) -> result`, and a variadic mark, `...` as the last parameter of
+  an `@c_import` declaration, at P3; (b) these clauses of R-303 and R-330 move to P8 with R-201 and R-227.
+  Recommended: (b), since a `c_fn` value reaches nya only from C, P8's interop.
+- How the oracle builds a C twin with nya's own clang before P5. P3's harness column builds each pinned C commit "with
+  nya's own pinned clang", but clang is linked into `nya`, R-013, and no command compiles a C file before `build.nl`,
+  P5. `fuzz::oracle::OracleOptions` names the executable and records the clang command line and leaves the mechanism
+  open. Options: (a) a `nya develop cc <arguments>` command passing its arguments to the linked clang, `develop` being
+  R-001's command for the compiler's own work; (b) the devenv's clang of the same pinned release until P5, then
+  `build.nl`. Recommended: (a), the clang that builds the twin then being the one nya ships.
+- R-336 states no JSON event for a `nya query` answer, so `check::r263_call_through_function_value_excludes_dollar_arguments`,
+  P5, reads the raw output for `main.square` and the absence of `main.tripled`. Options: (a) a `query` event,
+  `{event: "query", kind, answer}`, the answer the query's own JSON; (b) each query kind its own event. Recommended:
+  (a), one shape for every kind.
+- Whether `convert.round_nearest` from a float into a narrower float, `f32` to `f16`, traps on NaN and the infinities,
+  R-031 naming "a value the target cannot hold" without saying whether a float target holds NaN. No gate test depends
+  on it. Options: (a) a float target holds NaN and the infinities, and only a finite value past its range traps;
+  (b) every NaN and infinity traps. Recommended: (a), IEEE conversion keeping both.
 
 ## Last stop
 
@@ -1856,3 +1984,12 @@ decision), the `overload` target's one API, `cli::language_server` as `nya lsp`'
 `[diagnostics]` in `benches/budgets.toml`. Every new test is `ci: open`; the shifts Question closed by the designer's
 answer. New Questions: floats at P2, R-222's listing, a distinct's fields, the query summary's fields, the render row,
 P2's CPU hours, overlapping tests and seed budgets.
+
+2026-12-22: landed P3's gate commit from its seven reviewed branches (IR, lowering, control flow and tail calls;
+numerics; text; compile time execution and constants; memory model; layout, literals, initialization and the C ABI;
+the harness column): 155 gate tests listed in `tests/requirements.toml` and hashed under `[gate.P3.tests]` and the
+later phases' tables, the shared test helpers merged (`line_of` over text or bytes, one `mode_run`, one trap status,
+one `platform_real_captured`), one `fuzz::executors::LoweringBug` for every planted-bug path, `./ci` reading a listed
+test of a nested part, `tests/backend/ir/opcode.rs`, by its module path. P3's later clauses are split into P5 to P10
+by a dated decision; P3's CPU hours and the open clauses are under Questions. `./ci fast` prints `ci: PASS` with every
+new fast-tier test `ci: open`; the 30 full-tier ones were run and all fail.

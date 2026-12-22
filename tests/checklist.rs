@@ -734,3 +734,118 @@ fn r003_structure_finds_lru_only_on_file_parse() {
     let planted = [(SALSA_DATABASE_PATH, hot.as_str())];
     structure_finds("salsa_lru", &[(SALSA_DATABASE_PATH, SALSA_DATABASE)], &planted, &[SALSA_DATABASE_PATH]);
 }
+
+/// The items of `benches/compile_time_execution`, a compile time corpus taken from nyangine, COMPILER_SPEC, nya IR:
+/// its books read by a reader the bench writes, since `std/serde` is P8's, its SoA tables, its tag sets and one shader.
+const COMPILE_TIME_ITEMS: &[&str] = &["books", "soa_tables", "tag_sets", "shader"];
+const COMPILE_TIME_BUDGETS_PATH: &str = "target/checklist/budgets_compile_time.toml";
+const COMPILE_TIME_PLANTED_PATH: &str = "target/checklist/budgets_compile_time_planted.toml";
+const RUNTIME_RELEASE_KEY: &str = "checked_over_sum_wrap_max";
+/// R-032's bound: a checked summing loop at most 1.5 times its `math.sum_wrap` twin.
+const RUNTIME_RELEASE_RATIO_MAX: f64 = 1.5;
+/// A bound no checked loop meets, half its twin's time.
+const RUNTIME_RELEASE_RATIO_PLANTED: f64 = 0.5;
+const RUNTIME_RELEASE_WITHIN_PATH: &str = "target/checklist/budgets_runtime_within.toml";
+const RUNTIME_RELEASE_PLANTED_PATH: &str = "target/checklist/budgets_runtime_planted.toml";
+
+/// A copy of the budgets at `path`, `[runtime_release]`'s bound set to `ratio` when given; its path.
+fn budgets_copy(platform: &Platform, ratio: Option<f64>, path: &str) -> String {
+    let mut budgets = budgets_read();
+    if let Some(ratio) = ratio {
+        let row = budgets.entry("runtime_release").or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let row = row.as_table_mut().expect("[runtime_release] is a table");
+        row.insert(RUNTIME_RELEASE_KEY.to_owned(), toml::Value::Float(ratio));
+    }
+    let text = toml::to_string(&budgets).expect("budgets serialize");
+    platform.files.write(Path::new(path), text.as_bytes()).expect("the copy writes");
+    path.to_owned()
+}
+
+/// Each item's instruction budget in `benches/budgets.toml`, `[compile_time_execution.<item>] instructions`.
+fn compile_time_budget(budgets: &toml::Table, item: &str) -> Option<i64> {
+    budgets.get("compile_time_execution")?.get(item)?.get("instructions")?.as_integer()
+}
+
+/// Each item's count as `cargo xtask bench` reports it, `bench compile_time_execution::<item> instructions <count>`.
+fn compile_time_counts(stdout: &str) -> Vec<(&'static str, Option<u64>)> {
+    let count = |item: &str| {
+        let prefix = format!("bench compile_time_execution::{item} instructions ");
+        let rest = stdout.lines().find_map(|line| line.strip_prefix(prefix.as_str()))?;
+        rest.split_whitespace().next()?.parse::<u64>().ok()
+    };
+    COMPILE_TIME_ITEMS.iter().map(|item| (*item, count(item))).collect()
+}
+
+#[test]
+fn r070_compile_time_execution_runs_the_nyangine_corpus_within_its_item_budgets() {
+    let budgets = budgets_read();
+    let budgeted: Vec<(&str, bool)> = COMPILE_TIME_ITEMS
+        .iter()
+        .map(|item| (*item, compile_time_budget(&budgets, item).is_some_and(|budget| budget > 0)))
+        .collect();
+    let every: Vec<(&str, bool)> = COMPILE_TIME_ITEMS.iter().map(|item| (*item, true)).collect();
+    assert_eq!(budgeted, every, "budgets.toml holds a measured instruction budget for each item");
+    let platform = Platform::real();
+    let budgets_path = budgets_copy(&platform, None, COMPILE_TIME_BUDGETS_PATH);
+    let checked = cargo_run(&platform, &["xtask", "bench", "--check", "--budgets", &budgets_path]);
+    let stdout = String::from_utf8_lossy(&checked.stdout).into_owned();
+    let counts = compile_time_counts(&stdout);
+    for (item, count) in &counts {
+        assert!(count.is_some_and(|count| count > 0), "cargo xtask bench measures {item}: {stdout}");
+    }
+    let failures: Vec<&str> = stdout.lines().filter(|line| line.starts_with("ci: FAIL bench")).collect();
+    assert_eq!(failures, Vec::<&str>::new(), "every item within its budget");
+    assert_eq!(checked.code, Some(0), "cargo xtask bench --check: {}", String::from_utf8_lossy(&checked.stderr));
+    let (planted_item, planted_count) = counts[0];
+    let planted_count = planted_count.expect("the first item is measured");
+    let mut planted = budgets_read();
+    let row = planted
+        .get_mut("compile_time_execution")
+        .and_then(|rows| rows.get_mut(planted_item))
+        .and_then(toml::Value::as_table_mut)
+        .expect("budgets.toml has the first item's row");
+    #[expect(clippy::cast_possible_truncation, reason = "an instruction count fits an i64")]
+    #[expect(clippy::cast_precision_loss, reason = "a count past 2^52 instructions loses only its low bits here")]
+    let below = (planted_count as f64 / REGRESSION_DIVISOR) as i64;
+    row.insert("instructions".to_owned(), toml::Value::Integer(below));
+    let text = toml::to_string(&planted).expect("budgets serialize");
+    platform.files.write(Path::new(COMPILE_TIME_PLANTED_PATH), text.as_bytes()).expect("the copy writes");
+    let checked = cargo_run(&platform, &["xtask", "bench", "--check", "--budgets", COMPILE_TIME_PLANTED_PATH]);
+    assert_ne!(checked.code, Some(0), "an item 11% over its budget passes the bench check");
+    let stdout = String::from_utf8_lossy(&checked.stdout).into_owned();
+    let failures: Vec<&str> = stdout.lines().filter(|line| line.starts_with("ci: FAIL bench")).collect();
+    assert_eq!(failures.len(), 1, "one bench failure line, got: {failures:?}");
+    let named = format!("compile_time_execution::{planted_item}");
+    assert!(failures[0].contains(&named), "the failure names {named}: {}", failures[0]);
+}
+
+#[test]
+fn r032_runtime_release_fails_a_checked_sum_slower_than_1_5x_its_sum_wrap_twin() {
+    let budgets = budgets_read();
+    let ratio =
+        budgets.get("runtime_release").and_then(|row| row.get(RUNTIME_RELEASE_KEY)).and_then(toml::Value::as_float);
+    assert_eq!(ratio, Some(RUNTIME_RELEASE_RATIO_MAX), "budgets.toml holds R-032's bound under [runtime_release]");
+    let platform = Platform::real();
+    if !harness::sim::wall_time_clause_runs(
+        "r032_runtime_release_fails_a_checked_sum_slower_than_1_5x_its_sum_wrap_twin",
+        &platform,
+    ) {
+        return;
+    }
+    let within = budgets_copy(&platform, Some(RUNTIME_RELEASE_RATIO_MAX), RUNTIME_RELEASE_WITHIN_PATH);
+    let checked = cargo_run(&platform, &["xtask", "bench", "--check", "--budgets", &within]);
+    let stdout = String::from_utf8_lossy(&checked.stdout).into_owned();
+    for loop_name in ["sum_checked", "sum_wrap"] {
+        let prefix = format!("bench runtime_release::{loop_name} wall_ns ");
+        let wall = stdout.lines().find_map(|line| line.strip_prefix(prefix.as_str())).map(str::parse::<u64>);
+        assert!(matches!(wall, Some(Ok(_))), "cargo xtask bench times {loop_name}: {stdout}");
+    }
+    assert_eq!(checked.code, Some(0), "the checked loop within 1.5x its twin: {stdout}");
+    let planted = budgets_copy(&platform, Some(RUNTIME_RELEASE_RATIO_PLANTED), RUNTIME_RELEASE_PLANTED_PATH);
+    let checked = cargo_run(&platform, &["xtask", "bench", "--check", "--budgets", &planted]);
+    assert_ne!(checked.code, Some(0), "a checked loop past its bound passes the bench check");
+    let stdout = String::from_utf8_lossy(&checked.stdout).into_owned();
+    let failures: Vec<&str> = stdout.lines().filter(|line| line.starts_with("ci: FAIL bench")).collect();
+    assert_eq!(failures.len(), 1, "one bench failure line, got: {failures:?}");
+    assert!(failures[0].contains("runtime_release"), "the failure names runtime_release: {}", failures[0]);
+}

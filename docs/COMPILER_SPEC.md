@@ -558,7 +558,9 @@ stays the independent oracle of R-349 and of the `macro_native` target. It lays 
 target's sizes, R-080, so `size_of` and struct offsets agree with the executable, and it expands `defer` and default
 arguments by the rules the lowering uses; the differential tests under Fuzzing hold it to the backends' output. A
 `tail` call, R-390, is its own opcode that overwrites the current register window with the arguments and jumps, so the
-interpreter's frame stack never grows on a tail cycle.
+interpreter's frame stack never grows on a tail cycle. Its counter `interpret.frames_peak` is the deepest that frame
+stack grew in one run, in frames; since the frames live in the arena and the dispatch never recurses, a tail cycle "on
+a 64 KiB thread stack in the interpreter" is a cycle whose `interpret.frames_peak` is the same for 10 calls as for 10⁸.
 Checking and evaluation interleave: a constant's type can depend on a call, and that call is checked first.
 
 - [ ] **R-349** The interpreter has a reference mode, Miri's design over the same bytecode: budgets kept, memo caches,
@@ -712,6 +714,9 @@ removes, R-121's table.
 - [ ] **R-350** Lowering emits R-314's instrumented yield points as `yield` at source sites, one per source load, store
       and call R-314 instruments, numbered by site before any optimization, and LLVM sees each as an opaque call it can
       neither remove nor duplicate, so the `debug`, `test` and `fuzz` builds of one compiler give one schedule per seed.
+
+Lowering opens the span `lower` and the verifier the span `ir.verify`, one each per function, its argument the
+function's symbol index, so a trace of the compiler's debug or fuzz build shows one `ir.verify` per lowered function.
 
 ### Compile time memory
 

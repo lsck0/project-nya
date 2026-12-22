@@ -3,20 +3,27 @@
 //! pointer first and none of R-348's poison flags; and P1a's gate over programs `cli::run` builds: the calling
 //! convention every nya function shares, the FastISel-shaped lowering of `debug` and the `*mut T` to `*T` narrowing
 //! that emits nothing, read from the program's output, the `llvm` dump's IR and target machine, and the trace's
-//! counters.
+//! counters; `yield` is an opaque call at every level, R-350, an ordinary call is `notail` and a `tail_call`
+//! `musttail`, R-390, and `release` inlines small `std` instances emitted `linkonce_odr`, R-069.
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, Object, modules_generate};
 use backend::ir::opcode::Opcode;
-use backend::ir::{Class, FunctionBuilder, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify};
+use backend::ir::{
+    Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
+};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor};
-use harness::sim::{Random, Seed, SeededTest, seeded_run};
+use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
 
 use fuzz::generate_ir::{hello_module, module_random, string_constant, string_layout};
 
-use crate::{PROGRAM_DIRECTORY, arguments, llvm_dump, platform_real_captured, program_run, program_write};
+use crate::{
+    PROGRAM_DIRECTORY, arguments, executable_run, llvm_dump, platform_real_captured, program_build, program_run,
+    program_write,
+};
 
 const GENERATED_SEED: Seed = Seed(0x0063_6f64_6567_656e);
 const FUNCTIONS_PER_MODULE_MAX: u64 = 6;
@@ -943,4 +950,221 @@ const main := fn() {
         "`&mut count` for a *u32 is computed as for a *mut u32, nothing narrowing it: {}",
         texts[0]
     );
+}
+
+// ------------------------------------------------------------------------------------------------------- yield
+
+/// The `yield` row of nya IR's table, R-350.
+fn yield_opcode() -> Opcode {
+    Opcode::ALL.iter().copied().find(|opcode| opcode.name() == "yield").expect("nya IR declares `yield`, R-350")
+}
+
+/// The loop's trip count in `unit.counted`, small enough that `-O2` would unroll a loop of plain calls fully.
+const COUNTED_TRIPS: u128 = 4;
+/// The site of `unit.counted`'s one `yield`.
+const COUNTED_SITE: u32 = 4;
+
+/// `unit.f(u32) -> u32`: a yield at site 1, a doubling, a `mul_wrap` whose value nothing reads, and yields at sites 2,
+/// 2 and 3, each a `yield` with its site number as the first operand; and `unit.counted(u32) -> u32`, a loop of
+/// `COUNTED_TRIPS` iterations whose body is one yield at `COUNTED_SITE`, which unrolling would copy.
+fn yield_module() -> Module {
+    let yield_opcode = yield_opcode();
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+    let u32_type = Type::class(Class::U32);
+    let mut builder = FunctionBuilder::new(symbol, &[u32_type], u32_type);
+    let value = builder.parameter(0);
+    builder.instruction_push(yield_opcode, Type::VOID, [1, Value::NONE.0]);
+    let doubled = builder.binary(Opcode::AddWrap, u32_type, value, value);
+    builder.binary(Opcode::MulWrap, u32_type, doubled, value);
+    for site in [2, 2, 3] {
+        builder.instruction_push(yield_opcode, Type::VOID, [site, Value::NONE.0]);
+    }
+    builder.return_value(Some(doubled));
+    let straight = builder.finish();
+    let counted_symbol = symbols.add(SymbolKind::Function, b"unit.counted");
+    let mut builder = FunctionBuilder::new(counted_symbol, &[u32_type], u32_type);
+    let zero = builder.integer(Class::U32, 0);
+    let (one, trips) = (builder.integer(Class::U32, 1), builder.integer(Class::U32, COUNTED_TRIPS));
+    builder.jump(1, &[zero]);
+    builder.block_begin(&[u32_type]);
+    let index = builder.argument(0);
+    builder.instruction_push(yield_opcode, Type::VOID, [COUNTED_SITE, Value::NONE.0]);
+    let next = builder.binary(Opcode::AddWrap, u32_type, index, one);
+    let more = builder.compare(Opcode::CompareLt, next, trips);
+    builder.branch(more, (1, &[next]), (2, &[]));
+    builder.block_begin(&[]);
+    builder.return_value(Some(next));
+    Module { name: "unit".to_owned(), symbols, functions: vec![straight, builder.finish()], entry: None }
+}
+
+/// The body lines of the function `name` in a module's LLVM IR text.
+fn function_body<'text>(text: &'text str, name: &str) -> Vec<&'text str> {
+    let definition = format!("@{name}(");
+    let mut lines = text.lines().skip_while(|line| !(line.starts_with("define") && line.contains(&definition)));
+    assert!(lines.next().is_some(), "`{name}` is defined: {text}");
+    lines.take_while(|line| *line != "}").collect()
+}
+
+/// The calls in `body` that are not LLVM intrinsics: the module calls nothing else, so each is a `yield`, R-350.
+fn yield_calls(body: &[&str]) -> usize {
+    body.iter().filter(|line| line.contains("call ") && !line.contains("@llvm.")).count()
+}
+
+#[test]
+fn r350_yield_is_an_opaque_call_llvm_neither_removes_nor_duplicates() {
+    let module = Arc::new(yield_module());
+    assert_eq!(module_verify(&module), Ok(()), "the yields verify");
+    let debug = options_with_text();
+    let release = CodegenOptions { verify: true, text: true, ..CodegenOptions::release() };
+    for (mode, options, multiply_kept) in [("-O0", debug, true), ("-O2", release, false)] {
+        let mut results = modules_generate(&ThreadExecutor::new(1), vec![module.clone()], &options);
+        let object = results.remove(0).unwrap_or_else(|error| panic!("{mode}: the yields generate: {error}"));
+        let text = object.text.expect("text was asked");
+        let body = function_body(&text, "unit.f");
+        assert_eq!(yield_calls(&body), 4, "{mode}: one opaque call per yield, none removed or merged: {text}");
+        let multiply = body.iter().any(|line| line.contains(" mul "));
+        assert_eq!(multiply, multiply_kept, "{mode}: the unread `mul_wrap` stays only without optimization: {text}");
+        let counted = function_body(&text, "unit.counted");
+        assert_eq!(yield_calls(&counted), 1, "{mode}: the loop's yield is never duplicated by unrolling: {text}");
+    }
+}
+
+// ------------------------------------------------------------------------------------------- tail calls, R-390
+
+/// `unit.<name>(count: u64, steps: u64) -> u64`: `steps` when `count` is 0, else itself on `count - 1` and
+/// `steps + 1`, an ordinary `call` whose result it returns or, with `tail`, a `tail_call`.
+fn countdown_function(symbols: &mut Symbols, name: &str, tail: bool) -> IrFunction {
+    let symbol = symbols.add(SymbolKind::Function, format!("unit.{name}").as_bytes());
+    let u64_type = Type::class(Class::U64);
+    let mut builder = FunctionBuilder::new(symbol, &[u64_type, u64_type], u64_type);
+    let (count, steps) = (builder.parameter(0), builder.parameter(1));
+    let (zero, one) = (builder.integer(Class::U64, 0), builder.integer(Class::U64, 1));
+    let done = builder.compare(Opcode::CompareEq, count, zero);
+    builder.branch(done, (1, &[]), (2, &[]));
+    builder.block_begin(&[]);
+    builder.return_value(Some(steps));
+    builder.block_begin(&[]);
+    let rest = builder.binary(Opcode::SubWrap, u64_type, count, one);
+    let taken = builder.binary(Opcode::AddWrap, u64_type, steps, one);
+    if tail {
+        builder.tail_call(symbol, &[rest, taken]);
+    } else {
+        let result = builder.call(symbol, u64_type, &[rest, taken]);
+        builder.return_value(Some(result));
+    }
+    builder.finish()
+}
+
+/// The calls in `body` that are not LLVM intrinsics.
+fn nya_calls<'text>(body: &[&'text str]) -> Vec<&'text str> {
+    body.iter().copied().filter(|line| line.contains("call ") && !line.contains("@llvm.")).collect()
+}
+
+#[test]
+fn r390_ordinary_calls_carry_no_tail_marker_and_tail_calls_are_musttail() {
+    let mut symbols = Symbols::default();
+    let ordinary = countdown_function(&mut symbols, "ordinary", false);
+    let tailing = countdown_function(&mut symbols, "tailing", true);
+    let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions: vec![ordinary, tailing], entry: None });
+    assert_eq!(module_verify(&module), Ok(()), "the calls verify");
+    let release = CodegenOptions { verify: true, text: true, ..CodegenOptions::release() };
+    for (mode, options) in [("-O0", options_with_text()), ("-O2", release)] {
+        let mut results = modules_generate(&ThreadExecutor::new(1), vec![module.clone()], &options);
+        let object = results.remove(0).unwrap_or_else(|error| panic!("{mode}: the calls generate: {error}"));
+        let text = object.text.expect("text was asked");
+        let ordinary = function_body(&text, "unit.ordinary");
+        let calls = nya_calls(&ordinary);
+        assert_eq!(calls.len(), 1, "{mode}: the self call stays a call, no `tailcallelim` loop: {text}");
+        assert!(calls[0].contains("notail call "), "{mode}: an ordinary call is `notail`: {}", calls[0]);
+        let tailing = function_body(&text, "unit.tailing");
+        let calls = nya_calls(&tailing);
+        assert_eq!(calls.len(), 1, "{mode}: one call in the tail calling function: {text}");
+        assert!(calls[0].contains("musttail call "), "{mode}: a `tail_call` is `musttail`: {}", calls[0]);
+        let after = tailing.iter().position(|line| *line == calls[0]).and_then(|at| tailing.get(at + 1));
+        assert!(after.is_some_and(|line| line.trim_start().starts_with("ret ")), "{mode}: `ret` follows: {text}");
+        let musttails = text.lines().filter(|line| line.contains("musttail ")).count();
+        assert_eq!(musttails, 1, "{mode}: `musttail` marks the `tail_call` alone: {text}");
+    }
+}
+
+// --------------------------------------------------------------------------------------------- release, R-069
+
+/// A `for` over a `Range(u64)`, whose walk calls `std/core`'s `Range.next`, an instance under 64 IR instructions.
+const RANGE_SOURCE: &[u8] = b"scope ranges;
+
+const io := scope \"std/io\";
+
+const triangle := fn(count: u64) -> u64 {
+    let mut total: u64 = 0;
+    for index in 0..count {
+        total += index;
+    }
+    return total;
+};
+
+const main := fn() {
+    if triangle(100) == 4950 {
+        io.print_line(\"4950\");
+    } else {
+        io.print_line(\"wrong\");
+    }
+};
+";
+
+const ELF_SECTION_SYMBOLS: u32 = 2;
+const ELF_BINDING_WEAK: u8 = 2;
+
+/// Each symbol of an ELF64 little-endian file's `.symtab`: its name, whether it is defined and its binding.
+fn elf_symbols(bytes: &[u8]) -> Vec<(String, bool, u8)> {
+    let word = |at: usize, width: usize| -> usize {
+        let field = bytes.get(at..at + width).expect("the field lies in the file");
+        field.iter().rev().fold(0, |value, byte| (value << 8) | usize::from(*byte))
+    };
+    assert_eq!(bytes.get(..6), Some(&b"\x7fELF\x02\x01"[..]), "an ELF64 little-endian file");
+    let (sections, section_size, section_count) = (word(0x28, 8), word(0x3a, 2), word(0x3c, 2));
+    let mut symbols = Vec::new();
+    for index in 0..section_count {
+        let header = sections + index * section_size;
+        if word(header + 4, 4) != ELF_SECTION_SYMBOLS as usize {
+            continue;
+        }
+        let (start, size, entry_size) = (word(header + 0x18, 8), word(header + 0x20, 8), word(header + 0x38, 8));
+        let strings = word(sections + word(header + 0x28, 4) * section_size + 0x18, 8);
+        for symbol in (start..start + size).step_by(entry_size) {
+            let name_start = strings + word(symbol, 4);
+            let name_bytes = bytes.get(name_start..).expect("the name lies in the file");
+            let name_end = name_bytes.iter().position(|byte| *byte == 0).expect("a name ends in a zero byte");
+            let name = String::from_utf8_lossy(&name_bytes[..name_end]).into_owned();
+            symbols.push((name, word(symbol + 6, 2) != 0, bytes[symbol + 4] >> 4));
+        }
+    }
+    symbols
+}
+
+#[test]
+fn r069_release_inlines_range_next_and_emits_it_linkonce_odr() {
+    let platform = Platform::real();
+    let mut range_next = Vec::new();
+    for mode in ["debug", "release"] {
+        let executable = program_build(&format!("r069_ranges_{mode}"), RANGE_SOURCE, mode);
+        let output = executable_run(&executable, None);
+        assert_eq!((String::from_utf8_lossy(&output.stdout).into_owned(), output.code), ("4950\n".to_owned(), Some(0)));
+        let bytes = platform.files.read(&executable).expect("the executable reads");
+        let symbols = elf_symbols(&bytes);
+        assert!(
+            symbols.iter().any(|(name, defined, _)| name == "main" && *defined),
+            "{mode}: the symbol table is kept"
+        );
+        let instances: Vec<(String, bool, u8)> =
+            symbols.into_iter().filter(|(name, _, _)| name.contains("Range") && name.contains(".next")).collect();
+        range_next.push((mode, instances));
+    }
+    let (_, debug) = &range_next[0];
+    assert!(!debug.is_empty(), "debug: the `Range.next` instance is emitted into the caller's module");
+    for (name, defined, binding) in debug {
+        assert!(*defined && *binding == ELF_BINDING_WEAK, "debug: `{name}` is linkonce_odr, a weak definition");
+    }
+    let (_, release) = &range_next[1];
+    assert!(release.is_empty(), "release: `-O2` inlined every `Range.next` call, so no instance is left: {release:?}");
 }

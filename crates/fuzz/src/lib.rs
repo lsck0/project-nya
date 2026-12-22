@@ -1,11 +1,16 @@
 //! The program generator, its typed model, the differentials' processes, the mutator, the reducer, every fuzz
-//! target's body and the port probes' C twins.
+//! target's body, the port probes' C twins, the executors P3's differentials compare and the oracle of
+//! `engine/oracle/`.
 
 pub mod differential;
+#[cfg(feature = "backend")]
+pub mod executors;
 pub mod fuzz;
 #[cfg(feature = "backend")]
 pub mod generate_ir;
 pub mod model;
+#[cfg(feature = "backend")]
+pub mod oracle;
 pub mod port;
 pub mod reduce;
 pub mod targets;

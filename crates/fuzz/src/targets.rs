@@ -5,13 +5,17 @@
 use std::sync::Arc;
 
 #[cfg(feature = "backend")]
-use backend::codegen_llvm::{CodegenOptions, modules_generate};
+use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
+#[cfg(feature = "backend")]
+use backend::ir::VerifyError;
 #[cfg(feature = "backend")]
 use harness::jobs::ThreadExecutor;
 use harness::not_supported;
 #[cfg(feature = "backend")]
 use harness::sim::{Random, Seed};
 
+#[cfg(feature = "backend")]
+use crate::executors::LoweringBug;
 #[cfg(feature = "backend")]
 use crate::generate_ir::module_random;
 
@@ -40,6 +44,26 @@ pub fn language_item(_bytes: &[u8]) {
     not_supported("P0")
 }
 
+/// The program `executors::program_generated` makes from the input's seed, its first 8 bytes little endian and zero
+/// padded, terminates, and the interpreter and the LLVM `-O0` build give equal output
+/// and the same first trap, every float compared by its canonical encoding, NaN-producing and subnormal inputs
+/// included, R-042; the IR verifier runs after its lowering, R-347.
+#[cfg(feature = "backend")]
+pub fn interpret(_bytes: &[u8]) {
+    not_supported("P3")
+}
+
+/// A value graph the input describes and a copy with its allocations relabelled encode equally, R-289.
+pub fn canonical_encoding(_bytes: &[u8]) {
+    not_supported("P3")
+}
+
+/// A constant's value graph the input describes, with cycles, interior pointers, padding and every scalar, serializes
+/// into read-only data that loads back equal, byte-equal at 1 and 8 threads, R-290.
+pub fn serialize_constant(_bytes: &[u8]) {
+    not_supported("P3")
+}
+
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving
 /// one object. The input's first 8 bytes are the generator's seed, little endian and zero padded, the ninth its
 /// function count.
@@ -59,6 +83,34 @@ pub fn codegen(bytes: &[u8]) {
             panic!("code generation failed on generated IR: {error}");
         }
     }
+}
+
+/// What ended a run of the `interpret` target's differential.
+#[cfg(feature = "backend")]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum DifferentialFinding {
+    /// The IR verifier rejected the lowered IR, so no executor ran.
+    Verifier(VerifyError),
+    /// The executors ran and their results differ; what each gave.
+    Mismatch(String),
+}
+
+/// The `interpret` target's differential over one program: `source` checked and lowered, `planted` applied to the nya
+/// IR of its function `result`, the one the differential runs and no other, the IR verifier run over it, then
+/// `result`, taking nothing and returning a scalar, run by the interpreter and by LLVM's `-O0` and `-O2` code, the
+/// results compared by canonical encoding, R-042, R-347.
+#[cfg(feature = "backend")]
+pub fn interpret_source(_source: &[u8], _planted: Option<LoweringBug>) -> Result<(), DifferentialFinding> {
+    not_supported("P3")
+}
+
+/// The `codegen` target's path over a planted module: the module the input's seed generates, as `codegen` reads it,
+/// `planted` applied to its first function, `generated.f0`, then code generation with the IR verifier on, so a bug is
+/// `CodegenError::Invalid` before LLVM sees the module, R-347. `planted` is `TerminatorDropped`, the one bug every
+/// generated function has a site for.
+#[cfg(feature = "backend")]
+pub fn codegen_planted(_bytes: &[u8], _planted: LoweringBug) -> Result<(), CodegenError> {
+    not_supported("P3")
 }
 
 /// What `implicit_relations` found over the types and values one input generates: how many (from, to) pairs it related,

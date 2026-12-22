@@ -2607,9 +2607,10 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       compile error naming the kind and the compile time call stack, R-143. Every trap ends in the one function the
       program marks `@crash_handler`, with a default in `std`. `meta.TrapKind` is the one list of trap kinds: `assert`,
       `bounds`, `overflow`, `shift`, `division`, `tag`, `alias`, `predicate`, `limit`, `handle`, `hole`, `unreachable`,
-      `unimplemented`, R-216, `uninitialized`, R-277, `memory`, an AddressSanitizer finding routed into the capture,
-      R-188, `out_of_memory`, `stack`, a guard page hit, and `fault`, a hardware fault or a signal from C: segmentation,
-      bus error, illegal instruction, a memory tag mismatch or a Windows access violation, R-316. `checks = .off`,
+      `unimplemented`, R-216, `uninitialized`, R-277, `memory`, an AddressSanitizer or reference mode finding routed
+      into the capture, R-188, R-349, `out_of_memory`, `stack`, a guard page hit, and `fault`, a hardware fault or a
+      signal from C: segmentation, bus error, illegal instruction, a memory tag mismatch or a Windows access violation,
+      R-316. `checks = .off`,
       R-240, removes `assert`, `predicate` but a distinct type's, R-154, `alias`, `uninitialized`, whose loads then
       `freeze`, R-277, and `limit`; every build keeps `bounds`, `overflow`, `shift`, `division`, `tag`, `handle`,
       `hole`, `memory`, `stack`, `fault` and `out_of_memory`. `debug`, `test` and `fuzz` builds ignore `checks = .off`,

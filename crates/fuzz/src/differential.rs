@@ -30,6 +30,19 @@ pub fn object_build(
     Err("not supported yet: P1a".to_owned())
 }
 
+/// Evaluates the compile time constant `name` of the nya program at `source_path` on `platform` in the compile time
+/// interpreter for `target`, one `<arch>-<os>` pair of R-012, and returns its bytes as the constant serializer of
+/// R-070 lays them out for that target, padding zero; the program's diagnostics as text otherwise. The golden
+/// `type_info` test of P3 compares them with the host executable's own, PROJECT_SPEC, P3.
+pub fn constant_interpret(
+    _platform: &Platform,
+    _source_path: &Path,
+    _target: &str,
+    _name: &str,
+) -> Result<Vec<u8>, String> {
+    harness::not_supported("P3")
+}
+
 /// What one process did: its standard output, its exit code, `None` when a signal ended it, and its standard error.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Run {
@@ -74,11 +87,22 @@ pub fn process_run(platform: &Platform, program: &Path, arguments: &[String], di
 
 /// Builds and links `inputs`, C17 sources or objects, into the executable `output` with clang at `-O0`.
 pub fn clang_link(platform: &Platform, inputs: &[&Path], output: &Path, directory: &Path) -> Result<(), String> {
+    c_link(platform, Path::new("clang"), inputs, output, directory)
+}
+
+/// Builds and links `inputs`, C17 sources or objects, into the executable `output` with the C compiler `compiler` at
+/// `-O0`: clang, or the system `cc` the aggregate C ABI differential builds with until P8, PROJECT_SPEC, P3.
+pub fn c_link(
+    platform: &Platform,
+    compiler: &Path,
+    inputs: &[&Path],
+    output: &Path,
+    directory: &Path,
+) -> Result<(), String> {
     let mut words: Vec<String> = CLANG_FLAGS.iter().map(|flag| (*flag).to_owned()).collect();
     words.extend(inputs.iter().map(|path| path.to_string_lossy().into_owned()));
     words.extend(["-o".to_owned(), output.to_string_lossy().into_owned()]);
-    let clang = Path::new("clang");
-    process_run(platform, clang, &words, directory)?.succeeded(clang).map(|_| ())
+    process_run(platform, compiler, &words, directory)?.succeeded(compiler).map(|_| ())
 }
 
 /// Whether the clang on `PATH` is the LLVM release `benches/budgets.toml [tools]` pins, the version rule of R-346's

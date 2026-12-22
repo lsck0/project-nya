@@ -41,6 +41,12 @@ impl CodegenOptions {
     pub fn host() -> Self {
         Self { target: TargetOptions::host(), verify: cfg!(debug_assertions), text: false }
     }
+
+    /// The host's target at `-O2`, the `release` mode's options from P3, R-069; `text` is then the optimized module's
+    /// LLVM IR.
+    pub fn release() -> Self {
+        harness::not_supported("P3")
+    }
 }
 
 /// One module's object.
