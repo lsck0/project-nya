@@ -155,15 +155,30 @@ fn git_output(arguments: &[&str]) -> Option<String> {
 
 /// A dated Decisions entry the working tree adds over `HEAD` that names the test's function.
 fn decision_names(function: &str) -> bool {
-    let Some(diff) = git_output(&["diff", "HEAD", "--", PROJECT_SPEC_PATH]) else {
-        return false;
-    };
-    diff.lines().any(|line| {
-        let added = line.strip_prefix("+- ").unwrap_or_default();
-        added.len() > "YYYY-MM-DD".len()
-            && added.as_bytes()[..4].iter().all(u8::is_ascii_digit)
-            && added.contains(function)
-    })
+    git_output(&["diff", "HEAD", "--", PROJECT_SPEC_PATH])
+        .is_some_and(|diff| decisions_added(&diff).iter().any(|entry| entry.contains(function)))
+}
+
+/// The dated Decisions entries a diff adds, each its added line `- YYYY-MM-DD, ...` joined with the added lines
+/// indented under it, so an entry names a function on any of its lines.
+fn decisions_added(diff: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in diff.lines() {
+        let dated = line
+            .strip_prefix("+- ")
+            .filter(|added| added.len() > "YYYY-MM-DD".len() && added.as_bytes()[..4].iter().all(u8::is_ascii_digit));
+        if let Some(added) = dated {
+            entries.push(added.to_owned());
+            open = true;
+        } else if let (true, Some(continued), Some(entry)) = (open, line.strip_prefix("+  "), entries.last_mut()) {
+            entry.push(' ');
+            entry.push_str(continued.trim_start());
+        } else {
+            open = false;
+        }
+    }
+    entries
 }
 
 fn hash_check(tests: &[ListedTest]) -> Result<(), Failures> {
@@ -738,6 +753,20 @@ mod tests {
         assert_eq!(hash(format!("\u{feff}{body}")), plain);
         assert_eq!(hash(format!("#!/usr/bin/env run\n{body}")), plain);
         assert_eq!(hash(format!("\u{feff}#!/usr/bin/env run\n{body}")), plain);
+    }
+
+    #[test]
+    fn decisions_added_joins_each_dated_entry_with_its_lines() {
+        let diff = "@@ -1,2 +1,7 @@\n context\n+- 2026-12-22, the gates, by the designer: `first_test`,\n\
+                    +  `second_test` and\n+    `third_test`.\n+- not dated `fourth_test`\n+  `fifth_test`\n\
+                    - 2026-01-01, removed `sixth_test`\n+  `seventh_test`\n";
+        let entries = decisions_added(diff);
+        assert_eq!(entries, ["2026-12-22, the gates, by the designer: `first_test`, `second_test` and `third_test`."]);
+        for (function, named) in
+            [("second_test", true), ("third_test", true), ("fifth_test", false), ("seventh_test", false)]
+        {
+            assert_eq!(entries.iter().any(|entry| entry.contains(function)), named, "{function}");
+        }
     }
 
     #[test]
