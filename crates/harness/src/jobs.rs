@@ -1,10 +1,11 @@
 //! Every thread the compiler runs, COMPILER_SPEC, Parallelism: one `Executor` trait, `ThreadExecutor` on a persistent
 //! work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue.
 //!
-//! A job carries the context of the thread that spawned it: `context_hook_set` registers a `capture`, called on the
-//! spawning thread at each spawn, and an `install`, called on the thread that runs the job just before it runs, whose
-//! returned guard is dropped once the job has finished. Hooks run in registration order and their guards drop in
-//! reverse. The trace session reaches every worker this way.
+//! A job carries the context of the thread that spawned it: its `JobContext`, the trace session, entered on the
+//! thread that runs the job, and every context of a hook `context_hook_set` registers, a `capture` called on the
+//! spawning thread at each spawn and an `install` called on the running thread just before the job runs, whose
+//! returned guard is dropped once the job has finished. Hooks run in registration order after the `JobContext` is
+//! entered, and their guards drop in reverse, before it is left.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
@@ -120,23 +121,26 @@ impl Run {
 /// A job with the context of its spawn and the run it belongs to.
 struct Task {
     job: Job,
+    job_context: JobContext,
     context: Vec<Box<dyn Any + Send>>,
     run: Arc<Run>,
 }
 
 impl Task {
     fn new(job: Job, run: Arc<Run>) -> Self {
-        Self { job, context: context_capture(), run }
+        Self { job, job_context: JobContext::capture(), context: context_capture(), run }
     }
 
     /// Runs the job under its context, catching its panic into the run; true when it finished the run.
     fn execute(self, target: SpawnTarget) -> bool {
-        let Task { job, context, run } = self;
+        let Task { job, job_context, context, run } = self;
+        let job_context_guard = job_context.enter();
         let guard = context_install(context);
         let spawner = Spawner { target, run: run.clone() };
         let result = catch_unwind(AssertUnwindSafe(|| job(&spawner)));
         drop(spawner);
         drop(guard);
+        drop(job_context_guard);
         if let Err(payload) = result {
             run.panic_record(payload);
         }
@@ -172,6 +176,30 @@ pub trait Executor: Send + Sync {
     /// caught at the job and goes through the crash funnel; the other jobs run on.
     fn run(&self, root: Job);
     fn thread_count(&self) -> usize;
+}
+
+/// What a job carries from the thread that spawned it: the executor captures it at `spawn` and enters it on the
+/// thread running the job, so the job records into the spawner's trace session.
+#[derive(Clone)]
+pub struct JobContext {
+    trace: crate::trace::Inherited,
+}
+
+impl JobContext {
+    /// The calling thread's context: the trace session it records into.
+    pub fn capture() -> Self {
+        Self { trace: crate::trace::inherited_capture() }
+    }
+
+    /// Makes the calling thread run under this context until the guard drops.
+    pub fn enter(&self) -> JobContextGuard {
+        JobContextGuard { _trace: crate::trace::inherited_enter(&self.trace) }
+    }
+}
+
+/// Restores, when dropped, the context the thread ran under before `enter`.
+pub struct JobContextGuard {
+    _trace: crate::trace::InheritedGuard,
 }
 
 /// A job that panicked: the panic's message.

@@ -3521,3 +3521,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   `T`, as R-044 states; a narrowing or sign change such as `u64` to `s64` waits for `std/convert`, R-031. Reverses week
   4's "between the integer types" and its claim that a `u64` must reach an `s64` print, which hello does not need.
   Rejected: every integer pair as a checked exact `T.(x)` (a second conversion form beside `std/convert`).
+- 2026-12-22, trace levels and ring sizes, decided by the agent under the principles of COMPILER_SPEC, Tracing: a
+  session records spans at every `-compiler_log` level, since R-381's execution counts and `-compiler_trace` come from
+  them; log events record at or below the session's level, and counters at every level, as spans are, since
+  COMPILER_SPEC exports them in the trace and in `nya query compiler-stats` and R-378's checklist finds them in the
+  trace. Each thread's ring holds 2^20 events and 2^20 text bytes, overwriting its oldest, and a session records at most
+  256 threads, the range of an event's `u8` thread; the crash funnel writes the last 4096 events across the session's
+  threads, merged by time. Rejected: counters filtered by the log level (a `-compiler_log error` trace and its
+  compiler-stats would hold no counters), an unbounded ring (a long `nya watch` grows without end).

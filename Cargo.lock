@@ -74,6 +74,8 @@ version = "0.0.0"
 dependencies = [
  "crossbeam-deque",
  "getrandom",
+ "serde_json",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -119,6 +121,7 @@ dependencies = [
  "harness",
  "serde_json",
  "toml",
+ "xxhash-rust",
 ]
 
 [[package]]

@@ -16,6 +16,9 @@ P0, week 1: the skeleton.
 
 ## Spec gaps decided by the agent
 
+- 2026-12-22, trace levels and ring sizes: spans and counters at every level, rings of 2^20 events and bytes
+  per thread, at most 256 threads a session; PROJECT_SPEC, Decisions.
+
 ## Questions
 
 ## Last stop
