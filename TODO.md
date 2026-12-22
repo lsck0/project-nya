@@ -110,6 +110,10 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   files stating one name one error at both and `-format short`'s note lines, R-021, R-336; the harness column's
   `fuzz::model`, `fuzz::differential` and `parse_differential` surfaces; the `cli` target in the full tier with the
   executable's tests in `tests/cli/executable.rs`; PROJECT_SPEC, Decisions, Phases and File system structure.
+- 2026-12-22, the golden document gaps the specs decide: the vector shifts with the shifts at P5, where the errors the
+  requirements place stand, one cause one diagnostic, files and imports, statements and blocks, constants, types and
+  reflection, formatting, a variable's clause on its initializer, `std`'s implied functions, grants and the standard
+  streams, tests and the command; PROJECT_SPEC, Decisions and Phases.
 
 ## Questions
 
@@ -149,1429 +153,1412 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 - `./ci full` builds `nya-sim` in release, and no spec names a seeded run of it beyond `-replay <seed>`. Options: (a)
   the simulation tier's tests spawn it, each a replayable seed; (b) a `nya-sim -seeds <n>` run, a new public flag.
   Recommended: (a), no syntax added.
-- Golden document gaps, 2026-12-22: the fragments of `tests/golden/language.md` found 616 clauses the specs leave open,
-  listed below by LANGUAGE_SPEC section. Options for each: (a) the designer states the clause, the reading a case took
-  where it took one, and the case stands or is added; (b) the clause stays open, no case tests it, and a case that took
-  a reading leaves the field out so it is not compared. Recommendation: (a) for each, so the golden document fixes the
-  behaviour; meanwhile the cases stand as written, and a reading the designer rejects changes its case in the same
-  decision.
-  - Purpose and principles:
-    - locations: diagnostic codes other than N0001 are allocated in order of first use (R-145), so no other code is
-      fixed; each error location is the start of the token the case's sentence names (the misused name, the operator,
-      the call's callee, the declared name of a declaration-level error, the import's `scope` word), by R-143's rule
-      that errors point at the code the reader wrote; the spec does not fix the primary span's start for these, so a
-      runner may need to accept the span containing that token
-    - s01_scope_line_without_semicolon: skipped; PROJECT_SPEC says N0001 fires and the fix inserts `;`, but not whether
-      the location is the `scope` word or the end of the name
-    - s01_compile_time_trap_in_constant: skipped; a trap while a constant's initializer runs is a compile error naming
-      the kind and the compile time call stack (R-121, R-143), but its primary location (the constant, the call or the
-      trapping line) is not fixed
-    - s01_compile_time_literal_bad_digit: skipped for the same reason; a literal function that asserts fails the build,
-      location not fixed, and R-195 fixes the byte only for an error the function reports as a diagnostic
-    - s01_tag_check_rejects_empty_command: skipped; `Command.check` reports at `target.span`, and whether a
-      declaration's span starts at its tag line or its `const` is not fixed
-    - s01_named_argument_is_an_error: skipped; R-063 says there are no named arguments, but whether `heal(amount = 5)`
-      fails as a parse error at `=` or as an unknown name `amount` is not fixed
-    - s01_private_field_is_an_error: skipped; `private` is not a word, but whether the error lands on `private` or on
-      the following `weight` is not fixed
-    - s01_build_message_loop_reports_editor_file: skipped; R-260's handler reports at `file.span`, and where a file's
-      span starts (line 1 column 1, or its scope line) is not fixed
-    - s01_build_options_frozen_after_messages: skipped; R-260 makes changing a grant after the first `build.messages`
-      call an error, but not whether it lands at the `build.grant` call or at `build.messages`
-    - s01_build_message_order_observed: skipped; a handler is compile time code, and the spec names no way for it to
-      print, so R-260's message order is not observable in a golden case except through `out/gen` data whose `.nc`
-      rendering of a list is not fixed here
-    - s01_program_writes_its_own_control_form: rewritten over `repeat count {}` with a `u32` operand; an `unless
-      condition {}` form takes a `b8` operand, and whether R-138's "no `b8` parameter switching behaviour" check flags a
-      control form's condition is not fixed
-    - s01_single_file_target_none: skipped; R-008 says a single file builds for every target but `none`, without saying
-      whether `-target none` on one file is a usage error (exit 2) or a diagnostic (exit 1)
-    - s01_scope_make: skipped; R-243 says `meta.scope_make` takes compile time tuples of name and value but not the
-      name's type (String or a `meta` name)
-    - s01_struct_make and meta.soa: skipped; R-170 and R-252 name `meta.struct_make` and `meta.soa` without the field
-      list's form
-    - s01_build_grant: the build.nl case grants `std/terminal` on the assumption that `std/io`'s print reaches it; R-130
-      does not say whether `std/io` is itself pure or reaches a platform module, and a module no grant covers is pure,
-      so without a grant the case might fail
-    - s01_simulated_disk: `sim.platform(.{ seed = 7 })` assumes `files` and `faults` default to an empty disk and no
-      faults; R-224 lists them as options without stating defaults
-    - s01_fault_injection: skipped; with one fault entry of weight 1, the spec does not fix how often a weighted fault
-      fires, so no seeded outcome is derivable by hand
-    - s01_seeded_replay: skipped; "a seeded simulation run replays byte for byte" needs two runs compared, which one
-      golden case cannot state, and no draw value of `context.random` is fixed by the spec
-    - f-string formatting: cases print integers and Strings through `f"{...}"` assuming `Formattable` writes an integer
-      in plain decimal and a String as its text; R-281 does not spell the integer format out
-    - review rejected: adding `stderr:` to trap cases (s01_requires_violation_traps_at_run_time,
-      s01_named_return_violated_traps): R-121 fixes only the first stderr line, and the handler then prints the report
-      and the stack of R-242, one frame a line, whose frames and columns the spec does not fix, so any stderr section
-      would compare text the spec leaves open; the section stays out, pending the orchestrator adopting the
-      omitted-means-not-compared convention above
-    - review rejected: adding `stderr:` to main-error cases (s01_main_error_exits_with_payload_exit_code,
-      s01_main_error_without_payload_exits_one, s01_realistic_command_line_adder_bad_number): R-242 prints an error
-      trace for an error leaving main without fixing its text, so stderr is not derivable; same convention applies
-    - review rejected: adding stdout and stderr to `nya test` and `nya build` command cases: the spec fixes their exit
-      codes (R-337) but not their human output, so those sections stay out under the same convention
-  - Modules, scopes and packages:
-    - R-021/R-306/R-086/R-229/R-240: the spec does not fix the primary span of loader, import and scope-argument errors;
-      cases here put it at the import's path literal or `scope` expression, at a .ni file's line 1 for a .ni beside an
-      .nl, and at the later binding for a name bound twice, which the runner should confirm.
-    - R-021: two files of one directory stating one name: the file whose stated name differs from its file name also
-      meets R-238's std/check error, and whether that second diagnostic appears beside the duplicate error is not fixed,
-      so the case is skipped.
-    - R-306: a file name holding `.` or `-` (`level.1.nl`, `my-lib.nl`) is allowed, but its stated name would be
-      `level.1` or `my-lib`, which R-122 identifiers cannot spell; how such a file's scope line reads is not fixed, so
-      no case uses one.
-    - R-306: whether a reserved name with an extension such as `con.backup.nl`, a reserved directory name, or a C source
-      differing from another only in case is refused at load, and where, is not fixed for files no import reaches;
-      skipped.
-    - R-306: whether the loader refuses a rule-breaking file that no import reaches is not stated; every R-306 case
-      imports the file.
-    - R-238: whether `scope "pool"` without a `(.{ })` call is an error or the default instance for a file with
-      parameters is not stated; skipped.
-    - R-238: whether `meta.declarations(s)` counts unexported declarations and the scope's own import constants is not
-      stated; the cases use scopes holding only `pub` functions.
-    - R-238: a `///` doc comment above the scope line is neither listed as allowed nor named as an error; skipped.
-    - R-133 vs R-028: `@opaque` exports a struct's name and not its layout, while R-028 makes every field readable
-      wherever the struct is; whether field access to an `@opaque` struct from another module is an error is not
-      settled; skipped.
-    - R-024: a real cycle across files (a constant in one file needing itself through another) is an error naming each
-      declaration, but which declaration carries the primary span is not fixed; skipped.
-    - R-124: whether one unused name of a scope pattern, `const .{ print_line, print_fields } := scope "std/io";` with
-      `print_fields` unused, is an unused import is not stated; skipped.
-    - R-025, R-065: no command or `meta` call in the spec prints a function's stable symbol text in a fixed form (`nya
-      query symbols` uses R-336's forms, whose human layout is not fixed), so the symbol strings themselves have no
-      golden case; only overload coexistence is covered.
-    - R-286, R-291, R-292: the case format has no simulated git remote, submodule state or offline switch, so fetching,
-      pinning, `@` resolution, diamond `@` conflicts, renamed upstreams and refused checkouts have no case here.
-    - R-293: the edition statement's form is a dated decision at P11 not yet made; no case.
-    - R-286: an SSH remote is an error, but no import text the spec gives reaches an SSH remote without git
-      configuration (`url.<base>.insteadOf` or a `.gitmodules` URL), which the case format cannot state; skipped.
-    - R-291: a package's import without `@` is an error, but a package exists only as a submodule checkout under the
-      root's `vendor/` with a recorded commit, which the case format cannot state; skipped.
-    - R-124: an import used only for a shape default has no case; the spec gives no example of a shape default declared
-      in one scope and applied in another.
-    - R-269: whether a library group is named in `@precedence` through the importer's binding (`groups.combine`) or the
-      declaring scope's stated name is not fully fixed; the precedence-group case binds the scope under its stated name
-      so both readings agree.
-    - R-124: an import whose only use is the precedence group an operator joins, with the group not named through the
-      import, has no case: the spec gives no way to join an imported group other than naming it, which is an ordinary
-      use.
-    - R-086: whether a `.ni` constant with a value (`pub const BODIES_MAX: u32 = 64;`) is an error is unclear: R-086
-      says a declaration has a type and no value, yet lists constants and enums among what a `.ni` holds and its own
-      example declares `pub const Body := struct { ... };`; skipped.
-    - R-238: `meta.module().name`'s type is not fixed, so the `meta.module()` case only checks the call and prints
-      nothing.
-  - Declarations and blocks:
-    - Locations of parse errors are not fixed by the spec; a missing `;` is placed at the insertion point right after
-      the last token of the statement or declaration (where the certain fix of R-141 inserts it), and a statement-level
-      error (continue on a block, break with a value on a loop, break out of a function) at the statement's first token.
-      A runner may need to relax these columns.
-    - R-027: whether a `;` after a statement that ends in a block (`loop { ... };`, `if c { ... };`) is accepted as an
-      empty statement or is an error is not stated; no case.
-    - R-027: `with` is in the list of forms that end in a block, but every `with` example in the spec needs an arena or
-      simulated effect table whose construction the spec does not name in full; no case.
-    - R-221: what `xs [i]` (a space before an index) reports is not stated, only that it opens a capture list; the error
-      and its location are unknown, no case.
-    - R-066: capturing a read-only `let` local as `mut` (`[mut x]` over `let x`) is not stated as an error in the
-      section; no case.
-    - R-066: whether an empty capture list `[] { ... }` is allowed (a block seeing only constants) is not stated; no
-      case.
-    - R-066: whether `break name;` inside a capture block may leave an enclosing labelled block is not stated (the text
-      names only the enclosing function and loop); no case.
-    - R-066: the move of a capture block into a named function is a language server action whose request and edit format
-      this section does not fix; no case.
-    - R-284: a labelled block used as a value whose body ends in a statement (`block:b { break b 1; }`) is not stated as
-      accepted or rejected; no case.
-    - R-284: a function returning a value whose body ends in a `loop` with no `break` (noreturn) is not stated to need
-      no `return`: R-050 exempts only a body ended by a noreturn call; no case.
-    - R-284: the core `loop`'s own label syntax is not shown, so "with a value on a loop" is covered only through `for`
-      labels and loop variables.
-    - R-241: the value of an `asm` block with no `out` operand, and whether the operand list may be left out when empty,
-      are not stated; the statement case uses a `clobber`-only list and never uses the block as a value.
-    - R-154: the location of the compile error for a literal failing a distinct predicate is not fixed; the case places
-      it at the literal.
-    - R-281: whether an f-string hole balances braces (a `.{ ... }` inside `{...}`) is not stated; no case puts a brace
-      inside a hole.
-  - Values and types:
-    - Trap sites: R-121 fixes the line `trap: <kind> at path:line:column` but not which column of the trapping
-      expression it names; these cases take the operator token of a binary operator or compound assignment, the `[` of
-      an index and the first character of the callee path of a call, and the alias check's site as the call's callee.
-    - Diagnostic columns: where the spec does not say which token an error points at, these cases take the offending
-      operator, the value or argument that does not convert, the type name, the field or swizzle name, the `&` of an
-      address-of, the `switch` keyword of an incomplete switch, the pattern of an unreachable arm and the start of the
-      place of a refused assignment.
-    - R-041: the diagnostic columns take the argument `Header` of `meta.size_of` and the `[` of the index, as the trap
-      sites do; the spec fixes neither.
-    - R-116 and R-045: the designer answered that shifts move to P5 (a generic `$U: Unsigned` count), but the spec's
-      Phases table does not record it yet; the vector shift cases stay at P3 until it does, then move to P5.
-    - R-032: `math.sum_wrap(values)` names neither the parameter type (slice or array, of which elements) nor the result
-      type (the element type or a wider one), so its result for a given input is not derivable; no case.
-    - R-032 and R-042: the shader exception (wrapping integers, GPU float precision) needs a shader entry, R-095,
-      outside this section; no case.
-    - R-239: `bits.BitSlice` and `bits.ones(column)` are named but the spec does not say how a `BitSlice` is made from a
-      `b1` array or a struct-of-arrays column, so `bits.ones` has no case; the struct-of-arrays bit column, R-170,
-      likewise.
-    - R-239: the packing integer of a struct with fewer than 32 `b1` fields, `Tile` of three `b1` and a `u8`, is not
-      fixed, so only the 32-switch struct's 4 bytes is asserted.
-    - R-045 and R-110: R-110 attaches all six comparison operators to every float vector, while R-045 says only `==` and
-      `!=` compare whole vectors and a lane-wise comparison is a named call; what `a < b` over two `f32x4` is (an error,
-      one `b8`, or a `b8x4`) is unclear, so no case.
-    - R-045: no `meta` call for a type's alignment is named, so the alignment clauses (`f32x8` aligned 32, `f32x3x3`
-      aligned 16) have no case.
-    - R-042: `math.close`'s third argument is shown only with both fields set; whether it may be left out or written
-      `.{}` to take the defaults is not said, so the default tolerances are exercised through `~=` only.
-    - R-042: `math.mul_add_fast` is outside the seed guarantee and has no fixed result; the `wasm64-web` relaxed SIMD
-      and C-call control register clauses are not observable from a program's output.
-    - R-214: `meta.clone_deep(value, memory)` needs an arena, whose creation this section does not give; no case.
-    - R-327: an access outside a pointer's provenance is illegal behaviour with no fixed outcome outside the sanitizer
-      modes, so no run case exercises it; two zero-sized values sharing an address is unspecified per run.
-    - R-087: the alias-scope metadata and the absence of `noalias` are properties of the emitted LLVM, not of program
-      output; no golden case.
-    - R-046: the coverage check's fixed budget of matrix rows has no number in the spec, so no case builds a `switch`
-      past it or fixes the text naming the budget.
-    - R-212: the column of the `..` in a scope pattern is taken at the `..` itself, as the spec names no token for that
-      error.
-    - Phases: cases using `assert` are at P7, since the Decisions entry on P1a's part of R-121 leaves `assert` with the
-      rows naming R-121 later; the R-327 `meta.same` and `meta.address_order` error cases stay at P3 with R-327, which
-      names them, though R-247 places the `meta` primitives at P5.
-    - R-212: whether a trailing comma may end a multi-line `.{ ... }` literal is not said, so the cases write none.
-  - The core written as library:
-    - stderr of a main returning an error is not fixed by the spec, and a trap's first line `trap: <kind> at
-      path:line:column` (R-121, the byte column of the operator whose check failed) is followed by a stack trace, R-242,
-      whose text is not fixed; those cases leave out the `stderr:` header, meaning stderr is not compared. If the runner
-      can compare a stderr prefix, s05_result_parse_overflow_traps's first line is `trap: overflow at main.nl:21:28`,
-      the `+` of `total * 10 + digit` (429496729 * 10 fits in u32, adding 6 overflows).
-    - nya test and nya bench output formats are not fixed; those command cases leave out `stdout:` and `stderr:` and
-      compare the exit status only (R-337: 0 passed, 1 failed test).
-    - Diagnostic columns: the spec rarely fixes a diagnostic's location; error cases anchor at the construct the
-      requirement names (the `?` or `!` operator, the `_`, the declared name, the attachment, the `switch`, the `or`
-      default, the reserved word, the discarded call); the runner should confirm this convention.
-    - R-035 `T ! E` does not exist: the location and form of the parse error are not fixed (at the `!` or at the
-      following `union`); case skipped.
-    - R-236 a `for` over `'a'..'e'` (exclusive char range, no walk) and indexing with a non-Integer range are errors,
-      but where the error stands (the `for`, the range, the index) is not fixed; cases skipped.
-    - R-236 `random.within(4..=12)`: whether `within` is a free function of std/random using the context generator or a
-      `Generator` method is not stated; case skipped.
-    - R-236 a generic `from_residual` in `$R` "that states what R must be": the form of that statement (a `requires`
-      clause over `R`) is not shown; case skipped.
-    - R-253 an inferred union with one variant name under two payload types is an error naming both, but its location
-      (the `_`, the second return) is not fixed; case skipped.
-    - R-253 `Result(T, _)` on a call cycle is an error offering the inferred union, but a recursive function also draws
-      R-144's warning at a location not fixed; case skipped.
-    - R-253 "A switch over an error union names every variant": whether a `case _` arm is refused there, beyond the
-      coverage check, is not stated; only the missing-arm error is cased.
-    - R-253 `_` in a generic type argument (for example `Option(Result(u32, _))`) is an error, but the spec shows no
-      generic form beyond the function value and field types, and a let bound only to exercise it may draw an
-      unused-binding warning whose presence is not fixed; cased for a field and a function value only.
-    - R-253 tag numbering in sorted name order has no observable output fixed by the spec (meta.variant gives the name
-      enum, not the tag number); not cased beyond structural equality.
-    - R-034 `nya fix` rewriting `if let .some(v) := x { v } else { d }` to `x.or(d)`: what `nya fix` prints and whether
-      a check reports the pattern first is not fixed; case skipped.
-    - R-034 the std/check warning on a non-constant `or` default: the case assumes `nya check` runs std's registered
-      checks by default and that a call with a run-time argument counts as not constant.
-    - R-036 a compile-time `!` failure "fails the build with its trace": the trace text is not fixed, so the case lists
-      the error at the `!` only.
-    - R-036 Propagating and the trace ring recording each `!` (R-242, P10): the printed trace format is not fixed; not
-      cased.
-    - R-259 measuring-build call sites, fuzz edge counters and comparison operands, DWARF and jitdump, race
-      instrumentation, the floating point control register assert after `@c_import` calls, AddressSanitizer and
-      `testing.boundary` have no output the spec fixes for a golden case; only `#test`, `#bench` and `keep` are cased.
-    - R-400 is a table of where each feature lives; only its observable consequences (prelude names without import,
-      prelude shadowing, a program's own operator) are cased.
-    - R-281 a string literal inside an f-string hole (`f"{f("x")}"`) may end the prefixed literal token; cases bind such
-      values to locals first.
-  - Structs, shapes and distinct types:
-    - R-033: the reviewer's free-operator case used `3 * Sale.(10)`; an untyped literal converts into `Sale` and meets
-      `Sale`'s inherited `(_ * _)`, so the case uses a typed `s64` operand instead.
-    - Diagnostic columns: the spec fixes no column for any of this section's errors; every case places the error at the
-      first byte of the expression, call or `let` the rule names, or at the declared name for a declaration error. A
-      runner whose convention differs must rewrite the columns, not the cases.
-    - R-033, R-044, R-154: a run time conversion into a predicated distinct that fails traps with kind `predicate`, but
-      the spec fixes neither the column of `trap: predicate at path:line:column` nor whether the site is `T.(` or its
-      operand, so no trap case is written.
-    - R-223: whether `Ordered.total(f32)`'s `<` is the inherited IEEE `f32.(_ < _)` or `Ordered`'s default from the
-      total `compare` is not stated (a member's own attachment wins, and the inherited operator is an attachment), so
-      `-0.0 < 0.0` and NaN ordering under `Ordered.total(f32)` are not tested; and whether `std/core`'s module counts as
-      the declaring module for converting a run time `f32` into it is not stated.
-    - R-223: a bodiless attachment whose type does not mention `Self` is a forward declaration, R-256, but the spec
-      shows no form defining it later on a struct, so the requirement-versus-forward-declaration split has no case.
-    - R-223: "the shapes in the subject's declaring scope tried before those in the caller's" gives no example of two
-      shapes at different steps defaulting one name outside `std/types`, so the step order has no case beyond the
-      one-step ambiguity.
-    - R-223: the requirement generic in `$R`, `from_residual: fn(residual: $R) -> Self`, met by overloads together,
-      needs `!` and `?` residual typing from other sections; no case written.
-    - R-223: the text of `nya check`'s listing of types meeting two shapes defaulting one name is not fixed, so no
-      command case.
-    - R-237: whether attaching `(_ == _)` without a `hash` or `@not(Hashable)` is itself an error, or only drops
-      `Hashable`, is not stated; an error case passing such a type to `requires T: Hashable` would list one diagnostic
-      or two depending on it, so it is not written (reviewer's request rejected for this reason).
-    - R-375: `requires M: types.Functor` names an imported shape through its scope; the spec shows no `requires` clause
-      naming a shape of another scope, only `types.Sum(u32)` naming a type, so s06_constructor_shape_result_map assumes
-      the same member access.
-    - R-209: the debug form of a `b8` field and whether `Type` in `Type.{ ... }` is qualified by its scope are not
-      stated; the Formattable cases use only integer and enum fields and the bare name.
-    - R-045, R-199: whether untyped literals type an `f16x4`, which has no arithmetic, is not stated, so only the `b8`
-      vector is tested against `Addable`.
-    - R-237: the signature of a program shape's attached compile time `induced` function is not given, so no
-      program-induced shape case; `Defaultable`'s `default` call form is not given either.
-    - R-237: induced `hash` walking parts rather than bytes is not observable through any named `std` call in this
-      section, so no case.
-    - R-373: a member parameter marked `$` where the requirement's is plain errors "at that use" in run time code, but
-      whether the use is the generic body's call or the caller's call is unclear, so no case.
-    - R-373: whether passing a generic function to a plain function-typed parameter is an error or instantiates from the
-      parameter's function type, R-186, is unclear; only the `$` case is written.
-    - R-373: the missing-attachment message is given in the spec's own backticked form; whether the backticks are part
-      of the emitted text is not stated, and the error's column is not fixed.
-    - R-373: whether `Option.map` is an attachment `std/core` makes or `Monad`'s default reached through an import of
-      `std/types` is unclear ("calls the attachment as a method" against "takes `map` from it"), and an import used for
-      nothing is an error, R-124, so the `maybe_port.map` case is not written.
-    - R-374: `$A` binding the first parameter of kind `type` and `$M` never binding a function returning a type have no
-      observable case without further unification rules.
-    - R-234: `parse_prefix`'s signature and result are not given; `radix = .auto` reading `0x` prefixes is implied but
-      not stated, so only `underscores = true` is tested; whether `s32.parse` accepts a leading `+` is not stated.
-    - R-234: the round trip property `std/check` tests, and `std/serde` reading a foreign type through a wrapping
-      distinct, need P8 libraries whose calls this section does not name.
-  - The requires clause:
-    - The site printed by the default handler's `trap: predicate at path:line:column` for a failed entry (the entry, the
-      call, or the function for a return entry) is not fixed, so every trapping run case leaves its stderr section out.
-    - Whether a variable's clause is checked on its initializer is not stated (only "after every assignment"); no case
-      starts a clause variable outside its clause.
-    - Whether a write through a `*mut` inside the callee is checked at the end of that statement or only when the call
-      returns is not fixed; no case restores the clause inside a callee before it returns, except where a pointer store
-      traps either way.
-    - The context-write purity cases are phased P7 by R-138 (the check every build runs); context itself, R-200 but its
-      per-thread split, lands at P5, not P9.
-    - `sim.run`'s report of a stored-pointer write is covered only by its `failures` count: the failure's message, seed
-      and step are not fixed, and whether a run goes on after its first failure is not stated, so no case counts
-      failures exactly.
-    - The rejection budget of property tests and the 50 percent failure rule belong to R-166; no case here relies on the
-      reject share.
-    - The location of a compile-time clause failure (literal, instantiation, import, or call) and of the clause syntax
-      errors is not fixed by the section; cases place it at the construct the reader wrote: the literal, the type
-      instantiation, the `scope` import expression, the callee name, the offending `or`, `&mut`, entry or name.
-    - The site of the failure for a constant struct that breaks its clause is taken as its `.{` literal.
-  - Sharing between threads:
-    - R-333 "deadlock" finding when every thread is blocked with no pending timer: whether it occurs depends on the
-      seeded schedule (a lock-order inversion deadlocks only under some interleavings), so no case fixes its exit; nor
-      does the spec say which stream the finding and its thread stacks print to.
-    - R-333 compare_exchange and compare_exchange_weak: argument order, how the optional failure ordering is passed and
-      the result type are not stated, so the default failure ordering and the seeded spurious failures have no case.
-    - R-333 Atomic(T) over std/mmio memory is a compile error: std/mmio's API for obtaining device memory is not named
-      in the spec, so no error case can be written without inventing it.
-    - R-333 atomic.fence(.relaxed) and loads with .release or stores with .acquire: the spec does not say whether these
-      are compile errors, so they are left out.
-    - R-202/R-333 add, subtract, exchange and the bitwise operations: whether they return the previous value is not
-      stated; the cases use them as statements only.
-    - R-202 overflow of Atomic add or subtract (wrap or trap) is not stated, so the cases stay inside each type's range.
-    - R-235 slice.split_at_mut with an index past the count: the result (trap kind or other) is not stated.
-    - R-235/R-318 a second destroy of a Mutex (through a copy): the spec says destroy is called once but does not say
-      whether a double destroy is a reported finding for resources (R-188 names double free for allocations).
-    - R-297/R-337 the text of a race, leak or no-progress finding and the stream it goes to are not fixed, so command
-      cases compare only the exit code (1 for a failed test, 0 for a pass).
-    - R-278 the message of the let mut error is fixed only for "a write through a let array"; whether passing to a
-      Slice(*mut T) parameter reports that same text is not explicit, so the diagnostic carries no message.
-    - R-235 names the channel of std/thread among the @synchronizes types, but the spec names no channel API
-      (constructor, send, receive), so channel sharing has no case.
-    - R-250 thread.start's signature is not given, so the "takes Sendable values only" compile error has no case here.
-  - Inline assembly:
-    - inout: the requirement names `inout` but writes no example of its form (`inout name: T = reg`, or a local bound in
-      place?), so no case uses it.
-    - empty operand list: whether a block with no operands writes `[]` or leaves the list out, as R-221 does for
-      functions, is not stated, so every case has at least one operand.
-    - x86_64 operand syntax in the text: whether `x86_64` text is Intel or AT&T syntax is not stated, so x86_64 cases
-      use only operand-free instructions (rdtsc, rdtscp, rdpmc, mfence).
-    - diagnostic location: the spec fixes no code and no span for an assembler error; cases assume the primary span
-      starts at the opening quote of the text for a mnemonic or in-text register error, at the register token for an
-      operand's register, and at `.wasm64` for an `asm(.wasm64)` block.
-    - asm(.wasm64) scope: R-241 says `asm(.wasm64)` is an error and R-285 says it is an error "on this target",
-      wasm64-web; whether it is also an error when checking for a host target is not stated, so both wasm64 cases build
-      with `-target wasm64-web` only, where both readings give the one error at `.wasm64`, and no host-target case is
-      written.
-    - @naked: whether a `@naked` function whose one block names another architecture than the target's is checked and
-      left out or an error is not stated, so no `@naked` case (R-180) is written here.
-    - no call cost: "every build emits the block as LLVM inline assembly ... so it costs no call" fixes no observable
-      artifact or dump format, so no build case checks it.
-    - same register in and out: whether an `in` and an `out` operand may name the same register without `inout` is not
-      stated, so cases keep them on distinct registers.
-    - riscv64 extensions: only `.v` is named; other extension names (`.zbb`) are not, so no other extension case is
-      written.
-  - Names and declarations:
-    - Diagnostic primary spans: the spec fixes no column for these errors; every case puts it at the first byte of the
-      name or token at fault (the second or inner binding for shadowing, the forward declaration's name, the
-      definition's name for an unmatched overload, the first non-ASCII byte, the `/` of `/*`), which the runner should
-      confirm against R-140's primary span once diagnostics land.
-    - R-210: whether a name breaking the case convention (a type in snake_case, a function in PascalCase) is a compile
-      error, a std/check warning or nothing is not stated, so no negative case is written.
-    - R-210: whether a `let` at a function body's top level may shadow a parameter (the parameters' block versus the
-      body's block) is not stated; only inner blocks are covered.
-    - R-210: whether a parameter of a function declared in a body may reuse the name of an enclosing body's local (the
-      function never sees it) is not stated.
-    - R-210: the positive case of `const _` needs a tag type with `#tag.Key` fields, which this section does not define;
-      only the untagged error is covered.
-    - R-256: whether an import line, `const io := scope "std/io";`, counts as the first definition after which a forward
-      declaration is an error is not stated; every case puts the header block above the imports.
-    - R-256: a definition whose type differs from its header line may report one error (the unmatched definition naming
-      the closest) or two (that and the header line without a definition); R-142 suggests one but the spec does not say
-      which, so the case is skipped.
-    - R-256: a default written in a forward declaration's function type is implied an error by "a function type has
-      none", but whether it is a parse error or a type error and where it points is not stated, so the case is skipped.
-    - R-256: a header line for a `pub` definition: whether the header line must carry `pub` too is not stated, so no
-      case covers exported definitions in a header block.
-    - R-256: `requires` and `limit` on header lines, and a shape requirement's `requires` clause weakened by a member,
-      need syntax for a clause on a bodiless declaration the section does not show, so they are skipped.
-    - R-256: `const main: fn() -> Result(void, error.Error);` from the section needs a return form for `.ok` of
-      `Result(void, E)` not shown here, so main's header uses `fn()`.
-    - R-210: whether a `let mut` initialized from an untyped `const`, `let mut position := START;` with `const START :=
-      5;`, counts as initialized only from untyped literals is not stated, so the case is skipped.
-    - R-210: a body `const` initialized from a run-time local (`let count: u32 = 3; const COPY: u32 = count;`) breaks
-      "always evaluated at compile time", but the spec states neither that this is a compile error nor where its span
-      points, so no error case is written.
-    - R-122: the non-ASCII identifier case necessarily holds non-ASCII bytes in its source block; its prose stays ASCII.
-    - R-122: whether `//!` standing anywhere but above the scope line is an error is not stated.
-    - R-256, R-086: "the declaration form stands in a `.ni` file" has no case: the spec never says how an importer
-      reaches a `.ni` (R-021 and R-026 resolve `scope "..."` to a `.nl` only), and where a value-less `const name:
-      Type;` constant of a `.ni` gets its value is not stated, so no complete program can be written without guessing.
-  - Functions:
-    - R-258/R-209/R-281: PROJECT_SPEC's Phases table closes R-209 (the `io.print_line` macro) and R-281 (f-strings) at
-      P5, but P2 closes R-258 "but `f"..."`" and only R-258 (rest) at P6 adds `f"..."` to the prelude, so the Plan
-      contradicts itself on when `f"..."` is usable; cases using `f"..."` are set to P6, the later reading.
-    - R-063: `meta.caller()` as an implicit conversion's wrap site, R-120, and the `!` where such a conversion serves
-      its early return, need a conversion function with a site default whose declaration form this section does not
-      give, and inside a macro's expansion need a macro, R-255, written in another section; neither has a case. The
-      operator-symbol clause is cased through `(_ + _)` and a program's own `(_!)`.
-    - R-390: an `@interrupt` callee needs a `@naked` function with an `asm` body, R-180, whose syntax this section does
-      not give; no case.
-    - R-140/R-143: further span placements these cases assume: a branch used as a value that ends in `;`, the `;`; a
-      capture in a constant's literal, the captured name; a `?` or `!` inside a deferred statement, the operator.
-    - R-121/R-164: only the default handler's first stderr line of a trap, `trap: <kind> at path:line:column`, is fixed;
-      the locals of R-164 and the stack of R-242 that may follow have no fixed text, so trap cases list that one line
-      and the runner should compare a trap's first stderr line only.
-    - R-067/R-054: the site a `limit` trap reports (the entry, the call or the back edge) is not fixed, so the trap at
-      the N+1th back edge, the second call under `limit calls 1` and a `limit depth` overflow have no case.
-    - R-140/R-143: the primary span is not fixed for several diagnostics; these cases place it at: a missing return, the
-      body's closing brace; a bare value ending a body, the value; `else 2`, the operand; two `const _` with equal keys,
-      the second declaration's `const`; a non-trailing default, the parameter's name; a `tail` that cannot take the
-      frame, the word `tail`; a missing case, the `switch`; the recursion warning, the recursive call; a `while` or
-      `loop` without a limit, its first word.
-    - R-216: `todo` standing for "a whole function body" shows no syntax (`fn(...) -> T todo;` or a body block), so only
-      `return todo;` and branch-value holes are cased.
-    - R-216/R-340: the human output of `nya query holes` (ids, types, names in scope, tests) and its JSON field names
-      are not fixed, so no case lists holes or shows that `unimplemented` is left out of the list.
-    - R-054/R-390: the text of the maximum stack depth `nya build` prints per thread entry is not fixed, so no case
-      compares it, and no case compares a successful `nya build -mode release` whose stdout would hold it.
-    - R-390: whether slicing a `Slice` parameter, `values[1..]`, counts as slicing a parameter of the caller is unclear,
-      since the slice's elements are not in the frame; no case uses it.
-    - R-054/R-067: whether a cycle of two functions without a clause warns once per function or once per cycle is not
-      fixed; no mutual recursion warning case.
-    - R-067/R-311: no program form is given for nesting a type constructor's instantiations past the default depth of
-      64; no case.
-    - R-050: whether a body ending in a `loop` without `break`, of type `noreturn` but not a call, needs a `return` is
-      not stated; no case.
-    - R-219: whether a field initializer in a struct literal, `.{ keep = fn(value) value > 3 }`, counts as "the right
-      side of `=`" is unclear, so that position has no case; the misplaced-position error is cased at the operand of
-      `>>-`. The cases place its primary span at the literal's `fn`.
-    - R-064: how a tag "attaches `label`" for traces and crashes is not shown; no case.
-    - R-060: no size-of reflection name is given in this section, so `noreturn`'s size 0 and an empty `Slice(*noreturn)`
-      have no case.
-    - R-216/R-337: `nya fix` refusing a program with holes is cased with exit 1, R-337's code for a wrong program; the
-      refusal's message is not fixed.
-  - Arrays, slices and loops:
-    - Trap site of a check inside `std`: the bounds check is `meta.trap(.bounds, ...)` inside `std/core`'s `(_[_])`, and
-      R-121 says the line names "the operator whose check failed" without saying whether that is the user's index
-      expression or the `meta.trap` call in `std/core`; the bounds cases encode the user's `[` column, the limit cases
-      the column of `while` (the `limit` clause's check belongs to the template, and which token it reports is not fixed
-      either). Trap cases print nothing before the trap, since the spec does not say whether buffered standard output is
-      flushed when a trap ends the process.
-    - Error locations are the start of the offending expression or token (the place written, the literal, the range
-      expression, the name after break/continue); no section fixes the column a diagnostic points at, and no diagnostic
-      code is fixed, so only `error` and the location are listed; only R-278's "`values` must be `let mut`" text is
-      given.
-    - R-277 uninitialized storage (kind `uninitialized`, the interpreter's mask naming the read, `freeze` under checks
-      off): a user struct may declare a `meta.storage` field, but the spec gives no way to build a value of it with a
-      slot left unwritten: a struct literal must give every field without a default, `meta.storage` states no default,
-      `meta.storage_literal` and `Array`'s `.{}` hook write every slot, and no `let` without an initializer is stated;
-      so `meta.element(meta.storage_start(&x.items), 0)` before a write has no `x` to read, and no case.
-    - R-277 `DynamicArray` capturing `context.allocator` at first growth while a push runs under another allocator: the
-      syntax for running code under a different `context.allocator` is in another section and not used here;
-      `.create(memory)` needs an arena value whose construction (`arena.Arena.create(.{ capacity_bytes })` returns a
-      Result) and pass convention are not fixed for this use, so no case.
-    - R-277 `slice.of_one(&value)`: the spec names it but not the module that declares it or its import line, so no
-      case.
-    - R-277 `meta.storage_bit` / `meta.storage_bit_set` as user calls: covered only indirectly through `b1[N]`; the
-      default value of a `b1` element for `.{}` is not stated, so the bit array cases spell every element.
-    - R-278 map assignment `m[a][b] = v` over a map of maps: the map type's import path and creation API are not in this
-      section, so no case.
-    - R-278 slicing with an inclusive range (`values[1..=3]`) and with the standalone `(..)` outside an index: the spec
-      says slicing is indexing with a range of an integer type but lists only the exclusive and open forms, so no case.
-    - R-217 `zip`, `windows`, `chunks`, `scan`, `step`, `flat_map`, `filter_map`, `fold`, `reduce`, `min_by`, `max_by`,
-      `for_each`: the spec names them but fixes neither their argument shape nor what they yield (tuples, slices, a
-      start value), so no case; `collect(memory)`, `counts(memory)` and `group(memory, key)` and their arena-full
-      failure need an arena whose creation for this use is not fixed, so no case.
-    - R-217 whether `take` pulls one entry past its count, and whether `find` and `any` stop pulling at the first match:
-      not stated, so the laziness case counts calls only before and after a full `sum`.
-    - R-231 removal during a walk over a handle pool deferring the free (R-187, P9): the pool's API is in another
-      section, so no case. R-231's trap when popping from a `list.Fixed` during its own walk: the `assert` sits in
-      `std/list`'s `next`, so the stderr line `trap: assert at path:line:column` names a site inside `std/list` whose
-      path, line and column the spec does not fix (nor whether it reports the user's `for` instead), and no text states
-      that `list.Fixed` attaches `walk`; the case is skipped rather than written with a guessed site.
-    - R-277 `xs[_]` in a body is a hole (R-216): the case is skipped. The text does not say whether the hole is the `_`
-      argument or the whole `xs[_]`; as the argument, its expected type is the generic `$I: Integer` of `std/core`'s
-      `(_[_])`, which no rule fixes for a hole, and the `trap: hole at main.nl:L:C` column differs between the two
-      readings.
-    - R-275 "a `for` over a value known at compile time stays a run time loop" is not observable in run output, and the
-      cycle error of a definition whose expansion needs itself (R-198) needs a user template, so no case.
-    - R-230 `while let`'s label is excluded from P1b and its form `(while let:_ ...)` is not written in the spec, so no
-      case.
-  - Expressions and literals:
-    - R-121: a trap's stderr line `trap: <kind> at path:line:column` takes the byte column of the operator whose check
-      failed, but a failed `assert` has no operator, so its column is not pinned; the run-time assert failure has no
-      case. Custom handler cases list only what the handler prints.
-    - Diagnostic columns: where the spec says an error is "at the literal", "at the operator" or "at the instantiation",
-      the cases point at the first byte of that literal, operator or type; R-262's lexical errors point at the first
-      wrong byte (`5.` at its `.`, `0755` at its leading `0`), and R-210/R-117/R-121 fix no column for a missing type, a
-      missing initializer, a failed constant assert or a second crash handler.
-    - R-262: a hexadecimal float without its `p` exponent, `0x1.8`, has no single wrong byte (the token is wrong only by
-      what it lacks), so its column is not fixed; skipped.
-    - R-121: `assert` lowers to `meta.check`, and the compile-time decision of both is delivered with R-121's rest at P7
-      (P1a carries only the run time `overflow`, `division` and `shift` checks), so every case using `assert` or a
-      constant `meta.check` is phased P7; run-time cases of earlier phases check values with `if` instead.
-    - R-102: an anonymous `$T` literal never converts to a nominal type, but the error stands inside a generic body
-      (`let size: Size = value;` in a `fn(value: $T)` given `.{ width, height }`), and the spec does not say whether it
-      is reported at that line or at the instantiating call; skipped.
-    - R-120: two `OneOf` payloads sharing a name: the only way to write two distinct types of one plain name is two
-      modules' `Point`s, and whether `shapes.Point`'s written name is `Point` is not stated; a repeated name in the
-      named form, `OneOf(.{ count = u32, count = u64 })`, may instead be a duplicate-field error of the literal at the
-      second name; skipped.
-    - R-261: an untyped shift by a negative amount, `1 << -1`, does not fold, and the spec does not say whether it is an
-      error or which overload it takes; skipped.
-    - R-261: whether `>>` of a negative untyped integer floors is stated only through "infinite two's complement" for `&
-      | ^ ~`; skipped.
-    - R-261: `0.1 + 0.2 ~= 0.3` is conditioned on a library where only `f32` attaches `~=`, and no `std` module is named
-      for it; skipped.
-    - R-261: `lanes.fold(u32.(0), fn(total, lane) total + lane)` needs std/iter's fold signature and the short closure
-      form, which this section does not state; a local generic function stands in.
-    - R-262: the float bound "exponent at most 100,000 in magnitude" does not say whether the exponent is decimal or
-      binary; no case for the float bound.
-    - R-262: `nya format`'s rewrites (uppercase hex digits, lowercase prefixes and exponents, and R-102's `.{ ... }` for
-      a redundant `T.{ ... }` and the shorthand) have no stated command output or flag; no command case.
-    - R-262: whether `0X`, `0B`, `0O` and a decimal `E` are accepted spellings, given that `nya format` lowercases
-      prefixes and exponents; skipped.
-    - R-262: `0xFF.abs()` needs an `abs` attached to the type an untyped receiver takes, which is not named; skipped.
-      Prefixed literals in other bases, `base36"ZZ"`, name no `std` module; skipped.
-    - R-102: the logfmt text `io.print_fields` writes is not fixed, so its case is check only; anonymous struct instance
-      sharing is not observable in output.
-    - R-107, R-112: the return types of `text.join`, `text.Buffer.create`, `Buffer.write`, `text.from_utf8_lossy`,
-      `text.c_string`, `part.copy` and `iter.collect` are not stated (each may allocate and fail), so no case calls
-      them, and R-112 has only its error case.
-    - R-107: `text.fields`'s separator is not stated, nor whether `text.split` yields empty parts between adjacent
-      separators; skipped.
-    - R-107: a view read after its storage is gone traps with `memory` only in R-188's instrumented builds, which this
-      format cannot select; skipped.
-    - R-108: whether a `switch` over a `char` takes character literal cases is not stated; the classifier uses
-      comparisons.
-    - R-209: whether the `x` type prints lowercase or uppercase hex digits is not stated; the cases use values whose hex
-      digits are all decimal digits.
-    - R-209: rounding of a tie under `.precision` is not stated; the cases avoid ties. Whether the shortest float form
-      switches to an exponent for very large or small values is not stated; no case prints one.
-    - R-209: an attached `format` needs `io.Writer`'s write calls, which are not named; no case attaches one. Whether
-      `{x}` of an enum without `format` prints `.name` is not stated; the cases use `{x:?}`.
-    - R-281: whether a lone `}` in an f-string needs doubling is not stated; the cases use only `{{`. A hole cannot hold
-      a `"`, since the prefixed token ends there, so string arguments are bound to locals first.
-    - R-195: the parameter type of a prefixed literal's compile time function is taken as `$text: String`; the
-      `meta.Literal` API a macro uses to report an error at a byte is not given, so no case reports one; `sql"..."` and
-      `html"..."` name no import path here.
-    - R-105: a symlink escape and an embed of a file another package under `vendor/` owns need a symlink or a package
-      checkout, which this format cannot write; only the `..` escape has a case. Whether the runner's file block keeps a
-      trailing newline is not stated, so the embed cases trim.
-    - R-115: `Map(K, void)` needs std/map's construction API; skipped. Whether a `b8` converts to `b1` is not stated;
-      skipped.
-    - R-118: `Json.array <$> items` and `iter.map(Shape.circle)` need std/json and std/iter; a local function taking
-      `fn(payload: Circle) -> Shape` stands in.
-    - R-120: `$M($A)` binding of type constructors, R-374, and the two-way conversion of `?u8` into `??u32` have no
-      case; "called by name" is read as an ordinary call, not an operator.
-    - R-121: `checks = .off` needs `build.nl` syntax from another section, so the removable kinds have no case;
-      `crash.is_sound`, `crash.can_draw`, `crash.viewer_spawn` and status 70 for a trap inside the handler need
-      std/crash and a window; skipped. Whether `{trap.kind:?}` prints `.bounds` assumes `meta.TrapKind` is an enum.
-    - R-325: the illegal behaviours are found by the reference mode, AddressSanitizer runs and the race detector, and
-      the attribute scan is a compiler test; none is a run, check or error case of this format, so R-325 has no case.
-    - R-316: guard pages and the `stack` trap need std/thread and R-054's recursion bounds, which decide whether an
-      unbounded recursion even compiles; R-316 has no case.
-    - The cases discard a `puts` result as std/io's own `print_line` discards `write`'s; that a discarded non-void
-      result is allowed is assumed from it.
-  - Methods and overloading:
-    - R-185: the spec does not say whether a receiver that is no place (a call result) may be materialized for a `*mut
-      T` receiver; only the `*T` case is covered.
-    - R-185: the spec does not fix the location of an attachment-resolution error (the receiver, the member name or the
-      whole call); cases anchor it at the member name or the receiver as noted.
-    - R-185: f32 and f64 `minimum` is not defined as the most negative finite value or the smallest positive normal; no
-      case reads it.
-    - R-185: struct-of-arrays receivers (R-170) are left to the struct-of-arrays fragment, P10.
-    - R-185: `u16.parse(text)!` and `Result.from_residual` need `std/text` and error unions not in this section; not
-      covered here.
-    - R-222: `nya check` lists every attachment of a type, but the spec fixes no output format for the listing; no
-      command case.
-    - R-222: whether a foreign attachment must be `pub` to reach a direct importer is not stated; cases mark it `pub` to
-      stay on the side the visibility rule of R-022 clearly allows.
-    - R-222: go to definition landing on the attachment is an LSP behaviour with no golden format here.
-    - R-186: the `std/check` warning for a one-value form beside a batch form that does not call it (R-246) has no fixed
-      text or code; no case.
-    - R-186: the stable symbol carrying the signature (R-025) and headers naming every overload (R-256) have no golden
-      output format in this section.
-    - R-186: a cycle through resolution and a constructed scope feeding its own overload set (R-243) need syntax the
-      section does not show; no case.
-    - R-282: the location of the error for a parameter both members of a mutability pair fit is not fixed; the case
-      anchors it at the argument.
-    - R-282: the location of the error naming a set the expected type is in no member of is not fixed; the case anchors
-      it at the call.
-    - R-186: a compile time literal function is never overloaded, R-195, but the spec names no mark that makes a
-      function one apart from its use in `name"text"` (any compile time function of a `$text`), so whether a second
-      declaration beside such a function is an error at the declaration or only at a literal use is not fixed; no case.
-    - R-282: `port <|> Option.pure(80)` relies on `<|>` and `Option.pure`, whose declarations are outside this section;
-      no case.
-    - R-282: the trap column for `let t: u64 = a * b` overflowing in `u32` is not fixed (operator or expression start),
-      so no run case shows the trap.
-    - R-282: the location of a derivation ambiguity (the root call or the inner node where choices diverge) is not
-      fixed; the case anchors it at the root call.
-    - R-313: `(_ < _)` as a postponed value needs the signature of the scalar `<`, which the section does not give; no
-      case.
-    - R-279: the message naming the import to add (R-141) has no fixed text, so the case gives the location only.
-    - R-279: the `std/check` lint on an `@implicit` whose body allocates or loops (R-246) has no fixed text or code; no
-      case.
-    - R-279: `Result(u32, arena.OutOfMemory)` into a union and `Handle(Player)` need `std/arena` and handle declarations
-      outside this section; no case.
-  - Operators:
-    - R-121/R-116: a trap's line names the operator whose check failed; cases with the operator in main.nl give its
-      token's column.
-    - R-116/R-121: `math.div_truncate(s64.minimum, -1)`, `math.div_euclid(s32.minimum, -1)` (trap kind `overflow`) and
-      `math.shl_exact(u8.(129), 1)` (kind `overflow`) trap at a check inside `std/math`; the default handler's stderr
-      line `trap: overflow at <path>:<line>:<column>` names a std file whose path, as diagnostics name it, the spec does
-      not fix, and the format has no 'stderr not compared' marker, so the three cases (exit 101, empty stdout) are
-      withheld until the path form or the marker is fixed.
-    - R-257: after `.` any word is a field name, keywords included; whether a struct may declare a field named by a
-      keyword (`struct { in: u32; }`) is not stated, so only a keyword member after `.` (`Option`'s `or`) is cased.
-    - R-269: the qualified group name inside `@precedence`, `@precedence(order.merge)` for a group `lib/order` declares,
-      is read from "a group's name is qualified by its declaring scope, `types.alternative`"; the spec shows no
-      `@precedence` with a qualified group.
-    - R-204/R-249: how a program names `std/flags`'s `flags(E)` (the spec writes it unqualified, outside the prelude)
-      and how a set prints are not fixed, so `& | ^ ~` on a type that attaches them is cased on a user struct instead.
-    - Diagnostic anchors are not fixed by the spec: cases assume an operator error at the operator token, a declaration
-      error at its `const`, an unrelated-group or chaining error at the second operator, and an import conflict at the
-      second import.
-    - R-110/R-226: a `Map`'s constructor is not named (only `DynamicArray(T).create(memory)`), so `m[k]` returning `?V`,
-      `map.put(key, value)!` and a map of maps `m[a][b] = v` have no run case.
-    - R-193: `@allocates` marking, the language server's mark on each use and a `std/check` check forbidding it are tool
-      behaviours with no golden form fixed.
-    - R-193: the "`m[a]` is `?V`, not a place" message is given as a template; the case instantiates it as
-      "`registry[0]` is `?Board`, not a place".
-    - R-270: "After a block, a name continues the form only on the line of the closing `}` ..., so `if a { b } c = 1;`
-      ends the form before `c`" contradicts itself, since `c` stands on that line; skipped.
-    - R-270: whether `if 5 in span {` (with `in` a word inside the form) is an error or reads as a membership is not
-      stated outright; only the parenthesized form is cased.
-    - R-270: the rule that a declared group tighter than a trailing hole's loosest expression is "checked after the
-      fold" names no concrete std form to test; skipped.
-    - R-269: "never a relation between two imported groups" gives no syntax for the attempt (redeclaring `.add` in a
-      program may declare a new local group); skipped.
-    - R-269: "Assignment is a statement and has no value" fixes no diagnostic location for `let y := (x = 1);`; skipped.
-    - R-116: `math.div_exact` on an inexact quotient: the outcome (trap kind or result) is not stated; skipped.
-    - R-116: whether buffered standard output is flushed before a trap's exit 101 is not stated, so trap cases print
-      nothing before the trap.
-    - R-209/R-033: how a `distinct` value prints in an f-string hole is not stated; the case converts back with
-      `s64.(sum)`.
-    - R-110: `f32.total_order`'s return type is not stated; skipped.
-    - R-268: whether a `for` over a `let mut` local array yields `*mut` bindings ("a place stays a place") is not
-      observable without that; skipped.
-  - Types and their tools:
-    - Diagnostic primary spans are not fixed per error; cases anchor each error at the first byte of the offending
-      expression, argument, field or declaration.
-    - Whether `io.print_line` output written before a trap is flushed is not fixed; trap cases print nothing before the
-      trap.
-    - R-199: the `std/convert` functions that convert `f16` to and from `f32` are not named; no case converts an `f16`,
-      and literals of type `f16` are avoided.
-    - R-303: `f16` crossing as `_Float16` only where clang defines it is target dependent, and `u128`, `f32x4` and
-      variadic `.ni` calls need a C library other than libc, which a single file cannot link and whose `build.nl` C
-      source request is not named; skipped.
-    - R-225: the members of `meta.type_info` are fixed only as `name`, `size`, `fields` with `name` (from the section's
-      example); the spelling of alignment, offsets, marks, tags, variants and element types is not, so no case reads
-      them.
-    - R-225: the `name` a nominal struct reports (with or without its scope path) is not fixed; cases print the names of
-      scalars only.
-    - R-226: the entry form a `map.Map` iteration yields is not fixed, so insertion order and O(1) removal have no case;
-      a `Map` is made with `.{}`, assumed from R-277's rule that every std container holds its allocator as
-      `DynamicArray` does.
-    - R-204: how an empty set prints and whether `~` complements within the enum's values or over the raw word are not
-      fixed; cases test `~` only through membership and print only non-empty sets.
-    - R-204: the import line for `flags` is not written in the spec; cases use `const .{ flags } := scope "std/flags";`.
-    - R-201: the spelling of a `c_fn` parameter type is not written; cases use `c_fn(fn(left: *u32, right: *u32) ->
-      c_int)`. Whether passing a `c_fn` to a nya parameter errors at the parameter or the call is not fixed; skipped.
-    - R-233: `build.add_library(.{ kind = .shared })` names no builder, name or root argument and no artifact path, and
-      `build.link_optional(...)` states no arguments; no build case.
-    - R-227: `nya bind header.h` output text, the module that provides `c.callback`, the foreign-thread template API and
-      reading `meta.c_union_read` over a bound library are not fixed enough for a golden case; only the `.ni`-only
-      errors and a C callback through libc's qsort are covered.
-    - R-304: `nya bind` per-target `.ni` selection and macro binding need a header and `nya bind` output; skipped.
-    - R-200: `thread.start`, `workers.spawn` and `context.for_thread(.{ ... })` take arguments the section does not
-      spell out, so the per-thread split (P9), the `Sendable` state error and the child random streams have no case;
-      `nya check +context` output format is not fixed.
-    - R-232: `cpu.has` under a simulation needs the `sim.platform` features option, which is not named; `cpu.x86.popcnt`
-      and `cpu.arm.crc32` signatures are not given.
-    - R-330: `@layout(.packed)` fixes no offsets beyond reordering for size; the case checks only the minimal size.
-    - R-229 and R-228: a multi-file program needs `build.nl`, and from P7 R-130 makes every ungranted module pure with a
-      warning, so the multi-file cases carry grants and sit at P7 or later. Whether `std/io` needs a `std/terminal`
-      grant is not fixed; each case grants `main.nl` `std/terminal` and each library `.{}`.
-    - R-121 and R-031: a `convert.exact` that fails traps, but its check sits in `std/convert` over the `convert`
-      intrinsic, not at an operator in main.nl, so the trap site the report names is not fixed; the out-of-range
-      `convert.exact` case is dropped, and u128 traps are covered through operators.
-    - R-057 and R-130: the span of the error for an `@c_import` reached by a module whose grant lacks its
-      `"c/<library>"` is not fixed; the case anchors it at the call of the imported function.
-    - R-229: the `@single` error names both imports but its primary span is not fixed; the case anchors it at the second
-      import in the depth-first walk, in `render.nl`.
-    - R-144 and R-233: whether `nya check +strict` renders its diagnostics to stderr is not fixed; the command case
-      lists them under diagnostics only.
-  - Compile time:
-    - R-078, R-105: the spec writes `file.embed` but never names the scope `file` comes from; if it is `std/file`, that
-      is a platform module R-077 forbids at compile time, so no embed case is written.
-    - R-079: the field names of `build.metadata` and the functions of `std/clock` and `std/entropy` are not named, so
-      neither the timestamp nor a refused clock read has a case.
-    - R-290: no compile time call the spec names returns a `*mut` into `meta.arena()` (`copy` gives `Slice(*T)`), so the
-      `*mut` field path error has no case.
-    - R-290: comparing pointers across allocations has a case through `meta.same` (R-110, R-327); ordering them through
-      `meta.address_order` is left out since `Order`'s printing is not fixed here, turning one into an integer has no
-      compile time spelling (`meta.address` is run time only), and zeroed padding and shared addresses are not
-      observable.
-    - R-289: the 64 byte hash rule and closure-literal encoding are not observable from a program.
-    - R-311: `limit depth N` trails a constructor's body where `requires` does (R-067, R-052), and a lowered bound has a
-      case; a raised bound that lets a finite recursion pass needs a compile time type branch inside a field type, which
-      the section does not show, so it has no case. The instantiation chain text is not fixed.
-    - R-077: the spellings of a GPU builtin, `asm`, `std/mmio` calls, a pointer made from an integer and platform module
-      calls are not given here, so only the `@c_import` path has a case; whether a single file's own `@c_import` needs a
-      `build.nl` grant (R-130) is unstated and the cases assume none.
-    - R-080: the step budget's value is not fixed; the case assumes 10^12 iterations exceed it. Charging memo hits is
-      not observable.
-    - R-081: language server behaviour is not expressible in this format; the output of a passing `nya check
-      +all_targets` is assumed empty.
-    - R-085: the output of `nya explain +instances` is not fixed, so instance counts have no case.
-    - R-376: the output of `nya test` law runs and of `nya check` untested listings is not fixed, so the section has no
-      case for it.
-    - R-377: the `Count` type `cardinality` returns, and the use of `Iso`, `absurd` and `fold_derive`, are not specified
-      enough to write expected output.
-    - R-375: a `CheckedSum` overflow trap prints locals by R-164 in a form not fixed, so it has no case; which operator
-      groups need parentheses with `compose` reads two ways, so it has no case.
-    - Locations: where the spec does not place an error (an undefined mark or tag, the R-290 field error, a per instance
-      body error, `unroll for` over a run time slice, a tag check's `target.span`), the cases use the start of the
-      offending token; whether `target.span` starts at the tag line or the `const` line is not fixed.
-    - Calling a function-typed field as `value.field(x)` reads like a method call; the cases bind the field to a local
-      first.
-    - R-074: no syntax exists for a compile time function adding a declaration, so it has positive cases only; R-078's
-      copied `dist/game` is not expressible beyond the build's exit status.
-  - Reflection and debugging:
-    - Diagnostic primary spans: the spec fixes no column for these errors; every case puts it at the first byte of the
-      token at fault: the misspelt or undefined name, the `assert` keyword of a compile time assertion failing "at its
-      site" (R-121), the name `main` for a wrong `main` type ("a compile error at `main`"), and the attached name
-      (`HandlerFailed` of `HandlerFailed.exit_code`) for a rejected exit_code ("at the attachment").
-    - R-242/R-253: a `main` returning an error "prints its chain with its notes" and, outside release, the trace, to
-      standard error, with neither text fixed. The document format compares stderr exactly and has no 'not compared'
-      marker, so the 12 error-return cases (no payload exits 1, payload without exit_code exits 1, payload exit_code,
-      failing variant picks its code, usage variant exits 64, defers run before exit, error.error keeps the exit code,
-      direct variant, error.create exits 1, context converting a const union, context keeping the exit code, context
-      keeping an anonymous union) are withheld until the coordinator adds such a marker to the format.
-    - R-160: the name of a `scope { ... }` declared in place, as `meta.scope().name` sees it inside, is not stated (the
-      binding constant's name or none), so no case reads `meta.scope()` inside a scope block.
-    - R-160: whether `meta.function().name` of an attached function (`Settings.clamp`) is `clamp` or `Settings.clamp`,
-      and of a generic instance, is not stated; skipped.
-    - R-160: whether `meta.function()` outside any function (in a top-level constant's initializer) is a compile error
-      is not stated; skipped.
-    - R-160: `meta.Function.frame_size_estimate` is written as a member path but whether it is a field of the value
-      `meta.function()` returns or an attached function is not stated, and its value is the IR's estimate with no fixed
-      number; the member names for signature, callers, callees, documentation and source location are not named;
-      skipped.
-    - R-160: `meta.Union`, `meta.Enum`, `meta.Constant` and `meta.Local` have no stated way to obtain one for a named
-      declaration (`meta.declaration(name)`'s argument form is not shown), so no case reflects over them.
-    - R-072: no member names are stated for a field's type, marks, offset or padding (only `field.name` and
-      `field.default`, and `meta.type_info`'s `name`, `size` and `fields`), so fields' types, marks and padding are
-      covered only through `meta.size_of`; `meta.type_info(T).name` for a program's struct (`Pair` or `main.Pair`) is
-      not fixed and is not printed.
-    - R-072: whether a tag type needs `#tag.Key` on a field to be used as a tag at all is not stated; the empty-tag case
-      uses a tag type without one.
-    - R-072/R-175: the order of `meta.tagged`'s entries is not stated, so the cases compare only counts and dispatch by
-      name.
-    - R-072/R-175: a failing tag `check` reports at `target.span`, whose start (the tag line or the declaration's
-      `const`) is not stated; skipped.
-    - R-161: `debug.print`'s output format, its stream (standard output or error) and the bound on a printed slice are
-      not stated, and `io.print_fields`'s logfmt rendering of its label is not fixed, so those cases are `check` only.
-    - R-161: `debug` is used by the section without an import line; PROJECT_SPEC's std layout lists `debug/` as
-      nyangine's debug plugin ported in P13. The cases bind it with `const .{ debug } := scope "std";`, which must
-      resolve to the module holding `debug.print` by P10.
-    - R-162: the debug information (DWARF, CodeView, separate debug file of release and bench) has no stated artifact
-      name or content a golden case can compare; no case.
-    - R-163: `nya debug` serves the Debug Adapter Protocol; breakpoints, probes and conditions are set through DAP
-      messages with no command line form or fixed output, so no golden case (a DAP session simulation covers it,
-      PROJECT_SPEC P10).
-    - R-164: a failed `assert a == b` in a debug build traps and the default handler exits 101 (R-121) with fixed
-      stdout, but it prints the locals and both sides to standard error in no fixed text; the format compares stderr
-      exactly and has no 'not compared' marker, so exit 101 alone cannot make a valid golden case. The case (`let
-      expected: u32 = 3; let found: u32 = 4; io.print_line("before"); assert expected == found;`, exit 101, stdout
-      `before`, phase P10) waits for that marker. Whether a program's own `@crash_handler` still gets them printed is
-      not stated.
-    - R-165: `nya run -record <file>` and `nya debug -replay <file>` give no combined form with the program path, the
-      recording format and the divergence report's surrounding text are not fixed beyond "diverged at crossing N", and a
-      case needs two commands (record, then replay) where the format holds one; no case.
-    - R-208: the crash report's file name under `out/crash/program/` is a hash not fixed by the spec and its contents
-      have no stated text format; `@secret` values are never rendered, with no fixed rendering to compare; no case.
-    - R-242: the 4096-site trace ring, the "how many sites it lost" message, the `path:line:column function` frame lines
-      and the release hint line need fixed message text around them that the spec does not give; no case. `NYA_TRACE=1`
-      likewise.
-    - R-242: whether an `exit_code` of 0, or one of a type other than `u8`, is an error is not stated; skipped. Whether
-      `process.Exit.(101)` or `(70)` is refused is not stated; skipped.
-    - R-242: `cli.Usage`'s fields are named only as "the message and the flag", so the 64 case uses a program's own
-      `Usage` payload instead of `cli.Usage`.
-    - R-273: the DWARF policy (collapsed glue lines, inlined macro frames, `@debug_info(.collapse)` and
-      `@debug_info(.inline)`) is observable only through a debugger or debug info, with no golden form; only the origin
-      half is covered, through diagnostics.
-  - Extending the compiler:
-    - Location convention assumed throughout: an error about a declaration, and a `target.span` or `declaration.span`,
-      stands at the declared name; an error about a call at the callee's first token; `file.span` at 1:1; a write
-      through a const pointer at the place's first token.
-    - Location convention for an unresolved member, assumed: the error stands at the member name, so `build.add_check`
-      in s19_build_has_no_add_check is at `add_check`, build.nl:8:11.
-    - R-243: what `meta.scope_make` does with two entries of one name is unstated; no case.
-    - R-243: mixing entry kinds (a value, a type, a function) in one `meta.scope_make` slice needs one element type the
-      spec does not name; each case uses one kind.
-    - R-243, R-255: how a macro such as `setters_derive` builds a function entry for `meta.scope_make` (an entry whose
-      value is a `meta.Code` tree of kind entries) is not spelt out; no case.
-    - R-243, R-074: no syntax adds a declaration to an existing scope, so "never adds to a scope someone wrote" has no
-      negative case.
-    - R-252: the argument form of `meta.struct_make`'s layout (offsets, size, alignment) is unstated, so a library
-      computing a packed layout cannot be written; only the `@gpu.layout` marks are tested.
-    - R-244: the node fields of the tree `meta.body` returns (statement kind, type, span, callee, conversion target) are
-      unnamed, so no case reads a node; s19_body_read_in_check_function shows only that the call is accepted in a
-      `@check`.
-    - R-244, R-245: whether `meta.uses` takes a `meta.Declaration` or a function value, and whether it yields spans or
-      use records, is unstated; no case.
-    - R-246: the element type of `checked.calls(function)` is unnamed; the cases assume each call site carries `.span`.
-    - R-246: the edge fields' types for `meta.imports(checked)` (`source`, `target`) are unstated, so a layering check
-      comparing them cannot be written.
-    - R-246, R-141: the constructor of a diagnostic's edit (`meta.Edit`) is unnamed, so no `nya fix` case for a `@check`
-      edit.
-    - R-255: the Code kinds are listed as expression, statements, arms, pattern, type, entries, while the spec's own
-      `if` template reads `.block`; the cases use `.statements`.
-    - R-255: whether a wrong kind at `code.append` or at a quote splice is reported at the macro's definition or at the
-      use is unclear; no case.
-    - R-255: the form that splices a `meta.name(...)` as a binding in a quote is not shown; no case.
-    - R-255: whether `meta.Code` in a run time `let` is reported at the type or the value is unclear; no case.
-    - R-255, R-271: whether an unresolved free name in a template's quote is reported at the quote or at the use is
-      unclear; no case.
-    - R-271: the `std/check` warning for a lazy operand spliced twice outside a loop has no stated location (template or
-      use), and `std/check` runs in every build, R-138, so s19_operand_spliced_twice_runs_twice compares exit and stdout
-      only, with no stderr or diagnostics section.
-    - R-274: whether depth 64 means 64 expansions pass and the 65th fails is not pinned; only an unbounded expansion is
-      tested.
-    - R-274: native and interpreted macros return the same tree, which no program output distinguishes; the
-      vendored-package grant is not tested.
-    - R-260: whether `round_limit` counts all rounds or the rounds after the first is unstated; the cases use 4 where
-      two rounds run.
-    - R-260: how a constructed scope carries a tagged declaration, needed for the stale `meta.tagged` set error, is
-      unstated; no case.
-    - R-260: the order of `.checked`, `.linked` and `.complete` is not observable from a handler without a span to
-      report at; untested.
-    - R-260: the error for a request writing a source file has no stated location; no case.
-    - R-251: "a function that does not return `meta.Code` never splices the tree" has no clean error case: a plain
-      function holding `quote { $condition }` also holds a `meta.Code` in run time code, a second error of R-255 whose
-      location is unclear, so the expected diagnostics are not fixed; no case.
-    - R-009: `nya test`'s report text, and whether a test's own prints reach stdout, are not fixed, so
-      s19_root_chosen_by_mode_test and s19_atomic_counter_race_free carry no stdout or stderr section and compare exit
-      only.
-    - R-297: the text of a race finding (both stacks and the seed) is not fixed, so s19_race_found_in_test_build carries
-      no stdout or stderr section and compares exit only.
-    - R-260, build kind: the build prints nothing for `build.copy_file`, so s19_loop_linked_default_subscription
-      compares exit and diagnostics only; that `dist/tool` holds the bytes of the executable `.linked` names is not
-      expressible in the format.
-    - R-401: duplicate, mistyped and missing items arise only inside `std`, which a project cannot edit; only the mark
-      outside `std` is tested.
-    - R-250: `thread.start`'s argument form is not shown, so the non-`Sendable` refusal has no case.
-    - R-249: the `(.{ _ })` hook is a macro over `meta.Literal`, whose element reading API is unnamed; no user hook
-      case.
-    - R-248: the `Slice` language item's overlap trap, R-087, prints a column for "the operator whose check failed",
-      unclear for a call; no case.
-    - R-255, R-195, R-186: an overloaded compile time literal function is an error, but whether it stands at the second
-      declaration or at the literal `digits"80"` is unstated: a function is a literal function only by that use, and
-      R-186 puts overload errors at uses; no case.
-  - Memory:
-    - R-189: the spec names no call by which a function "asks std for a scratch arena", so no case can reach the
-      aliasing assert; no case.
-    - R-187: `std/handle`'s pool API (insert, read, free) is not named, so the trap on a freed or reused slot and the
-      retirement of a slot at generation wrap have no case; only the layout and the type distinction are tested.
-    - R-187: whether `meta.zero(handle.Handle(T))`, generation 0 being the niche, is refused, `.none`, or traps with
-      `tag` is not stated; no case.
-    - R-379: R-379 has no phase in the Phases table (PROJECT_SPEC says the libraries of R-379 are std with no phase);
-      each case's phase is the latest of its other requires.
-    - R-379: the column of a struct-of-arrays and its indexing by `Index(T)`, and `Relative(T, W)`'s construction and
-      `.get()`, have no named API; only `Relative`'s size and its not being `Plain` are tested. Whether indexing by a
-      `RangeInclusive(Index(T))` is declared is not stated (only `Range(Index(T))`); no case indexes by one.
-    - R-379: s20_index_is_not_integer assumes `std/index` attaches no `(_ + _)` to `Index(T)`; the spec states only that
-      it is no member of `Integer`.
-    - R-392: the return types of `List.head`, `List.rest`, `Vector.get` and `Vector.set`'s signature are not stated, nor
-      Map and Set insert and lookup names, nor the builder's edit calls, so element values, the write-after-seal trap
-      and the Monoid and Foldable members (`<>`, `types.fold`) have no case; cases read only `count`.
-    - R-392: P7 delivers `std/persistent` but `persistent.X.create(memory)` takes an arena, whose `create` is R-188
-      (rest) at P9; persistent cases are marked P9.
-    - R-328: R-328 says debug, test and fuzz bytes of `push_uninitialized` read `0xaa` until written, and that the
-      interpreter traps on such a read, while R-277 says a run time mask traps with `uninitialized` wherever checks are
-      on; what a native debug build does on a read before the write is unclear, so no case reads an unwritten slot.
-    - R-188: whether the quarantine of `Q` bytes delays reuse of an arena's own capacity after `scope_end` or `reset` in
-      debug is not stated, so the reuse cases run with `-mode release`; the `build.nl` setting's name for `Q` is not
-      given, so no case sets it.
-    - R-188: whether a leak or double free report changes the exit status, and the report's text, are not fixed; no run
-      case leaks. The same holds for R-318's three leak kinds (resource, freeing allocator, arena growth past its
-      budget): `nya test`'s output and exit status on a leak are not fixed, and no API declares an arena's per-reset
-      byte budget, so no failing leak fixture has a case.
-    - R-266: the type syntax of `?c_fn(...)` is not shown in full (`c_fn(signature)`), so `meta.zero(?c_fn(...))` has no
-      case.
-    - R-392: an update into a full arena traps with `out_of_memory`, but the site of `trap: out_of_memory at
-      path:line:column` lies inside `std/persistent` or `std/arena`, whose path and column the spec does not fix; the
-      trap case is dropped.
-    - R-188: the four AddressSanitizer traps (a stale pointer into an arena reset and refilled, an overflow past one
-      push, a stack local kept past its frame, a pointer into a `std/list` buffer kept across its growth) exit 101 with
-      kind `memory`, but stderr also carries the sanitizer's report with the allocating and freeing stacks in a form not
-      fixed, and which operator's column a sanitizer finding names is not stated; the format has no not-compared marker,
-      so these run cases are dropped and only the `#traps(.memory)` check case stays.
-    - R-253: a `main` returning an error prints its chain to stderr in a form not fixed, so no run case lets an error
-      leave `main`; propagation through `!` is shown into a caller that switches on it.
-    - R-207, R-318: the output `nya test` prints for a passing `#traps(.memory)` test and for a test passing the leak
-      check is not fixed, so those two cases are kind check and claim only that the test type checks.
-    - Diagnostic columns: the spec does not say whether a `meta.zero`/`meta.default`/instantiation error sits at the
-      call, its argument or the type; cases place it at the start of the call expression, and a type error on an
-      argument or index at that operand.
-  - Systems:
-    - R-180: the parameters of an @interrupt function, the x86_64 frame pointer and error code, are not stated;
-      s21_interrupt_x86_64_linux_runs and s21_interrupt_x86_64_windows_builds use the zero-parameter form, which the
-      designer should confirm builds.
-    - R-180: @interrupt without @naked is not said to be an error or to mean anything; no case.
-    - R-180: "no other convention is written" names no syntax for writing a convention on a naked function (c_fn is not
-      defined in the spec's examples); no negative case.
-    - R-180: the checker treating a naked function as opaque (proves nothing, call graph ends there) has no observable
-      output the spec fixes; no case.
-    - R-180, R-181, R-305: build.nl's API for a none executable's memory layout (section load addresses, alignment,
-      entry symbol, stack size) is not named, so no none program, kernel boot, vector table at address zero or
-      undefined-builtin link error case can be written.
-    - R-181: std/mmio names no function, so no device read or write, no address-zero access, no Atomic over std/mmio
-      memory compile error and no interrupt-handler context restriction case can be written.
-    - R-181: an interrupt handler's dedicated context (no allocator, only std/mmio) conflicts in form with R-180's body
-      of one asm block; how a handler reaches std/mmio is not said.
-    - R-182: std/jit names no function (mapping, handle type, call), so no JIT call case, and the format of the list of
-      calls through it that nya build prints is not fixed.
-    - R-305: whether a wasm64-web program's standard output reaches the runner's stdout is not fixed, so the nya-defined
-      memcpy/memset on wasm64-web has no run case.
-    - R-305: stack probes have no observable output the spec fixes; no case.
-    - Format: stdout of a successful nya build is not fixed; build-only command cases list empty stdout and stderr
-      sections per the format, asserting that a build prints nothing.
-    - Format: diagnostic columns are not fixed by the spec; the cases anchor an error at the mark (@naked, @interrupt),
-      the mark's argument, the first extra statement of a naked body, the asm text's string token, and the granted
-      module's string in build.nl. The none single-file error has no source location and lists severity only.
-    - Trap: whether std's default handler writes anything to stderr after the one trap line when no window is open is
-      not fixed; s21_u128_division_by_zero_traps expects only that line.
-  - The nya command:
-    - Format: there is no stdin section, so `nya format -` (stdin to stdout) and the in-place output of `nya format`
-      cannot be compared; s22_r004_format_in_place_then_clean checks only the exit code.
-    - N0001's location is not fixed; cases place it at 1:1, the start of the first declaration standing where the scope
-      line belongs.
-    - R-337: "a declared command that has not landed exits 2 with `not supported yet`" depends on the phase the compiler
-      is at, so it has no golden case.
-    - R-337: exit 3 (missing runner, unreachable host, refused credential) depends on the host; the runner cases
-      (s22_r287_*) assume qemu-user is installed, and no missing-runner case is written.
-    - R-337: exit 4 needs `-compiler_fault <probe>`, whose probe names the spec does not list; no case.
-    - R-288/R-008: a single file built with `-target <arch>-none` "is an error saying so", but whether that is a usage
-      error (2) or a diagnostic (1) is not stated; skipped.
-    - R-288: the output paths of wasm64-web (`index.html`, the `.js` loader and the `.wasm` module under out/bin/) and
-      of a Windows executable (with or without `.exe`) are not fixed; no artifact cases for them. The `.apk` name
-      `out/bin/game.apk` is read from "under the executable's name".
-    - R-307: the grant names for a write outside out/ are not given (only `.run` is), and std/build names no request to
-      run a process, so no positive vendored-grant case is written; the negative case checks only exit 1, the
-      diagnostic's location being unstated.
-    - R-338's example `-only game.mailbox_loses_nothing_under_stalls` writes a symbol without its signature, while R-025
-      makes the stable symbol `<scope>.<name>(<parameter types>) -> <return type>`; cases use the R-025 form.
-    - Which platform module `std/io`'s `print_line` reaches (R-130) is not stated; build.nl cases grant `std/terminal`
-      to the module that prints.
-    - `context.environment.arguments`: whether it holds the program name first is not stated; argument cases read
-      through `std/cli` instead.
-    - `nya eval` prints its value "through reflection"; the rendering of an integer as its decimal digits is assumed for
-      s22_r340_eval_constant and s22_r340_eval_function_call.
-    - R-285 `build.web.threads = false`: how build.nl sets it (an assignment to the scope or a Builder field) is not
-      stated; no case.
-    - R-013: std/build names no function or field for C sources and static C archives; no case.
-    - R-134: the span names `context.profiler.spans()` reports for functions are not fixed, and String equality is not
-      named, so no case reads the spans; the out/profile/ file names are not fixed.
-    - R-012 none targets need build.nl to state an entry and memory layout (R-181), whose API this section does not
-      give; no none case.
-    - R-001 `nya test -only s -match x` given together: whether that is a usage error is not stated; skipped.
-    - s22_r337_parse_from_*: `cli.parse_from(T, arguments)` needs an argument list; the spec gives neither the type of
-      that list nor a literal for it, and does not say whether `context.environment.arguments` starts with the program
-      name, so the exit 64 and exit 0 outcomes cannot be fixed; no case. `cli.parse(T)` cases cover exit 64 instead.
-    - R-134: no spec text says which mode `nya run` uses when `-mode` is absent; the default-mode case is dropped (the
-      explicit `-mode debug` case stays).
-    - R-001 `-compiler_seed <n>`: the seed also seeds the fault points (COMPILER_SPEC, Deterministic simulation), and
-      the spec does not say which seeds inject no fault, so a fixed output under a seed cannot be stated; the format has
-      no "two runs equal" comparison; no case.
-    - R-010: the `human` and `short` line of `nya version` is fixed as `nya commit <hex> dirty <bool> built <time> mode
-      <mode>` (PROJECT_SPEC, Decisions), but its values vary per build and the format compares stdout lines exactly,
-      with no pattern; s22_r010_version checks the exit code only.
-    - R-010: the build metadata stored inside every executable (commit, dirty flag, timestamp, mode) is not readable by
-      any command or library the spec names, so it gets no golden case.
-    - R-340 phase: the Phases table gives `type`, `definition`, `references` and `symbols` to P2, while PROJECT_SPEC's
-      Decisions entry on declared commands lands the `query` command at P5; cases follow the Phases table.
-    - R-307 vendored cases (s22_r307_vendored_build_nl_does_not_run, s22_r307_vendored_write_without_grant): R-021 and
-      R-286 resolve a dotted path under `vendor/` only inside a git repository whose `vendor/` holds a submodule; the
-      runner must make the case directory a git repository with `vendor/github.com/someone/engine` as a submodule, or
-      the import goes to the per-user cache over HTTPS.
-    - R-005 (`nya lsp`): a language server session over stdio is an LSP message exchange, not a program, a command line
-      and its output; no golden case.
-    - R-007 (tree-sitter grammar): a grammar test over `std/` and `examples/` with the tree-sitter tool, outside `nya`;
-      no golden case.
-    - R-402 (Neovim plugin): a headless Neovim test of an editor plugin, outside the compiler; no golden case.
-    - R-302 (vendor SOURCE records): a property of the toolchain repository's `vendor/` files, not of any program; no
-      golden case.
-    - R-308 (`std/platform` table): the section names the library but not its declarations' names or the form a program
-      reads them in; no golden case.
-    - R-011, R-013, R-300, R-301 internals (built-in lld, no system linker, the manifest's content, the APK's form) are
-      artifacts' internals the format cannot compare beyond existence; only output paths are checked.
-    - R-001 `nya watch`, `nya debug` and `nya mcp`: each is an interactive session (a file watcher patching a running
-      program, a Debug Adapter Protocol session, an MCP exchange over stdio), not one command line with a fixed output;
-      no golden case.
-    - R-001 `nya explain +instances`: "shared instances" is not defined in this section, nor what program the command
-      reads without a path; no case.
-    - R-285 `asm(.wasm64)`: R-241 gives no wasm64 mnemonic or operand form, so a block for that architecture cannot be
-      written from the spec; only the `@naked` error has a case, written with an `x86_64` block, which R-241 checks and
-      leaves out on another target.
-    - R-001 warning cases (s22_r001_check_*, s22_r001_build_with_warning, s22_r001_boolean_cleared) take the warning
-      from recursion, R-054, P9. An unbounded `while` warns through a `std/check` check, R-067, R-246, but R-246 runs a
-      `@check` only in a program importing its scope, and whether a program that never imports `std/check` gets that
-      warning is not stated, so the P5 form was not used.
-  - Diagnostics:
-    - R-140: only N0001 has a code the spec fixes; N0142 appears in the rendering example but codes are allocated in
-      order of first use (R-145), so no other case states a code.
-    - R-140: no message text, label, note, help text or candidate list is fixed by the spec, so the 32-candidate cap
-      with the count beyond, closest-first order and types in source syntax have no case.
-    - R-140, R-336: the human rendering, colour, `-format short` lines and `diagnostic` json events (byte ranges, end
-      columns, text, source, the [package] prefix and 1 KiB cap) carry message texts the spec does not fix, so no case
-      compares them.
-    - R-140, R-001: `nya explain N0001` and `nya explain +list` print texts the spec does not fix; no case. PROJECT_SPEC
-      also places `nya explain`'s texts in P7 and `nya fix` both in P2 (command landing decision) and P7 (Plan prose).
-    - R-141: `nya fix` output and the rewritten file are not comparable in this format (one command, no file
-      comparison), so fixes are shown as broken/restored pairs instead.
-    - R-141: the primary location of a missing `;`, a missing `mut`, a missing struct field, a type mismatch, an untyped
-      `.{ }` literal and an unimported `@implicit` is not fixed by the spec (R-309 only targets 90% overlap with the
-      mutated bytes), so those negative cases are skipped; positive restored forms are given where possible.
-    - R-140: the location of an unresolved enum variant written `.nroth` (at the `.` or at the name) is not fixed;
-      skipped.
-    - R-142: whether an import whose only use is misspelt also gets the unused-import error of R-124 (two diagnostics)
-      or is silenced as one cause is not stated; skipped.
-    - R-143: the primary location of an exhaustiveness or initialization error (the `switch`, the scrutinee, or the
-      first missing path) and how the breaking path is shown are not fixed; only the exhaustive positive case is given.
-    - R-143: the location of a compile time error and the form of the compile time call stack are not fixed; skipped.
-    - R-143: whether a chain `if ... else if ...` used as a value without its final `else` is reported at the outer or
-      the inner `if` is not fixed; skipped.
-    - R-144, R-233: R-233 says a `@deprecated` use "is an error under nya check +strict" while R-144 says warnings fail
-      `+strict`; the severity under `+strict` is unclear, so no `+strict` case for `@deprecated`.
-    - R-144: `+strict` failing on warnings is assumed to exit 1 (R-337 lists no code for it explicitly).
-    - R-144, R-336: command cases list exit and diagnostics but no stdout, since diagnostics go to stdout in a rendering
-      whose message text the spec does not fix; the runner is assumed to compare diagnostics from the events.
-    - R-145: the golden files under tests/diagnostics/ and the rendered human output are a repository test layout, not a
-      program behaviour; covered only by the N0001 case.
-    - R-146: language server completion after `value.` is not a check, run, build or command outcome; no case.
-    - R-309: the mutation generator and its pass rate are a tracked budget, not a golden case, and R-309 has no row in
-      the Phases table; the broken/restored pairs follow its rename shape without claiming it.
-    - R-272: the note showing a user operator's or macro's expansion, hover, go to definition and `nya query expand -at`
-      output are not fixed texts or are editor features; no case.
-    - R-272: the P2 row lists `R-272 (diagnostics)` and the P5 row `R-272 (nya query expand, hover)`; diagnostic cases
-      take P2 as the floor and the latest phase of their other requires.
-    - R-141, R-238: `scope main` without its `;` is a scope line missing its `;`, a certain `;` insertion; where a
-      missing `;` is reported is not fixed, so no case.
-    - R-140, R-238: an empty file lacks both a scope line and `main`; whether `nya check` reports only N0001 is not
-      stated, so no case.
-  - Speed and hot reload:
-    - R-014: every row of the speed table (1M lines/s frontend, 0.7 s body check, 3 s target and 6 s gate cold build, 1
-      s warm build) is a benchmark budget over the 1M-line corpus, not a golden output; no case.
-    - R-014: `nya build` writing every function ahead of time has no fixed artifact path or message in this section for
-      a build case to compare.
-    - R-016: the 8 ms rebuild, 10 ms pending and 60 ms executable rewrite are timings of `benches/hot_reload`; the
-      format has no way to express a save during a session or a timing.
-    - R-016, R-018, R-029: every `nya watch` behaviour (patch on save, printed patched names with file and line,
-      revisions, the events pending/applied/rejected/rerun/held, `running 14, source 15`, a failed save keeping the old
-      program, the `hole` stub of a deleted function, coalesced patches, `#program.Startup` not rerun, rerun of `main`
-      with state carried field by field, `migrate` hooks, a refused rerun naming the field) needs a sequence of edits to
-      a running program; the case format has one source snapshot and no save steps, and the spec fixes no exact text for
-      the patch line or the rerun and refusal messages.
-    - R-018: on `none` and `wasm64-web` watch restarts instead of patching; needs runners and edit steps, not
-      expressible.
-    - R-019: a thread that never reaches a safe point being named after one second, and code kept mapped while a frame
-      runs it, need a watch session with a patch; not expressible.
-    - R-019: whether `hot.safe_point()` exists in a release build (R-135 says it exists in every debug and dev build;
-      release is unstated) is unclear; no case calls it in release.
-    - R-019, R-135: an `#invariant` failing at a safe point in a debug build: the spec says a failure prints the seed
-      that reached it, but not the line format, whether it ends the process with the trap handler's 101, or which seed a
-      plain `nya run` uses; skipped. `#invariant(.{ every = N })`'s counting start (whether the first or the Nth safe
-      point runs it) is unstated; skipped.
-    - R-019: the `c_fn` trampoline through its slot (R-201) needs a C callback case whose observable result does not
-      differ from a direct call; left to the C interop section.
-    - R-063 via R-016: calling a function value while leaving out a defaulted argument is an error, but the spec fixes
-      neither its code nor its primary span; skipped.
-    - R-312: language server and warm `nya check` latencies are p99 timings in the simulated session suite, not golden
-      outputs; no case.
-  - One program for every build:
-    - R-198: the cycle error's primary span is not fixed by the spec; the cycle cases take it as the use, inside the
-      step with the smallest stable key (COMPILER_SPEC: a declaration's stable symbol, scope then name), through which
-      that step needs the next one (the field type, the constant reference). Only the location is compared; the message,
-      which names each step, is not fixed and is left out.
-    - R-198: the 100-schedule-seed identity of P2's gate is not expressible as one golden case; s25_cycle_threads_one
-      and s25_cycle_threads_host compare -compiler_threads 1 against the default host count instead.
-    - R-198: a type or declaration constructed by another compile time function, R-170, needs `meta.struct_make`'s
-      signature, not stated in this section's reach; skipped.
-    - R-197: a requires entry over constants failing on the live side fails the build, but where the diagnostic stands
-      (the call or the clause) is not fixed; the negative of s25_windows_only_requires_passes is skipped.
-    - R-197: an `asm` block for the other architecture with a bad mnemonic is an assembler error, but its diagnostic
-      location (block, string, or line inside the string) is not fixed; skipped.
-    - R-197: the linker dropping every function the exact call graph never reaches is observable only in the
-      executable's symbols, which the expected format cannot state; skipped.
-    - R-197: inside `build.nl`, `build.target` versus `builder.target` and the compile time cache keyed twice are not
-      observable: compile time code has no effects (R-078) and the format names no artifact list; skipped.
-    - R-197: the R-075 exception (an `if let` over a compile time `.none` in an `unroll for` copy dropped unchecked)
-      needs the tag-read form over `meta.fields`, not shown with a value type here; skipped.
-    - R-197: "no feature flags" has no syntax to test against; no case.
-    - R-197: `build.mode`'s enum values are assumed to be the mode names of R-134 (`.release`, `.debug`, `.dev`); the
-      spec names the type `build.Mode` but never lists its values.
-    - R-256 via R-198: a forward declaration after the first definition and one without a definition are errors, but
-      their primary span is not fixed; skipped.
-    - R-197 via R-081: `nya check +all_targets` checks every target pair of R-012, which includes `<arch>-none`, but
-      R-288 makes targeting `none` from a single file an error; whether +all_targets skips pairs a single file cannot
-      target is not stated, so both all-targets cases (passing check, dead-side bug found) are skipped.
-  - Porting support:
-    - R-191, R-196 and R-179 state how the port is run, oracled and generated (C twins, pinned commits,
-      -ffp-contract=off, build.nl, Lua bindings); no golden program in this document can observe them, so they have no
-      case.
-    - R-190's "a ported module passes nya fix and std/check with nothing to change": the spec fixes no output text for
-      nya fix or std/check on a clean file, so no command case was written.
-    - Trap cases (math.div_truncate(s64.minimum, -1) traps overflow; math.div_truncate(a, 0) traps division): the
-      default handler writes "trap: <kind> at path:line:column" with the column of "the operator whose check failed",
-      but for a call to math.div_truncate the spec does not say whether the site is the call in main.nl or the check
-      inside std, so the stderr line cannot be derived; skipped.
-    - math.shift_right_arithmetic(x, n): the type of n and whether n >= the bit width traps with kind shift as the plain
-      shifts do is not stated; edge cases at n = 32 skipped.
-    - Diagnostic columns for operator errors (signed / % >> & ~) are placed at the operator's byte, and for declaration
-      errors (duplicate overload, non-trailing default) at the declaration's name or the parameter; the spec does not
-      fix the anchor of these errors; likewise a `!` error is anchored at the `!`, a failed generic `requires` at the
-      instance's type, a capture-placement error at the literal's `fn`, a missing attachment at the called name, so
-      these columns rest on that convention.
-    - f-string escapes: the spec gives `{{` for a brace but no form for a literal closing brace, so no brace-escape case
-      was written.
-    - f-string defaults: the default fill character, the case of `x` hex digits and the split of odd padding under `^`
-      are not stated; the print case uses explicit fills, a digit-only hex value and even centre padding instead.
-    - The table rows mapping to P5 to P10 forms (nya_pp metaprograms R-170, std/meta reflection R-072, .nc files R-177,
-      @c_export R-058, meta.tagged systems R-175, #if components R-197, @crash_handler R-121, context R-200, flags(E)
-      R-204, #program.Startup R-206, c_fn R-201, Atomic(T) R-202, arena parameters R-189, error call chains R-036,
-      R-063) belong to their own sections' fragments and are not repeated here; the rows for container macros (R-051),
-      NYA_TRY (R-035, R-036), nya_lambda (R-053), functions over the entity struct (R-185, R-186) and nya_print (R-209,
-      R-281) have one small case each here, their full coverage staying with their own sections.
-  - Effects and simulation:
-    - R-130/R-132: the primary span of the std/check grant errors is not fixed; the cases assume the start of the
-      offending expression (the `scope "..."` import expression, the `context.clock.now()` call, the grant's string
-      literal).
-    - R-130: a module no grant covers is pure with a warning naming the closest grant; the warning's span is not fixed,
-      so no case states it.
-    - R-130: a pure module's own `@c_import` of a library it was not granted is implied to be an error, but neither the
-      rule nor its span is stated; skipped.
-    - R-130: whether a module granted some platform modules may call an effect table of the context it was not granted
-      (context.clock from a module granted only std/file) is not stated; skipped.
-    - R-132: a vendored package's grant path form (`build.grant(builder, "codeberg.org/someone/thing", ...)`) is not
-      stated, and a test directory outside a git repository resolves git imports in the per-user cache, so the
-      vendored-package cases are skipped.
-    - R-224: `file.write`'s signature is not given (only that it is atomic by default), so the atomic
-      temporary-and-rename write has no case.
-    - R-224: no directory listing API is named, so the non-UTF-8 directory entry error item has no case.
-    - R-224: the fields of an effect table struct are not named, so a hand-written forwarding wrapper interposed with
-      `with` has no case.
-    - R-224: how often a weighted platform fault fires (relative to the faultless outcome) is not fixed, so no case
-      states the outcome of a write_fails, short_read or power_loss run; the spec's own `save_survives_a_failing_disk`
-      example `!`-propagates the injected failure, which reads as a failing test.
-    - R-224: `sim.record`, `sim.replay` of crossings and `std/workflow` (`workflow.Queue`, `#workflow.Workflow`,
-      `workflow.Run`) have no stated API beyond their names; skipped.
-    - R-224: the type of `context.allocator` is assumed to be the `*mut arena.Arena` that `file.read_all(path, memory)`
-      takes; not stated outright.
-    - R-264: whether `run.step` counts from 0 or 1 is not fixed; the heal-window case is written to hold either way.
-    - R-264: `sim.Options` field defaults (heal_steps when unset) and `options.files`'s literal form are not stated;
-      cases always set heal_steps and start from an empty disk.
-    - R-339: the format of `sim.replay(model, .{ steps = .{ ... } })` steps and the file name written under `out/sim/`
-      are not fixed; skipped.
-    - R-322: the conformance suites are std's own tests with no user-facing form; no case.
-    - R-321: a statement of what a pass guarantees; it has no observable behaviour of its own beyond R-332, R-135 and
-      R-240's cases.
-    - R-341: the trust section's text and its json keys are not fixed; skipped.
-    - R-314: the PCT depth option's field name, the per-thread step budget and its finding text are not fixed; only the
-      trap-is-a-failure clause has cases.
-    - R-135: whether a direct call of an `#invariant` function by the program is an error is not stated; skipped.
-    - R-135: the failing-invariant trap's stderr text (the seed it prints) is not fixed, so that case leaves stderr
-      uncompared.
-    - R-009: the position of `-seeds <n>` relative to the file argument of `nya test` is not fixed; the case writes `nya
-      test main.nl -seeds 3`, path first as the usage line `nya test [path] ... [+reference]` puts it.
-    - R-242: main returning an error prints its chain to stderr in text the spec does not fix; those cases leave the
-      stderr section out so it is not compared.
-    - R-339: under `nya test` a failing `sim.run` is shrunk, reported and written to `out/sim/`, but whether that fails
-      the enclosing `#test` is not fixed; s27_sim_run_check_failure_counted, s27_invariant_broken_is_failure and
-      s27_check_trap_is_failure assume the exit code follows the test's own asserts (exit 0).
-    - R-224: the form and primary span of the error for a store into the read-only `context.environment` are not fixed;
-      s27_environment_store_is_error assumes the start of the assignment statement, and whether `with
-      context.environment = ...` is allowed (as `testing.main` implies) is not stated, so it has no case.
-    - R-130: the primary span of the `std/os/*` reach error is assumed to be the import's `scope "std/os/none"`
-      expression, as for the other grant errors.
-    - Rejected review finding (s27_environment_arguments_empty): R-200 fixes `arguments` as "the rest of argv" after
-      `program`, argv's first entry, so `0 arguments` for a run without arguments follows from the spec; the case stays.
-  - Tests, fuzzing and benchmarks:
-    - Command cases: the human form of nya test, nya fuzz and nya bench output and the summary's `counts` keys are not
-      fixed by the spec, so command cases compare the exit code only and leave out stdout and stderr sections; the
-      runner must treat an absent section as not compared.
-    - R-338: the `repro` and `artifact` fields of a failure event are fixed in form, but the seed in `repro`, the crash
-      file's `<hash>` and the JSON event layout around them are not, so no case compares them; only the repro command
-      form is run.
-    - R-168: the form of a code block in a `///` comment (fence tag, whether it holds statements or a whole scope, which
-      names it sees) is not stated, so doc-example tests are skipped; `meta.documentation`'s return type is not stated
-      either.
-    - R-168: the primary span of a broken doc link is not stated; the cases use the first byte of the name inside the
-      brackets.
-    - R-121: the site of a constant-false assert's build failure is not fixed to a column; the case uses the column of
-      `assert`.
-    - R-009: whether a test returning a type other than nothing or `Result(void, error.Error)` is a compile error is not
-      stated; skipped.
-    - R-009: `testing.main`'s `files` and `input` option types and whether `output` includes print_line's line ending
-      are not stated; cases avoid comparing output text.
-    - R-009: `nya test +affected`, `nya watch +test`, `nya test +reference` and `-input <file>` need state across runs
-      (`out/`, a corpus file) that a single-command case cannot set up; skipped.
-    - R-009: what `nya test -only` does with a symbol that names no test (exit code) is not stated; skipped.
-    - R-166: the shape `Arbitrary`'s generator signature and `testing.Source`'s draw functions are not named; no
+- Golden document gaps, 2026-12-22: of the 695 gaps the fragments of `tests/golden/language.md` found, the specs settle
+  335, written into the specs and the document; these 360 wait on the designer, by theme, the largest first, each one
+  question with its options and recommendation, then the gaps it covers, each with the reading its case takes. Meanwhile
+  the cases stand as written, and a reading the designer rejects changes its case in the same decision.
+  - Names, signatures and modules of `std` the specs do not spell, 112 gaps. The specs use or imply a `std` function,
+    member, type, option or module without spelling its name, signature or home, so a case that calls it must guess.
+    Options: (a) write each gap's recommended spelling, below, into the requirement it extends, in one dated decision,
+    the cases standing as written; (b) the designer spells each one; (c) the names stay open and the cases that call
+    them leave the document. Recommendation: (a). Each recommendation reuses a name or form the specs already use, and
+    the designer reviews them as one list.
+    - Purpose and principles: R-252 layout argument: (a) a trailing defaulted parameter,
+      `meta.struct_make(fields, layout: ?meta.Layout = .none)`, with `meta.Layout.{ offsets, size, alignment }`; It is
+      one value that a library such as `std/gpu` computes and hands over whole, and it leaves the field list of R-170
+      unchanged.
+    - Values and types: R-032: math.sum_wrap signature: (a)
+      `math.sum_wrap(values: Slice(*$T)) -> T requires T: Integer`. It sums in `T`, wrapping as `+%` does, so it is the
+      batch form of `+%` and LLVM can vectorize it. It keeps `+%`'s rule that the result type is the operand type, and
+      the bench twin of `benches/runtime_release` then sums in one type on both sides.
+    - Values and types: R-239: making a bits.BitSlice: (a) `Array(b1, N)` attaches the range overload of `(_[_])`
+      returning `bits.BitSlice`. Then `flags[..]` and `flags[2..6]` are bit views, the same way slicing is indexing with
+      a range, R-236, R-278. It needs no new public name, and it reads as every other slice does. The case below assumes
+      (a). The struct-of-arrays column then follows at P10 with R-170.
+    - Values and types: R-045: alignment query: (a) The member `meta.type_info(T).alignment`, in R-225's own word,
+      beside `.size`, which cases already read. It adds no new function and settles the R-225 spelling at the same time.
+      The case below assumes (a).
+    - Values and types: R-214: meta.clone_deep: (a)
+      `meta.clone_deep(value: *$T, memory: *mut arena.Arena) -> Result(T, arena.OutOfMemory)`. A full arena reports, as
+      every push does. It follows R-188's rule that a push returns a `Result`, and it reads the tree through a pointer,
+      as a walk does. The case below assumes (a).
+    - Structs, shapes and distinct types: R-237: signature of a program shape's `induced` function, and `Defaultable`'s
+      `default` call form: (b) One induced body per required function, for example `const Equatable.induced := fn(left:
+      *$T, right: *T) -> b8 { unroll for field in meta.fields(T) { ... } }`, generic over the part types. and (i). (b)
+      keeps an induced function a plain generic function the checker types once, R-084. (i) follows how every other
+      associated function is called, `u16.parse(text)`.
+    - Structs, shapes and distinct types: R-373: is `Option.map` a `std/core` attachment or `Monad`'s default through
+      `std/types`: (a) `std/core` attaches `Option.map` and `Result.map` itself, as `pub` attachments of the declaring
+      scope, so `.map` works with no import, and `Monad`'s default never applies to them, since their own attachment
+      wins. It is the reading "calls the attachment" gives, it keeps `std/core` usable without `std/types`, and R-375's
+      "its own attachment wins" already covers it.
+    - Structs, shapes and distinct types: R-234: `parse_prefix`'s signature and result: (a)
+      `parse_prefix: fn(text: String) -> Result((Self, String), convert.ParseError)`, the value and the rest of the
+      text. , with an options overload as `parse_with` has. A caller parsing a sequence goes on with the rest, and the
+      tuple is R-213's.
+    - Structs, shapes and distinct types: R-234: `radix = .auto` and a leading `+` under strict parsing: (a) `.auto`
+      reads the prefixes R-262 gives literals, `0x`, `0o` and `0b`, decimal otherwise. Strict `parse` takes the decimal
+      digits with a leading `-` for a signed type only, so `+5` fails with `.invalid(0)`. It ties the text grammar to
+      the literal grammar the reader already knows, and "strictly" then has one meaning.
+    - Structs, shapes and distinct types: R-234: round trip property in `std/check`, and `std/serde` reading a foreign
+      type through a distinct: (a) `nya test` runs the round trip for every type attaching both `parse` and `format`
+      with no named call, as R-376 runs shape laws for every membership. , which follows R-376's model. The `std/serde`
+      case waits for that library's field-filling API at P8.
+    - Sharing between threads: R-333 compare_exchange and compare_exchange_weak signature: (a)
+      `compare_exchange(expected: T, desired: T, success: Ordering, failure: Ordering = <derived>) -> Result(T, T)`:
+      `.ok(previous)` on success, `.error(actual)` on failure, as Rust does. , with the spurious share a `std/sim`
+      option given as a number, for example 1 in 8 by default.
+    - Sharing between threads: R-333 Atomic(T) over std/mmio memory compile error: (a) `mmio.Register(T)` built by
+      `mmio.at(T, address)`. The error is then an `Atomic(T)` placed in a `Register` or built from its pointer, reported
+      at the `Atomic` instantiation. , with the error's message left to the designer. This error needs the mmio API
+      named before any case can exist.
+    - Sharing between threads: R-202/R-333 add, subtract, exchange and bitwise ops: return value: (a) Each returns the
+      previous `T`, as C++'s `fetch_*` and `exchange` do, so a case may write `let before := counter.add(1, .relaxed);`.
+      It adds no name, and the intrinsic of R-247 yields the previous value at no cost.
+    - Sharing between threads: R-235 channel API of std/thread: (a)
+      `thread.Channel.create(T, capacity) -> Result(thread.Channel(T), error.Error)`, a copyable handle like `Mutex`,
+      with `send(value) -> Result(void, thread.Closed)`, `receive() -> ?T` (`.none` once closed and drained), `close()`,
+      and `destroy` tagged `#resource.Release`. It mirrors `thread.Mutex(T)`'s handle and destroy rules in R-235 and
+      R-318, which needs the fewest new rules.
+    - Sharing between threads: R-250 thread.start signature and its Sendable compile error: (a) Mirror `workers.spawn`
+      from the tour: `thread.start(.{ name, context }, fn[captures]() { ... }) -> Result(thread.Thread, error.Error)`,
+      with `handle.join()`, where a capture whose type is not `Sendable` is a compile error at the capture. , with the
+      error message from the designer.
+    - Inline assembly: riscv64 extensions: (a) the list is a `Slice(*cpu.Feature)`, and `std/cpu` names each riscv64
+      extension by LLVM's RISC-V target feature name (`.m`, `.a`, `.f`, `.d`, `.c`, `.v`, `.zba`, `.zbb`, `.zbs`, ...).
+      It is the type R-232 already gives target features, and R-232 is what enables them for the function. LLVM's names
+      need no table of nya's own.
+    - Functions: R-064 a tag attaching `label`: (a) `const Tag.label: fn(value: *Tag) -> String`, printed in place of
+      `_` wherever a symbol of the declaration is shown: traces, crash reports, `nya query` output. It matches `check`
+      and needs no field. A golden case can observe it once `nya query symbols` or the trace text is fixed.
+    - Arrays, slices and loops: R-277 slice.of_one module: (a) `std/slice` declares it,
+      `of_one(value: *$T) -> Slice(*T)` and `of_one(value: *mut $T) -> Slice(*mut T)`, at P7 with `std/slice`; Add it to
+      R-277 after 'its default `.{}` is the empty slice': '`std/slice` declares `of_one(value)`, a slice of count 1 over
+      one pointer, reading or writing as that pointer'.
+    - Arrays, slices and loops: R-277 meta.storage_bit / meta.storage_bit_set as user calls: (a)
+      `meta.storage_bit(storage: *meta.storage(b1, $count), index: u64) -> b1` and
+      `meta.storage_bit_set(storage: *mut meta.storage(b1, $count), index: u64, value: b1)`, called
+      `meta.storage_bit(&flags.items, 3)`, the same convention as `meta.storage_start`; , written into R-277 where the
+      primitives are named. A user case then reads `meta.storage_bit(&seen.items, 3)` on a `b1[8]`.
+    - Arrays, slices and loops: R-217 adapter and consumer argument shapes: (a) the Rust shapes, each function argument
+      a `$` literal: `zip(other)` yields a tuple `(a, b)` and stops at the shorter; `windows(n)` and `chunks(n)` yield
+      `Slice(*T)` (chunks' last one shorter); `step(n)` yields every nth from the first;
+      `scan(start, fn(state: *mut S, entry) -> ?U)`; `flat_map(fn(entry) -> W)` where `W` attaches `walk`;
+      `filter_map(fn(entry) -> ?U)`; `fold(start, fn(total, entry) -> S) -> S`; `reduce(fn(total, entry) -> T) -> ?T`;
+      `min_by(fn(entry) -> K)` and `max_by(fn(entry) -> K)` over an `Ordered` key, returning `?T`, the first of equal
+      keys; `for_each(fn(entry))`; A key function matches R-110's `compare` and `Ordered`. Add it as one sentence per
+      family to R-217 after 'Consumers end a pipeline'.
+    - Arrays, slices and loops: R-217 counts(memory) and group(memory, key): (a)
+      `counts(memory) -> Result(map.Map(T, u64), arena.OutOfMemory)` keyed by the entry;
+      `group(memory, fn(entry) -> K) -> Result(map.Map(K, Slice(*T)), arena.OutOfMemory)`, groups in first-seen order
+      (`map.Map` keeps insertion order, ls.md:4293); read by `m[k]`, a `?V` (R-193); , plus `std/map`'s import path and
+      `map.Map(K, V)` built by `.{}` stated in R-193.
+    - Arrays, slices and loops: R-231 handle pool deferring the free during its walk: (a) `handle.Pool(T)` with `.{}`
+      capturing `context.allocator` like every container, `insert(value) -> Result(Handle(T), E)`, `destroy(handle)`,
+      `get(handle) -> *T` (trapping `handle` on a stale one), a `walk` yielding `(Handle(T), *mut T)`, and the free
+      deferred to the walk's next `next`; , stated in R-187. P9.
+    - Expressions and literals: R-261 lanes.fold signature: (a)
+      `iter.fold(walk: $W, initial: $A, $step: fn(total: A, item: W.Item) -> A) -> A`, the shape R-261's example writes
+      (LANGUAGE_SPEC.md:2228); The local generic function then gives way to
+      `lanes.fold(u32.(0), fn(total, lane) total + lane)` at P6.
+    - Expressions and literals: R-107, R-112 return types of allocating text calls: (a) each call that may grow an arena
+      returns `Result(T, arena.OutOfMemory)`, failing as an arena push does (R-188, LANGUAGE_SPEC.md:4311-4315),
+      `iter.collect` included, and R-209's example becomes `.copy(allocator)!`; , the one failure shape of R-188's push
+      and R-217's consumers. Then text.join gets a run case at P7.
+    - Expressions and literals: R-107 text.fields separator and text.split empty parts: (a) `fields` splits at runs of
+      ASCII whitespace and never yields an empty part, while `split` yields a part between every two separators, empty
+      ones included, so `text.split("a..b", '.')` yields `a`, an empty part and `b`, as Go's `strings.Fields` and
+      `strings.Split` do; It is byte-comparing like the rest of `std/text` (2374-2375), and `split` stays lossless.
+    - Expressions and literals: R-209 io.Writer write calls for an attached format: (a)
+      `io.Writer.write(writer: *mut Self, part: String) -> Result(void, error.Error)`, overloaded for `char` and
+      `Slice(*u8)` as `text.Buffer.write` takes a `String` or a `char`; Its failure is the writer's, as R-209 says, and
+      `format` can then `out.write(...)!` each part.
+    - Expressions and literals: R-115 Map(K, void) as a set: (a) state std/map's API in LANGUAGE_SPEC
+      (`map.Map(K, V).create(memory)`, `put`, `get`, `contains`, `remove`, `walk`) and add the set case at P7, where
+      std/map lands;
+    - Methods and overloading: R-185: f32 and f64 `minimum`: (a) the most negative finite value, `-f32.maximum`, as
+      Rust's `f32::MIN`; It keeps one meaning with the integers' `minimum`, the least finite value of the type, so
+      `math.clamp(value, T.minimum..=T.maximum)` reads alike for both.
+    - Operators: R-110/R-226 Map constructor and scope not named: (a) `std/map` declares `Map(K, V)` and `Set(K)`, made
+      by `.create(memory)` or `.{}` capturing `context.allocator`, as `DynamicArray`; It matches `map.Map`, keeps the
+      prelude list of R-258 unchanged, and follows the container rule. The run cases for `m[k]` returning `?V`,
+      `map.put(key, value)!` and `m[a][b] = v` then follow.
+    - Operators: R-110 f32.total_order return type: (a) `fn(left: *f32, right: *f32) -> Order`, the shape of `compare`
+      and of `meta.address_order` (:720), so `Ordered.total` attaches it directly; It fits `Ordered` with no adapter and
+      matches Rust's `total_cmp`.
+    - Types and their tools: R-303: f16, u128, f32x4 and variadic calls across C: (b) : a `c_sources` field in
+      add_executable's options, .{ name, root, c_sources = .{ "src/helpers.c" } }. Option (c): build.add_c(builder, .{
+      path, flags }). , data in the options struct the executable already takes, per 'states the executables, their
+      grants, their C sources and their options as data' (:4550).
+    - Types and their tools: R-225: members of meta.type_info beyond name, size, fields: (a) : the R-225 words as full
+      names. `name`, `size`, `alignment`, `fields` (each `name`, `type_info`, `offset`, `marks`, `tags`), `variants`
+      (each `name`, `type_info`) and `element` (?meta.TypeInfo, the element type of an array, slice, vector or pointer).
+      , written into R-225. The words are already the requirement's own, and full names follow the style rule.
+    - Types and their tools: R-226: map.Map iteration entry form and removal: (a) : a tuple of pointers,
+      `for (key, value) in table`, key `*K` and value `*V`, like `for (place, entity) in ... |> iter.enumerate()`
+      (:2114) and R-278's pointer bindings, plus `table.remove(key) -> ?V`. , since destructuring and pointer bindings
+      already exist. Write it into R-226.
+    - Types and their tools: R-233: build.add_library and build.link_optional arguments: (a) : mirror add_executable.
+      `build.add_library(builder, .{ name = "tour", root = "src/lib.nl", kind = .shared })` writes `out/bin/libtour.so`
+      on linux (`tour.dll` on windows) beside its .ni and the R-227 header. It reuses the executable's options form and
+      R-288's directory.
+    - Types and their tools: R-200: thread.start, workers.spawn, context.for_thread arguments and nya check +context
+      output: (b) : both take an options struct, `.{ run = function, context = ... }`. It matches the pool form R-200
+      already writes and leaves room for stack size and name.
+    - Types and their tools: R-232: cpu.has under a simulation and the cpu.x86.popcnt and cpu.arm.crc32 signatures: (a)
+      : `sim.platform(.{ seed, features = .{ .avx2 } })`, with `features: Slice(*cpu.Feature)` as build.Target holds it.
+      `cpu.x86.popcnt(value: u64) -> u64`. A seed must be able to replay a feature set other than the build's, which is
+      the point of R-232's last sentence.
+    - Compile time: R-078, R-105: the scope of `file.embed`: (a) `file.embed` is `std/file`'s, a bodiless intrinsic that
+      R-077 excepts as the one compile time read, so `const file := scope "std/file";` reaches it. Add to R-077, after
+      'or a platform module, R-130': 'except `file.embed`, R-105, the one `std/file` function compile time code may
+      reach'.
+    - Compile time: R-079: field names of `build.metadata`: (a) `build.metadata.timestamp: time.Instant` and
+      `build.metadata.seed: u64`, matching R-372's `Instant`. Once named, a case can print the seed's equality across
+      two constants and compare the timestamp against a seeded SOURCE_DATE_EPOCH.
+    - Compile time: R-079: a refused entropy read at compile time: (a)
+      `context.entropy.fill(bytes: Slice(*mut u8)) -> void`, the getrandom shape. The refused-read case then mirrors
+      s17_clock_read_at_compile_time, with the error at the call.
+    - Compile time: R-077: a GPU builtin reached at compile time: settle the open question with (a). Until then no case
+      is written.
+    - Compile time: R-077: `std/mmio` calls and a pointer made from an integer: (a)
+      `mmio.at(T: type, address: u64) -> *mut T` makes the foreign pointer, with `volatile.load(pointer: *$T) -> T` and
+      `volatile.store(pointer: *mut $T, value: T)`. It keeps every foreign pointer in the one module R-327 names. Then
+      two error cases mirror s17_c_import_at_compile_time.
+    - Compile time: R-377: the `Count` type of `cardinality`: (a) `Count := union { finite: meta.Integer; unbounded; }`,
+      exact for `u64[2]`'s 2^128. cardinality is compile time code, where `meta.Integer` lives (R-310).
+    - Compile time: R-377: `Iso` and `fold_derive`: (a)
+      `Iso(A, B) := struct { forward: fn(item: A) -> B; backward: fn(item: B) -> A; }`, `swap(iso) -> Iso(B, A)`, and
+      the derived fold `Expr.fold(expr: *Expr, $step: fn(node: Expr.Layer($R)) -> $R) -> R`, a layer replacing each
+      recursive field by `R`. , the plain function types the R-377 table uses elsewhere.
+    - Reflection and debugging: R-160-function-name-attached-and-generic: (a) the path as written, `Settings.clamp`, and
+      a generic instance's base name, `largest`, with its arguments only in the symbol; A trace line
+      `{module}.{function}` then reads `main.Settings.clamp`, the same path as the R-025 symbol, and a generic name
+      stays the one the reader wrote, R-143.
+    - Reflection and debugging: R-160-function-outside-function: (a) a compile error at the call, because
+      `meta.function()` returns a `meta.Function` and not an option; It needs no new name and changes no signature, and
+      `meta.module()`/`meta.scope()` already cover top-level code.
+    - Reflection and debugging: R-160-meta-function-members: (a) fields of the compile time value: `name`, `type`,
+      `marks`, `tags`, `span`, `signature`, `frame_size_estimate: u64` (bytes), `callers` and `callees` as
+      `Slice(*meta.Function)`, with documentation through `meta.documentation(f)`; It matches the member path R-160
+      writes and the field reads `field.name`/`target.span` the section already uses.
+    - Reflection and debugging: R-160-obtaining-union-enum-constant-local: (a) `meta.declaration("name")` returns
+      `Slice(*meta.Declaration)`, and each `meta.Declaration` is a union over the kinds, `.union(u)`, `.enum(e)`,
+      `.constant(c)`, `.function(f)`, `.struct(s)`, `.scope(s)`, matched with `if let`; It adds no per-kind function,
+      and a library dispatches over the kinds with one `switch`.
+    - Reflection and debugging: R-072-field-member-names-and-type-name: (a) `field.type`, `field.marks`, `field.tags`,
+      `field.offset`, `field.size` and `field.padding_after`; with (i), with the stable symbol kept for the path. A case
+      can then print offsets and padding next to the `meta.size_of` cases.
+    - Reflection and debugging: R-161-debug-print-and-print-fields-format: (a) one line per call to standard error in
+      R-209's `{x:?}` debug form (`Type.{ field = value }`, quoted strings, docs/LANGUAGE_SPEC.md:2411-2413), unions as
+      `.live(payload)`, slices up to 16 elements then `, ... 4080 more }`, and `meta.locals()` as `name: Type = value`
+      per local; with the bound stated as a number in R-161, and (ii), since `label` is the parameter's own name. The
+      check-only cases then become run cases comparing stderr and stdout.
+    - Reflection and debugging: R-161-debug-module-and-phase: (a) `std/debug.nl` exists from P10 holding `print`, and
+      P13's port adds the nyangine parts to it, with layout and Plan rows to match; It keeps the spec's spelling
+      `debug.print`, and the cases' `const .{ debug } := scope "std";` resolves at P10. Moving that part of std/debug
+      earlier is a Plan change, so it is the designer's.
+    - Extending the compiler: R-243: mixing entry kinds (value, type, function) in one meta.scope_make argument: (a)
+      `entries` is any compile time sequence: a variadic tuple literal, whose elements keep their own types as in
+      R-075's `unroll for`, or an iterator or `Slice` of one tuple type, so `.{ ("low", 3), ("Index", u32) }` is legal;
+      It needs no new name, it fits R-075's variadic tuples, and the spec's iterator form still works.
+    - Extending the compiler: R-252: argument form of meta.struct_make's layout (offsets, size, alignment): (b) each
+      field entry carries its own `offset`, and the call takes `.{ size, alignment }` as a named option,
+      `meta.struct_make(fields, .{ size = 16, alignment = 16 })`; The offset stays beside the field it places, and a
+      packed layout is `alignment = 1` with offsets that follow one another.
+    - Extending the compiler: R-244: node fields of the meta.body tree (statement kind, type, span, callee, conversion
+      target): (a) `node.kind` (an enum of statement and expression kinds), `node.type`, `node.span`,
+      `node.callee: ?meta.Declaration`, `node.converts_to: ?type`, `node.children: Slice(*meta.Node)`, with a new
+      intrinsic type `meta.Node`; It mirrors the `.span` field the spec already uses on calls, files and declarations.
+      `meta.Node` would be a new row in COMPILER_SPEC's Intrinsics table, which needs a dated decision.
+    - Extending the compiler: R-246: types of meta.imports(checked) edge fields source and target: (a) both are
+      `meta.Scope` handles with a `.path: String` field, the path as `scope "..."` names it without the extension, so
+      `layer_index(edge.target.path)`; `meta.Scope` is already an intrinsic type (COMPILER_SPEC.md:835), and
+      `meta.imports(scope)` composes with it. The spec example then reads `edge.target.path`.
+    - Extending the compiler: R-246, R-141: constructor of a diagnostic's edit (meta.Edit): (b) one constructor
+      `meta.Edit.of(.{ span, text, applicability })`, and `meta.Diagnostic.error(span, message, .{ edits = .{ ... } })`;
+      It mirrors R-336's three fields and needs one intrinsic constructor.
+    - Extending the compiler: R-274: native and interpreted macros return the same tree (unobservable); vendored-package
+      grant untested: (a) a request `.native_macros` in `build.grant_requests`; , with a golden case showing that a
+      vendored macro's output is the same with and without the grant.
+    - Extending the compiler: R-250: thread.start's argument form, so the non-Sendable refusal has no case: (a)
+      `thread.start(.{ name, context }, fn[captures]() { ... }) -> Result(thread.Thread, error.Error)`, mirroring
+      `workers.spawn`, with every capture required to be `Sendable`; It is the same form as `workers.spawn`
+      (LS.md:1450), and the refusal stands at the capture that is not `Sendable`.
+    - Extending the compiler: R-249: the (.{ _ }) hook is a macro over meta.Literal, whose element reading API is
+      unnamed: (a) `const T.(.{ _ }) := fn(literal: meta.Literal) -> meta.Code`, where
+      `literal.elements: Slice(*meta.Expression)` holds a list and `literal.fields: Slice(*(String, meta.Expression))`
+      holds named fields, `literal.is_list` telling them apart; R-280 says "Only the hook tells an element list from a
+      field literal", so the hook needs both readings.
+    - Memory: R-189 scratch arena call: (a) `arena.scratch(output: *mut arena.Arena) -> *mut arena.Arena` in
+      `std/arena`. It returns `context.temporary`, or a second per-thread scratch arena when that one is `output`, and
+      asserts at the call that the result is not `output`. A free function in `std/arena` matches R-189's "asks std" and
+      gives the assert one call site to stand at.
+    - Memory: R-187 pool API: (b) Like (a), but reads and writes go through `pool[h]` with `(_[_])`, as `std/index`
+      indexes storage (R-379), and insert and free keep their names. plus the hook. It reuses R-379's indexing form, and
+      the hook keeps the retirement testable in one case.
+    - Memory: R-379 struct-of-arrays column: (c) Decide this with the open question of LANGUAGE_SPEC.md:6029, with no
+      case meanwhile. The column's form is the same decision as the receiver's.
+    - Memory: R-379 Relative construction: (a) `relative.set(target: *T)` through a `*mut Relative(T, W)` that is
+      already in place, trapping with `overflow` when the offset does not fit in `W`. It keeps the value in place, which
+      the spec's reason for the type demands, and uses an existing trap kind.
+    - Memory: R-392 container API: (b) Mirror whatever `map.Map` and `list.DynamicArray` name for the same operations,
+      R-277, and decide those first. , which becomes (a) where those containers name nothing. One vocabulary across
+      `std` containers.
+    - Memory: R-188 build.nl setting for Q: (a) a field of the executable's options,
+      `build.add_executable(builder, .{ ..., quarantine_bytes = 1073741824 })`, the way `checks = .off` is written
+      (LANGUAGE_SPEC.md:1409). It is the one existing form for a per-executable build option.
+    - Memory: R-318 arena budget and freeing allocator APIs: (a) a field of the creation options,
+      `arena.Arena.create(.{ capacity_bytes, budget_bytes_per_reset })`, and a `std/heap` `heap.Heap` with
+      `allocate(T, count)` and `free(slice)`. The budget is a property fixed at creation, as `capacity_bytes` is, and a
+      separate freeing allocator keeps `std/arena` arena-only.
+    - Systems: R-180, R-181, R-305 build.nl API for a none executable's memory layout: (a) Fields of the executable's
+      options: `build.add_executable(builder, .{ name = "kernel", root = "src/main.nl", layout = .{ entry = "start",
+      stack_size = 65536, sections = .{ .{ name = ".text.boot", address = 0x80000000, alignment = 4096 } } } })`, with
+      `build.Layout` and `build.Section` as std structs. docs/LANGUAGE_SPEC.md:4555 says build.nl states executables and
+      "their options as data", and a missing `layout` on a `none` executable then becomes one error at `add_executable`.
+    - Systems: R-181 std/mmio names no function: (b) A typed device handle:
+      `mmio.at(T, address: u64) -> mmio.Register(T)`, a distinct type no plain load reads, with
+      `mmio.load(register) -> T` and `mmio.store(register, value)`; `Atomic` over a `Register` is the compile error of
+      R-333. It keeps every device access visibly volatile, gives R-333's error a type to name, and makes address zero
+      reachable without `?*T`.
+    - Systems: R-182 std/jit names no function and the list nya build prints: (a)
+      `jit.map(capacity: u64) -> Result(jit.Region, jit.Error)`, `jit.write(region, offset, bytes)`,
+      `jit.seal(region) -> Result(jit.Code, jit.Error)`, which turns writable into executable, and
+      `jit.function(code, offset, fn(u64) -> u64) -> jit.Function(fn(u64) -> u64)` called as a value. , since the
+      separate seal step makes W^X visible in the types.
+    - The nya command: R-307-write-grant-name: (a) a request enum `build.Request` of `.run` and `.write`, `.write`
+      covering any write outside `out/`, with `build.request_run(builder, .{ program, arguments })` returning nothing
+      and carried out after `main`; One grant per kind of authority matches R-307's wording ('to run a process, or to
+      write outside out/').
+    - The nya command: R-285-web-threads-setting: (b) a field of the executable's options,
+      `build.add_executable(builder, .{ name = "game", root = "src/main.nl", web = .{ threads = false } })`, per
+      executable. Shared memory is a link property of one module, and options as data per executable match R-008's
+      'states the executables ... and their options as data'.
+    - The nya command: R-013-c-sources-api: (a) fields of the executable's options, `.{ name = "game", root =
+      "src/main.nl", c_sources = .{ "c/sqlite3.c" }, c_archives = .{ "lib/libbox2d.a" } }`; , since R-008 states sources
+      and options as data, and it needs no new call.
+    - The nya command: R-012-none-build-nl-layout-api: (a) an option struct on the executable, `.{ name = "kernel", root
+      = "src/main.nl", layout = .{ entry = "kernel.start() -> noreturn", sections = .{ .{ name = ".text", address =
+      0x80000000, align = 4096 } } } }`, the entry a stable symbol, R-025; , as data, for R-008's reason.
+    - The nya command: R-010-executable-metadata-reader: (b) no reader: a Rust test in tests/ reads the section from the
+      ELF and PE, and there is no golden case. It adds no public surface, and the values vary per build anyway (see the
+      version-line gap).
+    - The nya command: R-308-std-platform-names: (b) the CI table check stays R-308's only test, the names are proposed
+      at P8's start as a Questions entry, and there is no golden case until then. , since P8 owns the table and the
+      names follow its columns.
+    - Porting support: math.shift_right_arithmetic(x, n): type of n and n >= width: (a) Mirror the shifts: fn(x: $S, n:
+      $U) with S signed and U requiring Unsigned. The result has x's type. n >= width traps with kind shift. It keeps
+      one shift rule and the shift trap R-121 lists as kept in every build. Under (a), add the edge cases: s32 at n = 31
+      gives -1 for a negative x, and n = 32 traps with kind shift.
+    - Effects and simulation: R-224 file.write signature: (a)
+      `file.write(path: String, bytes: Slice(*u8) | String) -> Result(void, file.Error)`, mirroring `file.read_all` and
+      `File.write`; the temporary is `<path>.tmp<n>` in the same directory, renamed over `path`. , with the temporary's
+      name left unobservable. A case can then check the content and that no other file stays under the project.
+    - Effects and simulation: R-224 directory listing and non-UTF-8 entry: (b) An iterator `file.Directory.open(path)`
+      with `entries()` yielding `Result(String, file.NotUtf8)`, `file.NotUtf8` holding `bytes`. It streams large
+      directories and keeps the per-entry error an ordinary `Result`, as R-224's "error item" reads.
+    - Effects and simulation: R-224 effect table struct fields: (a) each table's fields are named after its module's
+      public operations (`files.open`, `files.read`, `files.write`, `files.rename`, `files.list`, `clock.now`,
+      `clock.monotonic`), each `fn(table: *mut Self, ...)`, plus `inner: ?*mut Self` for the table it wraps. , listed in
+      R-224 with each signature. It is what R-322's conformance suites are written against.
+    - Effects and simulation: R-224 sim.record, sim.replay of crossings and std/workflow API: (a)
+      `sim.record(inner: *mut T, log: *mut sim.Log) -> sim.Recorder(T)` and
+      `sim.replay_crossings(log) -> sim.Replayer(T)`, keeping `sim.replay` for model steps only; workflows are
+      `#workflow.Workflow.{ version }` on a `fn(run: *mut workflow.Run)`, enqueued with `workflow.Queue.push`. , so the
+      two replays never share a name. The designer states the workflow signatures before P7's cases name them.
+    - Effects and simulation: R-264 sim.Options defaults and options.files literal: (a) `step_count` has no default
+      (required), `heal_steps = step_count / 10`, and `files` is `Slice(*sim.File)`, each
+      `.{ path: String, bytes: String }`, empty by default. R-264's own example sets both counts, and a slice of path
+      and bytes pairs reads as a disk.
+    - Effects and simulation: R-314 PCT depth option, step budget and finding text: (b) As (a), with the budget a
+      `sim.Options.thread_step_budget` field. The budget is a seeded option like the others in R-332, and the message
+      stays as R-314 quotes it.
+    - Tests, fuzzing and benchmarks: R-009 testing.main option types: (a) `arguments: Slice(String) = .{}`. `files` is
+      the same in-memory disk type that `sim.platform`'s `options.files` takes (R-224, 5296), empty by default. It
+      reuses the one in-memory disk R-224 already names, and `testing.main(main, .{})` stays valid as the cases write
+      it.
+    - Tests, fuzzing and benchmarks: R-009 testing.main output and print_line's line ending: (a) `output` holds the
+      exact bytes written, and `io.print_line` ends each line with `\n` on every target, Windows included. Then
+      `testing.main(main, .{}).output == "hello, world\n"` is a portable assertion, and a golden run case's `| ` lines
+      map to one byte form.
+    - Tests, fuzzing and benchmarks: R-166 Arbitrary and testing.Source signatures: (b) Hypothesis-style:
+      `source.draw_bits(n: u8) -> u64` is the one primitive, and typed draws are built over it. for the primitive, so
+      shrinking the choice sequence stays exact, plus (a)'s attached function as the shape. That enables a
       custom-generator case.
-    - R-166: the printed shrunk `#test` text and the corpus entry layout are not fixed; no case compares them.
-    - R-166: a property's default number of cases is not stated; cases fix `cases` where a finding depends on it.
-    - R-166, R-371: whether a predicate like `value % 2 == 2` is narrowed (it compares an expression of `value`, not
-      `value`) is not explicit; the rejection case relies on no u8 meeting it, so it fails either way.
-    - R-207: the `none` and `wasm64-web` restart behaviour needs targets and runners of later phases; skipped. `#traps`
-      without `#test` beside it is not stated; skipped.
-    - R-207, R-318: the leak check a `#traps` test skips needs an allocation API from another section; skipped.
-    - R-334: an unsound trap (`stack`, `fault`, `out_of_memory`) restarting the child cannot be produced portably from
-      nya alone (recursion may be optimized to a loop), and that `defer` does not run on abandon is observable only
-      through unfixed output; skipped.
-    - R-323: whether a surviving mutant makes `nya test +mutants` exit 1, and how the module is chosen, are not stated;
-      R-323 is P9 and has no case.
-    - R-167: the `build.nl` syntax stating a regression threshold and `std/bench`'s default threshold are not stated,
-      and a regression needs a stored previous run; no regression case. The verdict with no previous run is not stated;
-      the first-run case assumes exit 0 since nothing regressed.
-    - R-167: whether a `#bench` function of the wrong signature is a compile error is not stated; skipped.
-    - R-265: the default level, the default exporter and how a test reads captured records are not stated, so no case
-      observes log output or the lazy hole evaluation; exporter APIs (text, JSON lines, OTLP) are not named.
-    - R-265: the parameter type of `log.count`'s `n` and of gauge and histogram values are not stated; the cases pass
-      u64 values and a literal.
-  - Proofs, dropped:
-    - R-154/R-121: the default handler's line names "the operator whose check failed"; for `T.(x)` the column is taken
-      as the `.` that starts the conversion operator `.(` (R-044, LANGUAGE_SPEC "T.(x) is the conversion operator"), for
-      an inherited `+` or `*` as that operator.
-    - R-121/R-208: whether the default handler writes anything to standard error beyond the one `trap:` line (the report
-      path of R-208, the viewer of crash.viewer_spawn) is not stated; the trap cases expect that line alone.
-    - R-121/R-206: whether standard output is flushed when a trap ends the process is not stated, so no trap case prints
-      before trapping.
-    - R-154/R-310: the primary span of a predicate failure on a literal is taken as the literal (R-310: "a compile error
-      at the literal"); the spec says only "naming the clause".
-    - R-154/R-261: for an untyped `const` (`const BOILING := 100;`) the span is taken as the use where it converts (`let
-      t: Celsius = BOILING;`), since R-154 checks it "wherever the literal converts", not at the declaration's literal.
-    - R-130/R-132: which platform module `std/io`'s `print_line` reaches is not stated; the checks-off cases grant
-      `std/terminal` (`context.output`) to main.nl.
-    - R-154: primary spans of the other compile errors (meta.zero/meta.default at the call's start, the range at `..`,
-      the `*mut` view at `distinct`, the bare `or` at `or`, the cross-module R-044 conversion at the expression's start)
-      are not fixed by the spec.
-    - R-154/R-033: whether an inherited constant such as `Score.maximum` (255 from `u8.maximum`) is a compile error
-      under the clause is not stated; skipped.
-    - R-154: `Sorted(T)` wrapping `Slice(*T)` needs a pure sortedness call the spec does not name in std; skipped.
-    - R-154: an inherited function returning `?` of the predicated type (yielding `.none`) needs a named std function on
-      a scalar returning `?T`; none is named, so only the Result form (`parse`) is covered.
-    - R-154: a field default the clause rejects (`level: Level = 0;`) may fail at the literal or "at the use" of
-      meta.default; which one, or both, is not fixed; skipped.
-    - R-154/R-240: a run time predicate whose operand is a `let` initialized from a literal might be decided while
-      compiling; cases pass run time values through parameters to avoid the question.
-    - R-134/R-002: the default mode of `nya run` is not stated, so the checks-off cases name `-mode release` explicitly;
-      how the runner passes the program directory (`.`) is assumed.
-  - Engineering support:
-    - R-324: `nya version +skill` prints `skills/nya/SKILL.md`, but the spec fixes none of the file's text, so no
-      expected stdout can be written; no case.
-    - R-138: the severity (error or warning) and the primary span of the house checks' findings (`Array(T, N)` outside
-      `std/core`, `slice.contains`, `T.(literal)` or `T.{ ... }` where a type is expected, `for x in &xs`, `.{ x = x }`,
-      a misplaced loop label, a `b8` switch parameter, callbacks not last, function length, one fact per `assert`) are
-      not stated, so no error case is written for them.
-    - R-138: "one fact per `assert`" contradicts the spec's own example in R-264, `assert first.failures == 0 and
-      first.digest == again.digest;`; unclear whether that example would draw a finding.
-    - R-138/R-246: whether importing a scope only for its `@check` counts as a use under R-124 is unstated, so a check
-      declared in `lib/` and imported by `main` would hit the unused-import error; no multi-file check case.
-    - R-138: `std/slice` attaches nothing to `Slice`, but the diagnostic for `values[..].sort()` (code, location) is
-      unstated.
-    - R-133: R-028 makes every field of every struct readable wherever the struct is, while R-133 says an `@opaque`
-      struct exports its name and not its layout; the error in s30_opaque_field_read_rejected is the fragment's reading
-      of R-133 over R-028.
-    - R-133: whether an importer may hold an `@opaque` struct by value (`let mut bag := inventory.Bag.create();`)
-      without knowing its layout is unstated; s30_opaque_used_through_functions and s30_opaque_fields_inside_scope hold
-      it by value as the fragment's reading.
-    - R-133: the location of the error for constructing an `@opaque` struct with `.{ ... }` in an importer is unstated;
-      only the field-read case is written, at the field name.
-    - R-139: no `std/thread` or `std/io` queue, cancellation or parallel-reduction API is named in the section, so those
-      clauses have no case; the cases use the section's user-level `Mailbox`.
-    - R-317: a broken pipe exiting 141 and a failed write exiting 74 need a closed pipe or a failing stdout, which the
-      case format cannot set up.
-    - R-317: the case format has no standard-input field, so `io.input()`, `Reader.line()` with `.too_long`, `line_copy`
-      and `Reader.read` returning 0 at the end have no case; whether `testing.main` may be called outside a test build
-      is unstated.
-    - R-317: the argument type of `io.output().write(...)` is not stated, so the checked form has no case.
-    - R-317: `terminal.color(stream)` depends on `NO_COLOR`, `FORCE_COLOR` and a terminal, which the case format cannot
-      set; `process.run`'s signature and result are unstated; the signal queue's API is unnamed.
-    - R-317: whether standard output is flushed when a trap ends the process is unstated, so trap cases print nothing to
-      stdout before the trap.
-    - R-372: a `Duration` overflow, `math.normalize` of a zero vector, `math.abs` of a signed minimum, and an integer
-      lane overflow in `math.dot` trap inside `std`, and the `path:line:column` of the trap line for a check inside
-      `std` is unstated.
-    - R-372: `math.sin`, `math.cos` and `math.tan` need only be correctly rounded or within the bound each documents,
-      and no bound is given, so their values (even at 0) are not fixed; no trig case.
-    - R-372: `context.clock.now()` is wall time against `time.EPOCH` and may jump backwards (R-314), so only `elapsed()`
-      is tested as monotonic.
-    - R-372: the names and signatures of `Generator`'s draw functions, `Generator.child`'s use, and the golden
-      ChaCha8Rand values are not given, so only stateless repetition of `random.draw` is tested.
-    - R-372: the return types of `slice.search`, `slice.split_first` and `slice.split_last`, and the meaning of `value`
-      attached to `?T` and `Result`, are unstated; `map_error`'s use with a new error union is not shown.
-    - R-372: stability of `slice.sort` is only observable with elements equal under the order but distinguishable, which
-      needs an order the section does not show how to give `slice.sort`.
-    - R-372: a `bits.count_ones` over a signed type, or `math.min` over two different types, is presumably an error, but
-      the spec states neither the error nor its location.
-    - R-202: `compare_exchange`, `compare_exchange_weak` and `exchange` return values and parameter order are unstated,
-      so only their effect on a later `load` is used.
-    - R-202: the compile error for a `T` wider than the target's lock-free compare and exchange depends on the target,
-      and the misaligned-field error needs a layout the section does not show; their locations are unstated. The error
-      for a non-integer, non-pointer `T` (such as `f32`) and for a plain assignment to an `Atomic` field are not given
-      locations either.
-    - R-202: the spec never states that `atomic.Atomic(T)` is built with `.{}` or what value it starts at; the cases use
-      `.{}` and store before every first load, the fragment's reading.
-    - R-202: whether the writing calls (`store`, `add`, `exchange`) need a `let mut` binding under R-047 is unstated;
-      the cases declare the bindings `let mut`, the fragment's reading.
-    - R-202: the litmus suite runs under `nya test` of `std/atomic`, whose output format is not fixed.
-    - R-206: the unjoined-thread leak report's text is not fixed (R-318); the order of two `#program.Startup` functions
-      within one module is unstated; `nya watch`'s message about a changed startup function is not fixed.
-    - R-206: whether `std`'s default trap line is still written when a custom `@crash_handler` is present is unstated;
-      the crash-handler case assumes it is not.
-  - Shaders:
-    - R-090, R-095: a GPU run compared bitwise with the CPU run needs a device, its float controls and the per-device
-      report, none of which the golden format captures; no case.
-    - R-090: the ULP bounds "stated per operation elsewhere" are not stated in LANGUAGE_SPEC, so no transcendental or
-      non-exact float case.
-    - R-090: `@shader(.compute)` has no case: whether `@gpu.workgroup(n)` marks the entry with its workgroup size or a
-      shared variable, and where it stands beside `@shader`, is not stated, and `@gpu.invocation` is not said to be
-      compute's only builtin.
-    - R-091: the column of "an error at the entry naming the call path" is not fixed; the cases use the entry's name
-      (column 7) and give no message text, since the path's wording is not fixed.
-    - R-091: "no registry callback" and "no allocation" have no case: neither says what form a registry callback takes,
-      and an allocation in a shader (an `f"..."`, an arena call) also reads `context` or passes a pointer, so the number
-      of diagnostics is not fixed.
-    - R-091: "a shader never sees context" states no error, location or count; no case.
-    - R-091: `requires gpu.int64` with a `wasm64-web` target needs a `build.nl` whose target form this section does not
-      show; no case.
-    - R-091, R-121: a trap in a shader on the GPU, its error buffer and the CPU re-raise need a device; no case.
-    - R-091: whether the CPU run of a shader takes a host `Slice` (u64 count) for a storage parameter (u32 count) is not
-      stated, so storage-slice entries are checked but not run.
-    - R-092: which field of `meta.type_info`'s fields holds the offset is not named, so offsets are shown only through
-      sizes.
-    - R-092: whether the marks may be spelled through a renamed import of `std/gpu` (`@graphics.layout`) is not stated;
-      no case.
-    - R-092: how a struct marked with a layout lays out an unmarked nested struct field is not stated; no case.
-    - R-093: the location of `gpu.pipeline`'s mismatch error is not fixed; the cases put it at the call's first byte.
-      Whether a fragment input may omit the vertex output's `@gpu.position` field is not stated; no case.
-    - R-093: the byte order of `gpu.spirv`'s `Slice(*u8)` is not stated, so the magic number is not checked.
-    - R-094: `gpu.dxil` without DXC "fails with an error naming it", but whether that is a diagnostic (exit 1) or an
-      environment failure (exit 3, R-337) and where it stands is not stated, and the golden host's DXC is not fixed; no
+    - Tests, fuzzing and benchmarks: R-265 default level, default exporter, reading records, exporter names: (a) Default
+      level `info` and default exporter text to `context.output`. A test reads records through `log.captured()`, a slice
+      of `log.Record` of the test's context. with (b)'s `with` replacement as the capture mechanism, since R-224 already
+      makes effect replacement the way to observe effects.
+    - Tests, fuzzing and benchmarks: R-265 metric value parameter types: (b) `count` takes `u64`, while `gauge` and
+      `histogram` are generic over any integer or float scalar. The cases as written (`log.count("requests", 1)`,
+      `log.gauge("queue_depth", queue_depth)` with a u64) stand, and float latencies stay expressible.
+    - Engineering support: R-133 importer holding an @opaque struct by value: (a) yes. The compiler sees the whole
+      program, and `@opaque` hides fields from source, not the size from codegen. s30_opaque_used_through_functions and
+      s30_opaque_fields_inside_scope stand. R-133 states an API-stability contract, the spec's own `job.Pool` example
+      (LANGUAGE_SPEC:194-195) is a by-value pool, and nothing in nya separates compile units by layout.
+    - Engineering support: R-139 std/thread and std/io queue, cancellation and parallel-reduction API: (b) leave them
+      unnamed until P9's implementation proposes them as a Decisions entry. Name them in a P9 Decisions entry before
+      P9's gate tests, and keep the `Mailbox` cases as the only golden coverage until then.
+    - Engineering support: R-317 Reader.line, .too_long and line_copy: (a)
+      `line() -> Result(?String, union { too_long; failed: io.Failure; })`, `.none` at the end, the newline stripped;
+      `line_copy(memory) -> Result(?String, ...)`; `io.input()`'s buffer 4 KiB. It mirrors `read` returning 0 at the
+      end, keeps the end a value rather than an error, and a stated buffer size makes `.too_long` testable through
+      `testing.main`.
+    - Engineering support: R-317 testing.main outside a test build: (b) no, it is a compile error outside `test` and
+      `fuzz` builds. , so a shipped program never carries an in-memory disk harness. No golden case needs this: the
+      stdin cases call it inside `#test`.
+    - Engineering support: R-317 argument type of io.output().write: (a) as `File.write` (:5215-5216): a `Slice(*u8)` or
+      a `String`, returning `Result(void, io.Error)`, `io.Error` carrying `exit_code` 74 and a `broken_pipe` variant
+      with 141. It is one write signature across `std`, and `!` then propagates an error whose exit code is the one
+      R-317 states.
+    - Engineering support: R-317 process.run signature and result: (a) `process.run(arguments: Slice(*String), options:
+      .{ input, environment, directory }) -> Result(.{ exit_code: u8, output: String, error_output: String },
+      process.Error)`, mirroring `testing.main`'s result. at P7 with (b)'s handle at P9, so the result type matches
+      `testing.main`'s.
+    - Engineering support: R-317 signal queue API: (b) signals are entries of `std/io`'s completion queue, a `.signal`
+      completion. It is one queue mechanism, as R-139 asks, and it simulates like every completion. Decide with the
+      R-139 API question.
+    - Engineering support: R-372 Generator draw functions, child and golden ChaCha8Rand values: (a) name them in R-372:
+      `generator.next(u64)`, `generator.below(n)`, `generator.range(r)`, `generator.unit(f64)` and
+      `generator.shuffle(items)`. for the names and the mapping to Go's ChaCha8, so golden values come from an external
+      reference rather than from nya's own output.
+    - Engineering support: R-372 slice.search, split_first, split_last, value and map_error: (a)
+      `slice.search(values, key) -> Result(u64, u64)`, found index or insertion point, as Rust's `binary_search`.
+      `split_first(items) -> ?(*T, Slice(*T))`, and `split_last` the same with the last element. It keeps the insertion
+      point and the tuple split already used by `slice.split_at_mut`; `value`'s trap kind is to be confirmed by the
+      designer.
+    - Engineering support: R-202 compare_exchange, compare_exchange_weak and exchange results: (a)
+      `exchange(value, ordering) -> T`, the old value.
+      `compare_exchange(expected, desired, success, failure = default) -> Result(T, T)`, `.value` with the old value on
+      success and `.error` with the current value on failure, as Rust's. It uses nya's `Result`, needs no out-parameter,
+      and a spurious weak failure is `.error` holding the unchanged value.
+    - Engineering support: R-202 starting value of Atomic(T) .{}: (a) `meta.default(T)`: 0 for an integer, and for a
+      pointer `T` `.{}` is not offered, since `meta.zero` of a bare pointer is an error, only `?*U` starting at `.none`.
+      It follows R-277's default rule without a special case, and cases may then load before the first store.
+    - Shaders: R-092: field of meta.type_info holding the offset: (a) `info.fields[i].offset`, a `u64` in bytes, beside
+      `name` and `type`; It matches R-252's wording "each field's offset". This is a cross-section name: decide it once
+      for every section that reads offsets.
+    - Shaders: R-096: field names of gpu.shader_info's result: (a) `stage`, `entry_name`, `sampler_count`,
+      `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, all `u32` but `stage` and
+      `entry_name`, plus `bindings`, a slice of `.{ kind, index }`; It uses full names (`*_count`, as `.count` does) and
+      is one-to-one with SDL_GPUShaderCreateInfo.
+    - Every kind of program: R-173, R-174, R-176 have no case: (b) the three stay without cases until each module is
+      written, its API then entering its requirement and its cases entering the document in the same change. The
+      libraries have no phase, and naming API now would be a decision that implementation is not allowed to make.
+    - Every kind of program: R-172: String and html.Render; html.each's render signature: (a) std/html attaches
+      html.Render to String, escaping its text, and to the scalar types; html.Safe attaches it as the identity;
+      `$render: fn(item: *T) -> html.Safe`; An html"..." literal is useless for text without it, escaping is exactly
+      what the shape is for, and returning html.Safe keeps html.each a join over Safe values.
+    - Every kind of program: R-172/R-174: sql"..." with no models: (a) std/sql's literal checks only SQL syntax and
+      binds holes as parameters; checking against models is std/db's addition, which runs only when std/db is imported;
+      R-172 lists std/sql among the libraries that need nothing of std/db, and R-174 is past v1 (PROJECT_SPEC.md:1567),
+      so a positive sql literal case would then not depend on models.
+    - Every kind of program: R-175: meta.tags(declaration) and meta.declaration(name): (a) meta.declaration takes a name
+      as written, resolved like any name (as R-168's doc links resolve), meta.declaration(command_quit), and always
+      returns `Slice(*meta.Declaration)`, one entry for a name that is not overloaded; meta.tags takes a
+      `meta.Declaration`; A name is checked like any name, a misspelling is an undefined name, and one result type
+      serves overloads (R-186).
+    - Every kind of program: R-175: tags on meta.scope_make entries: (a) an entry carries the tags of its value's source
+      declaration: a function value is a generic instance (R-243) and keeps its generic's tags, so no new form is
+      needed; It needs no new public form, and R-175 already names generic instances among the carriers.
+    - Every kind of program: R-170: meta.union_make and meta.enum_make with an explicit list: (a) a list of names is a
+      `Slice(*String)`, .{ "north", "south" }; enum_make takes names or fields, using the field names; union_make over
+      fields gives each variant its field's type as payload, and over names gives void payloads; It makes meta.Field
+      (R-171) enum_make over fields, as written, and mirrors struct_make.
+    - Every kind of program: R-177: serde.nc_write(out, value): (a) `out: *mut text.Buffer` (R-107,
+      LANGUAGE_SPEC.md:2365-2366), so a case reads `buffer.view()`, and the call returns `Result(void, serde.Error)` for
+      a value it cannot write; text.Buffer is the one stated text sink, and a run case can print its view.
+    - Every kind of program: R-177: nc_parse's error type and variants; location of a compile time `!` failure: (a)
+      `serde.Error`, a union with `missing_field`, `unknown_field`, `type_differs` and `syntax`, each carrying the field
+      name and the byte offset in the file; with (i). Variant names let cases match each rejection. The file is the code
+      the reader wrote that is wrong (R-143), as R-018's 'a .nc file ... that fails' reports on the file.
+    - Every kind of program: R-178: environment-variable fallback #cli.Flag.{ environment }: (a)
+      `cli.Flag.environment: String`, the variable's name, and testing.main's options gain `variables`, mirroring
+      context.environment.variables (LANGUAGE_SPEC.md:3347), so a run case sets it; It adds one public field beside the
+      three R-009 already has and keeps the golden format unchanged.
+    - Every kind of program: R-178: type of cli.parse_from's arguments parameter: (a) both are `Slice(*String)`, and a
+      program started with an argument that is not UTF-8 stops before main with exit 64; The constant `.{ "...", ... }`
+      of the cases then builds through Slice's hook (R-280), and cli.parse(T) is cli.parse_from(T,
+      context.environment.arguments) with the usage error exiting.
+    - Every kind of program: R-175: meta.uses(target) element type: (a) `Slice(*meta.Use)`, where meta.Use is
+      `.{ span: meta.Span, user: meta.Declaration }` (the use site and the declaration containing it), and it joins
+      COMPILER_SPEC's meta types row; A check can then report at the use and name its caller, which the R-175 example 'a
+      system's signature against its phase' needs.
+    - Every kind of program: R-175: tags in .ni files and in scopes the build loop adds: (a) answer the scope_make-tags
+      question first, then add one `build` case at P5 whose build.nl adds a tagged scope and one P8 case with a .ni
+      beside a C file; The mechanism exists, and only the tag carrier is missing.
+    - Every kind of program: R-177: JSON on the web wire: (a)
+      `serde.json_parse(T, bytes, memory) -> Result(T, serde.Error)` and `serde.json_write(out, value)`, mirroring
+      nc_parse and nc_write, with the same field rules (missing, unknown or mistyped field rejected); It parallels the
+      stated nc names, and a run case can parse a constant JSON text.
+  - Where an error's primary span starts, 56 gaps. Where does an error's reported `file:line:column`, the start of its
+    primary span, fall? R-140 gives only `--> file:line:column`, R-143 only that errors point at the code the reader
+    wrote, and R-309 only that the primary span overlaps the mutated bytes, so no text fixes the start. Options: (a) one
+    rule, added to R-143 after its first sentence: "An error's primary span starts at the first byte of the token its
+    message is about: the unresolved or misused name, for a member the name after its `.`, the operator's token, a
+    call's callee, the declared name of an error about a declaration, the later of two bindings of one name with the
+    earlier a secondary span, an import's `scope` word, and the first token of the statement for an error at a
+    statement's site"; (b) keep the start open and change the golden format so that a case's location matches when it
+    falls inside the primary span; (c) cases name only file and line. Recommendation: (a). It is the reading the cases
+    already take, it matches R-140's rendered example, whose underline starts at the callee, and it keeps locations
+    exact for R-309 and the language server; each gap below then takes the option its own entry recommends where the
+    rule leaves a choice.
+    - Purpose and principles: locations: primary span start: (a) add to R-143 after its first sentence: "The primary
+      span starts at the first byte of what the message is about: the unresolved or misused name, the operator's token,
+      a call's callee, a declaration-level error's declared name, an import's `scope` word."; It is the reading every
+      case in the section already took, it matches R-140's rendered example (the underline starts at the callee
+      `entity_hael`), and it keeps locations exact for R-309 and the language server.
+    - Purpose and principles: s01_compile_time_trap_in_constant: (a) the primary span is the trapping site, the
+      innermost frame, with the stack as notes, innermost first, down to the constant; It matches R-121's rule that a
+      decided check fails the build at its site (LANGUAGE_SPEC.md:2558-2560) and R-242's innermost-first frame order.
+    - Purpose and principles: s01_tag_check_rejects_empty_command: (b) it runs from `pub` or `const` to the `;`, and
+      each tag has its own span reached through `meta.tag_find`; A tag is a value with its own span, and the `const`
+      start agrees with COMPILER_SPEC's declaration-relative positions. Then `Command.check` reports at the `const` line
+      below `#Command.{ name = "" }`.
+    - Purpose and principles: s01_named_argument_is_an_error: (c) a dedicated diagnostic at `amount` saying nya has no
+      named arguments, with an options-struct help. It is the one cause the reader wrote, reported once by R-142, and it
+      teaches R-063's rule.
+    - Purpose and principles: s01_private_field_is_an_error: (a) on `private`, the word the reader added, with a help
+      that removes it and cites R-028; R-309 asks that the primary span overlaps the mutated bytes, and the inserted
+      word is those bytes.
+    - Purpose and principles: s01_build_message_loop_reports_editor_file: (a) the whole file from byte 0, so the report
+      lands at `file:1:1` even above `//!` comments; The span is the file's, and comments above the scope line belong to
+      the file (R-122).
+    - Declarations and blocks: statement-error-location: (a) the statement's first token (`continue` or `break`), the
+      span covering the whole statement, and the label as a secondary span; The cases already take it (8:9, 8:13, 7:9),
+      and it marks the one statement that has to change.
+    - Declarations and blocks: R-221-space-before-index: (a) the primary span is the `[`, with a certain fix (R-141)
+      that deletes the space, since a capture list with no block after it has no other reading; It points at the byte
+      the reader got wrong and fixes it the way `nya format` writes an index.
+    - Values and types: Diagnostic columns: (a) Add one sentence to R-140: "A primary span starts at the first byte of
+      the token the error is about: the operator for an operator error, the value or argument for a conversion, the type
+      name, the field or swizzle name, the `&` of an address-of, the `switch` keyword for coverage, as R-046 already
+      says for its budget, the pattern of an unreachable arm, and the start of the place in a refused assignment." The
+      cases then stand as written. It matches what the cases already assert and keeps R-145's renderings stable.
+    - Values and types: R-041 diagnostic columns: (a) At the type argument, `Header` in `meta.size_of(Header)`, and at
+      the index operator's `[` for `items[0]`. This follows the rule proposed under "Diagnostic columns" and "Trap
+      sites" (an index is the operator `(_[_])`). It points at the type that has no size and at the operation that needs
+      one, R-143. Cases s04_r041_link_sized_size_error (8:30) and s04_r041_link_sized_index_error (6:23) stand as
+      written.
+    - Values and types: R-212: column of `..` in a scope pattern: (a) At the `..` itself, the one token at fault. This
+      follows the rule proposed under "Diagnostic columns". , which case s04_r212_scope_pattern_rest_error (12:20)
+      already takes. Decide it together with "Diagnostic columns".
+    - The core written as library: diagnostic columns convention: (a) LANGUAGE_SPEC's Diagnostics section states it: a
+      diagnostic's primary span starts at the first byte of the token the error names (an operator's token, a call's
+      callee, a declaration's declared name, a form's first word), and the cases keep their columns; , so the golden
+      document fixes the behaviour and R-309's overlap still holds.
+    - Structs, shapes and distinct types: Diagnostic columns of the section's errors: (a) Add to R-143: "The primary
+      span of an error starts at the token its rule is about: the operator of an operator that does not resolve, the
+      callee of a call, the argument of a misplaced argument, the declared name of a declaration-level error". It
+      matches rustc, which R-140 uses as its yardstick: E0369 puts the primary span on the operator. It also matches the
+      Purpose section, so all sections share one convention.
+    - Names and declarations: Diagnostic primary spans (Names and declarations): the clause this section proposed: "An
+      error's primary span starts at the first byte of the token at fault: the misused or unresolved name, the operator,
+      a call's callee, the declared name of an error about a declaration, the later of two bindings of one name, the
+      earlier one a secondary span, a forward declaration's name when it stands late or has no definition, the name of a
+      definition no header line matches, and the first byte that does not lex." Principle: R-143, errors point at the
+      code the reader wrote.
+    - Functions: R-140/R-143 span placements (branch `;`, constant-literal capture, `?`/`!` in defer): (a) Add a rule to
+      R-140: the primary span is the token the rule names. That is the `;` to delete, the captured name, and the
+      operator, which matches the cases as written. It gives the golden document one exact column per error and agrees
+      with R-141's certain edits, whose span is the text they change.
+    - Functions: R-140/R-143 primary spans not fixed (missing return, bare value, `else 2`, equal `_` keys, non-trailing
+      default, `tail`, missing case): (a) Adopt the cases' readings as a table in R-140: the body's closing brace for a
+      missing return, the value for a bare value, the operand for `else 2`, the second declaration's `const` for equal
+      `_` keys, the parameter's name for a bad default, the word `tail`, and the `switch` word for a missing case. ,
+      stated as the general rule of (b) with this table as its examples. Decide it with the other primary-span items.
+    - Arrays, slices and loops: error locations of this section's diagnostics: (a) state one rule in R-143: 'a
+      diagnostic's primary span starts at the first byte of the smallest written expression or token the error names:
+      the place written, the literal, the operator, the name after `break` or `continue`, the declared name of a
+      declaration-level error'; the cases keep their columns; , the reading the cases already take (e.g. `main.nl:5:5`
+      at `values` in `values[0] = 4;`). Give this the same answer as the Purpose and principles 'locations' gap.
+    - Expressions and literals: s13_lex_leading_zero_error column: (a) the leading `0`, the byte that the rule "decimal
+      without a leading `0` unless it is `0` itself" forbids (main.nl:4:21, as the case has it); The rule names the
+      leading zero as what is wrong, and the message reads as a leading-zero error.
+    - Expressions and literals: Columns of a missing type, a missing initializer and a second crash handler: (a) the
+      declared name: 4:13, 4:9 and 12:7, as the cases have them, with the first handler as a secondary span; It matches
+      the other declaration-level errors, which name the declared name (R-143, R-186's duplicate declaration naming
+      both).
+    - Expressions and literals: R-262 hex float without p, 0x1.8: (a) the whole token, from its first byte, as other
+      errors "at the literal" do (`0` of `0x1.8`); It follows the at-the-literal rule the other literal errors use, and
+      a certain fix can still insert `p0` at the end.
+    - Methods and overloading: R-282: location of the error when both members of a mutability pair fit: (a) the start of
+      the argument expression, `main.nl:9:23`, as the case stands; , the expression the fix, a typed `let`, replaces.
+      Decide it together with the Operators section's anchor question, so one rule covers both.
+    - Methods and overloading: R-282: location of a derivation ambiguity: (a) the root call, `main.nl:26:5`, with each
+      diverging node as a secondary span, as the case stands; R-186's "at that use" names the expression being resolved,
+      and secondary spans still show the reader where the choices split.
+    - Operators: R-121/R-116 trap column at the operator token: (a) the first byte of the operator token (`/` in
+      `total / parts`, prefix `-` in `-value`, `<<`), so the site is the operation whose check failed; It names exactly
+      what failed, and every existing trap case (s15_integer_division_by_zero_traps 4:18, s15_negate_minimum_traps 4:12,
+      s15_shift_by_width_traps 4:18) already reads it.
+    - Operators: Diagnostic anchors of operator, declaration, group and import errors: (a) a rule in the Diagnostics
+      section: an operator error starts at the operator token; a declaration-level error at the declared name; a
+      chaining or unrelated-group error at the second operator; an import conflict at the second import's `scope` word;
+      The declared name is what the reader looks for and what R-309's rename mutations touch, and the operator rules
+      match what the cases already assume.
+    - Types and their tools: Types and their tools: primary spans of errors in general: (a) : one rule in R-140. The
+      primary span is the smallest construct as written that the message names: the operator of an operand join, the
+      argument of a type mismatch, the declared name of a declaration-level error, the import's path string of an import
+      error. It is one sentence, it matches R-143 and R-309, and the cases written so far already took that reading (the
+      first byte of the offending expression, argument, field or declaration).
+    - Types and their tools: R-057/R-130: span of the error for an ungranted @c_import: (a) : at the call of the
+      imported function in the ungranted module (measure.nl:7:12 in s16_c_import_ungranted_library_error), by R-143. ,
+      with the build.nl grant as a secondary span and a certain fix adding `"c/c"` (R-141). This follows the general
+      primary-span rule.
+    - Types and their tools: R-229: primary span of the @single error: (a) : the later import in a depth-first walk from
+      the root in import-line order, with the earlier one as a secondary span (render.nl:3:17 in
+      s16_scope_single_two_arguments_error). It matches how the reader meets the conflict and keeps both imports in the
+      diagnostic.
+    - Compile time: Locations: errors the spec does not place: (a) add to R-143: 'An error's primary span is the
+      construct it names as written: an undefined name's span is the name, a mark's or tag's including its `@` or `#`;
+      an error at a call is the callee; a field path error is the constant's declared name; an error found inside an
+      instance is in the body, naming the instance; a form's error is the operand it rejects.' Meanwhile the cases keep
+      the start of the offending token.
+    - Compile time: Locations: where `target.span` starts: (a) at the `const` keyword, tags and marks being their own
+      spans. A tag check then points at the declaration, and the tag's own span stays reachable for a fix.
+    - Reflection and debugging: spans-named-token-and-statement-site: the clause this section proposed: "A diagnostic's
+      location, its `--> file:line:column` and the start of its JSON span, is the first byte of its primary span.
+    - Reflection and debugging: spans-at-the-attachment: (a) the attached path `HandlerFailed.exit_code`, from its first
+      byte (6:7), the same as a declaration-level error at its declared name; The reader named the attachment by that
+      path, and it matches the declared-name reading the other sections' declaration-level cases take.
+    - Reflection and debugging: R-072-R-175-target-span-start: (a) at the declared name, `command_quit`, like the other
+      declaration-level errors; , the same choice as 'at the attachment'. A failing `Command.check` then reports at the
+      name the reader gave the command.
+    - Extending the compiler: Location convention (declaration at declared name, call at callee's first token, file.span
+      at 1:1, const-pointer write at the place's first token): the clause this section proposed: "A diagnostic's primary
+      span starts at the first byte of the token its message is about. For an error about a declaration that is the
+      declared name, and a `meta.Declaration`'s `.span` is that name too.
+    - Extending the compiler: Unresolved member stands at the member name (s19_build_has_no_add_check at build.nl:8:11):
+      the clause this section proposed: "A name, field, variant or member that does not resolve stands at that name, for
+      a member the name after its `.`." This matches how rustc places E0599 and E0425.
+    - Extending the compiler: R-255: meta.Code in a run time let, reported at the type or the value: (a) at the type
+      annotation where one is written, otherwise at the initializer's first token; The reader wrote the wrong thing at
+      the annotation, and when there is none, at the value, R-143. This also settles the case of the R-251 gap.
+    - Extending the compiler: R-271: location of the std/check warning for a lazy operand spliced twice outside a loop:
+      (a) at the template's second `$operand` splice, where the author fixes it by binding the operand once, with a note
+      at the use; The warning is about the template's code, and R-144 asks for an explicit form that silences it, which
+      only the template can write.
+    - Memory: Diagnostic columns of meta.zero, meta.default and instantiation errors: (a) the start of the call
+      expression, `meta` of `meta.zero(T)`, which the cases took, with a type error on an argument or index at that
+      operand. It follows R-143's precedent of reporting at the call, and the Memory cases stand as written.
+    - Systems: Format: diagnostic columns of the Systems errors: (a) Fix the cases' reading as the rule: an error about
+      a mark at its `@`, about a mark's argument at the argument, about a body statement at that statement, about asm
+      text at its string token, and about a grant at the module string. , stated once in R-143, so the golden document
+      fixes behaviour. This is the same choice as the Purpose and principles locations gap and should be decided
+      together with it.
+    - Diagnostics: R-141: primary span of missing `;`, `mut`, field, type mismatch, untyped `.{ }`, unimported
+      @implicit: (a) rustc's choices: a missing token is the empty span just past the previous token; a missing `mut` is
+      the written place (`count` in `count = ...`) with the binding as a secondary span; a missing field is the
+      literal's `.{` or `T.{`; a type mismatch is the expression whose type mismatches; an untyped `.{ }` is its `.{`;
+      an unimported @implicit is the converted expression. , written as one rule in R-140 so the cases can state
+      columns. Meanwhile the negative cases can use (c), since the format compares only the parts a line names.
+    - Diagnostics: R-140: location of an unresolved variant `.nroth`: (a) at the name (`nroth`), as the field cases of
+      this section take it (`hero.healht` at 8:17); Write it into R-140: `the primary span of a name, field, variant,
+      overload or import that does not resolve is the name as written`.
+    - Diagnostics: R-143: location of an exhaustiveness or initialization error and the breaking path: (a) as rustc
+      does: exhaustiveness at the scrutinee, the missing values in the message; initialization at the read, with the
+      path's branch (the `case` or `if` arm that skips the assignment) as a secondary span; A case can state the
+      location only once this is in R-143. Meanwhile a case can list `- error` alone.
+    - Diagnostics: R-143: location of a compile time error and form of the compile time call stack: (a) the innermost
+      frame in code the reader wrote (the trapping line, or the `build.report` call), each outer frame a secondary span
+      labelled as a call, up to the constant or use that started it, as rustc's const eval and Zig do; It keeps the
+      stack as spans that -format json already carries, with no note text the designer must word.
+    - Diagnostics: R-143: `if ... else if ...` used as a value without its final `else`: (a) the last `if`, where the
+      fix (adding `else`) goes, as rustc reports the `if` with no `else`; Write it into R-061 or R-143:
+      `a value if lacking its else is reported at the if that lacks it`.
+    - Speed and hot reload: R-063 via R-016 function value called without a defaulted argument: (a) the start of the
+      callee expression (`scale` in `scale(5)`); It matches the doc-wide convention proposed under Purpose and
+      principles (the call's callee) and R-143's "code the reader wrote".
+    - One program for every build: R-256 via R-198 misplaced or undefined forward declaration: (a) the declared name,
+      `Entity` in `const Entity: type;`; It matches the reading the other declaration-level cases of the document take,
+      and the name is what the message names.
+    - Porting support: diagnostic anchors of operator, declaration, !, requires, capture and attachment errors: (a)
+      State in R-140 that the primary span starts at the token the message names: the operator token, the declared name
+      of a declaration-level error, the parameter's name for its default, the `!`, the instance's type name for a failed
+      requires, the literal's `fn`, the called name for a missing attachment. It matches every column the s26 cases
+      already state, and the Purpose and principles 'locations' gap asks the same question, so one decision closes both.
+    - Effects and simulation: R-130/R-132 grant error spans (s27_grant_pure_module_reads_clock_error,
+      s27_grant_pure_module_imports_file_error, s27_grant_pure_module_reaches_platform_transitively_error,
+      s27_grant_module_imports_ungranted_platform_module_error, s27_grant_longest_path_wins_error,
+      s27_grant_names_non_platform_module_error): (a) the primary span is the whole offending expression, and a case's
+      location is its first byte: the `scope "..."` import expression, the table call `context.clock.now()`, the grant's
+      string literal. It matches every case as written, keeps one rule for each kind of grant error, and puts the caret
+      where the reader wrote the effect.
+    - Effects and simulation: R-224 store into context.environment, and with on it (s27_environment_store_is_error): (a)
+      the field is a read-only pointer, `*Environment`, so a store is R-047's store-through-read-only error with its
+      span the assignment's target place `context.environment.arguments`; `with context.environment = &other` replaces
+      the pointer for a block, and only `testing.main` and the runner use it. It reuses R-047's existing error, puts the
+      caret at the start of the statement as the case assumes, and gives `testing.main` the `with` it needs.
+    - Effects and simulation: R-130 std/os/* reach error span
+      (s27_grant_std_os_reachable_only_from_platform_modules_error): (a) the import's `scope "std/os/none"` expression,
+      its first byte as the location; , decided together with the other grant-error spans, so one sentence in R-130
+      covers all of them.
+    - Proofs, dropped: R-154/R-236/R-240 span of an operator-level compile error (`..` over a predicated type, a bare
+      `or` in a clause): (a) the operator token: `..` at 8:27 in s29_range_over_predicated_is_error and `or` at 3:46 in
+      s29_clause_bare_or_is_error, as the trap rule does. It matches the trap line's rule. It is also unique per site,
+      which the trap rule's 'Rejected' line demands (ps.md:3979), and it overlaps the token a mutation would change,
+      R-309.
+    - Proofs, dropped: R-154 span of a predicate over a `*mut` base: (b) the `*mut` view inside the base at 3:34, with a
+      secondary span on `requires`. R-309 (ls.md:4878-4882) scores a diagnostic by whether its primary span overlaps the
+      mutated bytes. Changing `*u8` to `*mut u8` is a 'changed type' mutation, and only (b) overlaps it.
+    - Proofs, dropped: R-154/R-044 span of a cross-module conversion into a plain distinct type: (b) the `.` of `.(` at
+      7:24, the same byte as the trap column if the `T.(x)` trap question is answered (a). , decided together with the
+      `T.(x)` trap column.
+    - Engineering support: R-202 Atomic wider than lock-free CAS, misaligned Atomic field: (b) these two stay Rust tests
+      per target, with no golden case. The golden runner uses one host target, and the error's location is the
+      cross-section span question anyway.
+    - Shaders: R-091: location and message of the error at the entry: (a) the entry's declared name (column 7), with
+      each step of the path as a secondary span at its call and a note listing `entry -> helper -> construct`; It is
+      what the cases already use, and it matches the section-wide reading of declaration-level errors.
+    - Shaders: R-093: location of gpu.pipeline's mismatch error: (a) the call's first byte (column 24 in the cases),
+      with the vertex output field and the fragment input field as secondary spans; , as the cases already assume: the
+      call is the code the reader wrote, and the fields show as secondary spans. The message text is designer-owned too.
+    - Every kind of program: R-175: span of meta.Declaration.span; location of the R-064 `_` errors: (a)
+      meta.Declaration.span covers the declaration from its first keyword (`pub` or `const`) to its `;`, excluding tags
+      and doc lines; the compiler's R-064 errors use the declared name like every other declaration-level error, so `_`
+      is at column 7 (s32_unnamed_equal_keys_fail 17:7, s32_unnamed_without_tag_fails 5:7), and the tag-check cases stay
+      at column 1; A library check can underline the whole declaration, and compiler declaration errors stay consistent
+      across sections.
+  - Language and library rules the specs leave open, 54 gaps. Each gap below is a rule no requirement states and no
+    principle fixes uniquely. Options: (a) adopt each gap's recommendation, below, as requirement text in one dated
+    decision; (b) the designer decides each; (c) the cases leave the behaviour out until decided. Recommendation: (a),
+    reviewed as one list.
+    - Purpose and principles: s01_program_writes_its_own_control_form: (a) the check exempts an operator pattern's
+      condition operand, since branching on it is what a control form is; It keeps std's `if` and a program's own
+      control form in one shape ("a core that writes the rest") with no allowlist entry.
+    - Purpose and principles: s01_fault_injection: (b) a weight is a per-mille probability per crossing, so weight 1000
+      always fires; A golden case can then write an always-firing fault (`weight = 1000`) and derive its outcome by
+      hand, and the spec example's `weight = 1` reads as a rare fault.
+    - Modules, scopes and packages: R-306 file names holding `.` or `-` cannot be stated: (a) narrow R-306 for `.nl` and
+      `.ni` files, and for directories holding one, to identifier-shaped names, `[a-z_][a-z0-9_]*`, keeping `.` and `-`
+      for `.nc` files and C sources, which have no scope line; Each name then has one spelling, a search for the name
+      finds the file, R-238, and no mapping rule exists.
+    - Modules, scopes and packages: R-238 what `meta.declarations(s)` counts: (b) what the calling site may name: every
+      declaration from inside the scope and its nested scopes, only `pub` ones elsewhere, import constants counted under
+      the same rule; It keeps R-238's visibility rule, "visible only inside the scope that declares it and the scopes
+      nested in it", for reflection too.
+    - Modules, scopes and packages: R-133 vs R-028 field access to an `@opaque` struct from another module: (a) no:
+      outside its declaring scope and the scopes nested in it, an `@opaque` struct has no reachable fields, so no field
+      access, no struct literal and no field pattern, and R-028 gains "except outside the declaring scope of an
+      `@opaque` struct"; Under (b), code outside the module depends on the layout that R-133 says is not exported, so
+      making the struct transparent later would not be "adding that contract".
+    - Modules, scopes and packages: R-124 one unused name of a scope pattern: (a) yes: each unused name of a pattern is
+      R-124's error at that name, with a `certain` fix deleting it, or the whole line when no name is used; Under (b), a
+      directory pattern with an unused module keeps a false edge, against R-124's "only real edges", and one rule then
+      covers both kinds of pattern.
+    - Declarations and blocks: R-066-empty-capture-list: (a) allowed for a block, seeing only constants, and moving to a
+      parameterless function; `fn[]` is still written `fn`; The empty list has its own meaning on a block, which R-221's
+      rule for functions does not have. R-221 would get the clause "except a block's, where `[]` lists no locals".
+    - Declarations and blocks: R-284-labelled-block-value-ending-in-break: (b) accepted: a block that a `noreturn`
+      statement ends (`break`, `return`, `continue`, a call to a function returning `noreturn`) needs no trailing value,
+      as R-050 already lets a function body ended by a `noreturn` call skip `return`; It is the rule R-050 applies to
+      function bodies, and R-060 already ends a path at `noreturn`.
+    - Declarations and blocks: R-284-function-ending-in-endless-loop: (a) no: any final statement of type `noreturn`
+      ends the body, the loop included; The end of the body is unreachable either way, and (b) forces dead code. R-050
+      would read "a body whose end a `noreturn` call or statement ends".
+    - Values and types: R-046: coverage budget: (a) 10,000,000 rows, rustc's default pattern complexity limit, as a row
+      of `benches/budgets.toml`, with the message "`switch` needs more than 10000000 coverage rows". , recorded in
+      budgets.toml with a dated Decisions entry, the message text to be confirmed by the designer. A golden case then
+      builds a generated table past the budget.
+    - The core written as library: R-253 case _ over an error union: (a) yes: over an error union every variant is
+      named, and `case _` is an error at the `case`, so a new variant forces each switch to decide; an arm
+      `.error(failure)` over a `Result` still binds the whole union (LS.md:1018); The sentence would be redundant
+      otherwise, and it keeps a module's error contract checked at each handler. Under (a) the case is below; its column
+      follows the primary-span question.
+    - Structs, shapes and distinct types: R-223: is `<` of `Ordered.total(f32)` the inherited IEEE `f32.(_ < _)` or
+      `Ordered`'s default from the total `compare`: (a) `Ordered.total(T)` attaches its own `(_ < _)`, `(_ <= _)`,
+      `(_ > _)` and `(_ >= _)` from `total_order` beside `(_ == _)`. It keeps R-033's rule that a distinct carrying a
+      new order attaches what is consistent with it, and makes no general change.
+    - Structs, shapes and distinct types: R-237: an own `(_ == _)` with neither a `hash` nor `@not(Hashable)`: (a) An
+      error at the `(_ == _)` attachment naming the type, whose certain fix offers both forms, R-141. Passing such a
+      type to `requires T: Hashable` is then a second, separate error. The sentence names exactly two forms the scope
+      writes, and nya makes such a choice explicit rather than silent. The rejected reviewer case then lists two
+      diagnostics.
+    - Structs, shapes and distinct types: R-199, R-310: do untyped literals type an `f16` or `f16x4`: (a) `f16` is a
+      float type for literals and constants only: `std/core` attaches `FloatLiteral` and `IntegerLiteral` to it, so
+      `let half: f16x4 = .{ 0.5, 0.5, 0.5, 0.5 };` compiles, and the `Float` row reads "every float type but `f16`". A
+      storage type still needs constants, and the narrowing is checked exactly at compile time through `.inexact`,
+      R-310.
+    - The requires clause: requires: writes through *mut inside the callee: (a) every statement or outermost bare block
+      that writes into the struct is checked at its end, in any frame, the callee included. It matches the Decisions
+      wording 'Struct clauses are checked at the end of each writing statement' (PROJECT_SPEC.md:1620), and the bare
+      block stays the one explicit way to defer a check.
+    - Sharing between threads: R-333 load with .release, store with .acquire or .acquire_release: (a) A compile error at
+      the ordering argument, since the ordering is always a constant enum literal. It needs a message text from the
+      designer, for example "`load` takes `.relaxed`, `.acquire` or `.sequential`".
+    - Sharing between threads: R-202 overflow of Atomic add or subtract: (a) It wraps, documented as the one wrapping
+      arithmetic outside `math.*_wrap`. , since R-202 says each operation is an intrinsic and every target's lock-free
+      add wraps. A run case can then store `u8` 250, add 10 and print 4.
+    - Sharing between threads: R-235/R-318 a second destroy of a Mutex through a copy: (a) A finding of the leak
+      checker's family, "double release" with both stacks, that fails the test (exit 1) in test and fuzz builds and
+      traps with kind `memory` in debug. , extending R-318's three kinds with a fourth, which needs the finding's text
+      from the designer.
+    - Names and declarations: R-210 case convention breaches: (a) a `std/check` check, R-246, reports it as an error
+      with a `certain` fix that writes the conventional case. This matches how R-238 (LANGUAGE_SPEC.md:235-237) treats a
+      stated scope name that differs from the file name. R-210 says "so the case shows what the name holds", and that is
+      only true if the rule is enforced. A library check keeps the rule out of the compiler, as R-238's name check does.
+    - Names and declarations: R-210 let mut initialized from an untyped const: (a) any untyped initializer in R-261's
+      sense needs a stated type: literals, folded literal expressions, negated literals and untyped constants. R-210's
+      stated reason, "so a counter never becomes an `s32` by default", applies equally to an untyped constant. The
+      section's cases for `2 + 3` and `-1` already take the broad reading.
+    - Names and declarations: R-256/R-086 the declaration form in a .ni file: (a) `scope "vendor/c/physics"` resolves
+      the stem to the one file of `.nl` or `.ni` there, which is unique because R-086 forbids a `.ni` beside an `.nl`; ,
+      since R-021 and R-026 keep paths without extensions.
+    - Functions: R-390 slicing a `Slice` parameter in a tail call: (b) Only slicing storage held in the caller's frame
+      fails: a by-value array local or parameter. Slicing a value of type `Slice` or a pointer is allowed, decided from
+      the operand's type, which the check knows without flow analysis. Change R-390's 'slices one' to 'slices an array
+      the frame holds'.
+    - Functions: R-050 body ending in a `loop` without `break`: (a) Any expression of type `noreturn` ends its path: a
+      call, a `loop` without `break`, and `return`, `break` and `continue`. Change R-050's exception to 'a `noreturn`
+      expression'. It is the same rule the checker already applies to `return` and `break`, and an event loop then needs
+      no dead code.
+    - Arrays, slices and loops: R-217 laziness: take's pulls, find/any short-circuit: (a) `take(n)` pulls exactly `n`
+      and never asks for the n+1th; `take_while` pulls one past the last kept entry; `find`, `any`, `position` stop at
+      the first match, `all` at the first failure; It is what the hand-written loop does, and R-217's 'same code'
+      promise makes it observable through a counting `map`. Add the sentence to R-217 after 'Nothing runs until a
+      consumer or a `for` pulls'.
+    - Expressions and literals: R-262 float bound's exponent base: (a) binary: a nonzero value's magnitude lies within
+      2^-100000 to 2^100000, like the integer bound counted in bits; It matches the 65,536-bit integer bound and the
+      binary float types the value lands in.
+    - Expressions and literals: R-115 b8 into b1: (a) implicitly, since it keeps every value, R-031's definition of
+      widening, so `flags.visible = is_visible;` holds; Without it every `b1` field written from a parameter needs a
+      conversion.
+    - Methods and overloading: R-186: compile time literal function never overloaded, no mark: (a) a literal use
+      `name"..."` of a name with more than one declaration is an error at that use, and the declarations stand: reword
+      R-186's sentence to "a name used as a compile time literal must have one declaration"; It follows R-186's general
+      rule, needs no mark, and macros keep their declaration-time error since R-255 marks them by return type.
+    - Operators: R-116 math.div_exact on an inexact quotient: (a) it traps with kind `division`; It is a division whose
+      precondition failed, in the same kind as division by zero, and it matches `shl_exact`'s trap-on-loss without
+      abusing `overflow`.
+    - Operators: R-268 for over a let mut local array yields *mut bindings: (a) arrays and `DynamicArray` attach `walk`
+      over both, and a mut place picks the `*mut` one, so the body may write `cell.* = 0`; It follows R-194's sentence
+      and the receiver rule, and it makes R-268's place clause observable.
+    - Types and their tools: R-330: offsets under @layout(.packed): (a) : a stable sort by alignment, largest first,
+      declaration order among equals, with b1 fields packed into one word placed as a field of that word's alignment. ,
+      stated in R-330 so that meta.type_info's offsets are fixed and a case can check them.
+    - Compile time: R-080: the step budget's value: (a) a fixed number stated in R-080, such as 10^9 steps per top level
+      evaluation. A fixed value keeps 'fails at the same point cold, warm and in `nya lsp`' testable, and
+      s17_step_budget_exceeded stands under any value below 10^12.
+    - Reflection and debugging: R-072-R-175-tagged-order: (a) sorted by each target's stable symbol, R-025, so moving a
+      declaration within or between files leaves the order unchanged, matching 'declarations have no order'
+      (docs/LANGUAGE_SPEC.md:5013-5018) and R-064's identity that survives a move; Order then never depends on where a
+      declaration stands, and dispatch tables and generated docs are stable.
+    - Extending the compiler: R-260: how a constructed scope carries a tagged declaration (stale meta.tagged set error):
+      (b) `build.add_scope` also accepts a `scope { ... }` written in `build.nl`, R-238, whose declarations carry tags
+      written in source; It adds no syntax, `scope { }` already stands wherever a constant may, and the tag stays
+      visible in source.
+    - Memory: R-188 quarantine of an arena's own capacity: (a) Yes. In debug, `test` and `fuzz`, the bytes given back by
+      `scope_end` and `reset` stay poisoned for `Q`, and the arena refills from fresh address space reserved beyond
+      `capacity_bytes`, which counts live bytes only. It keeps R-188's trap, and the reuse cases need no
+      `-mode release`.
+    - Systems: R-305 wasm64-web program stdout reaching the runner: (a) Add `std/terminal` to R-285's web list, writing
+      to the browser console. The headless runner relays console lines as `output` events on stdout and stderr, so a
+      case like s21_aggregate_copy_runs with `-target wasm64-web` runs and prints. It changes R-285's closed list, so it
+      is the designer's call, and it lets the nya-defined memcpy and memset of R-305 have a run case on web.
+    - Diagnostics: R-140, R-238: empty file: (a) N0001 only, at 1:1: `nya check` of a file never requires `main`, since
+      a library file has none, and a missing `main` is an error of `build` and `run`; It needs a sentence in R-238 or
+      R-008, and then the case is `- error N0001 main.nl:1:1` with exit 1.
+    - Effects and simulation: R-132 vendored package grant path and case setup: (a) a grant path that is a git import
+      path, R-286, without `@`, names that package and the modules under it, as `grant_requests` does. The grant form
+      follows `grant_requests`, and the runner change keeps the cases inside the existing format.
+    - Effects and simulation: R-224 weighted platform fault frequency: (a) each crossing that a fault kind applies to
+      draws once against a faultless entry of fixed weight 1000, so weight w fires w/(1000+Σw) of the time. It needs no
+      new name, keeps the example meaningful as "survives" under rare faults, and gives a case a fixed expectation per
+      seed.
+    - Effects and simulation: R-264 run.step origin: (a) from 0, so the steps of a run are `0..options.step_count`, the
+      half-open range of R-236, and faults stop at step `step_count - heal_steps`. Steps are indices of a range, and the
+      heal window is then `step >= step_count - heal_steps` with no off-by-one. The existing heal-window case holds
+      either way and needs no change.
+    - Effects and simulation: R-135 direct call of an #invariant function: (a) a compile error, emitted by `std/test`'s
+      `@check`, R-246, at the call. It reads R-135's sentence as a rule and keeps invariants reached only from the test
+      and debug roots (R-248).
+    - Tests, fuzzing and benchmarks: R-166 default number of cases: (a) 100, Hypothesis's default, whose design R-166
+      follows. Cases whose finding depends on the count keep fixing `cases`, as they do now.
+    - Tests, fuzzing and benchmarks: R-207 #traps without #test: (a) `std/test`'s traps tag attaches a `check`, R-175,
+      that makes `#traps` without `#test` a compile error naming the rule. R-175's purpose is that 'a misused tag is a
+      compile error naming the rule' (5910-5911), and a forgotten `#test` would otherwise drop the test silently.
+    - Tests, fuzzing and benchmarks: R-167 build.nl threshold syntax and default threshold: (a)
+      `build.bench(.{ threshold = 0.05 })`, a relative rise of the median past the previous median plus spread, 5
+      percent by default. The regression case then needs the stateful-steps decision of the R-009 state-across-runs gap.
+    - Engineering support: R-317 flushing standard output when a trap ends the process: (a) the capture writes the
+      unflushed stdout buffer with a raw `write` before the trap line, so output printed before a trap is never lost; It
+      needs no lock, since the buffer is preallocated, and a reader seeing the trap line without the output printed just
+      before it would be misled.
+    - Engineering support: R-372 sin, cos and tan bounds: (a) state in R-372 that each is within 1 ULP over its whole
+      domain and exact at 0 (`sin(0) = 0`, `cos(0) = 1`, `tan(0) = 0`, signs of zero kept). One `libm` makes the values
+      deterministic anyway (R-042), and a stated bound lets the golden document test them.
+    - Shaders: R-090: ULP bounds stated per operation elsewhere: (a) adopt the Vulkan spec's table "Precision and
+      Operation of SPIR-V Instructions" as the bounds, copied per operation into COMPILER_SPEC beside the GPU backend;
+      It is what a conforming device already guarantees, so the gate cannot fail on a correct driver. Either way, the
+      golden document cannot test it, since it has no device.
+    - Shaders: R-090: compute entry, @gpu.workgroup(n) and @gpu.invocation: (a) `@gpu.workgroup(64)` on the entry, on
+      the line beside `@shader(.compute)`, giving the workgroup size; `@gpu.invocation` on a `u32x3` parameter, the
+      global invocation id, which the CPU run takes as an argument (R-095); the builtins are exactly SPIR-V's; It
+      matches the open question's first option, and every mark keeps one job (R-073).
+    - Shaders: R-091: CPU run of a storage Slice parameter (u64 against u32 count): (a) an ordinary host `Slice(*T)`,
+      narrowed at the call with a `bounds` trap when its count exceeds `u32.maximum`; Host code and shader share one
+      declaration (R-092), and the narrowing is a checked conversion like every other one.
+    - Shaders: R-092: unmarked nested struct field inside a layout-marked struct: (a) an error at the field: a
+      struct-typed field of a struct marked `@gpu.layout(x)` must itself be marked `@gpu.layout(x)`; It keeps "host code
+      and shader share one declaration" without two layouts of one type.
+    - Shaders: R-095: function reached from an entry and also called from host code: (a) it compiles twice: under
+      R-095's rules inside the entry's runs, and under R-032 and R-042 at host calls, so `a + b` there traps; Host code
+      keeps R-032's traps, and the entry's CPU run still equals its GPU run.
+    - Every kind of program: R-171: meta.Field(T) of a struct with no fields: (a) valid: meta.Field of a struct with no
+      fields is an enum with no values, of size 0, meta.values of it is empty, and a switch over it needs no arm, as for
+      `union {}`; Generic code over any struct should not fail on a fieldless one, and it parallels R-060.
+    - Every kind of program: R-177: an .nc file holding a scope line or a non-literal value: (a) reading fails with
+      serde's error (its `syntax` variant if the previous question takes (a)); the compiler reads an .nc file only
+      through file.embed, so the failure surfaces as the Result or the `!` failure; It needs no new compiler pass. A run
+      case can then embed a file whose first line is `scope window;` and one whose value is `400 * 2`, and print that
+      each is `.error(_)`.
+    - Every kind of program: R-178: -completions: (a) `-completions <shell>` takes a value of an enum { bash, zsh,
+      nushell }, in the `-name value` form, and prints that shell's script; any other word is a usage error, exit 64; It
+      is the one flag form R-178 has, and it keeps the output one script.
+    - Every kind of program: R-178: duplicate names failing the build; location of the reserved-name error: (a) a
+      duplicate is two fields whose #cli.Flag.{ environment } name the same variable, an error at the second tag;
+      reserved names are `help` and `completions` (R-178's own flags), an error at the field name by R-143; It needs no
+      new name, and it keeps the case s32_cli_reserved_name_fails_build at main.nl:7:5 as written.
+  - What a `nya` command prints, writes and exits with, 34 gaps. R-001's table and the commands' requirements fix what a
+    command does but often not its output's text, event fields, file names or exit code, which a command case compares.
+    Options: (a) take each gap's recommendation, below, into R-001, R-336 or the command's requirement in one dated
+    decision; (b) the designer states each output; (c) command cases compare the exit code and the artifacts only,
+    leaving stdout and stderr out. Recommendation: (a), with (c) for a case meanwhile, since the format compares only
+    the sections a case names.
+    - Purpose and principles: s01_single_file_target_none: (a) exit 2, a usage error naming the missing `build.nl`, like
+      a target pair that does not exist; The file itself is not wrong, the command asks for what one file cannot state,
+      and R-337 already puts "a target pair that does not exist" there.
+    - Declarations and blocks: R-066-move-into-function-action: (c) as (a), plus a run case that pairs a capture block
+      with the named function it moves to, the `mut` capture as a `*mut` parameter, both printing the same output. It
+      tests the equivalence the rename relies on without a new format kind or a fixed action text.
+    - The core written as library: R-034 nya fix rewriting if let to or: (a) std/core's check reports it as a warning
+      with the certain edit at the `if`, so `nya check` lists it and `nya fix` applies it; , cased as below. The same
+      holds for R-064's `let _ :=` rewrite.
+    - Structs, shapes and distinct types: R-223: text of `nya check`'s listing of types meeting two shapes that default
+      one name: (a) a `note` diagnostic for each such type, with a fixed message
+      `<type> meets <ShapeA> and <ShapeB>, which both default <name>`, the two defaults as secondary spans, and no
+      effect on the exit code; It is a fact about the program, not a fault, so it must not fail `+strict`. It stays
+      inside R-140's diagnostic event under `-format json`, so a golden command case can compare it.
+    - The requires clause: requires: sim.run report of a stored-pointer write: (a) the failure is recorded as `run.fail`
+      would record it, its message the failed entry as R-240's trap names it, with seed and step. A state that breaks
+      its clause makes later steps noise, and R-240's 'the simulation reports the seed that reached it' asks for the
+      first failure.
+    - Sharing between threads: R-333 deadlock finding: stream and form of the finding and its stacks: (a) under
+      `-format json` they go in the failing `test` event as a `finding` field holding its name and a stacks array; under
+      human and short they go to stderr as a line `<test symbol>: deadlock` followed by indented stack frames in R-242's
+      frame form. It keeps R-336's rule of one event per outcome, and a golden case can then compare stdout and stderr
+      exactly.
+    - Sharing between threads: R-297/R-337 text and stream of race, leak and no-progress findings: (a) One schema for
+      every finding: in json a `finding` object on the failing `test` event with `kind`, `message`, `stacks` and `seed`;
+      in short one line `file:line:column: error[<kind>]: <message>` per finding on stderr, with each stack frame an
+      indented `note:` line. , in line with R-336's "one module renders the three forms from one schema". The designer
+      then states each message text, for example "data race on `<place>`".
+    - Functions: R-216/R-340 output of `nya query holes`: (a) Add a JSON event `hole` with the fields `id`, `type`,
+      `scope` (a list of `{name, type}`), `predicates`, `tests` and `span`, plus a human form of one block per hole
+      headed by its id. Agents consume this output, and it needs exact names. Then case the list, and that
+      `unimplemented` is left out of it.
+    - Functions: R-054/R-390 stack depth report text: (a) Under `-format json`, a `stack` event `{entry, bytes, frames}`
+      per thread entry, or `{entry, unbounded: [symbols]}`. In human form, one line per entry:
+      `stack: <entry> <bytes> bytes`. R-390's 'counts it as one frame' can then be tested, and a successful
+      `-mode release` case can compare stdout.
+    - Methods and overloading: R-222: `nya check` lists every attachment of a type: (c) reword R-222 so the listing is
+      `nya query symbols <Type>.`, every attachment being a symbol, with no new command. It adds no public syntax and
+      reuses a P2 query. A command case can then compare stdout once R-340's symbol output is fixed.
+    - Types and their tools: R-227: nya bind output, c.callback's module, foreign-thread template API, meta.c_union_read
+      over a bound library: (b) : bind writes to `vendor/<header stem>.ni`, and the skips go to stderr as `warning`
+      diagnostics. Option (c): keep the .ni text open and test bind only through a program that imports the result. for
+      the skip report, since diagnostics already have a JSON form under R-336, and (a) for the names.
+    - Types and their tools: R-304: nya bind per-target .ni selection and macro binding: (a) : `<stem>.ni` holds the
+      majority binding and one `<stem>.<arch>-<os>.ni` for each target that differs. A program imports `scope "sdl"`,
+      which resolves to the file matching build.target. , which is what the example shows. A case can then list
+      artifacts, the file names only.
+    - Compile time: R-085: output of `nya explain +instances`: (a) one JSON event per generic function,
+      `{"event":"instances","symbol","instances","bodies"}`, a line per function in human form, sorted by symbol. It
+      makes s17_instances_split_by_attachment checkable by count.
+    - Compile time: R-376: law run events and `nya check`'s untested listing: (a) each law is a `test` event named
+      `<Shape>.<law>(<member>)`, and an untested membership is a warning diagnostic carrying the `observe` edit (R-141).
+      A fix needs a diagnostic to carry it.
+    - Reflection and debugging: R-162-debug-info-artifact: (a) `out/bin/<name>.debug` on ELF targets, linked by
+      `.gnu_debuglink`, and `out/bin/<name>.pdb` on Windows, with a `build` case listing them under `artifacts:`, plus a
+      `command` case `nya crash <report>` naming a local; It is the convention gdb and lldb find without flags, and
+      `nya build -mode release` can then compare `| out/bin/main` and `| out/bin/main.debug`.
+    - Memory: R-188 leak or double free in a run: (a) A double free is an AddressSanitizer finding and traps with kind
+      `memory`, exit 101, R-121. A leak found at shutdown prints its report to standard error and leaves the program's
+      exit status unchanged, since `nya run` exits with the program's own code (R-337). It reuses the trap of R-121 for
+      the one finding ASan makes, and it keeps R-242's exit codes the program's own. The report's text stays the
+      designer's, and cases leave `stderr:` out.
+    - Systems: R-180 checker treats a naked function as opaque: (a) Add a `query` event kind to R-336 carrying the
+      answer, and add a golden case `nya query callees main.spin_hint -format json` that expects no callees. R-340
+      already promises R-336's forms, so only the event name and a runner section are missing, and it serves every query
       case.
-    - R-094: the types `gpu.hlsl` and `gpu.wgsl` return are not stated.
-    - R-094: `gpu.wgsl` translates "to WGSL for WebGPU on `wasm64-web`", and whether it is callable on a native build is
-      not stated, while a `wasm64-web` build needs a `build.nl` target form this section does not show; no `gpu.wgsl`
-      case.
-    - R-122: `limit` is a reserved word, yet the `while count < limit {}` example near line 3059 uses it as a name; the
-      cases avoid `limit` as a name.
-    - R-095: whether a shader's CPU run keeps subnormals or flushes them as the device may is not stated; no denormal
-      case.
-    - R-095: a shift by the bit width or more in a shader (WGSL takes the count modulo the width) is not stated; no
-      case.
-    - R-095: the `std/check` check flagging overflow-sensitive code in `@shader` bodies has no stated severity, location
-      or trigger; no case.
-    - R-095: whether a function reached from an entry and also called from host code compiles twice (wrapping and
-      trapping) is not stated; the cases call only entries or host-only functions.
-    - R-096: the field names of `gpu.shader_info`'s result are not stated, so only its compile time evaluation is
-      checked.
-    - R-097: hot reload of a shader needs `nya watch`, a device and a pipeline API this section does not name; no case.
-  - Every kind of program:
-    - R-173, R-174, R-176 have no case: std/template, std/db and std/ui name no function a program calls (no template
-      constructor, no model or query API, no presenter or widget call), so no complete program can be written without
-      inventing library API; they also have no Phases-table row (PROJECT_SPEC, Phases: libraries with no phase; R-173,
-      R-174 past v1).
-    - R-172 has no case: like R-173, R-174 and R-176 it has no Phases-table row (PROJECT_SPEC: the libraries of R-172 to
-      R-174, R-176 and R-379 are std and have no phase), and the format defines no marker for a phase-less case. Its
-      writable cases wait for one: an html"..." literal accepted where html.Safe is expected (check), and a String
-      passed where html.Safe, sql.Query, shell.Command or url.Url is expected (each a type error at the argument).
-    - R-172: whether std/core's String attaches html.Render is not stated, so no case puts a String into an html"..."
-      hole; html.each's render function signature is not stated.
-    - R-172: whether a plain "..." string literal (not html"...") is accepted where html.Safe is expected is not stated;
-      skipped.
-    - R-172/R-174: whether sql"..." with no models in the program checks (or is rejected by the SQL checker) is not
-      stated; no positive sql literal case.
-    - R-175: the span of meta.Declaration.span (target.span) is not fixed; tag check cases assume it starts at the
-      `const` keyword of the tagged declaration (column 1 of the line after the tag). The same assumption is used for
-      the R-064 `_` errors (equal keys reported at the second declaration, missing tag at the declaration).
-    - R-175: the location of the error for a signature depending on meta.tagged's count is not stated; the case assumes
-      the start of the `COMMANDS` operand inside the array type.
-    - R-175: the order in which meta.tagged lists entries is not stated; no case depends on it except
-      s32_struct_make_from_tagged_fields, which assumes meta.fields keeps declaration order.
-    - R-175: meta.tags(declaration) and meta.declaration(name) have no case: the argument form of meta.declaration (a
-      String or a name) and its result for a non-overloaded name (one value or a list) are not stated.
-    - R-175: tags on constructed declarations reached through meta.tagged_in on a meta.scope_make scope have no case:
-      how a scope_make entry carries a tag is not stated.
-    - R-170: meta.union_make and meta.enum_make with an explicit list have no direct case: the form of "a list of names"
-      and whether union_make over fields gives each variant its field's type as payload are not stated; enum_make is
-      covered through meta.Field.
-    - R-170: meta.soa has no case; its column API is an open question (R-185).
-    - R-171: whether `meta.Field(T)` of a struct with no fields (an empty enum) is valid is not stated; skipped.
-    - R-177: serde.nc_write(out, value) has no case: the type of `out` and how the written text is observed are not
-      stated.
-    - R-177: the error type and variant names returned by serde.nc_parse are not stated, so rejection cases match
-      `.error(_)` only; a compile time `!` failure's diagnostic location is not stated, so rejection is observed at run
-      time from a constant Result.
-    - R-177: an .nc file holding a scope line or a non-literal value has no case: the diagnostic and its location are
-      not stated.
-    - R-178: the text of -help, of a usage error (closest flag and usage line) and of a propagated error chain is not
-      fixed, so the usage error, -help and propagated-error cases run the program through testing.main (R-009) and print
-      only its exit code and whether each stream is empty.
-    - R-178: testing.main is described as what a test calls; the cases assume it may be called from a program's main,
-      with a .{ arguments } literal leaving files and input at their defaults.
-    - R-178: -completions has no case: whether it takes the shell as a value (-completions bash) and what it prints are
-      not stated.
-    - R-178: the environment-variable fallback (#cli.Flag.{ environment }) has no case: the case format cannot set an
-      environment variable for a command, and the tag's field type is not stated.
-    - R-178: duplicate names failing the build has no case: a struct or union cannot hold two fields of one name, and no
-      other source of duplicates is stated; the reserved-name case assumes the error is at the field name.
-    - R-178: whether a value that does not parse as the field's type (-count abc, or a u32 overflow) is a usage error
-      exiting 64 is not stated; skipped.
-    - R-178: whether a #cli.Positional slice with no default and no words given is "absent" (a usage error) is not
-      stated; cases give it a default.
-    - R-178: how a subcommand is selected on the line (assumed: the variant's name as the first word) is not stated in
-      R-178.
-    - R-178: the type of cli.parse_from's arguments parameter is not stated; cases pass a constant `.{ "...", ... }`
-      literal.
-    - R-178: cli.given needs the field enum of R-171 (P10), so its cases are phased P10 while R-178 sits at P7.
-    - R-175: a check about each use of the target through meta.uses(target), R-245, has no case: the element type
-      meta.uses returns (its span field, a caller name) is not stated.
-    - R-175: tags written in .ni files and in scopes the build's loop adds, R-260, have no case: the .ni syntax for a
-      tag and how a build.nl loop adds a scope are not stated in a form a case can reproduce, and a run case cannot hold
-      a build.nl.
-    - R-175: meta.tagged(testing.Test) over the whole program also collects every doc example of std, whose count is not
-      stated, so the tests-as-tags case uses meta.tagged_in(meta.module(), testing.Test).
-    - R-175: that adding a #context.Field tag reruns only the functions that read context is an incremental-build
-      property; no golden case observes query reruns.
-    - R-177: JSON on the web wire has no case: no serde function for JSON (its name, arguments or result) is stated.
+    - The nya command: R-288-single-file-none-exit-code: (a) a usage error: exit 2, the message on standard error, no
+      diagnostic event, since it is decided from the command line and the path kind before any source is read; Under it,
+      the Purpose-section case that lists severity only changes to `exit: 2` with no diagnostics section.
+    - The nya command: R-288-web-and-windows-output-paths: (a) Windows `out/bin/game.exe`; web, one directory per
+      executable, `out/bin/game/index.html`, `out/bin/game/game.js` and `out/bin/game/game.wasm`, so two web executables
+      never share an `index.html`; Windows finds executables by `.exe`, and a per-executable directory is what the
+      runner serves as the page root.
+    - The nya command: R-134-profiler-span-names-and-files: (a) a function span's name is its stable symbol, R-025, e.g.
+      `main.square(u64) -> u64`, an `@trace("sum")` block's name is its string, and `profile` writes
+      `out/profile/<executable>.perfetto-trace` and `out/profile/<executable>.svg`; The stable symbol is unique across
+      overloads and is the name every other tool prints, R-340.
+    - The nya command: R-001-only-and-match-together: (a) flags the table joins with `|` are one choice, and giving both
+      is a usage error, exit 2, R-337; this also covers `fuzz -duration d | -runs n` and
+      `explain <code> | +list | +instances`; , stated once for every `|` in the table. It keeps selection one form, as
+      R-001 says.
+    - The nya command: nya-run-default-mode: (a) `debug` for build, run, watch and debug, and the command's own mode for
+      test, fuzz and bench (`test`, `fuzz`, `bench`), stated in R-134; debug is the ORC lazy path R-002 and R-014
+      describe for `nya run`, and each test-like command already names its mode.
+    - The nya command: explain-instances: (b) move it to `nya query instances <symbol>`, R-340. It is a question about
+      the checked program, which is what `nya query` is for, and it frees `explain` to be diagnostics only.
+    - Speed and hot reload: R-014/R-288 single-file executable name: (a) the root file's stem, so `main.nl` gives
+      `out/bin/main` (`.exe` on windows); It needs no configuration, which R-143's single-file promise
+      (docs/LANGUAGE_SPEC.md:143) asks for, and a build.nl name takes its place for projects.
+    - One program for every build: R-197 via R-081 nya check +all_targets over a single file: (a) skip them, printing
+      each skipped pair and why, as capability-dependent tests are skipped only where the table says so, the skip
+      printed (PROJECT_SPEC.md:435); It keeps the single-file program checkable on every pair it can build, and the skip
+      stays visible.
+    - Effects and simulation: R-339 sim.replay steps format and out/sim file name: (a) each step is
+      `.{ name = "send", draws = .{ 3, 17 } }`, the action or fault name and the values drawn in order, written to
+      `out/sim/<test stable symbol>-<seed hex>.nl`. R-339 says the replay "survives a change of the weights", which
+      needs names and drawn values, not raw choices. The file name ties to R-338's `artifact` and `repro`.
+    - Effects and simulation: R-341 trust section text and json keys: (a) `trust` is an object keyed by kind in snake
+      case, `holes`, `limit_none`, `clauses_off`, `traps_tests`, `allowlisted_checks`, `grants`, `c_imports`,
+      `trusted_pure`, `bench_thresholds`, each a count, with `risen: [keys]`; human prints
+      `trust: 2 grants, 1 c_import (unchanged)` on one line and one line per kind when one rose. Cases can then compare
+      it by key, and the keys follow the requirement ids' own terms.
+    - Tests, fuzzing and benchmarks: R-338 repro seed, crash hash and event layout: (b) The seed, the hash and the event
+      layout stay open, and cases run only the repro command form, as now. now, since it needs no format change. Take
+      (a) when the P7 runner's derived-seed rule is written, so that `repro` becomes a compared field.
+    - Tests, fuzzing and benchmarks: R-009 -only naming no test: (a) exit 2, a usage error listing the closest test
+      symbols as R-140's candidate list does. It is the analogue of a bad path, and it keeps a stale `repro` from
+      passing silently.
+    - Tests, fuzzing and benchmarks: R-166 shrunk #test text and corpus entry layout: (c) Both stay open and no golden
+      case compares them. for the golden document now, since the format leaves stdout uncompared. Fix (a) when the P7
+      runner lands, so R-338's `artifact` gains a compared form.
+    - Tests, fuzzing and benchmarks: R-323 surviving mutant exit and module choice: (a) A survivor exits 1, as a failed
+      test does under R-337, and the module is the `[path]` argument or `-only <scope symbol>`. , with `-only` naming
+      the module, since R-001 makes `-only` the one selection form. The case waits for P9.
+    - Proofs, dropped: R-134/R-002 default mode of `nya run`: (a) `debug` for `run`, `build` and `watch`, as Cargo does.
+      R-121 makes `debug` ignore `checks = .off`, so the checks a reader expects stay on in the default run.
+    - Engineering support: R-202 litmus suite under nya test of std/atomic: (b) keep the suite in
+      tests/requirements.toml for R-202, run by `./ci`, with no golden case. The suite tests std's implementation over
+      seed budgets, not a user program's outcome, and the command line form for a std module is not specified.
+    - Shaders: R-094: gpu.dxil without DXC, exit code and location: (b) the same diagnostic at the call, with `nya`
+      exiting 3 because the environment failed (a missing tool, like a missing runner); , with the simulated platform
+      stated to have no DXC, so a golden case can pin it. The message text naming DXC is designer-owned.
+  - Public syntax the specs leave open, 29 gaps. Each gap below needs a written form the specs do not give, and a public
+    syntax is the designer's alone. Options: (a) adopt each gap's recommended form, below, in one dated decision; (b)
+    the designer decides each form; (c) the forms stay out of the document until decided. Recommendation: (a). Each
+    recommendation reuses a form the specs already have and adds no keyword.
+    - Modules, scopes and packages: R-238 `///` doc comment above the scope line: (a) a compile error with a `certain`
+      fix rewriting `///` to `//!`, R-141; One form per meaning, and R-238's "only" already excludes `///`; the fix
+      keeps the text.
+    - Declarations and blocks: R-284-core-loop-label-syntax: (a) `loop:name { ... }`, the `keyword:name` shape of every
+      other label; It follows the one-shape principle (LANGUAGE_SPEC.md:84), and the templates of R-230 then expand to a
+      written form. It would allow a case where `break outer 1;` on `loop:outer` is an error.
+    - Declarations and blocks: R-241-empty-operand-list: (a) left out when empty, as a function's capture list is; It is
+      the one shape R-221 gives bracket lists, and a block with no operands and no clobbers is rare enough that the
+      shorter form costs no clarity.
+    - Inline assembly: inout: (c) `inout total: u64 = rax = expression`: the input can be any value expression, as `in`
+      operands take (see case s09_in_operand_expression_runs), and the result joins the block's value. , or (a) if a
+      second `=` reads badly. Both keep the block's value as its only output channel, which fits the opaque checker of
+      R-241/R-180.
+    - Inline assembly: empty operand list: (a) the list is left out when empty: `asm(.x86_64) { "pause" }`; `[]` is then
+      an error whose `certain` fix (R-141) deletes it. It is R-221's rule for every other `[]` list, and it gives one
+      way to write the block. (c) adds a second spelling, which `nya fmt` would then have to normalize.
+    - Inline assembly: x86_64 operand syntax in the text: (a) Intel syntax, with no `%` sigils and the destination first
+      (LLVM's `inteldialect` on the inline asm). The operand list already names bare registers (`eax`, `rcx`), so the
+      text names them the same way.
+    - Inline assembly: @naked: (a) the block is checked and left out together with the whole function. A call to it that
+      the exact call graph reaches (R-053, R-197) on this target is an error at the call, naming the block's
+      architecture. It keeps R-197's 'no conditional compilation', since a program holding an x86_64 vector entry still
+      checks for aarch64. Under (b) such a program could not be written for two architectures at all.
+    - Inline assembly: same register in and out: (b) an error, with a `certain` fix (R-141) that rewrites the pair as
+      one `inout` operand. `inout` already says it, so the error gives one form per meaning and keeps R-241's 'nothing
+      is guessed'. It depends on the `inout` form decided above.
+    - Names and declarations: R-256 header line for a pub definition: (a) the header line carries `pub` exactly when the
+      definition does, and a difference is the unmatched-definition error of R-256 with a `certain` fix. R-256 says the
+      list is there to be read, "the way a C header opens with what a file provides" (LANGUAGE_SPEC.md:1577), and what a
+      scope provides is its `pub` declarations.
+    - Names and declarations: R-122 //! anywhere but above the scope line: (a) a compile error with a `certain` fix
+      moving the line above the scope line, matching R-238's treatment of misplaced lines around the scope line (a
+      compile error whose fix edits the text, R-141). `nya doc` would otherwise drop file documentation silently, and
+      the scope line's neighbourhood already has fixed rules with fixes.
+    - Functions: R-216 todo as a whole function body: (a) Read 'a whole function body' as `{ return todo; }` and change
+      R-216's text to say so. This needs no new syntax. It keeps R-050's one rule for every block and adds no syntax.
+    - Functions: R-219 braceless literal as a struct-literal field initializer: (a) Yes. A field initializer counts,
+      R-120's field wrap site gives it its types, and the body also ends at the `}` that closes the literal. It fits
+      options structs of callbacks, R-117. Separately, the misplaced-literal error's primary span, which the cases put
+      at the literal's `fn`, goes with the primary-span items.
+    - Arrays, slices and loops: R-278 standalone (..) and open ranges outside an index: (b) the open forms are separate
+      types (`RangeFrom(T)`, `RangeTo(T)`, `RangeFull`) whose `(_[_])` overloads read the container's count, and outside
+      an index they neither walk nor convert, so `for i in ..` is a compile error; `values[1..]` must take its end from
+      the slice's count, which no value of `Range(u64)` can carry, so R-278's 'the last a `Range(u64)`' changes.
+    - Arrays, slices and loops: R-230 while let's label: (a) `(while:_ let _ := _ {_})` and
+      `(while:_ let _ := _ limit _ {_})`, written `while:retry let .some(job) := queue.next() { ... }`, label before
+      `let` as for `while`; , added to R-230's template list and phased with `while let` at P6.
+    - Expressions and literals: R-120 two OneOf payloads sharing a name: (a) the written name is the last path segment,
+      so `OneOf(shapes.Point, graph.Point)` is the shared-name error at the `OneOf`, and the named form's repeat is that
+      same one error at the `OneOf` (R-142, one cause, one diagnostic);
+    - Expressions and literals: R-262 uppercase prefixes and decimal E: (a) only the stated spellings: `0X`, `0B`, `0O`
+      and `E` are errors at that byte, and the formatter's lowercasing applies to `P` alone; The token rule puts a sign
+      only after `e` (2245-2246), so `1E-9` cannot lex as one token under (b) without a public-syntax change.
+    - Expressions and literals: R-281 lone } in an f-string: (a) no: only `{` opens a hole, `{{` writes a `{`, and a
+      lone `}` is text; The specs name only `{{`, and a `}` opens nothing, so it needs no escape.
+    - Operators: R-270 `if a { b } c = 1;` contradicts its rule: (a) keep the rule and fix the example to `if a { b }`
+      followed by `c = 1;` on the next line; It is the smallest change and keeps `} else {` working.
+    - Operators: R-270 declared group tighter than a trailing hole: (a) a mixfix operator with a trailing hole may carry
+      `@precedence(group)`; after the fold, a hole whose loosest expression holds an infix operator of a group not
+      tighter than that group is an error whose fix parenthesizes the hole, for example
+      `@precedence(.add) const (lazy _) := ...` with `lazy a + b`; , stated in R-269 with that example, so the clause
+      has a testable form. If no library needs it, (b).
+    - Operators: R-269 relation between two imported groups: (a) a new group whose `higher_than` and `lower_than` would
+      add a path between two imported groups that had none is an error at its declaration, for example
+      `.bridge = .{ lower_than = .{ .bit_and }, higher_than = .{ .add } }`; It keeps every unrelated pair that imported
+      code relies on unrelated, and it gives a case.
+    - Types and their tools: R-201: spelling of a c_fn type and where passing it to a nya parameter errors: (a) : a
+      function type as its argument, `c_fn(fn(...) -> T)`, so c_fn is an ordinary type constructor over a type. Option
+      (b): `c_fn` replaces `fn` in the type, `c_fn(left: *u32) -> c_int`. It needs no new grammar and matches how
+      `Option(T)` and the other type constructors read.
+    - Compile time: R-375: which groups `compose` needs parentheses with: (a) reading one, stated in R-375 as '`compose`
+      sits below `annotation` and above `pipe`, and is unordered only against `apply`, `alternative` and `bind`'. , the
+      literal reading. Then `f >=> g |> run` parses, and `f >=> g >>- h` is the parenthesis error.
+    - Extending the compiler: R-243, R-255: how setters_derive builds a function entry for meta.scope_make (Code of kind
+      entries): (a) `quote { ("name", fn(...) ...) }` is a tree of kind `entries`, `meta.Code.empty(.entries)`
+      accumulates such trees, and the macro returns `quote { meta.scope_make(.{ $entries }) }`; It uses only R-255's
+      stated kinds and R-243's tuple form.
+    - Extending the compiler: R-255: the form that splices a meta.name(...) as a binding in a quote: (a)
+      `let n := meta.name("total"); quote { let $n := 0; }`: the name binds in the caller's scope set for the
+      declarations the caller binds (scope entries and the syntax parameters), and it never reaches an existing caller
+      local; It keeps R-255's arguments-only rule for locals, and `$` stays the one splice form.
+    - Memory: R-266 ?c_fn type syntax: (a) `c_fn(F)` over a function type `F`, as those cases write, so
+      `meta.zero(?c_fn(fn(value: c_int) -> c_int))` is `.none`. It is a type constructor applied to a type, like
+      `Slice(P)`, and it confirms the cases already written.
+    - Systems: R-180 parameters of an @interrupt function: (a) Every `@naked @interrupt` function declares no parameters
+      on every architecture. nya supplies the pointer parameter LLVM's x86_64 convention needs, and the asm handles any
+      error code, e.g. It needs no new public name, it matches a body that is only asm, and it keeps
+      s21_interrupt_x86_64_linux_runs and s21_interrupt_x86_64_windows_builds as written.
+    - Systems: R-180 @interrupt without @naked: (b) `@interrupt` alone on a nya function is the interrupt handler of
+      R-181: LLVM's interrupt convention with a prologue that saves registers, the dedicated context per interrupt
+      level, and only `std/mmio` reachable. It makes R-181's handler writable without a new name and resolves the
+      next-but-four gap with the same rule. Its case would be an x86_64-none kernel, which waits on the build.nl layout
+      API.
+    - Systems: R-181 interrupt handler's dedicated context against R-180's body of one asm block: (a) The handler is a
+      nya function marked `@interrupt` without `@naked` (see the gap on @interrupt without @naked). It gets the
+      per-level context, and calls to anything but `std/mmio` and `Atomic` are compile errors naming the handler. It
+      needs no new name, it settles both R-180 gaps with one rule, and the call graph stays exact.
+    - Porting support: f-string literal closing brace: (b) Rust and Python: `}}` writes `}`, and a lone `}` outside a
+      hole is an error at its byte (R-195: an error the literal reports points at its byte). Every std literal shares
+      the rule (sql, html), and symmetric escapes keep a ported printf/format text unambiguous. Its cases: f"{{{x}}}"
+      with x = 7 prints {7}, and f"a}b" is an error at the `}`.
+  - What the golden format cannot express, 18 gaps. The format writes only source files and compares exit, stdout,
+    stderr, diagnostics and artifacts, so git remotes, standard input, file contents after a command, symlinks,
+    environment variables, terminals, varying values such as a commit hash, closed outputs, state across runs and
+    targets beyond the simulated platform have no case. Options: (a) extend the format and its runner where a gap
+    recommends it, each addition a line of PROJECT_SPEC's golden decision; (b) keep the format, and test these
+    behaviours in their own tier, listed in `tests/requirements.toml`; (c) both, as each gap below recommends.
+    Recommendation: (c), each gap's own recommendation.
+    - Purpose and principles: s01_build_message_order_observed: (c) leave the order to P5's message sequence test
+      (PROJECT_SPEC.md:432, "the message sequence is identical across 100 schedule seeds") and have the golden document
+      state no order case. The P5 harness already tests the order across schedules, and (a) or (b) would add format or
+      ordering rules only for this case.
+    - Modules, scopes and packages: R-286/R-291/R-292 no simulated git remote, submodule state or offline switch in the
+      case format: (a) extend the format: a source block attribute `remote=<host>/<path>@<tag or 40-hex commit>` serving
+      the file from the simulated remote; a `submodule: <path> <commit>` metadata line for recorded commits; an
+      `offline` metadata flag; , added with R-286's phase as in (c). Then the document still holds every use case, and
+      the simulated remote already exists for the replay R-286 requires.
+    - Modules, scopes and packages: R-286 SSH remote error unreachable from import text alone: (a) under the remote
+      extension of the gap above, allow a source block `path=.gitmodules` and a `gitconfig` block of `| ` lines that the
+      simulated platform reads as the user's git configuration; , the same decision as the remote extension.
+    - Modules, scopes and packages: R-291 a package's import without `@` needs a vendored submodule: (a) under the
+      remote extension, a `submodule: vendor/<host>/<path> <commit>` metadata line marks the `vendor/` blocks below as
+      that checkout; , the same decision as the remote extension.
+    - The core written as library: R-253 tag numbering in sorted name order: (b) leave the order to a compiler unit
+      test, and the golden document cases only its consequence, that both orders are one type with one layout (already
+      cased by s05_error_union_order_insensitive). The order matters only for that layout identity, and (a) adds a
+      public output for one test.
+    - Expressions and literals: R-105 symlink escape: (a) add a block to the format, a fence `link path=<file>` whose
+      one line is the target, which the runner makes a symlink; The document is meant to hold every feature.
+    - Expressions and literals: Golden file block trailing newline: (a) a file is the block's lines, each ending in
+      `\n`, as an editor saves it; The embed cases could then drop `text.trim` and compare the bytes.
+    - Operators: R-193 @allocates marks and the std/check check: (a) name the check and its `build.nl` switch, for
+      example a `std/check` check enabled per module whose finding is an error at the use, and case it as a `build`
+      case; for the check, with its name and message stated in R-193 or R-246; the LSP mark stays in the LSP suite.
+    - The nya command: format-stdin-and-in-place: (a) add a `stdin:` section of `| ` lines fed to the command and a
+      `files:` section of `path:` headers followed by `| ` content lines, compared after the command; R-004's
+      idempotence and `-` form are behaviour a reader of the document expects to see, and both sections are small runner
+      additions.
+    - The nya command: R-337-exit-3-missing-runner: (a) add a metadata field `| host: -qemu-user`, which removes that
+      tool from the simulated `Processes`; every other runner is present by default, and a missing-runner case expects
+      exit 3 with `nya build` still writing out/bin/ (Failure modes 22); , and state in R-337 that a missing runner is
+      one diagnostic and exit 3.
+    - The nya command: R-010-version-line-values: (a) add a pattern line prefix, `~ ` followed by a regular expression
+      matched against the whole line, e.g. `~ nya commit [0-9a-f]{40} dirty (true|false) built \S+ mode \S+`; It is one
+      small rule and reaches every varying line, crash report paths included.
+    - The nya command: R-307-vendored-needs-git-submodule: (a) a runner rule in the format entry: a case with files
+      under `vendor/<host>/<owner>/<repo>/` runs in a git repository holding that directory as a committed submodule,
+      its URL `https://<host>/<owner>/<repo>`, and nothing is fetched; It is inferred from paths the case already has.
+    - Tests, fuzzing and benchmarks: R-168 doc code block form and meta.documentation type: (a) A block fenced `nya`
+      holds statements that run as the body of a test with no parameters. It sees the documented declaration's scope,
+      the file's imports included, and its test symbol is `<declaration>.example_<n>`. It matches R-009's 'doc example
+      as a test' and needs no new syntax beyond the fence tag the spec already uses.
+    - Tests, fuzzing and benchmarks: R-009 state across runs (+affected, watch +test, +reference, -input): (c) Add a
+      single-command `+reference` case now (it needs no state) and leave the rest to (b). together with (b): keep the
+      format one command per case and add `nya test main.nl +reference` with exit 0 on a passing test.
+    - Tests, fuzzing and benchmarks: R-207 restart on none and wasm64-web: (b) Keep them out of the golden document, and
+      test them in R-287's own target tests in `tests/requirements.toml`. , with no format change. The golden document
+      can still hold `nya test main.nl -target wasm64-web` with exit 3 for a missing runner (R-337, 4533), which the
+      simulated platform can show.
+    - Tests, fuzzing and benchmarks: R-334 unsound trap restart and defer on abandon: (a) Add `-format json` summary
+      counts (R-336 `counts`, keys fixed by the designer: `passed`, `failed`) to what a command case can compare. Fixing
+      the `counts` keys also closes the 'Command cases' gap for every runner command.
+    - Engineering support: R-317 broken pipe exit 141 and failed write exit 74: (b) keep these clauses out of the golden
+      document and test them in the tests/requirements.toml tests of R-317 over the simulated FileSystem with faults.
+      The fault injection already exists in the simulation tier, and the golden format stays one setup per case.
+    - Engineering support: R-317 terminal.color under NO_COLOR, FORCE_COLOR and a terminal: (c) keep it in the R-317
+      Rust tests. for now. Each of (a) and (b) changes a format or a public API.
+  - Whether a case compares message texts, 15 gaps. The spec quotes some message texts and leaves most open; a case that
+    compares a message or a severity needs one fixed. Options: (a) one rule: a case compares a message only where a
+    requirement quotes it, backticks included, and every other text stays the renderer's, a reviewed diff under R-145,
+    with each severity as its gap recommends; (b) the designer fixes each text below; (c) cases never compare messages.
+    Recommendation: (a). It matches the golden decision's rejection of comparing nya's wording per case, and R-309
+    measures message quality.
+    - Structs, shapes and distinct types: R-373: are the backticks of the missing-attachment message part of its text,
+      and its column: (a) The backticks are part of the text, as rustc quotes code in its messages, and the error stands
+      at the callee of the call that fails membership, R-143. It matches R-140's Rust yardstick, and the existing case
+      stands. Decide it for every message the spec gives in backticks.
+    - Methods and overloading: R-279: message naming the import to add: (b) the message stays R-140's to word, and the
+      case compares the location only, as s14_implicit_not_transitive_error does now (`main.nl:6:32`). The golden
+      decision (docs/PROJECT_SPEC.md:3906 and after) rejects comparing nya's wording per case, and R-309 measures
+      message quality.
+    - Methods and overloading: R-279: `std/check` lint on an `@implicit` that allocates or loops: (a) a warning, which
+      never stops a build (R-144) and fails `nya check +strict`; It matches R-186's "warns" for the sibling `std/check`
+      rule. A check-kind case with `- warning` (no code, no location), exit 0, then follows, P7 from R-138.
+    - Compile time: R-311: the text of the instantiation chain: (b) Leave the wording to the diagnostic goldens of
+      R-145, so language.md cases compare location and code only. R-145 already makes each rendering a reviewed diff.
+    - Extending the compiler: R-297: text of a race finding (both stacks and the seed): (b) the text stays open: the
+      case compares exit 1, an empty `stdout:` and an empty `diagnostics:` under `-format json`, R-336, with no
+      `stderr:`. for now, (a) when R-297 lands at P9.
+    - Diagnostics: R-144, R-233: severity of a @deprecated use under +strict: (a) one mechanism for every warning: the
+      use stays `warning` and +strict exits 1; R-233 is reworded to `and fails nya check +strict, R-144`; , since
+      AGENTS.md forbids a special case where the spec names a mechanism.
+    - Speed and hot reload: R-018/R-352 watch event and message texts: (a) fix the JSON `watch` event schema in R-352,
+      e.g.
+      `{"nya":1,"event":"watch","kind":"applied","revision":15,"running":14,"symbols":[{"name","file","line"}],"ms":..}`
+      plus `caller`, `field` or `thread` where a rule names one, and render the human line from it; fixtures compare
+      JSON. It matches R-336's one-schema-three-renderings rule and makes the fixtures exact.
+    - Speed and hot reload: R-135 invariant failure seed line: (a) a second stderr line `seed: <n>` after the trap line,
+      `<n>` being `context.random`'s seed, which plain `nya run` draws from `context.entropy` and prints. It keeps
+      R-121's trap line unchanged, and a debug-run failure still replays.
+    - Effects and simulation: R-135 failing invariant trap stderr text: (a) the assert's trap line of R-121, then
+      `invariant <stable symbol> failed, seed 0x<16 hex digits>`, then the frames of R-242. One line carries the
+      invariant and the seed in the hex form R-338's `repro` uses. Until then s27_invariant_failing_at_safe_point_traps
+      keeps stderr uncompared.
+    - Effects and simulation: R-242 main returning an error: stderr chain text: (a)
+      `error: <variant name>: <payload fields as name = value>`, one `note: <text>` line per `result.context` note
+      innermost last, then the R-242 frames `path:line:column function`. It is greppable and one line per part, and a
+      case can compare its first line. Until the designer decides, the cases leave stderr out.
+    - Engineering support: R-138 severity and primary span of house-check findings: (a) a warning with a `certain`
+      `nya fix` edit where R-138 names a canonical form. It never stops a build and fails `nya check +strict` (R-144),
+      and an allowlist entry is the explicit form that silences it. The spelling checks have certain edits that
+      `nya fix` applies, and R-144 makes `+strict` the CI gate. Write the severity and the span rule into R-138.
+    - Engineering support: R-206 unjoined-thread leak report text: (a) one stderr line per leak,
+      `leak: thread <name> not joined`, followed by the stack, with the exit status unchanged. R-206 says shutdown
+      continues, which reads as leaving the status alone. The designer owns the text.
+    - Engineering support: R-206 nya watch message for a changed startup function: (a) one stderr line,
+      `watch: startup function <symbol> changed, not rerun; restart to apply`, using R-025's stable symbol, and a
+      `watch` event under `-format json`. The designer owns the text, and the golden case needs it verbatim.
+    - Shaders: R-095: std/check check for overflow-sensitive shader code: (a) a warning (R-144, so `nya check +strict`
+      fails) at each `+`, `-` or `*` on signed integers in code an entry reaches whose operands are not compile time
+      constants, with a `suggested` help writing `+%`, `-%` or `*%`; It is simple, it is silenced by the explicit
+      wrapping operator as R-144 wants, and its location is the operator. The message text is designer-owned.
+    - Every kind of program: R-178: text of -help, of a usage error, and of a propagated error chain: (b) the texts stay
+      library-owned and unfixed, and cases keep comparing exit codes and stream emptiness through testing.main, as
+      written. It matches the format decision's rejection of comparing rendered message text
+      (PROJECT_SPEC.md:3937-3939). The texts can be fixed later by a dated decision if scripts come to depend on them.
+  - The site a trap line names, 10 gaps. Which `path:line:column` does the default handler's
+    `trap: <kind> at path:line:column` and `meta.Trap.site` name? R-121 fixes the line's form and, for an operator, "the
+    operator whose check failed", but not the byte of a call, a conversion `T.(x)`, a check made inside `std` or a
+    template's check. Options: (a) one rule in R-121: "A trap's site is the operation as written in the innermost frame
+    outside `std`, as `meta.caller()` gives it, R-063, R-143: an operator's first byte, a compound assignment's `+=` and
+    an index's `[` included; a call's first byte, its callee path's, for the call's own checks and for a check inside a
+    `std` function it reached; a template's form as written, the `assert` or `while`, for a check the template makes";
+    (b) the check's own line, inside `std` where it stands there, which golden cases cannot pin; (c) trap cases leave
+    stderr out. Recommendation: (a), the reading the cases take; two choices stay inside it: a conversion `T.(x)` at `T`
+    or at its `.(`, and a `limit` trap at the entry's `limit` word or at the call or loop that passed the bound.
+    - Values and types: Trap sites: the clause this section proposed: a trap's site is the operation as written, as
+      `meta.caller()` gives it, R-063, R-143: an operator's first byte, a compound assignment's `+=` and an index's `[`
+      included, a call's first byte, its callee path's, the alias check of one call included, and for a check inside
+      `std` the site in the caller's code.
+    - Structs, shapes and distinct types: R-033, R-044, R-154: site of `trap: predicate` for a failed run time
+      conversion into a predicated distinct: (a) The first byte of `T` in `T.(x)`, the conversion expression: it is a
+      call of the operator `T.(_)`, R-044, and a call's site is its callee. The site is the code the reader wrote,
+      R-143.
+    - The requires clause: requires: trap site printed by the default handler: (a) the site is where the check runs and
+      the fault lies, at the start of that construct: the call for an input entry; the `return` statement for an entry
+      naming the return; the writing statement, or the outermost bare block, for a struct or variable clause; the
+      literal for a build; the conversion for a distinct type; the store for a `*mut` store. It follows R-143 (point at
+      the code the reader wrote, blame the call) and R-319's split of fault between caller and callee.
+    - Functions: R-067/R-054 site of a `limit` trap: (b) The operation that passes the bound: the recursive call for
+      `depth`, the call for `calls`, and the `while` or `loop` word for `iterations`, which is what the Arrays section's
+      limit cases encode. The reader sees the call or loop that went past the bound, and the trap line already names the
+      entry's kind.
+    - Arrays, slices and loops: trap site of a check inside std (bounds cases): (a) the line names the innermost frame
+      outside `std`, at the first byte of the operator token as written: the user's `[` for an index or slice, which is
+      what the bounds cases encode (`main.nl:7:23`); `meta.Trap.site` holds the same, and the stack of R-242 still shows
+      the `std/core` frame, marked inlined. Add it to R-121 after 'It first writes one line to standard error,
+      `trap: <kind> at path:line:column`': 'whose site is the innermost frame outside `std`: for a trap raised inside a
+      `std` operator or template, the first byte of that operator's token as the user wrote it, R-143, R-273'.
+    - Arrays, slices and loops: trap site of a limit clause: (b) the first byte of the `limit` word of the entry,
+      `main.nl:7:21`, since the trap names the entry; R-067 already says the trap names the entry, so the site should
+      point at it. The two cases change to column 21.
+    - Arrays, slices and loops: R-231 removing from a list.Fixed during its own walk: (a) state in R-277 'every
+      `std/list` container attaches `walk`, yielding `*T`, or `*mut T` over a `*mut` container, R-194', and have the
+      trap line follow the 'trap site column' decision: the innermost frame outside `std`, here the `for` as written,
+      R-272; Then the case is `for value in &mut fixed { _ = fixed.pop(); }` printing `trap: assert at main.nl:L:5`.
+    - Methods and overloading: R-282: trap column for `let t: u64 = a * b` overflowing in `u32`: (a) the operator token,
+      `*`; The Operators section's cases already assume it, and it tells `a * b + c`'s two checks apart.
+    - Porting support: math.div_truncate traps: site of the trap line: (a) The call as written in the caller, at the
+      column meta.caller() gives for it (R-063, docs/LANGUAGE_SPEC.md:1703-1704), here the start of `math` in main.nl.
+      std's checked math functions would then report their caller's site, as `!` does. R-143 says errors point at the
+      code the reader wrote, and the port table makes the call stand where C's operator stood.
+    - Proofs, dropped: R-154/R-121 trap column of a `T.(x)` conversion: (a) the `.` that opens `.(`, for example
+      `Score.(raw)` at 8:17 and `scores.Score.(raw)` at 7:24. The cases use this reading today. The `.(` pair is the
+      conversion's own punctuation. It differs between nested conversions such as `u8.(Score.(raw))`, as the decision
+      asks of an operator token.
+  - What stderr holds when a program traps or `main` returns an error, 10 gaps. R-121 fixes the trap line's form and
+    R-242 that a failing `main` prints its chain, but neither fixes what else stderr holds, or whether buffered output
+    is flushed first, so a case cannot compare stderr whole. Options: (a) one rule: the default handler writes the trap
+    line, or the chain's head line, as its first line and flushes standard output before it; a case compares the leading
+    lines it lists, and a closing `| ...` line, added to the golden format, accepts any further lines; (b) trap and
+    failing-main cases leave stderr out; (c) the designer fixes the whole text. Recommendation: (a). It keeps the line
+    machine-readable for tests and differentials and leaves the frames open.
+    - The core written as library: s05_result_parse_overflow_traps (trap line on stderr): (a) the format gets a prefix
+      form: a `stderr:` section whose last line is `| ...` compares only the lines above it; It is general, it also
+      serves the failing-main stderr question, and it keeps the trace open.
+    - The core written as library: stderr of a main returning an error: (a) R-242 fixes a first line
+      `error: <variant name> at path:line:column`, the site where the error was created, then one line per note, then
+      the frames, which mirrors the trap line of R-121; , together with the prefix form from the trap-line question, so
+      a case compares the first line and leaves the frames open.
+    - The core written as library: R-036 trace ring printed format: once those are answered with their option (a), add a
+      P10 case whose stderr expects the head line, then `| main.nl:<line>:<column> level_load` and
+      `| main.nl:<line>:<column> main`, one frame per `!` the error passed, then `| ...`.
+    - Functions: R-121/R-164 trap stderr beyond the first line: (a) Extend the golden format: a final `| ...` line in a
+      `stderr:` or `stdout:` section means further lines follow and are not compared. It is the smallest format change,
+      and it tests exactly what the spec fixes. It changes the golden format, which is the designer's 2026-12-22
+      decision.
+    - Arrays, slices and loops: stdout flushed when a trap ends the process: (a) the default handler flushes `io`'s
+      standard output buffer before writing the trap line, so output printed before a trap appears, in order, ahead of
+      the stderr line; A program's last output before a crash is its most useful diagnostic.
+    - Operators: R-116 buffered stdout before a trap's exit 101: (a) `std`'s default handler flushes standard output for
+      a sound trap (`crash.is_sound`) before its stderr line, and never for `stack`, `fault` or `out_of_memory`; Output
+      before a check failure is what a reader debugs from, and an unsound trap must not touch the heap. The same
+      question stands in "Types and their tools".
+    - Types and their tools: Types and their tools: io.print_line output before a trap: (a) : std's default handler
+      flushes standard output on a sound trap (crash.is_sound) before its stderr line, and drops the buffer otherwise.
+      Lines a program printed before a caught check stay visible, which tests and differentials rely on, and an unsound
+      trap still does no work on memory it cannot trust.
+    - Systems: Trap: stderr after the trap line: (b) stderr holds exactly the trap line. The stack and locals of R-164
+      and R-242 render in the viewer or `nya crash`, from the report under `out/crash/program/`, never on the program's
+      stderr; trap cases list that report under `artifacts:`. It matches R-208's rendering "outside the crashed process"
+      and keeps every trap case's stderr to one comparable line.
+    - Proofs, dropped: R-121/R-208 default handler's standard error beyond the trap line: (a) the trap line is the only
+      output on the program's standard error; R-164's locals go to the viewer and the report, and with no display (a
+      pipe, CI, the simulated platform) the viewer is not spawned. It keeps the line machine-readable for differentials
+      and tests, which is why R-121 gives it a fixed form. R-164's output already has a home in the report and in
+      `nya crash`.
+    - Proofs, dropped: R-121/R-206 standard output flushed when a trap ends the process: (a) on a sound trap,
+      `crash.is_sound`, the default handler flushes standard output before it writes the trap line; an unsound trap,
+      `stack`, `fault` or `out_of_memory`, loses the buffer. The handler is plain nya on the sound path, so it can flush
+      safely.
+  - How values print, 8 gaps. R-209 fixes the default and debug forms for some values and options but not all, so a case
+    printing them guesses. Options: (a) adopt each gap's recommended form, below, into R-209; (b) the designer fixes
+    each; (c) cases avoid those values. Recommendation: (a). Each recommendation follows a form R-209 or R-262 already
+    uses.
+    - Structs, shapes and distinct types: R-209: is `Type` in the debug form `Type.{ ... }` qualified by its scope: (a)
+      The declared name with its arguments in source syntax, `Box.{ side = 3 }` and `Bag(u32).{ only = 5 }`, with no
+      scope. It is stable wherever the value prints, and (c) would make output depend on the binding name. R-140's scope
+      path is for code to paste, which a debug print is not.
+    - Arrays, slices and loops: R-277 xs[_] in a body is a hole: (c) `xs[_]` in a body is a compile error 'a length is
+      inferred only in a type' whose help suggests `todo`, and only `todo` is a hole. It keeps R-216's one hole form and
+      changes R-277's clause to an error, which is why the designer decides.
+    - Expressions and literals: R-102 logfmt text of io.print_fields: (a) the label, then ` key=value` per field in
+      written order, each value in R-209's no-option form, a `String` quoted with R-106's escapes only when it holds a
+      space, `=` or `"`, so `io.print_fields("label", .{ small, rounded })` prints `label small=1 rounded=true`; , so
+      the case can be run rather than check.
+    - Expressions and literals: R-209 shortest float form for very large or small values: (a) never: always positional,
+      so `1e300` prints 301 digits with `.0` and `1e-300` prints its leading zeros, as Rust's `Display` does; "With `.0`
+      when integral" already reads as positional, and it keeps one form.
+    - Expressions and literals: R-209 {x} of an enum without format: (a) `.name`, the one reflected form R-209 states; ,
+      so it reads back as the literal.
+    - Operators: R-204 how a flags set prints: (a) both forms print `.{ .read, .write }` in declaration order, `.{}`
+      when empty; It is the one form R-204 names and it keeps reading and writing symmetric. State it in R-204 after
+      "never as a number".
+    - Operators: R-209/R-033 how a distinct value prints: (b) `{x}` prints as the base and `{x:?}` as the conversion,
+      `Money.(7)`; Plain output reads naturally and the debug form shows the type, as `{x:?}` does for enums and
+      structs. State it in R-209.
+    - Porting support: f-string defaults: fill, hex case, odd centre padding: (a) Rust's std::fmt, whose option grammar
+      R-209 copies: fill a space, `x` lowercase, `^` puts the smaller half on the left and the extra space on the right,
+      and a number without align is right-aligned, a string left-aligned. It adds no new rule beyond the grammar's
+      origin. Its cases: f"[{n:>4}]" with n = 7 prints [ 7]; f"{m:x}" with m = 255 prints ff; f"[{s:^6}]" with s = "rat"
+      prints [ rat ].
+  - Spec texts that contradict each other, 7 gaps. Each gap below is two texts of the specs that cannot both hold, or
+    two settled readings that disagree. Options: (a) keep the reading each gap recommends and rewrite the other text in
+    the same decision; (b) the designer picks each side. Recommendation: (a), each gap's own recommendation.
+    - Values and types: R-045 and R-110: `<` over float vectors: (a) A compile error. R-110's text becomes "attaches the
+      six operators to each float type, and `==` and `!=` to each float vector". It keeps R-045's rule that operators
+      compare whole vectors and named calls compare lanes, and it matches R-030. The case below assumes (a).
+    - Arrays, slices and loops: R-278 m[a][b] = v over a map of maps: (a) R-193 wins: `m[a][b] = v` is the error "`m[a]`
+      is `?V`, not a place", and R-278's example changes to a map of arrays (`m[k][i] = v`, `m[k]` a map assignment's
+      left side resolved through the array's writing index) or is dropped; It keeps one allocating operator and the
+      stated error text.
+    - Extending the compiler: R-255: Code kinds listed as expression, statements, arms, pattern, type, entries, while
+      the if template reads .block: (a) add `block` to R-255's kinds as the kind of a `{ ... }` operand, which is
+      distinct from a bare expression such as `2`, so `else 2` still fails; Without a block kind, R-061's `else 2`
+      cannot be told apart from `else { 2 }`. Accumulators keep `.statements`, as the cases use.
+    - Engineering support: R-138 one fact per assert versus R-264's example: (b) each `and` operand is a fact, so that
+      example warns and R-264's example must be split; It is the only reading under which the check does anything.
+      Rewrite R-264's example as two asserts in the same decision, so the spec stays clean under its own check.
+    - Engineering support: R-133 @opaque field read versus R-028: (a) R-133 is an exception. Amend R-028 to "...
+      readable wherever the struct's layout is visible, all of it but an `@opaque` struct outside its declaring scope,
+      R-133". s30_opaque_field_read_rejected stands as an error at the field name. Otherwise `@opaque` has no observable
+      meaning, and R-133's "making it transparent later is adding that contract" implies importers cannot depend on the
+      fields now.
+    - Every kind of program: R-170: meta.soa: the constructed column struct, in its constructor's scope as any
+      constructed type is. Then `Bullets` from meta.soa(Bullet) attaches its own column functions and a case can read
+      `bullets.position[i]`.
+    - Modules, scopes and packages and One program for every build: R-198 primary span of a cycle
+      (s25_cycle_struct_by_value_self, s25_cycle_two_structs_by_value, s25_cycle_constant_needs_itself,
+      s25_cycle_constants_across_files, the cycle across a.nl and b.nl): two sections settled it differently: at the
+      declared name of the step with the smallest stable key, each other step a secondary span, or at the use through
+      which that step needs the next, the field's type or the reference to the constant; the use is the one a
+      one-mutation case of R-309 overlaps, so it is recommended
+  - Where a requirement's parts land in the Phases table, 6 gaps. The Phases table puts a part of a requirement in no
+    row, or in two that disagree, so a case's phase is not fixed. Options: (a) move each part to the row each gap
+    recommends, below, in one dated decision; (b) the designer places each. Recommendation: (a).
+    - Values and types: Phases: assert at P7: (a) Name the parts. The P1a cell becomes "R-121 (part: the run time
+      `overflow`, `division`, `shift` and `bounds` checks and the default handler's trap line)". It matches the cases as
+      written and keeps trap cases running early.
+    - Values and types: Phases: R-327 meta.same and meta.address_order at P3: (a) Pull the two primitives into P3,
+      written "R-247 (`meta.same`, `meta.address_order`)". P1a already pulls `meta.element` the same way (427). It
+      follows the `meta.element` precedent and keeps R-327 whole at P3, where the interpreter's provenance model lands.
+    - Methods and overloading: R-185: struct-of-arrays receivers left to P10: (a) add "R-185 (the struct-of-arrays
+      receiver)" to P10 beside R-170, and state `meta.soa(T)`'s layout there: one column per field of `T`, the
+      attachment written `const Bullets.damage := fn(bullets: *mut Bullets, ...)` on the constructed type; R-170 lands
+      at P10, and this matches where the golden author already put it.
+    - Memory: R-392 phase of persistent cases: (a) `arena.Arena.create`, `destroy`, the pushes, `scope_begin`,
+      `scope_end` and `reset` land with `std/arena` at P3, R-188 is ticked in part there, and the persistent cases are
+      P7. It matches "`std/arena` from P3", and R-328's P3 pushes need it anyway. The cases now marked P9 then move to
+      P3 or P7 by their other requirements.
+    - Diagnostics: R-001, R-141: nya fix lands at P2 or at P7: (a) P2: change the prose at :1056 to name only the long
+      texts of `nya explain` at P7. R-309 at P2 needs `applying the fix restores a program that checks`, so the
+      edit-applying machinery exists at P2 anyway, and the P2 gate already checks `certain` edits.
+    - Every kind of program: R-172 has no case (no marker for a phase-less case): (a) add a format value `phase: std`
+      for cases of phase-less std libraries; the runner counts them as waiting and never runs them until the designer
+      gives the module a row; It keeps the document whole and moves no work into a gate.
 - How a core `loop` takes a label. R-267 puts labelled `break` and `continue` in the core and R-230's templates
   `(while:_ _ limit _ {_})` expand to "a labelled `loop`", but no requirement writes the label on `loop` itself, and
   `continue name;` needs one, since R-284 makes it an error on a block. Options: (a) `loop:outer limit iterations N {
