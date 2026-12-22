@@ -216,11 +216,12 @@ pub const step: fn(body: *mut Body, seconds: f32);
       parameters and what they must satisfy,
       `scope job(workers_max: u64 = 8, profiling: b8 = false) requires workers_max > 0;`, R-240; only `//!`
       documentation and `//` comments stand above it, and a mark on the file's scope, `@single`, R-229, stands on the
-      line after it. The file is that scope's body, as if written `const job := scope { ... };`. The stated name is the
-      file's name without its extension. A `.ni` file opens with its scope line too, R-086. An `.nc` file is data, not a
-      scope, and has none, R-177. A missing line, or a declaration or mark above it, is a compile error whose fix
-      inserts `scope <file name>;`, R-141. The stated name is the scope's own name in messages and in its directory's
-      scope, R-021, while the constant that binds it is the importer's, and symbols keep the file's path, R-025.
+      line after it. The file is that scope's body, as if written `const job := scope { ... };`. The stated name is any
+      name, by convention the file's name without its extension. A `.ni` file opens with its scope line too, R-086. An
+      `.nc` file is data, not a scope, and has none, R-177. A missing line, or a declaration or mark above it, is a
+      compile error whose fix inserts `scope <file name>;`, R-141. The stated name is the scope's own name in messages
+      and in its directory's scope, R-021, while the constant that binds it is the importer's, and symbols keep the
+      file's path, R-025.
       Parameters are set by a `.{ }` literal, an unset one taking its default as a struct field does, R-117, and they
       read as constants inside the file. Equal arguments give the same scope. A scope passes as a compile time argument,
       `$s: scope`, and `meta.declarations(s)` walks it. `pub` exports a declaration from its scope; an unexported one is
@@ -289,10 +290,11 @@ const main := fn() {
       other path from the project root (in the glyphs prototype,
       `src/database.rs#import_resolve`). A path may name a directory, `scope "std"`: its scope is its `index.nl` where
       it has one, and otherwise a scope holding the scope of each of its files under the name its first line states,
-      R-238, two files stating one name being a compile error. A subdirectory stands in its directory's scope under its
-      directory's name, and a file and a subdirectory under one name are the same error as two files. The path in
-      `scope "..."` is a string literal, so the import graph is read from syntax alone, R-024, except the edges into a
-      generated scope, R-260, which resolve after the handler that adds it runs. A constant binds it,
+      R-238, two files stating one name being a compile error spanned at both stated names. A subdirectory stands in its
+      directory's scope under its directory's name, and a file and a subdirectory under one name are the same error as
+      two files. The path in `scope "..."` is a string literal, so the import graph is read from syntax alone, R-024,
+      except the edges into a generated scope, R-260, which resolve after the handler that adds it runs. A constant
+      binds it,
       `const io := scope "std/io";`, so the name in the importing file is that file's choice like any other constant's,
       R-238. `const .{ io, math, meta } := scope "std";` binds several of a scope's declarations at once, a directory's
       modules or a file's symbols, each under its own name or renamed, `const .{ print_line = say } := scope "std/io";`,
@@ -677,7 +679,9 @@ let (low, high) := slice.split_at_mut(squares[..], 32);
       passes where a `*T` is wanted, R-283, never back, and a writing slice passes as a reading one the same way, by
       `types.subtype`, which emits no code, R-279. A signature says whether a function writes through its parameters;
       what it writes of the context, R-200, no signature shows. Types marked `@synchronizes`, R-250, are the one
-      exception: their own scope's functions write through a shared pointer to synchronize.
+      exception: their own scope's functions write through a shared pointer to synchronize. A write to a place no `mut`
+      marks, a local, a parameter, a field reached through either, the pointee of a `*T` or an element of one, R-247,
+      is one diagnostic code wherever it stands, R-140.
 - [ ] ~~**R-039** A slice is a pointer to a run of elements with their count: `*[T]` reads them and `*mut [T]` writes
       them, R-047.~~ Dropped 2026-12-20: a slice is `std/core`'s struct `Slice(*T)` or `Slice(*mut T)`, bounds checked
       by its index operator in every mode, and the compiler knows no slice type; replaced by R-277, R-278, R-283.
@@ -2580,11 +2584,12 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       since the platform's UI accepts calls on that thread alone, and then the handler may show the report in the
       program's own window; otherwise, a trap inside `std/window` or `std/gpu` included, `crash.viewer_spawn(path)`
       shows it from a separate process. `std`'s default handler does exactly that. It first writes one line to standard
-      error, `trap: <kind> at path:line:column`, and ends the process with status 101, which no `exit_code` of R-242
-      uses, so a test and a differential tell a trap from an error return. A trap inside the handler prints the report
-      and exits with status 70, without running it again. A trap never unwinds, through nya or C frames: a trap inside a
-      C callback symbolizes the C frames in its stack and ends the process, and the one place a sound trap does not end
-      the process is a `testing.boundary` in a `test` or `fuzz` build, R-334.
+      error, `trap: <kind> at path:line:column`, the path as the file's diagnostics name it and the column the byte
+      column, R-140, of the operator whose check failed, and ends the process with status 101, which no `exit_code` of
+      R-242 uses, so a test and a differential tell a trap from an error return. A trap inside the handler prints the
+      report and exits with status 70, without running it again. A trap never unwinds, through nya or C frames: a trap
+      inside a C callback symbolizes the C frames in its stack and ends the process, and the one place a sound trap
+      does not end the process is a `testing.boundary` in a `test` or `fuzz` build, R-334.
 - [ ] **R-325** A program's illegal behaviour is this closed list, each with what detects it: an access through a
       pointer whose target's lifetime ended, or outside the provenance it was derived from, R-327, found by
       AddressSanitizer modes, R-188, and the interpreter's reference mode, R-335; a data race on a non-atomic location,
@@ -4519,9 +4524,9 @@ const main := fn() {
       `time_ms` and `trust`. The program's own output under `run`, `watch` and `test` is an `output` event
       with its stream and test, never interleaved raw. `short` is one line per event,
       `file:line:column: severity[code]: message`, the frame form of R-242, with secondary spans as indented `note:`
-      lines. Events from parallel tests are written as each finishes, and the summary lists failures sorted by symbol,
-      so two runs compare. One module renders the three forms from one schema, and a CLI test checks every event kind
-      against it.
+      lines, `    file:line:column: note: label`. Events from parallel tests are written as each finishes, and the
+      summary lists failures sorted by symbol, so two runs compare. One module renders the three forms from one schema,
+      and a CLI test checks every event kind against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
       diagnostic, a failed test, a bench regression, a fuzz finding or a format difference; 2 on a usage error, an
       unknown flag, a bad path, a target pair that does not exist or a `nya fuzz` without a limit off a terminal; 3 when

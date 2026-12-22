@@ -1,10 +1,10 @@
-//! One seed, one event sequence; one program, one executable at any thread count. P0's determinism gate.
+//! One seed, one event sequence; one program, one executable at any thread count. P0's and P1a's determinism gates.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use harness::jobs::{Executor, Job, SimulatedExecutor, Spawner, ThreadExecutor};
-use harness::sim::{Faults, Platform, Random, Seed, SeededTest, SimulatedConsole, seeded_run};
+use harness::sim::{Faults, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, seeded_run};
 
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const HELLO_EXECUTABLE_PATH: &str = "examples/hello/out/bin/main";
@@ -272,4 +272,171 @@ fn r106_literal_has_a_zero_byte_after_its_count() {
         .map(|event| event["text"].clone())
         .collect();
     assert_eq!(texts, vec![serde_json::Value::from("zero\n")], "strlen stops at the zero byte after the count");
+}
+
+// ------------------------------------------------------------------------------------------------------ P1a's gate
+
+const BUDGETS_PATH: &str = "benches/budgets.toml";
+/// The functions of each generated module, one LLVM module's worth, COMPILER_SPEC, Code generation.
+const PARALLEL_FUNCTION_COUNT: usize = 100;
+const PARALLEL_OUTPUT: &str = "parallel\n";
+/// The worker count the parallel build runs at, whatever the host's count.
+const PARALLEL_THREADS: &str = "4";
+
+/// Writes a project of `module_count` files under `target/p1a_gate/<name>`, each a chain of `PARALLEL_FUNCTION_COUNT`
+/// functions, and a `main.nl` importing them all, which prints `PARALLEL_OUTPUT` when every chain sums right; returns
+/// the root file's and the executable's paths.
+fn parallel_project_write(platform: &Platform, name: &str, module_count: usize) -> (String, String) {
+    let directory = format!("target/p1a_gate/{name}");
+    let chain_sum: usize = (0..PARALLEL_FUNCTION_COUNT).sum();
+    let mut main =
+        String::from("scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n");
+    for module in 0..module_count {
+        let mut text = format!("scope module_{module:02};\n");
+        for step in 0..PARALLEL_FUNCTION_COUNT {
+            let operand = if step == 0 { "value".to_owned() } else { format!("step_{:02}(value)", step - 1) };
+            text.push_str(&format!(
+                "\npub const step_{step:02} := fn(value: u32) -> u32 {{\n    return {operand} + {step};\n}};\n"
+            ));
+        }
+        let path = format!("{directory}/module_{module:02}.nl");
+        platform.files.write(Path::new(&path), text.as_bytes()).expect("the module writes");
+        main.push_str(&format!("const module_{module:02} := scope \"module_{module:02}\";\n"));
+    }
+    main.push_str("\nconst main := fn() {\n    let mut total: u32 = 0;\n");
+    let last = PARALLEL_FUNCTION_COUNT - 1;
+    for module in 0..module_count {
+        main.push_str(&format!("    total = total + module_{module:02}.step_{last:02}(0);\n"));
+    }
+    main.push_str(&format!(
+        "    switch total == {} {{\n        case true {{\n            let written := write(1, \"parallel\\n\", 9);\n        }}\n        case false {{\n            let written := write(1, \"wrong\\n\", 6);\n        }}\n    }}\n}};\n",
+        chain_sum * module_count
+    ));
+    let source_path = format!("{directory}/main.nl");
+    platform.files.write(Path::new(&source_path), main.as_bytes()).expect("the root file writes");
+    let executable_path = format!("{directory}/out/bin/main");
+    if platform.files.exists(Path::new(&executable_path)) {
+        platform.files.remove_file(Path::new(&executable_path)).expect("the last executable is removed");
+    }
+    (source_path, executable_path)
+}
+
+/// The probes `benches/budgets.toml` names for the stage row `stage`, R-378.
+fn stage_probes(stage: &str) -> Vec<String> {
+    let platform = Platform::real();
+    let text = platform.files.read(Path::new(BUDGETS_PATH)).expect("benches/budgets.toml reads");
+    let budgets: toml::Table = toml::from_str(&String::from_utf8(text).expect("UTF-8")).expect("budgets.toml parses");
+    let probes = budgets["stage"].get(stage).and_then(|row| row.get("probes")).and_then(toml::Value::as_array);
+    let probes = probes.unwrap_or_else(|| panic!("budgets.toml has a [stage.{stage}] row naming its probes"));
+    probes.iter().map(|probe| probe.as_str().expect("a probe is a name").to_owned()).collect()
+}
+
+/// One closed span of a Chrome trace: its thread and its begin and end in microseconds.
+struct SpanInterval {
+    thread: u64,
+    begin: f64,
+    end: f64,
+}
+
+/// Every closed span of each name in the Chrome trace, matching each thread's `B` and `E` events as a stack.
+fn trace_spans(trace: &serde_json::Value) -> Vec<(String, SpanInterval)> {
+    let mut open: Vec<(u64, String, f64)> = Vec::new();
+    let mut spans = Vec::new();
+    for event in trace["traceEvents"].as_array().expect("traceEvents") {
+        let thread = event["tid"].as_u64().expect("an event names its thread");
+        let time = event["ts"].as_f64().expect("an event has its time");
+        match event["ph"].as_str() {
+            Some("B") => open.push((thread, event["name"].as_str().expect("a name").to_owned(), time)),
+            Some("E") => {
+                let index = open.iter().rposition(|(open_thread, _, _)| *open_thread == thread).expect("a begin");
+                let (_, name, begin) = open.remove(index);
+                spans.push((name, SpanInterval { thread, begin, end: time }));
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
+/// Whether two spans of one of `probes` ran at once on two threads.
+fn spans_overlap_on_two_threads(spans: &[(String, SpanInterval)], probes: &[String]) -> bool {
+    let named: Vec<&SpanInterval> =
+        spans.iter().filter(|(name, _)| probes.contains(name)).map(|(_, interval)| interval).collect();
+    named.iter().enumerate().any(|(index, first)| {
+        named[index + 1..]
+            .iter()
+            .any(|second| first.thread != second.thread && first.begin < second.end && second.begin < first.end)
+    })
+}
+
+fn executable_output(platform: &Platform, path: &str) -> (Option<i32>, Vec<u8>) {
+    let output = platform
+        .processes
+        .run(&ProcessCommand {
+            program: PathBuf::from(path),
+            arguments: Vec::new(),
+            directory: None,
+            environment: Vec::new(),
+        })
+        .expect("the executable starts");
+    (output.code, output.stdout)
+}
+
+#[test]
+fn r015_files_parse_and_functions_generate_code_in_parallel() {
+    let (platform, _) = platform_real_captured();
+    let (source_path, executable_path) = parallel_project_write(&platform, "r015_parallel", 32);
+    let trace_path = "target/p1a_gate/r015_parallel/out/trace.json";
+    let line = ["build", &source_path, "-compiler_threads", PARALLEL_THREADS, "-compiler_trace", trace_path];
+    assert_eq!(cli::run(&arguments(&line), &platform), 0, "nya build of 32 files");
+    assert_eq!(executable_output(&platform, &executable_path), (Some(0), PARALLEL_OUTPUT.as_bytes().to_vec()));
+    let trace: serde_json::Value =
+        serde_json::from_slice(&platform.files.read(Path::new(trace_path)).expect("the trace is written"))
+            .expect("the trace is JSON");
+    let spans = trace_spans(&trace);
+    for stage in ["parse", "codegen"] {
+        let probes = stage_probes(stage);
+        assert!(
+            spans_overlap_on_two_threads(&spans, &probes),
+            "two spans of the {stage} stage's probes {probes:?} ran at once on two threads"
+        );
+    }
+}
+
+#[test]
+fn r015_parallel_build_byte_identical_across_threads_and_schedules() {
+    let (platform, _) = platform_real_captured();
+    let (source_path, executable_path) = parallel_project_write(&platform, "r015_identical", 16);
+    let build = |extra: &[&str]| -> Result<Vec<u8>, String> {
+        let (platform, _) = platform_real_captured();
+        let mut line = vec!["build", source_path.as_str()];
+        line.extend_from_slice(extra);
+        let code = cli::run(&arguments(&line), &platform);
+        if code != 0 {
+            return Err(format!("nya {} exited {code}", line.join(" ")));
+        }
+        let executable = platform.files.read(Path::new(&executable_path)).map_err(|error| error.to_string())?;
+        platform.files.remove_file(Path::new(&executable_path)).map_err(|error| error.to_string())?;
+        Ok(executable)
+    };
+    let reference = build(&["-compiler_threads", "1"]).expect("the build at one thread");
+    for threads in thread_counts(&platform) {
+        let threads_text = threads.to_string();
+        let executable = build(&["-compiler_threads", &threads_text]).expect("the build");
+        assert!(executable == reference, "the executable at {threads} threads differs from the one at 1");
+    }
+    let test = SeededTest {
+        target: "determinism",
+        name: "r015_parallel_build_byte_identical_across_threads_and_schedules",
+        seeds_full: 10,
+        seeds_nightly: 100,
+    };
+    seeded_run(&test, |seed| {
+        let seed_text = seed.0.to_string();
+        let executable = build(&["-compiler_seed", &seed_text])?;
+        if executable != reference {
+            return Err("the executable under this schedule seed differs from the one at one thread".to_owned());
+        }
+        Ok(())
+    });
 }

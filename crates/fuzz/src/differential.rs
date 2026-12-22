@@ -1,5 +1,7 @@
-//! The processes the differentials run and the clang their C side is built with, held to the release
-//! `benches/budgets.toml [tools]` pins.
+//! The builds the differentials compare with their oracles: a nya program compiled through the frontend and backend to
+//! an object the harness links with clang-built C, for `tests/c_abi/`, and the same build with a planted lowering bug,
+//! the standing test that the differential of R-346 finds what it exists to find, PROJECT_SPEC, P1a; beside them the
+//! clang the C side is built with, held to the release `benches/budgets.toml [tools]` pins.
 
 use std::path::Path;
 
@@ -7,6 +9,26 @@ use harness::sim::{Platform, ProcessCommand};
 
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 const CLANG_FLAGS: &[&str] = &["-std=c17", "-O0"];
+
+/// A lowering bug the build plants on request, each a standing CI test of the differential, PROJECT_SPEC, P1a.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlantedBug {
+    /// A signed `<` lowered as an unsigned compare.
+    SignedLessAsUnsignedCompare,
+    /// An unsigned subtraction checked with the signed overflow flag.
+    UnsignedSubtractionSignedOverflowCheck,
+}
+
+/// Compiles the nya program at `source_path` on `platform` to an object for the host at `object_path`, its C `main`
+/// symbol the entry, with `planted` lowered into it when given; an error program's diagnostics as text otherwise.
+pub fn object_build(
+    _platform: &Platform,
+    _source_path: &Path,
+    _planted: Option<PlantedBug>,
+    _object_path: &Path,
+) -> Result<(), String> {
+    Err("not supported yet: P1a".to_owned())
+}
 
 /// What one process did: its standard output, its exit code, `None` when a signal ended it, and its standard error.
 #[derive(Clone, PartialEq, Eq, Debug)]

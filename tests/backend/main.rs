@@ -1,9 +1,14 @@
 //! The backend's tests, one part per source file of `crates/backend`, and `crates/nya_native` through them, since only
-//! `crates/backend` calls it. Hello's IR and the IR generator are `fuzz::generate_ir`'s, shared with the bench.
+//! `crates/backend` calls it. Hello's IR and the IR generator are `fuzz::generate_ir`'s, shared with the bench; a test
+//! that builds and runs a nya program drives `cli::run` on the real platform.
 
+mod c_import;
 mod codegen_llvm;
 mod ir;
+#[path = "../lines.rs"]
+mod lines;
 mod link;
+mod lower;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +16,7 @@ use std::sync::Arc;
 use backend::codegen_llvm::{CodegenOptions, Object, module_generate};
 use backend::ir::{FunctionBuilder, Module, SymbolKind, Symbols, Type, Value};
 use backend::link::executable_link;
-use harness::sim::{Platform, ProcessCommand, ProcessOutput};
+use harness::sim::{Platform, ProcessCommand, ProcessOutput, SimulatedConsole};
 
 pub const HELLO_OUTPUT: &[u8] = b"hello, world\n";
 /// Where the tests that link write, under the build's own directory.
@@ -49,4 +54,112 @@ pub fn executable_build(platform: &Platform, name: &str, objects: &[Object]) -> 
     let executable = directory.join(name);
     executable_link(platform, objects, &directory.join("objects"), &executable).expect("the objects link");
     executable
+}
+
+/// Where the programs these tests build and run are written, under the build's own directory.
+pub const PROGRAM_DIRECTORY: &str = "target/backend_tests/programs";
+
+/// Declarations appended to every program `program_run` builds, so a test prints numbers without `std`: `byte_put`
+/// writes one byte, the low byte of a `u64` on the little-endian hosts the tests run on, and `decimal_put` writes an
+/// unsigned number in decimal. `byte_write` is the one import of C's `write` in each program, so no program imports
+/// one symbol twice.
+pub const PRINT_SOURCE: &str = "
+@c_import(.{ library = \"c\", symbol = \"write\" })
+const byte_write: fn(descriptor: s32, byte: *u64, count: u64) -> s64;
+
+const byte_put := fn(code: u64) {
+    let written := byte_write(1, &code, 1);
+};
+
+const decimal_put := fn(value: u64) {
+    switch value < 10 {
+        case true {}
+        case false { decimal_put(value / 10); }
+    }
+    byte_put((value % 10) + 48);
+};
+";
+
+pub fn arguments(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
+}
+
+/// The real platform with its console captured.
+pub fn platform_real_captured() -> (Platform, Arc<SimulatedConsole>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    (platform, console)
+}
+
+/// The JSON events of a captured console, every line one event.
+pub fn console_events(console: &SimulatedConsole) -> Vec<serde_json::Value> {
+    String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect()
+}
+
+/// Writes `source` as it stands to `PROGRAM_DIRECTORY/<name>/main.nl` and returns that path.
+pub fn source_write(platform: &Platform, name: &str, source: &[u8]) -> String {
+    let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
+    platform.files.write(&path, source).expect("the program writes");
+    path.to_str().expect("the program's path is UTF-8").to_owned()
+}
+
+/// Writes `source` with `PRINT_SOURCE` appended through `source_write` and returns its path.
+pub fn program_write(platform: &Platform, name: &str, source: &str) -> String {
+    source_write(platform, name, format!("{source}{PRINT_SOURCE}").as_bytes())
+}
+
+/// What `nya run -format json` reported for one program: the path it ran, its exit code, its output per stream and the
+/// summary's code.
+pub struct ProgramRun {
+    pub path: String,
+    pub code: u8,
+    pub stdout: String,
+    pub stderr: String,
+    pub summary_exit_code: Option<u64>,
+}
+
+/// Writes `source` as it stands through `source_write` and runs it with `nya run -format json`.
+pub fn source_run(name: &str, source: &[u8]) -> ProgramRun {
+    let (platform, console) = platform_real_captured();
+    let path = source_write(&platform, name, source);
+    let code = cli::run(&arguments(&["run", &path, "-format", "json"]), &platform);
+    let events = console_events(&console);
+    let stream = |name: &str| -> String {
+        events
+            .iter()
+            .filter(|event| event["event"] == "output" && event["stream"] == name)
+            .filter_map(|event| event["text"].as_str())
+            .collect()
+    };
+    let summary_exit_code =
+        events.last().filter(|event| event["event"] == "summary").and_then(|event| event["exit_code"].as_u64());
+    ProgramRun { path, code, stdout: stream("stdout"), stderr: stream("stderr"), summary_exit_code }
+}
+
+/// `nya run -format json` over `source` with `PRINT_SOURCE` appended, through `source_run`: the exit code and the
+/// program's standard output, its `output` events joined.
+pub fn program_run(name: &str, source: &str) -> (u8, String) {
+    let run = source_run(name, format!("{source}{PRINT_SOURCE}").as_bytes());
+    (run.code, run.stdout)
+}
+
+/// `nya build <path> -mode debug -compiler_dump llvm -format json` with `extra` appended: the exit code and the `llvm`
+/// dump events, one per LLVM module the codegen stage emits.
+pub fn llvm_dump(
+    platform: &Platform,
+    console: &SimulatedConsole,
+    path: &str,
+    extra: &[&str],
+) -> (u8, Vec<serde_json::Value>) {
+    let mut line = vec!["build", path, "-mode", "debug", "-compiler_dump", "llvm", "-format", "json"];
+    line.extend_from_slice(extra);
+    let code = cli::run(&arguments(&line), platform);
+    let dumps = console_events(console)
+        .into_iter()
+        .filter(|event| event["event"] == "dump" && event["stage"] == "llvm")
+        .collect();
+    (code, dumps)
 }

@@ -3,5 +3,6 @@
 mod differential;
 mod fuzz;
 mod generate_ir;
+mod model;
 mod reduce;
 mod targets;

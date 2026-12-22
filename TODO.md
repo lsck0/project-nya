@@ -97,6 +97,16 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   not compared, an empty one means no output; `check` and `error` cases compare the exit code and the `diagnostic`
   events of `-format json`, never nya's rendering of them; `build` cases list the files that must exist after the build
   under `artifacts:`; PROJECT_SPEC, Decisions.
+- 2026-12-22, P1a's gate for declarations, control and integer conversions: R-044's integer rest as every widening
+  pair run natively and a sign-crossing pair an error, R-198 split over P1a, P3, P5 and P10, R-210 over P1a, P2, P5
+  and P6, and R-221 over P1a, P1b, P5 and P8, each by the phase landing its clauses; PROJECT_SPEC, Decisions and
+  Phases.
+- 2026-12-22, the rest of P1a's gate: R-030, R-113 and R-121 split by phase and a trap's column the failing
+  operator's; the codegen stage's `codegen.functions` and FastISel fallback counters and `-compiler_dump llvm`, and one
+  code for every unmarked write, R-047; P1a's part of R-140 named and `5.` and `.5` fixed to `5.0` and `0.5`; two
+  files stating one name one error at both and `-format short`'s note lines, R-021, R-336; the harness column's
+  `fuzz::model`, `fuzz::differential` and `parse_differential` surfaces; the `cli` target in the full tier with the
+  executable's tests in `tests/cli/executable.rs`; PROJECT_SPEC, Decisions, Phases and File system structure.
 
 ## Questions
 
@@ -1567,6 +1577,51 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
     - R-175: that adding a #context.Field tag reruns only the functions that read context is an incremental-build
       property; no golden case observes query reruns.
     - R-177: JSON on the web wire has no case: no serde function for JSON (its name, arguments or result) is stated.
+- How a core `loop` takes a label. R-267 puts labelled `break` and `continue` in the core and R-230's templates
+  `(while:_ _ limit _ {_})` expand to "a labelled `loop`", but no requirement writes the label on `loop` itself, and
+  `continue name;` needs one, since R-284 makes it an error on a block. Options: (a) `loop:outer limit iterations N {
+  ... }`, the label before the `limit` clause as R-230's template orders it and as `block:name` writes it, added to
+  R-284; (b) the label after the clause, `loop limit iterations N :outer { ... }`; (c) only `std/core`'s templates
+  label a loop, through a form of their own. Recommended: (a), the one order the templates already show. P1a's gate
+  leaves nested loops through `block:rows` meanwhile, and the gate test of `continue outer;` lands with the answer.
+- What enforces the names' case of R-210: types in `PascalCase`, other constants `snake_case` or `SCREAMING_CASE`.
+  No requirement says whether a wrong case is an error, a warning or a lint. Options: (a) a compile error at the
+  declaration from P1a, the checker knowing whether each constant is a type, `@c_import` names kept as C spells them;
+  (b) a warning from P2 with R-140's diagnostics; (c) a library check, R-246, from P5, with its `nya fix` rewrite.
+  Recommended: (a), since R-210 makes the case what a reader tells a type from a value by, which a lint left off
+  would not keep; its gate test lands with the answer.
+
+- Whether `limit` is reserved. R-122 lists `limit` among the reserved words, but R-270 says only a leading word is
+  reserved, so in `while count < limit {}` `limit` is a variable. Options: (a) `limit` is reserved only as a leading
+  word, `const limit: u32 = 1;` valid, R-122's list changed to say so; (b) reserved everywhere, R-270's example
+  changed. Recommended: (a), the rule R-270 states with its example. P1a's gate test
+  `r122_reserved_words_are_no_names_and_limit_words_are` leaves `limit` out meanwhile, asserting neither.
+- When `f32` and `f64` enter `std/core`. R-262 closes whole at P1a, and its gate test
+  `r262_decimal_floats_round_into_float_types_and_the_rest_are_exact_or_name_the_nearest` checks float literals into
+  `f32` and `f64` through `nya check`, but no phase says when the float types are declared and R-042's float semantics
+  are P3. Options: (a) P1a's checker gets `f32` and `f64` for literal checking only, float code generation at P3; (b)
+  R-262 split, its float clauses at P3 and that test retagged P3. Recommended: (a), checking a literal needs no float
+  code generation.
+- What R-262's "100,000 in magnitude" bounds: the written decimal exponent or the binary exponent of the exact
+  rational. Options: (a) the written exponent, as a reader sees it; (b) the binary exponent, as the checker stores it.
+  Recommended: (a). No gate test depends on it: P1a's uses 1e30000 within and 1e100001 past either reading.
+- No P1a diagnostic carries a note, so R-140's notes are tested by the renderer's unit tests only, never through `nya
+  check`. Options: (a) leave the clause to the unit tests until P2's diagnostics bring the first note; (b) name a P1a
+  diagnostic with a note now, the cycle error of R-198 noting each step. Recommended: (b), the cycle's steps being
+  what a reader needs and the first diagnostic able to carry them.
+- Where R-050's missing-return error points. P1a's gate asserts one diagnostic within the function's lines, since no
+  requirement fixes the span. Options: (a) the function's closing `}`; (b) the return type, the closing `}` a
+  secondary span; (c) unpinned. Recommended: (b), the type being the promise the body breaks.
+- Whether one C symbol may be imported twice under two nya types. P1a's gate programs import C's `write` once each,
+  so no test depends on it. Options: (a) a compile error naming both imports unless their types are equal; (b) allowed,
+  each import its own declaration. Recommended: (a), since C itself gives a symbol one type.
+- Which part of R-267 P1a closes; its row says only "(part)". P1a's gate builds and runs a core program natively,
+  labelled `break` out of blocks included. Options: (a) name it "the core forms but a labelled `loop`", the loop label
+  following the question above; (b) close R-267 whole once that question is answered. Recommended: (a) now, then (b).
+- P1a's CPU hours. Development has each later gate's CPU hours written with its gate tests, and no number is stated,
+  so `benches/budgets.toml` has `[gate.P1a.tests]` but no `[gate.P1a]` `cpu_hours`. Options: (a) 2, as P0; (b) 4, for
+  the 10k-seed model, twin and build differential, the 10k format seeds and the parallel builds; (c) the first green
+  gate run's measurement. Recommended: (b), checked against (c) at the gate.
 
 ## Last stop
 

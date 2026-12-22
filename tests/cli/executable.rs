@@ -1,0 +1,367 @@
+//! `crates/cli/src/main.rs`, the `nya` executable: programs built and run through `$NYA_BIN`, COMPILER_SPEC, Source
+//! layout.
+
+use std::path::Path;
+
+use harness::sim::{Platform, ProcessCommand};
+
+const NYA_BIN: &str = "NYA_BIN";
+const PROGRAM_DIRECTORY: &str = "target/cli/programs";
+const WRITE_CALL: &str = "write(1, \"";
+
+/// What `nya run -format json` gave for one program: the process's exit code, the program's standard output and the
+/// exit code its summary names.
+#[derive(PartialEq, Debug)]
+struct ProgramRun {
+    code: Option<i32>,
+    stdout: String,
+    summary_exit_code: Option<u64>,
+}
+
+/// Each `write(1, "<text>", <count>)` in `source` passes the byte count of its text, `\n` being one byte.
+fn assert_write_counts(source: &str) {
+    for (start, _) in source.match_indices(WRITE_CALL) {
+        let rest = &source[start + WRITE_CALL.len()..];
+        let (text, rest) = rest.split_once("\", ").expect("a write's text closes");
+        let (count, _) = rest.split_once(')').expect("a write's count closes");
+        let bytes = text.replace("\\n", "\n").len();
+        assert_eq!(count.parse::<usize>().ok(), Some(bytes), "`{text}` is {bytes} bytes");
+    }
+}
+
+/// Writes `source` as `target/cli/programs/<name>/main.nl` and runs it with `$NYA_BIN run -format json`.
+fn program_run(name: &str, source: &str) -> ProgramRun {
+    assert_write_counts(source);
+    let platform = Platform::real();
+    let nya = platform
+        .environment
+        .variable(NYA_BIN)
+        .unwrap_or_else(|| panic!("{NYA_BIN} names the nya executable, which ./ci builds before the tests"));
+    let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
+    platform.files.write(&path, source.as_bytes()).expect("the program writes");
+    let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();
+    let output = platform
+        .processes
+        .run(&ProcessCommand { program: nya.into(), arguments, directory: None, environment: Vec::new() })
+        .expect("nya runs");
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("every line is one JSON event: {line}")))
+        .collect();
+    let stdout = events
+        .iter()
+        .filter(|event| event["event"] == "output" && event["stream"] == "stdout")
+        .filter_map(|event| event["text"].as_str())
+        .collect();
+    let summary_exit_code =
+        events.last().filter(|event| event["event"] == "summary").and_then(|event| event["exit_code"].as_u64());
+    ProgramRun { code: output.code, stdout, summary_exit_code }
+}
+
+/// The integer scalars of P1a, R-030, the 128-bit ones waiting for R-199: name, signedness, bits.
+const INTEGER_SCALARS: &[(&str, bool, u32)] = &[
+    ("u8", false, 8),
+    ("u16", false, 16),
+    ("u32", false, 32),
+    ("u64", false, 64),
+    ("s8", true, 8),
+    ("s16", true, 16),
+    ("s32", true, 32),
+    ("s64", true, 64),
+];
+
+/// R-031's widening between integers, the pairs `std/core`'s `T.(_)` covers, R-044: to a wider type of the same
+/// signedness, or from unsigned to a strictly wider signed type, never from signed to unsigned.
+fn integer_widens(from: (bool, u32), to: (bool, u32)) -> bool {
+    let ((from_signed, from_bits), (to_signed, to_bits)) = (from, to);
+    to_bits > from_bits && (from_signed == to_signed || !from_signed)
+}
+
+/// A program converting the extreme value of each integer scalar into every scalar it widens into, and its expected
+/// output: a signed source's minimum keeps its sign, an unsigned source's maximum its bits. `T.(x)` initializes a `let`
+/// with no type, whose address goes to a `*T` parameter, which no pointer to another type widens into, so only
+/// `T.(_)` gives the value its type.
+fn widening_program() -> (String, String) {
+    let mut functions = String::new();
+    let mut checks = String::new();
+    let mut output = String::new();
+    for &(to, to_signed, to_bits) in INTEGER_SCALARS {
+        if !INTEGER_SCALARS.iter().any(|&(_, signed, bits)| integer_widens((signed, bits), (to_signed, to_bits))) {
+            continue;
+        }
+        functions.push_str(&format!("const read_{to} := fn(pointer: *{to}) -> {to} {{\n    return pointer;\n}};\n\n"));
+    }
+    for &(from, from_signed, from_bits) in INTEGER_SCALARS {
+        for &(to, to_signed, to_bits) in INTEGER_SCALARS {
+            if !integer_widens((from_signed, from_bits), (to_signed, to_bits)) {
+                continue;
+            }
+            functions.push_str(&format!(
+                "const {to}_from_{from} := fn(value: {from}) -> {to} {{\n    let widened := {to}.(value);\n    return read_{to}(&widened);\n}};\n\n"
+            ));
+            let (argument, expected, shown) = if from_signed {
+                let maximum = (1u64 << (from_bits - 1)) - 1;
+                (
+                    format!("(zero_{from} - {maximum}) - 1"),
+                    format!("(zero_{to} - {maximum}) - 1"),
+                    format!("-{}", maximum + 1),
+                )
+            } else {
+                let maximum = u64::MAX >> (64 - from_bits);
+                (maximum.to_string(), maximum.to_string(), maximum.to_string())
+            };
+            let line = format!("{from} {shown} to {to}\n");
+            checks.push_str(&format!(
+                "    switch {to}_from_{from}({argument}) == ({expected}) {{\n        case true {{ write(1, \"{}\", {}); }}\n        case false {{ write(1, \"wrong\\n\", 6); }}\n    }}\n",
+                line.replace('\n', "\\n"),
+                line.len()
+            ));
+            output.push_str(&line);
+        }
+    }
+    let zeros: String = INTEGER_SCALARS
+        .iter()
+        .filter(|(_, signed, _)| *signed)
+        .map(|(name, _, _)| format!("    let zero_{name}: {name} = 0;\n"))
+        .collect();
+    let source = format!(
+        "scope main;\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\n{functions}const main := fn() {{\n{zeros}{checks}}};\n"
+    );
+    (source, output)
+}
+
+#[test]
+fn r044_integer_conversion_widens_every_pair_at_run_time() {
+    let (source, output) = widening_program();
+    let run = program_run("r044_widening", &source);
+    let expected = ProgramRun { code: Some(0), stdout: output, summary_exit_code: Some(0) };
+    assert_eq!(run, expected, "sign and zero extension keep every value: {source}");
+}
+
+/// A union whose variants differ in payload size and one without a payload, each built from a run time index so no
+/// tag is known while compiling, then switched with each payload bound.
+const UNION_VARIANTS: &str = "scope main;
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+
+const READINGS_MAX: u64 = 4;
+
+const Reading := union {
+    small: u8;
+    large: s64;
+    idle;
+};
+
+const reading_for := fn(index: u64) -> Reading {
+    return switch index {
+        case 0 { .large(9000000000) }
+        case 1 { .idle }
+        case 2 { .small(200) }
+        case _ { .idle }
+    };
+};
+
+const report := fn(reading: Reading) {
+    switch reading {
+        case .small(value) {
+            switch value == 200 {
+                case true { write(1, \"small 200\\n\", 10); }
+                case false { write(1, \"wrong\\n\", 6); }
+            }
+        }
+        case .large(value) {
+            switch value == 9000000000 {
+                case true { write(1, \"large 9000000000\\n\", 17); }
+                case false { write(1, \"wrong\\n\", 6); }
+            }
+        }
+        case .idle { write(1, \"idle\\n\", 5); }
+    }
+};
+
+const main := fn() {
+    let mut index: u64 = 0;
+    loop limit iterations READINGS_MAX {
+        switch index == READINGS_MAX {
+            case true { break; }
+            case false {}
+        }
+        report(reading_for(index));
+        index = index + 1;
+    }
+};
+";
+
+#[test]
+fn r211_switch_over_union_variants_runs_natively() {
+    let run = program_run("r211_union_variants", UNION_VARIANTS);
+    let stdout = "large 9000000000\nidle\nsmall 200\nidle\n".to_owned();
+    let expected = ProgramRun { code: Some(0), stdout, summary_exit_code: Some(0) };
+    assert_eq!(run, expected, "each variant's tag and payload survive the native build");
+}
+
+/// P1a's core in one program: `const`, `let` and `let mut`, functions and calls, a struct with field access, the
+/// integer scalars and `b8`, `*T` and `*mut T`, `&` and `&mut`, `meta.element`, the labelled block, `switch` over `b8`,
+/// integers and a union's variants with and without a payload, binding each payload, `loop` with `limit`, a labelled
+/// block two nested loops leave by `break rows found;`, a bare `break` and `continue`, `return` and `@c_import` calls
+/// into the C library.
+const CORE: &str = "scope main;
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+@c_import const calloc: fn(count: u64, size: u64) -> *mut Reading;
+const meta := scope \"std/meta\";
+
+const READING_BYTES_MAX: u64 = 64;
+const ROWS_MAX: u64 = 8;
+
+const Reading := struct {
+    sensor: u32;
+    value: s64;
+};
+
+const Sample := union {
+    counted: s64;
+    pointed: *mut Reading;
+    missing;
+};
+
+const pairs_below := fn() -> u64 {
+    let mut found: u64 = 0;
+    let mut row: u64 = 0;
+    let pairs: u64 = block:rows {
+        loop limit iterations ROWS_MAX {
+            row = row + 1;
+            let mut column: u64 = 0;
+            loop limit iterations ROWS_MAX {
+                column = column + 1;
+                switch row == 5 {
+                    case true { break rows found; }
+                    case false {}
+                }
+                switch column == row {
+                    case true { break; }
+                    case false {}
+                }
+                switch column == 2 {
+                    case true { continue; }
+                    case false {}
+                }
+                found = found + 1;
+            }
+        }
+    };
+    return pairs;
+};
+
+const describe := fn(sample: Sample) {
+    switch sample {
+        case .counted(count) {
+            switch count == 25 {
+                case true { write(1, \"counted 25\\n\", 11); }
+                case false { write(1, \"wrong\\n\", 6); }
+            }
+        }
+        case .pointed(pointer) {
+            switch pointer.sensor == 7 {
+                case true { write(1, \"pointed 7\\n\", 10); }
+                case false { write(1, \"wrong\\n\", 6); }
+            }
+        }
+        case .missing { write(1, \"missing\\n\", 8); }
+    }
+};
+
+const total := fn(readings: *mut Reading, count: u64) -> s64 {
+    let mut sum: s64 = 0;
+    let mut index: u64 = 0;
+    loop limit iterations count {
+        switch index == count {
+            case true { break; }
+            case false {}
+        }
+        sum = sum + meta.element(readings, index).value;
+        index = index + 1;
+    }
+    return sum;
+};
+
+const first_over := fn(readings: *mut Reading, count: u64, threshold: s64) -> u64 {
+    let mut index: u64 = 0;
+    let found: u64 = block:search {
+        loop limit iterations count {
+            switch index == count {
+                case true { break; }
+                case false {}
+            }
+            switch meta.element(readings, index).value > threshold {
+                case true { break search index; }
+                case false {}
+            }
+            index = index + 1;
+        }
+        count
+    };
+    return found;
+};
+
+const add_into := fn(target: *mut s64, amount: s64) {
+    *target = target + amount;
+};
+
+const read_through := fn(value: *s64) -> s64 {
+    return value;
+};
+
+const main := fn() {
+    const BASE: s64 = 5;
+    let readings := calloc(4, READING_BYTES_MAX);
+    meta.element(readings, 0).sensor = 7;
+    meta.element(readings, 0).value = 10;
+    meta.element(readings, 1).sensor = 8;
+    meta.element(readings, 1).value = 20;
+    meta.element(readings, 2).sensor = 9;
+    meta.element(readings, 2).value = 30;
+    switch total(readings, 3) == 60 {
+        case true { write(1, \"total 60\\n\", 9); }
+        case false { write(1, \"wrong\\n\", 6); }
+    }
+    switch first_over(readings, 3, 15) == 1 {
+        case true { write(1, \"first over 15 at 1\\n\", 19); }
+        case false { write(1, \"wrong\\n\", 6); }
+    }
+    switch first_over(readings, 3, 99) == 3 {
+        case true { write(1, \"none over 99\\n\", 13); }
+        case false { write(1, \"wrong\\n\", 6); }
+    }
+    let mut sum: s64 = BASE;
+    add_into(&mut sum, 37);
+    switch read_through(&sum) == 42 {
+        case true { write(1, \"pointer 42\\n\", 11); }
+        case false { write(1, \"wrong\\n\", 6); }
+    }
+    switch meta.element(readings, 2).sensor {
+        case 9 { write(1, \"sensor 9\\n\", 9); }
+        case _ { write(1, \"wrong\\n\", 6); }
+    }
+    switch pairs_below() == 4 {
+        case true { write(1, \"pairs 4\\n\", 8); }
+        case false { write(1, \"wrong\\n\", 6); }
+    }
+    let counted: Sample = .counted(25);
+    let pointed: Sample = .pointed(readings);
+    let missing: Sample = .missing;
+    describe(missing);
+    describe(counted);
+    describe(pointed);
+};
+";
+
+const CORE_OUTPUT: &str =
+    "total 60\nfirst over 15 at 1\nnone over 99\npointer 42\nsensor 9\npairs 4\nmissing\ncounted 25\npointed 7\n";
+
+#[test]
+fn r267_core_program_compiles_to_a_native_executable() {
+    let run = program_run("r267_core", CORE);
+    let expected = ProgramRun { code: Some(0), stdout: CORE_OUTPUT.to_owned(), summary_exit_code: Some(0) };
+    assert_eq!(run, expected, "the core alone builds and runs natively");
+}

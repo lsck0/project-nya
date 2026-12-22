@@ -1,7 +1,16 @@
-//! Properties over seeded inputs: the lexer is lossless.
+//! Properties over seeded inputs, the lexer lossless and every generated program formatting idempotently, R-004, and
+//! the tree-sitter grammar of R-007 knowing no operator and no form of `std`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use frontend::syntax::{TokenKind, lex};
-use harness::sim::{Random, Seed, SeededTest, seeded_run};
+use fuzz::model::first_light_case;
+use harness::sim::{
+    Faults, FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole,
+    SimulatedEnvironment, seeded_run,
+};
 
 const INPUT_LENGTH_MAX: u64 = 256;
 const PIECE_COUNT_MAX: u64 = 48;
@@ -92,5 +101,291 @@ fn lex_lossless() {
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);
         lossless_check(&input_draw(&mut random))
+    });
+}
+
+const GRAMMAR_DIRECTORY: &str = "editors/tree-sitter-nya";
+/// The directories whose every source file the grammar parses, R-007.
+const SOURCE_DIRECTORIES: &[&str] = &["std", "examples"];
+
+/// Runs the `tree-sitter` CLI in the grammar's directory, its compiled parser kept under the test's target directory:
+/// its standard output on success, its output and exit code otherwise.
+fn tree_sitter_run(platform: &Platform, arguments: &[String]) -> Result<String, String> {
+    let command = ProcessCommand {
+        program: PathBuf::from("tree-sitter"),
+        arguments: arguments.to_vec(),
+        directory: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(GRAMMAR_DIRECTORY)),
+        environment: vec![(
+            "TREE_SITTER_LIBDIR".to_owned(),
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join("tree-sitter").to_string_lossy().into_owned(),
+        )],
+    };
+    let output = platform.processes.run(&command).map_err(|error| format!("tree-sitter did not run: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    match output.code {
+        Some(0) => Ok(stdout),
+        code => Err(format!("exit {code:?}: {stdout}{}", String::from_utf8_lossy(&output.stderr))),
+    }
+}
+
+/// Writes the fixture `name` under the test's target directory and parses it with the grammar's parser.
+fn fixture_parse(platform: &Platform, name: &str, source: &str) -> Result<String, String> {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("r007").join(format!("{name}.nl"));
+    platform.files.write(&path, source.as_bytes()).map_err(|error| format!("{name} is not written: {error}"))?;
+    tree_sitter_run(platform, &["parse".to_owned(), path.to_string_lossy().into_owned()])
+}
+
+/// The grammar's parser, generated from `grammar.js` as it stands and compiled by one first parse, once per run, so
+/// the tests never build it at once.
+fn grammar_generated(platform: &Platform) {
+    static GENERATED: OnceLock<Result<String, String>> = OnceLock::new();
+    let generated = GENERATED.get_or_init(|| {
+        tree_sitter_run(platform, &["generate".to_owned()])?;
+        fixture_parse(platform, "first", "scope first;\n")
+    });
+    if let Err(error) = generated {
+        panic!("the grammar's parser is not built: {error}");
+    }
+}
+
+/// The tree the grammar gives `source`, with every position dropped, so two sources of one shape give one text. A
+/// tree with an error or a missing node fails the test.
+fn tree_shape(platform: &Platform, name: &str, source: &str) -> String {
+    grammar_generated(platform);
+    let tree = fixture_parse(platform, name, source).unwrap_or_else(|error| panic!("{name} does not parse: {error}"));
+    assert!(!tree.contains("(ERROR") && !tree.contains("(MISSING"), "{name} has an error node: {tree}");
+    let mut shape = String::new();
+    let mut depth = 0_u32;
+    for character in tree.chars() {
+        match character {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => shape.push(character),
+            _ => {}
+        }
+    }
+    shape.split_whitespace().filter(|word| *word != "-").collect::<Vec<_>>().join(" ")
+}
+
+/// How often each node kind stands in a shape.
+fn node_kind_counts(shape: &str) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for piece in shape.split('(').skip(1) {
+        let kind: String =
+            piece.chars().take_while(|character| character.is_alphanumeric() || *character == '_').collect();
+        *counts.entry(kind).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn chain_source(chain: &str) -> String {
+    format!("scope chains;\n\nconst a := fn(w: u32, x: u32, y: u32, z: u32) -> u32 {{\n    return {chain};\n}};\n")
+}
+
+#[test]
+fn r007_grammar_keeps_every_chain_flat_whatever_its_operators() {
+    let platform = Platform::real();
+    let mixed = tree_shape(&platform, "mixed", &chain_source("w + x * y - z"));
+    let reversed = tree_shape(&platform, "reversed", &chain_source("w * x + y * z"));
+    assert_eq!(mixed, reversed, "no precedence group shapes a chain");
+    let unknown = tree_shape(&platform, "unknown", &chain_source("w <+> x <+> y <+> z"));
+    assert_eq!(mixed, unknown, "an operator no grammar rule names parses as `+` does");
+}
+
+/// The operator the fixture adds to `std/core`, in the form `std/core` declares its own.
+const FIXTURE_OPERATOR: &str =
+    "@precedence(.add) @intrinsic(\"u32.add\") pub const u32.(_ <+> _): fn(left: u32, right: u32) -> u32;\n";
+
+/// A file using the fixture's operator, or `+` in its place.
+fn operator_use_source(operator: &str) -> String {
+    format!("scope main;\n\nconst sum := fn(left: u32, right: u32) -> u32 {{\n    return left {operator} right;\n}};\n")
+}
+
+/// A simulated platform holding the checkout's `std/` at `/toolchain/std`, which `NYA_STD` names, with `core_added`
+/// appended to `std/core.nl`.
+fn platform_with_std_core_added(core_added: &str) -> Platform {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let environment =
+        SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), "/toolchain/std".to_owned())], 1);
+    let platform = Platform { environment: Arc::new(environment), ..platform };
+    let files = RealFileSystem::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for path in files.read_dir(&root.join("std")).expect("std/ lists") {
+        let name = path.file_name().expect("a std file has a name");
+        let mut bytes = files.read(&path).expect("a std file reads");
+        if name == "core.nl" {
+            bytes.extend_from_slice(core_added.as_bytes());
+        }
+        platform
+            .files
+            .write(&Path::new("/toolchain/std").join(name), &bytes)
+            .expect("the simulated file system writes");
+    }
+    platform
+}
+
+/// `nya check` of `source` at `/project/main.nl` on `platform`: the exit code and the standard output.
+fn check_output(platform: &Platform, source: &str) -> (u8, String) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..platform.clone() };
+    platform.files.write(Path::new("/project/main.nl"), source.as_bytes()).expect("the simulated file system writes");
+    let code = cli::run(&["check", "/project/main.nl", "-format", "json"].map(str::to_owned), &platform);
+    (code, String::from_utf8_lossy(&console.output()).into_owned())
+}
+
+#[test]
+fn r007_std_core_operator_fixture_needs_no_grammar_change() {
+    let platform = Platform::real();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = platform.files.read(&root.join("std/core.nl")).expect("std/core.nl reads");
+    let core_fixture = format!("{}{FIXTURE_OPERATOR}", String::from_utf8_lossy(&core));
+    tree_shape(&platform, "core_fixture", &core_fixture);
+    assert_eq!(
+        tree_shape(&platform, "operator_use", &operator_use_source("<+>")),
+        tree_shape(&platform, "plus_use", &operator_use_source("+")),
+        "the new operator's use parses as `+`'s does"
+    );
+    let added = platform_with_std_core_added(FIXTURE_OPERATOR);
+    let (code, output) = check_output(&added, &operator_use_source("<+>"));
+    assert_eq!(code, 0, "the hand parser and the checker take the operator `std/core` adds: {output}");
+    let unchanged = platform_with_std_core_added("");
+    let (code, output) = check_output(&unchanged, &operator_use_source("<+>"));
+    assert_eq!(code, 1, "without the fixture's declaration, `<+>` resolves to nothing: {output}");
+}
+
+#[test]
+fn r007_grammar_parses_new_word_forms_and_literal_holes() {
+    let platform = Platform::real();
+    let forms = "scope forms;\n\nconst send := fn() {};\n\nconst main := fn() {\n    retry 3 {\n        send();\n    }\n    \
+retry 3 times {\n        send();\n    } otherwise {\n        send();\n    }\n    guarded {\n        retry 1 {\n            \
+send();\n        }\n    }\n};\n";
+    tree_shape(&platform, "forms", forms);
+    let word_form = |word: &str| {
+        format!(
+            "scope forms;\n\nconst send := fn() {{}};\n\nconst main := fn() {{\n    {word} 3 {{\n        send();\n    }}\n}};\n"
+        )
+    };
+    assert_eq!(
+        tree_shape(&platform, "retry", &word_form("retry")),
+        tree_shape(&platform, "again", &word_form("again")),
+        "`retry` parses as the generic `word {{block}}` sequence an unknown word does"
+    );
+    let literal = |name: &str, text: &str| {
+        let source = format!("scope holes;\n\nconst x: u32 = 1;\nconst y: u32 = 2;\nconst a := f\"{text}\";\n");
+        node_kind_counts(&tree_shape(&platform, name, &source))
+    };
+    let plain = literal("plain", "a xyz b");
+    let one = literal("one", "a {x} b");
+    let two = literal("two", "a {x} b {y} c");
+    let braces = literal("braces", "a {{x}} b");
+    let count = |counts: &BTreeMap<String, usize>, kind: &str| counts.get(kind).copied().unwrap_or(0);
+    let hole_kinds: Vec<&String> = one.keys().filter(|kind| one[*kind] > count(&plain, kind)).collect();
+    assert!(!hole_kinds.is_empty(), "a hole is a node: {one:?} against {plain:?}");
+    for kind in &hole_kinds {
+        let base = count(&plain, kind);
+        let added = one[*kind] - base;
+        assert_eq!(count(&two, kind), base + 2 * added, "two holes give two `{kind}` nodes");
+    }
+    let opened: Vec<&&String> = hole_kinds.iter().filter(|kind| count(&plain, kind) == 0).collect();
+    assert!(!opened.is_empty(), "a hole is a node kind no plain literal holds: {one:?} against {plain:?}");
+    for kind in opened {
+        assert_eq!(count(&braces, kind), 0, "`{{{{` opens no hole, so no `{kind}` node: {braces:?}");
+    }
+}
+
+/// Every source file, `.nl` or `.ni`, under `path`, leaving out a project's generated `out/`: a path the file system
+/// refuses to list as not a directory is a file.
+fn source_files(platform: &Platform, path: &Path, found: &mut Vec<PathBuf>) {
+    match platform.files.read_dir(path) {
+        Ok(entries) => {
+            for entry in entries.iter().filter(|entry| entry.file_name().is_none_or(|name| name != "out")) {
+                source_files(platform, entry, found);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+            if path.extension().is_some_and(|extension| extension == "nl" || extension == "ni") {
+                found.push(path.to_path_buf());
+            }
+        }
+        Err(error) => panic!("{} lists: {error}", path.display()),
+    }
+}
+
+#[test]
+fn r007_grammar_parses_every_std_and_example_file() {
+    let platform = Platform::real();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    for directory in SOURCE_DIRECTORIES {
+        let directory = root.join(directory);
+        assert!(platform.files.exists(&directory), "{} exists", directory.display());
+        source_files(&platform, &directory, &mut paths);
+    }
+    paths.sort();
+    assert!(paths.iter().any(|path| path.starts_with(root.join("std"))), "std holds a source file: {paths:?}");
+    for path in &paths {
+        let source = platform.files.read(path).unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+        let relative = path.strip_prefix(root).expect("a path under the repository");
+        let name = relative.to_string_lossy().replace(['/', '.'], "_");
+        tree_shape(&platform, &name, &String::from_utf8_lossy(&source));
+    }
+}
+
+/// `nya format` of `source` at `/project/main.nl` on a fresh simulated platform: the exit code and the file after.
+fn format_once(source: &[u8]) -> (u8, Vec<u8>) {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let path = Path::new("/project/main.nl");
+    platform.files.write(path, source).expect("the simulated file system writes");
+    let code = cli::run(&["format", "/project/main.nl"].map(str::to_owned), &platform);
+    (code, platform.files.read(path).expect("the file reads"))
+}
+
+/// The significant tokens of `source`, which fix its tree: each kind with its text, a number's text in lowercase,
+/// since the formatter respells the case of its digits, and without a comma before a closing bracket, which the
+/// formatter adds to a list it breaks, R-004.
+fn tree_tokens(source: &[u8]) -> Vec<(TokenKind, String)> {
+    let tokens: Vec<(TokenKind, String)> = lex(source)
+        .items(source)
+        .filter(|item| !item.kind.is_trivia() && item.kind != TokenKind::Eof)
+        .map(|item| {
+            let text = String::from_utf8_lossy(item.text);
+            let text = if item.kind == TokenKind::Number { text.to_ascii_lowercase() } else { text.into_owned() };
+            (item.kind, text)
+        })
+        .collect();
+    let closing = [TokenKind::ParenClose, TokenKind::BracketClose, TokenKind::BraceClose];
+    let mut kept = Vec::with_capacity(tokens.len());
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).map(|(kind, _)| *kind);
+        if token.0 == TokenKind::Comma && next.is_some_and(|kind| closing.contains(&kind)) {
+            continue;
+        }
+        kept.push(token.clone());
+    }
+    kept
+}
+
+#[test]
+fn r004_generated_programs_format_idempotently_over_10k_seeds() {
+    let test = SeededTest {
+        target: "properties",
+        name: "r004_generated_programs_format_idempotently_over_10k_seeds",
+        seeds_full: 10_000,
+        seeds_nightly: 100_000,
+    };
+    seeded_run(&test, |seed| {
+        let source = first_light_case(seed).source;
+        let (code, once) = format_once(&source);
+        if code != 0 {
+            return Err(format!("nya format exits {code} on the generated program"));
+        }
+        let (code, twice) = format_once(&once);
+        if code != 0 || twice != once {
+            return Err(format!("formatting the formatted program exits {code} or changes it"));
+        }
+        if tree_tokens(&once) != tree_tokens(&source) {
+            return Err("formatting changes the program's tree".to_owned());
+        }
+        Ok(())
     });
 }

@@ -51,7 +51,11 @@ path = "tests/backend/main.rs"
 # The test targets `./ci full` alone runs, in release: the simulation and fuzz tiers, and every target spawning
 # `NYA_BIN`; every other target is fast, PROJECT_SPEC, Development.
 [package.metadata.ci]
-full = ["determinism", "fuzz", "golden", "simulation"]
+full = ["cli", "determinism", "fuzz", "golden", "simulation"]
+
+[[test]]
+name = "c_abi"
+path = "tests/c_abi/main.rs"
 
 [[test]]
 name = "checklist"

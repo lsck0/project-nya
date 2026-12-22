@@ -1116,6 +1116,14 @@ modules, with no ThinLTO, so P3's and P9's gates measure an optimized build; P10
       LLVM `-O0` for `debug` on `x86_64` and `aarch64` behind the same `function_code` query, consuming the same IR, so
       one lowering stays.
 
+The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits,
+`codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and `codegen.fastisel_fallbacks_apart`,
+those reported apart, Windows' argument lowering and the `musttail` blocks of tail calls. Beside its row's dump, it
+prints `-compiler_dump llvm`: one `dump` event per LLVM module it hands to LLVM, before any pass runs, carrying `file`,
+the source file the module lowers, `target`, the target row as `-target` names it, `fast_isel` and `global_isel`, the
+instruction selection set on that module's TargetMachine, and `text`, the module's LLVM IR, so a backend test reads
+the emitted shape of R-294, R-315 and R-348 through `cli::run`.
+
 No mode emits `noalias`, `nocapture` or another unaliased-pointer parameter attribute on a nya function; the one
 aliasing fact the backend states is R-087's scoped `!alias.scope` and `!noalias` metadata among a call's checked
 arguments, where that check is compiled in. A test of the backend asserts that no emitted module carries the attribute

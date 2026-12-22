@@ -29,6 +29,12 @@ pub fn lex(bytes: &[u8]) {
     assert_eq!(tokens.kinds.last(), Some(&frontend::syntax::TokenKind::Eof), "`Eof` is the last token");
 }
 
+/// No panic; the hand parser and the tree-sitter grammar of R-007 accept alike: a tree without an error node from one
+/// is one from the other, COMPILER_SPEC, Pipeline and data structures.
+pub fn parse_differential(_bytes: &[u8]) {
+    not_supported("P1a")
+}
+
 /// Each native mirror of a language item equals its hand-written oracle, R-401.
 pub fn language_item(_bytes: &[u8]) {
     not_supported("P0")

@@ -1,7 +1,11 @@
 //! `crates/backend/src/codegen_llvm.rs`: every opcode has codegen, the same IR gives byte-identical objects at 1, 2
 //! and 8 threads, random valid IR of week 4's subset never panics codegen, and the emitted modules carry the context
-//! pointer first and none of R-348's poison flags.
-
+//! pointer first and none of R-348's poison flags; and P1a's gate over programs `cli::run` builds: the calling
+//! convention every nya function shares, the FastISel-shaped lowering of `debug` and the `*mut T` to `*T` narrowing
+//! that emits nothing, read from the program's output, the `llvm` dump's IR and target machine, and the trace's
+//! counters.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, Object, modules_generate};
@@ -11,6 +15,8 @@ use harness::jobs::{SimulatedExecutor, ThreadExecutor};
 use harness::sim::{Random, Seed, SeededTest, seeded_run};
 
 use fuzz::generate_ir::{hello_module, module_random, string_constant, string_layout};
+
+use crate::{PROGRAM_DIRECTORY, arguments, llvm_dump, platform_real_captured, program_run, program_write};
 
 const GENERATED_SEED: Seed = Seed(0x0063_6f64_6567_656e);
 const FUNCTIONS_PER_MODULE_MAX: u64 = 6;
@@ -323,4 +329,618 @@ fn invalid_ir_is_an_internal_error_naming_the_function() {
         }
         other => panic!("invalid IR generated: {other:?}"),
     }
+}
+
+// ----------------------------------------------------------------------------------------- programs through the driver
+
+const FIRST_LIGHT_PATH: &str = "examples/first_light/main.nl";
+const HELLO_PATH: &str = "examples/hello/main.nl";
+const FALLBACK_COUNTER: &str = "codegen.fastisel_fallbacks";
+const FALLBACK_APART_COUNTER: &str = "codegen.fastisel_fallbacks_apart";
+const FUNCTION_COUNTER: &str = "codegen.functions";
+/// The symbol `codegen_llvm.rs` emits for C's entry, the `empty_context` temporary; every other definition is a nya
+/// function.
+const C_ENTRY_SYMBOL: &str = "main";
+/// The types R-294 lets a value have: register-sized scalars and pointers.
+const VALUE_TYPES: &[&str] = &["i8", "i16", "i32", "i64", "float", "double", "ptr"];
+/// The intrinsics FastISel selects on `x86_64` and `aarch64`, each name matched whole or before its type suffix.
+const INTRINSICS_SELECTED: &[&str] = &[
+    "llvm.sadd.with.overflow",
+    "llvm.uadd.with.overflow",
+    "llvm.ssub.with.overflow",
+    "llvm.usub.with.overflow",
+    "llvm.smul.with.overflow",
+    "llvm.umul.with.overflow",
+    "llvm.memcpy",
+    "llvm.memset",
+    "llvm.trap",
+    "llvm.dbg.declare",
+    "llvm.dbg.value",
+    "llvm.lifetime.start",
+    "llvm.lifetime.end",
+];
+const CALLING_CONVENTIONS: &[&str] =
+    &["fastcc", "tailcc", "coldcc", "ghccc", "swiftcc", "swifttailcc", "preserve_mostcc", "preserve_allcc", "cc"];
+const MEMORY_PASSING: &[&str] = &["byval", "inalloca", "preallocated", "sret"];
+
+/// A program in core forms that holds a struct in memory, passes it by pointer, keeps a `b8` in a local and a field,
+/// branches on both and calls a C function.
+const CORE_SOURCE: &str = "scope main;
+
+const Sample := struct {
+    value: u64;
+    valid: b8;
+};
+
+const sample_check := fn(sample: *mut Sample, limit: u64) -> b8 {
+    let below := sample.value < limit;
+    sample.valid = below;
+    return below;
+};
+
+const main := fn() {
+    let mut sample: Sample = .{ value = 3, valid = false };
+    let mut seen: b8 = sample_check(&mut sample, 10);
+    switch seen {
+        case true { decimal_put(sample.value + 1); }
+        case false { decimal_put(0); }
+    }
+    switch sample.valid {
+        case true { seen = false; }
+        case false {}
+    }
+    let newline: u64 = 10;
+    let written := byte_write(1, &newline, 1);
+};
+";
+
+/// Each counter's total in a Chrome trace, the last value its `C` events carry.
+fn counter_totals(trace: &serde_json::Value) -> BTreeMap<String, u64> {
+    let mut totals = BTreeMap::new();
+    for event in trace["traceEvents"].as_array().into_iter().flatten() {
+        if event["ph"] == "C"
+            && let (Some(name), Some(value)) = (event["name"].as_str(), event["args"]["value"].as_u64())
+        {
+            totals.insert(name.to_owned(), value);
+        }
+    }
+    totals
+}
+
+/// `nya build <path> -mode debug -compiler_trace <trace>` with `extra` appended: the exit code and the trace's counter
+/// totals.
+fn build_counters(name: &str, path: &str, extra: &[&str]) -> (u8, BTreeMap<String, u64>) {
+    let (platform, _console) = platform_real_captured();
+    let trace_path = Path::new(PROGRAM_DIRECTORY).join(name).join("trace.json");
+    let trace_text = trace_path.to_string_lossy().into_owned();
+    let mut line = vec!["build", path, "-mode", "debug", "-compiler_trace", &trace_text];
+    line.extend_from_slice(extra);
+    let code = cli::run(&arguments(&line), &platform);
+    let trace = platform.files.read(&trace_path).expect("the trace is written");
+    let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    (code, counter_totals(&trace))
+}
+
+/// The LLVM IR text of each module an `llvm` dump holds.
+fn module_texts(dumps: &[serde_json::Value]) -> Vec<String> {
+    dumps.iter().map(|dump| dump["text"].as_str().expect("an llvm dump carries its module's IR").to_owned()).collect()
+}
+
+/// The words of an IR line, split at blanks and at the punctuation types and operands sit between.
+fn words(line: &str) -> Vec<&str> {
+    line.split(|character: char| character.is_whitespace() || ",(){}[]<>*".contains(character))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// `text` split at the commas outside any bracket.
+fn split_top_level(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_i32;
+    let mut start = 0;
+    for (index, character) in text.char_indices() {
+        match character {
+            '(' | '[' | '{' | '<' => depth += 1,
+            ')' | ']' | '}' | '>' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(text[start..index].trim());
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = text[start..].trim();
+    if !last.is_empty() {
+        parts.push(last);
+    }
+    parts
+}
+
+/// The text between the bracket opening at `open` and the one closing it.
+fn bracketed(text: &str, open: usize) -> &str {
+    let mut depth = 0_i32;
+    for (index, character) in text[open..].char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[open + 1..open + index];
+                }
+            }
+            _ => {}
+        }
+    }
+    &text[open + 1..]
+}
+
+/// Where the name `@name(` or `%name(` that a call or definition applies starts and where its `(` is, the first such
+/// name after `from`.
+fn applied_name(line: &str, from: usize) -> Option<(usize, usize)> {
+    let bytes = line.as_bytes();
+    for open in (from..line.len()).filter(|index| bytes[*index] == b'(') {
+        let mut start = open;
+        if start > 0 && bytes[start - 1] == b'"' {
+            start -= 1;
+            while start > 0 && bytes[start - 1] != b'"' {
+                start -= 1;
+            }
+            start = start.saturating_sub(1);
+        }
+        while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || b"._$-".contains(&bytes[start - 1])) {
+            start -= 1;
+        }
+        if start > 0 && start < open && (bytes[start - 1] == b'@' || bytes[start - 1] == b'%') {
+            return Some((start - 1, open));
+        }
+    }
+    None
+}
+
+/// A name as written after its sigil, quotes removed.
+fn name_text(raw: &str) -> String {
+    raw[1..].trim_matches('"').to_owned()
+}
+
+/// One call in an IR line: the callee's name, `@` for a direct callee, and its arguments.
+struct Call {
+    callee: String,
+    direct: bool,
+    arguments: Vec<String>,
+}
+
+fn call_parse(line: &str) -> Option<Call> {
+    let position = line.find("call ")?;
+    let (start, open) = applied_name(line, position)?;
+    let arguments = split_top_level(bracketed(line, open)).into_iter().map(str::to_owned).collect();
+    Some(Call { callee: name_text(&line[start..open]), direct: line.as_bytes()[start] == b'@', arguments })
+}
+
+/// One `define` of a module: its name, its header line and its body's lines.
+struct Function {
+    name: String,
+    header: String,
+    parameters: Vec<String>,
+    body: Vec<String>,
+}
+
+fn functions_parse(text: &str) -> Vec<Function> {
+    let mut functions = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("define ") {
+            continue;
+        }
+        let (start, open) = applied_name(line, 0).expect("a definition names its function");
+        let parameters = split_top_level(bracketed(line, open)).into_iter().map(str::to_owned).collect();
+        let body = lines.by_ref().take_while(|body_line| *body_line != "}").map(str::to_owned).collect();
+        functions.push(Function { name: name_text(&line[start..open]), header: line.to_owned(), parameters, body });
+    }
+    functions
+}
+
+/// The first word of a typed operand or parameter: its type.
+fn type_word(operand: &str) -> &str {
+    operand.split_whitespace().next().unwrap_or_default()
+}
+
+fn intrinsic_selected(name: &str) -> bool {
+    INTRINSICS_SELECTED.iter().any(|selected| name == *selected || name.starts_with(&format!("{selected}.")))
+}
+
+/// An instruction line without its trailing metadata attachments, `, !dbg !5` and the like, which a debug build adds.
+fn attachments_strip(line: &str) -> &str {
+    let mut instruction = line;
+    while let Some((head, tail)) = instruction.rsplit_once(", !") {
+        let attachment: Vec<&str> = tail.split_whitespace().collect();
+        let named = attachment.len() == 2
+            && attachment[0].bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._".contains(&byte))
+            && attachment[1].starts_with('!');
+        if !named {
+            break;
+        }
+        instruction = head;
+    }
+    instruction
+}
+
+/// Every place `text` breaks R-294's shape: a value of a type that is not a register-sized scalar or a pointer, an
+/// aggregate value, an `i1` outside a branch's condition, an intrinsic FastISel does not select, and a definition
+/// without `no-builtins`.
+fn shape_violations(text: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let mut attribute_groups: BTreeMap<String, String> = BTreeMap::new();
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("attributes ")
+            && let Some((group, attributes)) = rest.split_once(" = ")
+        {
+            attribute_groups.insert(group.to_owned(), attributes.to_owned());
+        }
+    }
+    let mut overflow_results = BTreeSet::new();
+    for raw in text.lines() {
+        let line = attachments_strip(raw.trim());
+        let mut search = line;
+        while let Some(position) = search.find("@llvm.") {
+            let name: String = search[position + 1..]
+                .chars()
+                .take_while(|character| character.is_ascii_alphanumeric() || *character == '.' || *character == '_')
+                .collect();
+            if !intrinsic_selected(&name) {
+                violations.push(format!("an intrinsic FastISel does not select, `{name}`: {line}"));
+            }
+            search = &search[position + 1..];
+        }
+        if line.is_empty() || line.starts_with(['!', ';']) || line.starts_with("attributes ") {
+            continue;
+        }
+        if line.starts_with("source_filename") || line.starts_with("target ") {
+            continue;
+        }
+        let intrinsic_declaration = line.starts_with("declare") && line.contains("@llvm.");
+        if (line.starts_with("define ") || line.starts_with("declare ")) && !intrinsic_declaration {
+            let (start, open) = applied_name(line, 0).expect("a declaration names its function");
+            let return_type = words(&line[..start]).last().copied().unwrap_or_default();
+            if return_type != "void" && !VALUE_TYPES.contains(&return_type) {
+                violations.push(format!("a return type that is no register-sized scalar or pointer: {line}"));
+            }
+            for parameter in split_top_level(bracketed(line, open)) {
+                let parameter_type = type_word(parameter);
+                if parameter_type != "..." && !VALUE_TYPES.contains(&parameter_type) {
+                    violations.push(format!("a parameter that is no register-sized scalar or pointer: {line}"));
+                }
+            }
+            if line.starts_with("define ") {
+                let after = &line[open + bracketed(line, open).len() + 2..];
+                let marked = after.contains("\"no-builtins\"")
+                    || words(after)
+                        .iter()
+                        .filter(|word| word.starts_with('#'))
+                        .any(|group| attribute_groups.get(*group).is_some_and(|set| set.contains("\"no-builtins\"")));
+                if !marked {
+                    violations.push(format!("a definition with library function recognition on: {line}"));
+                }
+            }
+            continue;
+        }
+        if intrinsic_declaration {
+            continue;
+        }
+        let overflow_call = line.contains(".with.overflow.");
+        if overflow_call && let Some((result, _)) = line.split_once(" = ") {
+            overflow_results.insert(result.trim().to_owned());
+        }
+        if line.contains("insertvalue ") {
+            violations.push(format!("an aggregate built as a value: {line}"));
+        }
+        if let Some((_, operand)) = line.split_once("extractvalue ") {
+            let aggregate = operand.rsplit_once("} ").map(|(_, rest)| rest).unwrap_or(operand);
+            let register = aggregate.split(',').next().unwrap_or_default().trim();
+            if !overflow_results.contains(register) {
+                violations.push(format!("an aggregate read as a value from no overflow intrinsic: {line}"));
+            }
+        }
+        let memory_operand = line
+            .split_once(" = load ")
+            .map(|(_, operand)| ("load", operand))
+            .or_else(|| line.strip_prefix("store ").map(|operand| ("store", operand)))
+            .or_else(|| line.strip_prefix("ret ").map(|operand| ("ret", operand)));
+        if let Some((keyword, operand)) = memory_operand {
+            let operand = operand.trim_start_matches("atomic ").trim_start_matches("volatile ");
+            let operand_type = type_word(operand).trim_end_matches(',');
+            if !(VALUE_TYPES.contains(&operand_type) || (keyword == "ret" && operand_type == "void")) {
+                violations.push(format!("a {keyword} of a type that is no register-sized scalar or pointer: {line}"));
+            }
+        }
+        if let Some(call) = call_parse(line)
+            && !call.callee.starts_with("llvm.")
+        {
+            for argument in &call.arguments {
+                if !VALUE_TYPES.contains(&type_word(argument)) {
+                    violations.push(format!("an argument that is no register-sized scalar or pointer: {line}"));
+                }
+            }
+        }
+        let branch = line.starts_with("br i1 ");
+        let conversion = line.contains("zext i1 ") || (line.contains("trunc ") && line.ends_with(" to i1"));
+        let overflow_flag = overflow_call || line.contains("extractvalue ");
+        if words(line).contains(&"i1") && !(branch || conversion || overflow_flag) {
+            violations.push(format!("an i1 outside a branch's condition: {line}"));
+        }
+    }
+    violations
+}
+
+/// Every place a module breaks R-315: a nya function whose first parameter is not the context pointer in a register
+/// under the default convention, a nya call that does not pass its caller's context first or drops an argument, a C
+/// call with an argument beyond its C signature's, and a nya function reading a thread-local slot.
+fn context_violations(text: &str, c_arities: &[(&str, usize)]) -> Vec<String> {
+    let mut violations = Vec::new();
+    let functions = functions_parse(text);
+    let arities: BTreeMap<&str, usize> =
+        functions.iter().map(|function| (function.name.as_str(), function.parameters.len())).collect();
+    let thread_locals: Vec<String> = text
+        .lines()
+        .filter(|line| line.starts_with('@') && line.contains(" thread_local "))
+        .filter_map(|line| line.split_once(" = ").map(|(name, _)| name.to_owned()))
+        .collect();
+    for function in &functions {
+        let nya = function.name != C_ENTRY_SYMBOL;
+        let context = function.parameters.first().map(String::as_str).unwrap_or_default();
+        if nya {
+            let header_words = words(&function.header);
+            if type_word(context) != "ptr" || MEMORY_PASSING.iter().any(|word| words(context).contains(word)) {
+                violations.push(format!("`{}` takes no context pointer first: {}", function.name, function.header));
+            }
+            if header_words.iter().any(|word| CALLING_CONVENTIONS.contains(word)) {
+                violations.push(format!("`{}` leaves the default convention: {}", function.name, function.header));
+            }
+        }
+        let context_register = context.split_whitespace().last().unwrap_or_default();
+        for line in &function.body {
+            if nya
+                && (line.contains("llvm.threadlocal.address") || thread_locals.iter().any(|slot| line.contains(slot)))
+            {
+                violations.push(format!("`{}` reads a thread-local slot: {}", function.name, line.trim()));
+            }
+            let Some(call) = call_parse(line) else { continue };
+            if !call.direct {
+                continue;
+            }
+            if let Some(arity) = arities.get(call.callee.as_str()).filter(|_| call.callee != C_ENTRY_SYMBOL) {
+                let first = call.arguments.first().map(String::as_str).unwrap_or_default();
+                let passes_context = if nya {
+                    first.split_whitespace().collect::<Vec<_>>() == ["ptr", context_register]
+                } else {
+                    type_word(first) == "ptr"
+                };
+                if !passes_context || call.arguments.len() != *arity {
+                    violations.push(format!("a nya call without its context first: {}", line.trim()));
+                }
+            }
+            if let Some((_, arity)) = c_arities.iter().find(|(name, _)| *name == call.callee)
+                && call.arguments.len() != *arity
+            {
+                violations.push(format!("a C call passing other than its {arity} arguments: {}", line.trim()));
+            }
+        }
+    }
+    violations
+}
+
+#[test]
+fn r294_debug_build_of_first_light_counts_zero_fastisel_fallbacks() {
+    let (code, totals) = build_counters("r294_first_light", FIRST_LIGHT_PATH, &[]);
+    assert_eq!(code, 0, "first_light builds in debug");
+    assert!(totals.get(FUNCTION_COUNTER).is_some_and(|functions| *functions > 0), "codegen counts its functions");
+    assert_eq!(totals.get(FALLBACK_COUNTER), Some(&0), "FastISel selects every function of first_light");
+}
+
+#[test]
+fn r294_fallbacks_are_counted_from_llvm_and_windows_argument_lowering_apart() {
+    let (_code, totals) = build_counters("r294_windows_fallbacks", HELLO_PATH, &["-target", "x86_64-windows"]);
+    let functions = totals.get(FUNCTION_COUNTER).copied().unwrap_or(0);
+    assert!(functions > 0, "codegen counts hello's functions for x86_64-windows: {totals:?}");
+    assert_eq!(
+        totals.get(FALLBACK_APART_COUNTER),
+        Some(&functions),
+        "every function's argument lowering falls back on x86_64-windows and is counted apart: {totals:?}"
+    );
+    assert_eq!(totals.get(FALLBACK_COUNTER), Some(&0), "no fallback of hello is a performance bug: {totals:?}");
+}
+
+#[test]
+fn r294_debug_ir_holds_only_what_fastisel_selects() {
+    let (platform, console) = platform_real_captured();
+    let path = program_write(&platform, "r294_core_shape", CORE_SOURCE);
+    let (code, dumps) = llvm_dump(&platform, &console, &path, &[]);
+    assert_eq!(code, 0, "the core program builds in debug");
+    let texts = module_texts(&dumps);
+    assert_eq!(texts.len(), 1, "one file is one module");
+    assert!(texts[0].contains("define "), "the module defines the program's functions: {}", texts[0]);
+    let violations = shape_violations(&texts[0]);
+    assert!(violations.is_empty(), "the core program's IR is shaped for FastISel: {violations:#?}");
+    let (platform, console) = platform_real_captured();
+    let (code, dumps) = llvm_dump(&platform, &console, FIRST_LIGHT_PATH, &[]);
+    assert_eq!(code, 0, "first_light builds in debug");
+    let texts = module_texts(&dumps);
+    assert!(!texts.is_empty(), "first_light lowers to at least one module");
+    let violations: Vec<String> = texts.iter().flat_map(|text| shape_violations(text)).collect();
+    assert!(violations.is_empty(), "first_light's IR is shaped for FastISel: {violations:#?}");
+}
+
+/// Every `-target` pair R-012 builds for, the target table's rows.
+const TARGETS: &[&str] = &[
+    "x86_64-linux",
+    "aarch64-linux",
+    "riscv64-linux",
+    "x86_64-none",
+    "aarch64-none",
+    "riscv64-none",
+    "aarch64-android",
+    "x86_64-android",
+    "riscv64-android",
+    "x86_64-windows",
+    "aarch64-windows",
+    "wasm64-web",
+];
+
+/// A program that reaches neither `std` nor C, so it lowers for every target alike.
+const EMPTY_SOURCE: &[u8] = b"scope main;\n\nconst main := fn() {};\n";
+
+#[test]
+fn r294_each_o0_target_machine_selects_fastisel_and_never_globalisel() {
+    let path = Path::new(PROGRAM_DIRECTORY).join("r294_target_machines").join("main.nl");
+    for target in TARGETS {
+        let fast_isel = !target.starts_with("riscv64-");
+        let (platform, console) = platform_real_captured();
+        platform.files.write(&path, EMPTY_SOURCE).expect("the program writes");
+        let (_code, dumps) = llvm_dump(&platform, &console, &path.to_string_lossy(), &["-target", target]);
+        assert!(!dumps.is_empty(), "the empty program lowers to a module for {target}");
+        for dump in &dumps {
+            assert_eq!(
+                (dump["target"].as_str(), dump["fast_isel"].as_bool(), dump["global_isel"].as_bool()),
+                (Some(*target), Some(fast_isel), Some(false)),
+                "the -O0 TargetMachine of {target}: {dump}"
+            );
+        }
+    }
+}
+
+#[test]
+fn r315_nya_calls_keep_every_argument_beside_the_context_and_c_calls_take_none() {
+    let source = "scope main;
+
+const eight := fn(first: u64, second: u64, third: u64, fourth: u64, fifth: u64, sixth: u64, seventh: u64, eighth: u64) {
+    decimal_put(first);
+    byte_put(32);
+    decimal_put(second);
+    byte_put(32);
+    decimal_put(third);
+    byte_put(32);
+    decimal_put(fourth);
+    byte_put(32);
+    decimal_put(fifth);
+    byte_put(32);
+    decimal_put(sixth);
+    byte_put(32);
+    decimal_put(seventh);
+    byte_put(32);
+    decimal_put(eighth);
+    byte_put(10);
+};
+
+const relay := fn(first: u64, second: u64, third: u64, fourth: u64, fifth: u64, sixth: u64, seventh: u64, eighth: u64) {
+    eight(first, second, third, fourth, fifth, sixth, seventh, eighth);
+    let mark: u64 = 33;
+    let written := byte_write(1, &mark, 1);
+    byte_put(10);
+};
+
+const main := fn() {
+    relay(1, 2, 3, 4, 5, 6, 7, 8);
+};
+";
+    let (code, output) = program_run("r315_context", source);
+    assert_eq!(code, 0, "the program builds and runs: {output:?}");
+    assert_eq!(output, "1 2 3 4 5 6 7 8\n!\n", "every nya argument and the C call's byte arrive in their place");
+    let (platform, console) = platform_real_captured();
+    let path = program_write(&platform, "r315_context_ir", source);
+    let (code, dumps) = llvm_dump(&platform, &console, &path, &[]);
+    assert_eq!(code, 0, "the program builds in debug");
+    let texts = module_texts(&dumps);
+    assert_eq!(texts.len(), 1, "one file is one module");
+    let functions = functions_parse(&texts[0]);
+    let nya_count = functions.iter().filter(|function| function.name != C_ENTRY_SYMBOL).count();
+    assert!(nya_count >= 5, "eight, relay, main, byte_put and decimal_put are defined: {}", texts[0]);
+    let eight_calls = functions
+        .iter()
+        .flat_map(|function| function.body.iter())
+        .filter_map(|line| call_parse(line))
+        .filter(|call| {
+            call.arguments.len() == 9 && call.arguments[1..].iter().all(|argument| type_word(argument) == "i64")
+        })
+        .count();
+    assert_eq!(eight_calls, 2, "relay's and main's calls pass the context and their eight u64s: {}", texts[0]);
+    let violations = context_violations(&texts[0], &[("write", 3)]);
+    assert!(violations.is_empty(), "every nya function takes the context first and C calls none: {violations:#?}");
+}
+
+/// The instructions a pointer passed to a call is computed by, inside `body`: the one defining `register`, then those
+/// defining its operands, each with its registers written `%`, so two computations compare by shape alone.
+fn computation(body: &[String], register: &str) -> Vec<String> {
+    let mut shapes = Vec::new();
+    let mut pending = vec![register.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let prefix = format!("{current} = ");
+        let Some(definition) =
+            body.iter().map(|line| attachments_strip(line.trim())).find(|line| line.starts_with(&prefix))
+        else {
+            continue;
+        };
+        let operation = &definition[prefix.len()..];
+        let mut shape = String::new();
+        let mut rest = operation;
+        while let Some(position) = rest.find('%') {
+            shape.push_str(&rest[..=position]);
+            let name: String = rest[position + 1..]
+                .chars()
+                .take_while(|character| character.is_ascii_alphanumeric() || "._-".contains(*character))
+                .collect();
+            pending.push(format!("%{name}"));
+            rest = &rest[position + 1 + name.len()..];
+        }
+        shape.push_str(rest);
+        shapes.push(shape);
+    }
+    shapes
+}
+
+#[test]
+fn r047_a_star_mut_pointer_narrows_to_a_star_pointer_emitting_no_code() {
+    let source = "scope main;
+
+const look := fn(value: *u32) {};
+
+const change := fn(value: *mut u32) {};
+
+const main := fn() {
+    let mut count: u32 = 0;
+    look(&mut count);
+    change(&mut count);
+};
+";
+    let (platform, console) = platform_real_captured();
+    let path = program_write(&platform, "r047_narrowing_ir", source);
+    let (code, dumps) = llvm_dump(&platform, &console, &path, &[]);
+    assert_eq!(code, 0, "the program builds in debug");
+    let texts = module_texts(&dumps);
+    assert_eq!(texts.len(), 1, "one file is one module");
+    let functions = functions_parse(&texts[0]);
+    let pointer_calls: Vec<(&Function, String)> = functions
+        .iter()
+        .flat_map(|function| function.body.iter().map(move |line| (function, line)))
+        .filter_map(|(function, line)| {
+            let call = call_parse(line)?;
+            let typed = call.arguments.len() == 2 && call.arguments.iter().all(|argument| type_word(argument) == "ptr");
+            let pointer = call.arguments.last()?.split_whitespace().last()?.to_owned();
+            typed.then_some((function, pointer))
+        })
+        .collect();
+    assert_eq!(pointer_calls.len(), 2, "main's two calls pass the context and one pointer: {}", texts[0]);
+    let (narrowing_function, narrowing) = &pointer_calls[0];
+    let (exact_function, exact) = &pointer_calls[1];
+    assert_eq!(narrowing_function.name, exact_function.name, "both calls are main's: {}", texts[0]);
+    let narrowing_computation = computation(&narrowing_function.body, narrowing);
+    assert!(!narrowing_computation.is_empty(), "`&mut count` is computed in main: {}", texts[0]);
+    assert_eq!(
+        narrowing_computation,
+        computation(&exact_function.body, exact),
+        "`&mut count` for a *u32 is computed as for a *mut u32, nothing narrowing it: {}",
+        texts[0]
+    );
 }
