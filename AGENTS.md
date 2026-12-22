@@ -111,10 +111,10 @@ Each week's command is listed here; week 1's from the start, each later one adde
 - Heavy builds and tests: `fence <cmd>` (memory, CPU and IO caps).
 - The gate has two modes: `./ci fast` before every commit, everything but the simulation and fuzz tiers on the
   development build; `./ci full` at a finished feature, every few hours of work and at each gate, a release build with
-  the simulation, fuzz and bench tiers against it; at a phase's exit gate write `gate: <phase>` into `TODO.md`'s
-  header, which makes that `./ci full` the gate's run, ten times the seed and input budgets and an hour of fuzzing.
-  `./ci` alone prints its usage and exits 2; PROJECT_SPEC, Development, says what each runs and which targets are the
-  full tier. Every failure is one line starting `ci: FAIL`.
+  the simulation, fuzz and bench tiers against it; at a phase's exit gate write `gate: <phase>` into `TODO.md`'s header,
+  which makes that `./ci full` the gate's run, a hundred times the seed budgets, ten times the input budgets and an hour
+  of fuzzing. `./ci` alone prints its usage and exits 2; PROJECT_SPEC, Development, says what each runs and which
+  targets are the full tier. Every failure is one line starting `ci: FAIL`.
 - Week 1: `cargo test --test determinism --test checklist -- --skip hello`, the planted 10% instruction regression
   among them; the hello test stays `ci: open` until week 4.
 - A failing seed replays from the line `./ci` printed: `NYA_SEED=<n> cargo test --test <t> <name>`, `cargo run

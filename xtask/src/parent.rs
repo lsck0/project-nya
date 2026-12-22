@@ -1,12 +1,12 @@
 //! `cargo xtask parent`: red on the parent, PROJECT_SPEC, Development. The parent is `HEAD` while the working tree
 //! holds the change, else `HEAD^`; it is checked out in a worktree under `target/` and built with the trunk's
-//! `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed test of the current phase that fails on the change
-//! and passes on the parent is a regression. A test the change adds under `tests/` runs against the parent's code,
-//! the change's `tests/` and test targets laid over the parent's tree, and one that passes there is vacuous: it fails
-//! the run when the change also touches a source outside `tests/`, a fix or feature whose test never failed, and is
+//! `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed test of the current phase that fails on the change and
+//! passes on the parent is a regression. A test the change adds under `tests/` runs against the parent's code, the
+//! change's `tests/` and test targets laid over the parent's tree, and one that passes there is vacuous: it fails the
+//! run when the change also touches a source outside `tests/`, a fix or feature whose test never failed, and is
 //! reported, `ci: vacuous <test>`, when the change touches only tests; a unit test inside a source file changes with
-//! its code, so it has no parent to run against. `./ci fast` checks the tests outside the full tier on the development build, `./ci
-//! full` every test, the full tier's in release against the parent's own release `nya`.
+//! its code, so it has no parent to run against. `./ci fast` checks the tests outside the full tier on the development
+//! build, `./ci full` every test, the full tier's in release against the parent's own release `nya`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -441,8 +441,8 @@ mod tests {
         let mut failures = Failures::default();
         let vacuous =
             verdicts_push("abc123", &regressions, &regressions_passed, &added, &added_passed, true, &mut failures);
-        let fresh = "ci: FAIL parent cli::commands::fresh is vacuous, passing on the parent abc123, and the change touches \
-                     sources";
+        let fresh = "ci: FAIL parent cli::commands::fresh is vacuous, passing on the parent abc123, and the change \
+                     touches sources";
         assert_eq!(failures.lines, [regression, fresh]);
         assert!(vacuous.is_empty(), "{vacuous:?}");
     }

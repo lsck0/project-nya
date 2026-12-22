@@ -1,8 +1,8 @@
 //! `cargo xtask fuzz-smoke`, COMPILER_SPEC, Fuzzing: every wrapper under `fuzz/fuzz_targets/` at once through
 //! cargo-fuzz on the pinned nightly through the devenv's `cargo-fuzz-nightly`, one libFuzzer process and so one core
-//! each, for a fixed budget of wall time, longer at a phase gate's `./ci full`. Build output, corpora, crash inputs and logs go under the target directory's
-//! `fuzz/`; `examples/` and `std/` seed each corpus. A failure is `ci: FAIL fuzz-smoke <target> <message>`, its message
-//! naming the input and the replay command.
+//! each, for a fixed budget of wall time, longer at a phase gate's `./ci full`. Build output, corpora, crash inputs and
+//! logs go under the target directory's `fuzz/`; `examples/` and `std/` seed each corpus. A failure is `ci: FAIL
+//! fuzz-smoke <target> <message>`, its message naming the input and the replay command.
 
 use std::fs;
 use std::io::ErrorKind;

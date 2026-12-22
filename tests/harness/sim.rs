@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use harness::log::Level;
 use harness::sim::{
-    Clock, Console, Faults, FileSystem, GATE_BUDGET_FACTOR, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, seeded_run, seeds_pick,
-    splitmix64_next, wall_time_clause_runs,
+    Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random, Seed,
+    SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, seeded_run,
+    seeds_pick, splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -230,7 +231,7 @@ fn seeds_pick_runs_the_fixed_budget_or_nya_seed() {
     assert_eq!(seeds_pick(&test, &variables(&[("NYA_CI", "full")])), budget);
     assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "42"), ("NYA_CI", "full")])), [Seed(42)]);
     assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "0x10")])), [Seed(16)]);
-    let gate: Vec<Seed> = (0..1000 * GATE_BUDGET_FACTOR).map(Seed).collect();
+    let gate: Vec<Seed> = (0..1000 * GATE_SEED_FACTOR).map(Seed).collect();
     assert_eq!(seeds_pick(&test, &variables(&[("NYA_CI", "full"), ("NYA_GATE", "1")])), gate);
     assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "7"), ("NYA_CI", "full"), ("NYA_GATE", "1")])), [Seed(7)]);
 }
@@ -248,7 +249,7 @@ fn ci_gate_reads_full_with_nya_gate_and_multiplies_the_budget() {
     for (pairs, gate) in cases {
         let environment = variables(pairs);
         assert_eq!(ci_gate(&environment), gate, "{pairs:?}");
-        let budget = if gate { 1_000_000 * GATE_BUDGET_FACTOR } else { 1_000_000 };
+        let budget = if gate { 1_000_000 * GATE_INPUT_FACTOR } else { 1_000_000 };
         assert_eq!(ci_budget(1_000_000, &environment), budget, "{pairs:?}");
     }
     assert_eq!(ci_budget(u64::MAX, &variables(&[("NYA_CI", "full"), ("NYA_GATE", "1")])), u64::MAX);

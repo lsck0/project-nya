@@ -797,9 +797,11 @@ pub fn ci_full(environment: &dyn Environment) -> bool {
     }
 }
 
-/// How many times its fixed budget a seeded or fuzz test runs in a phase gate's `./ci full`, the long run of
-/// PROJECT_SPEC, Development.
-pub const GATE_BUDGET_FACTOR: u64 = 10;
+/// How many times its fixed budget a seeded test runs, and a fuzz test its input budget, in a phase gate's `./ci full`,
+/// the long run of PROJECT_SPEC, Development: at least the budgets of the removed nightly mode, R-378's million inputs
+/// becoming its ten million.
+pub const GATE_SEED_FACTOR: u64 = 100;
+pub const GATE_INPUT_FACTOR: u64 = 10;
 
 /// Whether the run is a phase gate's `./ci full`: `NYA_CI=full` with `NYA_GATE=1`, which `./ci full` exports when
 /// `TODO.md`'s header names the current phase as its `gate:`. Panics on a misconfigured `NYA_CI`, as `ci_full` does.
@@ -807,14 +809,14 @@ pub fn ci_gate(environment: &dyn Environment) -> bool {
     ci_full(environment) && environment.variable("NYA_GATE").as_deref() == Some("1")
 }
 
-/// A test's seed or input budget: `full`, its fixed budget in either mode, and `GATE_BUDGET_FACTOR` times it at a
-/// phase gate.
+/// A fuzz test's input budget: `full`, its fixed budget in either mode, and `GATE_INPUT_FACTOR` times it at a phase
+/// gate.
 pub fn ci_budget(full: u64, environment: &dyn Environment) -> u64 {
-    if ci_gate(environment) { full.saturating_mul(GATE_BUDGET_FACTOR) } else { full }
+    if ci_gate(environment) { full.saturating_mul(GATE_INPUT_FACTOR) } else { full }
 }
 
-/// The seeds a test runs: `NYA_SEED` alone when set, else `0..seeds_full` in either mode and the gate's budget,
-/// `ci_budget`, at a phase gate. Panics on an `NYA_SEED` that is no decimal or `0x` hexadecimal `u64`.
+/// The seeds a test runs: `NYA_SEED` alone when set, else `0..seeds_full` in either mode and `GATE_SEED_FACTOR`
+/// times as many at a phase gate. Panics on an `NYA_SEED` that is no decimal or `0x` hexadecimal `u64`.
 pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed> {
     if let Some(text) = environment.variable("NYA_SEED") {
         let text = text.trim();
@@ -827,7 +829,8 @@ pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed>
             Err(error) => panic!("NYA_SEED is `{text}`, no u64: {error}"),
         };
     }
-    (0..ci_budget(test.seeds_full, environment)).map(Seed).collect()
+    let factor = if ci_gate(environment) { GATE_SEED_FACTOR } else { 1 };
+    (0..test.seeds_full.saturating_mul(factor)).map(Seed).collect()
 }
 
 /// A panic payload's message, when it has one.

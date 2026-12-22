@@ -1108,19 +1108,19 @@ machine, the host's CPU compared with `[reference_machine]` and no other session
 the idle reference machine; `cargo test --release` over the full tier's targets, then each listed test of them alone in
 release; `nya-sim` built in release with the `simulation` feature, which runs through the simulation tier's tests that
 spawn it, each a replayable seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one
-core each, 30 s of wall in all, an hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; and
-`cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off the reference machine the
-same steps run and the wall-time clauses skip, so `./ci full` passes on any host. A step whose files do not exist yet
-prints `ci: skip <step>`. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, and the last lines
-print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
-`PASS`. A hosted runner may later run the same script; it adds no step of its own.
+core each, 30 s of wall in all, an hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against
+`benches/budgets.toml`; and `cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off
+the reference machine the same steps run and the wall-time clauses skip, so `./ci full` passes on any host. A step whose
+files do not exist yet prints `ci: skip <step>`. Every failure is one line, `ci: FAIL <step> <path or test> <message>`,
+and the last lines print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code
+is 0 only on `PASS`. A hosted runner may later run the same script; it adds no step of its own.
 
 A gate's run is the `./ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current phase,
 which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or argument is
 added: `./ci full` then prints `ci: gate <phase>` and exports `NYA_GATE=1`, under which every seeded test runs
-`harness::sim::GATE_BUDGET_FACTOR` times its fixed seed budget, ten, every fuzz test ten times its input budget, R-378's
-million inputs becoming ten million, and `cargo xtask fuzz-smoke` runs each wrapper an hour, the long run the removed
-nightly mode held. `./ci fast` ignores the line, and `./ci` clears an `NYA_GATE` it inherits.
+`harness::sim::GATE_SEED_FACTOR` times its fixed seed budget, a hundred, every fuzz test ten times its input budget,
+R-378's million inputs becoming ten million, and `cargo xtask fuzz-smoke` runs each wrapper an hour, the long run the
+removed nightly mode held. `./ci fast` ignores the line, and `./ci` clears an `NYA_GATE` it inherits.
 
 A test target's tier is read, never judged: the `[[test]]` targets of the root `Cargo.toml` that `[package.metadata.ci]
 full` names are the full tier, which only `./ci full` runs, in release: the simulation tier, `tests/simulation/` and
@@ -1131,8 +1131,8 @@ run on the development build. The tier check, part of `cargo xtask trace`, fails
 is no target, and a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target is fast; a new target is fast unless
 its change adds it to the list. `./ci` passes its mode to every test as `NYA_CI`, `fast` or `full`, a test run without
 it, as the weeks' commands run, reading `fast`: a seeded test runs its fixed seed budget and a fuzz test its fixed
-input budget in either mode, ten times either in a gate's run, and a wall-time clause runs only under `full` with `NYA_REFERENCE=1`, printing `ci: skip
-<test> wall time` otherwise.
+input budget in either mode, in a gate's run a hundred times the seeds and ten times the inputs, and a wall-time clause
+runs only under `full` with `NYA_REFERENCE=1`, printing `ci: skip <test> wall time` otherwise.
 
 Red on the parent, `cargo xtask parent`, runs in a worktree at `target/parent`, built with the trunk's
 `CARGO_TARGET_DIR` so dependencies are not rebuilt. The parent is `HEAD` while the working tree holds the change and
@@ -4455,12 +4455,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   Decided by the agent under the principles of Development, its two modes and a gate read mechanically: a gate's run is
   the `./ci full` made while `TODO.md`'s header holds `gate: <phase>` naming the current phase, the agent writing the
   line when it runs the phase's exit gate, a later phase leaving it stale; `./ci` then exports `NYA_GATE=1`,
-  `harness::sim::ci_gate` reads it beside `NYA_CI=full`, `ci_budget` gives ten times a test's fixed seed or input
-  budget, `GATE_BUDGET_FACTOR`, and `cargo xtask fuzz-smoke` runs each wrapper 3600 s in place of 30 s. Reverses
-  nothing: the long run had no mode since the designer's modes of the same day. Rejected: a `gate` flag in
-  `benches/budgets.toml` (a committed budget file would make every later run a gate run until edited back, where the
-  header's phase makes a stale line inert), a per-test gate budget beside `seeds_full` (every seeded gate test rehashed
-  for one number the harness can hold once), dropping the long run (a gate would never see it).
+  `harness::sim::ci_gate` reads it beside `NYA_CI=full`, `seeds_pick` gives a hundred times a test's fixed seed budget,
+  `GATE_SEED_FACTOR`, and `ci_budget` ten times a fuzz test's input budget, `GATE_INPUT_FACTOR`, each at least the
+  removed nightly budget, and `cargo xtask fuzz-smoke` runs each wrapper 3600 s in place of 30 s. Reverses the per-test
+  `seeds_nightly` budgets, which a gate now meets or exceeds by one factor; the long run had no mode since the
+  designer's modes of the same day. Rejected: a `gate` flag in `benches/budgets.toml` (a committed budget file would
+  make every later run a gate run until edited back, where the header's phase makes a stale line inert), a per-test gate
+  budget beside `seeds_full` (a second number in every seeded test where one factor in the harness gives each at least
+  its nightly budget), dropping the long run (a gate would never see it).
 
 - 2026-12-22, the removed modes in the harness, by the designer: `CiMode` with its `Sample` and `Nightly` variants,
   `ci_mode` and `SeededTest::seeds_nightly` leave `crates/harness/src/sim.rs` and every use, and the frozen gate tests

@@ -86,7 +86,7 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 - 2026-12-22, the two modes' mechanics: the full tier in `[package.metadata.ci] full` and its check in `cargo xtask
   trace`, `NYA_CI` `fast` or `full` and `NYA_COMMIT` dropped, wall-time clauses only on the reference machine through
   `NYA_REFERENCE=1`, where nightly's work went, red on the parent over the change's `tests/` laid on the parent, vacuous
-  tests reported and twice the timebox failing the run until `timebox_decision:` dates the decision, the traceability
+  tests reported (failing since the designer's answer when the change touches sources) and twice the timebox failing the run until `timebox_decision:` dates the decision, the traceability
   checks with full-tier ticks left to `./ci full`, and the poison-flag rule left to P1a's backend test; PROJECT_SPEC,
   Decisions.
 - 2026-12-22, the cargo-fuzz package and `cargo xtask fuzz-smoke`: the manifest's own `[workspace]`, the toolchain
@@ -130,6 +130,12 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   R-232, R-263 and R-290 (generic and `type`-handle parts P5), R-330 (tuples P6, anonymous unions P10), and R-191's
   oracle runner and arena and pool probe named in P3's row; PROJECT_SPEC, Decisions and Phases.
 
+- 2026-12-22, the long run at a gate: `gate: <phase>` in this header naming the current phase makes `./ci full` the
+  gate's run, `NYA_GATE=1`, a hundred times the seed budgets, ten times the input budgets, fuzz-smoke an hour each;
+  PROJECT_SPEC, Decisions.
+- 2026-12-22, `nya-sim` in `./ci full`: run through the simulation tier's tests that spawn it, no flag; PROJECT_SPEC,
+  Decisions.
+
 ## Questions
 
 
@@ -164,6 +170,14 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   where the operators land, P3's gate keeping `Range.next`; (b) pull R-035 and R-036 into P3, ahead of unions; (c)
   keep the criterion, P3's gate unable to pass until P6. Recommendation: (a), a dated decision moving the two names;
   P3's gate test `r069_release_inlines_range_next_and_emits_it_linkonce_odr` covers `Range.next` meanwhile.
+
+- Two of the designer's 2026-12-22 answers meet at `io.print_line`: the `print_line_write_results` temporary is
+  removed at P7 with "E1's quiet 141 on a broken pipe and 74 on another write failure", but the R-178 answer ticks the
+  quiet 141 at P8 with R-317 and exits by an error's `exit_code` at P10 with R-242, and E1 cites both. Options: (a)
+  P7's `print_line` exits 141 and 74 itself through `context.processes`, R-224, and the short-write loop lands then,
+  the row staying at P7, R-317's signal disposition joining at P8; (b) split the row, the loop and 74 at P7, the quiet
+  141 at P8; (c) move the row's removal to P10. Recommendation: (a), since `print_line` returns nothing and so never
+  needs R-242's `exit_code`, and R-224's process exit is P7's. The row stays at P7 meanwhile, as answered.
 - Golden document gaps, 2026-12-22: of the 695 gaps the fragments of `tests/golden/language.md` found, the specs settle
   335, written into the specs and the document; these 360 wait on the designer, by theme, the largest first, each one
   question with its options and recommendation, then the gaps it covers, each with the reading its case takes. Meanwhile
