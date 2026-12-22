@@ -1,5 +1,6 @@
 //! Every thread the compiler runs, COMPILER_SPEC, Parallelism: one `Executor` trait, `ThreadExecutor` on a persistent
-//! work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue.
+//! work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue; and
+//! `watched_run`, a watchdog over a run of calls on a thread of its own, which the fuzz mutator's hang check needs.
 //!
 //! A job carries the context of the thread that spawned it: its `JobContext`, the trace session, entered on the
 //! thread that runs the job, and every context of a hook `context_hook_set` registers, a `capture` called on the
@@ -17,11 +18,12 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
 use crate::crash::NotSupported;
-use crate::sim::{Random, Seed, panic_message};
+use crate::sim::{Clock, Random, Seed, panic_message};
 
 /// A job; it may spawn more through the `Spawner` it is given, and its run waits for all of them.
 pub type Job = Box<dyn FnOnce(&Spawner) + Send>;
@@ -442,6 +444,137 @@ impl Executor for SimulatedExecutor {
     fn thread_count(&self) -> usize {
         1
     }
+}
+
+// -------------------------------------------------------------------------------------------------------- watchdog
+
+/// The watchdog's longest wait between two looks, and the share of the limit it waits at most: it looks 16 times per
+/// limit, so a hang is reported within a 16th of the limit past it, and a fast run wakes it once a millisecond at most.
+const WATCH_WAIT_MAX: Duration = Duration::from_millis(1);
+const WATCH_LOOKS_PER_LIMIT: u64 = 16;
+
+/// The value of `WatchedShared::finished` once the watchdog has claimed the running call as hung.
+const WATCHED_ABANDONED: usize = usize::MAX;
+
+/// A call of `watched_run` that panicked: its index and the panic's message.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WatchedPanic {
+    pub index: usize,
+    pub message: String,
+}
+
+/// The call that ran past the limit and ended a `watched_run`: its index and how long it had run by the clock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WatchedHang {
+    pub index: usize,
+    pub ns: u64,
+}
+
+pub struct Watched {
+    pub panics: Vec<WatchedPanic>,
+    pub hang: Option<WatchedHang>,
+    /// The longest one call took by the clock, an upper bound: calls finishing between two looks count as one.
+    pub slowest_ns: u64,
+}
+
+/// What the runner thread of one `watched_run` shares with its watchdog.
+struct WatchedShared {
+    /// The index after the last call that returned, or `WATCHED_ABANDONED`. Runner and watchdog each move it by one
+    /// compare-exchange from the index of the running call, so a call either returned or was claimed as hung, never
+    /// both: a claimed call's result is dropped and its runner stops.
+    finished: AtomicUsize,
+    done: AtomicBool,
+    panics: Mutex<Vec<WatchedPanic>>,
+    not_supported: Mutex<Option<Box<dyn Any + Send>>>,
+}
+
+/// Runs `work(index)` for each index of `first..end` in order on a thread of its own, while the calling thread watches
+/// each call by `clock`. A panic is caught at its call and the run goes on; a call running past `limit_ns` ends the run
+/// as its hang, its thread abandoned, and the caller goes on from the next index with another `watched_run`. A call
+/// reaching `harness::not_supported` ends the run with that panic on the caller. The error is the OS refusing the
+/// thread.
+pub fn watched_run<Work>(
+    work: Arc<Work>,
+    first: usize,
+    end: usize,
+    clock: &dyn Clock,
+    limit_ns: u64,
+) -> io::Result<Watched>
+where
+    Work: Fn(usize) + Send + Sync + 'static,
+{
+    let shared = Arc::new(WatchedShared {
+        finished: AtomicUsize::new(first),
+        done: AtomicBool::new(false),
+        panics: Mutex::new(Vec::new()),
+        not_supported: Mutex::new(None),
+    });
+    let runner_shared = shared.clone();
+    let watchdog = std::thread::current();
+    let runner =
+        std::thread::Builder::new().name("nya-watched".to_owned()).stack_size(WORKER_STACK_BYTES).spawn(move || {
+            watched_runner(work.as_ref(), &runner_shared, first, end);
+            watchdog.unpark();
+        })?;
+    let wait = WATCH_WAIT_MAX.min(Duration::from_nanos(limit_ns / WATCH_LOOKS_PER_LIMIT));
+    let mut watched = Watched { panics: Vec::new(), hang: None, slowest_ns: 0 };
+    let mut seen = first;
+    // A look reads the clock before `finished`, so every call past the one a look saw running started after that
+    // look's clock reading: the previous look's reading bounds the running call's start from below.
+    let mut since_ns = clock.now_ns();
+    let mut previous_look_ns = since_ns;
+    loop {
+        let now_ns = clock.now_ns();
+        let done = shared.done.load(Ordering::Acquire);
+        let finished = shared.finished.load(Ordering::Acquire);
+        let elapsed_ns = now_ns.saturating_sub(since_ns);
+        if finished != seen {
+            watched.slowest_ns = watched.slowest_ns.max(elapsed_ns);
+            seen = finished;
+            since_ns = previous_look_ns;
+        } else if !done
+            && elapsed_ns > limit_ns
+            && shared.finished.compare_exchange(seen, WATCHED_ABANDONED, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        {
+            watched.hang = Some(WatchedHang { index: seen, ns: elapsed_ns });
+            watched.panics = std::mem::take(&mut *lock(&shared.panics));
+            return Ok(watched);
+        }
+        if done {
+            break;
+        }
+        previous_look_ns = now_ns;
+        std::thread::park_timeout(wait);
+    }
+    let _ended = runner.join();
+    if let Some(payload) = lock(&shared.not_supported).take() {
+        resume_unwind(payload);
+    }
+    watched.panics = std::mem::take(&mut *lock(&shared.panics));
+    Ok(watched)
+}
+
+fn watched_runner<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: usize, end: usize) {
+    for index in first..end {
+        let result = catch_unwind(AssertUnwindSafe(|| work(index)));
+        // Held across the exchange, so a watchdog claiming the next call takes this call's panic with the others.
+        let mut panics = lock(&shared.panics);
+        if shared.finished.compare_exchange(index, index + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        match result {
+            Ok(()) => {}
+            Err(payload) if payload.is::<NotSupported>() => {
+                *lock(&shared.not_supported) = Some(payload);
+                break;
+            }
+            Err(payload) => {
+                let message = panic_message(payload.as_ref()).unwrap_or("a panic without a message").to_owned();
+                panics.push(WatchedPanic { index, message });
+            }
+        }
+    }
+    shared.done.store(true, Ordering::Release);
 }
 
 // ------------------------------------------------------------------------------------------------------------- map

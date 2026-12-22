@@ -1,13 +1,18 @@
-//! The executors and `jobs::map` of `crates/harness/src/jobs.rs`.
+//! The executors, `jobs::map` and `jobs::watched_run` of `crates/harness/src/jobs.rs`.
 
 use std::any::Any;
 use std::cell::RefCell;
 use std::hint::black_box;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
-use harness::jobs::{Executor, JobCrash, SimulatedExecutor, Spawner, ThreadExecutor, context_hook_set, map};
-use harness::sim::Seed;
+use harness::crash::{NotSupported, not_supported};
+use harness::jobs::{
+    Executor, JobCrash, SimulatedExecutor, Spawner, ThreadExecutor, WatchedHang, WatchedPanic, context_hook_set, map,
+    watched_run,
+};
+use harness::sim::{RealClock, Seed, SimulatedClock};
 
 const MAP_ITEM_COUNT: u64 = 1000;
 const MAP_PANIC_EVERY: u64 = 5;
@@ -261,4 +266,93 @@ fn thread_executor_reports_its_thread_count() {
     assert_eq!(ThreadExecutor::new(0).thread_count(), 1);
     assert_eq!(ThreadExecutor::new(4).thread_count(), 4);
     assert_eq!(SimulatedExecutor::new(Seed(0)).thread_count(), 1);
+}
+
+const WATCHED_CALL_COUNT: usize = 1000;
+const WATCHED_LIMIT_NS: u64 = 10_000_000_000;
+
+#[test]
+fn watched_run_calls_each_index_once_in_order() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = calls.clone();
+    let work = Arc::new(move |index: usize| recorded.lock().unwrap().push(index));
+    let watched = watched_run(work, 10, WATCHED_CALL_COUNT, &RealClock::new(), WATCHED_LIMIT_NS).unwrap();
+    assert_eq!(*calls.lock().unwrap(), (10..WATCHED_CALL_COUNT).collect::<Vec<_>>());
+    assert!(watched.panics.is_empty());
+    assert_eq!(watched.hang, None);
+}
+
+#[test]
+fn watched_run_catches_each_panic_with_its_index_and_goes_on() {
+    let finished = Arc::new(AtomicUsize::new(0));
+    let counted = finished.clone();
+    let work = Arc::new(move |index: usize| {
+        assert!(index % 100 != 7, "index {index} panics");
+        counted.fetch_add(1, Ordering::AcqRel);
+    });
+    let watched = watched_run(work, 0, WATCHED_CALL_COUNT, &RealClock::new(), WATCHED_LIMIT_NS).unwrap();
+    let expected: Vec<WatchedPanic> = (0..WATCHED_CALL_COUNT)
+        .filter(|index| index % 100 == 7)
+        .map(|index| WatchedPanic { index, message: format!("index {index} panics") })
+        .collect();
+    assert_eq!(watched.panics, expected);
+    assert_eq!(finished.load(Ordering::Acquire), WATCHED_CALL_COUNT - expected.len());
+}
+
+#[test]
+fn watched_run_ends_at_hang_and_abandons_its_thread() {
+    let limit_ns = 20_000_000;
+    let clock = Arc::new(SimulatedClock::new());
+    let gate = Arc::new(Mutex::new(()));
+    let held = gate.lock().unwrap();
+    let blocked = gate.clone();
+    let advanced = clock.clone();
+    let work = Arc::new(move |index: usize| {
+        if index == 5 {
+            advanced.advance(limit_ns + 1);
+            drop(blocked.lock());
+        }
+    });
+    let watched = watched_run(work, 0, 10, clock.as_ref(), limit_ns).unwrap();
+    drop(held);
+    assert_eq!(watched.hang, Some(WatchedHang { index: 5, ns: limit_ns + 1 }));
+    assert!(watched.slowest_ns <= limit_ns + 1);
+}
+
+/// Every call jumps the clock past the limit and returns at once, so the watchdog's claim races each return.
+#[test]
+fn watched_run_runs_each_index_once_when_hang_races_return() {
+    let limit_ns = 1000;
+    let clock = Arc::new(SimulatedClock::new());
+    let calls: Arc<Vec<AtomicUsize>> = Arc::new((0..WATCHED_CALL_COUNT).map(|_| AtomicUsize::new(0)).collect());
+    let counted = calls.clone();
+    let advanced = clock.clone();
+    let work = Arc::new(move |index: usize| {
+        advanced.advance(limit_ns + 1);
+        counted[index].fetch_add(1, Ordering::AcqRel);
+    });
+    let mut hangs = Vec::new();
+    let mut first = 0;
+    loop {
+        let watched = watched_run(work.clone(), first, WATCHED_CALL_COUNT, clock.as_ref(), limit_ns).unwrap();
+        let Some(hang) = watched.hang else { break };
+        hangs.push(hang.index);
+        first = hang.index + 1;
+    }
+    assert!(hangs.windows(2).all(|pair| pair[0] < pair[1]));
+    for (index, count) in calls.iter().enumerate() {
+        assert_eq!(count.load(Ordering::Acquire), 1, "index {index} ran a number of times other than once");
+    }
+}
+
+#[test]
+fn watched_run_raises_not_supported_on_caller() {
+    let work = Arc::new(|index: usize| {
+        if index == 3 {
+            not_supported("P4");
+        }
+    });
+    let payload = catch_unwind(AssertUnwindSafe(|| watched_run(work, 0, 10, &RealClock::new(), WATCHED_LIMIT_NS)));
+    let phase = payload.err().and_then(|payload| payload.downcast_ref::<NotSupported>().copied());
+    assert_eq!(phase, Some(NotSupported("P4")));
 }

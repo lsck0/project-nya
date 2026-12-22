@@ -25,6 +25,9 @@ macro_rules! token_kinds {
         }
 
         impl TokenKind {
+            /// Every reserved word's text, R-122, in declaration order.
+            pub const KEYWORD_TEXTS: &[&str] = &[$($text,)*];
+
             /// The kind's name in dumps: snake case, a keyword as `keyword_<word>`.
             pub fn name(self) -> &'static str {
                 match self {

@@ -365,18 +365,18 @@ pub struct SimulatedClock {
 }
 
 impl SimulatedClock {
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self { now_ns: AtomicU64::new(0) }
     }
 
     pub fn advance(&self, nanoseconds: u64) {
-        self.now_ns.fetch_add(nanoseconds, Ordering::Relaxed);
+        self.now_ns.fetch_add(nanoseconds, Ordering::AcqRel);
     }
 }
 
 impl Clock for SimulatedClock {
     fn now_ns(&self) -> u64 {
-        self.now_ns.load(Ordering::Relaxed)
+        self.now_ns.load(Ordering::Acquire)
     }
 }
 
