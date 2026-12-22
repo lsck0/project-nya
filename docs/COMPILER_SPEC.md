@@ -189,7 +189,7 @@ groups, R-269. A missing import or an import cycle leaves the tree whole, and th
 good table. `nya format`, R-004, and the tree-sitter grammar, R-007, read the unfolded chain.
 
 The parser never fails: it returns the tree and its diagnostics, rust-analyzer's rule. The tree-sitter grammar in
-`editor/tree-sitter-nya/` is its differential fuzzing oracle, the method Zig used after its two parsers "did not agree in many
+`editors/tree-sitter-nya/` is its differential fuzzing oracle, the method Zig used after its two parsers "did not agree in many
 places".
 
 `CheckedBody` stores one `TypeId` per expression node in a parallel `Vec<TypeId>`, one `Resolution` per name node, one
@@ -1711,8 +1711,8 @@ and P4 sets the peak from it:
 
 The compiler stays small by rule: each component has a line budget, counted by `cargo xtask lines` as `tokei` counts
 code: no comment, doc comment or blank line, no `#[cfg(test)]` item, nothing under `tests/`, `benches/`, `fuzz/`,
-`xtask/`, `std/`, `editor/tree-sitter-nya/`, `editor/nvim/test/` or the `ci` script; Rust and C++ under `crates/`, a crate's
-`build.rs` in the first row listing a path of its crate, and Lua and query files under `editor/nvim/` count. The
+`xtask/`, `std/`, `editors/tree-sitter-nya/`, `editors/nvim/test/` or the `ci` script; Rust and C++ under `crates/`, a crate's
+`build.rs` in the first row listing a path of its crate, and Lua and query files under `editors/nvim/` count. The
 budgets are kept in `benches/budgets.toml` beside the speed budgets, one `[component.<name>]` per row below with the
 row's paths as its map from source path to component. A change that pushes a component past its budget fails CI until a
 dated decision raises it. The v1 budgets, for a Rust compiler over LLVM and its own SPIR-V writer, are the review's
@@ -1755,7 +1755,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 8k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 19 target bodies 1k; reducer and mutator 0.8k |
 | total, Rust and C++ | | 143.5k | |
-| Neovim plugin, R-402 | `editor/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
+| Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `./ci`, `xtask`, the checklist test and every other test stand outside the budget; the executor
@@ -1885,7 +1885,7 @@ signal, so screen readers and editors parse them. JSON output serves every other
 - A bug: read the trap's printed scope; set a probe on the running program, record the run, replay it.
 - A simulation: grant the core nothing so it is pure, substitute the simulated platform in a `test` build, run seeds.
 - A compiler bug: run the replay command from the internal error, reduce it, commit it under `tests/regressions/`.
-- Editing: point the editor at `nya lsp` and the tree-sitter grammar in `editor/tree-sitter-nya/`.
+- Editing: point the editor at `nya lsp` and the tree-sitter grammar in `editors/tree-sitter-nya/`.
 
 None are broken; there is no prior version.
 
@@ -1930,7 +1930,7 @@ so the tree holds one copy, whose names live in the never-moving chunks of Inter
 `notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
 cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 for `crates/nya_native`, and as a
 build-dependency of `crates/fuzz`, whose `build.rs` runs the pinned `tree-sitter generate` and compiles
-`editor/tree-sitter-nya/src/parser.c` for the parser differential; `getrandom` 0.4.4 for the `Entropy` trait, used only in
+`editors/tree-sitter-nya/src/parser.c` for the parser differential; `getrandom` 0.4.4 for the `Entropy` trait, used only in
 `sim.rs`; `object` 0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM;
 `rspirv` `0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out`
 for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; SDL_shadercross with the SPIRV-Cross it builds on, vendored in C
@@ -1942,7 +1942,7 @@ client over TLS, so cloning needs no system git or OpenSSL. `gix` takes `default
 faster of its two and the one it maintains first, at about 15 s of a cold build of `nya` and none after. Certificates
 come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of
 `crates/fuzz` behind its `tree_sitter` feature, for the parser differential, R-007, and `crates/fuzz`'s `build.rs` runs
-the pinned `tree-sitter generate` and compiles `editor/tree-sitter-nya/src/parser.c` through `cc`, its build-dependency;
+the pinned `tree-sitter generate` and compiles `editors/tree-sitter-nya/src/parser.c` through `cc`, its build-dependency;
 `nya-tests` reaches the grammar through `crates/fuzz`; week 2 confirms that it loads the `src/parser.c` the
 pinned 0.26.9 CLI generates, or the pin moves by a dated decision. `toml` 1.2.3, checked on crates.io 2026-12-22, is a
 dependency of `xtask` and a dev-dependency of `nya-tests` only, and the `sources` globs are matched by

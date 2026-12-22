@@ -182,7 +182,7 @@ engine/                     what of the port is not a std module
   seeds.nc                  gnyame's simulation seeds plus the generated ones the oracle compares
 games/
   gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
-editor/                     editor support
+editors/                    editor support
   tree-sitter-nya/          the grammar, R-007
   nvim/                     the Neovim plugin with all language support, loaded from the checkout, R-402
 vendor/                     the headers, stubs and libraries nya ships to every host, R-011, R-013, R-094
@@ -375,7 +375,7 @@ and the agent never reads the design repository. The bundle holds:
 
 - `docs/LANGUAGE_SPEC.md`, `docs/COMPILER_SPEC.md` and `docs/PROJECT_SPEC.md`, the only design documents.
 - `AGENTS.md`.
-- `editor/tree-sitter-nya/`: the prototype's `grammar.js`, `queries/highlights.scm` and `tree-sitter.json`, sources only. Week
+- `editors/tree-sitter-nya/`: the prototype's `grammar.js`, `queries/highlights.scm` and `tree-sitter.json`, sources only. Week
   2 brings the grammar to the first line and `;` everywhere, and it becomes the parser's differential oracle, R-007.
 - `examples/hello/main.nl`, opening with `scope main;` and printing through `io.print_line`, and `main.expected`,
   `hello, world` and a newline: the first golden program.
@@ -790,7 +790,7 @@ a week land in the order listed; no item needs anything of a later week.
   `tests/` and `benches/`, `autotests = false`. `rust-toolchain.toml` with channel `1.100.1`, `clippy`, `rustfmt` and
   `llvm-tools`; `rustfmt.toml` with `max_width = 120` and `use_small_heuristics = "Max"`; `clippy.toml` with the lists
   of Deterministic simulation with seeds and faults, unwrap allowed in tests; `.gitignore` with `target/`, `out/` and
-  `editor/nvim/parser/`, where `:Nya parser` writes `nya.so`. Done when a planted call of each listed method, type and
+  `editors/nvim/parser/`, where `:Nya parser` writes `nya.so`. Done when a planted call of each listed method, type and
   macro in `crates/frontend` fails clippy.
 - `./ci`, the gate of Development, from the first commit: a step whose files do not exist yet prints `ci: skip <step>`.
 - `TODO.md` with the header of `AGENTS.md`, P0's timebox 28 days from the first commit.
@@ -873,11 +873,11 @@ a week land in the order listed; no item needs anything of a later week.
   `parse` fuzz target, the `compile_frontend::parse` bench and the rest of R-378's list.
 - `scope name;` parsed as the required first line; a missing one is diagnostic `N0001`, the first golden of week 3's
   `tests/diagnostics/`.
-- `editor/tree-sitter-nya/`: the bundle's grammar brought to the first line, `;` everywhere, the lexical structure of R-122 and
+- `editors/tree-sitter-nya/`: the bundle's grammar brought to the first line, `;` everywhere, the lexical structure of R-122 and
   R-262, flat chains and `word {block}` forms, R-007, its highlight query moving to
-  `editor/nvim/queries/nya/highlights.scm`, R-402, and `tree-sitter.json`'s `highlights` follows it; `tree-sitter
+  `editors/nvim/queries/nya/highlights.scm`, R-402, and `tree-sitter.json`'s `highlights` follows it; `tree-sitter
   generate` with the pinned CLI writes `src/`, never committed and added to `.gitignore` as
-  `editor/tree-sitter-nya/src/`, built by `crates/fuzz`'s `build.rs` through `cc`, loaded
+  `editors/tree-sitter-nya/src/`, built by `crates/fuzz`'s `build.rs` through `cc`, loaded
   by the `tree-sitter` crate, whose 0.27.3 runtime is confirmed to load the generated `src/parser.c`, or the pin moves
   by a dated decision.
 - `crates/fuzz/src/generate.rs`: a seeded choice-sequence generator of valid programs over the subset.
@@ -1035,7 +1035,7 @@ checks below, frozen gate hashes, red on the parent in a worktree under `target/
 later phase's harness item; the temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks
 of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros only in
 `crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the `nya` binary under its
-size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over `editor/nvim/` from P4,
+size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over `editors/nvim/` from P4,
 R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics the plugin receives with
 `nya check -format json`'s for each file, R-402; and `cargo xtask fuzz-smoke`, every wrapper at once, one core each,
 30 s of wall in all, once `fuzz/` exists. A step whose files do not exist yet prints `ci: skip <step>`. Every failure is
@@ -3268,13 +3268,13 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-22, no quick hacks, by the designer: the compiler is built properly from its first commit; a stub faking a
   result, a special case beside a named mechanism, a placeholder for error handling, a disabled test or a raised
   budget fails review; what a phase does not reach is unreachable or a reported error. Development, `AGENTS.md`.
-- 2026-12-22, Neovim, by the designer: the toolchain repository ships `editor/nvim/`, one self-contained plugin with
+- 2026-12-22, Neovim, by the designer: the toolchain repository ships `editors/nvim/`, one self-contained plugin with
   all language support (filetype, the grammar and its queries, `nya lsp`, format on save, `:Nya` commands), loaded
   from the checkout while it is developed, tested headless; it lands at P4,
   once the language server and incremental checking stand, not earlier. Installing it on a machine goes through that
   machine's configuration. R-402.
-- 2026-12-22, editor layout, by the designer: editor support lives under one `editor/`, the grammar in
-  `editor/tree-sitter-nya/` and the Neovim plugin in `editor/nvim/`; `CLAUDE.md` is dropped, `AGENTS.md` being read
+- 2026-12-22, editor layout, by the designer: editor support lives under one `editors/`, the grammar in
+  `editors/tree-sitter-nya/` and the Neovim plugin in `editors/nvim/`; `CLAUDE.md` is dropped, `AGENTS.md` being read
   directly; the root holds `LICENSE`, MIT, and `README.md`, which only the designer writes; the trunk gets its remote `origin` and each
   landed change is pushed. File system structure, Development, R-007, R-402.
 - 2026-12-22, mini-d, the core and std built: a second prototype, about 10 400 lines of Rust and 280 of `std`, built
@@ -3364,7 +3364,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   computed one a call, R-277, R-392. `meta.require` and `from_residual` have signatures, R-034, R-035, R-082; arena
   creation, `text.from_utf8`, `text.from_c`, `meta.values`, `duration.seconds`, `context.profiler.spans` and
   `xml.tags` are typed, R-037, R-107, R-134, R-188, R-195, R-372. The highlight query has one home,
-  `editor/nvim/queries/nya/`, R-007, R-402. The overview renames its copy of `Option` and `Result` and marks the
+  `editors/nvim/queries/nya/`, R-007, R-402. The overview renames its copy of `Option` and `Result` and marks the
   engine modules it sketches.
 - 2026-12-22, the final review, round 2: compiler and project, the designer taking the reviewers' recommendations:
   `round2-start.md` and `round2-build.md` of `notes/2026-12-22-final-review/` applied to COMPILER_SPEC, PROJECT_SPEC and
@@ -3377,8 +3377,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   the context pointer first, and code generation's fuzz target is `check`, whose property adds LLVM's verifier. Week 1's
   fuzz row names `src/fuzz.rs` and its bench. `xtask/` is exempt from the clippy lists by its own `clippy.toml` and each
   `build.rs` by `#![allow]`; `current_exe`, `current_dir` and `temp_dir` go through `Environment`. `hashbrown` moves to
-  0.17.2, the copy `salsa` and `naga` take, and `toml` to 1.2.3. `editor/nvim/test/` counts no lines, a `build.rs`
-  counts in its crate's row, and `editor/nvim/parser/` is ignored. `neovim` joins `[tools]` at P4. Language items:
+  0.17.2, the copy `salsa` and `naga` take, and `toml` to 1.2.3. `editors/nvim/test/` counts no lines, a `build.rs`
+  counts in its crate's row, and `editors/nvim/parser/` is ignored. `neovim` joins `[tools]` at P4. Language items:
   `char` joins, native "no", and `literal.Error` and `meta.Edit` are `meta` types and `cpu.cycles` a target feature
   intrinsic. Rejected: gate tests reviewed uncommitted until their implementation (they live outside the history across
   sessions), keeping `toml` 0.8.23 (two majors behind for no reason), a `count_ones` opcode (`std` code until a
@@ -3512,3 +3512,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   holding a function ambiguous between calling it and returning it, which R-218's bare steps and passing `Shape.circle`
   as a function rely on).
 
+- 2026-12-22, editor directory, by the designer: the editor support directory is `editors/`, renamed from `editor/`,
+  so `editors/tree-sitter-nya/` and `editors/nvim/`; every path in the three specs follows it. `std/editor`, the
+  ported nyangine editor, keeps its name.

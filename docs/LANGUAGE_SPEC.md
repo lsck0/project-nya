@@ -4485,23 +4485,23 @@ const main := fn() {
       are highlighted by the language server's semantic tokens, never by the grammar (glyphs prototype:
       `tree-sitter-nya/grammar.js`).
 - [ ] **R-402** Neovim gets all of nya's language support from one plugin kept in the toolchain repository,
-      `editor/nvim/`, with no other plugin required, on Neovim 0.13, the version PROJECT_SPEC's `[tools]` pins: the
+      `editors/nvim/`, with no other plugin required, on Neovim 0.13, the version PROJECT_SPEC's `[tools]` pins: the
       `nya` filetype for `.nl`, `.ni` and `.nc`, overriding Neovim's own mapping of those extensions through
-      `vim.filetype.add`; the R-007 grammar from the repository's own `editor/tree-sitter-nya/`, which `:Nya parser` builds
-      with the pinned `tree-sitter generate` and `tree-sitter build` into `editor/nvim/parser/nya.so`, since
-      `editor/tree-sitter-nya/src/` is never committed, and registers as the `nya` parser with `vim.treesitter.language.add`,
+      `vim.filetype.add`; the R-007 grammar from the repository's own `editors/tree-sitter-nya/`, which `:Nya parser` builds
+      with the pinned `tree-sitter generate` and `tree-sitter build` into `editors/nvim/parser/nya.so`, since
+      `editors/tree-sitter-nya/src/` is never committed, and registers as the `nya` parser with `vim.treesitter.language.add`,
       offered when the library is missing or older than `grammar.js`; highlight, injection and fold queries, which core
       Neovim uses, the plugin setting `foldexpr` to `v:lua.vim.treesitter.foldexpr()` for `nya` buffers, the injections
       reaching f-string holes, `asm` and prefixed literals, whose language, `sql`, `html` or `re`, comes from a static
       list of names, each injection showing only where that parser is installed, since the grammar reads no imports; a
-      text object query, which the plugin's own text objects read, all four in `editor/nvim/queries/nya/`, the one
-      copy: `editor/tree-sitter-nya/tree-sitter.json` points its `highlights` at `../nvim/queries/nya/highlights.scm`,
-      and `editor/tree-sitter-nya/queries/` is removed in week 2, with no indent or locals query, indentation being
+      text object query, which the plugin's own text objects read, all four in `editors/nvim/queries/nya/`, the one
+      copy: `editors/tree-sitter-nya/tree-sitter.json` points its `highlights` at `../nvim/queries/nya/highlights.scm`,
+      and `editors/tree-sitter-nya/queries/` is removed in week 2, with no indent or locals query, indentation being
       `nya format`'s; `nya lsp` started through `vim.lsp.config`, semantic tokens on; format on save as the server's
       `textDocument/formatting`, never a second run of the CLI; and commands over the `nya` CLI, `:Nya build`, `run`,
       `test`, `check` and `watch`, which run with `-format json`, R-336, and fill the quickfix list from its
       `diagnostic` events, `:Nya watch` running as a job that replaces the list at each `watch` event. It loads from a
-      checkout, `nvim --cmd "set rtp^=editor/nvim"` or a plugin manager's local directory, so it is developed against
+      checkout, `nvim --cmd "set rtp^=editors/nvim"` or a plugin manager's local directory, so it is developed against
       the compiler it ships with before any machine installs it. A headless test, `nvim --headless`, opens every file
       under `examples/` and `std/`, finds no error node, and the diagnostics it receives equal
       `nya check -format json`'s for that file. Installing it on a machine is that machine's configuration, never the
