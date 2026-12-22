@@ -47,6 +47,33 @@ impl CodegenOptions {
     pub fn release() -> Self {
         harness::not_supported("P3")
     }
+    /// The host's target for a debug or dev build run through ORC under `nya run` and `nya watch`: every call goes
+    /// through `__nya_call_table` at the slot `slots` gives its callee's stable symbol, never to an address, R-019.
+    pub fn orc(_slots: Arc<CallSlots>) -> Self {
+        harness::not_supported("P4")
+    }
+}
+
+/// The call table's slots by stable symbol, R-025, the map `out/cache/symbols.index` holds: append-only, so a symbol
+/// keeps its slot across recompiles and a reloaded image calls through the same slots, R-019.
+pub struct CallSlots {}
+
+impl CallSlots {
+    pub fn new() -> Self {
+        harness::not_supported("P4")
+    }
+
+    /// The slot of `symbol`, a new one appended after the last when the map lacks it. Shared: codegen holds the map in
+    /// an `Arc` and appends the slots of the symbols it meets, so the map locks inside.
+    pub fn slot(&self, _symbol: &[u8]) -> u32 {
+        harness::not_supported("P4")
+    }
+}
+
+impl Default for CallSlots {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// One module's object.
@@ -190,6 +217,48 @@ pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result
     let ordered = Arc::new(OrderedModule::new(module.clone())?);
     let end = ordered.order.len() as u32;
     part_generate(&ModulePart { module: ordered, name: module.name.clone(), start: 0, end }, options)
+}
+
+/// LLVM's ORC JIT inside the compiler's own process, R-069: the native path of R-274's macros and of R-345's tier-up,
+/// one `TargetMachine` per worker thread and no compile threads of its own. Each added module is one ORC module.
+pub struct Jit {
+    _session: (),
+}
+
+impl Jit {
+    /// An LLJIT on `options`' target, which must be the host's.
+    pub fn new(_options: &CodegenOptions) -> Result<Self, CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// Compiles `module` as one ORC module and links it into the compiler's process; its functions are callable once
+    /// this returns.
+    pub fn module_add(&mut self, _module: Arc<Module>) -> Result<(), CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// Calls the added function of `symbol`, whose parameters and result are integer scalars, with `arguments` as
+    /// their bits and the JIT's own context pointer first, R-315, and returns the result's bits, sign- or
+    /// zero-extended to 64 by its class.
+    pub fn call(&self, _symbol: &[u8], _arguments: &[u64]) -> Result<u64, CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// The address of the added function of `symbol`'s code in the compiler's process.
+    pub fn symbol_address(&self, _symbol: &[u8]) -> Result<u64, CodegenError> {
+        harness::not_supported("P4")
+    }
+
+    /// The address range the JIT reserved at its start, R-069: every module's code and the call table of R-019 lie in
+    /// it.
+    pub fn reserved(&self) -> std::ops::Range<u64> {
+        harness::not_supported("P4")
+    }
+
+    /// The addresses of the call table of R-019, one slot per added function, inside `reserved`.
+    pub fn call_table(&self) -> std::ops::Range<u64> {
+        harness::not_supported("P4")
+    }
 }
 
 fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Object, CodegenError> {

@@ -14,10 +14,15 @@ tests = [
 ]
 
 [R-002]
-tests = [{ test = "tests/cli/commands.rs::r002_run_builds_ahead_of_time_and_runs_the_executable", phase = "P1a" }]
+tests = [
+    { test = "tests/cli/commands.rs::r002_run_builds_ahead_of_time_and_runs_the_executable", phase = "P1a" },
+    { test = "tests/backend/codegen_llvm.rs::r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches", phase = "P4" },
+]
 
 [R-003]
 tests = [
+    { test = "tests/determinism.rs::r003_salsa_bookkeeping_stays_under_15_percent_of_check_time_on_the_real_checker", phase = "P4" },
+    { test = "tests/simulation/main.rs::r003_language_server_session_under_file_parse_eviction_equals_a_fresh_database", phase = "P4" },
     { test = "tests/checklist.rs::r003_structure_finds_salsa_macros_only_in_database_rs", phase = "P2" },
     { test = "tests/checklist.rs::r003_structure_finds_every_interned_kind_declared_immortal", phase = "P2" },
     { test = "tests/checklist.rs::r003_structure_finds_lru_only_on_file_parse", phase = "P2" },
@@ -76,6 +81,12 @@ tests = [
     { test = "tests/frontend/check.rs::r014_frontend_over_a_million_generated_lines_under_one_second_on_one_core", phase = "P2" },
     { test = "tests/checklist.rs::r014_frontend_stages_held_to_instruction_counts", phase = "P2" },
     { test = "tests/checklist.rs::r014_body_check_held_to_its_instruction_count", phase = "P2" },
+    { test = "tests/backend/codegen_llvm.rs::r014_run_in_debug_and_dev_generates_only_the_functions_that_run", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r014_watch_in_debug_and_dev_generates_only_the_functions_that_run_beside_the_program", phase = "P4" },
+    { test = "tests/determinism.rs::r014_cold_debug_build_of_1m_lines_on_8_cores_under_6_s", phase = "P4" },
+    { test = "tests/determinism.rs::r014_warm_build_of_1m_lines_from_the_cache_under_1_s", phase = "P4" },
+    { test = "tests/determinism.rs::r014_stage_and_memory_budgets_hold_on_the_cold_build_of_1m_lines", phase = "P4" },
+    { test = "tests/determinism.rs::r014_check_with_compile_time_code_of_1m_lines_on_1_core_reported_against_its_target", phase = "P4" },
 ]
 
 [R-015]
@@ -84,6 +95,73 @@ tests = [
     { test = "tests/determinism.rs::r015_parallel_build_byte_identical_across_threads_and_schedules", phase = "P1a" },
     { test = "tests/determinism.rs::r015_body_checks_run_in_parallel_with_one_output_at_each_thread_count", phase = "P2" },
     { test = "tests/simulation/main.rs::r015_body_checks_give_one_output_under_100_schedule_seeds", phase = "P2" },
+    { test = "tests/simulation/main.rs::r015_only_the_link_waits_on_the_whole_program", phase = "P4" },
+    { test = "tests/frontend/schedule.rs::r015_scheduler_gives_one_output_and_asks_one_set_over_100_schedule_seeds_at_1_and_8_threads", phase = "P4" },
+    { test = "tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed", phase = "P4" },
+]
+
+[R-016]
+tests = [
+    { test = "tests/backend/hot.rs::r016_body_edit_under_watch_checks_and_generates_one_function", phase = "P4" },
+    { test = "tests/backend/hot.rs::r016_body_edit_patches_through_the_call_table_and_rewrites_the_executable_afterwards", phase = "P4" },
+    { test = "tests/backend/hot.rs::r016_default_argument_edit_rechecks_its_callers", phase = "P4" },
+    { test = "tests/backend/hot.rs::r016_inline_marked_function_edit_under_watch_regenerates_its_inliners", phase = "P5" },
+    { test = "tests/backend/hot.rs::r016_constant_edit_regenerates_the_functions_that_folded_it", phase = "P4" },
+    { test = "tests/backend/hot.rs::r016_hot_reload_bench_reports_save_to_pending_rebuild_and_swap", phase = "P4" },
+    { test = "tests/frontend/cache.rs::r016_dev_build_edit_to_inlined_callee_regenerates_its_inliners", phase = "P4" },
+    { test = "tests/frontend/schedule.rs::r016_scheduler_asks_only_the_edited_files_declarations_on_a_body_edit", phase = "P4" },
+    { test = "tests/frontend/schedule.rs::r016_scheduler_asks_a_changed_summarys_dependants_and_no_other_file", phase = "P4" },
+    { test = "tests/harness/sim.rs::r016_watcher_folds_each_save_into_one_change_and_watches_on", phase = "P4" },
+    { test = "tests/harness/sim.rs::r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached", phase = "P4" },
+    { test = "tests/backend/hot.rs::r016_watch_body_edit_patches_one_function_and_the_program_runs_it", phase = "P4" },
+    { test = "tests/backend/hot.rs::r016_hot_reload_bench_reports_rebuild_save_to_pending_and_pending_to_swap", phase = "P4" },
+]
+
+[R-017]
+tests = [
+    { test = "tests/frontend/cache.rs::r017_fresh_process_regenerates_no_unchanged_function", phase = "P4" },
+    { test = "tests/frontend/cache.rs::r017_file_module_regenerated_only_when_one_of_its_function_hashes_changes", phase = "P4" },
+    { test = "tests/frontend/cache.rs::r017_key_holds_the_mode_and_its_optimization_level", phase = "P4" },
+    { test = "tests/frontend/cache.rs::r017_key_holds_the_instrumentation", phase = "P7" },
+    { test = "tests/frontend/cache.rs::r017_key_holds_the_target", phase = "P8" },
+    { test = "tests/frontend/cache.rs::r017_compile_time_results_keyed_by_arguments_and_inputs", phase = "P4" },
+    { test = "tests/frontend/cache.rs::r017_cached_constant_charges_its_recorded_steps_and_bytes", phase = "P4" },
+    { test = "tests/frontend/cache.rs::r017_embedded_file_hashed_at_first_read_and_change_warns_stale", phase = "P5" },
+]
+
+[R-018]
+tests = [
+    { test = "tests/simulation/hot.rs::r018_body_edit_patches_only_that_function_with_its_file_and_line", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_short_lines_name_each_patched_symbol_with_its_file_and_line", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_human_lines_name_each_patched_symbol_with_its_file_and_line", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_run_never_patches", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_query_against_the_watched_program_says_running_and_source_while_rejected", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_constant_edit_patches_the_constant", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_changed_signature_patches_the_function_and_every_caller_in_one_revision", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_edit_to_another_project_file_patches_its_function_with_that_file_and_line", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_live_old_caller_frame_refuses_the_signature_revision_naming_the_caller", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_failed_compile_patches_nothing_and_prints_the_diagnostics", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_rejected_revision_marks_every_line_with_running_and_source", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_deleted_function_slot_traps_with_kind_hole_naming_symbol_and_revision", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_old_revision_constant_data_stays_mapped_for_the_session", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r018_pending_patches_coalesce_and_only_the_newest_applies_at_the_safe_point", phase = "P4" },
+    { test = "tests/simulation/main.rs::r018_hot_reload_simulation_gives_one_event_sequence_per_seed", phase = "P4" },
+    { test = "tests/simulation/main.rs::r018_simulated_agent_loss_keeps_old_code_and_watch_reconnects", phase = "P4" },
+]
+
+[R-019]
+tests = [
+    { test = "tests/simulation/hot.rs::r019_held_names_the_thread_missing_its_safe_point_after_one_second", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r019_orc_calls_go_through_slots_and_ahead_of_time_calls_directly", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r019_function_value_in_a_constant_is_its_slot_under_orc_and_its_address_ahead_of_time", phase = "P4" },
+    { test = "tests/cli/commands.rs::r019_watch_patches_calls_and_stored_function_values_at_once_at_a_safe_point", phase = "P4" },
+    { test = "tests/cli/commands.rs::r019_only_watch_patches_run_never_does", phase = "P4" },
+    { test = "tests/cli/commands.rs::r019_patch_waits_for_the_next_safe_point_and_a_held_one_is_named", phase = "P4" },
+    { test = "tests/cli/commands.rs::r019_code_a_frame_still_runs_stays_mapped_until_it_returns", phase = "P4" },
+    { test = "tests/simulation/main.rs::r019_simulated_patch_waits_for_every_thread_and_names_a_held_one_after_one_second", phase = "P4" },
+    { test = "tests/frontend/std_sources.rs::r019_std_hot_declares_the_safe_point_slot_swap_and_token_check_in_nya", phase = "P4" },
+    { test = "tests/backend/hot.rs::r019_function_value_stored_in_data_follows_the_slot_swap", phase = "P4" },
+    { test = "tests/simulation/main.rs::r019_simulated_thread_without_safe_point_holds_the_patch_and_watch_names_it_after_one_second", phase = "P4" },
 ]
 
 [R-021]
@@ -258,7 +336,15 @@ tests = [
 ]
 
 [R-069]
-tests = [{ test = "tests/backend/codegen_llvm.rs::r069_release_inlines_range_next_and_emits_it_linkonce_odr", phase = "P3" }]
+tests = [
+    { test = "tests/backend/codegen_llvm.rs::r069_run_first_call_compiles_the_called_files_functions_in_one_module", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r069_debug_and_dev_cache_each_files_module_and_regenerate_only_an_edited_file", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r069_orc_generates_on_the_executors_threads_with_no_fastisel_fallback", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r069_orc_reuses_its_workers_target_machine_across_compilations", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r069_orc_runs_a_module_in_the_compilers_own_process", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r069_orc_places_jit_code_and_the_call_table_in_its_reserved_range", phase = "P4" },
+    { test = "tests/backend/codegen_llvm.rs::r069_release_inlines_range_next_and_emits_it_linkonce_odr", phase = "P3" },
+]
 
 [R-070]
 tests = [
@@ -957,6 +1043,11 @@ tests = [
     { test = "tests/cli/queries.rs::r340_query_symbols_lists_stable_symbols_matching_a_pattern", phase = "P2" },
 ]
 
+[R-345]
+tests = [
+    { test = "tests/frontend/interpret.rs::r345_hot_compile_time_function_tiers_up_to_orc_and_gives_the_interpreters_result", phase = "P4" },
+]
+
 [R-346]
 tests = [
     { test = "tests/fuzz/model.rs::r346_model_c_twin_and_build_agree_on_10k_first_light_seeds", phase = "P1a" },
@@ -994,6 +1085,22 @@ tests = [
     { test = "tests/lsp/language_server.rs::r351_query_attaches_to_a_running_servers_owner_only_database", phase = "P2" },
     { test = "tests/lsp/language_server.rs::r351_query_attaches_in_seeded_simulated_sessions", phase = "P2" },
     { test = "tests/cli/queries.rs::r351_query_without_a_server_runs_cold_and_says_so", phase = "P2" },
+]
+
+[R-352]
+tests = [
+    { test = "tests/simulation/hot.rs::r352_every_save_starts_a_numbered_revision_and_the_session_keeps_running_and_source", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r352_events_carry_the_patched_symbols_with_file_and_line_and_the_milliseconds_waited", phase = "P4" },
+    { test = "tests/simulation/hot.rs::r352_crash_report_and_its_frames_carry_their_revisions", phase = "P10" },
+    { test = "tests/simulation/hot.rs::r352_nya_crash_reads_the_debug_info_of_the_revision_that_trapped", phase = "P10" },
+]
+
+[R-353]
+tests = [
+    { test = "tests/cli/commands.rs::r353_agent_and_database_sockets_owner_only_and_tokenless_connections_closed_and_logged", phase = "P4" },
+    { test = "tests/simulation/main.rs::r353_simulated_agent_link_injects_tokenless_connections_closed_and_logged", phase = "P4" },
+    { test = "tests/backend/hot.rs::r353_agent_closes_a_connection_without_the_token_and_takes_the_next_patch", phase = "P4" },
+    { test = "tests/simulation/main.rs::r353_simulated_connection_without_token_is_closed_and_logged", phase = "P4" },
 ]
 
 [R-378]
@@ -1045,4 +1152,24 @@ tests = [
     { test = "tests/frontend/lang.rs::r401_option_item_is_checked_against_its_row_and_missing_where_first_needed", phase = "P1b" },
     { test = "tests/frontend/lang.rs::r401_slice_item_is_checked_against_its_row", phase = "P1b" },
     { test = "tests/frontend/lang.rs::r401_literal_struct_item_is_checked_against_its_row_and_missing_where_first_needed", phase = "P1b" },
+]
+
+[R-402]
+tests = [
+    { test = "tests/editors.rs::r402_filetype_nya_for_nl_ni_nc_over_neovims_mapping", phase = "P4" },
+    { test = "tests/editors.rs::r402_format_on_save_is_the_servers_formatting", phase = "P4" },
+    { test = "tests/editors.rs::r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check", phase = "P4" },
+    { test = "tests/editors.rs::r402_injections_reach_holes_asm_and_literals_only_where_installed", phase = "P4" },
+    { test = "tests/editors.rs::r402_lsp_started_through_vim_lsp_config_with_semantic_tokens", phase = "P4" },
+    { test = "tests/editors.rs::r402_neovim_0_13_is_the_tools_pin_and_on_path", phase = "P4" },
+    { test = "tests/editors.rs::r402_nya_build_fills_quickfix_from_diagnostic_events", phase = "P4" },
+    { test = "tests/editors.rs::r402_nya_check_fills_quickfix_from_diagnostic_events", phase = "P4" },
+    { test = "tests/editors.rs::r402_nya_parser_builds_and_registers_the_repository_grammar", phase = "P4" },
+    { test = "tests/editors.rs::r402_nya_parser_offered_when_the_library_is_missing_or_older_than_the_grammar", phase = "P4" },
+    { test = "tests/editors.rs::r402_nya_run_fills_quickfix_from_diagnostic_events", phase = "P4" },
+    { test = "tests/editors.rs::r402_nya_test_fills_quickfix_from_diagnostic_events", phase = "P4" },
+    { test = "tests/editors.rs::r402_nya_watch_replaces_quickfix_at_each_watch_event", phase = "P4" },
+    { test = "tests/editors.rs::r402_queries_one_copy_in_the_plugin_and_used_by_core", phase = "P4" },
+    { test = "tests/editors.rs::r402_text_object_af_is_a_function_in_visual_and_operator_pending_mode", phase = "P4" },
+    { test = "tests/editors.rs::r402_text_object_if_is_a_body_in_visual_and_operator_pending_mode", phase = "P4" },
 ]

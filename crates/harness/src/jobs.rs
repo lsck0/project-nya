@@ -577,6 +577,38 @@ fn watched_runner<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: u
     shared.done.store(true, Ordering::Release);
 }
 
+// --------------------------------------------------------------------------------------------------------- shuttle
+
+/// A scenario `shuttle_explore` runs once per schedule against the executor it builds.
+#[cfg(shuttle)]
+pub type ShuttleScenario = Arc<dyn Fn(&dyn Executor) + Send + Sync>;
+
+/// The first schedule of a `shuttle_explore` whose scenario panicked: shuttle's `check_random_with_seed` seed, which
+/// replays it, the schedule's index and the panic's message.
+#[cfg(shuttle)]
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShuttleFailure {
+    pub seed: u64,
+    pub schedule: u32,
+    pub message: String,
+}
+
+/// Runs `scenario` against a `ThreadExecutor` of `threads` workers built on the `sync` facade's `shuttle` mapping,
+/// its deques a `Mutex<VecDeque>`, under shuttle's random scheduler for `schedules` schedules, so the worker loop and
+/// the pending counter run under real interleavings, COMPILER_SPEC, Deterministic simulation with seeds and faults.
+/// Schedule 0 runs from `seed` itself and schedule `n` from the `n`-th seed drawn from it, so a failure's seed passed
+/// back with one schedule replays that failure as schedule 0. Returns the schedules run, or the first that failed.
+/// The facade maps to shuttle only under `--cfg shuttle`, so this exists only there.
+#[cfg(shuttle)]
+pub fn shuttle_explore(
+    _seed: Seed,
+    _schedules: u32,
+    _threads: usize,
+    _scenario: ShuttleScenario,
+) -> Result<u32, ShuttleFailure> {
+    crate::not_supported("P4")
+}
+
 // ------------------------------------------------------------------------------------------------------------- map
 
 /// One item's result, written by its job.

@@ -4,19 +4,27 @@
 //! convention every nya function shares, the FastISel-shaped lowering of `debug` and the `*mut T` to `*T` narrowing
 //! that emits nothing, read from the program's output, the `llvm` dump's IR and target machine, and the trace's
 //! counters; `yield` is an opaque call at every level, R-350, an ordinary call is `notail` and a `tail_call`
-//! `musttail`, R-390, and `release` inlines small `std` instances emitted `linkonce_odr`, R-069.
+//! `musttail`, R-390, and `release` inlines small `std` instances emitted `linkonce_odr`, R-069. P4's gate: `nya run`
+//! in `debug` and `dev` compiles through ORC only the files its calls reach, a file whole at its first call, ahead of
+//! time builds regenerate only an edited file's module, and ORC runs a module inside the compiler's own process, R-002,
+//! R-069; `nya run` and `nya watch` in `debug` and `dev` generate only what runs, every other build, a cross-target one
+//! included, every function, R-014.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, Object, modules_generate};
+use backend::codegen_llvm::{
+    CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, module_generate, modules_generate,
+};
 use backend::ir::opcode::Opcode;
 use backend::ir::{
     Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
 };
-use harness::jobs::{SimulatedExecutor, ThreadExecutor};
-use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
+use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
+use harness::sim::{Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, files_remove, seeded_run};
+use harness::trace::chrome_counter_total;
 
 use fuzz::generate_ir::{hello_module, module_random, string_constant, string_layout};
 
@@ -330,6 +338,693 @@ fn invalid_ir_is_an_internal_error_naming_the_function() {
             assert!(error.to_string().contains("terminator"), "{error}");
         }
         other => panic!("invalid IR generated: {other:?}"),
+    }
+}
+
+// ------------------------------------------------------------------------------- lazy and ahead of time, R-014
+
+const LAZY_DIRECTORY: &str = "target/backend_tests/r014_lazy";
+/// The public functions of the `Unused` program that nothing calls.
+const LAZY_UNUSED_COUNT: u64 = 3;
+const LAZY_OUTPUT: &str = "used\n";
+/// What a watched program prints: `LAZY_OUTPUT`, then, once its `poll` is patched to return 1, `patched`. A restart
+/// instead of a patch would print `LAZY_OUTPUT` twice.
+const WATCHED_OUTPUT: &str = "used\npatched\n";
+/// How long the editor of a watch session waits for the program's first line, in nanoseconds of the real clock.
+const WATCH_START_WAIT_NS: u64 = 120_000_000_000;
+const FUNCTIONS_COUNTER: &str = "codegen.functions";
+const LAZY_PROGRAMS: [LazyProgram; 3] = [LazyProgram::Base, LazyProgram::Unused, LazyProgram::Guarded];
+
+/// The three programs a lazy run is compared over. Each `main` calls `used`, which prints `LAZY_OUTPUT`, and holds a
+/// branch its run never takes, since `write` to standard output returns 5.
+#[derive(Clone, Copy, Debug)]
+enum LazyProgram {
+    /// The branch calls nothing.
+    Base,
+    /// `Base` and `LAZY_UNUSED_COUNT` public functions that nothing calls.
+    Unused,
+    /// The branch calls `never`, a function only that branch reaches, so a build that generates what the program can
+    /// reach generates it, and one that generates a function at its first call does not.
+    Guarded,
+}
+
+/// The source of `program`. With `watched`, `main` then polls `poll`, which returns `watched`, at a safe point until
+/// it returns other than 0, and prints `patched`, so the program keeps running beside `nya watch` until an edit of
+/// `poll` is patched into it.
+fn lazy_program(program: LazyProgram, watched: Option<u8>) -> Vec<u8> {
+    let mut source = String::from("scope main;\n\n");
+    if watched.is_some() {
+        source.push_str("const hot := scope \"std/hot\";\n\n");
+    }
+    source.push_str(
+        "@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\npub const used := fn() -> s64 {\n    return write(1, \"used\\n\", 5);\n};\n",
+    );
+    let unused = if matches!(program, LazyProgram::Unused) { LAZY_UNUSED_COUNT } else { 0 };
+    for index in 0..unused {
+        source.push_str(&format!(
+            "\npub const unused_{index} := fn() {{\n    let written := write(1, \"unused {index}\\n\", 9);\n}};\n"
+        ));
+    }
+    let branch = match program {
+        LazyProgram::Base | LazyProgram::Unused => "",
+        LazyProgram::Guarded => {
+            source.push_str("\nconst never := fn() {\n    let written := write(1, \"never\\n\", 6);\n};\n");
+            "\n        never();"
+        }
+    };
+    let poll = match watched {
+        None => String::new(),
+        Some(phase) => {
+            source.push_str(&format!("\nconst poll := fn() -> u8 {{\n    return {phase};\n}};\n"));
+            String::from(
+                "\n    hot.safe_point();\n    let mut current := poll();\n    while current == 0 limit iterations 1000000000 {\n        hot.safe_point();\n        current = poll();\n    }\n    let patched := write(1, \"patched\\n\", 8);",
+            )
+        }
+    };
+    source.push_str(&format!(
+        "\nconst main := fn() {{\n    let written := used();\n    if written < 0 {{\n        let failed := written;{branch}\n    }}{poll}\n}};\n"
+    ));
+    source.into_bytes()
+}
+
+/// What one `nya <command>` of a lazy program gave, from an empty `out/`.
+struct LazyRun {
+    code: u8,
+    /// The program's standard output, its `output` events' texts joined in order.
+    output: String,
+    /// Every line `nya` wrote to the console, its diagnostics among them.
+    console: String,
+    functions_generated: u64,
+}
+
+/// The program's standard output so far, however its writes were split into `output` events.
+fn program_output(console: &SimulatedConsole) -> String {
+    String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "output")
+        .filter_map(|event| event["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// `nya <command>` of `program` under `-mode <mode>`, on `target` or the host. Under `nya watch` a second job saves the
+/// edit of `poll` from 0 to 1 once the program printed `LAZY_OUTPUT`.
+fn lazy_run(command: &str, mode: &str, target: Option<&str>, program: LazyProgram) -> LazyRun {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let name = format!("{command}_{mode}_{}_{program:?}", target.unwrap_or("host"));
+    let directory = Path::new(LAZY_DIRECTORY).join(name);
+    files_remove(platform.files.as_ref(), &directory).expect("the last run's files are removed");
+    let source = directory.join("main.nl");
+    let watched = command == "watch";
+    platform.files.write(&source, &lazy_program(program, watched.then_some(0))).expect("the program writes");
+    let trace_path = directory.join("trace.json");
+    let mut words: Vec<String> = [
+        command,
+        &source.to_string_lossy(),
+        "-mode",
+        mode,
+        "-format",
+        "json",
+        "-compiler_trace",
+        &trace_path.to_string_lossy(),
+    ]
+    .map(str::to_owned)
+    .into();
+    if let Some(target) = target {
+        words.extend(["-target".to_owned(), target.to_owned()]);
+    }
+    let finished = Arc::new(AtomicBool::new(false));
+    let code: Arc<Mutex<Option<u8>>> = Arc::default();
+    let (job_platform, job_console, job_finished, job_code) =
+        (platform.clone(), console.clone(), finished.clone(), code.clone());
+    ThreadExecutor::new(2).run(Box::new(move |spawner: &Spawner| {
+        if watched {
+            let (editor_platform, editor_finished) = (job_platform.clone(), job_finished.clone());
+            spawner.spawn(Box::new(move |_: &Spawner| {
+                let started_ns = editor_platform.clock.now_ns();
+                while !editor_finished.load(Ordering::Acquire)
+                    && editor_platform.clock.now_ns().saturating_sub(started_ns) < WATCH_START_WAIT_NS
+                {
+                    if program_output(&job_console).starts_with(LAZY_OUTPUT) {
+                        let edited = lazy_program(program, Some(1));
+                        editor_platform.files.write(&source, &edited).expect("the edit is saved");
+                        return;
+                    }
+                    std::hint::spin_loop();
+                }
+            }));
+        }
+        let exit = cli::run(&words, &job_platform);
+        *job_code.lock().unwrap_or_else(PoisonError::into_inner) = Some(exit);
+        job_finished.store(true, Ordering::Release);
+    }));
+    let code = code.lock().unwrap_or_else(PoisonError::into_inner).expect("the command ran");
+    let trace = platform.files.read(&trace_path).expect("the trace is written");
+    let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    let functions_generated = chrome_counter_total(&trace, FUNCTIONS_COUNTER)
+        .unwrap_or_else(|| panic!("nya {command} -mode {mode} counted no generated function"));
+    let console_text = String::from_utf8_lossy(&console.output()).into_owned();
+    LazyRun { code, output: program_output(&console), console: console_text, functions_generated }
+}
+
+/// The three programs' runs under one command, each checked for exit code 0 and `output` when `output` is given.
+fn lazy_runs(command: &str, mode: &str, target: Option<&str>, output: Option<&str>) -> [LazyRun; 3] {
+    LAZY_PROGRAMS.map(|program| {
+        let run = lazy_run(command, mode, target, program);
+        if let Some(output) = output {
+            assert_eq!((run.code, run.output.as_str()), (0, output), "nya {command} -mode {mode} of {program:?}");
+        }
+        run
+    })
+}
+
+/// Lazy runs: the three programs generate the same functions, and some.
+fn lazy_runs_generate_only_what_runs(runs: &[LazyRun; 3], what: &str) {
+    let [base, unused, guarded] = runs;
+    assert!(base.functions_generated > 0, "{what} generated no function");
+    assert_eq!(
+        (unused.functions_generated, guarded.functions_generated),
+        (base.functions_generated, base.functions_generated),
+        "{what} generated functions that never run"
+    );
+}
+
+/// Ahead of time builds: each function nothing calls and the function only an untaken branch calls is generated.
+fn ahead_of_time_generates_every_function(runs: &[LazyRun; 3], what: &str) {
+    let [base, unused, guarded] = runs;
+    assert_eq!(
+        (unused.functions_generated, guarded.functions_generated),
+        (base.functions_generated + LAZY_UNUSED_COUNT, base.functions_generated + 1),
+        "{what} left a function ungenerated"
+    );
+}
+
+/// The link of a target other than the host is R-012's at P8, so until then a cross-target build generates its
+/// objects and exits 2 with `not supported yet: P8`, Failure modes in `COMPILER_SPEC.md`, and from P8 it links and
+/// exits 0.
+const CROSS_LINK_PHASE: &str = "not supported yet: P8";
+
+/// The cross-target build reached the link: it exited 0, or 2 naming the phase its link lands in.
+fn cross_build_reached_the_link(runs: &[LazyRun; 3], what: &str) {
+    for run in runs {
+        match run.code {
+            0 => {}
+            2 => assert!(
+                run.console.contains(CROSS_LINK_PHASE),
+                "{what} exited 2 without {CROSS_LINK_PHASE}: {}",
+                run.console
+            ),
+            other => panic!("{what} exited {other}: {}", run.console),
+        }
+    }
+}
+
+/// Under `nya run` on the host in `debug` and `dev`, code generation is lazy: a function is generated at its first
+/// call, while the program runs, so the compiler is beside it, and a cold start generates only what runs: functions
+/// nothing calls and a function only an untaken branch calls add nothing. Every other build generates every function
+/// ahead of time: `nya build` in `debug` and `dev`, `nya run` in `release`, and a cross-target `nya build`, to a 64-bit
+/// Linux of the other architecture, in every mode, generate each of them, the control that shows each program has the
+/// functions the lazy runs leave out. The lazy half comes first, so the test passes only once `nya run` is lazy.
+#[test]
+fn r014_run_in_debug_and_dev_generates_only_the_functions_that_run() {
+    for mode in ["debug", "dev"] {
+        let runs = lazy_runs("run", mode, None, Some(LAZY_OUTPUT));
+        lazy_runs_generate_only_what_runs(&runs, &format!("nya run -mode {mode}"));
+    }
+    let ahead_of_time = [("build", "debug", ""), ("build", "dev", ""), ("run", "release", LAZY_OUTPUT)];
+    for (command, mode, output) in ahead_of_time {
+        let runs = lazy_runs(command, mode, None, Some(output));
+        ahead_of_time_generates_every_function(&runs, &format!("nya {command} -mode {mode}"));
+    }
+    let target = if std::env::consts::ARCH == "aarch64" { "x86_64-linux" } else { "aarch64-linux" };
+    for mode in ["debug", "dev", "release"] {
+        let what = format!("nya build -mode {mode} -target {target}");
+        let runs = lazy_runs("build", mode, Some(target), None);
+        cross_build_reached_the_link(&runs, &what);
+        ahead_of_time_generates_every_function(&runs, &what);
+    }
+}
+
+/// Under `nya watch` on the host in `debug` and `dev`, code generation is lazy as under `nya run`, and the program
+/// keeps running beside the compiler: an edit of `poll` saved while the program polls is patched into the running
+/// program, which prints `used` once, so it was not rebuilt and restarted, and then `patched`. The three programs
+/// generate the same functions, the patch's included. The session ends when the program does: `nya watch` exits with
+/// the program's own code, R-337, and the program's poll loop is bounded by its `limit`, so a patch that never comes
+/// ends the run in the limit's trap at its 1000000001st back edge, R-067, not a hang.
+#[test]
+fn r014_watch_in_debug_and_dev_generates_only_the_functions_that_run_beside_the_program() {
+    for mode in ["debug", "dev"] {
+        let runs = lazy_runs("watch", mode, None, Some(WATCHED_OUTPUT));
+        lazy_runs_generate_only_what_runs(&runs, &format!("nya watch -mode {mode}"));
+    }
+}
+
+// ------------------------------------------------------------------------------------- per file and ORC, P4
+
+/// Where the P4 cases write their projects, one directory each, a single file's project root and `out/` beside it.
+const ORC_DIRECTORY: &str = "target/backend_tests/orc";
+/// The code `main` exits with through `helper.value()`, which `nya run` exits with too, R-337.
+const PROGRAM_EXIT_CODE: u8 = 42;
+/// The functions the large variants of `helper.nl` and `cold.nl` add.
+const SPARE_FUNCTION_COUNT: u64 = 3;
+const MODES_ORC: &[&str] = &["debug", "dev"];
+/// A mode `nya run` builds ahead of time on the host, R-002; `release` is `-O2` over per-file modules from P3.
+const MODES_AHEAD_OF_TIME: &[&str] = &["release"];
+/// The `ThreadExecutor`'s workers in the case that reads which threads generated code.
+const WORKER_COUNT: usize = 4;
+/// The counter of the compile threads LLJIT was built with, recorded once when it starts.
+const COMPILE_THREADS_COUNTER: &str = "codegen.jit_compile_threads";
+/// The counter of the TargetMachines ORC created, one the first time a worker generates.
+const TARGET_MACHINES_COUNTER: &str = "codegen.target_machines";
+
+/// Calls `helper` always and `cold` never: `getpid` is never negative, and no build folds a C call.
+const MAIN_SOURCE: &str = "scope main;
+
+const helper := scope \"helper\";
+const cold := scope \"cold\";
+
+@c_import(.{ library = \"c\" })
+const exit: fn(status: s32);
+
+@c_import(.{ library = \"c\" })
+const getpid: fn() -> s32;
+
+const main := fn() {
+    if getpid() < 0 {
+        cold.report();
+    }
+    exit(helper.value());
+};
+";
+
+/// `MAIN_SOURCE` with a fourth file, `extra.nl`, called on the branch no run takes.
+const MAIN_SOURCE_FOUR_FILES: &str = "scope main;
+
+const helper := scope \"helper\";
+const cold := scope \"cold\";
+const extra := scope \"extra\";
+
+@c_import(.{ library = \"c\" })
+const exit: fn(status: s32);
+
+@c_import(.{ library = \"c\" })
+const getpid: fn() -> s32;
+
+const main := fn() {
+    if getpid() < 0 {
+        cold.report();
+        extra.touch();
+    }
+    exit(helper.value());
+};
+";
+
+const HELPER_SOURCE: &str = "scope helper;
+
+pub const value := fn() -> s32 {
+    return offset() + 2;
+};
+
+const offset := fn() -> s32 {
+    return 40;
+};
+";
+
+const COLD_SOURCE: &str = "scope cold;
+
+pub const report := fn() {};
+";
+
+/// The fourth file of `MAIN_SOURCE_FOUR_FILES`: one function.
+const EXTRA_SOURCE: &str = "scope extra;
+
+pub const touch := fn() {};
+";
+
+/// `EXTRA_SOURCE` with a second function, which changes the file's hashes but not `touch`'s, so no caller of `touch`
+/// that inlined it under `dev` changes, R-016.
+const EXTRA_SOURCE_EDITED: &str = "scope extra;
+
+pub const touch := fn() {};
+
+pub const touched := fn() {};
+";
+
+/// The functions every large variant appends: `SPARE_FUNCTION_COUNT` of them, none called.
+const SPARE_FUNCTIONS: &str = "
+pub const spare_0 := fn() -> s32 {
+    return 0;
+};
+
+pub const spare_1 := fn() -> s32 {
+    return 1;
+};
+
+pub const spare_2 := fn() -> s32 {
+    return 2;
+};
+";
+
+/// What one command generated, read from its trace through the `codegen` row of `benches/budgets.toml`: each
+/// `codegen` span is one LLVM module, and `codegen.functions` counts the functions they held.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Generated {
+    modules: u64,
+    functions: u64,
+}
+
+/// Removes every file under `path`, leaving its directories, so no earlier run's `out/` is read.
+fn directory_clear(platform: &Platform, path: &Path) {
+    let Ok(entries) = platform.files.read_dir(path) else {
+        return;
+    };
+    for entry in entries {
+        if platform.files.read_dir(&entry).is_ok() {
+            directory_clear(platform, &entry);
+        } else {
+            platform.files.remove_file(&entry).expect("an old file is removed");
+        }
+    }
+}
+
+/// The three files every case starts from: `main.nl` calling into `helper.nl` and, never, `cold.nl`.
+fn three_files<'a>(main: &'a str, helper: &'a str, cold: &'a str) -> [(&'static str, &'a str); 3] {
+    [("main.nl", main), ("helper.nl", helper), ("cold.nl", cold)]
+}
+
+/// Writes each named source into the case's directory, cleared first with its `out/`, and returns `main.nl`'s path.
+fn project_write(platform: &Platform, case: &str, files: &[(&str, &str)]) -> PathBuf {
+    let directory = Path::new(ORC_DIRECTORY).join(case);
+    directory_clear(platform, &directory);
+    for (name, source) in files {
+        platform.files.write(&directory.join(name), source.as_bytes()).expect("the source is written");
+    }
+    directory.join("main.nl")
+}
+
+/// The executable `nya build` writes beside `main`, R-001.
+fn executable_path(main: &Path) -> PathBuf {
+    main.with_file_name("out").join("bin").join("main")
+}
+
+/// Runs `nya <command> <main> -mode <mode> <extra>` with its trace on and returns its exit code and trace events.
+fn command_traced(
+    platform: &Platform,
+    command: &str,
+    main: &Path,
+    mode: &str,
+    extra: &[&str],
+) -> (u8, Vec<serde_json::Value>) {
+    let trace_path = main.with_file_name("trace.json");
+    let main_text = main.to_str().expect("the path is UTF-8");
+    let trace_text = trace_path.to_str().expect("the path is UTF-8");
+    let line: Vec<String> = [command, main_text, "-mode", mode, "-compiler_trace", trace_text]
+        .iter()
+        .chain(extra)
+        .map(|word| (*word).to_owned())
+        .collect();
+    let code = cli::run(&line, platform);
+    let trace = platform.files.read(&trace_path).expect("the trace is written");
+    let mut trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    let events = trace["traceEvents"].take();
+    let serde_json::Value::Array(events) = events else { panic!("the trace has its events") };
+    (code, events)
+}
+
+/// The running total a counter reached, its last `C` event; `None` when the command never recorded it.
+fn counter_total(events: &[serde_json::Value], name: &str) -> Option<u64> {
+    events
+        .iter()
+        .rev()
+        .filter(|event| event["name"] == name && event["ph"] == "C")
+        .find_map(|event| event["args"]["value"].as_u64())
+}
+
+/// The `codegen` spans a trace began.
+fn codegen_spans(events: &[serde_json::Value]) -> impl Iterator<Item = &serde_json::Value> {
+    events.iter().filter(|event| event["name"] == "codegen" && event["ph"] == "B")
+}
+
+/// `command_traced`, read as what it generated.
+fn command_generated(platform: &Platform, command: &str, main: &Path, mode: &str) -> (u8, Generated) {
+    let (code, events) = command_traced(platform, command, main, mode, &[]);
+    let modules = codegen_spans(&events).count() as u64;
+    let functions = counter_total(&events, "codegen.functions").unwrap_or(0);
+    (code, Generated { modules, functions })
+}
+
+/// Runs the executable a build wrote beside `main` and returns its exit code.
+fn executable_exit_code(platform: &Platform, main: &Path) -> Option<i32> {
+    let command = ProcessCommand {
+        program: executable_path(main),
+        arguments: Vec::new(),
+        directory: None,
+        environment: Vec::new(),
+    };
+    platform.processes.run(&command).expect("the executable runs").code
+}
+
+#[test]
+fn r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches() {
+    let platform = Platform::real();
+    let cold_large = format!("{COLD_SOURCE}{SPARE_FUNCTIONS}");
+    for mode in MODES_ORC {
+        let small = project_write(&platform, "r002_cold_small", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
+        let large = project_write(&platform, "r002_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
+        let (code, run_small) = command_generated(&platform, "run", &small, mode);
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        let (code, run_large) = command_generated(&platform, "run", &large, mode);
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        for main in [&small, &large] {
+            assert!(
+                !platform.files.exists(&executable_path(main)),
+                "nya run -mode {mode} runs through ORC and writes no executable"
+            );
+        }
+        assert_ne!(run_small.modules, 0, "nya run -mode {mode} generated the functions its calls reached");
+        assert_eq!(
+            run_large, run_small,
+            "nya run -mode {mode} generated functions of `cold.nl`, which no call reaches"
+        );
+        let small = project_write(&platform, "r002_cold_small", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
+        let large = project_write(&platform, "r002_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
+        let (code, build_small) = command_generated(&platform, "build", &small, mode);
+        assert_eq!(code, 0, "nya build -mode {mode}");
+        let (code, build_large) = command_generated(&platform, "build", &large, mode);
+        assert_eq!(code, 0, "nya build -mode {mode}");
+        for main in [&small, &large] {
+            assert!(platform.files.exists(&executable_path(main)), "nya build -mode {mode} writes the executable");
+        }
+        assert_eq!(
+            build_large,
+            Generated { modules: build_small.modules, functions: build_small.functions + SPARE_FUNCTION_COUNT },
+            "nya build -mode {mode} generates every function ahead of time, `cold.nl`'s included"
+        );
+    }
+    for mode in MODES_AHEAD_OF_TIME {
+        let small = project_write(&platform, "r002_cold_small", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
+        let large = project_write(&platform, "r002_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
+        let (code, run_small) = command_generated(&platform, "run", &small, mode);
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        let (code, run_large) = command_generated(&platform, "run", &large, mode);
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        for main in [&small, &large] {
+            assert!(
+                platform.files.exists(&executable_path(main)),
+                "nya run -mode {mode} builds the executable ahead of time and runs it"
+            );
+        }
+        assert_eq!(
+            run_large,
+            Generated { modules: run_small.modules, functions: run_small.functions + SPARE_FUNCTION_COUNT },
+            "nya run -mode {mode} generates every function ahead of time, `cold.nl`'s included"
+        );
+    }
+}
+
+#[test]
+fn r069_run_first_call_compiles_the_called_files_functions_in_one_module() {
+    let platform = Platform::real();
+    let helper_large = format!("{HELPER_SOURCE}{SPARE_FUNCTIONS}");
+    let cold_large = format!("{COLD_SOURCE}{SPARE_FUNCTIONS}");
+    for mode in MODES_ORC {
+        let called =
+            project_write(&platform, "r069_helper_large", &three_files(MAIN_SOURCE, &helper_large, COLD_SOURCE));
+        let uncalled =
+            project_write(&platform, "r069_cold_large", &three_files(MAIN_SOURCE, HELPER_SOURCE, &cold_large));
+        let (code, run_called) = command_generated(&platform, "run", &called, mode);
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        let (code, run_uncalled) = command_generated(&platform, "run", &uncalled, mode);
+        assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode {mode} exits with the program's code");
+        for main in [&called, &uncalled] {
+            assert!(
+                !platform.files.exists(&executable_path(main)),
+                "nya run -mode {mode} runs through ORC and writes no executable"
+            );
+        }
+        assert_eq!(
+            run_called,
+            Generated { modules: run_uncalled.modules, functions: run_uncalled.functions + SPARE_FUNCTION_COUNT },
+            "the first call into `helper.nl` under nya run -mode {mode} compiles all its functions, the uncalled spares \
+             included, in its one module, while the spares of `cold.nl`, which no call reaches, are never generated"
+        );
+    }
+}
+
+#[test]
+fn r069_debug_and_dev_cache_each_files_module_and_regenerate_only_an_edited_file() {
+    let platform = Platform::real();
+    for mode in MODES_ORC {
+        let main = project_write(
+            &platform,
+            "r069_four_files",
+            &[
+                ("main.nl", MAIN_SOURCE_FOUR_FILES),
+                ("helper.nl", HELPER_SOURCE),
+                ("cold.nl", COLD_SOURCE),
+                ("extra.nl", EXTRA_SOURCE),
+            ],
+        );
+        let three = project_write(&platform, "r069_three_files", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
+        let (code, cold_three) = command_generated(&platform, "build", &three, mode);
+        assert_eq!(code, 0, "a cold nya build -mode {mode} of three files");
+        let (code, cold) = command_generated(&platform, "build", &main, mode);
+        assert_eq!(code, 0, "a cold nya build -mode {mode}");
+        assert_eq!(
+            cold,
+            Generated { modules: cold_three.modules + 1, functions: cold_three.functions + 1 },
+            "a cold nya build -mode {mode} generates one module per file ahead of time: `extra.nl` adds one module \
+             holding its one function"
+        );
+        let (code, warm) = command_generated(&platform, "build", &main, mode);
+        assert_eq!(code, 0, "a warm nya build -mode {mode}");
+        assert_eq!(
+            warm,
+            Generated { modules: 0, functions: 0 },
+            "an unchanged nya build -mode {mode} takes every file's object from `out/cache/`, R-017"
+        );
+        assert_eq!(executable_exit_code(&platform, &main), Some(i32::from(PROGRAM_EXIT_CODE)));
+        let extra = main.with_file_name("extra.nl");
+        platform.files.write(&extra, EXTRA_SOURCE_EDITED.as_bytes()).expect("the edit is written");
+        let (code, edited) = command_generated(&platform, "build", &main, mode);
+        assert_eq!(code, 0, "nya build -mode {mode} after an edit to `extra.nl`");
+        assert_eq!(
+            edited,
+            Generated { modules: 1, functions: 2 },
+            "nya build -mode {mode} regenerates only `extra.nl`'s module, both its functions, and takes the other \
+             files' objects from `out/cache/`"
+        );
+        assert_eq!(executable_exit_code(&platform, &main), Some(i32::from(PROGRAM_EXIT_CODE)));
+    }
+}
+
+#[test]
+fn r069_orc_generates_on_the_executors_threads_with_no_fastisel_fallback() {
+    let platform = Platform::real();
+    let threads = WORKER_COUNT.to_string();
+    let main = project_write(&platform, "r069_orc_threads", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
+    let (code, events) = command_traced(&platform, "run", &main, "debug", &["-compiler_threads", &threads]);
+    assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode debug exits with the program's code");
+    assert!(!platform.files.exists(&executable_path(&main)), "nya run -mode debug runs through ORC");
+    let caller = events
+        .iter()
+        .find(|event| event["name"] == "cli.command")
+        .map(|event| event["tid"].clone())
+        .expect("the command's log event names the thread that called nya");
+    let codegen_threads: Vec<&serde_json::Value> = codegen_spans(&events).map(|event| &event["tid"]).collect();
+    assert_ne!(codegen_threads.len(), 0, "nya run -mode debug generated the functions its calls reached");
+    assert!(
+        codegen_threads.iter().all(|thread| **thread != caller),
+        "every module is generated on a worker of the executor, never on the calling thread: {codegen_threads:?}"
+    );
+    assert_eq!(
+        counter_total(&events, COMPILE_THREADS_COUNTER),
+        Some(0),
+        "LLJIT is built with no compile threads of its own, so every thread the compiler runs is the executor's"
+    );
+    let mut generating: Vec<String> = codegen_threads.iter().map(ToString::to_string).collect();
+    generating.sort();
+    generating.dedup();
+    assert_eq!(
+        counter_total(&events, TARGET_MACHINES_COUNTER),
+        Some(generating.len() as u64),
+        "ORC holds one TargetMachine per worker that generated: {generating:?}"
+    );
+    assert_eq!(
+        counter_total(&events, FALLBACK_COUNTER),
+        Some(0),
+        "ORC's small PIC code model leaves FastISel no fallback"
+    );
+}
+
+#[test]
+fn r069_orc_reuses_its_workers_target_machine_across_compilations() {
+    let platform = Platform::real();
+    let main = project_write(&platform, "r069_orc_reuse", &three_files(MAIN_SOURCE, HELPER_SOURCE, COLD_SOURCE));
+    let (code, events) = command_traced(&platform, "run", &main, "debug", &["-compiler_threads", "1"]);
+    assert_eq!(code, PROGRAM_EXIT_CODE, "nya run -mode debug exits with the program's code");
+    let modules = codegen_spans(&events).count();
+    assert!(modules >= 2, "the first calls into `main.nl` and `helper.nl` compile one module each: {modules}");
+    assert_eq!(
+        counter_total(&events, TARGET_MACHINES_COUNTER),
+        Some(1),
+        "the one worker's TargetMachine generates all {modules} modules, created once and reused"
+    );
+}
+
+/// `jit.value(a, b)` is `jit.successor(a) * b` over `s64`, two functions of one module.
+fn jit_module() -> Module {
+    let mut symbols = Symbols::default();
+    let s64_type = Type::class(Class::S64);
+    let value = symbols.add(SymbolKind::Function, b"jit.value");
+    let successor = symbols.add(SymbolKind::Function, b"jit.successor");
+    let mut successor_builder = FunctionBuilder::new(successor, &[s64_type], s64_type);
+    let one = successor_builder.integer(Class::S64, 1);
+    let parameter = successor_builder.parameter(0);
+    let next = successor_builder.binary(Opcode::Add, s64_type, parameter, one);
+    successor_builder.return_value(Some(next));
+    let mut value_builder = FunctionBuilder::new(value, &[s64_type, s64_type], s64_type);
+    let (left, right) = (value_builder.parameter(0), value_builder.parameter(1));
+    let next = value_builder.call(successor, s64_type, &[left]);
+    let product = value_builder.binary(Opcode::Mul, s64_type, next, right);
+    value_builder.return_value(Some(product));
+    Module {
+        name: "jit".to_owned(),
+        symbols,
+        functions: vec![value_builder.finish(), successor_builder.finish()],
+        entry: None,
+    }
+}
+
+#[test]
+fn r069_orc_runs_a_module_in_the_compilers_own_process() {
+    let module = jit_module();
+    assert_eq!(module_verify(&module), Ok(()));
+    let mut jit = Jit::new(&CodegenOptions::host()).expect("an LLJIT starts on the host");
+    jit.module_add(Arc::new(module)).expect("the module compiles and links through ORC");
+    assert_eq!(jit.call(b"jit.value", &[6, 7]), Ok(49));
+    assert_eq!(jit.call(b"jit.successor", &[(-1_i64).cast_unsigned()]), Ok(0));
+    assert_eq!(jit.call(b"jit.value", &[(-3_i64).cast_unsigned(), 7]), Ok((-14_i64).cast_unsigned()));
+}
+
+#[test]
+fn r069_orc_places_jit_code_and_the_call_table_in_its_reserved_range() {
+    let mut jit = Jit::new(&CodegenOptions::host()).expect("an LLJIT starts on the host");
+    let reserved = jit.reserved();
+    assert!(reserved.start < reserved.end, "the JIT reserves its address range at its start: {reserved:x?}");
+    jit.module_add(Arc::new(jit_module())).expect("the module compiles and links through ORC");
+    assert_eq!(jit.reserved(), reserved, "adding a module keeps the reserved range");
+    let table = jit.call_table();
+    assert!(table.start < table.end, "the call table holds a slot per added function: {table:x?}");
+    assert!(
+        reserved.start <= table.start && table.end <= reserved.end,
+        "the call table {table:x?} lies in the reserved range {reserved:x?}"
+    );
+    for symbol in [&b"jit.value"[..], b"jit.successor"] {
+        let address = jit.symbol_address(symbol).expect("the added function has an address");
+        assert!(reserved.contains(&address), "the code at {address:#x} lies in the reserved range {reserved:x?}");
+        assert!(!table.contains(&address), "the code at {address:#x} lies outside the call table {table:x?}");
     }
 }
 
@@ -1162,4 +1857,166 @@ fn r069_release_inlines_range_next_and_emits_it_linkonce_odr() {
     }
     let (_, release) = &range_next[1];
     assert!(release.is_empty(), "release: `-O2` inlined every `Range.next` call, so no instance is left: {release:?}");
+}
+
+// ---------------------------------------------------------------------------------------------- call table, R-019
+
+const CALLER_SYMBOL: &[u8] = b"main.caller() -> u32";
+const CALLEE_SYMBOL: &[u8] = b"main.callee() -> u32";
+
+/// `main.callee` returns 7 and `main.caller` calls it twice and adds the results.
+fn calls_module() -> Module {
+    let mut symbols = Symbols::default();
+    let caller = symbols.add(SymbolKind::Function, CALLER_SYMBOL);
+    let callee = symbols.add(SymbolKind::Function, CALLEE_SYMBOL);
+    let u32_type = Type::class(Class::U32);
+    let mut builder = FunctionBuilder::new(callee, &[], u32_type);
+    let seven = builder.integer(Class::U32, 7);
+    builder.return_value(Some(seven));
+    let callee_function = builder.finish();
+    let mut builder = FunctionBuilder::new(caller, &[], u32_type);
+    let first = builder.call(callee, u32_type, &[]);
+    let second = builder.call(callee, u32_type, &[]);
+    let sum = builder.binary(Opcode::AddWrap, u32_type, first, second);
+    builder.return_value(Some(sum));
+    let caller_function = builder.finish();
+    Module { name: "main".to_owned(), symbols, functions: vec![caller_function, callee_function], entry: None }
+}
+
+/// The text of the function `symbol` defines, from its `define` line to its closing brace.
+fn function_text<'text>(text: &'text str, symbol: &[u8]) -> &'text str {
+    let header = format!("@\"{}\"(", String::from_utf8_lossy(symbol));
+    let start = text
+        .lines()
+        .find(|line| line.starts_with("define") && line.contains(&header))
+        .and_then(|line| text.find(line))
+        .unwrap_or_else(|| panic!("the module defines {header}: {text}"));
+    let end = text[start..].find("\n}").map_or(text.len(), |end| start + end + 2);
+    &text[start..end]
+}
+
+const CALL_TABLE: &str = "@__nya_call_table";
+/// The size of one call table slot, a pointer, in bytes.
+const SLOT_BYTES: u64 = 8;
+
+/// The size in bytes of the LLVM type `text` a `getelementptr` indexes over: `ptr`, an integer or an array of them.
+fn type_bytes(text: &str, line: &str) -> u64 {
+    let text = text.trim();
+    if text == "ptr" {
+        return SLOT_BYTES;
+    }
+    if let Some(bits) = text.strip_prefix('i').and_then(|bits| bits.parse::<u64>().ok()) {
+        return bits.div_ceil(8);
+    }
+    let inner = text.strip_prefix('[').and_then(|text| text.strip_suffix(']'));
+    let (count, element) = inner
+        .and_then(|inner| inner.split_once(" x "))
+        .unwrap_or_else(|| panic!("the call table is indexed over a type of known size, not `{text}`: {line}"));
+    let count: u64 = count.trim().parse().unwrap_or_else(|_| panic!("an array type's count is a number: {line}"));
+    count * type_bytes(element, line)
+}
+
+/// The slot a line's `getelementptr` into the call table addresses, in whichever form LLVM prints it: an instruction
+/// or a constant expression, with or without `inbounds` and the other flags, over `ptr`, `i8` or an array type.
+fn call_table_slot(line: &str, function: &str) -> u64 {
+    let table = line.find(CALL_TABLE).unwrap_or_else(|| panic!("the line reads the call table: {line}"));
+    let gep = line[..table].rfind("getelementptr").unwrap_or_else(|| {
+        panic!("the call table is read through a getelementptr, no raw address: {line}\n{function}")
+    });
+    let words = line[gep + "getelementptr".len()..table].split_whitespace();
+    let source = words.skip_while(|word| matches!(*word, "inbounds" | "nuw" | "nusw")).collect::<Vec<_>>().join(" ");
+    let source = source.trim_start_matches('(').trim_start();
+    let source = source.strip_suffix("ptr").map(str::trim_end).and_then(|source| source.strip_suffix(','));
+    let source = source.unwrap_or_else(|| panic!("a getelementptr names its source type, then the table: {line}"));
+    let mut stride = type_bytes(source, line);
+    let element = source.trim().strip_prefix('[').and_then(|text| text.strip_suffix(']'));
+    let element = element.and_then(|inner| inner.split_once(" x ")).map(|(_, element)| element.to_owned());
+    let mut offset = 0;
+    let indices = line[table + CALL_TABLE.len()..].split([')', ';', '!']).next().unwrap_or_default();
+    for (position, index) in indices.split(',').map(str::trim).filter(|index| !index.is_empty()).enumerate() {
+        let value = index
+            .split_whitespace()
+            .last()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("a call table index is a constant: {line}"));
+        if position == 1 {
+            stride = type_bytes(
+                element.as_deref().unwrap_or_else(|| panic!("a second index is into an array: {line}")),
+                line,
+            );
+        }
+        assert!(position < 2, "a call table address has at most two indices: {line}");
+        offset += value * stride;
+    }
+    assert_eq!(offset % SLOT_BYTES, 0, "a call table address falls on a slot: {line}");
+    offset / SLOT_BYTES
+}
+
+/// The call slots of this file's symbols: the caller 0, the callee 1, the holder 2.
+fn call_slots() -> CallSlots {
+    let slots = CallSlots::new();
+    assert_eq!(slots.slot(CALLER_SYMBOL), 0, "the first symbol takes slot 0");
+    assert_eq!(slots.slot(CALLEE_SYMBOL), 1, "a new symbol is appended");
+    assert_eq!(slots.slot(CALLER_SYMBOL), 0, "a known symbol keeps its slot");
+    assert_eq!(slots.slot(HOLDER_SYMBOL), 2, "the next new symbol comes after the last");
+    slots
+}
+
+#[test]
+fn r019_orc_calls_go_through_slots_and_ahead_of_time_calls_directly() {
+    let module = Arc::new(calls_module());
+    let direct_call = "notail call i32 @\"main.callee() -> u32\"(ptr %0)";
+    let orc_options = CodegenOptions { verify: true, text: true, ..CodegenOptions::orc(Arc::new(call_slots())) };
+    let orc = module_generate(&module, &orc_options).expect("the ORC module generates");
+    let orc_text = orc.text.expect("text was asked");
+    let caller = function_text(&orc_text, CALLER_SYMBOL);
+    assert_eq!(caller.matches("notail call i32 %").count(), 2, "both calls are indirect: {caller}");
+    let slots: Vec<u64> =
+        caller.lines().filter(|line| line.contains(CALL_TABLE)).map(|line| call_table_slot(line, caller)).collect();
+    assert!(!slots.is_empty(), "the calls load their callee from the call table: {caller}");
+    assert!(
+        slots.iter().all(|slot| *slot == 1),
+        "every call table read is the callee's slot 1, not {slots:?}: {caller}"
+    );
+    assert_eq!(caller.matches(direct_call).count(), 0, "no call names the callee's address: {caller}");
+    let ahead = module_generate(&module, &options_with_text()).expect("the ahead of time module generates");
+    let ahead_text = ahead.text.expect("text was asked");
+    assert_eq!(ahead_text.matches(direct_call).count(), 2, "ahead of time calls are direct: {ahead_text}");
+    assert!(!ahead_text.contains("__nya_call_table"), "an ahead of time build has no call table: {ahead_text}");
+}
+
+const HOLDER_SYMBOL: &[u8] = b"main.holder() -> void";
+
+/// `main.holder` makes the constant `Hooks.{ on_frame = callee }`, an 8-byte struct of one function value, whose
+/// callee another module defines.
+fn holder_module() -> Module {
+    let mut symbols = Symbols::default();
+    let holder = symbols.add(SymbolKind::Function, HOLDER_SYMBOL);
+    let callee = symbols.add(SymbolKind::Function, CALLEE_SYMBOL);
+    let mut builder = FunctionBuilder::new(holder, &[], Type::VOID);
+    let hooks = builder.layout_add(8, 8, &[(0, Type::class(Class::Pointer))]);
+    builder.constant(hooks, &[0; 8], &[(0, callee)]);
+    builder.return_value(None);
+    Module { name: "main".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+}
+
+#[test]
+fn r019_function_value_in_a_constant_is_its_slot_under_orc_and_its_address_ahead_of_time() {
+    let module = Arc::new(holder_module());
+    let callee = "@\"main.callee() -> u32\"";
+    let orc_options = CodegenOptions { verify: true, text: true, ..CodegenOptions::orc(Arc::new(call_slots())) };
+    let orc = module_generate(&module, &orc_options).expect("the ORC module generates");
+    let orc_text = orc.text.expect("text was asked");
+    assert!(
+        orc_text.contains("<{ [8 x i8] c\"\\01\\00\\00\\00\\00\\00\\00\\00\" }>"),
+        "under ORC the stored value is the callee's slot index 1: {orc_text}"
+    );
+    assert!(!orc_text.contains(callee), "under ORC no constant holds the callee's address: {orc_text}");
+    let ahead = module_generate(&module, &options_with_text()).expect("the ahead of time module generates");
+    let ahead_text = ahead.text.expect("text was asked");
+    assert!(
+        ahead_text.contains(&format!("<{{ ptr {callee} }}>")),
+        "ahead of time the stored value is the callee's address: {ahead_text}"
+    );
+    assert!(!ahead_text.contains("__nya_call_table"), "an ahead of time build has no call table: {ahead_text}");
 }

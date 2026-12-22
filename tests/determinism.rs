@@ -1,4 +1,6 @@
-//! One seed, one event sequence; one program, one executable at any thread count. P0's and P1a's determinism gates.
+//! One seed, one event sequence; one program, one executable at any thread count. P0's and P1a's determinism gates,
+//! and R-014's cold and warm builds, stage and memory budgets and full check of the 1M-line corpus, each `nya` its own
+//! process, since a cold build starts with no state.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -6,9 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use harness::jobs::{Executor, Job, SimulatedExecutor, Spawner, ThreadExecutor};
 use harness::sim::{
-    Faults, FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, seeded_run,
+    Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Random, RealFileSystem, Seed, SeededTest,
+    SimulatedConsole, SimulatedEnvironment, files_remove, seeded_run, wall_time_clause_runs,
 };
+use harness::trace::chrome_counter_total;
 
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const HELLO_EXECUTABLE_PATH: &str = "examples/hello/out/bin/main";
@@ -676,4 +679,546 @@ fn r198_cycle_diagnostic_identical_under_100_schedule_seeds() {
         }
         Ok(())
     });
+}
+
+// ------------------------------------------------------------------------------- cold and warm builds, R-014
+
+const CORPUS_LINES: &str = "1000000";
+const CORPUS_SEED: &str = "1";
+/// The generated corpus's root file, written by `nya develop corpus` under the directory it runs in.
+const CORPUS_ROOT: &str = "out/corpus/main.nl";
+const COLD_BUILD_DIRECTORY: &str = "target/determinism/r014_cold";
+const WARM_BUILD_DIRECTORY: &str = "target/determinism/r014_warm";
+const STAGES_BUILD_DIRECTORY: &str = "target/determinism/r014_stages";
+const CHECK_DIRECTORY: &str = "target/determinism/r014_check";
+const BUILD_THREADS: &str = "8";
+/// The full check with compile time code runs on one core, R-014.
+const CHECK_THREADS: &str = "1";
+/// The row of `benches/budgets.toml` holding R-014's cold debug build target and gate, `target_ms` and `gate_ms`.
+const COLD_ROW: &str = "compile_cold";
+/// The row holding R-014's warm build budget, `budget_ms`.
+const WARM_ROW: &str = "compile_warm";
+/// The row holding the target P4 sets for the full check with compile time code, `target_ms`.
+const CHECK_ROW: &str = "compile_check";
+const CACHE_DIRECTORY: &str = "out/cache";
+/// The build outputs a cold build starts without: the executable and the cache, beside the corpus under `out/`.
+const BUILD_OUTPUTS: &[&str] = &["out/bin", CACHE_DIRECTORY];
+const COLD_TRACE_PATH: &str = "out/cold_trace.json";
+const CHECK_TRACE_PATH: &str = "out/check_trace.json";
+const WARM_TRACE_PATH: &str = "out/warm_trace.json";
+/// Functions whose machine code a build generated.
+const FUNCTIONS_COUNTER: &str = "codegen.functions";
+/// Functions whose machine code a build wrote to `out/cache/`, R-017.
+const CACHE_WRITES_COUNTER: &str = "cache.writes";
+/// Functions whose machine code a build took from `out/cache/`, R-017, R-378's cache hits.
+const CACHE_HITS_COUNTER: &str = "cache.hits";
+/// Bytes of `out/cache/` files a build mapped, COMPILER_SPEC, `FileSystem::map_read_only`.
+const CACHE_MAPPED_COUNTER: &str = "cache.mapped_bytes";
+/// Compile time evaluations a build ran, R-017's compile time results.
+const EVALUATIONS_COUNTER: &str = "compile_time.evaluations";
+/// Compile time results a build took from `out/cache/`, R-017.
+const CONSTANT_HITS_COUNTER: &str = "cache.constant_hits";
+
+/// The `nya` that `./ci` builds, `NYA_BIN`, as an absolute path, since it runs in another directory.
+fn nya_binary(platform: &Platform) -> PathBuf {
+    let path = PathBuf::from(platform.environment.variable("NYA_BIN").expect("NYA_BIN names the nya ./ci builds"));
+    if path.is_absolute() {
+        return path;
+    }
+    platform.environment.current_directory().expect("the current directory reads").join(path)
+}
+
+fn budgets_read(platform: &Platform) -> toml::Table {
+    let text = platform.files.read(Path::new(BUDGETS_PATH)).expect("benches/budgets.toml reads");
+    String::from_utf8(text).expect("budgets.toml is UTF-8").parse().expect("budgets.toml parses")
+}
+
+/// The milliseconds `key` of `[speed.<row>]` in `benches/budgets.toml`, where R-014's speed budgets live, so a dated
+/// decision raising one edits that file and no test.
+fn speed_ms(budgets: &toml::Table, row: &str, key: &str) -> u64 {
+    let value = budgets.get("speed").and_then(|speed| speed.get(row)).and_then(|row| row.get(key));
+    let value = value.and_then(toml::Value::as_integer).and_then(|value| u64::try_from(value).ok());
+    value.unwrap_or_else(|| panic!("benches/budgets.toml has no [speed.{row}] {key} in milliseconds"))
+}
+
+/// Runs `nya <words>` in `directory` as its own process, and returns its output and its wall time in milliseconds.
+fn nya_spawn(platform: &Platform, directory: &Path, words: &[&str]) -> (ProcessOutput, u64) {
+    let command = ProcessCommand {
+        program: nya_binary(platform),
+        arguments: arguments(words),
+        directory: Some(directory.to_path_buf()),
+        environment: Vec::new(),
+    };
+    let started_ns = platform.clock.now_ns();
+    let output = platform.processes.run(&command).expect("nya starts");
+    let elapsed_ms = platform.clock.now_ns().saturating_sub(started_ns) / 1_000_000;
+    (output, elapsed_ms)
+}
+
+/// A succeeded `nya ... -format json`: exit 0 and a last event that is a summary of exit code 0.
+fn build_succeeded(output: &ProcessOutput, what: &str) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.code, Some(0), "{what} failed: {stdout}{stderr}");
+    let summary: serde_json::Value =
+        serde_json::from_str(stdout.lines().last().expect("a summary closes the output")).expect("one JSON event");
+    assert_eq!((summary["event"].as_str(), summary["exit_code"].as_u64()), (Some("summary"), Some(0)), "{what}");
+}
+
+fn build_outputs_remove(platform: &Platform, directory: &Path) {
+    for output in BUILD_OUTPUTS {
+        files_remove(platform.files.as_ref(), &directory.join(output)).expect("a build output is removed");
+    }
+}
+
+/// Writes the 1M-line corpus into an emptied `directory` with `nya develop corpus`, run there, after the command line
+/// in `command.txt`, whose write creates the directory `nya` runs in.
+fn corpus_write(platform: &Platform, directory: &Path) {
+    files_remove(platform.files.as_ref(), directory).expect("the last run's files are removed");
+    let words = ["develop", "corpus", "-lines", CORPUS_LINES, "-seed", CORPUS_SEED, "-format", "json"];
+    let command = format!("nya {}\n", words.join(" "));
+    platform.files.write(&directory.join("command.txt"), command.as_bytes()).expect("the command line writes");
+    let (output, _) = nya_spawn(platform, directory, &words);
+    build_succeeded(&output, "nya develop corpus");
+    assert!(platform.files.exists(&directory.join(CORPUS_ROOT)), "the corpus has its root {CORPUS_ROOT}");
+}
+
+const DEBUG_BUILD: &[&str] =
+    &["build", CORPUS_ROOT, "-mode", "debug", "-compiler_threads", BUILD_THREADS, "-format", "json"];
+
+/// The debug build of the corpus in `directory`, untraced, and its wall time in milliseconds.
+fn build_timed(platform: &Platform, directory: &Path, what: &str) -> u64 {
+    let (output, elapsed_ms) = nya_spawn(platform, directory, DEBUG_BUILD);
+    build_succeeded(&output, what);
+    elapsed_ms
+}
+
+/// The debug build of the corpus in `directory` with its trace at `trace_path`, and the trace.
+fn build_traced(platform: &Platform, directory: &Path, trace_path: &str, what: &str) -> serde_json::Value {
+    let words = [DEBUG_BUILD, &["-compiler_trace", trace_path]].concat();
+    let (output, _) = nya_spawn(platform, directory, &words);
+    build_succeeded(&output, what);
+    let trace = platform.files.read(&directory.join(trace_path)).expect("the build's trace is written");
+    serde_json::from_slice(&trace).expect("the trace is JSON")
+}
+
+/// A cold build's trace: it generated functions, wrote each one's machine code to `out/cache/`, which it fills, and
+/// returns how many.
+fn cold_cache_written(platform: &Platform, directory: &Path, trace: &serde_json::Value) -> u64 {
+    let generated = chrome_counter_total(trace, FUNCTIONS_COUNTER).expect("the cold build counted generated functions");
+    assert!(generated > 0, "the cold build generated no function");
+    assert_eq!(
+        chrome_counter_total(trace, CACHE_WRITES_COUNTER),
+        Some(generated),
+        "the cold build cached a count of functions other than it generated"
+    );
+    let cache = platform.files.read_dir(&directory.join(CACHE_DIRECTORY)).expect("the cold build wrote out/cache/");
+    assert!(!cache.is_empty(), "the cold build left out/cache/ empty");
+    generated
+}
+
+/// A cold `debug` build of one million lines on 8 cores, no cache, from LLVM at `-O0` with the cache of R-017
+/// written as it goes, finishes under the gate of `[speed.compile_cold]` and is reported against its target. A miss
+/// first moves `debug` to TPDE, R-294, and reruns; a second miss fails until a dated decision raises the gate.
+#[test]
+fn r014_cold_debug_build_of_1m_lines_on_8_cores_under_6_s() {
+    let platform = Platform::real();
+    let budgets = budgets_read(&platform);
+    let (target_ms, gate_ms) = (speed_ms(&budgets, COLD_ROW, "target_ms"), speed_ms(&budgets, COLD_ROW, "gate_ms"));
+    let directory = Path::new(COLD_BUILD_DIRECTORY);
+    corpus_write(&platform, directory);
+    let trace = build_traced(&platform, directory, COLD_TRACE_PATH, "the traced cold debug build");
+    cold_cache_written(&platform, directory, &trace);
+    build_outputs_remove(&platform, directory);
+    let elapsed_ms = build_timed(&platform, directory, "the cold debug build");
+    platform.console.output_write(
+        format!(
+            "r014 cold debug build, {CORPUS_LINES} lines, {BUILD_THREADS} threads: {elapsed_ms} ms, target \
+             {target_ms} ms, gate {gate_ms} ms\n"
+        )
+        .as_bytes(),
+    );
+    if wall_time_clause_runs("r014_cold_debug_build_of_1m_lines_on_8_cores_under_6_s", &platform) {
+        assert!(
+            elapsed_ms < gate_ms,
+            "the cold debug build took {elapsed_ms} ms, the gate is {gate_ms}: a first miss moves `debug` to TPDE, \
+             R-294, and reruns; a second miss fails until a dated decision raises the gate"
+        );
+    }
+    files_remove(platform.files.as_ref(), directory).expect("the test's files are removed");
+}
+
+/// A warm build of the same million lines, every function's machine code and every compile time result cached by
+/// the cold build before it, maps `out/cache/`, takes every function the cold build generated from it, generates
+/// none, runs no compile time code, and finishes under the budget of `[speed.compile_warm]`.
+#[test]
+fn r014_warm_build_of_1m_lines_from_the_cache_under_1_s() {
+    let platform = Platform::real();
+    let budget_ms = speed_ms(&budgets_read(&platform), WARM_ROW, "budget_ms");
+    let directory = Path::new(WARM_BUILD_DIRECTORY);
+    corpus_write(&platform, directory);
+    let cold = build_traced(&platform, directory, COLD_TRACE_PATH, "the cold debug build");
+    let generated = cold_cache_written(&platform, directory, &cold);
+    let evaluations = chrome_counter_total(&cold, EVALUATIONS_COUNTER).expect("the cold build counted evaluations");
+    assert!(evaluations > 0, "the cold build ran no compile time code");
+    let elapsed_ms = build_timed(&platform, directory, "the warm debug build");
+    let warm = build_traced(&platform, directory, WARM_TRACE_PATH, "the traced warm debug build");
+    let total = |counter: &str| chrome_counter_total(&warm, counter).unwrap_or(0);
+    assert_eq!(
+        [FUNCTIONS_COUNTER, CACHE_HITS_COUNTER, EVALUATIONS_COUNTER].map(total),
+        [0, generated, 0],
+        "the warm build's functions generated, functions from the cache and compile time evaluations"
+    );
+    assert!(total(CACHE_MAPPED_COUNTER) > 0, "the warm build mapped none of out/cache/");
+    assert!(total(CONSTANT_HITS_COUNTER) > 0, "the warm build took no compile time result from out/cache/");
+    platform.console.output_write(
+        format!("r014 warm debug build, {CORPUS_LINES} lines: {elapsed_ms} ms, budget {budget_ms} ms\n").as_bytes(),
+    );
+    if wall_time_clause_runs("r014_warm_build_of_1m_lines_from_the_cache_under_1_s", &platform) {
+        assert!(elapsed_ms < budget_ms, "the warm build took {elapsed_ms} ms, the budget is {budget_ms}");
+    }
+    files_remove(platform.files.as_ref(), directory).expect("the test's files are removed");
+}
+
+/// The microseconds each thread of a Chrome trace spent inside a span named one of `names`, summed over the threads;
+/// a span nested in another of `names` counts once, inside its outer span.
+fn spans_total_us(events: &[serde_json::Value], names: &[String]) -> f64 {
+    let mut open: Vec<(u64, u64, f64)> = Vec::new();
+    let mut total_us = 0.0;
+    for event in events.iter().filter(|event| names.iter().any(|name| event["name"] == name.as_str())) {
+        let (Some(thread), Some(time)) = (event["tid"].as_u64(), event["ts"].as_f64()) else { continue };
+        let depth = open.iter().filter(|(open_thread, _, _)| *open_thread == thread).count() as u64;
+        match event["ph"].as_str() {
+            Some("B") => open.push((thread, depth, time)),
+            Some("E") => {
+                let index = open.iter().rposition(|(open_thread, _, _)| *open_thread == thread);
+                let (_, depth, began) = open.remove(index.expect("a span ends after it began on its thread"));
+                if depth == 0 {
+                    total_us += time - began;
+                }
+            }
+            _ => {}
+        }
+    }
+    total_us
+}
+
+/// How a row of COMPILER_SPEC's stage budgets is gated, each in the unit the table states.
+#[derive(Clone, Copy, Debug)]
+enum StageUnit {
+    /// Source lines per second per core, at least the row's `lines_per_core_s`, over the summed time of its `probes`.
+    LinesPerCore,
+    /// Bytes of the row's `counter` per second per core, at least its `bytes_per_core_s`: read and hash, 2 GB/s.
+    BytesPerCore,
+    /// The row's `counter` per source line, at most its `llvm_instructions_per_line`: LLVM `-O0` codegen, gated as
+    /// about 5 LLVM instructions per line. A count, so it is gated on every machine.
+    LlvmInstructionsPerLine,
+    /// Bytes of the row's `counter` per second of its `probes`, which run serially, at least its `bytes_per_s`: the
+    /// lld link, measured MB/s.
+    BytesPerSecond,
+}
+
+impl StageUnit {
+    fn key(self) -> &'static str {
+        match self {
+            Self::LinesPerCore => "lines_per_core_s",
+            Self::BytesPerCore => "bytes_per_core_s",
+            Self::LlvmInstructionsPerLine => "llvm_instructions_per_line",
+            Self::BytesPerSecond => "bytes_per_s",
+        }
+    }
+}
+
+/// Which cold build of the corpus a stage row is measured on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StageBuild {
+    Debug,
+    Release,
+}
+
+/// Every row of COMPILER_SPEC's stage budget table that a cold build measures, by its `[stage_budget.<row>]` in
+/// `benches/budgets.toml`, its unit and its build. Template expansion counts inside body check, the table says so;
+/// the edit-path rows, salsa revalidation, the body edit rebuilt, save to pending, the executable rewritten, one-file
+/// `nya check` and `nya format`, are no cold build's and are gated by `benches/hot_reload` and
+/// `benches/compile_frontend` with R-016, R-312 and R-004.
+const STAGE_BUDGETS: [(&str, StageUnit, StageBuild); 10] = [
+    ("read_and_hash", StageUnit::BytesPerCore, StageBuild::Debug),
+    ("lex_and_parse", StageUnit::LinesPerCore, StageBuild::Debug),
+    ("summary_and_names", StageUnit::LinesPerCore, StageBuild::Debug),
+    ("fold", StageUnit::LinesPerCore, StageBuild::Debug),
+    ("signatures", StageUnit::LinesPerCore, StageBuild::Debug),
+    ("body_check", StageUnit::LinesPerCore, StageBuild::Debug),
+    ("ir_lowering", StageUnit::LinesPerCore, StageBuild::Debug),
+    ("codegen_debug", StageUnit::LlvmInstructionsPerLine, StageBuild::Debug),
+    ("link_debug", StageUnit::BytesPerSecond, StageBuild::Debug),
+    ("codegen_release", StageUnit::LinesPerCore, StageBuild::Release),
+];
+
+/// Every row of COMPILER_SPEC's memory budgets at one million lines that a cold debug build reaches, by its
+/// `[memory.<row>]` in `benches/budgets.toml`, each its `bytes` and the trace `counter` whose peak it bounds: source
+/// text 40 MB, tokens and nodes 150 MB, salsa bookkeeping as measured, summaries, tables and signatures 40 MB, checked
+/// bodies 120 MB, expansions and origins 60 MB, one compile time evaluation 1 GB, machine code in flight 100 MB and the
+/// cold build peak 3 GB. IR is in flight only and the type pool is listed, neither a number; the language server's
+/// steady state is asserted in the simulated session suite.
+const MEMORY_BUDGETS: [&str; 9] = [
+    "source_text",
+    "tokens_and_nodes",
+    "salsa_bookkeeping",
+    "summaries_tables_signatures",
+    "checked_bodies",
+    "expansions_and_origins",
+    "compile_time_evaluation",
+    "machine_code_in_flight",
+    "cold_build_peak",
+];
+
+const RELEASE_TRACE_PATH: &str = "out/release_trace.json";
+
+/// The `[<table>.<row>]` of `benches/budgets.toml`.
+fn budget_row<'a>(budgets: &'a toml::Table, table: &str, row: &str) -> &'a toml::Table {
+    let found = budgets.get(table).and_then(|rows| rows.get(row)).and_then(toml::Value::as_table);
+    found.unwrap_or_else(|| panic!("benches/budgets.toml has no [{table}.{row}] row of COMPILER_SPEC's budgets"))
+}
+
+/// The number `key` of a budget row, integer or float.
+fn row_number(row: &toml::Table, name: &str, key: &str) -> f64 {
+    match row.get(key) {
+        Some(toml::Value::Integer(value)) => *value as f64,
+        Some(toml::Value::Float(value)) => *value,
+        _ => panic!("[{name}] has no number {key}, its unit"),
+    }
+}
+
+fn row_text<'a>(row: &'a toml::Table, name: &str, key: &str) -> &'a str {
+    row.get(key).and_then(toml::Value::as_str).unwrap_or_else(|| panic!("[{name}] names no {key}"))
+}
+
+/// One stage row measured over `trace`: its value in its unit, its budget, and whether it holds.
+fn stage_measure(trace: &serde_json::Value, budgets: &toml::Table, row: &str, unit: StageUnit) -> (f64, f64, bool) {
+    let budget_row = budget_row(budgets, "stage_budget", row);
+    let name = format!("stage_budget.{row}");
+    let budget = row_number(budget_row, &name, unit.key());
+    let lines: f64 = CORPUS_LINES.parse().expect("the corpus line count is a number");
+    let counted = || {
+        let counter = row_text(budget_row, &name, "counter");
+        let total = chrome_counter_total(trace, counter);
+        total.unwrap_or_else(|| panic!("the cold build never counted {counter} of [{name}]")) as f64
+    };
+    let seconds = || {
+        let probes: Vec<String> = budget_row
+            .get("probes")
+            .and_then(toml::Value::as_array)
+            .unwrap_or_else(|| panic!("[{name}] names no probes"))
+            .iter()
+            .filter_map(|probe| probe.as_str().map(str::to_owned))
+            .collect();
+        let events = trace["traceEvents"].as_array().expect("the trace has its events");
+        let seconds = spans_total_us(events, &probes) / 1e6;
+        assert!(seconds > 0.0, "the cold build ran no span of [{name}]'s probes {probes:?}");
+        seconds
+    };
+    match unit {
+        StageUnit::LlvmInstructionsPerLine => {
+            let per_line = counted() / lines;
+            (per_line, budget, per_line <= budget)
+        }
+        StageUnit::LinesPerCore => {
+            let per_core = lines / seconds();
+            (per_core, budget, per_core >= budget)
+        }
+        StageUnit::BytesPerCore | StageUnit::BytesPerSecond => {
+            let per_second = counted() / seconds();
+            (per_second, budget, per_second >= budget)
+        }
+    }
+}
+
+/// The stage and memory budgets of COMPILER_SPEC, Speed and memory budgets, are gates from P4. Every row of both
+/// tables that a cold build measures has its `benches/budgets.toml` row in its own unit, and holds over the cold
+/// builds of the 1M-line corpus on 8 cores, `release` for LLVM release and `debug` for the rest: the throughput rows
+/// on the reference machine, LLVM instructions per line and every memory row's peak on every machine.
+#[test]
+fn r014_stage_and_memory_budgets_hold_on_the_cold_build_of_1m_lines() {
+    let platform = Platform::real();
+    let budgets = budgets_read(&platform);
+    let directory = Path::new(STAGES_BUILD_DIRECTORY);
+    corpus_write(&platform, directory);
+    let debug = build_traced(&platform, directory, COLD_TRACE_PATH, "the traced cold debug build");
+    build_outputs_remove(&platform, directory);
+    let words = [CORPUS_ROOT, "-mode", "release", "-compiler_threads", BUILD_THREADS, "-format", "json"];
+    let words = [&["build"], &words[..], &["-compiler_trace", RELEASE_TRACE_PATH]].concat();
+    let (output, _) = nya_spawn(&platform, directory, &words);
+    build_succeeded(&output, "the traced cold release build");
+    let release = platform.files.read(&directory.join(RELEASE_TRACE_PATH)).expect("the release trace is written");
+    let release: serde_json::Value = serde_json::from_slice(&release).expect("the trace is JSON");
+    let mut timed_misses = Vec::new();
+    let mut counted_misses = Vec::new();
+    for (row, unit, build) in STAGE_BUDGETS {
+        let trace = if build == StageBuild::Release { &release } else { &debug };
+        let (value, budget, holds) = stage_measure(trace, &budgets, row, unit);
+        let line = format!("{row}: {value:.2} {}, budget {budget}", unit.key());
+        platform.console.output_write(format!("r014 stage {line}\n").as_bytes());
+        match (holds, unit) {
+            (true, _) => {}
+            (false, StageUnit::LlvmInstructionsPerLine) => counted_misses.push(line),
+            (false, _) => timed_misses.push(line),
+        }
+    }
+    for row in MEMORY_BUDGETS {
+        let name = format!("memory.{row}");
+        let budget_row = budget_row(&budgets, "memory", row);
+        let bytes = row_number(budget_row, &name, "bytes");
+        let counter = row_text(budget_row, &name, "counter");
+        let peak = chrome_counter_total(&debug, counter);
+        let peak = peak.unwrap_or_else(|| panic!("the cold build never counted {counter} of [{name}]")) as f64;
+        if peak > bytes {
+            counted_misses.push(format!("{row}: {peak} bytes, budget {bytes}"));
+        }
+    }
+    assert_eq!(counted_misses, Vec::<String>::new(), "budgets counted on the cold builds of 1M lines exceeded");
+    if wall_time_clause_runs("r014_stage_and_memory_budgets_hold_on_the_cold_build_of_1m_lines", &platform) {
+        assert_eq!(timed_misses, Vec::<String>::new(), "stage budgets missed on the cold builds of 1M lines");
+    }
+    files_remove(platform.files.as_ref(), directory).expect("the test's files are removed");
+}
+
+const CHECK: &[&str] = &["check", CORPUS_ROOT, "-compiler_threads", CHECK_THREADS, "-format", "json"];
+
+/// Checking the bodies of one million lines with their compile time code, on one core, is reported against the
+/// target P4 sets in `[speed.compile_check]`; a cold check of the same corpus, traced, ran compile time code, so the
+/// time includes it.
+#[test]
+fn r014_check_with_compile_time_code_of_1m_lines_on_1_core_reported_against_its_target() {
+    let platform = Platform::real();
+    let target_ms = speed_ms(&budgets_read(&platform), CHECK_ROW, "target_ms");
+    let directory = Path::new(CHECK_DIRECTORY);
+    corpus_write(&platform, directory);
+    let (output, elapsed_ms) = nya_spawn(&platform, directory, CHECK);
+    build_succeeded(&output, "the check");
+    build_outputs_remove(&platform, directory);
+    let words = [CHECK, &["-compiler_trace", CHECK_TRACE_PATH]].concat();
+    let (output, _) = nya_spawn(&platform, directory, &words);
+    build_succeeded(&output, "the traced check");
+    let trace = platform.files.read(&directory.join(CHECK_TRACE_PATH)).expect("the check's trace is written");
+    let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    let evaluations = chrome_counter_total(&trace, EVALUATIONS_COUNTER).unwrap_or(0);
+    assert!(evaluations > 0, "the cold check of the corpus ran no compile time code");
+    platform.console.output_write(
+        format!(
+            "r014 check with compile time code, {CORPUS_LINES} lines, {CHECK_THREADS} thread: {elapsed_ms} ms, \
+             target {target_ms} ms\n"
+        )
+        .as_bytes(),
+    );
+    files_remove(platform.files.as_ref(), directory).expect("the test's files are removed");
+}
+
+// ------------------------------------------------------------------------------- salsa's bookkeeping, R-003
+
+/// Functions per file, four lines each.
+const SCALING_FUNCTIONS: u32 = 100;
+/// `file_<index>.nl`: an entry calling the first of a chain of `SCALING_FUNCTIONS` functions, each calling the next.
+fn scaling_file(index: u32) -> String {
+    let mut text =
+        format!("scope file_{index};\n\npub const entry := fn() -> u64 {{\n    return function_0({index});\n}};\n");
+    for function in 0..SCALING_FUNCTIONS {
+        let body = if function + 1 == SCALING_FUNCTIONS {
+            "value".to_owned()
+        } else {
+            format!("function_{}(value + {function})", function + 1)
+        };
+        text.push_str(&format!("\nconst function_{function} := fn(value: u64) -> u64 {{\n    return {body};\n}};\n"));
+    }
+    text
+}
+
+/// The program's `main.nl`, importing each of `files` files and summing their entries.
+fn scaling_main(files: u32) -> String {
+    let mut text = "scope main;\n\n".to_owned();
+    for index in 0..files {
+        text.push_str(&format!("const file_{index} := scope \"file_{index}\";\n"));
+    }
+    text.push_str("\nconst main := fn() {\n    let mut total: u64 = 0;\n");
+    for index in 0..files {
+        text.push_str(&format!("    total += file_{index}.entry();\n"));
+    }
+    text.push_str("};\n");
+    text
+}
+
+/// Writes a program of `files` files under `directory` and returns its entry.
+fn scaling_program_write(platform: &Platform, directory: &Path, files: u32) -> String {
+    for index in 0..files {
+        let path = directory.join(format!("file_{index}.nl"));
+        platform.files.write(&path, scaling_file(index).as_bytes()).expect("the file is written");
+    }
+    let entry = directory.join("main.nl");
+    platform.files.write(&entry, scaling_main(files).as_bytes()).expect("the main file is written");
+    entry.to_string_lossy().into_owned()
+}
+
+const BOOKKEEPING_DIRECTORY: &str = "target/determinism/bookkeeping";
+/// 250 files of 100 functions at about 405 lines each: about 100 000 lines.
+const BOOKKEEPING_FILES: u32 = 250;
+/// The counter of the nanoseconds salsa spends outside query bodies: memo lookups, revalidation and dependency edges.
+const BOOKKEEPING_COUNTER: &str = "salsa.bookkeeping_ns";
+/// The span of `nya check`'s whole run, its check time.
+const CHECK_SPAN: &str = "check";
+const BOOKKEEPING_SHARE_MAX: f64 = 0.15;
+
+/// The microseconds between the begin and the end of the first span named `name` in a Chrome trace.
+fn span_duration_us(trace: &serde_json::Value, name: &str) -> Option<f64> {
+    let events = trace["traceEvents"].as_array()?;
+    let begin = events.iter().position(|event| event["ph"] == "B" && event["name"] == name)?;
+    let thread = &events[begin]["tid"];
+    let mut depth = 0u32;
+    for event in &events[begin..] {
+        if &event["tid"] != thread {
+            continue;
+        }
+        match event["ph"].as_str() {
+            Some("B") => depth += 1,
+            Some("E") => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(event["ts"].as_f64()? - events[begin]["ts"].as_f64()?);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// R-003 and its Salsa section, COMPILER_SPEC: the query grain on the real checker, measured in the release build of
+/// the full tier, keeps salsa's bookkeeping under 15% of check time, its share the counter over the `check` span.
+#[test]
+fn r003_salsa_bookkeeping_stays_under_15_percent_of_check_time_on_the_real_checker() {
+    let (platform, console) = platform_real_captured();
+    let directory = Path::new(BOOKKEEPING_DIRECTORY);
+    let entry = scaling_program_write(&platform, directory, BOOKKEEPING_FILES);
+    let trace_path = directory.join("out/trace.json");
+    let trace_text = trace_path.to_string_lossy().into_owned();
+    let words = ["check", entry.as_str(), "-format", "json", "-compiler_threads", "1", "-compiler_trace", &trace_text];
+    let code = cli::run(&arguments(&words), &platform);
+    assert_eq!(code, 0, "the corpus checks: {}", String::from_utf8_lossy(&console.output()));
+    let trace: serde_json::Value =
+        serde_json::from_slice(&platform.files.read(&trace_path).expect("the check wrote its trace"))
+            .expect("the trace is JSON");
+    let bookkeeping_ns = trace["traceEvents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|event| event["ph"] == "C" && event["name"] == BOOKKEEPING_COUNTER)
+        .filter_map(|event| event["args"]["value"].as_u64())
+        .next_back()
+        .expect("the trace counts salsa's bookkeeping");
+    let check_ns = span_duration_us(&trace, CHECK_SPAN).expect("the trace holds the check span") * 1000.0;
+    assert!(bookkeeping_ns > 0, "the checker's queries cost bookkeeping");
+    assert!((bookkeeping_ns as f64) < check_ns, "bookkeeping is part of check time: {bookkeeping_ns} of {check_ns}");
+    let name = "r003_salsa_bookkeeping_stays_under_15_percent_of_check_time_on_the_real_checker";
+    if harness::sim::wall_time_clause_runs(name, &Platform::real()) {
+        let share = bookkeeping_ns as f64 / check_ns;
+        assert!(share < BOOKKEEPING_SHARE_MAX, "salsa bookkeeping is {share:.3} of check time at the pair grain");
+    }
 }

@@ -8,7 +8,7 @@ use harness::log::Level;
 use harness::sim::{
     Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random, Seed,
     SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate,
-    directory_copy, seeded_run, seeds_pick, splitmix64_next, wall_time_clause_runs,
+    directory_copy, files_remove, seeded_run, seeds_pick, splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -285,4 +285,119 @@ fn seeded_run_panics_with_the_replay_line() {
     assert!(message.contains("fails"), "{message}");
     assert!(message.contains("cargo test --test harness seeded_run_case"), "{message}");
     assert!(message.contains("NYA_SEED="), "{message}");
+}
+
+#[test]
+fn files_remove_empties_a_tree_and_leaves_what_is_beside_it() {
+    let files = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    for path in ["/project/out/a.o", "/project/out/cache/b.o", "/project/out/cache/deep/c.o", "/project/main.nl"] {
+        files.write(Path::new(path), b"bytes").expect("the simulated file system writes");
+    }
+    files_remove(&files, Path::new("/project/out")).expect("the tree is removed");
+    assert!(!files.exists(Path::new("/project/out")), "a file under out/ is left");
+    assert!(files.exists(Path::new("/project/main.nl")), "a file beside out/ is removed");
+    files_remove(&files, Path::new("/project/missing")).expect("a missing directory holds nothing to remove");
+}
+
+const WATCH_DIRECTORY: &str = "target/harness_tests/watch";
+const WATCH_POLL_DIRECTORY: &str = "target/harness_tests/watch_poll";
+/// How long a save may take to arrive as a change: the 1 ms window, or the 1 s poll, well inside on any host.
+const WATCH_CHANGE_WAIT_NS: u64 = 5_000_000_000;
+/// How long the watch stays quiet after a change for that change to have been one batch.
+const WATCH_QUIET_NS: u64 = 100_000_000;
+/// Two saves this far apart are two changes under the 1 ms window, whose fold takes about 1.3 ms, and one under a
+/// window of 2 ms or more.
+const WATCH_SAVE_GAP_NS: u64 = 2_000_000;
+/// R-016's debounce window.
+const WATCH_WINDOW_NS: u64 = 1_000_000;
+/// A polled save arrives within about the poll's second; the idle reference machine allows half a second over it.
+const WATCH_POLL_ARRIVAL_NS_MAX: u64 = 1_500_000_000;
+
+/// The changes a save raised: the first within `WATCH_CHANGE_WAIT_NS`, then every one until the watch is quiet for
+/// `WATCH_QUIET_NS`. Empty when none arrived.
+fn watch_drain(watch: &mut dyn harness::sim::Watch) -> Vec<Vec<PathBuf>> {
+    let mut changes = Vec::new();
+    let mut wait_ns = WATCH_CHANGE_WAIT_NS;
+    while let Some(change) = watch.next(wait_ns).expect("the watch runs") {
+        changes.push(change);
+        wait_ns = WATCH_QUIET_NS;
+    }
+    changes
+}
+
+/// A save rewriting `file` in place, and the changes it raised: at least one, each naming the file alone.
+fn save_in_place(files: &dyn FileSystem, watch: &mut dyn harness::sim::Watch, file: &Path, text: &str) {
+    files.write(file, text.as_bytes()).expect("the save is written");
+    let changes = watch_drain(watch);
+    assert!(!changes.is_empty(), "the save {text:?} arrives as a change");
+    for change in &changes {
+        assert_eq!(change, &[file.to_path_buf()], "a change of the save {text:?} names the saved file alone");
+    }
+}
+
+#[test]
+fn r016_watcher_folds_each_save_into_one_change_and_watches_on() {
+    let platform = Platform::real();
+    let root = platform.environment.current_directory().expect("the current directory reads");
+    let directory = root.join(WATCH_DIRECTORY);
+    let file = directory.join("main.nl");
+    let temporary = directory.join("main.nl.save");
+    let nested = directory.join("nested").join("inner.nl");
+    let files = harness::sim::RealFileSystem::new();
+    files.write(&file, b"scope main;\n").expect("the watched file is written");
+    files.write(&nested, b"scope inner;\n").expect("the nested file is written");
+    let mut watch = files.watch(std::slice::from_ref(&directory), None).expect("the directory is watched");
+    assert!(!watch.polling(), "inotify watches the directory, no polling");
+    assert_eq!(watch.window_ns(), WATCH_WINDOW_NS, "notify-debouncer-full folds events in a 1 ms window");
+    for save in 0..3 {
+        save_in_place(&files, watch.as_mut(), &file, &format!("scope main;\n// save {save}\n"));
+    }
+    files.write(&temporary, b"scope main;\n// renamed save\n").expect("the save's temporary file is written");
+    files.rename(&temporary, &file).expect("the temporary file replaces the saved one");
+    let changes = watch_drain(watch.as_mut());
+    assert!(changes.iter().flatten().any(|path| path == &file), "the rename save arrives naming the file: {changes:?}");
+    for change in &changes {
+        assert!(
+            change.iter().all(|path| path == &file || path == &temporary),
+            "a change of the rename save names only the file and its temporary: {changes:?}"
+        );
+    }
+    save_in_place(&files, watch.as_mut(), &file, "scope main;\n// after the rename\n");
+    files.write(&nested, b"scope inner;\n// edited\n").expect("the nested save is written");
+    assert_eq!(watch.next(WATCH_QUIET_NS).expect("the watch runs"), None, "a directory is watched non-recursively");
+    if wall_time_clause_runs("r016_watcher_folds_each_save_into_one_change_and_watches_on", &platform) {
+        files.write(&file, b"scope main;\n// one batch\n").expect("the save is written");
+        assert_eq!(watch_drain(watch.as_mut()), [vec![file.clone()]], "one save is one change under the 1 ms window");
+        files.write(&file, b"scope main;\n// first\n").expect("the first save is written");
+        let written_ns = platform.clock.now_ns();
+        while platform.clock.now_ns().saturating_sub(written_ns) < WATCH_SAVE_GAP_NS {
+            std::hint::spin_loop();
+        }
+        files.write(&file, b"scope main;\n// second\n").expect("the second save is written");
+        assert_eq!(
+            watch_drain(watch.as_mut()),
+            [vec![file.clone()], vec![file.clone()]],
+            "two saves 2 ms apart are two changes under the 1 ms window"
+        );
+    }
+}
+
+#[test]
+fn r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached() {
+    let platform = Platform::real();
+    let root = platform.environment.current_directory().expect("the current directory reads");
+    let directory = root.join(WATCH_POLL_DIRECTORY);
+    let file = directory.join("main.nl");
+    let files = harness::sim::RealFileSystem::new();
+    files.write(&file, b"scope main;\n").expect("the watched file is written");
+    let mut watch = files.watch(std::slice::from_ref(&directory), Some(0)).expect("the directory is polled");
+    assert!(watch.polling(), "with no inotify watch left the watcher polls, and says so");
+    let saved_ns = platform.clock.now_ns();
+    save_in_place(&files, watch.as_mut(), &file, "scope main;\n// a polled save, longer than the first\n");
+    let arrival_ns = platform.clock.now_ns().saturating_sub(saved_ns);
+    assert!(watch.polling(), "the watch keeps polling");
+    save_in_place(&files, watch.as_mut(), &file, "scope main;\n// the next polled save\n");
+    if wall_time_clause_runs("r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached", &platform) {
+        assert!(arrival_ns < WATCH_POLL_ARRIVAL_NS_MAX, "a polled save arrives within about a second: {arrival_ns} ns");
+    }
 }

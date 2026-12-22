@@ -136,6 +136,16 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 - 2026-12-22, `nya-sim` in `./ci full`: run through the simulation tier's tests that spawn it, no flag; PROJECT_SPEC,
   Decisions.
 
+- 2026-12-22, P4's gate: ORC under `nya run` and per-file modules, R-002, R-069; cold, warm and stage budgets read from
+  `benches/budgets.toml`, R-014; the watch session's revisions and events, R-018, R-352, with R-018's and R-352's
+  later parts moved to P5, P7, P8 and P10; the call table, safe points and the owner-only agent socket with the
+  `socket_refused` log, R-019, R-353; the last rewrite of a watch session and the `[speed]` rows, R-016; the harness
+  column's names, `[bench]` rows and `std/hot.nl`'s functions; the Neovim plugin's names, R-402. One schema of the
+  `watch` event across the four groups that wrote one: `kind`, `revision`, `symbols`, `time_ms` in milliseconds with
+  microsecond precision, `rebuild_ms` on `pending`, `caller`, and `threads` on `held` by index in start order, a held
+  event written once the patch waited 1000 ms; R-336, COMPILER_SPEC, Hot reload (compiler side), PROJECT_SPEC,
+  Decisions.
+
 ## Questions
 
 
@@ -1924,8 +1934,57 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   R-031 naming "a value the target cannot hold" without saying whether a float target holds NaN. No gate test depends
   on it. Options: (a) a float target holds NaN and the infinities, and only a finite value past its range traps;
   (b) every NaN and infinity traps. Recommended: (a), IEEE conversion keeping both.
+- R-014's clause "under `nya watch` on every other target that patches, R-287, code generation is lazy" needs R-287's
+  runners (qemu-user, Wine, `adb`), which land at P8, so P4's gate has no test for it. Options: (a) move that clause
+  to P8, R-014 ticked at P4 as part, P8 gating it with `nya watch -target aarch64-linux` under qemu-user; (b) pull the
+  qemu-user runner into P4. Recommended: (a).
+- A cross-target `nya build` before P8 generates its objects and exits 2 with `not supported yet: P8`, the link being
+  R-012's from P8, and P4's folded `r014_run_in_debug_and_dev_generates_only_the_functions_that_run` accepts exactly
+  that or 0. Options: (a) keep that outcome; (b) another pre-P8 outcome the designer names. Recommended: (a).
+- R-019's "in a debug or dev build run through ORC, under `nya run` and `nya watch`, every call goes through a slot"
+  has no public view: `-compiler_dump codegen` prints the IR before LLVM and no `nya query` kind names generated code,
+  so the slot path is asserted through `CodegenOptions::orc` only. Options: (a) a dump event per generated function
+  carrying its LLVM text under `run` and `watch`; (b) a `nya query` kind for a function's generated code; (c) accept
+  codegen-level coverage. Recommended: (a); it changes a public dump form.
+- R-353 does not say whether `nya watch` removes its socket and token file on exit; P4's gate does not depend on it.
+  Options: (a) removed on every exit, stale ones replaced at start; (b) left, replaced at the next start.
+  Recommended: (a).
+- R-017's key components with no P4 test: target features, R-232, which only `build.target` in `build.nl` sets, R-197
+  at P5, with no command line flag; the compiler version, since COMPILER_SPEC gives the cache header's fields but not
+  their layout or the checksum's scope, so a test cannot tell a version miss from a checksum miss; and the bytes half
+  of "each entry keeps the steps and bytes it charged", R-080, whose compile-time memory budget has no value and no
+  allocating form at P4. Options: (a) state the header layout with the checksum's scope, and test target features at
+  P5 with `build.nl`; (b) leave those components to review. Recommended: (a).
+- Whether a std root of R-248 may inline a project's `main`: the R-016 test of an inlined callee under `-mode dev`,
+  in `tests/frontend/cache.rs`, expects only the project's two modules regenerated. Options: (a) a std root never
+  inlines project code; (b) it may, and the test counts std's root too. Recommended: (a).
+- "An invariant or check failure names the revision it first failed in", R-018, is read as R-135's invariants and
+  checks at safe points, P7; if it means R-121's trap checks, the revision goes through the crash report at P10.
+  Options: (a) R-135, P7; (b) R-121, P10. Recommended: (a).
+- R-208 and R-242 give no printed form of a crash frame's revision, so P10's `r352_` tests read it through
+  `cli::CrashReport`. Options: (a) `[revision N]` after the frame's `file:line:column`; (b) the revision only in the
+  JSON report. Recommended: (a).
+- R-402's injected fixture is parse-only: LANGUAGE_SPEC names no module for `re"..."`, R-195, and does not say whether
+  `scope "std/sql"` and `scope "std/html"` bring their literal functions into scope. Options: (a) name `std/re`, and
+  have each scope bring its literal function; (b) the literal functions in the prelude. Recommended: (a).
+- R-014's stage and memory rows in `benches/budgets.toml`: the stage and memory test in `tests/determinism.rs` reads
+  `[stage_budget.<row>]` and `[memory.<row>]` with `probes` and `counter`, but the span and counter
+  names are the implementation's, and `link_debug`, `codegen_release`, `salsa_bookkeeping` and `[speed.compile_check]`
+  are "set at P4" from a measurement, so the rows are not written yet. Options: (a) P4's implementation adds them with
+  the first measurement, a dated decision for each measured value; (b) the designer names the values now.
+  Recommended: (a).
+- P4's CPU hours, as P1a's above: no number is stated, so `[gate.P4]` has no `cpu_hours`. Options: (a) 4; (b) 8, for
+  the five 1M-line builds, the 100 schedule seeds at 1 and 8 threads and the editor tests; (c) the first green gate
+  run's measurement. Recommended: (c).
 
 ## Last stop
+
+2026-12-22: landed P4's gate commit, `test(p4): add the p4 gate tests and the public api they call`: 91 tests listed
+with their phases in `tests/requirements.toml`, 85 at P4, and hashed under `[gate.P4.tests]` and the later gates'
+tables; the `[speed]` and `[bench.hot_reload]` rows and the codegen stage's three new counters in
+`benches/budgets.toml`. The seven branches' `watch` event fields are one schema, the harness column's simulated
+program is `ProgramModel` beside the slot group's step-driven `SimulatedProgram`, and R-014's cold build test is the
+cold build group's alone.
 
 2026-12-22: landed week 3's `fuzz/` package: `fuzz/fuzz_targets/lex.rs` over `fuzz::targets::lex` and `cargo xtask
 fuzz-smoke`, which `./ci` now runs; `parse.rs` lands with the `parse` target's body.

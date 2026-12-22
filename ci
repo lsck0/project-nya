@@ -74,6 +74,30 @@ def listed_tests [] {
         }
 }
 
+# The listed tests that exist only under `--cfg shuttle`, `[package.metadata.ci] shuttle`: the fast and full runs leave
+# them out, and `./ci full`'s shuttle step runs them in a build of that cfg.
+def shuttle_tests [] {
+    open Cargo.toml | get --optional package.metadata.ci.shuttle | default []
+}
+
+# The listed tests under `--cfg shuttle`, which maps the `sync` facade to the `shuttle` crate, COMPILER_SPEC,
+# Deterministic simulation with seeds and faults, built in release into a target directory of their own. A name in
+# `[package.metadata.ci] shuttle` that `tests/requirements.toml` does not list fails, so no shuttle test skips unseen.
+def step_shuttle [current: string, targets: list, shuttle: list, listed: list] {
+    let unlisted = $shuttle | where {|name| not ($name in ($listed | get test)) }
+    if not ($unlisted | is-empty) {
+        for name in $unlisted { fail shuttle $name "is in [package.metadata.ci] shuttle but no requirement lists it" }
+        return {failures: ($unlisted | length), failing: []}
+    }
+    let tests = $listed | where {|test| $test.test in $shuttle }
+    if ($tests | is-empty) { return {failures: (step_skip shuttle), failing: []} }
+    let names = $tests | get target | uniq
+    let selected = $targets | where {|target| $target.name in $names }
+    with-env {RUSTFLAGS: "--cfg shuttle", CARGO_TARGET_DIR: "target/shuttle"} {
+        tests_run shuttle $current [--release] false $selected $tests
+    }
+}
+
 # The root package's test targets, each with its tier: `full` when `[package.metadata.ci] full` names it.
 def test_targets [] {
     let manifest = open Cargo.toml
@@ -326,7 +350,9 @@ def --wrapped main [...arguments: string] {
         $env.NYA_GATE = "1"
         print $"ci: gate ($current), the gate's seed and input budgets and an hour of fuzzing run"
     }
-    let tests = listed_tests
+    let shuttle = shuttle_tests
+    let listed = listed_tests
+    let tests = $listed | where {|test| not ($test.test in $shuttle) }
     let commands = xtask_commands
     let targets = test_targets
     mut failures = 0
@@ -350,6 +376,9 @@ def --wrapped main [...arguments: string] {
         let full = tests_run test $current [--release] false ($targets | where full) $tests
         $failures += $full.failures
         $failing = ($failing | append $full.failing)
+        let shuttled = step_shuttle $current $targets $shuttle $listed
+        $failures += $shuttled.failures
+        $failing = ($failing | append $shuttled.failing)
         $failures += (step_nya_sim)
         $failures += if ("fuzz" | path exists) { step_xtask fuzz-smoke $commands } else { step_skip fuzz-smoke }
         $failures += if ($BUDGETS_PATH | path exists) { step_xtask bench $commands --check } else { step_skip bench }

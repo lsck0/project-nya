@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use harness::crash::{Crash, CrashContext, catch, hook_install};
 use harness::log::Level;
 use harness::sim::{
-    Clock, Console, Entropy, Environment, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, Seed,
+    AgentLink, Clock, Console, Entropy, Environment, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand,
+    ProcessOutput, Processes, Seed,
 };
 use harness::{not_supported, probe};
 
@@ -95,6 +96,14 @@ impl Processes for Unreached {
     }
 }
 
+impl LocalSocket for Unreached {
+    fn connect(&self, _path: &Path) -> io::Result<Box<dyn LocalStream>> {
+        panic!("the crash funnel opens no socket")
+    }
+}
+
+impl AgentLink for Unreached {}
+
 fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
     let files = Arc::new(MemoryFiles::default());
     let clock: Arc<dyn Clock> = Arc::new(CountingClock::default());
@@ -107,6 +116,8 @@ fn platform_with_memory_files() -> (Platform, Arc<MemoryFiles>) {
         console: Arc::new(Unreached),
         entropy: Arc::new(Unreached),
         processes: Arc::new(Unreached),
+        sockets: Arc::new(Unreached),
+        agent: Arc::new(Unreached),
     };
     (platform, files)
 }

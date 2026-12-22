@@ -338,3 +338,34 @@ fn r257_std_core_names_the_open_ranges_by_the_fixity_rule() {
         assert!(declared >= 1, "std/core.nl declares `{name}`");
     }
 }
+
+/// A program reaching `std/hot` through its one public call.
+const HOT_CALLER: &[u8] =
+    b"scope main;\n\nconst hot := scope \"std/hot\";\n\nconst main := fn() {\n    hot.safe_point();\n};\n";
+
+/// The functions of `std/hot`'s nya side, COMPILER_SPEC, Hot reload (compiler side): the safe point of R-019, its slot
+/// table swap and R-353's token check, each defined in nya with its body.
+const HOT_FUNCTIONS: &[&str] = &["safe_point", "slots_swap", "token_check"];
+
+#[test]
+fn r019_std_hot_declares_the_safe_point_slot_swap_and_token_check_in_nya() {
+    let source = std_source("hot");
+    let declarations = declarations(&source);
+    assert_eq!(declarations.first().map(String::as_str), Some("scope hot"), "std/hot.nl opens with its scope line");
+    for name in HOT_FUNCTIONS {
+        let defined = declarations
+            .iter()
+            .filter(|declaration| {
+                let signature = declaration.strip_prefix("pub ").unwrap_or(declaration);
+                signature.starts_with(&format!("const {name} := fn (")) && declaration.ends_with('}')
+            })
+            .count();
+        assert_eq!(defined, 1, "std/hot.nl defines `{name}` once, in nya, with its body");
+    }
+    let safe_points =
+        declarations.iter().filter(|declaration| declaration.starts_with("pub const safe_point := fn ( ) {"));
+    assert_eq!(safe_points.count(), 1, "`hot.safe_point()` is public and takes no argument");
+    let platform = crate::check::platform_with_std(harness::sim::Seed(0));
+    let (_, code, diagnostics) = crate::check::check_run(&platform, HOT_CALLER);
+    assert_eq!((code, diagnostics.len()), (0, 0), "std/hot checks through its caller: {diagnostics:?}");
+}

@@ -12,6 +12,8 @@ use harness::jobs::{
     Executor, JobCrash, SimulatedExecutor, Spawner, ThreadExecutor, WatchedHang, WatchedPanic, context_hook_set, map,
     watched_run,
 };
+#[cfg(shuttle)]
+use harness::jobs::{ShuttleFailure, ShuttleScenario, shuttle_explore};
 use harness::sim::{RealClock, Seed, SimulatedClock};
 
 const MAP_ITEM_COUNT: u64 = 1000;
@@ -355,4 +357,71 @@ fn watched_run_raises_not_supported_on_caller() {
     let payload = catch_unwind(AssertUnwindSafe(|| watched_run(work, 0, 10, &RealClock::new(), WATCHED_LIMIT_NS)));
     let phase = payload.err().and_then(|payload| payload.downcast_ref::<NotSupported>().copied());
     assert_eq!(phase, Some(NotSupported("P4")));
+}
+
+#[cfg(shuttle)]
+const SHUTTLE_SEED: Seed = Seed(0x0073_6875_7474_6c65);
+/// The schedules of one exploration: a planted early-done bug was found after 29 random schedules, COMPILER_SPEC,
+/// Deterministic simulation with seeds and faults.
+#[cfg(shuttle)]
+const SHUTTLE_SCHEDULES: u32 = 300;
+#[cfg(shuttle)]
+const SHUTTLE_THREADS: usize = 2;
+#[cfg(shuttle)]
+const SHUTTLE_JOB_COUNT: usize = 8;
+#[cfg(shuttle)]
+const ORDER_MESSAGE: &str = "the jobs finished in spawn order";
+
+/// Spawns `SHUTTLE_JOB_COUNT` jobs adding their index and checks that `run` returned only after every one.
+#[cfg(shuttle)]
+fn shuttle_sum(executor: &dyn Executor) {
+    let total = Arc::new(AtomicUsize::new(0));
+    let root_total = total.clone();
+    executor.run(Box::new(move |spawner: &Spawner| {
+        for index in 0..SHUTTLE_JOB_COUNT {
+            let total = root_total.clone();
+            spawner.spawn(Box::new(move |_: &Spawner| {
+                total.fetch_add(index, Ordering::SeqCst);
+            }));
+        }
+    }));
+    let expected = SHUTTLE_JOB_COUNT * (SHUTTLE_JOB_COUNT - 1) / 2;
+    assert_eq!(total.load(Ordering::SeqCst), expected, "run returned after every job");
+}
+
+/// Two jobs recording themselves, wrongly expecting the order they were spawned in: a bug only some interleavings of
+/// two workers show.
+#[cfg(shuttle)]
+fn shuttle_order(executor: &dyn Executor) {
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let root_order = order.clone();
+    executor.run(Box::new(move |spawner: &Spawner| {
+        for index in 0..2 {
+            let order = root_order.clone();
+            spawner.spawn(Box::new(move |_: &Spawner| {
+                order.lock().expect("no job panics holding the order").push(index);
+            }));
+        }
+    }));
+    let order = order.lock().expect("no job panics holding the order").clone();
+    assert_eq!(order, [0, 1], "{ORDER_MESSAGE}");
+}
+
+/// Exists only under `--cfg shuttle`, which `./ci full`'s shuttle step builds with, as the facade it explores does.
+#[cfg(shuttle)]
+#[test]
+fn r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed() {
+    let sum: ShuttleScenario = Arc::new(shuttle_sum);
+    assert_eq!(
+        shuttle_explore(SHUTTLE_SEED, SHUTTLE_SCHEDULES, SHUTTLE_THREADS, sum),
+        Ok(SHUTTLE_SCHEDULES),
+        "every schedule of the pool's protocol runs every job before run returns"
+    );
+    let order: ShuttleScenario = Arc::new(shuttle_order);
+    let failure: ShuttleFailure = shuttle_explore(SHUTTLE_SEED, SHUTTLE_SCHEDULES, SHUTTLE_THREADS, order.clone())
+        .expect_err("some interleaving of two workers finishes the second job first");
+    assert!(failure.message.contains(ORDER_MESSAGE), "the scenario's own assertion failed: {failure:?}");
+    let replay = shuttle_explore(Seed(failure.seed), 1, SHUTTLE_THREADS, order)
+        .expect_err("the failure's seed replays its schedule");
+    assert_eq!(replay, ShuttleFailure { seed: failure.seed, schedule: 0, message: failure.message.clone() });
 }

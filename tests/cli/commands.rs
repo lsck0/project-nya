@@ -1,12 +1,16 @@
 //! The command table, its flags and exit codes, and what `nya run` and `nya build` give, through `cli::run`.
 
 use std::io;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use harness::jobs::{Executor, ThreadExecutor};
 use harness::sim::{
-    Console, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, RealFileSystem,
-    SIMULATED_CURRENT_DIRECTORY, Seed, SimulatedConsole, SimulatedEnvironment, directory_copy,
+    Clock, Console, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput, Processes,
+    RealClock, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed, SimulatedConsole,
+    SimulatedEnvironment, directory_copy,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -1736,6 +1740,512 @@ fn r111_string_switch_is_one_lookup_built_at_compile_time() {
         1,
         "eight cases dispatch through one `switch` on what the compile time lookup finds, not a chain of tries: {many:?}"
     );
+}
+// ------------------------------------------------------------------------------------- hot reload, R-019, R-353
+
+/// Where the hot reload tests write their projects, under the build's own directory.
+const HOT_DIRECTORY: &str = "target/cli_tests";
+/// Each frame sleeps 5 ms, so a frame count is a time.
+const FRAME_SLEEP: &str = "5000";
+/// How long a probe waits for `nya watch` to publish its sockets, in nanoseconds.
+const SOCKET_WAIT_NS: u64 = 30_000_000_000;
+/// How long a refused connection may stay open, and an accepted one stays open at least, in nanoseconds.
+const CLOSE_WAIT_NS: u64 = 2_000_000_000;
+/// The longest a thread may go without a safe point before `nya watch` names it, R-019, in milliseconds.
+const HELD_AFTER_MS: u64 = 1000;
+/// The `arguments` of a `socket_refused` log event name its socket: the agent's 0, the warm database's 1.
+const SOCKET_AGENT: u64 = 0;
+const SOCKET_DATABASE: u64 = 1;
+const MODE_TYPE_MASK: u32 = 0o170_000;
+const MODE_SOCKET: u32 = 0o140_000;
+const MODE_REGULAR: u32 = 0o100_000;
+const MODE_PERMISSIONS_MASK: u32 = 0o777;
+const MODE_OWNER_ONLY: u32 = 0o600;
+
+/// A program's directory under `HOT_DIRECTORY`: its `main.nl` and the edited source a `rename` saves over it.
+struct HotProject {
+    main: PathBuf,
+    edit: PathBuf,
+}
+
+impl HotProject {
+    /// Clears what an earlier run left of the project, its `out/` sockets and tokens among it, then writes
+    /// `source(main, edit)` as `main.nl` and `edited(main, edit)` beside the directory, both handed the absolute paths
+    /// the program's `rename` saves through.
+    fn write(name: &str, source: impl Fn(&str, &str) -> String, edited: impl Fn(&str, &str) -> String) -> Self {
+        let files = RealFileSystem::new();
+        let root = Platform::real().environment.current_directory().expect("the current directory reads");
+        let main = Path::new(HOT_DIRECTORY).join(name).join("main.nl");
+        let edit = Path::new(HOT_DIRECTORY).join(format!("{name}.edit.nl"));
+        tree_clear(&files, &Path::new(HOT_DIRECTORY).join(name));
+        if files.exists(&edit) {
+            files.remove_file(&edit).expect("an earlier run's edit is removed");
+        }
+        let main_absolute = root.join(&main).display().to_string();
+        let edit_absolute = root.join(&edit).display().to_string();
+        files.write(&main, source(&main_absolute, &edit_absolute).as_bytes()).expect("the source is written");
+        files.write(&edit, edited(&main_absolute, &edit_absolute).as_bytes()).expect("the edit is written");
+        Self { main, edit }
+    }
+
+    fn main_text(&self) -> String {
+        self.main.display().to_string()
+    }
+
+    /// The project's `out/<directory>`.
+    fn out(&self, directory: &str) -> PathBuf {
+        self.main.with_file_name("out").join(directory)
+    }
+}
+
+/// Removes every file under `directory`, sockets among them, leaving only empty directories; nothing when it is absent.
+fn tree_clear(files: &RealFileSystem, directory: &Path) {
+    for entry in files.read_dir(directory).unwrap_or_default() {
+        if files.read_dir(&entry).is_ok() {
+            tree_clear(files, &entry);
+        } else {
+            files.remove_file(&entry).expect("an earlier run's file is removed");
+        }
+    }
+}
+
+/// The build modes run through ORC, R-019: every hot reload test runs in each.
+const ORC_MODES: [&str; 2] = ["debug", "dev"];
+
+/// `nya <words> -format json` on the real platform with its console captured: the exit code and every JSON event.
+fn real_events(words: &[&str]) -> (u8, Vec<serde_json::Value>) {
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let mut line = arguments(words);
+    line.extend(arguments(&["-format", "json"]));
+    let code = cli::run(&line, &platform);
+    (code, json_events(&console))
+}
+
+/// The program's standard output, one entry per line, from its `output` events.
+fn program_lines(events: &[serde_json::Value]) -> Vec<String> {
+    let text: String = events
+        .iter()
+        .filter(|event| event["event"] == "output" && event["stream"] == "stdout")
+        .filter_map(|event| event["text"].as_str())
+        .collect();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// Whether a `watch` event is of `kind`, R-018's `pending`, `applied`, `rejected`, `rerun` or `held`, R-352.
+fn watch_event_is(event: &serde_json::Value, kind: &str) -> bool {
+    event["event"] == "watch" && event["kind"] == kind
+}
+
+/// The prelude of every hot reload program: `std/io`, `std/hot`, and C's `rename` to save an edit and `usleep` to
+/// pace frames.
+const HOT_PRELUDE: &str = "scope main;\n\nconst io := scope \"std/io\";\nconst hot := scope \"std/hot\";\n\n\
+@c_import(.{ library = \"c\" })\nconst rename: fn(old: *u8, new: *u8) -> s32;\n\n\
+@c_import(.{ library = \"c\" })\nconst usleep: fn(microseconds: u32) -> s32;\n";
+
+/// 400 frames of 5 ms, each calling `first` directly, `second` through a function value in a constant and `third`
+/// through one in a local struct, each printing its `version`; at frame 20 the edit is saved, and every frame ends at
+/// `hot.safe_point()`.
+fn frames_source(version: &str, main: &str, edit: &str) -> String {
+    format!(
+        "{HOT_PRELUDE}
+const Hooks := struct {{ on_frame: fn() -> void; }};
+
+const first := fn() {{
+    io.print_line(\"first {version}\");
+}};
+
+const second := fn() {{
+    io.print_line(\"second {version}\");
+}};
+
+const third := fn() {{
+    io.print_line(\"third {version}\");
+}};
+
+const hooks := Hooks.{{ on_frame = second }};
+
+const main := fn() {{
+    let local := Hooks.{{ on_frame = third }};
+    let mut frame: u32 = 0;
+    while frame < 400 limit iterations 400 {{
+        first();
+        let from_constant := hooks.on_frame;
+        from_constant();
+        let from_local := local.on_frame;
+        from_local();
+        if frame == 20 {{
+            rename(\"{edit}\", \"{main}\");
+        }}
+        hot.safe_point();
+        usleep({FRAME_SLEEP});
+        frame += 1;
+    }}
+}};
+"
+    )
+}
+
+#[test]
+fn r019_watch_patches_calls_and_stored_function_values_at_once_at_a_safe_point() {
+    for mode in ORC_MODES {
+        let project = HotProject::write(
+            &format!("r019_at_once_{mode}"),
+            |main, edit| frames_source("old", main, edit),
+            |main, edit| frames_source("new", main, edit),
+        );
+        let (code, events) = real_events(&["watch", &project.main_text(), "-mode", mode]);
+        assert_eq!(code, 0, "nya watch -mode {mode} exits with the program's code: {events:?}");
+        let lines = program_lines(&events);
+        assert_eq!(lines.len(), 1200, "400 frames of three lines in {mode}: {lines:?}");
+        let frames: Vec<&str> = lines
+            .chunks(3)
+            .map(|frame| {
+                let version = frame[0].strip_prefix("first ").expect("a frame starts at `first`");
+                let expected = [format!("first {version}"), format!("second {version}"), format!("third {version}")];
+                assert_eq!(frame, expected, "a frame's direct call and both stored values run one revision in {mode}");
+                version
+            })
+            .collect();
+        assert!(
+            frames[..=20].iter().all(|version| *version == "old"),
+            "no frame before the save is patched in {mode}: {frames:?}"
+        );
+        let first_new = frames.iter().position(|version| *version == "new").expect("the save is patched in");
+        assert!(
+            frames[first_new..].iter().all(|version| *version == "new"),
+            "a patch stays applied in {mode}: {frames:?}"
+        );
+    }
+}
+
+#[test]
+fn r019_only_watch_patches_run_never_does() {
+    for mode in ORC_MODES {
+        let project = HotProject::write(
+            &format!("r019_run_{mode}"),
+            |main, edit| frames_source("old", main, edit),
+            |main, edit| frames_source("new", main, edit),
+        );
+        let (code, events) = real_events(&["run", &project.main_text(), "-mode", mode]);
+        assert_eq!(code, 0, "nya run -mode {mode} exits with the program's code: {events:?}");
+        let lines = program_lines(&events);
+        let unpatched: Vec<String> =
+            (0..400).flat_map(|_| ["first old", "second old", "third old"]).map(str::to_owned).collect();
+        assert_eq!(lines, unpatched, "only nya watch patches, in {mode} too");
+        assert!(!events.iter().any(|event| event["event"] == "watch"), "nya run writes no watch event in {mode}");
+        assert!(
+            !RealFileSystem::new().exists(&project.edit),
+            "the program saves its edit under nya run -mode {mode} too, so the run is not vacuous"
+        );
+    }
+}
+
+/// 400 frames of 5 ms calling `first`, the edit saved at frame 20, and `hot.safe_point()` reached in frames 0 to 19
+/// and 320 to 399 only, so for 1.5 s after the save the thread reaches none.
+fn held_source(version: &str, main: &str, edit: &str) -> String {
+    format!(
+        "{HOT_PRELUDE}
+const first := fn() {{
+    io.print_line(\"first {version}\");
+}};
+
+const main := fn() {{
+    let mut frame: u32 = 0;
+    while frame < 400 limit iterations 400 {{
+        first();
+        if frame == 20 {{
+            rename(\"{edit}\", \"{main}\");
+        }}
+        if frame < 20 {{
+            hot.safe_point();
+        }}
+        if frame >= 320 {{
+            hot.safe_point();
+        }}
+        usleep({FRAME_SLEEP});
+        frame += 1;
+    }}
+}};
+"
+    )
+}
+
+#[test]
+fn r019_patch_waits_for_the_next_safe_point_and_a_held_one_is_named() {
+    let project = HotProject::write(
+        "r019_held",
+        |main, edit| held_source("old", main, edit),
+        |main, edit| held_source("new", main, edit),
+    );
+    let (code, events) = real_events(&["watch", &project.main_text(), "-mode", "debug"]);
+    assert_eq!(code, 0, "nya watch exits with the program's code: {events:?}");
+    let expected: Vec<String> =
+        (0..400).map(|frame| if frame <= 320 { "first old" } else { "first new" }).map(str::to_owned).collect();
+    assert_eq!(
+        program_lines(&events),
+        expected,
+        "the patch applies at frame 320's safe point, the first after the save"
+    );
+    let held: Vec<usize> = (0..events.len()).filter(|index| watch_event_is(&events[*index], "held")).collect();
+    assert_eq!(held.len(), 1, "one held event names the thread that reaches no safe point: {events:?}");
+    let held_event = &events[held[0]];
+    assert_eq!(held_event["threads"], serde_json::json!([0]), "the held thread is the main thread: {held_event}");
+    let waited = held_event["time_ms"].as_f64().expect("a held event carries the milliseconds waited");
+    assert!(waited >= HELD_AFTER_MS as f64, "the held event is written once the patch has waited one second: {waited}");
+    let lines_before_held = program_lines(&events[..held[0]]).len();
+    assert!(
+        (21..=321).contains(&lines_before_held),
+        "the held event comes after the save and before the patch applies: {lines_before_held} lines before it"
+    );
+}
+
+/// Frames 0 to 19 reach `hot.safe_point()`, then `main` calls `step` twice. The old `step` saves the edit and waits at
+/// safe points until `marker`, patched from 1 to 2, says the patch applied, then prints its end from its old code.
+fn mapped_source(main: &str, edit: &str) -> String {
+    format!(
+        "{HOT_PRELUDE}
+const marker := fn() -> u32 {{
+    return 1;
+}};
+
+const step := fn() {{
+    io.print_line(\"step old begin\");
+    rename(\"{edit}\", \"{main}\");
+    let mut waited: u32 = 0;
+    while marker() == 1 and waited < 400 limit iterations 400 {{
+        hot.safe_point();
+        usleep({FRAME_SLEEP});
+        waited += 1;
+    }}
+    io.print_line(\"step old end\");
+}};
+
+const main := fn() {{
+    let mut frame: u32 = 0;
+    while frame < 20 limit iterations 20 {{
+        hot.safe_point();
+        usleep({FRAME_SLEEP});
+        frame += 1;
+    }}
+    step();
+    step();
+}};
+"
+    )
+}
+
+fn mapped_edited(_main: &str, _edit: &str) -> String {
+    format!(
+        "{HOT_PRELUDE}
+const marker := fn() -> u32 {{
+    return 2;
+}};
+
+const step := fn() {{
+    io.print_line(\"step new begin\");
+    io.print_line(\"step new end\");
+}};
+
+const main := fn() {{
+    let mut frame: u32 = 0;
+    while frame < 20 limit iterations 20 {{
+        hot.safe_point();
+        usleep({FRAME_SLEEP});
+        frame += 1;
+    }}
+    step();
+    step();
+}};
+"
+    )
+}
+
+#[test]
+fn r019_code_a_frame_still_runs_stays_mapped_until_it_returns() {
+    for mode in ORC_MODES {
+        let project = HotProject::write(&format!("r019_mapped_{mode}"), mapped_source, mapped_edited);
+        let (code, events) = real_events(&["watch", &project.main_text(), "-mode", mode]);
+        assert_eq!(code, 0, "the old frame returns through its old code without a crash in {mode}: {events:?}");
+        assert_eq!(
+            program_lines(&events),
+            ["step old begin", "step old end", "step new begin", "step new end"],
+            "the patched step's old frame finishes in its old code, the next call runs the new, in {mode}"
+        );
+    }
+}
+
+/// 3000 frames of at least 5 ms at `hot.safe_point()`, then `done`: 15 s, past the probes' six waits of
+/// `CLOSE_WAIT_NS`.
+fn socket_source(_main: &str, _edit: &str) -> String {
+    format!(
+        "{HOT_PRELUDE}
+const main := fn() {{
+    let mut frame: u32 = 0;
+    while frame < 3000 limit iterations 3000 {{
+        hot.safe_point();
+        usleep({FRAME_SLEEP});
+        frame += 1;
+    }}
+    io.print_line(\"done\");
+}};
+"
+    )
+}
+
+/// Whether `entries` are one socket and one non-empty regular file, both owner-only: the state R-353 publishes, which
+/// a writer may reach through a temporary file, an empty one or a later `chmod`.
+fn socket_directory_published(files: &RealFileSystem, entries: &[PathBuf]) -> bool {
+    let modes: Vec<u32> = entries.iter().filter_map(|entry| files.mode(entry).ok()).collect();
+    let of_type = |kind: u32| modes.iter().filter(|mode| *mode & MODE_TYPE_MASK == kind).count();
+    let token_written = entries.iter().zip(&modes).any(|(entry, mode)| {
+        *mode & MODE_TYPE_MASK == MODE_REGULAR && files.read(entry).is_ok_and(|token| !token.is_empty())
+    });
+    entries.len() == 2
+        && modes.len() == 2
+        && of_type(MODE_SOCKET) == 1
+        && of_type(MODE_REGULAR) == 1
+        && token_written
+        && modes.iter().all(|mode| mode & MODE_PERMISSIONS_MASK == MODE_OWNER_ONLY)
+}
+
+/// Polls `directory` until it is published, `finished` is set or `SOCKET_WAIT_NS` passes, then returns its entries.
+fn entries_wait(directory: &Path, finished: &AtomicBool) -> Vec<PathBuf> {
+    let files = RealFileSystem::new();
+    let clock = RealClock::new();
+    let deadline = clock.now_ns() + SOCKET_WAIT_NS;
+    loop {
+        let entries = files.read_dir(directory).unwrap_or_default();
+        if socket_directory_published(&files, &entries) || finished.load(Ordering::Acquire) || clock.now_ns() > deadline
+        {
+            return entries;
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// Whether the peer closes `stream` within `CLOSE_WAIT_NS`, whatever it sends before; `false` once the wait times out
+/// with the connection still open.
+fn closed_by_peer(stream: &mut dyn LocalStream) -> bool {
+    let clock = RealClock::new();
+    let deadline = clock.now_ns() + CLOSE_WAIT_NS;
+    let mut buffer = [0u8; 256];
+    loop {
+        let Some(wait) = deadline.checked_sub(clock.now_ns()) else { return false };
+        match stream.read(&mut buffer, wait) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::TimedOut => return false,
+            Err(error) if matches!(error.kind(), ErrorKind::ConnectionReset | ErrorKind::BrokenPipe) => return true,
+            Err(error) => panic!("the connection reads, closed or open: {error}"),
+        }
+    }
+}
+
+/// Checks one owner-only socket directory: one socket and one token file, both mode 0600; a connection that presents
+/// no token or a wrong one is closed, and one that presents the token stays open. Returns the token.
+fn owner_only_socket_check(directory: &Path, finished: &AtomicBool) -> Vec<u8> {
+    let files = RealFileSystem::new();
+    let entries = entries_wait(directory, finished);
+    assert_eq!(entries.len(), 2, "{} holds the socket and its token: {entries:?}", directory.display());
+    let modes: Vec<u32> = entries.iter().map(|entry| files.mode(entry).expect("the entry's mode reads")).collect();
+    for (entry, mode) in entries.iter().zip(&modes) {
+        assert_eq!(mode & MODE_PERMISSIONS_MASK, MODE_OWNER_ONLY, "{} is owner-only", entry.display());
+    }
+    let socket = entries
+        .iter()
+        .zip(&modes)
+        .find(|(_, mode)| *mode & MODE_TYPE_MASK == MODE_SOCKET)
+        .map(|(entry, _)| entry.clone())
+        .expect("one entry is the socket");
+    let token_path = entries
+        .iter()
+        .zip(&modes)
+        .find(|(_, mode)| *mode & MODE_TYPE_MASK == MODE_REGULAR)
+        .map(|(entry, _)| entry.clone())
+        .expect("the other is the token file");
+    let token = files.read(&token_path).expect("the token reads");
+    assert!(!token.is_empty(), "the token is not empty");
+    let sockets = RealLocalSocket::new();
+    let mut silent = sockets.connect(&socket).expect("the socket accepts a connection");
+    silent.write_close().expect("the writing side closes");
+    assert!(closed_by_peer(silent.as_mut()), "a connection presenting no token is closed");
+    let mut wrong = sockets.connect(&socket).expect("the socket accepts a connection");
+    let wrong_token: Vec<u8> = token.iter().map(|byte| !byte).collect();
+    wrong.write_all(&wrong_token).expect("the wrong token is sent");
+    wrong.write_close().expect("the writing side closes");
+    assert!(closed_by_peer(wrong.as_mut()), "a connection presenting a wrong token is closed");
+    let mut accepted = sockets.connect(&socket).expect("the socket accepts a connection");
+    accepted.write_all(&token).expect("the token is sent");
+    assert!(!closed_by_peer(accepted.as_mut()), "a connection presenting the token stays open");
+    token
+}
+
+/// The `arguments` of the trace's `socket_refused` log events at `warn`, R-353: the socket and the bytes presented,
+/// sorted.
+fn trace_refusals(path: &Path) -> Vec<[u64; 2]> {
+    let trace = RealFileSystem::new().read(path).expect("the trace is written");
+    let trace: serde_json::Value = serde_json::from_slice(&trace).expect("the trace is JSON");
+    let mut refusals: Vec<[u64; 2]> = trace["traceEvents"]
+        .as_array()
+        .expect("the trace has events")
+        .iter()
+        .filter(|event| event["ph"] == "i" && event["name"] == "socket_refused" && event["args"]["level"] == "warn")
+        .map(|event| {
+            let arguments = &event["args"]["arguments"];
+            [0, 1].map(|index| arguments[index].as_u64().expect("a refusal's arguments are numbers"))
+        })
+        .collect();
+    refusals.sort_unstable();
+    refusals
+}
+
+#[test]
+fn r353_agent_and_database_sockets_owner_only_and_tokenless_connections_closed_and_logged() {
+    let mut tokens = Vec::new();
+    for run in 0..2 {
+        let project = HotProject::write(&format!("r353_run_{run}"), socket_source, socket_source);
+        let trace_path = project.out("trace.json");
+        let finished = Arc::new(AtomicBool::new(false));
+        let outcome = Arc::new(Mutex::new(None));
+        let probes = Arc::new(Mutex::new(None));
+        let (watch_finished, watch_outcome, watch_main) = (finished.clone(), outcome.clone(), project.main_text());
+        let watch_trace = trace_path.display().to_string();
+        let (probe_finished, probe_result, hot, database) =
+            (finished.clone(), probes.clone(), project.out("hot"), project.out("database"));
+        ThreadExecutor::new(2).run(Box::new(move |spawner| {
+            spawner.spawn(Box::new(move |_| {
+                let result = real_events(&["watch", &watch_main, "-mode", "debug", "-compiler_trace", &watch_trace]);
+                *watch_outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+                watch_finished.store(true, Ordering::Release);
+            }));
+            let agent_token = owner_only_socket_check(&hot, &probe_finished);
+            let database_token = owner_only_socket_check(&database, &probe_finished);
+            *probe_result.lock().unwrap_or_else(PoisonError::into_inner) = Some((agent_token, database_token));
+        }));
+        let (code, events) =
+            outcome.lock().unwrap_or_else(PoisonError::into_inner).take().expect("nya watch ran to its end");
+        assert_eq!(code, 0, "the program runs on to its own exit: {events:?}");
+        assert_eq!(program_lines(&events), ["done"], "the program runs on past the refused connections");
+        let (agent_token, database_token) =
+            probes.lock().unwrap_or_else(PoisonError::into_inner).take().expect("the probes ran");
+        let presented = |token: &[u8]| token.len() as u64;
+        let mut expected = vec![
+            [SOCKET_AGENT, 0],
+            [SOCKET_AGENT, presented(&agent_token)],
+            [SOCKET_DATABASE, 0],
+            [SOCKET_DATABASE, presented(&database_token)],
+        ];
+        expected.sort_unstable();
+        assert_eq!(
+            trace_refusals(&trace_path),
+            expected,
+            "each of the four refused connections is logged once, the two accepted ones never"
+        );
+        tokens.push((agent_token, database_token));
+    }
+    assert_ne!(tokens[0].0, tokens[1].0, "each session writes a random agent token");
+    assert_ne!(tokens[0].1, tokens[1].1, "each session writes a random database token");
 }
 
 /// The exit status of a program that trapped, R-121.

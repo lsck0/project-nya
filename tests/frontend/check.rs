@@ -37,7 +37,11 @@ const CODE_QUERIES: &[&str] = &["function_code"];
 
 /// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
 pub fn platform_with_std(seed: Seed) -> Platform {
-    let platform = Platform::simulated(seed, Faults::NONE);
+    std_install(Platform::simulated(seed, Faults::NONE))
+}
+
+/// `platform` with the checkout's `std/` written at `STD_PATH` and an environment of one thread naming it in `NYA_STD`.
+pub fn std_install(platform: Platform) -> Platform {
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     directory_copy(

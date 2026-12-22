@@ -3,6 +3,7 @@
 #[path = "../session.rs"]
 mod editor;
 mod eio;
+mod hot;
 mod session;
 
 use std::io;
@@ -23,8 +24,9 @@ use frontend::syntax::{Tokens, lex};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
-    Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, Random, RealClock, Seed, SeededTest,
-    SimulatedConsole, seeded_run, wall_time_clause_runs,
+    Environment, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, ProgramObservation,
+    ProgramStep, Random, RealClock, RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    SimulatedProgram, files_remove, seeded_run, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use serde_json::Value;
@@ -300,6 +302,855 @@ fn codegen_schedules() {
             return Err(format!("the objects under schedule {seed:?} differ from one thread's"));
         }
         LINKER_OUTCOMES.iter().try_for_each(|outcome| link_check(seed, *outcome, &objects))
+    });
+}
+
+// ------------------------------------------------------------------------------------- hot reload, R-019, R-353
+
+const HOT_SOURCE_PATH: &str = "/project/main.nl";
+const HOT_TRACE_PATH: &str = "/project/out/trace.json";
+const HOT_STD_PATH: &str = "/toolchain/std";
+const HOT_EXIT_CODE: u8 = 7;
+/// The `arguments` of a `socket_refused` log event name its socket: the agent's 0.
+const SOCKET_AGENT: u64 = 0;
+/// The stable symbol of `step` in `hot_source`, R-025.
+const STEP_SYMBOL: &str = "main.step() -> void";
+/// `step` prints its version and `main` calls it between safe points, then C's `exit` with `HOT_EXIT_CODE`, the
+/// program the simulated steps model.
+fn hot_source(version: &str) -> Vec<u8> {
+    format!(
+        "scope main;\n\nconst io := scope \"std/io\";\nconst hot := scope \"std/hot\";\n\n\
+@c_import(.{{ library = \"c\" }})\nconst exit: fn(status: s32) -> noreturn;\n\n\
+const step := fn() {{\n    io.print_line(\"{version}\");\n}};\n\n\
+const main := fn() {{\n    hot.safe_point();\n    step();\n    hot.safe_point();\n    exit({HOT_EXIT_CODE});\n}};\n"
+    )
+    .into_bytes()
+}
+
+/// Copies the real directory `from` and everything under it to `to` on `platform`'s files.
+fn directory_copy_onto(platform: &Platform, from: &Path, to: &Path) {
+    let files = RealFileSystem::new();
+    for path in files.read_dir(from).expect("the directory lists") {
+        let target = to.join(path.file_name().expect("an entry has a name"));
+        match files.read_dir(&path) {
+            Ok(_) => directory_copy_onto(platform, &path, &target),
+            Err(_) => {
+                let bytes = files.read(&path).expect("a std file reads");
+                platform.files.write(&target, &bytes).expect("the simulated file system writes");
+            }
+        }
+    }
+}
+
+/// A simulated platform of `seed` holding the checkout's `std/` at `HOT_STD_PATH`, which `NYA_STD` names, the old
+/// program at `HOT_SOURCE_PATH`, its console captured and its agent link `program`.
+fn hot_platform(seed: Seed, program: Arc<SimulatedProgram>) -> (Platform, Arc<SimulatedConsole>) {
+    let platform = Platform::simulated(seed, Faults::NONE);
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), HOT_STD_PATH.to_owned())], 1);
+    let console = Arc::new(SimulatedConsole::new());
+    let platform =
+        Platform { environment: Arc::new(environment), console: console.clone(), agent: program, ..platform };
+    directory_copy_onto(&platform, Path::new("std"), Path::new(HOT_STD_PATH));
+    platform.files.write(Path::new(HOT_SOURCE_PATH), &hot_source("old")).expect("the simulated file system writes");
+    (platform, console)
+}
+
+/// `nya watch` over the old program, its JSON events and trace asked: the exit code and every event.
+fn hot_watch(platform: &Platform, console: &SimulatedConsole) -> Result<(u8, Vec<serde_json::Value>), String> {
+    let line = ["watch", HOT_SOURCE_PATH, "-format", "json", "-compiler_trace", HOT_TRACE_PATH].map(str::to_owned);
+    let code = cli::run(&line, platform);
+    let output = String::from_utf8(console.output()).map_err(|error| error.to_string())?;
+    let events = output.lines().map(serde_json::from_str).collect::<Result<Vec<serde_json::Value>, _>>();
+    Ok((code, events.map_err(|error| format!("a line is not one JSON event: {error}"))?))
+}
+
+/// The `arguments` of the trace's `socket_refused` log events at `warn`, R-353, in trace order.
+fn trace_refusals(platform: &Platform) -> Result<Vec<[u64; 2]>, String> {
+    let trace = platform.files.read(Path::new(HOT_TRACE_PATH)).map_err(|error| format!("no trace: {error}"))?;
+    let trace: serde_json::Value = serde_json::from_slice(&trace).map_err(|error| error.to_string())?;
+    let events = trace["traceEvents"].as_array().ok_or("the trace has no traceEvents array")?;
+    events
+        .iter()
+        .filter(|event| event["ph"] == "i" && event["name"] == "socket_refused" && event["args"]["level"] == "warn")
+        .map(|event| {
+            let arguments = &event["args"]["arguments"];
+            match (arguments[0].as_u64(), arguments[1].as_u64()) {
+                (Some(socket), Some(presented)) => Ok([socket, presented]),
+                _ => Err(format!("a refusal's arguments are two numbers: {event}")),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn r353_simulated_agent_link_injects_tokenless_connections_closed_and_logged() {
+    let test = SeededTest {
+        target: "simulation",
+        name: "r353_simulated_agent_link_injects_tokenless_connections_closed_and_logged",
+        seeds_full: 16,
+    };
+    let wrong_token = b"0123456789abcdef0123456789abcdef".to_vec();
+    seeded_run(&test, |seed| {
+        let program = Arc::new(SimulatedProgram::new(vec![
+            ProgramStep::SafePoint { thread: 0 },
+            ProgramStep::Intruder { presented: Vec::new() },
+            ProgramStep::Intruder { presented: wrong_token.clone() },
+            ProgramStep::Wait { milliseconds: 10 },
+            ProgramStep::SafePoint { thread: 0 },
+            ProgramStep::Exit { code: HOT_EXIT_CODE },
+        ]));
+        let (platform, console) = hot_platform(seed, program.clone());
+        let (code, _) = hot_watch(&platform, &console)?;
+        if code != HOT_EXIT_CODE {
+            return Err(format!("nya watch exits {code}, not the program's {HOT_EXIT_CODE}: the program runs on"));
+        }
+        let observations = program.observations();
+        let closed =
+            vec![ProgramObservation::IntruderClosed { step: 1 }, ProgramObservation::IntruderClosed { step: 2 }];
+        if observations != closed {
+            return Err(format!("both intruders are closed, the program saw {observations:?}"));
+        }
+        let expected = vec![[SOCKET_AGENT, 0], [SOCKET_AGENT, wrong_token.len() as u64]];
+        match trace_refusals(&platform)? {
+            refusals if refusals == expected => Ok(()),
+            refusals => {
+                Err(format!("each refused connection is logged once as {expected:?}, the trace holds {refusals:?}"))
+            }
+        }
+    });
+}
+
+/// The `watch` events of `kind`, in event order, R-352.
+fn watch_events_of<'events>(events: &'events [serde_json::Value], kind: &str) -> Vec<&'events serde_json::Value> {
+    events.iter().filter(|event| event["event"] == "watch" && event["kind"] == kind).collect()
+}
+
+/// Thread 1 runs beside the main thread; the edit is saved, and once it is pending the main thread reaches a safe
+/// point while thread 1 calls `step` and reaches none for `wait` ms, then reaches one and calls `step` again.
+fn held_steps(wait: u64) -> Vec<ProgramStep> {
+    let call = || ProgramStep::Call { thread: 1, symbol: STEP_SYMBOL.to_owned() };
+    vec![
+        ProgramStep::ThreadStart { thread: 1 },
+        ProgramStep::SafePoint { thread: 0 },
+        ProgramStep::SafePoint { thread: 1 },
+        ProgramStep::Save { path: PathBuf::from(HOT_SOURCE_PATH), bytes: hot_source("new") },
+        ProgramStep::PatchAwait,
+        ProgramStep::SafePoint { thread: 0 },
+        call(),
+        ProgramStep::Wait { milliseconds: wait },
+        ProgramStep::SafePoint { thread: 1 },
+        call(),
+        ProgramStep::Exit { code: HOT_EXIT_CODE },
+    ]
+}
+
+/// One run of `held_steps(wait)`: the patch waits for thread 1's safe point, and a `held` event naming thread 1 at
+/// 1000 ms comes before the `applied` one exactly when `held` is set.
+fn held_check(seed: Seed, wait: u64, held: bool) -> Result<(), String> {
+    let program = Arc::new(SimulatedProgram::new(held_steps(wait)));
+    let (platform, console) = hot_platform(seed, program.clone());
+    let (code, events) = hot_watch(&platform, &console)?;
+    if code != HOT_EXIT_CODE {
+        return Err(format!("nya watch exits {code}, not the program's {HOT_EXIT_CODE}"));
+    }
+    let applied = watch_events_of(&events, "applied");
+    let [applied] = applied.as_slice() else {
+        return Err(format!("one revision is applied after a {wait} ms hold: {events:?}"));
+    };
+    let revision = applied["revision"].as_u64().ok_or("the applied event carries its revision")?;
+    match program.observations().as_slice() {
+        [
+            ProgramObservation::Called { step: 6, revision: before },
+            ProgramObservation::Called { step: 9, revision: after },
+        ] if *before != revision && *after == revision => {}
+        observations => {
+            return Err(format!(
+                "thread 1 runs the old step until its own safe point and revision {revision} after: {observations:?}"
+            ));
+        }
+    }
+    let held_events = watch_events_of(&events, "held");
+    let held_seen = match held_events.as_slice() {
+        [] => false,
+        [event] if event["threads"] == serde_json::json!([1]) && event["time_ms"].as_f64() == Some(1000.0) => true,
+        other => return Err(format!("a held event names thread 1 at 1000 ms, after a {wait} ms hold: {other:?}")),
+    };
+    if held_seen != held {
+        return Err(format!(
+            "after a {wait} ms hold the held event is {}: {events:?}",
+            if held { "missing" } else { "early" }
+        ));
+    }
+    let position = |kind: &str| events.iter().position(|event| event["event"] == "watch" && event["kind"] == kind);
+    if held && position("held") > position("applied") {
+        return Err(format!("the held event comes before the patch applies: {events:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn r019_simulated_patch_waits_for_every_thread_and_names_a_held_one_after_one_second() {
+    let test = SeededTest {
+        target: "simulation",
+        name: "r019_simulated_patch_waits_for_every_thread_and_names_a_held_one_after_one_second",
+        seeds_full: 16,
+    };
+    seeded_run(&test, |seed| {
+        held_check(seed, 999, false)?;
+        held_check(seed, 1001, true)
+    });
+}
+
+// ------------------------------------------------------------------------------------ whole-program waits, R-015
+
+const WAITS_DIRECTORY: &str = "target/simulation/r015_waits";
+const WAITS_LEAF_COUNT: u64 = 8;
+/// What the waits program prints: `main` writes as many bytes as the leaves count, one each.
+const WAITS_OUTPUT: &[u8] = b"leaves!\n";
+const WAITS_EXECUTABLE: &str = "out/bin/main";
+const WAITS_TRACE: &str = "out/trace.json";
+
+/// The real environment with the program's directory as the current directory, so its root file's imports resolve
+/// from that directory whether the project root of a single file is its directory or where `nya` runs.
+struct ProgramEnvironment {
+    real: Arc<dyn Environment>,
+    directory: PathBuf,
+}
+
+impl Environment for ProgramEnvironment {
+    fn arguments(&self) -> io::Result<Vec<String>> {
+        self.real.arguments()
+    }
+
+    fn variable(&self, name: &str) -> Option<String> {
+        self.real.variable(name)
+    }
+
+    fn thread_count(&self) -> usize {
+        self.real.thread_count()
+    }
+
+    fn current_directory(&self) -> io::Result<PathBuf> {
+        Ok(self.directory.clone())
+    }
+
+    fn executable_path(&self) -> io::Result<PathBuf> {
+        self.real.executable_path()
+    }
+
+    fn temporary_directory(&self) -> PathBuf {
+        self.real.temporary_directory()
+    }
+}
+
+/// The real platform running in the program's directory, its absolute path.
+fn waits_platform() -> (Platform, PathBuf) {
+    let real = Platform::real();
+    let directory = real.environment.current_directory().expect("the current directory reads").join(WAITS_DIRECTORY);
+    let environment = Arc::new(ProgramEnvironment { real: real.environment.clone(), directory: directory.clone() });
+    (Platform { environment, ..real }, directory)
+}
+
+/// Writes a program of `WAITS_LEAF_COUNT` leaf files that import nothing and a `main.nl` that imports and calls each,
+/// and returns the root's path.
+fn waits_program_write(platform: &Platform, directory: &Path) -> PathBuf {
+    let mut imports = String::new();
+    let mut total = String::from("0");
+    for index in 0..WAITS_LEAF_COUNT {
+        let leaf =
+            format!("scope leaf_{index};\n\npub const count := fn(total: u64) -> u64 {{\n    return total + 1;\n}};\n");
+        platform.files.write(&directory.join(format!("leaf_{index}.nl")), leaf.as_bytes()).expect("a leaf writes");
+        imports.push_str(&format!("const leaf_{index} := scope \"leaf_{index}\";\n"));
+        total = format!("leaf_{index}.count({total})");
+    }
+    let main = format!(
+        "scope main;\n\n{imports}\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\nconst main := fn() {{\n    let total := {total};\n    let written := write(1, \"leaves!\\n\", total);\n}};\n"
+    );
+    let root = directory.join("main.nl");
+    platform.files.write(&root, main.as_bytes()).expect("main writes");
+    root
+}
+
+/// The time in microseconds of the first or the last event of span `name` in phase `phase`, `B` or `E`, over every
+/// thread of the trace: the array holds each thread's events in turn, so only `ts` orders them.
+fn span_time(events: &[serde_json::Value], name: &str, phase: &str, last: bool) -> Option<f64> {
+    let times = events.iter().filter(|event| event["name"] == name && event["ph"] == phase);
+    let times = times.filter_map(|event| event["ts"].as_f64());
+    if last { times.reduce(f64::max) } else { times.reduce(f64::min) }
+}
+
+/// One cold `nya build` of the waits program under schedule `seed`: whether a file module's code generation began
+/// before the last file finished lexing. Fails when the link began before every module's code generation ended.
+fn waits_build(platform: &Platform, directory: &Path, root: &Path, seed: Seed) -> Result<bool, String> {
+    files_remove(platform.files.as_ref(), &directory.join("out")).map_err(|error| error.to_string())?;
+    let trace_path = directory.join(WAITS_TRACE);
+    let seed_text = seed.0.to_string();
+    let words = [
+        "build",
+        &root.to_string_lossy(),
+        "-compiler_seed",
+        &seed_text,
+        "-compiler_trace",
+        &trace_path.to_string_lossy(),
+        "-format",
+        "json",
+    ]
+    .map(str::to_owned);
+    let console = Arc::new(harness::sim::SimulatedConsole::new());
+    let code = cli::run(&words, &Platform { console: console.clone(), ..platform.clone() });
+    if code != 0 {
+        return Err(format!("nya build exited {code}: {}", String::from_utf8_lossy(&console.output())));
+    }
+    let trace = platform.files.read(&trace_path).map_err(|error| format!("no trace: {error}"))?;
+    let trace: serde_json::Value = serde_json::from_slice(&trace).map_err(|error| error.to_string())?;
+    let events = trace["traceEvents"].as_array().ok_or("the trace has no traceEvents array")?;
+    let codegen_first_begin = span_time(events, "codegen", "B", false).ok_or("the build generated no file module")?;
+    let codegen_last_end = span_time(events, "codegen", "E", true).ok_or("a code generation span never ended")?;
+    let lex_last_end = span_time(events, "lex", "E", true).ok_or("the build lexed no file")?;
+    let link_first_begin = span_time(events, "link", "B", false).ok_or("the build never linked")?;
+    if link_first_begin < codegen_last_end {
+        return Err(format!("the link began before code generation ended, under schedule {seed:?}"));
+    }
+    Ok(codegen_first_begin < lex_last_end)
+}
+
+/// The link waits on the whole program, and no stage before it waits on every file. A program with no `meta.tagged`
+/// constant, no `@check` function and no `build.nl`, so the link is the one whole-program wait Parallelism lists that
+/// it meets: under 100 schedule seeds the link begins after every file module's code generation has ended, while some
+/// seed begins a file module's code generation before the last file has lexed; and the last seed's executable prints
+/// what its source says, so the build linked a real program.
+#[test]
+fn r015_only_the_link_waits_on_the_whole_program() {
+    let (platform, directory) = waits_platform();
+    files_remove(platform.files.as_ref(), &directory).expect("the last run's files are removed");
+    let root = waits_program_write(&platform, &directory);
+    let mut builds = 0;
+    let mut interleaved = 0;
+    let test =
+        SeededTest { target: "simulation", name: "r015_only_the_link_waits_on_the_whole_program", seeds_full: 100 };
+    seeded_run(&test, |seed| {
+        let codegen_before_lex_ended = waits_build(&platform, &directory, &root, seed)?;
+        builds += 1;
+        interleaved += u64::from(codegen_before_lex_ended);
+        Ok(())
+    });
+    assert!(
+        builds < 2 || interleaved > 0,
+        "under {} schedule seeds no file module's code generation began before every file had lexed",
+        builds
+    );
+    let output = platform
+        .processes
+        .run(&ProcessCommand {
+            program: directory.join(WAITS_EXECUTABLE),
+            arguments: Vec::new(),
+            directory: None,
+            environment: Vec::new(),
+        })
+        .expect("the executable runs");
+    assert_eq!((output.code, output.stdout.as_slice()), (Some(0), WAITS_OUTPUT));
+}
+
+// ------------------------------------------------------------------------------------------------ hot reload model
+
+const WATCH_ENTRY_PATH: &str = "/project/main.nl";
+const WATCH_TRACE_PATH: &str = "/project/out/trace.json";
+const WATCH_STD_PATH: &str = "/toolchain/std";
+const WATCH_SAVE_NS: u64 = 100_000_000;
+const WATCH_EXIT_NS: u64 = 600_000_000;
+const WATCH_SAFE_POINT_INTERVAL_NS: u64 = 1_000_000;
+/// How long a thread that never reaches a safe point holds a patch pending before `nya watch` names it, R-019.
+const WATCH_HELD_NS: u64 = 1_000_000_000;
+/// The program's end before and after the save's pending patch has been held a second: the pending patch comes at or
+/// after the save, so a session ending this soon after the save ends before any `held`.
+const WATCH_HELD_EXIT_EARLY_NS: u64 = WATCH_SAVE_NS + WATCH_HELD_NS - 50_000_000;
+const WATCH_HELD_EXIT_LATE_NS: u64 = WATCH_SAVE_NS + 2 * WATCH_HELD_NS;
+/// The stuck thread's index, in start order from the main thread at 0.
+const WATCH_STUCK_THREAD: u64 = 1;
+const WATCH_GENERATION_SYMBOL: &str = "main.generation() -> u32";
+/// The log event of the agent closing a connection that presented no token, R-353.
+const WATCH_REFUSED_LOG: &str = "socket_refused";
+/// The log events of the link to the agent: closed with the revision pending as its first argument, opened again by
+/// `nya watch`, and a revision, its first argument, swapped in at a safe point.
+const WATCH_LINK_CLOSED_LOG: &str = "hot.link_closed";
+const WATCH_RECONNECTED_LOG: &str = "hot.reconnected";
+const WATCH_APPLIED_LOG: &str = "hot.applied";
+
+/// A program whose every loop pass is a safe point and calls `generation`, returning `{generation}`.
+const WATCH_PROGRAM: &str = "scope main;
+
+const hot := scope \"std/hot\";
+
+const generation := fn() -> u32 {
+    return {generation};
+};
+
+const main := fn() {
+    loop limit none {
+        hot.safe_point();
+        let current := generation();
+    }
+};
+";
+
+fn watch_program(generation: u32) -> Vec<u8> {
+    WATCH_PROGRAM.replace("{generation}", &generation.to_string()).into_bytes()
+}
+
+struct WatchRun {
+    exit_code: u8,
+    events: Vec<serde_json::Value>,
+    trace: serde_json::Value,
+}
+
+impl WatchRun {
+    /// The `pending` and `applied` events, each its kind and revision.
+    fn revisions(&self) -> Vec<(String, u64)> {
+        self.revisions_of(&["pending", "applied"])
+    }
+
+    /// The `watch` events of `kinds`, each its kind and revision, in order.
+    fn revisions_of(&self, kinds: &[&str]) -> Vec<(String, u64)> {
+        self.events
+            .iter()
+            .filter(|event| event["event"] == "watch" && kinds.iter().any(|kind| event["kind"] == *kind))
+            .map(|event| {
+                (event["kind"].as_str().unwrap_or_default().to_owned(), event["revision"].as_u64().unwrap_or(0))
+            })
+            .collect()
+    }
+
+    fn applied_symbols(&self) -> Vec<Vec<String>> {
+        self.events
+            .iter()
+            .filter(|event| event["event"] == "watch" && event["kind"] == "applied")
+            .map(|event| {
+                event["symbols"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|symbol| symbol["symbol"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The link's log events in trace order, each its name and first argument, 0 for `hot.reconnected`.
+    fn hot_link_events(&self) -> Vec<(String, u64)> {
+        let names = [WATCH_LINK_CLOSED_LOG, WATCH_RECONNECTED_LOG, WATCH_APPLIED_LOG];
+        let mut events: Vec<(f64, String, u64)> = self.trace["traceEvents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|event| event["ph"] == "i")
+            .filter_map(|event| {
+                let name = event["name"].as_str().filter(|name| names.contains(name))?;
+                let argument =
+                    if name == WATCH_RECONNECTED_LOG { 0 } else { event["args"]["arguments"][0].as_u64()? };
+                Some((event["ts"].as_f64()?, name.to_owned(), argument))
+            })
+            .collect();
+        events.sort_by(|one, two| one.0.total_cmp(&two.0));
+        events.into_iter().map(|(_, name, argument)| (name, argument)).collect()
+    }
+
+    fn logs_named(&self, name: &str) -> usize {
+        let events = self.trace["traceEvents"].as_array().into_iter().flatten();
+        events.filter(|event| event["ph"] == "i" && event["name"] == name).count()
+    }
+}
+
+/// Two program threads, each with a safe point every `WATCH_SAFE_POINT_INTERVAL_NS`, calling `generation` and
+/// returning 0 at `WATCH_EXIT_NS`.
+fn watch_program_model() -> harness::sim::ProgramModel {
+    harness::sim::ProgramModel {
+        safe_point_intervals_ns: vec![Some(WATCH_SAFE_POINT_INTERVAL_NS); 2],
+        calls: vec![WATCH_GENERATION_SYMBOL.to_owned()],
+        exit_at_ns: WATCH_EXIT_NS,
+        exit_code: 0,
+    }
+}
+
+/// `nya watch` over the hot reload simulation of `seed`: `WATCH_PROGRAM` returning 1 as the entry beside `std/`, one
+/// save to 2 at `WATCH_SAVE_NS`, and `program` running it.
+fn watch_simulated(
+    seed: Seed,
+    faults: Faults,
+    program: harness::sim::ProgramModel,
+    agent_faults: harness::sim::AgentFaults,
+) -> Result<WatchRun, String> {
+    let save = harness::sim::SimulatedSave {
+        at_ns: WATCH_SAVE_NS,
+        path: PathBuf::from(WATCH_ENTRY_PATH),
+        text: watch_program(2),
+    };
+    let platform = Platform::simulated_watch(seed, faults, program, agent_faults, vec![save]);
+    let console = Arc::new(harness::sim::SimulatedConsole::new());
+    let environment =
+        harness::sim::SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), WATCH_STD_PATH.to_owned())], 1);
+    let platform = Platform { console: console.clone(), environment: Arc::new(environment), ..platform };
+    let real = harness::sim::RealFileSystem::new();
+    for path in real.read_dir(Path::new("std")).map_err(|error| format!("std/ lists: {error}"))? {
+        let name = path.file_name().ok_or("a std file has a name")?;
+        let bytes = real.read(&path).map_err(|error| error.to_string())?;
+        platform.files.write(&Path::new(WATCH_STD_PATH).join(name), &bytes).map_err(|error| error.to_string())?;
+    }
+    platform.files.write(Path::new(WATCH_ENTRY_PATH), &watch_program(1)).map_err(|error| error.to_string())?;
+    let arguments = ["watch", WATCH_ENTRY_PATH, "-format", "json", "-compiler_trace", WATCH_TRACE_PATH];
+    let exit_code = cli::run(&arguments.map(str::to_owned), &platform);
+    let events = String::from_utf8_lossy(&console.output())
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(|error| format!("a line is no JSON event: {error}")))
+        .collect::<Result<Vec<serde_json::Value>, String>>()?;
+    let trace = platform.files.read(Path::new(WATCH_TRACE_PATH)).map_err(|error| format!("no trace: {error}"))?;
+    let trace = serde_json::from_slice(&trace).map_err(|error| error.to_string())?;
+    Ok(WatchRun { exit_code, events, trace })
+}
+
+/// The seeded test of one hot reload scenario, its budget the simulation tier's.
+fn watch_seeded(name: &'static str, seeds_full: u64) -> SeededTest {
+    SeededTest { target: "simulation", name, seeds_full }
+}
+
+#[test]
+fn r018_hot_reload_simulation_gives_one_event_sequence_per_seed() {
+    seeded_run(&watch_seeded("r018_hot_reload_simulation_gives_one_event_sequence_per_seed", 100), |seed| {
+        let first = watch_simulated(seed, Faults::STANDARD, watch_program_model(), Default::default())?;
+        let second = watch_simulated(seed, Faults::STANDARD, watch_program_model(), Default::default())?;
+        if first.events.last().map(|event| &event["event"]) != Some(&serde_json::Value::from("summary")) {
+            return Err("the session's last event is no summary".to_owned());
+        }
+        if (first.exit_code, &first.events) != (second.exit_code, &second.events) {
+            return Err("two sessions of one seed gave different events".to_owned());
+        }
+        let clean = watch_simulated(seed, Faults::NONE, watch_program_model(), Default::default())?;
+        let revision = clean.revisions().first().map_or(0, |(_, revision)| *revision);
+        let expected = vec![("pending".to_owned(), revision), ("applied".to_owned(), revision)];
+        if clean.exit_code != 0 || clean.revisions() != expected {
+            return Err(format!("without faults the save is one applied revision: {:?}", clean.events));
+        }
+        if clean.applied_symbols() != [vec![WATCH_GENERATION_SYMBOL.to_owned()]] {
+            return Err(format!("the revision patched `generation` alone: {:?}", clean.applied_symbols()));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn r353_simulated_connection_without_token_is_closed_and_logged() {
+    let faults =
+        harness::sim::AgentFaults { tokenless_connection_at_ns: Some(WATCH_SAVE_NS / 2), ..Default::default() };
+    let run = watch_simulated(Seed(1), Faults::NONE, watch_program_model(), faults).expect("the session runs");
+    assert_eq!(run.exit_code, 0, "nya watch exits with the program's code: {:?}", run.events);
+    assert_eq!(run.logs_named(WATCH_REFUSED_LOG), 1, "the connection without the token is logged once");
+    let revision = run.revisions().first().map_or(0, |(_, revision)| *revision);
+    assert_eq!(
+        run.revisions(),
+        [("pending".to_owned(), revision), ("applied".to_owned(), revision)],
+        "the token holder's link carries the next save"
+    );
+}
+
+#[test]
+fn r018_simulated_agent_loss_keeps_old_code_and_watch_reconnects() {
+    let faults = harness::sim::AgentFaults { link_closed_at_pending: Some(1), ..Default::default() };
+    let run = watch_simulated(Seed(2), Faults::NONE, watch_program_model(), faults).expect("the session runs");
+    assert_eq!(run.exit_code, 0, "nya watch exits with the program's code: {:?}", run.events);
+    let pending = run.revisions_of(&["pending"]);
+    let revision = pending.first().map_or(0, |(_, revision)| *revision);
+    assert!(
+        !pending.is_empty() && pending.iter().all(|(_, pending_revision)| *pending_revision == revision),
+        "the one save is one revision, however often its patch is sent: {pending:?}"
+    );
+    assert_eq!(
+        run.revisions_of(&["applied"]),
+        [("applied".to_owned(), revision)],
+        "the patch lost with the link is applied once, never dropped and never twice"
+    );
+    assert_eq!(run.applied_symbols(), [vec![WATCH_GENERATION_SYMBOL.to_owned()]], "the applied patch is the lost one");
+    let link_events = run.hot_link_events();
+    assert_eq!(
+        link_events,
+        [
+            (WATCH_LINK_CLOSED_LOG.to_owned(), revision),
+            (WATCH_RECONNECTED_LOG.to_owned(), 0),
+            (WATCH_APPLIED_LOG.to_owned(), revision),
+        ],
+        "the link closed with the revision pending, the program kept its old code until the reconnect, and the \
+         revision applied over the new link"
+    );
+}
+
+/// The `held` events, each its revision, the threads it names and how long, in virtual milliseconds, its revision
+/// had been pending.
+fn held_events(run: &WatchRun) -> Vec<(u64, Vec<u64>, Option<f64>)> {
+    run.events
+        .iter()
+        .filter(|event| event["event"] == "watch" && event["kind"] == "held")
+        .map(|event| {
+            let threads = event["threads"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_u64);
+            (event["revision"].as_u64().unwrap_or(0), threads.collect(), event["time_ms"].as_f64())
+        })
+        .collect()
+}
+
+#[test]
+fn r019_simulated_thread_without_safe_point_holds_the_patch_and_watch_names_it_after_one_second() {
+    let stuck = |exit_at_ns: u64| harness::sim::ProgramModel {
+        safe_point_intervals_ns: vec![Some(WATCH_SAFE_POINT_INTERVAL_NS), None],
+        exit_at_ns,
+        ..watch_program_model()
+    };
+    let early = watch_simulated(Seed(3), Faults::NONE, stuck(WATCH_HELD_EXIT_EARLY_NS), Default::default())
+        .expect("the early session runs");
+    let late = watch_simulated(Seed(3), Faults::NONE, stuck(WATCH_HELD_EXIT_LATE_NS), Default::default())
+        .expect("the late session runs");
+    for run in [&early, &late] {
+        assert_eq!(run.exit_code, 0, "nya watch exits with the program's code: {:?}", run.events);
+        assert_eq!(run.revisions_of(&["applied"]), [], "a thread that never reaches a safe point holds the patch");
+        assert_eq!(run.logs_named(WATCH_APPLIED_LOG), 0, "no safe point swapped the patch in");
+    }
+    let pending = late.revisions_of(&["pending"]);
+    assert_eq!(pending.len(), 1, "the save is one pending revision: {:?}", late.events);
+    assert_eq!(held_events(&early), [], "no thread is named before the patch was held a second");
+    let held = held_events(&late);
+    assert!(
+        !held.is_empty()
+            && held.iter().all(|(revision, threads, _)| (*revision, threads.as_slice())
+                == (pending[0].1, [WATCH_STUCK_THREAD].as_slice())),
+        "after one second `nya watch` names the thread holding the pending revision, and only it: {held:?}"
+    );
+    let held_ms_min = WATCH_HELD_NS as f64 / 1_000_000.0;
+    assert!(
+        held.iter().all(|(_, _, waited_ms)| waited_ms.is_some_and(|waited_ms| waited_ms >= held_ms_min)),
+        "no `held` event comes before its revision has been pending one second of virtual time: {held:?}"
+    );
+}
+
+// ------------------------------------------------------------------------------------------- language server session
+
+const SESSION_FILES: u32 = 6;
+const SESSION_STEPS: u64 = 48;
+const SESSION_ENTRY_PATH: &str = "/project/main.nl";
+
+/// `file_<index>.nl`: `value` returning `{value}` below `{comments}` comment lines, and `twice` calling it.
+fn session_file(index: u32, value: u64, comments: u64) -> String {
+    let mut text = format!("scope file_{index};\n");
+    for comment in 0..comments {
+        text.push_str(&format!("\n// note {comment}\n"));
+    }
+    text.push_str(&format!(
+        "\npub const value := fn() -> u32 {{\n    return {value};\n}};\n\npub const twice := fn() -> u32 {{\n    \
+         return value() + value();\n}};\n"
+    ));
+    text
+}
+
+/// `main.nl`, importing every file and summing their `twice`, one call per line from 0-based line `SESSION_FILES + 5`.
+fn session_main() -> String {
+    let mut text = "scope main;\n\n".to_owned();
+    for index in 0..SESSION_FILES {
+        text.push_str(&format!("const file_{index} := scope \"file_{index}\";\n"));
+    }
+    text.push_str("\nconst main := fn() {\n    let mut total: u32 = 0;\n");
+    for index in 0..SESSION_FILES {
+        text.push_str(&format!("    total += file_{index}.twice();\n"));
+    }
+    text.push_str("};\n");
+    text
+}
+
+fn session_uri(path: &str) -> String {
+    format!("file://{path}")
+}
+
+fn session_file_path(index: u32) -> String {
+    format!("/project/file_{index}.nl")
+}
+
+/// One JSON-RPC message framed as LSP's base protocol frames it.
+fn lsp_frame(message: &serde_json::Value) -> Vec<u8> {
+    let body = message.to_string();
+    let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    frame.extend_from_slice(body.as_bytes());
+    frame
+}
+
+/// The framed messages of `bytes`, in order, or what broke the framing.
+fn lsp_messages(bytes: &[u8]) -> Result<Vec<serde_json::Value>, String> {
+    let mut messages = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let header_end =
+            rest.windows(4).position(|window| window == b"\r\n\r\n").ok_or("a message has no header end")?;
+        let header = String::from_utf8_lossy(&rest[..header_end]);
+        let length: usize = header
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .and_then(|length| length.trim().parse().ok())
+            .ok_or_else(|| format!("a header has no Content-Length: {header:?}"))?;
+        let body = rest.get(header_end + 4..header_end + 4 + length).ok_or("a message is cut short")?;
+        messages.push(serde_json::from_slice(body).map_err(|error| format!("a message is no JSON: {error}"))?);
+        rest = &rest[header_end + 4 + length..];
+    }
+    Ok(messages)
+}
+
+/// A session's files, each its path and text.
+type SessionFiles = Vec<(String, String)>;
+
+/// A session's exit code and each response's result by its request's id.
+type SessionAnswers = (u8, std::collections::BTreeMap<u64, serde_json::Value>);
+
+/// A request of the session: `textDocument/definition` at a position, or `textDocument/documentSymbol` of a file.
+#[derive(Clone)]
+enum SessionRequest {
+    Definition { path: String, line: u64, character: u64 },
+    Symbols { path: String },
+}
+
+impl SessionRequest {
+    fn message(&self, id: u64) -> serde_json::Value {
+        match self {
+            SessionRequest::Definition { path, line, character } => serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": "textDocument/definition",
+                "params": { "textDocument": { "uri": session_uri(path) },
+                            "position": { "line": line, "character": character } },
+            }),
+            SessionRequest::Symbols { path } => serde_json::json!({
+                "jsonrpc": "2.0", "id": id, "method": "textDocument/documentSymbol",
+                "params": { "textDocument": { "uri": session_uri(path) } },
+            }),
+        }
+    }
+}
+
+/// The opening messages of a session over `files`: `initialize`, `initialized` and a `didOpen` per file.
+fn session_open(files: &[(String, String)]) -> Vec<serde_json::Value> {
+    let mut messages = vec![
+        serde_json::json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize",
+                            "params": { "processId": null, "rootUri": "file:///project", "capabilities": {} } }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    ];
+    for (path, text) in files {
+        messages.push(serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": { "uri": session_uri(path), "languageId": "nya", "version": 1, "text": text } } }));
+    }
+    messages
+}
+
+/// `nya lsp -compiler_threads 1` on the simulated platform of `seed` with `files` on disk, fed `messages` and then
+/// `shutdown` and `exit`: its exit code and each response's result by id. One thread keeps `file_parse`'s LRU at one
+/// file, Incremental model and queries, so every request or edit reaching another file evicts the last one parsed.
+fn lsp_requests_answered(
+    seed: Seed,
+    files: &[(String, String)],
+    messages: &[serde_json::Value],
+) -> Result<SessionAnswers, String> {
+    let mut input = Vec::new();
+    for message in messages {
+        input.extend(lsp_frame(message));
+    }
+    input.extend(lsp_frame(&serde_json::json!({ "jsonrpc": "2.0", "id": u64::MAX, "method": "shutdown" })));
+    input.extend(lsp_frame(&serde_json::json!({ "jsonrpc": "2.0", "method": "exit" })));
+    let console = Arc::new(harness::sim::SimulatedConsole::with_input(input));
+    let platform = Platform { console: console.clone(), ..Platform::simulated(seed, Faults::NONE) };
+    for (path, text) in files {
+        platform.files.write(Path::new(path), text.as_bytes()).map_err(|error| error.to_string())?;
+    }
+    let code = cli::run(&["lsp", "-compiler_threads", "1"].map(str::to_owned), &platform);
+    let mut results = std::collections::BTreeMap::new();
+    for message in lsp_messages(&console.output())? {
+        // A server-to-client request, `client/registerCapability` among them, carries an `id` and a `method`; only a
+        // response, which has no `method`, answers one of the session's requests.
+        if message.get("method").is_some() {
+            continue;
+        }
+        if let Some(id) = message["id"].as_u64() {
+            if message.get("error").is_some() {
+                return Err(format!("request {id} failed: {message}"));
+            }
+            results.insert(id, message["result"].clone());
+        }
+    }
+    Ok((code, results))
+}
+
+/// R-003: a seeded session of body edits, comment lines shifting declarations, and requests across more files than
+/// `file_parse`'s LRU holds answers every request as a fresh database over the same files does, so no handle into an
+/// evicted parse outlives it.
+#[test]
+fn r003_language_server_session_under_file_parse_eviction_equals_a_fresh_database() {
+    let test = SeededTest {
+        target: "simulation",
+        name: "r003_language_server_session_under_file_parse_eviction_equals_a_fresh_database",
+        seeds_full: 100,
+    };
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut states: Vec<(u64, u64)> = (0..SESSION_FILES).map(|index| (u64::from(index), 0)).collect();
+        let texts = |states: &[(u64, u64)]| -> Vec<(String, String)> {
+            let mut files = vec![(SESSION_ENTRY_PATH.to_owned(), session_main())];
+            for (index, (value, comments)) in (0u32..).zip(states) {
+                files.push((session_file_path(index), session_file(index, *value, *comments)));
+            }
+            files
+        };
+        let initial = texts(&states);
+        let mut messages = session_open(&initial);
+        let mut requests: Vec<(u64, SessionRequest, SessionFiles)> = Vec::new();
+        let mut versions = vec![1u64; SESSION_FILES as usize];
+        for step in 0..SESSION_STEPS {
+            let index = random.below(u64::from(SESSION_FILES)) as u32;
+            match random.below(4) {
+                0 | 1 => {
+                    let state = &mut states[index as usize];
+                    if random.below(2) == 0 {
+                        state.0 += 1
+                    } else {
+                        state.1 = random.below(3)
+                    }
+                    versions[index as usize] += 1;
+                    let path = session_file_path(index);
+                    let text = session_file(index, state.0, state.1);
+                    messages.push(serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didChange",
+                        "params": { "textDocument": { "uri": session_uri(&path), "version": versions[index as usize] },
+                                    "contentChanges": [{ "text": text }] } }));
+                }
+                2 => {
+                    let line = u64::from(SESSION_FILES + 5 + index);
+                    let character = "    total += file_".len() as u64 + index.to_string().len() as u64 + 1;
+                    let request = SessionRequest::Definition { path: SESSION_ENTRY_PATH.to_owned(), line, character };
+                    messages.push(request.message(step + 1));
+                    requests.push((step + 1, request, texts(&states)));
+                }
+                _ => {
+                    let request = SessionRequest::Symbols { path: session_file_path(index) };
+                    messages.push(request.message(step + 1));
+                    requests.push((step + 1, request, texts(&states)));
+                }
+            }
+        }
+        let (code, results) = lsp_requests_answered(seed, &initial, &messages)?;
+        if code != 0 {
+            return Err(format!("nya lsp exited {code} after shutdown and exit"));
+        }
+        for (id, request, files) in &requests {
+            let mut fresh_messages = session_open(files);
+            fresh_messages.push(request.message(*id));
+            let (fresh_code, fresh) = lsp_requests_answered(seed, files, &fresh_messages)?;
+            if fresh_code != 0 {
+                return Err(format!("the fresh server exited {fresh_code}"));
+            }
+            if !results.contains_key(id) || results.get(id) != fresh.get(id) {
+                return Err(format!(
+                    "request {id} answered {:?}, a fresh database {:?}",
+                    results.get(id),
+                    fresh.get(id)
+                ));
+            }
+        }
+        Ok(())
     });
 }
 

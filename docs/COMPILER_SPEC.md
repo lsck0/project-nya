@@ -394,7 +394,8 @@ per line, a 2.2 GB peak to about 1.7 GB.
 Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query. The
 scheduler asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the
 dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off
-the edit path. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a
+the edit path. The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads
+from it beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a
 whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
@@ -489,7 +490,9 @@ query set, a gate from P4 under Speed and memory budgets. If it exceeds 5 ms the
 check time, the memo layer changes in this order: first `body_check` fuses into `function_code` for `nya build`, then
 the memo layer is replaced by a Zig-style analysis-unit table behind the same query functions; between 3 and 5 ms the
 gate fails and a dated decision either raises it or orders the change. The 15% is measured at P4 on the real checker,
-since the pair grain misses it on modeled 10 µs checks and only a fused grain meets it at its edge. Writing every phase
+since the pair grain misses it on modeled 10 µs checks and only a fused grain meets it at its edge: the trace counter
+`salsa.bookkeeping_ns` sums the nanoseconds salsa spends outside query bodies, memo lookups, revalidation and
+dependency edges, and the share is it over the `check` span. Writing every phase
 as a query from the first commit keeps that change local.
 
 Churn. salsa breaks its API in most minor releases, 0.29.0 among them. It is pinned as `salsa = { version = "=0.29.0",
@@ -629,6 +632,9 @@ native macros too. A vendored package's macros run in the interpreter unless the
       funnel as a compiler bug, and the native entry is evicted. Every expansion is an interned salsa entry, R-003,
       keyed by the input's hash and the macro's code key, a template's by its definition's hash, so an edit of the
       macro or of a helper it reaches expands its uses again, and any other edit expands again only its own uses.
+      The interpreter opens the trace span `interpret.tier_up` where a function passes the tier-up threshold, once
+      per function tiered up, its argument the ORC optimization level, 0 for `-O0`, and counts each call entered in
+      tiered-up code in the trace counter `interpret.native_calls`.
 
 ### nya IR
 
@@ -1231,7 +1237,8 @@ functions an edit touched with LLVM at the mode's level, `-O0` in `debug` and `-
 changed callee in `dev`, R-016; ORC links each into the program through the agent, and the agent swaps the table
 entries, R-018, R-019. The program never stops longer than the swap. Changed constants are patched the same way.
 
-`std/hot`'s nya side exists from P4: `hot.safe_point()`, the slot table swap of R-019 and the token check of R-353.
+`std/hot`'s nya side exists from P4: `hot.safe_point()`, the slot table swap of R-019 and the token check of R-353,
+the functions `safe_point`, `slots_swap` and `token_check` of `std/hot.nl`, each defined there in nya with its body.
 Until it has `Result` and system calls, P6 and P8, ORC's memory mapping and relocation in the program are LLVM's own
 `OrcTargetProcess`, linked into `debug` and `dev` programs on the host through `crates/nya_native` as a temporary C++
 executor, the temporary `orc_target_process` of Development. `std/hot` takes them over at P10, gated by a protocol
@@ -1278,9 +1285,19 @@ parameters is the context, R-200, so what survives a reload is exactly what the 
 The executable on disk is rewritten afterwards, off the path to the running program, R-016. The budget is R-016's:
 rebuilt in under 8 ms, ending when the changed function's object, compiled alone as its revision's ORC module, is handed
 to the agent, and pending in the agent under 10 ms from the save's first inotify event; the swap waits for the next safe
-point, and `benches/hot_reload` reports all three. Ahead of time objects stay per file module, R-069; code per function
-exists only on the ORC path. A thread that never reaches a safe point holds the patch pending, and `nya watch` names it
-after one second.
+point, and `benches/hot_reload` reports all three. A `watch` event of R-336 carries `kind`, one of `pending`, `applied`,
+`rejected`, `rerun` and `held`, R-018, `revision`, the revision's number, `symbols`, each patched or held symbol as
+`{symbol, file, line}`, its stable symbol, R-025, the source file and the 1-based line of its declaration, R-352,
+`time_ms`, `rebuild_ms`, `caller` and `threads`; a `held` event's `threads` is the index of each thread that has not
+reached a safe point, in start order from the main thread at 0, and it is written once the patch has waited 1000 ms,
+R-019. The three times are fields of those events, in milliseconds with microsecond precision: the `pending` event's
+`rebuild_ms`, from the debounced change to the ORC hand-off, and `time_ms`, from the save's first inotify event, and the
+`applied` event's `time_ms`, the wait for the safe point. The agent's socket is `out/hot/agent.socket` and its token
+`out/hot/agent.token` beside it, both mode 0600, R-353. The agent's link logs the `socket_refused` of R-353 when it
+closes a connection that presented no token, `hot.link_closed` with the revision then pending, `hot.reconnected` when
+`nya watch` opens it again, and `hot.applied` with the revision a safe point swapped in. Ahead of time objects stay per
+file module, R-069; code per function exists only on the ORC path. A thread that never reaches a safe point holds the
+patch pending, and `nya watch` names it after one second.
 
 Measured 2026-12-22 in process through the C API (design repo: `notes/2026-12-22-spikes/llvm.md`,
 `experiments/bench-io/REPORT.md` 4): edit to swapped 153 to 166 µs in process and 332 to 388 µs with an out-of-process
@@ -1294,18 +1311,22 @@ relinks the executable 16 to 22.5 ms, a relink growing with the objects; compili
 at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot session start under Compile speed.
 
 - [ ] **R-352** The compiler side of R-018's revisions, whose events and messages LANGUAGE_SPEC.md states: every save
-      that checks starts a numbered revision, and the session keeps the revision running and the revision of the
-      source; each event carries the patched symbols with file and line and the milliseconds taken or waited. A deleted
-      function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant data stays
-      mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and trace
-      frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC registers
-      per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite.
+      that checks starts a numbered revision, and the session keeps the revision running and the revision of the source;
+      each event carries the patched symbols with file and line and the milliseconds taken or waited, in the `watch`
+      event's fields, R-336; a `held` event is written once the patch has waited 1000 ms and names the held threads.
+      A deleted function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant
+      data stays mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and
+      trace frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC
+      registers per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite,
+      but crash reports, trace frames and `nya crash`, which land at P10 with R-208 and R-242, their fixture tagged P10.
 - [ ] **R-353** The agent's socket is owner-only: a Unix socket under `out/` with mode 0600, on Windows a named pipe
       with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
       connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
-      without it is closed and logged. The same authenticated channel is the program's control socket, so a program has
-      one. The warm database socket of R-351 follows the same rule, and `nya mcp` speaks stdio only. P4, with
-      `nya watch`; the simulated agent link injects a connection without the token.
+      without it is closed and logged: a `warn` event `socket_refused` of the session's log, its arguments the socket, 0
+      the agent's and 1 the warm database's, and the count of bytes presented, the agent reporting its refusals to
+      `nya watch` over its authenticated link. The same authenticated channel is the program's control socket, so a
+      program has one. The warm database socket of R-351 follows the same rule, and `nya mcp` speaks stdio only. P4,
+      with `nya watch`; the simulated agent link injects a connection without the token.
 
 ORC's TargetMachines, R-069, are reused across compilations. JIT
 objects are registered with GDB and LLDB through the JIT interface once per object, and a revision's patches are one
@@ -1424,11 +1445,11 @@ and `notify::recommended_watcher`; `disallowed-types` `std::fs::File`, `std::fs:
 and week 1 plants a call of each entry to test the list. `clippy::iter_over_hash_type` is denied in `[workspace.lints]`,
 so no output depends on a hash map's order. Exempt are `sim.rs`, `jobs.rs` and `log.rs` of `crates/harness`, each by one
 file-level `#![allow]`, `xtask/`, by its own `xtask/clippy.toml` without the lists, each `build.rs`, by the same
-`#![allow]`, and `benches/compile_frontend_ir.rs`, whose gungraun `main!` expands `std::env::args` and `eprintln!`, by
-one of `disallowed-methods` and `disallowed-macros`; `cargo xtask structure` fails such an `#![allow]` anywhere else:
-everything else that touches files, tests, benches, the crash funnel, the trace and log writers and the fuzz mutator
-and reducer included, goes through `harness::sim::RealFileSystem`, so the list has no other exemption. `getrandom` is
-used only in `sim.rs`.
+`#![allow]`, and `benches/compile_frontend_ir.rs` and `benches/hot_reload_ir.rs`, whose gungraun `main!` expands
+`std::env::args` and `eprintln!`, each by one of `disallowed-methods` and `disallowed-macros`; `cargo xtask structure`
+fails such an `#![allow]` anywhere else: everything else that touches files, tests, benches, the crash funnel, the trace
+and log writers and the fuzz mutator and reducer included, goes through `harness::sim::RealFileSystem`, so the list has
+no other exemption. `getrandom` is used only in `sim.rs`.
 
 | source           | trait                    | real implementation         | simulated implementation                      |
 | :--------------- | :----------------------- | :-------------------------- | :-------------------------------------------- |
@@ -1554,9 +1575,12 @@ files, `benches/<name>.rs` with `divan`, reporting time and lines per second, an
 `gungraun`, the instruction-count gate; a `[stage]` row's `bench` names the function of `benches/inputs.rs` that both
 call, `compile_frontend::lex` naming `inputs::lex`, and the checklist calls it once with tracing on; a row added in
 weeks 1 to 4 names `compile_frontend::<row>`, its input `inputs::<row>`, hello's sources for `load`, `check` and
-`codegen`. `cargo xtask bench
---check` runs gungraun with `--save-summary=json`, reads each bench's `Ir` and fails a stage above its `budgets.toml`
-`instructions` by more than 10%; `--callgrind-limits` is not the gate. Every gungraun gate runs its stage on a
+`codegen`. A `[bench]` row is a bench beside the stages, `benches/hot_reload` from P4: its `bench`
+`<file>::<input>` names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, and `benches/<file>_ir.rs`, whose
+library benchmark `input` in the group `<file>` counts the bench id `<input>`, as `compile_frontend::lex` names both
+files of the stages. `cargo xtask bench
+--check` walks every `[stage]` and `[bench]` row, runs each row's gungraun file with `--save-summary=json`, reads each
+bench's `Ir` and fails a row above its `budgets.toml` `instructions` by more than 10%; `--callgrind-limits` is not the gate. Every gungraun gate runs its stage on a
 one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `./ci full` on the reference machine,
 never a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from
 the lock file into `target/` and sets `GUNGRAUN_RUNNER`, so neither CI nor a developer installs it. Wall time is

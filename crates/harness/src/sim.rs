@@ -130,6 +130,35 @@ pub trait FileSystem: Send + Sync {
     /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a file system without fault
     /// points has nothing to reseed.
     fn fault_points_reseed(&self, _seed: Seed) {}
+    /// The entry's `st_mode`, its file type and permission bits, as `stat` gives them: R-353's owner-only socket and
+    /// token are `0o140600` and `0o100600`.
+    fn mode(&self, _path: &Path) -> io::Result<u32> {
+        crate::crash::not_supported("P4")
+    }
+    /// Renames `from` to `to`, replacing `to`: the last step of an editor's rename save.
+    fn rename(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "not supported yet: P4"))
+    }
+    /// Watches each of `directories` non-recursively, since a watch on a file ends at its first rename save, through
+    /// `notify-debouncer-full` with a 1 ms window, polling the files the directories hold every second where inotify
+    /// is unavailable or its watch limit is reached, COMPILER_SPEC, Hot reload (compiler side). `inotify_watches_max`
+    /// caps the inotify watches the call may add below the system's limit, a limit reached once a directory would
+    /// pass it, so `Some(0)` starts polling at once; `nya watch` passes `None`, the system's limit alone.
+    fn watch(&self, _directories: &[PathBuf], _inotify_watches_max: Option<u32>) -> io::Result<Box<dyn Watch>> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "not supported yet: P4"))
+    }
+}
+
+/// A running watch of `FileSystem::watch`.
+pub trait Watch: Send {
+    /// Waits up to `timeout_ns` for the next change: the paths one debounced batch of events touched, sorted and each
+    /// once, or `None` when the time passed without one.
+    fn next(&mut self, timeout_ns: u64) -> io::Result<Option<Vec<PathBuf>>>;
+    /// Whether the watch polls every second instead of receiving events; `nya watch` says so.
+    fn polling(&self) -> bool;
+    /// The window in nanoseconds within which `notify-debouncer-full` folds a save's events into one change, 1 ms,
+    /// R-016.
+    fn window_ns(&self) -> u64;
 }
 
 /// Copies every file under `from_directory` of `from` to the same relative path under `to_directory` of `to`, an
@@ -170,6 +199,10 @@ pub trait Console: Send + Sync {
     fn output_write(&self, bytes: &[u8]);
     fn error_write(&self, bytes: &[u8]);
     fn output_is_terminal(&self) -> bool;
+    /// Reads standard input into `buffer`, `Ok(0)` at its end: what `nya lsp` reads its client's messages from.
+    fn input_read(&self, _buffer: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "not supported yet: P4"))
+    }
 }
 
 pub trait Entropy: Send + Sync {
@@ -194,6 +227,46 @@ pub trait Processes: Send + Sync {
     /// Runs the command to its end and returns its exit code and output.
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput>;
 }
+
+/// Removes every file under `directory`, so a build there starts with no cache; a directory that does not exist holds
+/// nothing to remove. Directories are not removed: on the real file system the emptied ones stay, while the simulated
+/// one holds no directory apart from the files under it, so there `directory` no longer exists afterwards.
+pub fn files_remove(files: &dyn FileSystem, directory: &Path) -> io::Result<()> {
+    let entries = match files.read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    for entry in entries {
+        match files.read_dir(&entry) {
+            Ok(_) => files_remove(files, &entry)?,
+            Err(error) if error.kind() == io::ErrorKind::NotADirectory => files.remove_file(&entry)?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+/// One end of a connection over a local socket.
+pub trait LocalStream: Send {
+    /// Reads into `buffer`, waiting at most `timeout_ns`: `Ok(0)` once the peer closed, a `TimedOut` error past the
+    /// wait.
+    fn read(&mut self, buffer: &mut [u8], timeout_ns: u64) -> io::Result<usize>;
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Closes this end's writing side, so the peer reads its end.
+    fn write_close(&mut self) -> io::Result<()>;
+}
+
+/// Local sockets, the warm database's of R-351 and the hot reload agent's of R-353: a Unix socket, a named pipe or a
+/// localhost TCP port.
+pub trait LocalSocket: Send + Sync {
+    /// Connects to the socket at `path`.
+    fn connect(&self, path: &Path) -> io::Result<Box<dyn LocalStream>>;
+}
+
+/// The link `nya watch` and `nya run` hold to the hot reload agent in the program they run, R-018, R-019, R-353:
+/// really a `LocalSocket` connection, or TCP over `adb forward` on Android, R-287, to the built program; simulated,
+/// an in-memory model of the program. Its operations join with the agent's protocol, their first user, at P4.
+pub trait AgentLink: Send + Sync {}
 
 // ------------------------------------------------------------------------------------------------------------- real
 
@@ -373,6 +446,34 @@ impl Processes for RealProcesses {
         Ok(ProcessOutput { code: output.status.code(), stdout: output.stdout, stderr: output.stderr })
     }
 }
+
+/// Local sockets of the host: Unix sockets, named pipes on Windows.
+#[derive(Default)]
+pub struct RealLocalSocket {}
+
+impl RealLocalSocket {
+    pub fn new() -> Self {
+        Self {}
+    }
+}
+
+impl LocalSocket for RealLocalSocket {
+    fn connect(&self, _path: &Path) -> io::Result<Box<dyn LocalStream>> {
+        crate::crash::not_supported("P4")
+    }
+}
+
+/// The link to the built program's agent over its owner-only socket.
+#[derive(Default)]
+pub struct RealAgentLink {}
+
+impl RealAgentLink {
+    pub fn new() -> Self {
+        Self {}
+    }
+}
+
+impl AgentLink for RealAgentLink {}
 
 // -------------------------------------------------------------------------------------------------------- simulated
 
@@ -704,6 +805,84 @@ impl Processes for SimulatedProcesses {
     }
 }
 
+// ---------------------------------------------------------------------------------------------- simulated program
+
+/// Local sockets as in-memory pairs.
+#[derive(Default)]
+pub struct SimulatedLocalSocket {}
+
+impl SimulatedLocalSocket {
+    pub fn new() -> Self {
+        Self {}
+    }
+}
+
+impl LocalSocket for SimulatedLocalSocket {
+    fn connect(&self, _path: &Path) -> io::Result<Box<dyn LocalStream>> {
+        crate::crash::not_supported("P4")
+    }
+}
+
+/// One step of the simulated program, in the order it runs them. Thread 0, the main thread, runs from the first
+/// step.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ProgramStep {
+    /// Thread `thread` starts running, as a worker of a `thread.scope` or a pool does, R-019.
+    ThreadStart { thread: u32 },
+    /// Thread `thread` calls `hot.safe_point()`, R-019.
+    SafePoint { thread: u32 },
+    /// Thread `thread` calls the function of stable symbol `symbol`, R-025, through its slot, R-019.
+    Call { thread: u32, symbol: String },
+    /// `bytes` are saved over `path` on the platform's files, as an editor saves.
+    Save { path: PathBuf, bytes: Vec<u8> },
+    /// The program runs on, its virtual time still, until the agent holds a pending patch, so the steps after it
+    /// count from the patch's arrival.
+    PatchAwait,
+    /// Virtual time passes.
+    Wait { milliseconds: u64 },
+    /// Another process of the user connects to the hot reload agent's socket, presents `presented` where the token
+    /// belongs, nothing when empty, and keeps its side open, R-353.
+    Intruder { presented: Vec<u8> },
+    /// The program exits with `code`, which `nya watch` exits with, R-337.
+    Exit { code: u8 },
+}
+
+/// What the simulated program saw of a step, in step order.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ProgramObservation {
+    /// The call of step `step` ran the code of revision `revision`, R-018.
+    Called { step: u32, revision: u64 },
+    /// The agent's side closed the intruder's connection of step `step`.
+    IntruderClosed { step: u32 },
+    /// The intruder's connection of step `step` was still open when the program exited.
+    IntruderKept { step: u32 },
+}
+
+/// The in-memory model of the program behind the hot reload agent link, which `nya watch` and `nya run` run in place
+/// of the built program on the simulated platform, COMPILER_SPEC, Deterministic simulation with seeds and faults:
+/// it runs its steps against the link and records what it observed, R-018, R-019, R-353. A simulated platform's
+/// default program has no steps.
+pub struct SimulatedProgram {
+    steps: Vec<ProgramStep>,
+}
+
+impl SimulatedProgram {
+    pub fn new(steps: Vec<ProgramStep>) -> Self {
+        Self { steps }
+    }
+
+    pub fn steps(&self) -> &[ProgramStep] {
+        &self.steps
+    }
+
+    /// What the program observed, one entry per `Call` and `Intruder` step.
+    pub fn observations(&self) -> Vec<ProgramObservation> {
+        crate::crash::not_supported("P4")
+    }
+}
+
+impl AgentLink for SimulatedProgram {}
+
 // --------------------------------------------------------------------------------------------------------- platform
 
 const STREAM_FILES: u64 = 1;
@@ -722,6 +901,9 @@ pub struct Platform {
     pub console: Arc<dyn Console>,
     pub entropy: Arc<dyn Entropy>,
     pub processes: Arc<dyn Processes>,
+    pub sockets: Arc<dyn LocalSocket>,
+    /// The link to the agent of the program `nya watch` and `nya run` run.
+    pub agent: Arc<dyn AgentLink>,
 }
 
 impl Platform {
@@ -739,6 +921,8 @@ impl Platform {
             console: Arc::new(RealConsole::new()),
             entropy: Arc::new(entropy),
             processes: Arc::new(RealProcesses::new()),
+            sockets: Arc::new(RealLocalSocket::new()),
+            agent: Arc::new(RealAgentLink::new()),
         }
     }
 
@@ -749,7 +933,8 @@ impl Platform {
     }
 
     /// The seeded implementations: files in memory with `faults`, virtual time, a fixed environment of one thread and
-    /// no variables, a captured console, entropy drawn from the seed, processes that refuse to spawn.
+    /// no variables, a captured console, entropy drawn from the seed, processes that refuse to spawn, sockets
+    /// in memory and a program of no steps.
     pub fn simulated(seed: Seed, faults: Faults) -> Self {
         let files = SimulatedFileSystem::new(seed.stream(STREAM_FILES), faults);
         let clock = files.clock();
@@ -762,7 +947,56 @@ impl Platform {
             console: Arc::new(SimulatedConsole::new()),
             entropy: Arc::new(SimulatedEntropy::new(seed.stream(STREAM_ENTROPY))),
             processes: Arc::new(SimulatedProcesses::new()),
+            sockets: Arc::new(SimulatedLocalSocket::new()),
+            agent: Arc::new(SimulatedProgram::new(Vec::new())),
         }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------- hot reload model
+
+/// A save the simulated file system applies once the virtual clock reaches `at_ns`, raising the events an editor's
+/// save raises for `nya watch`'s watch.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SimulatedSave {
+    pub at_ns: u64,
+    pub path: PathBuf,
+    pub text: Vec<u8>,
+}
+
+/// The in-memory model of a running `debug` program behind the simulated `AgentLink`, COMPILER_SPEC, Deterministic
+/// simulation with seeds and faults: thread `n`, in start order from the main thread at 0, reaches `hot.safe_point()`
+/// every `safe_point_intervals_ns[n]` of virtual time from a seeded phase, or never where it is `None`, a thread that
+/// holds every patch pending, R-019; it calls each of `calls`, stable symbols, R-025, at its first safe point, and it
+/// returns `exit_code` from `main` at `exit_at_ns`, which `nya watch` exits with, R-337.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ProgramModel {
+    pub safe_point_intervals_ns: Vec<Option<u64>>,
+    pub calls: Vec<String>,
+    pub exit_at_ns: u64,
+    pub exit_code: u8,
+}
+
+/// Faults on the simulated agent link: a connection presenting no token at a virtual time, R-353, and the link
+/// closing at the moment the agent holds the session's `n`-th patch pending, counted from 1, before any safe point
+/// can apply it, so the loss is mid-patch by construction; `nya watch` then reconnects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct AgentFaults {
+    pub tokenless_connection_at_ns: Option<u64>,
+    pub link_closed_at_pending: Option<u32>,
+}
+
+impl Platform {
+    /// `Platform::simulated(seed, faults)` with the simulated `AgentLink` to `program` under `agent_faults`, and
+    /// `saves` applied to its files as the virtual clock reaches each: the hot reload simulation `nya watch` runs on.
+    pub fn simulated_watch(
+        _seed: Seed,
+        _faults: Faults,
+        _program: ProgramModel,
+        _agent_faults: AgentFaults,
+        _saves: Vec<SimulatedSave>,
+    ) -> Self {
+        crate::not_supported("P4")
     }
 }
 

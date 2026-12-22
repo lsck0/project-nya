@@ -4566,22 +4566,24 @@ const main := fn() {
       `vim.filetype.add`; the R-007 grammar from the repository's own `editors/tree-sitter-nya/`, which `:Nya parser` builds
       with the pinned `tree-sitter generate` and `tree-sitter build` into `editors/nvim/parser/nya.so`, since
       `editors/tree-sitter-nya/src/` is never committed, and registers as the `nya` parser with `vim.treesitter.language.add`,
-      offered when the library is missing or older than `grammar.js`; highlight, injection and fold queries, which core
-      Neovim uses, the plugin setting `foldexpr` to `v:lua.vim.treesitter.foldexpr()` for `nya` buffers, the injections
-      reaching f-string holes, `asm` and prefixed literals, whose language, `sql`, `html` or `re`, comes from a static
-      list of names, each injection showing only where that parser is installed, since the grammar reads no imports; a
-      text object query, which the plugin's own text objects read, all four in `editors/nvim/queries/nya/`, the one
-      copy: `editors/tree-sitter-nya/tree-sitter.json` points its `highlights` at `../nvim/queries/nya/highlights.scm`,
-      and `editors/tree-sitter-nya/queries/` is removed in week 2, with no indent or locals query, indentation being
-      `nya format`'s; `nya lsp` started through `vim.lsp.config`, semantic tokens on; format on save as the server's
-      `textDocument/formatting`, never a second run of the CLI; and commands over the `nya` CLI, `:Nya build`, `run`,
-      `test`, `check` and `watch`, which run with `-format json`, R-336, and fill the quickfix list from its
-      `diagnostic` events, `:Nya watch` running as a job that replaces the list at each `watch` event. It loads from a
-      checkout, `nvim --cmd "set rtp^=editors/nvim"` or a plugin manager's local directory, so it is developed against
-      the compiler it ships with before any machine installs it. A headless test, `nvim --headless`, opens every file
-      under `examples/` and `std/`, finds no error node, and the diagnostics it receives equal
-      `nya check -format json`'s for that file. Installing it on a machine is that machine's configuration, never the
-      toolchain's.
+      offered by a message naming `:Nya parser` when the library is missing or older than `grammar.js`; highlight,
+      injection and fold queries, which core Neovim uses, the plugin setting `foldexpr` to
+      `v:lua.vim.treesitter.foldexpr()` for `nya` buffers, the injections reaching f-string holes, as `nya`, `asm`
+      blocks, as `asm`, and prefixed literals, whose language, `sql`, `html` or `re`, comes from a static list of names,
+      each injection showing only where that parser is installed, since the grammar reads no imports; a text object
+      query, `textobjects.scm`, which the plugin's own text objects read, `af` for a function with its declaration and
+      `if` for its body between its braces, in visual and operator-pending mode, all four in
+      `editors/nvim/queries/nya/`, the one copy: `editors/tree-sitter-nya/tree-sitter.json` points its `highlights` at
+      `../nvim/queries/nya/highlights.scm`, and `editors/tree-sitter-nya/queries/` is removed in week 2, with no indent
+      or locals query, indentation being `nya format`'s; `nya lsp` started through `vim.lsp.config`, semantic tokens on;
+      format on save as the server's `textDocument/formatting`, never a second run of the CLI; and commands over the
+      `nya` CLI, `:Nya build`, `run`, `test`, `check` and `watch`, each on the current buffer's file, whose path is its
+      argument, which run with `-format json`, R-336, and fill the quickfix list from its `diagnostic` events,
+      `:Nya watch` running as a job that replaces the list at each `watch` event. It loads from a checkout,
+      `nvim --cmd "set rtp^=editors/nvim"` or a plugin manager's local directory, so it is developed against the
+      compiler it ships with before any machine installs it. A headless test, `nvim --headless`, opens every file under
+      `examples/` and `std/`, finds no error node, and the diagnostics it receives equal `nya check -format json`'s for
+      that file. Installing it on a machine is that machine's configuration, never the toolchain's.
 - [ ] **R-010** The compiler stores build metadata (commit, dirty flag, timestamp, mode) in every executable, and
       `nya version` prints its own.
 - [ ] **R-336** Every command writes its output in one of three forms, `-format human|short|json`: `human` on a
@@ -4590,9 +4592,15 @@ const main := fn() {
       `watch`, R-018, and `output`, and last exactly one `summary` naming the command, its exit code, its counts, its
       time and the trust section of R-341. A `diagnostic` event carries `severity`, `code`, `message`, `spans`, each
       `{file, byte_start, byte_end, line, column, end_line, end_column, text, label, primary}`, `notes`, `edits`, each
-      `{applicability, span, text}`, R-141, and `source`; the `summary` carries `command`, `exit_code`, `counts`,
-      `time_ms` and `trust`. The program's own output under `run`, `watch` and `test` is an `output` event
-      with its stream and test, never interleaved raw. `short` is one line per event,
+      `{applicability, span, text}`, R-141, and `source`; a `watch` event carries `kind`, one of `pending`, `applied`,
+      `rejected`, `rerun` and `held`, `revision`, `symbols`, each `{symbol, file, line}`, in source order, those the
+      revision patches or would patch, `time_ms`, in milliseconds with microsecond precision, from the save to the
+      patch pending on `pending` and waited since on every later event of the revision, `rebuild_ms` on `pending`,
+      from the debounced change to the ORC hand-off, `caller` where R-018 names one, and `threads` on `held`, each
+      thread that has not reached a safe point by its index in start order, the main thread 0, `null` where a field
+      does not apply, its `short` and `human` lines naming each symbol beside its `file:line`, R-352; the `summary`
+      carries `command`, `exit_code`, `counts`, `time_ms` and `trust`. The program's own output under `run`, `watch`
+      and `test` is an `output` event with its stream and test, never interleaved raw. `short` is one line per event,
       `file:line:column: severity[code]: message`, the frame form of R-242, with secondary spans as indented `note:`
       lines, `    file:line:column: note: label`. Events from parallel tests are written as each finishes, and the
       summary lists failures sorted by symbol, so two runs compare. One module renders the three forms from one schema,

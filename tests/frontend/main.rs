@@ -1,3 +1,4 @@
+mod cache;
 mod check;
 mod constant;
 mod database;
@@ -13,5 +14,6 @@ mod loader;
 mod meta;
 mod precedence;
 mod resolve;
+mod schedule;
 mod std_sources;
 mod syntax;

@@ -137,8 +137,39 @@ fuzz = "codegen"
 tests = { unit = "crates/backend/src/codegen_llvm.rs", property = "tests/backend/codegen_llvm.rs::codegen_random_ir_never_panics", simulation = "tests/simulation/main.rs::codegen_schedules" }
 probes = ["codegen", "link"]
 log = ["codegen.module", "link.failed"]
-counters = ["codegen.functions", "codegen.bytes", "link.objects", "link.bytes"]
+counters = [
+    "codegen.functions",
+    "codegen.bytes",
+    "link.objects",
+    "link.bytes",
+    "codegen.fastisel_fallbacks",
+    "codegen.jit_compile_threads",
+    "codegen.target_machines",
+]
 dump = "codegen"
+
+[bench.hot_reload]
+bench = "hot_reload::session"
+instructions = 0
+
+[speed.compile_cold]
+target_ms = 3000
+gate_ms = 6000
+
+[speed.compile_warm]
+budget_ms = 1000
+
+[speed.hot_reload_pending]
+gate_ms = 10
+
+[speed.hot_reload_rebuilt]
+gate_ms = 8
+
+[speed.hot_reload_executable_rewrite]
+target_ms = 60
+
+[speed.hot_reload_session_start]
+target_ms = 100
 
 [gate.P0]
 cpu_hours = 2
@@ -689,6 +720,93 @@ rename_candidate_rate = 0.0
 "tests/backend/codegen_llvm.rs::r350_yield_is_an_opaque_call_llvm_neither_removes_nor_duplicates" = "449c39eb0ad3e69726de006b967961bb"
 "tests/backend/codegen_llvm.rs::r069_release_inlines_range_next_and_emits_it_linkonce_odr" = "5d43a4f0c9ce891d68a6451e3d5b0fa1"
 
+[gate.P4.tests]
+"tests/simulation/main.rs::r353_simulated_connection_without_token_is_closed_and_logged" = "7e097cb0287770a0ff7c636676648cd8"
+"tests/simulation/main.rs::r353_simulated_agent_link_injects_tokenless_connections_closed_and_logged" = "5ee4f88a2662f3b5ba8d1580dd7b5c04"
+"tests/simulation/main.rs::r019_simulated_thread_without_safe_point_holds_the_patch_and_watch_names_it_after_one_second" = "89850d5df7a1bc0961dcf5e8f87b4278"
+"tests/simulation/main.rs::r019_simulated_patch_waits_for_every_thread_and_names_a_held_one_after_one_second" = "b600e31704ff0f3a23cc718244fa0057"
+"tests/simulation/main.rs::r018_simulated_agent_loss_keeps_old_code_and_watch_reconnects" = "1f9b9bc376fd36397df79878440f14d3"
+"tests/simulation/main.rs::r018_hot_reload_simulation_gives_one_event_sequence_per_seed" = "755f21a323bb98209fd640307dc76d4c"
+"tests/simulation/main.rs::r015_only_the_link_waits_on_the_whole_program" = "d4297a0b1580872d7c408000c0352575"
+"tests/simulation/main.rs::r003_language_server_session_under_file_parse_eviction_equals_a_fresh_database" = "97ef4a77f5f800039a1d3c9f234e7cd0"
+"tests/simulation/hot.rs::r352_every_save_starts_a_numbered_revision_and_the_session_keeps_running_and_source" = "5088b257a207ec467df5e5f7d542bf1e"
+"tests/simulation/hot.rs::r352_events_carry_the_patched_symbols_with_file_and_line_and_the_milliseconds_waited" = "dd3e7eb838d7a24a3fa171c0cb8cffca"
+"tests/simulation/hot.rs::r019_held_names_the_thread_missing_its_safe_point_after_one_second" = "670816217299023b0d3778b9968d82ce"
+"tests/simulation/hot.rs::r018_short_lines_name_each_patched_symbol_with_its_file_and_line" = "2fbc604d9c9981f28c15ccd155d5e981"
+"tests/simulation/hot.rs::r018_run_never_patches" = "d620f13092b68fbdc8d5233cab4c4c3e"
+"tests/simulation/hot.rs::r018_rejected_revision_marks_every_line_with_running_and_source" = "fb26f51e8263c030b3a0cd8ebe32e98c"
+"tests/simulation/hot.rs::r018_query_against_the_watched_program_says_running_and_source_while_rejected" = "70c1ed4c0fb47d01946a57e2c517622c"
+"tests/simulation/hot.rs::r018_pending_patches_coalesce_and_only_the_newest_applies_at_the_safe_point" = "fbafa7dedf2cc7df3617d711e33d7951"
+"tests/simulation/hot.rs::r018_old_revision_constant_data_stays_mapped_for_the_session" = "fccb1b8ed836981ca68454e06b0eefbf"
+"tests/simulation/hot.rs::r018_live_old_caller_frame_refuses_the_signature_revision_naming_the_caller" = "8eef9cb442d1787164ba493a4f2454e6"
+"tests/simulation/hot.rs::r018_human_lines_name_each_patched_symbol_with_its_file_and_line" = "dfbf8df9e9f7f3a637932650295178ee"
+"tests/simulation/hot.rs::r018_failed_compile_patches_nothing_and_prints_the_diagnostics" = "6b0586823d8d6a7338767f8131e19cc1"
+"tests/simulation/hot.rs::r018_edit_to_another_project_file_patches_its_function_with_that_file_and_line" = "224704ac0e09bd189fe48e67e255c826"
+"tests/simulation/hot.rs::r018_deleted_function_slot_traps_with_kind_hole_naming_symbol_and_revision" = "93e8dc27e14f74278ac72c4e36c6921b"
+"tests/simulation/hot.rs::r018_constant_edit_patches_the_constant" = "6bc74d5134987750d358dcbfc6a44fb0"
+"tests/simulation/hot.rs::r018_changed_signature_patches_the_function_and_every_caller_in_one_revision" = "081ecf35db3720915e34fc47adc8f701"
+"tests/simulation/hot.rs::r018_body_edit_patches_only_that_function_with_its_file_and_line" = "4834fb8ea8544c20d19cc5b0b116d2ff"
+"tests/harness/sim.rs::r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached" = "a95e73585146ec6675b9bd685a0b9072"
+"tests/harness/sim.rs::r016_watcher_folds_each_save_into_one_change_and_watches_on" = "b64c82545e26f82d5d78d9b3516ba107"
+"tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed" = "049283c7a592a470bc671628a8f40f41"
+"tests/frontend/std_sources.rs::r019_std_hot_declares_the_safe_point_slot_swap_and_token_check_in_nya" = "fbd9c9e516237e7ea9bbe56ecfc75728" # gitleaks:allow, an xxh3 hash its key word trips
+"tests/frontend/schedule.rs::r016_scheduler_asks_only_the_edited_files_declarations_on_a_body_edit" = "1f0af1fcc14a3c28ffbc461159167c3e"
+"tests/frontend/schedule.rs::r016_scheduler_asks_a_changed_summarys_dependants_and_no_other_file" = "b8fd745d684ff6b64c552c7bdfb3cb11"
+"tests/frontend/schedule.rs::r015_scheduler_gives_one_output_and_asks_one_set_over_100_schedule_seeds_at_1_and_8_threads" = "20096aa99c4f2eb6e01166a90fc3f7e6"
+"tests/frontend/interpret.rs::r345_hot_compile_time_function_tiers_up_to_orc_and_gives_the_interpreters_result" = "7ffcb8da87bd453aaad7a3fa6857b8f0"
+"tests/frontend/cache.rs::r017_key_holds_the_mode_and_its_optimization_level" = "46bf25f9da4177b1f4b475dab0ae3e20"
+"tests/frontend/cache.rs::r017_fresh_process_regenerates_no_unchanged_function" = "0ca9088ceabaf713e94f07d4cdc28fbc"
+"tests/frontend/cache.rs::r017_file_module_regenerated_only_when_one_of_its_function_hashes_changes" = "69533f6092d852f31a527ae730756791"
+"tests/frontend/cache.rs::r017_compile_time_results_keyed_by_arguments_and_inputs" = "8ce78f13ec3c6eb38d37d812278c2054"
+"tests/frontend/cache.rs::r017_cached_constant_charges_its_recorded_steps_and_bytes" = "cf6db498790f22a70ca713a8e3fdbfb1"
+"tests/frontend/cache.rs::r016_dev_build_edit_to_inlined_callee_regenerates_its_inliners" = "072f18ee16c6eee90bf0d7a29ebb2d72"
+"tests/editors.rs::r402_text_object_if_is_a_body_in_visual_and_operator_pending_mode" = "fe2e503c39f4ad4c837ac42c7f04b366"
+"tests/editors.rs::r402_text_object_af_is_a_function_in_visual_and_operator_pending_mode" = "4e0ab96cd51f0e7e112682a40e783fdb"
+"tests/editors.rs::r402_queries_one_copy_in_the_plugin_and_used_by_core" = "182604feb29e8ea5f6fb39dd85537ff1"
+"tests/editors.rs::r402_nya_watch_replaces_quickfix_at_each_watch_event" = "daf2cfdd5cf1dd479de9120e2caa7759"
+"tests/editors.rs::r402_nya_test_fills_quickfix_from_diagnostic_events" = "45f859342200786dcb184f11586354a8"
+"tests/editors.rs::r402_nya_run_fills_quickfix_from_diagnostic_events" = "4c489db7fc17b7d64c6fb6a1ddd36606"
+"tests/editors.rs::r402_nya_parser_offered_when_the_library_is_missing_or_older_than_the_grammar" = "666c83473b5771aa4aa3824b78ab9c0c"
+"tests/editors.rs::r402_nya_parser_builds_and_registers_the_repository_grammar" = "7836a9855583d93fc18e8ce3672329d8"
+"tests/editors.rs::r402_nya_check_fills_quickfix_from_diagnostic_events" = "b459198a431f8b35464a0d5a0222553e"
+"tests/editors.rs::r402_nya_build_fills_quickfix_from_diagnostic_events" = "c43d390c14f06f9b97ec23bde1d17f70"
+"tests/editors.rs::r402_neovim_0_13_is_the_tools_pin_and_on_path" = "feab42f6d06216f6c42e387221dc16bc"
+"tests/editors.rs::r402_lsp_started_through_vim_lsp_config_with_semantic_tokens" = "29c3b4d65cd717b13ddd764fecd3bc89" # gitleaks:allow, an xxh3 hash its key word trips
+"tests/editors.rs::r402_injections_reach_holes_asm_and_literals_only_where_installed" = "7069e14bad13d4f720ddbd4fab6af901"
+"tests/editors.rs::r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check" = "b396867c73f9cfc4aa47333ae675004e"
+"tests/editors.rs::r402_format_on_save_is_the_servers_formatting" = "fd1f9c84da8b468560729104cea2ceb3"
+"tests/editors.rs::r402_filetype_nya_for_nl_ni_nc_over_neovims_mapping" = "fbf00d3b85d5599b624bef21b9a658b8"
+"tests/determinism.rs::r014_warm_build_of_1m_lines_from_the_cache_under_1_s" = "c629c7799215f19e80018b1e80c30868"
+"tests/determinism.rs::r014_stage_and_memory_budgets_hold_on_the_cold_build_of_1m_lines" = "264ebfec43997a909b9f75b74ca4ac4d"
+"tests/determinism.rs::r014_cold_debug_build_of_1m_lines_on_8_cores_under_6_s" = "066d38d5e4001e5b56d2059d0f7378c9"
+"tests/determinism.rs::r014_check_with_compile_time_code_of_1m_lines_on_1_core_reported_against_its_target" = "8482174ea725fd2edd4124c4e56d7bd7"
+"tests/determinism.rs::r003_salsa_bookkeeping_stays_under_15_percent_of_check_time_on_the_real_checker" = "7d89b975e02ce9cb948ce93f5a6fce7a"
+"tests/cli/commands.rs::r353_agent_and_database_sockets_owner_only_and_tokenless_connections_closed_and_logged" = "dcd9ec47bc33167b49ebdc9d376d3a74"
+"tests/cli/commands.rs::r019_watch_patches_calls_and_stored_function_values_at_once_at_a_safe_point" = "a21274628f302793e0b23b127758e0ec"
+"tests/cli/commands.rs::r019_patch_waits_for_the_next_safe_point_and_a_held_one_is_named" = "753b702a8fd4b8b185e75baab6a3d678"
+"tests/cli/commands.rs::r019_only_watch_patches_run_never_does" = "19b8fb9ea6b373b11c27c15d5da42d52"
+"tests/cli/commands.rs::r019_code_a_frame_still_runs_stays_mapped_until_it_returns" = "4bbab8e2ce7d530a586a2203523fc635"
+"tests/backend/hot.rs::r353_agent_closes_a_connection_without_the_token_and_takes_the_next_patch" = "2a00f60f18dcdb4cf34bee6a0f8832f2"
+"tests/backend/hot.rs::r019_function_value_stored_in_data_follows_the_slot_swap" = "df15e374395be1f5b8ce445511db601c"
+"tests/backend/hot.rs::r016_watch_body_edit_patches_one_function_and_the_program_runs_it" = "4c52fa0b4b4014f5a49ef166a646b095"
+"tests/backend/hot.rs::r016_hot_reload_bench_reports_save_to_pending_rebuild_and_swap" = "87d73b7ffdca244e09cced558458f9f9"
+"tests/backend/hot.rs::r016_hot_reload_bench_reports_rebuild_save_to_pending_and_pending_to_swap" = "fa57e4d3d49991dfa191fff60ddbdea9"
+"tests/backend/hot.rs::r016_default_argument_edit_rechecks_its_callers" = "7ba6e82a3c452f49c0c6dba9370aaf75"
+"tests/backend/hot.rs::r016_constant_edit_regenerates_the_functions_that_folded_it" = "42a90f8b63632358811c22ae80d51df3"
+"tests/backend/hot.rs::r016_body_edit_under_watch_checks_and_generates_one_function" = "7905a6573af63d978c4884aa5e3e1032"
+"tests/backend/hot.rs::r016_body_edit_patches_through_the_call_table_and_rewrites_the_executable_afterwards" = "381b1a543c072306076e9c2079e995b9"
+"tests/backend/codegen_llvm.rs::r069_run_first_call_compiles_the_called_files_functions_in_one_module" = "5a2fd0ed996201bb4a8e19f5939d1072"
+"tests/backend/codegen_llvm.rs::r069_orc_runs_a_module_in_the_compilers_own_process" = "5aa2d6f11090fb60c489c9702685524e"
+"tests/backend/codegen_llvm.rs::r069_orc_reuses_its_workers_target_machine_across_compilations" = "bf28517b08cc1c91e892ba4f009606b5"
+"tests/backend/codegen_llvm.rs::r069_orc_places_jit_code_and_the_call_table_in_its_reserved_range" = "9b2e605056acaef8ece31fe918601af8"
+"tests/backend/codegen_llvm.rs::r069_orc_generates_on_the_executors_threads_with_no_fastisel_fallback" = "be306bae39bf46f74d7ee00fdc093a66"
+"tests/backend/codegen_llvm.rs::r069_debug_and_dev_cache_each_files_module_and_regenerate_only_an_edited_file" = "8079b3475f4e1b07aa7117036f1d9fe3"
+"tests/backend/codegen_llvm.rs::r019_orc_calls_go_through_slots_and_ahead_of_time_calls_directly" = "e40438964d8c01969d8a55eb5ae527c2"
+"tests/backend/codegen_llvm.rs::r019_function_value_in_a_constant_is_its_slot_under_orc_and_its_address_ahead_of_time" = "b2826c417e9ef1c28a437d714eb9b690"
+"tests/backend/codegen_llvm.rs::r014_watch_in_debug_and_dev_generates_only_the_functions_that_run_beside_the_program" = "fbab292c05a8021625a3e2cd2d8dd8aa"
+"tests/backend/codegen_llvm.rs::r014_run_in_debug_and_dev_generates_only_the_functions_that_run" = "8ab3999aa652442824e9f3a4177d8c38"
+"tests/backend/codegen_llvm.rs::r002_run_in_debug_and_dev_never_generates_a_file_no_call_reaches" = "f979d67d2a447ad9431a0151bf36d081"
+
 [gate.P5.tests]
 "tests/frontend/check.rs::r045_vector_shifts_follow_the_lane_type" = "183c44a83cf738b0e4dc54f60af30632"
 "tests/backend/lower.rs::r045_vector_shifts_run_lane_by_lane_and_trap_past_the_width" = "ea5e5ffa7594d161616ff274bcd16882"
@@ -701,6 +819,8 @@ rename_candidate_rate = 0.0
 "tests/frontend/check.rs::r232_build_target_is_arch_os_and_features" = "80eb46768a88007d202e8dd387077cbd"
 "tests/frontend/check.rs::r117_generic_fill_takes_the_element_default" = "bb0d9c69c38c48c4ce12709452f1709f"
 "tests/frontend/check.rs::r102_literal_given_to_a_generic_is_one_structural_type_never_nominal" = "296e8e1712372e3b1bc9eb6a5863fee1"
+"tests/frontend/cache.rs::r017_embedded_file_hashed_at_first_read_and_change_warns_stale" = "573a7739195d4604d16db5602f32c915"
+"tests/backend/hot.rs::r016_inline_marked_function_edit_under_watch_regenerates_its_inliners" = "1d5313ff3dfe5ebccbab17b423423525"
 
 [gate.P6.tests]
 "tests/frontend/layout.rs::r330_tuples_pack_b1_parts_from_bit_zero" = "9503f4eff703c3554d48636438410d7d"
@@ -717,10 +837,14 @@ rename_candidate_rate = 0.0
 "tests/backend/lower.rs::r032_checked_math_returns_overflow_and_propagates" = "7169b53dd4ab9acbf9043b3530d37ac6"
 "tests/backend/lower.rs::r045_a_vector_shift_trap_names_the_first_failing_lane" = "89a47d752e8f8458bfcfa908a816bc72"
 "tests/backend/lower.rs::r032_a_vector_overflow_trap_names_the_first_overflowing_lane" = "e277f57679857a7ed3563d4c95cc7841"
+"tests/frontend/cache.rs::r017_key_holds_the_instrumentation" = "e676f58bb3c58196c96cac7ea619b725"
 
 [gate.P8.tests]
 "tests/frontend/interpret.rs::r080_compile_time_sizes_are_the_targets" = "c4e73d056f41c81e2c728c0b9be25bce"
 "tests/backend/lower.rs::r042_wasm64_web_emits_no_relaxed_simd" = "a229ea8878473526af0e44c24c6202f4"
+"tests/frontend/cache.rs::r017_key_holds_the_target" = "eddfb6d852dabae2f1bec171a02ccb1b"
 
 [gate.P10.tests]
 "tests/frontend/layout.rs::r330_anonymous_union_then_its_trace_padded_to_the_largest_alignment" = "ef522d891f2eb7cec3a3d8575492f924"
+"tests/simulation/hot.rs::r352_nya_crash_reads_the_debug_info_of_the_revision_that_trapped" = "823deb24b2b967e9cb059919bfa813a3"
+"tests/simulation/hot.rs::r352_crash_report_and_its_frames_carry_their_revisions" = "a196038f5a8e69385092c8a6c22e9ca6"

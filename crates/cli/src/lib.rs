@@ -6,7 +6,7 @@ pub mod commands;
 
 use std::io;
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, diagnostic_event};
@@ -339,6 +339,158 @@ pub fn summary_event(command: Option<&str>, outcome: &Outcome, time_ms: u64) -> 
     let line =
         if shown.is_empty() { String::new() } else { format!("{}: {}", command.unwrap_or("nya"), shown.join(", ")) };
     Event::new("summary", fields, &line)
+}
+
+/// What a `nya watch` event reports of a revision, R-018, R-352.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WatchEventKind {
+    /// The revision's patch is in the agent, waiting for the next safe point.
+    Pending,
+    /// Every running thread reached a safe point and the agent swapped the revision's slots.
+    Applied,
+    /// The revision is not applied: its save failed to compile, or a thread still runs a caller's old code.
+    Rejected,
+    /// A change no patch carries reruns `main` with the context kept, R-029.
+    Rerun,
+    /// A thread has not reached a safe point for one second, R-019.
+    Held,
+}
+
+/// A symbol a revision patches, with the file and line of its declaration.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PatchedSymbol {
+    /// Its stable symbol, R-025.
+    pub symbol: String,
+    pub file: String,
+    pub line: u32,
+}
+
+/// One event of a `nya watch` session, R-018, R-352.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WatchEvent {
+    pub kind: WatchEventKind,
+    pub revision: u32,
+    pub symbols: Vec<PatchedSymbol>,
+    /// The milliseconds the step took or waited.
+    pub milliseconds: u64,
+    /// The caller whose old code a live frame still runs, for a revision refused for it.
+    pub caller: Option<String>,
+    /// For `Held`, the index of each thread that has not reached a safe point, in start order from the main thread at
+    /// 0; empty for every other kind.
+    pub threads: Vec<u32>,
+}
+
+/// The revision the program runs and the revision of the source, R-352.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Revisions {
+    pub running: u32,
+    pub source: u32,
+}
+
+/// What a call through a function's slot of the call table reaches, R-019.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SlotCall {
+    /// The function's code of that revision.
+    Code { revision: u32 },
+    /// A stub that traps, `hole` for a deleted function, naming its symbol and the revision that removed it.
+    Trap { kind: String, symbol: String, revision: u32 },
+}
+
+/// A frame of a crash report's failing thread, innermost first, R-208, R-242.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CrashFrame {
+    /// The function's stable symbol, R-025.
+    pub function: String,
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    /// The revision whose code the frame ran, R-352.
+    pub revision: u32,
+}
+
+/// A crash report the program wrote under `nya watch`, read back from its file, R-208, R-352.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CrashReport {
+    /// The revision running when the program trapped.
+    pub revision: u32,
+    pub frames: Vec<CrashFrame>,
+}
+
+/// A `nya watch` session on a simulated platform, its program the simulated `AgentLink`, an in-memory model of the
+/// running program, COMPILER_SPEC, Deterministic simulation with seeds and faults: the test moves its threads through
+/// frames and safe points and saves files, and the session builds, patches and writes its events as `nya watch` does.
+pub struct WatchSession {
+    _model: (),
+}
+
+impl WatchSession {
+    /// Starts `nya watch`, or `nya run`, which builds through ORC alike but never patches, R-018, over `arguments`, the
+    /// command line without the program name, on a simulated platform: the first build runs and the program model
+    /// starts with one thread, `main`, running `main`.
+    pub fn start(_arguments: &[String], _platform: &Platform) -> WatchSession {
+        harness::not_supported("P4")
+    }
+
+    /// Writes `bytes` to `path` and delivers the watcher's change for it; the build it starts takes no time on the
+    /// platform's clock, which only the test advances.
+    pub fn save(&mut self, _path: &Path, _bytes: &[u8]) {
+        harness::not_supported("P4")
+    }
+
+    /// Lets the session act on what is due at the platform clock's time.
+    pub fn poll(&mut self) {
+        harness::not_supported("P4")
+    }
+
+    /// Starts a thread of the program model under `thread`, running no frame of the program.
+    pub fn thread_start(&mut self, _thread: &str) {
+        harness::not_supported("P4")
+    }
+
+    /// The thread calls the function of stable symbol `symbol`, every argument zero, and runs its current code.
+    pub fn frame_enter(&mut self, _thread: &str, _symbol: &str) {
+        harness::not_supported("P4")
+    }
+
+    /// The thread reaches `hot.safe_point()`, R-019.
+    pub fn safe_point(&mut self, _thread: &str) {
+        harness::not_supported("P4")
+    }
+
+    /// What a call through the slot of `symbol` reaches now.
+    pub fn call(&mut self, _symbol: &str) -> SlotCall {
+        harness::not_supported("P4")
+    }
+
+    /// Whether the constant data of `symbol` as `revision` built it is mapped in the program.
+    pub fn constant_mapped(&self, _symbol: &str, _revision: u32) -> bool {
+        harness::not_supported("P4")
+    }
+
+    pub fn revisions(&self) -> Revisions {
+        harness::not_supported("P4")
+    }
+
+    /// The paths of the crash reports the program wrote, R-208, in order.
+    pub fn crash_reports(&self) -> &[PathBuf] {
+        harness::not_supported("P10")
+    }
+
+    /// The crash report at `path`, one of `crash_reports`, read back.
+    pub fn crash_report(&self, _path: &Path) -> CrashReport {
+        harness::not_supported("P10")
+    }
+
+    /// Every event the session wrote, in order.
+    pub fn events(&self) -> &[WatchEvent] {
+        harness::not_supported("P4")
+    }
+
+    /// Runs `nya` over `arguments`, the command line without the program name, on the session's platform against the
+    /// watched program, the session answering it, and gives its exit code; its output goes to the platform's console.
+    pub fn command(&mut self, _arguments: &[String]) -> u8 {
+        harness::not_supported("P4")
+    }
 }
 
 /// Where a run writes: events, diagnostics among them, to standard output, usage errors and other messages to

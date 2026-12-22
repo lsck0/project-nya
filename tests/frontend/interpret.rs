@@ -13,6 +13,9 @@
 //!
 //! The compile time interpreter: what compile time code may reach, R-077, and its execution under the target's
 //! layouts and floats with a step budget that a memo hit charges again, R-080.
+//!
+//! The compile time interpreter of `crates/frontend/src/interpret.rs`: a hot compile time function tiers up to ORC
+//! `-O0` in the compiler's process and gives the interpreter's result, R-345.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -791,4 +794,81 @@ fn r080_memo_hit_charges_the_steps_of_its_first_evaluation() {
     );
     assert_eq!(diagnostics[0]["code"], budget_code, "it is the budget's error");
     budget_failure_check(&diagnostics[0], &format!("three calls of burn({rounds_passing})"));
+}
+
+// ------------------------------------------------------------------------------------- tier-up to ORC, R-345
+
+const PROJECT_DIRECTORY: &str = "target/frontend_tests/interpret/tier_up";
+/// The span the interpreter opens where a function passes the tier-up threshold, once per tiered function, its
+/// argument the ORC optimization level.
+const TIER_UP_SPAN: &str = "interpret.tier_up";
+/// `-O0`'s level, the argument of `TIER_UP_SPAN`.
+const TIER_UP_LEVEL: u64 = 0;
+/// The counter of calls entered in tiered-up code.
+const NATIVE_CALLS_COUNTER: &str = "interpret.native_calls";
+
+/// `sum_below(1000000)` takes a million back edges of its loop, each at least one interpreted step, R-345, so at least
+/// 2 ms of work at the fastest rate COMPILER_SPEC measured, 497 M steps per second, twice the tier-up threshold of about
+/// 1 ms. `WARM_SUM` reads `HOT_SUM`, so it is evaluated after it and its call of `sum_below`, ten steps, is the one call
+/// entered in tiered-up code. The program prints only when both constants hold the sums the interpreter computes.
+const TIER_UP_PROGRAM: &str = "scope main;
+
+const io := scope \"std/io\";
+
+const sum_below := fn(count: u64) -> u64 {
+    let mut total: u64 = 0;
+    let mut index: u64 = 0;
+    while index < count limit none {
+        total += index;
+        index += 1;
+    }
+    return total;
+};
+
+const HOT_SUM := sum_below(1000000);
+const WARM_SUM := sum_below(HOT_SUM - 499999499990);
+
+const main := fn() {
+    if HOT_SUM == 499999500000 and WARM_SUM == 45 {
+        io.print_line(\"sums equal\");
+    }
+};
+";
+
+#[test]
+fn r345_hot_compile_time_function_tiers_up_to_orc_and_gives_the_interpreters_result() {
+    let files = RealFileSystem::new();
+    let directory = Path::new(PROJECT_DIRECTORY);
+    let entry = directory.join("main.nl");
+    let trace_path = directory.join("out/trace.json");
+    files.write(&entry, TIER_UP_PROGRAM.as_bytes()).expect("the program is written");
+    let console = Arc::new(SimulatedConsole::new());
+    let platform = Platform { console: console.clone(), ..Platform::real() };
+    let entry_text = entry.to_string_lossy().into_owned();
+    let trace_text = trace_path.to_string_lossy().into_owned();
+    let arguments = ["run", entry_text.as_str(), "-format", "json", "-compiler_trace", trace_text.as_str()];
+    let code = cli::run(&arguments.map(str::to_owned), &platform);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&console.output())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    assert_eq!(code, 0, "nya run exits with the program's code: {events:?}");
+    let outputs: Vec<&str> =
+        events.iter().filter(|event| event["event"] == "output").filter_map(|event| event["text"].as_str()).collect();
+    assert_eq!(outputs, ["sums equal\n"], "the tiered and the interpreted sums are the interpreter's");
+    let trace: serde_json::Value =
+        serde_json::from_slice(&files.read(&trace_path).expect("the run wrote its trace")).expect("the trace is JSON");
+    let trace_events = trace["traceEvents"].as_array().cloned().unwrap_or_default();
+    let tier_ups: Vec<Option<u64>> = trace_events
+        .iter()
+        .filter(|event| event["ph"] == "B" && event["name"] == TIER_UP_SPAN)
+        .map(|event| event["args"]["argument"].as_u64())
+        .collect();
+    assert_eq!(tier_ups, [Some(TIER_UP_LEVEL)], "sum_below tiers up once, during HOT_SUM, at ORC -O0");
+    let native_calls = trace_events
+        .iter()
+        .filter(|event| event["ph"] == "C" && event["name"] == NATIVE_CALLS_COUNTER)
+        .filter_map(|event| event["args"]["value"].as_u64())
+        .next_back();
+    assert_eq!(native_calls, Some(1), "WARM_SUM's call of sum_below runs the tiered-up code");
 }

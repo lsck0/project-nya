@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use harness::jobs::{Executor, JobContext, ThreadExecutor};
 use harness::log::Level;
 use harness::probe;
-use harness::trace::{EventKind, Session, SessionOptions, Trace, session_begin};
+use harness::trace::{EventKind, Session, SessionOptions, Trace, chrome_counter_total, session_begin};
 
 /// A clock advancing 1000 ns at every read, so each event has its own time.
 #[derive(Default)]
@@ -175,4 +175,15 @@ fn ring_keeps_its_capacity_of_newest_events() {
     assert_eq!(trace.events.len(), harness::trace::RING_CAPACITY);
     assert_eq!(trace.events[0].arguments[0], 10);
     assert_eq!(trace.events[0].kind, EventKind::SpanBegin);
+}
+
+#[test]
+fn chrome_counter_total_is_the_counters_running_total() {
+    let session = session_counting(Level::Trace, None);
+    harness::counter!("trace.test.total", 5);
+    harness::counter!("trace.test.total", 4);
+    harness::counter!("trace.test.other", 1);
+    let json: serde_json::Value = serde_json::from_str(&session.end().chrome_json()).expect("the trace is JSON");
+    assert_eq!(chrome_counter_total(&json, "trace.test.total"), Some(9));
+    assert_eq!(chrome_counter_total(&json, "trace.test.never"), None);
 }

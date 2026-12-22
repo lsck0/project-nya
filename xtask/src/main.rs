@@ -1,6 +1,7 @@
 //! The tooling `./ci` calls, `cargo xtask <command>`, outside the line budget. Every failure is one line,
 //! `ci: FAIL <step> <path or test> <message>`, and a command with failures exits 1.
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::fs;
 use std::io::ErrorKind;
@@ -290,20 +291,16 @@ fn hash_run(arguments: &[String]) -> Result<(), Failures> {
 const TODO_PATH: &str = "TODO.md";
 const PHASES: &[&str] =
     &["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];
-const BENCH_PREFIX: &str = "compile_frontend::";
-const GATE_BENCH: &str = "compile_frontend_ir";
-const GATE_BENCH_PATH: &str = "benches/compile_frontend_ir.rs";
-const WALL_BENCH: &str = "compile_frontend";
-const WALL_BENCH_PATH: &str = "benches/compile_frontend.rs";
-/// The gate's one library benchmark, whose bench ids are the inputs' names.
-const GATE_FUNCTION: &str = "compile_frontend_ir::compile_frontend::input";
-const GATE_SUMMARY_DIRECTORY: &str = "gungraun/nya-tests/compile_frontend_ir/compile_frontend";
+/// The tables of `benches/budgets.toml` whose rows name a bench: the stages and the benches beside them.
+const BENCH_TABLES: &[&str] = &["stage", "bench"];
+/// The package whose `benches/` hold every bench, the directory of gungraun's summaries.
+const BENCH_PACKAGE: &str = "nya-tests";
 const RUNNER: &str = "gungraun-runner";
 /// A count more than this many percent above its budget fails; one more than this many percent below lowers the
 /// budget to the count plus as many percent, COMPILER_SPEC, Benchmarks and budgets.
 const BUDGET_MARGIN_PERCENT: u128 = 10;
 
-/// What `-wall` of `benches/compile_frontend.rs` printed for one input.
+/// What `-wall` of a row's `benches/<file>.rs` printed for one input.
 enum WallRun {
     /// The fastest run's nanoseconds.
     Timed(u64),
@@ -366,17 +363,44 @@ fn runner_build() -> Result<PathBuf, Failures> {
         .map_err(|error| Failures::one("bench", RUNNER, error))
 }
 
-/// Runs every input natively once to warm up and a few times timed, through `-wall`.
-fn wall_runs() -> Result<Vec<(String, WallRun)>, Failures> {
-    let stdout = cargo_run(&["bench", "--locked", "--bench", WALL_BENCH, "--", "-wall"], &[])
-        .map_err(|reason| Failures::one("bench", WALL_BENCH_PATH, reason))?;
+/// A row's `bench`, `<file>::<input>`: `benches/<file>.rs` times the input under `-wall`, and `benches/<file>_ir.rs`
+/// counts it as the bench id `<input>` of its library benchmark `input` in the group `<file>`.
+struct RowBench {
+    file: String,
+    input: String,
+}
+
+impl RowBench {
+    fn parse(bench: &str) -> Option<Self> {
+        let (file, input) = bench.split_once("::")?;
+        let valid = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        (valid(file) && valid(input)).then(|| Self { file: file.to_owned(), input: input.to_owned() })
+    }
+
+    fn wall_path(&self) -> String {
+        format!("benches/{}.rs", self.file)
+    }
+
+    fn gate_bench(&self) -> String {
+        format!("{}_ir", self.file)
+    }
+
+    fn gate_path(&self) -> String {
+        format!("benches/{}.rs", self.gate_bench())
+    }
+}
+
+/// Runs every input of `benches/<file>.rs` natively once to warm up and a few times timed, through `-wall`.
+fn wall_runs(file: &str) -> Result<Vec<(String, WallRun)>, String> {
+    let path = format!("benches/{file}.rs");
+    let stdout = cargo_run(&["bench", "--locked", "--bench", file, "--", "-wall"], &[])?;
     let mut runs = Vec::new();
     for line in stdout.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
             ["wall", name, nanoseconds] => match nanoseconds.parse() {
                 Ok(nanoseconds) => runs.push(((*name).to_owned(), WallRun::Timed(nanoseconds))),
-                Err(_) => return Err(Failures::one("bench", WALL_BENCH_PATH, format!("prints {line:?}"))),
+                Err(_) => return Err(format!("{path} prints {line:?}")),
             },
             ["open", name, phase] => runs.push(((*name).to_owned(), WallRun::NotSupported((*phase).to_owned()))),
             _ => {}
@@ -386,15 +410,22 @@ fn wall_runs() -> Result<Vec<(String, WallRun)>, Failures> {
 }
 
 /// The input's instruction count: its gungraun bench alone, its summary's callgrind `Ir`.
-fn gate_count(input: &str, runner: &Path) -> Result<u64, String> {
-    let summary = target_directory().join(GATE_SUMMARY_DIRECTORY).join(format!("input.{input}")).join("summary.json");
+fn gate_count(bench: &RowBench, runner: &Path) -> Result<u64, String> {
+    let gate = bench.gate_bench();
+    let summary = target_directory()
+        .join("gungraun")
+        .join(BENCH_PACKAGE)
+        .join(&gate)
+        .join(&bench.file)
+        .join(format!("input.{}", bench.input))
+        .join("summary.json");
     match fs::remove_file(&summary) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(format!("{}: {error}", summary.display())),
         _ => {}
     }
-    let filter = format!("{GATE_FUNCTION}::{input}");
+    let filter = format!("{gate}::{}::input::{}", bench.file, bench.input);
     cargo_run(
-        &["bench", "--locked", "--bench", GATE_BENCH, "--", "--save-summary=json", &filter],
+        &["bench", "--locked", "--bench", &gate, "--", "--save-summary=json", &filter],
         &[("GUNGRAUN_RUNNER", runner)],
     )?;
     let text = fs::read_to_string(&summary).map_err(|error| format!("{}: {error}", summary.display()))?;
@@ -419,9 +450,9 @@ fn phase_index(phase: &str) -> Option<usize> {
     PHASES.iter().position(|known| *known == phase)
 }
 
-/// Sets `instructions = <value>` in `[stage.<row>]`, keeping every other line of the file as written.
-fn budgets_text_instructions_set(text: &str, row: &str, value: u64) -> String {
-    let header = format!("[stage.{row}]");
+/// Sets `instructions = <value>` in `[<table>.<row>]`, keeping every other line of the file as written.
+fn budgets_text_instructions_set(text: &str, table: &str, row: &str, value: u64) -> String {
+    let header = format!("[{table}.{row}]");
     let entry = format!("instructions = {value}");
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     if let Some(header_index) = lines.iter().position(|line| line.trim() == header) {
@@ -466,11 +497,11 @@ fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> O
     }
 }
 
-/// `bench` measures every `[stage]` row's input and prints `bench <row> instructions <count> wall_ns <ns>`; `--check`
-/// fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over <budget>`, and,
-/// against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget more than 10%
-/// above its count to the count plus 10%. A row whose input reaches `harness::not_supported` prints `ci: open bench`
-/// until that phase has passed, as a listed gate test does.
+/// `bench` measures every `[stage]` and `[bench]` row's input and prints `bench <row> instructions <count> wall_ns
+/// <ns>`; `--check` fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over
+/// <budget>`, and, against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget
+/// more than 10% above its count to the count plus 10%. A row whose input reaches `harness::not_supported` prints `ci:
+/// open bench` until that phase has passed, as a listed gate test does.
 fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let options = bench_options(arguments)?;
     let budgets_path = options.budgets_path.as_deref().unwrap_or(BUDGETS_PATH);
@@ -478,51 +509,65 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let budgets = toml_parse(budgets_path, &budgets_text)?;
     let current_index = phase_index(&phase_current()?);
     let runner = runner_build()?;
-    let walls = wall_runs()?;
-    let rows = budgets.get("stage").and_then(toml::Value::as_table).cloned().unwrap_or_default();
+    let mut walls: BTreeMap<String, Result<Vec<(String, WallRun)>, String>> = BTreeMap::new();
     let mut failures = Failures::default();
     let mut report = String::new();
-    let mut budgets_next: Vec<(String, u64)> = Vec::new();
-    for (row, entry) in &rows {
-        let Some(input) =
-            entry.get("bench").and_then(toml::Value::as_str).and_then(|bench| bench.strip_prefix(BENCH_PREFIX))
-        else {
-            failures.push("bench", row, format!("names no {BENCH_PREFIX}<input> bench"));
-            continue;
-        };
-        let wall = match walls.iter().find(|(name, _)| name == input).map(|(_, wall)| wall) {
-            None => {
-                failures.push("bench", row, format!("its input {input} is not in benches/inputs.rs"));
+    let mut budgets_next: Vec<(&str, String, u64)> = Vec::new();
+    for table in BENCH_TABLES {
+        let rows = budgets.get(*table).and_then(toml::Value::as_table).cloned().unwrap_or_default();
+        for (row, entry) in &rows {
+            let Some(bench) = entry.get("bench").and_then(toml::Value::as_str).and_then(RowBench::parse) else {
+                failures.push("bench", row, "names no <file>::<input> bench");
                 continue;
-            }
-            Some(WallRun::NotSupported(phase)) => {
-                match (phase_index(phase), current_index) {
-                    (Some(phase_index), Some(current_index)) if phase_index >= current_index => {
-                        report.push_str(&format!("ci: open bench {row} not supported yet: {phase}\n"));
-                    }
-                    _ => failures.push("bench", row, format!("not supported yet: {phase}, a phase that has passed")),
+            };
+            let runs = walls.entry(bench.file.clone()).or_insert_with(|| wall_runs(&bench.file));
+            let runs = match runs {
+                Ok(runs) => runs,
+                Err(reason) => {
+                    failures.push("bench", bench.wall_path(), format!("{row}: {reason}"));
+                    continue;
                 }
+            };
+            let wall = match runs.iter().find(|(name, _)| *name == bench.input).map(|(_, wall)| wall) {
+                None => {
+                    failures.push(
+                        "bench",
+                        row,
+                        format!("its input {} is not timed by {}", bench.input, bench.wall_path()),
+                    );
+                    continue;
+                }
+                Some(WallRun::NotSupported(phase)) => {
+                    match (phase_index(phase), current_index) {
+                        (Some(phase_index), Some(current_index)) if phase_index >= current_index => {
+                            report.push_str(&format!("ci: open bench {row} not supported yet: {phase}\n"));
+                        }
+                        _ => {
+                            failures.push("bench", row, format!("not supported yet: {phase}, a phase that has passed"))
+                        }
+                    }
+                    continue;
+                }
+                Some(WallRun::Timed(wall)) => *wall,
+            };
+            let count = match gate_count(&bench, &runner) {
+                Ok(count) => count,
+                Err(reason) => {
+                    failures.push("bench", bench.gate_path(), format!("{row}: {reason}"));
+                    continue;
+                }
+            };
+            report.push_str(&format!("bench {row} instructions {count} wall_ns {wall}\n"));
+            if !options.check {
                 continue;
             }
-            Some(WallRun::Timed(wall)) => *wall,
-        };
-        let count = match gate_count(input, &runner) {
-            Ok(count) => count,
-            Err(reason) => {
-                failures.push("bench", GATE_BENCH_PATH, format!("{row}: {reason}"));
-                continue;
+            let Some(budget) = row_budget(row, entry, &mut failures) else { continue };
+            if let Some(next) = budget_next(row, count, budget, &mut failures)
+                && options.budgets_path.is_none()
+            {
+                report.push_str(&format!("bench {row} budget {budget} set to {next}\n"));
+                budgets_next.push((table, row.clone(), next));
             }
-        };
-        report.push_str(&format!("bench {row} instructions {count} wall_ns {wall}\n"));
-        if !options.check {
-            continue;
-        }
-        let Some(budget) = row_budget(row, entry, &mut failures) else { continue };
-        if let Some(next) = budget_next(row, count, budget, &mut failures)
-            && options.budgets_path.is_none()
-        {
-            report.push_str(&format!("bench {row} budget {budget} set to {next}\n"));
-            budgets_next.push((row.clone(), next));
         }
     }
     std::io::Write::write_all(&mut std::io::stdout().lock(), report.as_bytes())
@@ -530,7 +575,7 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     if !budgets_next.is_empty() {
         let text = budgets_next
             .iter()
-            .fold(budgets_text, |text, (row, budget)| budgets_text_instructions_set(&text, row, *budget));
+            .fold(budgets_text, |text, (table, row, budget)| budgets_text_instructions_set(&text, table, row, *budget));
         fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("bench", BUDGETS_PATH, error))?;
     }
     failures.into_result()
@@ -539,13 +584,14 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
 // --------------------------------------------------------------------------------------------------------- structure
 
 /// The files that may lift the disallowed lists, each by one file-level `#![allow]`, beside every `build.rs`: the
-/// harness's three and the gate bench, whose `main!` gungraun expands, COMPILER_SPEC, Deterministic simulation with
+/// harness's three and the gate benches, whose `main!` gungraun expands, COMPILER_SPEC, Deterministic simulation with
 /// seeds and faults.
 const DISALLOWED_EXEMPT: &[&str] = &[
     "crates/harness/src/sim.rs",
     "crates/harness/src/jobs.rs",
     "crates/harness/src/log.rs",
     "benches/compile_frontend_ir.rs",
+    "benches/hot_reload_ir.rs",
 ];
 const DISALLOWED_LINT_PREFIX: &str = "disallowed_";
 const SKIPPED_DIRECTORIES: &[&str] = &["target", "out"];
@@ -804,15 +850,28 @@ mod tests {
     }
 
     #[test]
+    fn row_bench_names_its_wall_and_gate_files() {
+        let bench = RowBench::parse("hot_reload::session").expect("a file and an input");
+        assert_eq!((bench.file.as_str(), bench.input.as_str()), ("hot_reload", "session"));
+        assert_eq!(
+            (bench.wall_path(), bench.gate_path()),
+            ("benches/hot_reload.rs".into(), "benches/hot_reload_ir.rs".into())
+        );
+        for invalid in ["lex", "::lex", "compile_frontend::", "a::b::c", "../x::lex"] {
+            assert!(RowBench::parse(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn budgets_text_instructions_set_changes_only_its_row() {
         let text =
             "[stage.lex]\nbench = \"compile_frontend::lex\"\ninstructions = 0\n\n[stage.harness]\ninstructions = 5\n";
-        let written = budgets_text_instructions_set(text, "lex", 42);
+        let written = budgets_text_instructions_set(text, "stage", "lex", 42);
         assert_eq!(
             written,
             "[stage.lex]\nbench = \"compile_frontend::lex\"\ninstructions = 42\n\n[stage.harness]\ninstructions = 5\n"
         );
-        let inserted = budgets_text_instructions_set("[stage.parse]\nbench = \"x\"\n", "parse", 7);
+        let inserted = budgets_text_instructions_set("[stage.parse]\nbench = \"x\"\n", "stage", "parse", 7);
         assert_eq!(inserted, "[stage.parse]\ninstructions = 7\nbench = \"x\"\n");
     }
 
@@ -820,7 +879,7 @@ mod tests {
     fn budgets_text_instructions_set_reads_past_multi_line_arrays() {
         let text =
             "[stage.lex]\ntests = [\n    [\"a\", \"b\"],\n    [\"c\"]\n]\ninstructions = 3\n\n[[stage.lex.extra]]\n";
-        let written = budgets_text_instructions_set(text, "lex", 9);
+        let written = budgets_text_instructions_set(text, "stage", "lex", 9);
         assert_eq!(written, text.replace("instructions = 3", "instructions = 9"));
         let hashed = budgets_text_hash_set("[gate.P0.tests]\nlist = [\n    [\"x\"]\n]\n", "P0", "t", "h");
         assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"h\"\nlist = [\n    [\"x\"]\n]\n");
@@ -867,6 +926,7 @@ mod tests {
             "crates/harness/src/jobs.rs",
             "crates/harness/src/log.rs",
             "benches/compile_frontend_ir.rs",
+            "benches/hot_reload_ir.rs",
             "crates/nya_native/build.rs",
             "build.rs",
         ] {

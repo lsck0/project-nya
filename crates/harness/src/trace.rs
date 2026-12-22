@@ -521,6 +521,17 @@ impl Trace {
     }
 }
 
+/// The total a trace in the Chrome format of `Trace::chrome_json` holds for `counter`, the largest value of its `C`
+/// events; `None` when the trace never added to it.
+pub fn chrome_counter_total(chrome: &serde_json::Value, counter: &str) -> Option<u64> {
+    chrome["traceEvents"]
+        .as_array()?
+        .iter()
+        .filter(|event| event["ph"] == "C" && event["name"] == counter)
+        .filter_map(|event| event["args"]["value"].as_u64())
+        .max()
+}
+
 /// The last `CRASH_EVENT_COUNT` events of the calling thread's session, `None` outside one.
 pub(crate) fn crash_events() -> Option<Trace> {
     let session = session_current()?;

@@ -5,11 +5,14 @@
 
 mod c_import;
 mod codegen_llvm;
+mod hot;
 mod ir;
 #[path = "../lines.rs"]
 mod lines;
 mod link;
 mod lower;
+#[path = "../../benches/watch_session.rs"]
+mod watch_session;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
