@@ -2,7 +2,7 @@
 //! runs and compares exactly, the cases of later phases are counted, PROJECT_SPEC, Decisions, 2026-12-22, the golden
 //! document. A run case spawns `NYA_BIN`, so this target is the full tier.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use harness::sim::{
     Console, Faults, FileSystem, Platform, ProcessCommand, Processes, RealConsole, RealFileSystem, RealProcesses, Seed,
     SimulatedConsole, SimulatedEnvironment,
 };
+use regex::Regex;
 use serde_json::Value;
 
 const DOCUMENT_PATH: &str = "tests/golden/language.md";
@@ -17,7 +18,18 @@ const TODO_PATH: &str = "TODO.md";
 const STD_DIRECTORY: &str = "std";
 const PHASES: [&str; 15] =
     ["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];
-const SOURCE_LANGUAGES: [&str; 3] = ["nya", "nc", "c"];
+/// The phase of a case of a `std` library the Phases table gives no row: after every phase, so always waiting.
+const STD_PHASE: &str = "std";
+/// The fences of a file the case writes under the project, or, with `remote=`, that the simulated remote serves.
+const SOURCE_LANGUAGES: [&str; 4] = ["nya", "nc", "c", "text"];
+/// The fence of a symlink, its one line the target.
+const LINK_FENCE: &str = "link";
+/// The fence of the user's git configuration, its lines the file.
+const GIT_CONFIG_FENCE: &str = "gitconfig";
+/// The runners of R-287 a `host:` field may remove.
+const RUNNERS: [&str; 5] = ["qemu-user", "qemu-system", "wine", "adb", "browser"];
+/// Where a vendored repository's checkout stands: `vendor/<host>/<owner>/<repo>/`.
+const VENDOR_DIRECTORY: &str = "vendor/";
 const SEVERITIES: [&str; 3] = ["error", "warning", "note"];
 const FENCE: &str = "```";
 const METADATA_PREFIX: &str = "<!-- case: ";
@@ -53,7 +65,38 @@ impl Kind {
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct SourceFile {
     path: String,
+    /// The block's lines, each ending in `\n`, as an editor saves them.
     text: String,
+    /// `<host>/<path>@<tag or commit>` for a file the simulated remote serves, its path inside that repository.
+    remote: Option<String>,
+}
+
+/// A `link path=<file>` block: a symlink at `path` pointing at `target`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Link {
+    path: String,
+    target: String,
+}
+
+/// What a case sets up beyond its files: the optional metadata fields and the link and git configuration blocks.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+struct Setup {
+    /// `submodule: <path> <commit>`: the project is a git repository recording `path` as a submodule at `commit`.
+    submodules: Vec<(String, String)>,
+    /// `offline`: the command runs without the network.
+    offline: bool,
+    /// `host: -<runner> ...`: the runners of R-287 the host lacks.
+    runners_removed: Vec<String>,
+    links: Vec<Link>,
+    /// A `gitconfig` block: the user's git configuration.
+    git_config: Option<String>,
+}
+
+/// A line of an expected `stdout:` or `stderr:` section: `| <text>` exactly, or `~ <regex>` matching the whole line.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum OutputLine {
+    Text(String),
+    Pattern(String),
 }
 
 /// A `- <severity> [<code>] [<file>:<line>:<column>] [<message>]` line; a part left out is not compared.
@@ -93,10 +136,18 @@ struct Expected {
     /// The words after `nya`.
     command: Option<Vec<String>>,
     exit: u8,
-    stdout: Option<String>,
-    stderr: Option<String>,
+    stdout: Option<Vec<OutputLine>>,
+    stderr: Option<Vec<OutputLine>>,
+    /// A closing `| ...` line: stderr starts with the listed lines, any further lines following.
+    stderr_open: bool,
     artifacts: Option<Vec<String>>,
     diagnostics: Option<Vec<DiagnosticLine>>,
+    /// The `stdin:` section, fed to the command as its standard input.
+    stdin: Option<String>,
+    /// The `files:` section: each file's path and the bytes it holds after the command.
+    files: Option<Vec<(String, String)>>,
+    /// `counts: passed=<n> failed=<n>`: the named keys of the `summary` event's `counts`, R-336.
+    counts: Option<Vec<(String, u64)>>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -106,6 +157,7 @@ struct Case {
     phase: usize,
     kind: Kind,
     files: Vec<SourceFile>,
+    setup: Setup,
     expected: Expected,
     /// The metadata line's number, from 1.
     line: usize,
@@ -123,6 +175,11 @@ fn parse_error<T>(line: usize, message: impl Into<String>) -> Result<T, ParseErr
 
 fn phase_index(name: &str) -> Option<usize> {
     PHASES.iter().position(|phase| *phase == name)
+}
+
+/// A case's phase: its index in the Plan, or for `std` the index past the last phase, so the case always waits.
+fn case_phase_index(name: &str) -> Option<usize> {
+    if name == STD_PHASE { Some(PHASES.len()) } else { phase_index(name) }
 }
 
 /// The document's cases in order; any line outside a case but a metadata line or a fence is prose.
@@ -150,8 +207,22 @@ fn document_parse(text: &str) -> Result<Vec<Case>, ParseError> {
     Ok(cases)
 }
 
-/// `<!-- case: <id> | requires: R-001, R-002 | phase: P1a | kind: run -->`.
-fn metadata_parse(line: &str, number: usize) -> Result<(String, Vec<String>, usize, Kind), ParseError> {
+/// The id, requirements, phase and kind of a metadata line, and the setup its optional fields name.
+struct Metadata {
+    id: String,
+    requires: Vec<String>,
+    phase: usize,
+    kind: Kind,
+    setup: Setup,
+}
+
+fn is_commit(word: &str) -> bool {
+    word.len() == 40 && word.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// `<!-- case: <id> | requires: R-001, R-002 | phase: P1a | kind: run -->`, then any of the optional fields
+/// `| submodule: <path> <commit>`, `| offline` and `| host: -<runner> ...`.
+fn metadata_parse(line: &str, number: usize) -> Result<Metadata, ParseError> {
     let Some(inner) = line.strip_prefix(METADATA_PREFIX).and_then(|rest| rest.strip_suffix(METADATA_SUFFIX)) else {
         return parse_error(
             number,
@@ -159,7 +230,7 @@ fn metadata_parse(line: &str, number: usize) -> Result<(String, Vec<String>, usi
         );
     };
     let fields: Vec<&str> = inner.split(" | ").collect();
-    let [id, requires, phase, kind] = fields[..] else {
+    let [id, requires, phase, kind, ref optional @ ..] = fields[..] else {
         return parse_error(number, "a metadata line has four fields");
     };
     let id_valid = !id.is_empty()
@@ -178,18 +249,41 @@ fn metadata_parse(line: &str, number: usize) -> Result<(String, Vec<String>, usi
             return parse_error(number, format!("`{requirement}` is no requirement id R-NNN"));
         }
     }
-    let Some(phase) = phase.strip_prefix("phase: ").and_then(phase_index) else {
+    let Some(phase) = phase.strip_prefix("phase: ").and_then(case_phase_index) else {
         return parse_error(number, format!("`{phase}` names no phase of the Plan"));
     };
     let Some(kind) = kind.strip_prefix("kind: ").and_then(Kind::parse) else {
         return parse_error(number, format!("`{kind}` is no kind of run, check, error, build and command"));
     };
-    Ok((id.to_owned(), requires, phase, kind))
+    let mut setup = Setup::default();
+    for field in optional {
+        if *field == "offline" && !setup.offline {
+            setup.offline = true;
+        } else if let Some(value) = field.strip_prefix("submodule: ") {
+            let Some((path, commit)) = value.split_once(' ') else {
+                return parse_error(number, "a submodule field is `submodule: <path> <commit>`");
+            };
+            if !path.starts_with(VENDOR_DIRECTORY) || !is_commit(commit) {
+                return parse_error(number, format!("`{value}` is no vendor path and 40 hex digit commit"));
+            }
+            setup.submodules.push((path.to_owned(), commit.to_owned()));
+        } else if let Some(value) = field.strip_prefix("host: ") {
+            for word in value.split(' ') {
+                match word.strip_prefix('-') {
+                    Some(runner) if RUNNERS.contains(&runner) => setup.runners_removed.push(runner.to_owned()),
+                    _ => return parse_error(number, format!("`{word}` removes no runner of {}", RUNNERS.join(", "))),
+                }
+            }
+        } else {
+            return parse_error(number, format!("`{field}` is no field of submodule, offline and host"));
+        }
+    }
+    Ok(Metadata { id: id.to_owned(), requires, phase, kind, setup })
 }
 
 /// One case from its metadata line at `start`: its source blocks, then its expected block; returns the line after it.
 fn case_parse(lines: &[&str], start: usize) -> Result<(Case, usize), ParseError> {
-    let (id, requires, phase, kind) = metadata_parse(lines[start], start + 1)?;
+    let Metadata { id, requires, phase, kind, mut setup } = metadata_parse(lines[start], start + 1)?;
     let mut files: Vec<SourceFile> = Vec::new();
     let mut index = start + 1;
     loop {
@@ -211,27 +305,74 @@ fn case_parse(lines: &[&str], start: usize) -> Result<(Case, usize), ParseError>
                 return parse_error(opening, format!("the case {id} has no source block before its expected block"));
             }
             let expected = expected_parse(body, opening + 1, kind)?;
-            let case = Case { id, requires, phase, kind, files, expected, line: start + 1 };
+            let case = Case { id, requires, phase, kind, files, setup, expected, line: start + 1 };
             return Ok((case, index));
         }
-        let (language, path) = fence.split_once(" path=").unwrap_or((fence, ""));
-        if !SOURCE_LANGUAGES.contains(&language) {
-            return parse_error(opening, format!("`{fence}` is no source block of nya, nc or c"));
+        if fence == GIT_CONFIG_FENCE {
+            if setup.git_config.is_some() {
+                return parse_error(opening, format!("the case {id} holds two git configurations"));
+            }
+            setup.git_config = Some(block_text(body));
+            continue;
         }
-        let path_valid = !path.is_empty()
-            && !path.starts_with('/')
-            && !path.contains(' ')
-            && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
-        if !path_valid {
+        let mut words = fence.split(' ');
+        let language = words.next().unwrap_or("");
+        let (mut path, mut remote) = (None, None);
+        for word in words {
+            match (word.split_once('='), &path, &remote) {
+                (Some(("path", value)), None, _) => path = Some(value),
+                (Some(("remote", value)), _, None) if language != LINK_FENCE => remote = Some(value),
+                _ => return parse_error(opening, format!("`{word}` is no attribute of a `{language}` block")),
+            }
+        }
+        if !SOURCE_LANGUAGES.contains(&language) && language != LINK_FENCE {
+            return parse_error(opening, format!("`{fence}` is no source block of nya, nc, c or text, nor a link"));
+        }
+        let path = path.unwrap_or("");
+        if !path_is_relative(path) {
             return parse_error(opening, format!("`{path}` is no relative path under the project"));
         }
-        if files.iter().any(|file| file.path == path) {
+        if let Some(remote) = remote
+            && !remote_is_valid(remote)
+        {
+            return parse_error(opening, format!("`{remote}` is no `<host>/<path>@<tag or commit>`"));
+        }
+        let remote = remote.map(str::to_owned);
+        let taken = files.iter().any(|file| file.path == path && file.remote == remote)
+            || (remote.is_none() && setup.links.iter().any(|link| link.path == path));
+        if taken {
             return parse_error(opening, format!("the case {id} holds {path} twice"));
         }
-        let mut text = body.join("\n");
-        text.push('\n');
-        files.push(SourceFile { path: path.to_owned(), text });
+        if language == LINK_FENCE {
+            let [target] = body else {
+                return parse_error(opening, "a link block holds one line, its target");
+            };
+            setup.links.push(Link { path: path.to_owned(), target: (*target).to_owned() });
+            continue;
+        }
+        files.push(SourceFile { path: path.to_owned(), text: block_text(body), remote });
     }
+}
+
+/// A block's lines, each ending in `\n`, as an editor saves a file.
+fn block_text(body: &[&str]) -> String {
+    body.iter().map(|line| format!("{line}\n")).collect()
+}
+
+fn path_is_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains(' ')
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// `<host>/<path>@<tag or 40 hex digit commit>`, the host holding a dot, R-286.
+fn remote_is_valid(remote: &str) -> bool {
+    let Some((repository, reference)) = remote.rsplit_once('@') else { return false };
+    let mut parts = repository.split('/');
+    let host = parts.next().unwrap_or("");
+    let segments: Vec<&str> = parts.collect();
+    host.contains('.') && segments.len() >= 2 && segments.iter().all(|part| !part.is_empty()) && !reference.is_empty()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -241,6 +382,8 @@ enum Section {
     Stderr,
     Artifacts,
     Diagnostics,
+    Stdin,
+    Files,
 }
 
 /// The expected block's lines, the first at `first_line`.
@@ -255,12 +398,53 @@ fn expected_parse(body: &[&str], first_line: usize, kind: Kind) -> Result<Expect
             let Some(text) = text.strip_prefix(' ').or_else(|| text.is_empty().then_some("")) else {
                 return parse_error(number, "an output line is `| <text>`, or `|` for an empty one");
             };
-            match section {
-                Section::Stdout => push_line(&mut expected.stdout, text),
-                Section::Stderr => push_line(&mut expected.stderr, text),
-                Section::Artifacts => expected.artifacts.get_or_insert_with(Vec::new).push(text.to_owned()),
-                _ => return parse_error(number, "a `| ` line outside stdout, stderr and artifacts"),
+            if section == Section::Stderr && expected.stderr_open {
+                return parse_error(number, "`| ...` closes a stderr section, no line follows it");
             }
+            let line = OutputLine::Text(text.to_owned());
+            match section {
+                Section::Stderr if text == "..." => expected.stderr_open = true,
+                Section::Stdout | Section::Artifacts if text == "..." => {
+                    return parse_error(number, "`| ...` closes only a stderr section");
+                }
+                Section::Stdout => expected.stdout.get_or_insert_with(Vec::new).push(line),
+                Section::Stderr => expected.stderr.get_or_insert_with(Vec::new).push(line),
+                Section::Artifacts => expected.artifacts.get_or_insert_with(Vec::new).push(text.to_owned()),
+                Section::Stdin => push_line(&mut expected.stdin, text),
+                Section::Files => match expected.files.get_or_insert_with(Vec::new).last_mut() {
+                    Some((_, content)) => {
+                        content.push_str(text);
+                        content.push('\n');
+                    }
+                    None => return parse_error(number, "a files line before its `path:`"),
+                },
+                _ => return parse_error(number, "a `| ` line outside stdout, stderr, stdin, files and artifacts"),
+            }
+            continue;
+        }
+        if let Some(pattern) = line.strip_prefix("~ ") {
+            if section == Section::Stderr && expected.stderr_open {
+                return parse_error(number, "`| ...` closes a stderr section, no line follows it");
+            }
+            if let Err(error) = Regex::new(pattern) {
+                return parse_error(number, format!("`{pattern}` is no regular expression: {error}"));
+            }
+            let line = OutputLine::Pattern(pattern.to_owned());
+            match section {
+                Section::Stdout => expected.stdout.get_or_insert_with(Vec::new).push(line),
+                Section::Stderr => expected.stderr.get_or_insert_with(Vec::new).push(line),
+                _ => return parse_error(number, "a `~ ` line outside stdout and stderr"),
+            }
+            continue;
+        }
+        if section == Section::Files
+            && let Some(path) = line.strip_prefix("path: ")
+        {
+            let files = expected.files.get_or_insert_with(Vec::new);
+            if !path_is_relative(path) || files.iter().any(|(listed, _)| listed == path) {
+                return parse_error(number, format!("`{path}` is no relative path listed once"));
+            }
+            files.push((path.to_owned(), String::new()));
             continue;
         }
         if let Some(text) = line.strip_prefix("- ") {
@@ -291,16 +475,25 @@ fn expected_parse(body: &[&str], first_line: usize, kind: Kind) -> Result<Expect
                 Ok(code) => exit = Some(code),
                 Err(_) => return parse_error(number, format!("`{value}` is no exit code 0 to 255")),
             },
-            "stdout" | "stderr" | "artifacts" | "diagnostics" if !value.is_empty() => {
+            "counts" => expected.counts = Some(counts_parse(value, number)?),
+            "stdout" | "stderr" | "artifacts" | "diagnostics" | "stdin" | "files" if !value.is_empty() => {
                 return parse_error(number, format!("`{key}:` takes its lines below it"));
             }
             "stdout" => {
                 section = Section::Stdout;
-                expected.stdout = Some(String::new());
+                expected.stdout = Some(Vec::new());
             }
             "stderr" => {
                 section = Section::Stderr;
-                expected.stderr = Some(String::new());
+                expected.stderr = Some(Vec::new());
+            }
+            "stdin" => {
+                section = Section::Stdin;
+                expected.stdin = Some(String::new());
+            }
+            "files" => {
+                section = Section::Files;
+                expected.files = Some(Vec::new());
             }
             "artifacts" => {
                 section = Section::Artifacts;
@@ -325,6 +518,21 @@ fn expected_parse(body: &[&str], first_line: usize, kind: Kind) -> Result<Expect
         _ => {}
     }
     Ok(expected)
+}
+
+/// `passed=<n> failed=<n>`, each key once.
+fn counts_parse(value: &str, number: usize) -> Result<Vec<(String, u64)>, ParseError> {
+    let mut counts: Vec<(String, u64)> = Vec::new();
+    for word in value.split(' ') {
+        let parsed = word.split_once('=').and_then(|(key, count)| Some((key, count.parse::<u64>().ok()?)));
+        match parsed {
+            Some((key, count)) if !key.is_empty() && !counts.iter().any(|(listed, _)| listed == key) => {
+                counts.push((key.to_owned(), count));
+            }
+            _ => return parse_error(number, format!("`{word}` is no `<key>=<count>` named once")),
+        }
+    }
+    Ok(counts)
 }
 
 fn push_line(output: &mut Option<String>, text: &str) {
@@ -415,6 +623,38 @@ struct Observed {
     diagnostics: Vec<DiagnosticLine>,
     /// The listed artifacts that exist.
     artifacts: Vec<String>,
+    /// Each file the `files:` section lists, with its bytes after the command, `None` when it is absent.
+    files: Vec<(String, Option<String>)>,
+    /// The `summary` event's `counts`.
+    counts: BTreeMap<String, u64>,
+}
+
+/// Whether `observed` is the lines `expected` lists, each ending in `\n`, a `~ ` line matching its whole line; when
+/// `open`, a section closed by `| ...`, further lines may follow them.
+fn output_matches(expected: &[OutputLine], observed: &str, open: bool) -> bool {
+    let lines: Vec<&str> = observed.split_inclusive('\n').collect();
+    (lines.len() == expected.len() || open && lines.len() > expected.len())
+        && expected.iter().zip(&lines).all(|(wanted, line)| {
+            let Some(line) = line.strip_suffix('\n') else { return false };
+            match wanted {
+                OutputLine::Text(text) => text == line,
+                OutputLine::Pattern(pattern) => {
+                    Regex::new(&format!("^(?:{pattern})$")).is_ok_and(|pattern| pattern.is_match(line))
+                }
+            }
+        })
+}
+
+/// The expected lines as the document writes them, for a failure line.
+fn output_render(expected: &[OutputLine]) -> String {
+    let lines: Vec<String> = expected
+        .iter()
+        .map(|line| match line {
+            OutputLine::Text(text) => format!("| {text}"),
+            OutputLine::Pattern(pattern) => format!("~ {pattern}"),
+        })
+        .collect();
+    format!("{lines:?}")
 }
 
 /// One `golden: FAIL <case> <field> expected <x> got <y>` line per field that differs.
@@ -428,14 +668,31 @@ fn compare(case: &Case, observed: &Observed) -> Vec<String> {
         fail("exit", case.expected.exit.to_string(), exit);
     }
     if let Some(stdout) = &case.expected.stdout
-        && *stdout != observed.stdout
+        && !output_matches(stdout, &observed.stdout, false)
     {
-        fail("stdout", format!("{stdout:?}"), format!("{:?}", observed.stdout));
+        fail("stdout", output_render(stdout), format!("{:?}", observed.stdout));
     }
     if let Some(stderr) = &case.expected.stderr
-        && *stderr != observed.stderr
+        && !output_matches(stderr, &observed.stderr, case.expected.stderr_open)
     {
-        fail("stderr", format!("{stderr:?}"), format!("{:?}", observed.stderr));
+        fail("stderr", output_render(stderr), format!("{:?}", observed.stderr));
+    }
+    for (path, text) in case.expected.files.iter().flatten() {
+        let got =
+            observed.files.iter().find(|(observed_path, _)| observed_path == path).and_then(|(_, got)| got.as_ref());
+        if got != Some(text) {
+            fail(
+                &format!("files {path}"),
+                format!("{text:?}"),
+                got.map_or_else(|| "absent".to_owned(), |got| format!("{got:?}")),
+            );
+        }
+    }
+    for (key, count) in case.expected.counts.iter().flatten() {
+        let got = observed.counts.get(key);
+        if got != Some(count) {
+            fail(&format!("counts {key}"), count.to_string(), got.map_or_else(|| "absent".to_owned(), u64::to_string));
+        }
     }
     if let Some(artifacts) = &case.expected.artifacts
         && *artifacts != observed.artifacts
@@ -484,6 +741,13 @@ fn events_read(output: &[u8], project: &str, observed: &mut Observed) {
                 }
             }
             Some("diagnostic") => observed.diagnostics.push(diagnostic_from_event(&event, project)),
+            Some("summary") => {
+                for (key, count) in event["counts"].as_object().into_iter().flatten() {
+                    if let Some(count) = count.as_u64() {
+                        observed.counts.insert(key.clone(), count);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -540,7 +804,7 @@ fn simulated_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], arguments: &[Stri
     let writes = standard
         .iter()
         .map(|(path, bytes)| (Path::new(SIMULATED_STD_PATH).join(path), bytes.as_slice()))
-        .chain(case.files.iter().map(|file| (Path::new(PROJECT_DIRECTORY).join(&file.path), file.text.as_bytes())));
+        .chain(case.local_files().map(|file| (Path::new(PROJECT_DIRECTORY).join(&file.path), file.text.as_bytes())));
     for (path, bytes) in writes {
         if let Err(error) = platform.files.write(&path, bytes) {
             observed.stderr = format!("the simulated file system does not write {}: {error}", path.display());
@@ -559,7 +823,41 @@ fn simulated_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], arguments: &[Stri
             observed.artifacts.push(artifact.clone());
         }
     }
+    files_observe(case, platform.files.as_ref(), Path::new(PROJECT_DIRECTORY), &mut observed);
     observed
+}
+
+/// The bytes after the command of each file the `files:` section lists, under `directory`.
+fn files_observe(case: &Case, files: &dyn FileSystem, directory: &Path, observed: &mut Observed) {
+    for (path, _) in case.expected.files.iter().flatten() {
+        let text = files.read(&directory.join(path)).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        observed.files.push((path.clone(), text));
+    }
+}
+
+impl Case {
+    /// The files the case writes under the project, every block but those the simulated remote serves.
+    fn local_files(&self) -> impl Iterator<Item = &SourceFile> {
+        self.files.iter().filter(|file| file.remote.is_none())
+    }
+
+    /// What the case sets up that the platforms the runner holds cannot give yet: each fails the case when its phase
+    /// is reached, never a silent pass.
+    fn setup_missing(&self) -> Vec<&'static str> {
+        let vendored = self.local_files().any(|file| {
+            let parts: Vec<&str> = file.path.split('/').collect();
+            file.path.starts_with(VENDOR_DIRECTORY) && parts.len() >= 5 && parts[1].contains('.')
+        });
+        let wanted = [
+            (self.files.iter().any(|file| file.remote.is_some()) || self.setup.offline, "a simulated git remote"),
+            (!self.setup.submodules.is_empty() || vendored, "a git repository holding submodules"),
+            (!self.setup.links.is_empty(), "symlinks"),
+            (self.setup.git_config.is_some(), "a user git configuration"),
+            (self.expected.stdin.is_some(), "standard input"),
+            (self.kind == Kind::Run && !self.setup.runners_removed.is_empty(), "a native host without a runner"),
+        ];
+        wanted.into_iter().filter_map(|(wanted, feature)| wanted.then_some(feature)).collect()
+    }
 }
 
 /// Removes every file under `directory`, so a case's directory holds only its files.
@@ -578,7 +876,7 @@ fn native_run(case: &Case, nya: &Path) -> Observed {
     let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden").join(&case.id);
     let mut observed = Observed::default();
     files_clear(&files, &directory);
-    for file in &case.files {
+    for file in case.local_files() {
         if let Err(error) = files.write(&directory.join(&file.path), file.text.as_bytes()) {
             observed.stderr = format!("{} does not write: {error}", directory.join(&file.path).display());
             return observed;
@@ -599,19 +897,27 @@ fn native_run(case: &Case, nya: &Path) -> Observed {
         }
         Err(error) => observed.stderr = format!("{} does not start: {error}", nya.display()),
     }
+    files_observe(case, &files, &directory, &mut observed);
     observed
 }
 
 /// `command` with `main.nl` when the case holds it, else with no path, the project directory.
 fn command_with_target(case: &Case, command: &str) -> Vec<String> {
     let mut words = vec![command.to_owned()];
-    if case.files.iter().any(|file| file.path == MAIN_PATH) {
+    if case.local_files().any(|file| file.path == MAIN_PATH) {
         words.push(MAIN_PATH.to_owned());
     }
     words
 }
 
 fn case_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], nya: Option<&Path>) -> Vec<String> {
+    let missing = case.setup_missing();
+    if !missing.is_empty() {
+        return missing
+            .into_iter()
+            .map(|feature| format!("golden: FAIL {} setup expected {feature} got none in the runner", case.id))
+            .collect();
+    }
     let observed = match case.kind {
         Kind::Run => match nya {
             Some(nya) => native_run(case, nya),
@@ -626,7 +932,7 @@ fn case_run(case: &Case, standard: &[(PathBuf, Vec<u8>)], nya: Option<&Path>) ->
         }
         Kind::Command => {
             let arguments = case.expected.command.clone().unwrap_or_default();
-            if case.expected.diagnostics.is_some() {
+            if case.expected.diagnostics.is_some() || case.expected.counts.is_some() {
                 simulated_run(case, standard, &json_arguments(arguments), true)
             } else {
                 simulated_run(case, standard, &arguments, false)
@@ -690,7 +996,7 @@ fn golden_document_parses_with_unique_ids_and_known_phases() {
     assert!(!cases.is_empty(), "the document holds cases");
     for case in &cases {
         assert!(!case.requires.is_empty(), "{} names its requirements", case.id);
-        assert!(case.phase < PHASES.len(), "{} names a phase of the Plan", case.id);
+        assert!(case.phase <= PHASES.len(), "{} names a phase of the Plan or `std`", case.id);
     }
 }
 
@@ -714,10 +1020,18 @@ fn parser_reads_cases_files_and_expected_fields() {
     assert_eq!(hello.requires, ["R-238", "R-050"]);
     assert_eq!(
         hello.files,
-        [SourceFile { path: "main.nl".to_owned(), text: "scope main;\n\nconst main := fn() {};\n".to_owned() }]
+        [SourceFile {
+            path: "main.nl".to_owned(),
+            text: "scope main;\n\nconst main := fn() {};\n".to_owned(),
+            remote: None
+        }]
     );
-    assert_eq!(hello.expected.stdout.as_deref(), Some("hello, world\n\n"));
-    assert_eq!((hello.expected.stderr.as_deref(), hello.expected.diagnostics.as_deref()), (Some(""), Some(&[][..])));
+    let text = |line: &str| OutputLine::Text(line.to_owned());
+    assert_eq!(hello.expected.stdout.as_deref(), Some(&[text("hello, world"), text("")][..]));
+    assert_eq!(
+        (hello.expected.stderr.as_deref(), hello.expected.diagnostics.as_deref()),
+        (Some(&[][..]), Some(&[][..]))
+    );
     assert_eq!((hello.expected.command.as_ref(), hello.expected.artifacts.as_ref()), (None, None));
     let command = &cases[1];
     assert_eq!(command.files.len(), 2);
@@ -763,10 +1077,23 @@ fn parser_names_the_line_of_each_malformed_case() {
         (format!("{metadata}{source}```expected\nexit: 300\n```\n"), 6, "no exit code"),
         (format!("{metadata}{source}```expected\nexit: 0\nexit: 0\n```\n"), 7, "twice"),
         (format!("{metadata}{source}```expected\nexit: 0\n| text\n```\n"), 7, "outside stdout"),
+        (format!("{metadata}{source}```expected\nexit: 0\nstdout:\n| ...\n```\n"), 8, "only a stderr"),
+        (format!("{metadata}{source}```expected\nexit: 101\nstderr:\n| ...\n| more\n```\n"), 9, "no line follows"),
         (format!("{metadata}{source}```expected\nexit: 0\ndiagnostics:\n- fatal main.nl:1:1\n```\n"), 8, "no severity"),
         (format!("{metadata}{source}```expected\nexit: 0\ncommand: nya check\n```\n"), 5, "only a command"),
         (format!("{metadata}{source}```expected\nexit: 0\ntime: 3\n```\n"), 7, "no field"),
         (source.to_owned(), 1, "outside a case"),
+        ("<!-- case: a | requires: R-001 | phase: P0 | kind: run | fast -->\n".to_owned(), 1, "no field"),
+        ("<!-- case: a | requires: R-001 | phase: P0 | kind: run | submodule: lib 0 -->\n".to_owned(), 1, "commit"),
+        ("<!-- case: a | requires: R-001 | phase: P0 | kind: run | host: -gdb -->\n".to_owned(), 1, "no runner"),
+        (format!("{metadata}```nya path=lib.nl remote=github.com/engine\n```\n"), 2, "tag or commit"),
+        (format!("{metadata}```nya path=lib.nl color=red\n```\n"), 2, "no attribute"),
+        (format!("{metadata}```link path=key.nc\na\nb\n```\n"), 2, "one line"),
+        (format!("{metadata}```gitconfig\n```\n```gitconfig\n```\n"), 4, "two git configurations"),
+        (format!("{metadata}{source}```expected\nexit: 0\nstdout:\n~ (\n```\n"), 8, "no regular expression"),
+        (format!("{metadata}{source}```expected\nexit: 0\nartifacts:\n~ a\n```\n"), 8, "outside stdout"),
+        (format!("{metadata}{source}```expected\nexit: 0\nfiles:\n| a\n```\n"), 8, "before its `path:`"),
+        (format!("{metadata}{source}```expected\nexit: 0\ncounts: passed\n```\n"), 7, "<key>=<count>"),
         (
             format!("{metadata}{source}```expected\nexit: 0\n```\n{metadata}{source}```expected\nexit: 0\n```\n"),
             8,
@@ -781,9 +1108,18 @@ fn parser_names_the_line_of_each_malformed_case() {
 }
 
 #[test]
+fn parser_places_a_std_case_after_every_phase() {
+    let text = "<!-- case: html_escapes | requires: R-172 | phase: std | kind: check -->\n\
+```nya path=main.nl\nscope main;\n```\n```expected\nexit: 0\n```\n";
+    let cases = document_parse(text).expect("a std case parses");
+    assert_eq!(cases[0].phase, PHASES.len(), "a std case waits whatever the current phase");
+    assert_eq!(current_phase("phase: std\n"), None, "TODO.md's phase is a phase of the Plan");
+}
+
+#[test]
 fn compare_names_each_field_and_only_the_named_parts_of_a_diagnostic() {
     let mut case = document_parse(SAMPLE).expect("the sample parses").remove(1);
-    case.expected.stdout = Some("hello\n".to_owned());
+    case.expected.stdout = Some(vec![OutputLine::Text("hello".to_owned())]);
     let diagnostic = |code: &str, location: &str, message: &str| DiagnosticLine {
         severity: "error".to_owned(),
         code: Some(code.to_owned()),
@@ -810,14 +1146,29 @@ fn compare_names_each_field_and_only_the_named_parts_of_a_diagnostic() {
     let failures = compare(&case, &observed);
     assert_eq!(failures.len(), 2, "{failures:?}");
     assert_eq!(failures[0], "golden: FAIL version_runs exit expected 1 got 0");
-    assert!(
-        failures[1].starts_with("golden: FAIL version_runs stdout expected \"hello\\n\" got \"bye\\n\""),
-        "{failures:?}"
-    );
+    assert_eq!(failures[1], "golden: FAIL version_runs stdout expected [\"| hello\"] got \"bye\\n\"");
     let observed = Observed { exit: Some(1), stdout: "hello\n".to_owned(), ..Observed::default() };
     let failures = compare(&case, &observed);
     assert_eq!(failures.len(), 1, "{failures:?}");
     assert!(failures[0].starts_with("golden: FAIL version_runs diagnostics expected"), "{failures:?}");
+}
+
+#[test]
+fn stderr_closed_by_an_ellipsis_compares_its_leading_lines() {
+    let text = "<!-- case: traps | requires: R-121 | phase: P1a | kind: run -->\n```nya path=main.nl\nscope main;\n```\n\
+```expected\nexit: 101\nstderr:\n| trap: overflow at main.nl:4:15\n| ...\n```\n";
+    let case = document_parse(text).expect("the case parses").remove(0);
+    assert_eq!(case.expected.stderr, Some(vec![OutputLine::Text("trap: overflow at main.nl:4:15".to_owned())]));
+    assert!(case.expected.stderr_open);
+    let observed = |stderr: &str| Observed { exit: Some(101), stderr: stderr.to_owned(), ..Observed::default() };
+    for stderr in ["trap: overflow at main.nl:4:15\n", "trap: overflow at main.nl:4:15\nmain.nl:4:15 main\n"] {
+        assert_eq!(compare(&case, &observed(stderr)), Vec::<String>::new(), "{stderr:?}");
+    }
+    for stderr in ["", "trap: overflow at main.nl:4:14\n", "note\ntrap: overflow at main.nl:4:15\n"] {
+        let failures = compare(&case, &observed(stderr));
+        assert_eq!(failures.len(), 1, "{stderr:?}: {failures:?}");
+        assert!(failures[0].starts_with("golden: FAIL traps stderr expected"), "{failures:?}");
+    }
 }
 
 #[test]
@@ -850,4 +1201,92 @@ fn events_give_output_streams_and_diagnostics_relative_to_the_project() {
     assert_eq!((observed.stdout.as_str(), observed.stderr.as_str()), ("hi\n", "oops\n"));
     assert_eq!(observed.diagnostics[0].location.as_deref(), Some("main.nl:1:2"));
     assert_eq!(observed.diagnostics[0].code.as_deref(), Some("N0001"));
+}
+
+const SETUP_SAMPLE: &str = "<!-- case: setup_reads | requires: R-286 | phase: P5 | kind: command | \
+submodule: vendor/github.com/someone/engine 0123456789abcdef0123456789abcdef01234567 | offline | host: -qemu-user -wine -->\n\
+```nya path=main.nl\nscope main;\n```\n\
+```text path=.gitmodules\n[submodule]\n```\n\
+```nya path=main.nl remote=github.com/someone/engine@v1.0.0\nscope engine;\n```\n\
+```link path=assets/key.nc\n../../secret.nc\n```\n\
+```gitconfig\n[url \"git@github.com:\"]\n```\n\
+```expected\ncommand: nya format -\nexit: 0\nstdin:\n| a\nfiles:\npath: main.nl\n| scope main;\n|\n\
+path: lib.nl\ncounts: passed=2 failed=1\nstdout:\n~ nya commit [0-9a-f]{40}\n| done\n```\n";
+
+#[test]
+fn parser_reads_setup_fields_link_and_git_configuration_blocks_and_new_sections() {
+    let case = document_parse(SETUP_SAMPLE).expect("the sample parses").remove(0);
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(case.setup.submodules, [("vendor/github.com/someone/engine".to_owned(), commit.to_owned())]);
+    assert!(case.setup.offline);
+    assert_eq!(case.setup.runners_removed, ["qemu-user", "wine"]);
+    assert_eq!(case.setup.links, [Link { path: "assets/key.nc".to_owned(), target: "../../secret.nc".to_owned() }]);
+    assert_eq!(case.setup.git_config.as_deref(), Some("[url \"git@github.com:\"]\n"));
+    let remotes: Vec<Option<&str>> = case.files.iter().map(|file| file.remote.as_deref()).collect();
+    assert_eq!(remotes, [None, None, Some("github.com/someone/engine@v1.0.0")]);
+    assert_eq!(case.local_files().count(), 2, "a remote's file is not the project's");
+    assert_eq!(case.files[1].text, "[submodule]\n");
+    assert_eq!(case.expected.stdin.as_deref(), Some("a\n"));
+    let files = case.expected.files.as_deref().expect("files are listed");
+    assert_eq!(files, [("main.nl".to_owned(), "scope main;\n\n".to_owned()), ("lib.nl".to_owned(), String::new())]);
+    assert_eq!(case.expected.counts.as_deref(), Some(&[("passed".to_owned(), 2), ("failed".to_owned(), 1)][..]));
+    let stdout = case.expected.stdout.as_deref().expect("stdout is listed");
+    assert_eq!(
+        stdout,
+        [OutputLine::Pattern("nya commit [0-9a-f]{40}".to_owned()), OutputLine::Text("done".to_owned())]
+    );
+    assert_eq!(
+        case.setup_missing(),
+        [
+            "a simulated git remote",
+            "a git repository holding submodules",
+            "symlinks",
+            "a user git configuration",
+            "standard input"
+        ]
+    );
+    let failures = case_run(&case, &[], None);
+    assert_eq!(failures.len(), 5, "{failures:?}");
+    assert_eq!(failures[2], "golden: FAIL setup_reads setup expected symlinks got none in the runner");
+}
+
+#[test]
+fn compare_matches_patterns_whole_lines_files_and_named_counts() {
+    let mut case = document_parse(SETUP_SAMPLE).expect("the sample parses").remove(0);
+    case.expected.files = Some(vec![("main.nl".to_owned(), "scope main;\n".to_owned())]);
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let observed = Observed {
+        exit: Some(0),
+        stdout: format!("nya commit {commit}\ndone\n"),
+        files: vec![("main.nl".to_owned(), Some("scope main;\n".to_owned()))],
+        counts: BTreeMap::from([("passed".to_owned(), 2), ("failed".to_owned(), 1), ("skipped".to_owned(), 4)]),
+        ..Observed::default()
+    };
+    assert_eq!(compare(&case, &observed), Vec::<String>::new(), "a key the case does not name is not compared");
+    for stdout in [format!("nya commit {commit} dirty\ndone\n"), format!("nya commit {commit}\ndone"), String::new()] {
+        let failures = compare(&case, &Observed { stdout, ..Observed::default() });
+        assert!(failures.iter().any(|failure| failure.contains(" stdout expected ")), "{failures:?}");
+    }
+    let observed = Observed {
+        exit: Some(0),
+        stdout: format!("nya commit {commit}\ndone\n"),
+        counts: BTreeMap::from([("passed".to_owned(), 3)]),
+        ..Observed::default()
+    };
+    assert_eq!(
+        compare(&case, &observed),
+        [
+            "golden: FAIL setup_reads files main.nl expected \"scope main;\\n\" got absent",
+            "golden: FAIL setup_reads counts passed expected 2 got 3",
+            "golden: FAIL setup_reads counts failed expected 1 got absent",
+        ]
+    );
+}
+
+#[test]
+fn summary_counts_read_from_the_summary_event() {
+    let output = "{\"nya\":1,\"event\":\"summary\",\"exit_code\":1,\"counts\":{\"passed\":2,\"failed\":1}}\n";
+    let mut observed = Observed::default();
+    events_read(output.as_bytes(), PROJECT_DIRECTORY, &mut observed);
+    assert_eq!(observed.counts, BTreeMap::from([("passed".to_owned(), 2), ("failed".to_owned(), 1)]));
 }
