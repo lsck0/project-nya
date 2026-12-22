@@ -12,6 +12,7 @@ backend = ["dep:backend"]
 backend = { workspace = true, optional = true }
 frontend.workspace = true
 harness.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true

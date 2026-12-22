@@ -177,6 +177,7 @@ crates/
     src/generate.rs         seeded program generator for property tests
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
+    src/differential.rs     the processes the differentials run and the clang their C side builds with
     src/fuzz.rs             in-tree mutator over examples/ and std/
     src/reduce.rs           shrinks a failing case into tests/regressions/
     src/targets.rs          every fuzz target's body, one per row of the table under Fuzzing
