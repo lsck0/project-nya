@@ -1,0 +1,2142 @@
+# nya: the compiler
+
+How the `nya` compiler is built, in Rust over LLVM: the shape the language of `LANGUAGE_SPEC.md` is implemented in,
+and the requirements on that shape, each in the section it governs.
+
+nya's design is three files, one requirement id space across them: `LANGUAGE_SPEC.md`, how the language and its
+`nya` command work; `COMPILER_SPEC.md`, how the compiler is built, with every requirement on its construction, its
+queries, caches, backends, oracles and the sockets it serves; `PROJECT_SPEC.md`, how the project is worked on, its
+conventions, layout, plan and the dated log of every decision. A section named in one file may live in another; its
+name is unique across the three. The conventions every change follows are How to use these documents, in
+`PROJECT_SPEC.md`.
+
+# Compiler architecture
+
+The compiler is written anew in Rust in a repository made from the starter bundle; the glyphs prototype, in the design
+repository, is history only, Plan, Starting point: one crate of about 2200 lines, `src/syntax.rs` building a pointer
+tree of boxed nodes, `src/database.rs` with two salsa queries, `file_parse` and one monolithic `program_check`, and
+`src/codegen.rs` writing one Cranelift object that the system `cc` links. Every part of that changes below. The rule
+throughout: the compiler is built the way a nya program is. It is fast, simulated with seeds and faults, traced,
+benchmarked against budgets and fuzzed from its first query on, and its data is laid out as arrays, not graphs.
+
+## Decisions at a glance
+
+| decision                | choice                                                                                | status          |
+| :---------------------- | :------------------------------------------------------------------------------------ | :-------------- |
+| incremental engine      | salsa, R-003, one database for build and language server                              | decided         |
+| query grain             | per declaration and per function instance, `body_check` then `function_code`, behind a project-owned scheduler | decided |
+| syntax tree             | flat struct-of-arrays per file, lossless, Zig's layout, not rowan                     | decided         |
+| checked program         | per-instance `CheckedBody` of parallel arrays, types as interned `TypeId`             | decided         |
+| internal IR             | one typed SSA CFG per function instance, nya IR, for LLVM; SPIR-V from regions, R-090 | decided         |
+| compile time execution  | a register bytecode compiled from the checked bodies, frames and registers in a heap arena; hot functions tier up to ORC `-O0`, R-345 | decided |
+| backend                 | LLVM the only CPU backend, in every mode, R-069; SPIR-V the shader backend, R-090     | decided         |
+| debug and hot reload    | LLVM `-O0`/`-O1` per file, per function through ORC, agent `std/hot`, R-069, R-019    | decided         |
+| release                 | LLVM `-O2`, parallel codegen units and ThinLTO, R-069, in `bench` and `profile` too   | decided         |
+| linking                 | lld linked into `nya`, R-011                                                          | decided         |
+| build metaprogram       | a message loop in `build.nl`, R-260, delivered in canonical order and journaled       | decided         |
+| `?*T`                   | one pointer, address zero is `.none`, R-254                                           | decided         |
+| every other `?T`        | an explicit tag unless `T` declares `@niche(value)`, R-330, then that value is `.none`; `.none` is never a zero bit pattern | decided |
+| language items          | `@lang(.name)` in `std`, one table, native mirrors held equal by a differential, R-401 | decided        |
+| tracing                 | the compiler's own per-thread ring of fixed events, not the `tracing` crate           | decided         |
+| threads                 | one `Executor` trait, a work-stealing pool and a seeded simulated one                 | decided         |
+| crates                  | `harness`, `frontend`, `backend`, `lsp`, `documentation`, `cli`, `fuzz`, and `nya_native` for `unsafe` | decided |
+| precedence              | a graph of named groups in `std/core`, chains parsed flat, a syntax-only fold, R-269  | decided         |
+| syntax extension        | templates copied per use; macros native, a vendored package's interpreted unless granted; code keyed by the IR hash of all it reaches, expansions by that key and the input hash, R-345 | decided |
+| hygiene                 | scope-set semantics held as interned mark chains, syntax parameters, R-271            | decided         |
+| overload resolution     | two passes, result-type sets bottom-up and the choice top-down, R-282                 | decided         |
+| oracles                 | the generator's typed model and C twin, the brute-force resolver, the reference interpreter, R-346, R-349 | decided |
+| IR semantics            | one opcode table, an IR verifier in the compiler's debug and fuzz builds, R-347       | decided         |
+| interning               | our own sharded interners, lock-free reads for names and lock-free interning for the `TypeId` pool, salsa's for keys | decided |
+| on-disk cache           | raw arrays in `out/cache/`, mapped and cast in place, xxh3-checked; no serde          | decided         |
+| allocator               | `mimalloc` in the `nya` binary, system malloc in tests                                | decided         |
+| diagnostics rendering   | the compiler's own renderer over a per-file line index, R-140                         | decided         |
+
+## The model
+
+Each idea has one shape. A new feature either fits one of these rows or is not added. The compiler mirrors the table:
+each row has one representation in the checked program and one lowering.
+
+| idea                  | the one shape                                                                                          |
+| :-------------------- | :----------------------------------------------------------------------------------------------------- |
+| a file                | `scope name;` on its first line, the file the scope's body, as a Rust `mod`, R-238                     |
+| a name                | `const` at compile time, `let` and `let mut` in a body; `:=` infers, `: T =` states                    |
+| data                  | `struct`, `union`, tuples, `enum`, `flags(E)`, `b1`, `distinct`, pointers, scalars; `std` types `T[N]`, `Slice(*T)`, `T[]`, R-277 |
+| a value of data       | `.{ ... }` through the expected type's `(.{ _ })`, R-280, `T.{ ... }` where none is expected, a bare `.{ ... }` only to a `$T` parameter, R-102, `(a, b)`, `.variant(x)`, typed where it stands |
+| behaviour             | `fn`; `Type.name` attaches one to a type, `value.name()` calls it, one value or a batch                |
+| one name, many types  | overloads by parameter or return types, exactly one fitting each use, an annotation picking, R-186     |
+| a default             | a trailing parameter's `= expression`, evaluated at the call site on every call, R-063                 |
+| writing               | `mut`, on a local, a pointer or a string; a slice writes as `Slice(*mut T)`                            |
+| a choice              | a pattern in the core `switch`, with guards and let-chains, R-276; `std/core`'s `if let`, `while let`, `let … else` and `is` over it |
+| absence and failure   | `Option(T)` and `Result(T, E)`, `?T` their shorthand, read by pattern, `!` and `?` to propagate        |
+| null and zero         | `.none` is never the zero value, except a pointer's: `?*T` is one pointer, zero its `.none`, R-254     |
+| compile time          | `const` and `$` parameters, both running ordinary code                                                 |
+| generic types         | `struct(...)`, `union(...)`, `distinct(...)` with parameters; `requires` names the shapes they meet    |
+| annotation            | `@` and a mark from the compiler's list, R-073; `#` and a struct value for data a library reads        |
+| operators             | functions named by the expression they build, `Price.(_ + _)` attached or `(_ * _)` free, R-192        |
+| operator binding      | declared precedence groups, R-269, fixity from spacing, R-257                                          |
+| control flow          | `switch`, `loop` and `block` in the core; `if`, `while`, `for`, `unroll for`, `and`, `or` templates, R-275 |
+| a library's syntax    | a compile time literal, `name"text"`, read by a function or a macro finding its own holes, R-195   |
+| a type change         | `T.(x)` calls the operator `T.(_)`, declared in the scope of `T` or of the source type, R-044; `std/convert` for checked and lossy changes |
+| implicit conversion   | one `@implicit` per site: the prelude's `widen` over `std/types`, or a scope's own where imported, R-279 |
+| indirect calls        | `$` parameters at compile time, closures within a call, `std/registry` by name, `c_fn` to C, R-201     |
+| a function with state | an explicit capture list, R-053; a run time closure lives no longer than the call it is passed to      |
+| deferred evaluation   | a lazy `meta.Code` operand, R-268, a macro or a `meta.Expression` parameter, R-251, R-255           |
+| ambient state         | `context`, R-200                                                                                       |
+| effects               | `context` tables, called by the modules the build grants, never in a pure module or at compile time    |
+| cleanup               | `defer` over `Type.create` and the function tagged `#resource.Release`, the leak checker keyed on the tag, R-188 |
+| checks                | `requires`, `assert`, `#invariant`, simulation, fuzzing, `@check` over the typed program, R-246        |
+| watching the build    | the message loop of `build.nl`, R-260                                                                  |
+| a requirement         | a struct used as a shape, `requires T: A + B`, met only by the type's or the shape's own attachments   |
+| a bound               | `limit depth N`, `limit calls N`, `limit iterations N`, standing where `requires` does                 |
+| new notation          | an operator symbol or pattern with words, `{_}` blocks and pattern operands, R-270; a macro; a literal |
+| concurrency           | threads running jobs over batches, requests and completions as data                                    |
+| text for a machine    | a distinct type only its module builds, escaped or bound, never a `String`                             |
+| registration          | a `#` tag on the declaration, named or `const _`, collected by `meta.tagged`                           |
+
+## Pipeline and data structures
+
+```
+nya <command>
+  -> loader: read the root file, follow `scope "..."` imports to a closed set of files    R-026 R-021 R-024
+       fetch: each missing git import's commit through `GitRemote`, never in `nya lsp`  R-286 R-291
+       checkout: write its tree under vendor/, no hooks, no escaping paths              R-292
+  -> database (salsa), names resolved on demand in any order                             R-003 R-198
+       SourceFile, EmbeddedFile (inputs) -> file_parse -> SyntaxTree, chains flat, + diagnostics
+       file_summary -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
+       file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
+       file_summary -> scope_declarations, names resolved per scope
+       body_check per instance, compile time interpreter called from checking            R-077 to R-081
+       expansion per use: templates copied in body_check, macro code native, cached     R-268 R-345
+  -> @check functions and the build's message loop over the typed program                R-246 R-260
+  -> CPU backend, LLVM: nya IR hashed per function instance, machine code per file      R-002 R-014 R-069
+       a module per file at -O0 or -O1 in debug and dev, through ORC on first call under `nya run`; ThinLTO units else
+  -> GPU backend: shader entries -> SPIR-V, at compile time on request                   R-090 to R-094
+  -> linker: machine code, data, relocations, C archives -> one executable               R-011 R-012 R-013
+```
+
+Each stage is a salsa query or a pure function inside one. Every result keyed below the file is position-free, R-381,
+so an inserted line leaves every result below it equal and salsa backdates it.
+
+| stage            | query                                | output data                                                  | parallel grain   |
+| :--------------- | :----------------------------------- | :----------------------------------------------------------- | :--------------- |
+| load             | inputs `SourceFile`, `EmbeddedFile`  | bytes through `FileSystem`, git clones through `GitRemote`   | per file         |
+| lex and parse    | `file_parse(file)`                   | `SyntaxTree`: token and node arrays, `extra: Vec<u32>`       | per file         |
+| summary          | `file_summary(file)`                 | scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
+| declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes copied out, position-free, R-381, compared by value | per declaration |
+| signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
+| scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
+| imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
+| precedence       | `precedence_table(program)`          | groups and `@precedence` from the summaries, syntax only     | whole, cheap     |
+| fold             | `expression_fold(declaration)`       | folded chains, matched shapes, adjacency errors              | per declaration  |
+| signatures       | `declaration_signature(declaration)` | parameter and return `TypeId`s, defaults, `requires`, `limit`| per declaration  |
+| constants        | `constant_value(declaration, args)`  | `ConstValue`: bytes, relocations, compile time handles       | dependency order |
+| layouts          | `type_layout(type, target)`          | size, alignment, field offsets, niche                        | per type         |
+| bodies           | `body_check(instance)`               | `CheckedBody` plus diagnostics                               | per instance     |
+| expansion        | `expansion(use)`                     | interned `ExpansionId`: tree, origins, mark chains           | per use          |
+| macro code       | `macro_code(definition, target)`     | a macro's native code under `out/cache/macros/`           | per definition   |
+| lowering         | `function_ir(instance)`, a plain function inside `function_code` | `IrFunction`, dropped after hashing and codegen, never memoized | per instance |
+| whole program    | `call_graph`, `tagged(tag)`, checks  | built from per-instance `callees` and per-file tag lists     | waits, R-015     |
+| build loop       | `build_loop(program)`                | `BuildJournal`                                               | one thread       |
+| machine code     | `function_code(instance, mode, target)` | `CodeHash` of the IR lowered inline; objects into `out/cache/`, R-017 | per instance, objects per file |
+| shader code      | `shader_code(entry)`                 | SPIR-V bytes, `gpu.spirv`'s value, R-090, R-093              | per entry        |
+| link or patch    | outside salsa                        | ELF, PE, wasm, or patches to the agent                       | serial           |
+
+Sources are read with `read()` into the input's owned buffer, never mapped, since an editor truncating a mapped file
+mid-read raises `SIGBUS`; cold files are read from the executor's threads. A file is re-read when its (mtime, size,
+inode) changed and re-parsed when its xxh3-128 changed. A scope's directory is listed through `FileSystem::read_dir`,
+never the `ignore` crate: the loader follows imports and the layout is fixed. Measured 2026-12-22: warm read and hash
+3.8 GB/s per core; mmap 40% more CPU per 10 KB file; a cold 10k-file project 58 ms on 16 threads, 410 ms on one; xxh3
+0.15 cycles per byte on 10 KB files, blake3 1.6 (design repo: `experiments/bench-io/REPORT.md` 3).
+
+Each instance has two back-end queries, `body_check` and `function_code`. `function_code` lowers to nya IR and hashes it
+inline, and the per-file module job lowers its functions again for LLVM, so no IR is memoized and no back-end query
+reads an LRU-bounded result. The check-only path that `nya lsp`, `meta.body` and the call graph read lowers nothing.
+Measured 2026-12-22 at 100k declarations (design repo: `experiments/bench-pipeline/REPORT.md` 3): against a memoized
+`function_ir` with an LRU, one execution fewer per declaration, half the heap, and no LRU trap, where an evicted IR memo
+is rebuilt to verify an unchanged `function_code`; one fused query saves 1.1 µs more per declaration but makes an LSP
+open lower every body, 35% more work. Lowering is 1.2% of debug build CPU, so lowering twice costs little.
+
+`SyntaxTree` follows Zig's AST. Tokens are `kinds: Vec<TokenKind>`, one byte each, and `starts: Vec<u32>`. Trivia tokens
+stay in the arrays, so the tree is lossless and `nya format` never refuses a file for a comment it cannot place.
+A number literal is one token of R-262's wide shape, one byte-class test per byte as an identifier, and its exact value
+is parsed once per distinct spelling, when the checker first needs it, and interned with the spelling.
+Nodes are `kinds: Vec<NodeKind>`, `main_token: Vec<u32>` and `data: Vec<[u32; 2]>`, with variable-length children in
+`extra`, a list being a `[start, end]` pair there. A node is a `NodeIndex(u32)`. Node 0 is the root and never a child,
+so 0 in a child slot means absent, and the one item walker never visits it. Nesting deeper than 256 is an error node,
+so the parser and every recursive walk of the tree are bounded; an error node never covers `Eof`. Parsing a file
+allocates eight vectors, token arrays sized from the byte count, about one token per 2.5 bytes, node arrays and `extra`
+from the lexed token count, and nothing per node. The parser's scratch is one reused per-thread stack, not a bump arena,
+which measured no faster. Doc comments attach to the declaration that follows them through the token stream.
+
+The flat tree replaces the prototype's pointer tree outright, and `CheckedBody` below holds parallel arrays; rowan's
+green trees are not used. The parser, the formatter, the documentation writer and the language server read one
+structure. A pass that only folds bottom-up, the fold, constant evaluation or a `CheckedBody` build, may emit post-order
+arrays of its own; they are never stored, since per-declaration queries and editing need random access to a subtree and
+in-place replacement. Measured 2026-12-22 on 315k generated lines (design repo: `notes/2026-12-22-spikes/frontend.md`)
+against the layouts of Villegas's "Data-Oriented Design for Mortals": the flat arrays cost 5 bytes per token, 13 per
+node and about 5 per node in `extra`, about 190 bytes per source line, and scan their tags at 1 byte per node; a pointer
+tree, as rowan's, costs 32 bytes per node, more to build than lexing and parsing together and 20 times slower to scan; a
+post-order array costs 9 bytes per node and folds bottom-up 2 times faster.
+
+The parser needs no types and no operator table. It keeps each operator chain flat, a list of operands and operators,
+and opens a form at a leading word, `retry` in `retry 3 { send() }`: a name where the expression cannot go on is a word
+and a `{` at depth zero a block, R-270. `precedence_table(program)` reads the group literal of
+`meta.precedence_groups` and each operator's `@precedence` from the file summaries, syntax only, firewalled so that only
+a change to an operator's head or a group invalidates it. Operator declarations stand at top level and never come from
+a macro, so the table is never a fixed point. `expression_fold(declaration)` folds the chains by the groups, matches
+forms and composite names, the longest within one family, and reports adjacent operators with no path between their
+groups, R-269. A missing import or an import cycle leaves the tree whole, and the language server keeps each file's last
+good table. `nya format`, R-004, and the tree-sitter grammar, R-007, read the unfolded chain.
+
+The parser never fails: it returns the tree and its diagnostics, rust-analyzer's rule. The tree-sitter grammar in
+`editor/tree-sitter-nya/` is its differential fuzzing oracle, the method Zig used after its two parsers "did not agree in many
+places".
+
+`CheckedBody` stores one `TypeId` per expression node in a parallel `Vec<TypeId>`, one `Resolution` per name node, one
+`Callee` per call site, and one target `TypeId` per expression node where an implicit conversion applies, widening, a
+pointer read or an `@implicit` wrap, so the interpreter and the lowering derive one conversion from the pair and
+neither re-derives an expected type. `meta.body`, R-244, reads this structure; the IR stays internal.
+
+- [ ] **R-380** An expression, binding or import that failed has the type `Error`. `Error` is compatible with every
+      type, every rule that meets it reports nothing, and the flow checks, a missing `return` or a `break` outside a
+      loop, skip a body whose block is an error node. A failed import binds each name it would give to `Error` and is
+      reported once per path; a read that failed is that one diagnostic, carrying the OS error. A fold error leaves its
+      chain an error node the checker does not type again. So one mistake gives one diagnostic: a golden test per
+      known cascade, an unknown name read five times on one line, a fold error then typed, a non-block body, a
+      missing import's names, holds each to one diagnostic. P2, with the golden suite.
+
+`expansion(use) -> ExpansionId` is interned, keyed by the input's hash and, for a macro, its code key, R-345, for a
+template its definition's hash, so an edit of a macro or of any helper it reaches expands its uses again and any other
+edit expands again only its own uses. A template, a macro whose body is one `quote`, is one tree copy per use inside
+`body_check`, with no interpreter, R-268; `if`, `while` and `for` from `std/core` take this path. A desugaring tag on
+each expanded node reaches the IR and the diagnostics, so an error names the `if let` or `for` as written, R-272. An
+expansion that needs itself is salsa's `cycle_result`, R-198's error. Each expansion carries a span origin table,
+parallel arrays recording for every token whether it came from an operand, with the user's span, or from the template,
+with the definition's span and the expansion id; diagnostics, `DILocation.inlinedAt`, go to definition, rename and hover
+read it, R-273. Hygiene has the semantics of scope sets, R-271, held as rustc holds them: each identifier carries one
+interned `SyntaxContext`, a chain of expansion marks, and a name resolves by stripping marks to the binding it was
+written beside, which suffices because a template binds nothing its caller sees. Full scope sets stay only for
+`meta.name` and the syntax parameter map per expansion that binds `current_loop`, `break` and `continue`.
+Prelude expansions are interned by template and operand shape, so a copy is shared until the checker types it; the
+hygiene fuzz target compares the resolver with a reference scope-set resolver.
+
+### Interned ids and arenas
+
+| id              | width | interned by                         | stable key used for any ordering |
+| :-------------- | :---- | :---------------------------------- | :------------------------------- |
+| `NameId`        | u32   | sharded interner in `crates/harness/src/intern.rs`, each shard keeping every name's hash beside it, behind a per-thread cache kept across files; names in append-only chunks of doubling size that never move, a read two acquire loads and no lock | the string |
+| `FileId`        | u32   | salsa input                         | the path                         |
+| `DeclarationId` | u32   | salsa, the immortal adapter below   | its stable symbol, R-025: scope, name and, for a function, its signature syntax hash |
+| `TypeId`        | u32   | hash-consed pool in `crates/harness/src/intern.rs`, the interner of `NameId`, interned lock-free, never behind a mutex | canonical type key |
+| `InstanceId`    | u32   | salsa, the immortal adapter below   | symbol plus canonical arguments  |
+| `AllocationId`  | u32   | per evaluation                      | creation step in that evaluation |
+| `ExpansionId`   | u32   | salsa, the immortal adapter below   | macro code key or template hash, plus input hash |
+| `ScopeSetId`    | u32   | interned per expansion step         | creation order in its expansion, never its value |
+
+A salsa-interned kind is `#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = …)]` over a u32 adapter,
+its fields `#[returns(copy)]`: `salsa::Id` is 8 bytes, a u32 index and a u32 generation, and in an interner that never
+collects the generation stays 0, asserted, so the index is the id. Measured 2026-12-22 (design repo:
+`experiments/bench-data/REPORT.md` 3 and 4): our name interner costs 366 instructions per source line over parsing, 2.7
+times fewer than salsa interning or a per-file map, and a deterministic merge in file order costs 224 per line on one
+core and is not used; salsa's interned storage costs 37% more instructions than our pool in the type relation, an
+ingredient lookup per `data(id)`, and a structural type 25 times the memory and 80 times the cycles per compare.
+
+A reader never locks: a `Vec` that grows moves, so names live in chunks of doubling size, each an
+`OnceLock<Box<[OnceLock<&str>]>>` allocated once and never moved, in safe code. `./ci nightly` gates the parallel parse
+speedup at 8 threads as `speedup_8` in `benches/budgets.toml`, written by its first nightly run less 10% and ratcheted
+as instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`): `RwLock` reads made
+parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster, 3.6 times the
+one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
+
+The `TypeId` pool interns lock-free as well, since the checker interns from every thread: a type's key is hashed once,
+its slot in a shard claimed by compare-and-swap in the same never-moving chunks, and a thread losing the race takes the
+winner's id. Measured 2026-12-22 (design repo: `experiments/types-impl/REPORT.md`): one mutex on insert cost 7% more
+instructions per function at 8 threads, but 30 ms of CPU summed against 7.2 ms on one thread, 4 times, all contention.
+
+A second declaration whose stable key equals another's is the error of R-186, naming both; it gets an id keyed by its
+ordinal among equals and runs no query past its summary, so its diagnostics land at its own span. Overloads share a
+name, so (scope, name) alone is no key, and (file, name) gave the second declaration no key at all.
+
+Interned ids are allocated first come, first served, so their values differ between runs with different thread
+timing. No id type implements `Ord`, and no output is ever sorted or hashed by an id value; `salsa::Id` is `Ord` and is
+reached only inside the adapter. Every message, symbol table, section and diagnostic list is ordered by its stable key.
+This one rule makes salsa's id assignment harmless. Measured 2026-12-22: raw `NameId`s differed in 129 of 130 schedules
+and raw `InstanceId`s in every position across thread counts, while every output digest stayed equal (design repo:
+`notes/2026-12-22-spikes/frontend.md`, `notes/2026-12-22-spikes/salsa.md`).
+
+Instance keys are canonicalized before interning: phantom parameters erased, R-048, and types replaced by their layout
+class, so R-085's sharing happens at the key, where rustc's abandoned polymorphization showed it must.
+
+Query results are owned values, as salsa requires: a few large `Vec`s inside an `Arc`, never a graph of boxes. Scratch
+memory inside a query is a per-thread stack of `bumpalo::Bump`s, one per query nesting depth, taken at entry and reset
+when that query returns, so a nested query never frees its caller's scratch; the stack's depth is bounded by the 64 MB
+worker stack. Maps use `rustc_hash::FxHashMap`,
+which has no random seed; clippy forbids the randomly seeded `HashMap` and `HashSet`, Deterministic simulation with
+seeds and faults. A key packing two ids
+puts the varying one in the low bits, since Fx clusters keys differing only in their high 32 bits. Measured 2026-12-22
+against foldhash, ahash, wyhash, gxhash and SipHash: Fx and foldhash-fast within 9% of each other and fastest, Fx a
+bijection on dense u32 ids (design repo: `experiments/bench-data/REPORT.md` 2).
+
+### Packages and the loader
+
+A dependency is a git repository vendored once under the root's `vendor/<host>/<path>`, a submodule of the root pinned
+by commit inside a git repository, and outside one a read-only checkout in a per-user cache keyed by repository and
+commit, R-286, R-291. `scope "github.com/someone/thing/parse"` reads `vendor/github.com/someone/thing/parse.nl`. There
+is no registry, no lock file beside git and no version solver: the root's import of a repository decides its commit for
+the whole program. The path in `scope "..."` is a string literal, so the import graph comes from syntax alone, R-024,
+before any checking. The loader is a fixpoint over the database: it sets the root as an input, reads `file_summary` for
+its imports, adds each new file as an input and repeats until no import is new, so each file parses once, in
+`file_parse`, and the loader parses nothing itself. An edit re-reads only the paths the watcher reported and runs the
+fixpoint again only when a summary's imports changed. Measured 2026-12-22 (design repo: `experiments/mini-a/`,
+`experiments/mini-b/`): a loader parsing on its own took 100 of 250 ms wall at 109k lines and read at 110 MB/s, and
+re-reading every file cost 13 to 15 ms per save at 55k lines against 0.5 ms for the notified paths. Every command that
+loads the graph but the language server fetches what is missing before checking starts: `crates/frontend/src/loader.rs`
+walks the imports, keys each repository by its lowercased host and the path the remote reports, and for each one missing
+under `vendor/` fetches the one commit through `gix` over `rustls`, shallow, behind the `GitRemote` trait of
+`crates/harness`, so the simulated build serves a seeded remote and a compile still replays from its seed. An `@` that
+disagrees with the submodule's recorded commit fails the load; only `nya update` moves it. `gix` only fetches:
+`crates/frontend/src/checkout.rs` writes the working tree from the tree object, refusing what R-292 refuses before
+anything reaches disk, which `gix`'s own checkout would not, and writes `.gitmodules` and the gitlink itself, about 1k
+lines under scopes, modules and packages, since `gix` has no submodule editing. The fetch names `HEAD`, a full ref or a
+full commit id, all `gix`'s `with_revision` accepts; the user's credential helpers are read by copying only
+`credential.*` from the user's git config into an isolated open, so no other git config applies. The language server
+reads what is there and reports a missing repository, R-081. A failed fetch leaves no partial clone and is a diagnostic
+at the import, Failure modes.
+
+### Source layout
+
+The compiler is a Cargo workspace of as many crates as have a real boundary: `crates/harness` (simulation, executor,
+interners, tracing, logger and counters, crash funnel), `crates/frontend` (loading, parsing, names, types, the
+interpreter), `crates/backend` (nya IR, lowering to LLVM and SPIR-V, linking, hot reload, the debug adapter),
+`crates/lsp`, `crates/documentation`, `crates/cli`, the `nya` binary, and `crates/fuzz` (generator, model, mutator,
+reducer and every fuzz target's body in `targets.rs`), each tool depending only on what it reads. `crates/nya_native`
+beside them is the only crate where `unsafe_code` is allowed: the safe LLVM facade over `inkwell`, `llvm_sys::orc2` and
+the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, and the signal handler;
+every other crate is `unsafe_code = "forbid"`, and `crates/backend` reaches LLVM only through that facade. No other
+crate names an LLVM type, `inkwell` and `llvm_sys` included, which a CI check over `crates/` holds from P1a, so the
+facade is the whole diff of an LLVM upgrade. ORC's executor side, which maps memory, applies relocations and runs
+wrapper calls inside the program, is `std/hot`, written in nya and speaking ORC's simple remote executor protocol, so a
+program links no LLVM, R-011; its safe points, slot swap and token check are nya from P4, and until P10 its memory
+mapping and relocation are LLVM's `OrcTargetProcess`, Hot reload (compiler side). Each crate holds one file per stage,
+listed under The toolchain repository, in File system structure. The simulation driver is the `nya-sim` binary of
+`crates/cli`, behind the `simulation` feature. `crates/cli` is a library, `src/lib.rs`, with `cli::run(arguments,
+&Platform) -> u8` over the traits of `sim.rs`, which `main.rs` and `bin/nya-sim.rs` call; tests drive the compiler
+through it in process, real or simulated. A test that needs the process itself, an exit code from a panic or a built
+executable run, spawns `target/<profile>/nya` through `Processes`, which `./ci` builds first with `cargo build --package
+cli --bin nya`, and finds it through `NYA_BIN`. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one
+`Arc<dyn Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`,
+`budget`, `git`, `processes`, `environment`, `sockets`, `console` and `entropy`, each field joining with its trait and
+its first user, and the seed; a job and the database each hold a clone. The simulated implementations, which run on the
+`SimulatedExecutor`'s one thread, keep their state behind a `Mutex` for the bound. The executor is no field: `cli::run`
+builds it after parsing its flags, a `SimulatedExecutor` seeded by `-compiler_seed` when that flag is given, else by the
+platform's seed when the platform is simulated, else a `ThreadExecutor` of `-compiler_threads` workers, the
+`Environment`'s thread count by default. `Platform::real()` builds the real implementations, and
+`Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform. `main.rs` reads its arguments
+through `Environment` and calls `cli::run(arguments, &Platform::real())`, and `nya-sim` and the tests pass the simulated
+one; the editor, agent and debugger connections are opened by their commands, never held in it. A test that spawns `nya`
+with `NYA_BIN` unset fails naming the variable.
+
+The compiler's own development profile is `dev` with `debug = "line-tables-only"` for workspace crates and `opt-level =
+1`, `debug = false` for dependencies, linked by `ld.lld` through `-Clink-arg=-fuse-ld=lld` in `.cargo/config.toml`, the
+machine's until P8 and the pinned one after, Dependencies, and no `-Zthreads`. Measured 2026-12-22 on a skeleton of the
+workspace with its dependencies (design repo: `notes/2026-12-22-spikes/tooling.md`): a one-crate edit plus link 0.5 to
+0.7 s with lld or mold, 1.8 s with debug info in dependencies; `-Zthreads=8` made the cold build 58% slower; the cold
+build takes 52 s, rspirv, `aws-lc-sys` and `salsa-macros` its slowest units. Cranelift for the compiler's own builds is
+untested.
+
+## Incremental model and queries
+
+Salsa inputs are `SourceFile { path, text }`, `EmbeddedFile { path, bytes }` for R-105, `BuildOptions` and the `Program`
+file set. Durability is high for `std`, medium for `vendor/` and low for project files, so a query whose inputs are all
+`std` is verified in O(1) after a project edit; a query over the whole program still visits each `std` memo once.
+rust-analyzer paid 300 ms per edit before it had durability.
+
+There are no textual includes: each file, `.ni` included, parses once. Signatures are explicit and inference stays
+inside a body, so a body checks on its own once the signatures it calls are known, and recursion needs no fixed point.
+Imports may cycle, R-024: names resolve on demand, so two files that call each other need no order, and only a value,
+type or expansion that needs itself is a cycle, R-198.
+
+Function bodies have no dependants, Zig's property. A body edit changes `file_parse`; `file_summary` and every
+`declaration_syntax` of the file re-execute, and all but one compare equal and are backdated. Only that function's
+`body_check` and `function_code` re-execute, the path R-016 budgets. No query below `declaration_syntax` reads
+`file_parse`, the firewall that keeps the edit local.
+
+A declaration is held once. `file_parse` is read only by `file_summary` and `declaration_syntax` and kept under an LRU
+of one file per thread; a checked body keeps only the nodes its expansions added, over the declaration copy, never a
+second copy. Measured 2026-12-22 at 1M generated lines (design repo: `experiments/mini-d/`): a frontend holding each
+declaration three times, in the file tree at 188 bytes per line, its position-free copy at 300 and its expansion inside
+the checked body at 431, spent 920 of its 1 303 accounted bytes per line on them, 70%; one copy saves about 500 bytes
+per line, a 2.2 GB peak to about 1.7 GB.
+
+- [ ] **R-381** The firewall holds only because every query keyed below the file returns position-free values: token and
+      node indices, spans and diagnostic locations relative to the declaration's first token, scope problems by name,
+      never an absolute offset; the per-file diagnostics query, `file_diagnostics(file)`, adds the declaration's start.
+      `declaration_syntax` holds the copy and `signature_syntax` the copy with its body removed;
+      `declaration_signature` reads only `signature_syntax`, which a body edit leaves equal, so salsa backdates it.
+      The query-counter live invariant of the simulated session suite, Live invariants, is its test: a body edit
+      executes `body_check` and `function_code` once each and `declaration_signature` never, and an inserted line above
+      a declaration executes none of its queries past `declaration_syntax`. P0 for the counters, week 4 for the
+      invariant over `declaration_syntax`, P2 for every query. Measured 2026-12-22 (design repo: `experiments/mini-b/`):
+      absolute token ranges in a declaration's syntax made one inserted line re-run 60 of 60 bodies, and only the query
+      counters showed it. Measured again 2026-12-22 with the two queries (design repo: `experiments/mini-d/`): a body
+      edit ran 0 signatures, 1 body and 1 `function_ir`; blank lines and a comment above every declaration ran none and
+      left every IR hash equal; one signature part and one body part in a single query cannot backdate apart, since
+      salsa compares a whole result.
+
+Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query. The
+scheduler asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the
+dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off
+the edit path. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a
+whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
+
+The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
+summaries, R-021, so renaming a scope is a summary change and a body edit never is.
+
+Default arguments, R-063, belong to the declaration. Their expressions are checked once with the signature, in the
+declaring scope, and lowered at each call site as an inlined argument expression. A default changing is a signature
+change; it re-checks the callers that leave the argument out and no others.
+
+The call graph and the `meta.tagged` sets are queries over per-instance `callees` and per-file tag lists. Nothing walks
+the whole reference graph on an update; Zig spends 31 of 37 ms of an update doing exactly that.
+
+Inferred error unions, `Result(T, _)`, R-253, are a finite lattice. `error_sets(program)` finds the strongly connected
+components of the call graph, Tarjan over per-instance `callees`, and one `component_error_set(component)` query
+iterates each component to its fixed point; salsa's `cycle_fn` is not used, since its fixed point is quadratic in a
+component's size, measured at 4.2 s for a ring of 10 000 functions against 24 ms for the same chain without its back
+edge. Every query that may cycle as an error, `constant_value`, `declaration_signature`, `type_layout` and `expansion`
+among them, declares `cycle_result`, salsa's immediate fallback, which becomes the diagnostic of R-198; a cycle salsa
+does not handle would panic. Name and type resolution read a declaration's kind, type, function, constant or import,
+from its file's summary, never from its signature, so `const f := fn(a: f)` never asks `f`'s signature from inside it.
+Every query user text reaches is acyclic by construction or declares `cycle_result`, and the `check` fuzz target gates
+it: measured 2026-12-22, it found that panic in 30 s where the kind came from the signature (design repo:
+`experiments/mini-a/`). The fallback reads `salsa::Backtrace::capture()` for the steps and maps each id to its
+stable key. Which query meets a cycle first depends on thread timing, so the diagnostic is rotated to start at the step
+with the smallest stable key and reported once per cycle, from whichever query found it, R-198.
+
+The machine code cache, R-017, keys on the hash of the function's nya IR, which already contains the bodies it inlines,
+plus target and compiler version. A fresh process reads `out/cache/` and skips every unchanged function. Constant
+values persist the same way, keyed by `(InstanceId stable key, canonical argument encoding, input hashes)`, R-289, so
+a warm build runs no unchanged compile time code; salsa itself memoizes in memory only. IR hashes, machine code,
+constants, types and signatures persist; syntax trees only if the warm build misses its 1 s budget.
+
+Each cache file is raw arrays: a header with magic, format version, compiler version and a section table, then 64-byte
+aligned sections of plain values and per-entry record tables. It is written to a temporary file and renamed, mapped and
+cast in place with bounds-checked slices, so a corrupt file can give a wrong answer but never undefined behaviour, and
+its xxh3 is checked at load, so corruption is a rebuild. No serde format, no rkyv and not salsa's `persistence`. A query
+finding its key in the mapped cache copies the slice out. Measured 2026-12-22 at 1M lines,
+277 bytes per line on disk: a mapped cache loads in 0.03 ms and answers its first query in 0.02 ms, 13 ms with the
+checksum; postcard takes 167 ms, bincode 343 ms, salsa's `persistence` 2.8 s, 82% of it erased-serde dispatch (design
+repo: `experiments/bench-io/REPORT.md` 2).
+
+- [ ] **R-017** Generated machine code is cached under `out/cache/`, keyed per function by the hash of its nya IR, which
+      reads no id value, nya IR, and holds the bodies it inlines, the target, its target features, R-232, the mode with
+      its optimization level and instrumentation, R-134, and the compiler version, and a file's module is regenerated
+      only when one of its functions' hashes changed, so a fresh process skips every unchanged function. Compile time
+      results are cached beside it: each constant's value is keyed by its instance's stable key, its arguments'
+      canonical encoding, R-289, and the hashes of the inputs it read, so a fresh process runs no unchanged compile time
+      code; each entry keeps the steps and bytes it charged, R-080. A file `file.embed` reads is hashed once at its
+      first read in a build, and the build uses those bytes; a different hash at the end of the build is a warning that
+      the result is stale.
+
+### Salsa, with a fence around it
+
+Salsa gives the build and the language server one database, cancellation, durability, LRU and fixed-point cycles, R-003
+and R-081. Rewriting that is months of work that buys nothing the spec asks for.
+
+- [ ] **R-003** The compiler is a salsa database. Source files are inputs, parsing and checking are tracked queries, and
+      the language server and the batch commands share the same queries (glyphs prototype: `src/database.rs`). The type
+      pool and every interned kind that compile time memory can hold are immortal for the session, their count and
+      bytes reported in the memory budget table: every salsa-interned kind is declared `revisions = usize::MAX`, since
+      salsa's default of 3 collects and reuses slots. No query result is LRU-bounded on the hot path; LRU eviction
+      applies only to derived data that holds no handles and whose readers re-execute only after it changed,
+      `file_parse` the one such query, Incremental model and queries.
+
+Determinism. Salsa results are pure functions of inputs. Its nondeterminism is in id allocation order and in which
+thread computes a shared query first. The id rule removes the first. The second changes timing only, never results,
+because queries are pure, which compile time purity, R-078, guarantees.
+
+Speed. Queries are never made per expression or per token. Measured 2026-12-22 (design repo:
+`notes/2026-12-22-spikes/salsa.md`, `experiments/bench-pipeline/REPORT.md` 3): salsa costs 0.3 to 0.8 µs per executed
+query cold and 50 to 300 ns per memo hit, 100 ns per fresh intern; a million lines are 50k to 100k declarations, so 400k
+to 800k memos. The pair grain executes 3.7 queries per declaration, 1.66 of them `declaration_syntax` and
+`declaration_signature`, at 0.57 to 0.73 µs each, 27% of a 10 µs check's CPU; a body edit's edit path takes 0.19 ms at
+100k declarations. Nested queries cost about 1 KB of stack per level.
+
+What it blocks. Salsa's internal wait on a query another thread computes uses its own locks, invisible to a simulated
+scheduler unless salsa's `shuttle` feature routes them, Deterministic simulation. So the simulation explores job orders
+on one OS thread, and real interleavings are tested by comparing output hashes across thread counts. Salsa never spawns
+threads itself: its default `rayon` feature is off in `Cargo.toml`, so `salsa::par_map` does not exist. The writer
+waits until every database clone is dropped, idle ones too, so a job drops its clone when it finishes or unwinds, and a
+query that runs long polls `unwind_if_revision_cancelled` every 4096 steps; measured, the writer then waits 34 to 71
+µs.
+
+`Program` is a `#[salsa::input(singleton)]`, so a tracked function takes `&dyn salsa::Database`, the literal type salsa
+0.29 accepts, and the one-argument queries read as this spec writes them. `Database::apply_edit(paths, texts)` is the
+one write path, for the driver, the language server and hot reload alike, and returns the changed declarations, so
+`crates/lsp` and `crates/cli` need no salsa dependency.
+
+Salsa 0.29 stays, at declaration and instance grain, behind the project's own scheduler, with an exit criterion measured
+in the speed phase. Revalidation after a body edit is budgeted under 3 ms at one million lines over the edit path's
+query set, a gate from P4 under Speed and memory budgets. If it exceeds 5 ms there, or salsa bookkeeping exceeds 15% of
+check time, the memo layer changes in this order: first `body_check` fuses into `function_code` for `nya build`, then
+the memo layer is replaced by a Zig-style analysis-unit table behind the same query functions; between 3 and 5 ms the
+gate fails and a dated decision either raises it or orders the change. The 15% is measured at P4 on the real checker,
+since the pair grain misses it on modeled 10 µs checks and only a fused grain meets it at its edge. Writing every phase
+as a query from the first commit keeps that change local.
+
+Churn. salsa breaks its API in most minor releases, 0.29.0 among them. It is pinned as `salsa = { version = "=0.29.0",
+default-features = false, features = ["macros", "inventory", "salsa_unstable"] }`, `salsa_unstable` for the
+`memory_usage` the memory budget table reads. Queries are declared in one module, `crates/frontend/src/database.rs`, as
+thin `#[salsa::tracked]` wrappers over plain functions; the rest of the compiler calls plain functions over them, and a
+CI check from P2 finds salsa's macros nowhere else, so an upgrade is one module plus its macros. It is upgraded only at
+a phase boundary, gated by P2's LSP session simulation and P4's byte-identical 1-vs-8-thread build. The queries are pure
+functions of their inputs, so a hand-written memo table behind the same module is the written fallback should salsa
+stall.
+
+## Parallelism
+
+`crates/harness/src/jobs.rs` owns every thread. Its `Executor` trait has two implementations: `ThreadExecutor`, a
+work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue. Each job
+holds a database clone, salsa's handle for a reader: salsa's database is `Send` and not `Sync`, so no `&Database`
+crosses a thread, and `jobs::map` clones it once per job on the calling thread and moves the clone into the job, the
+step a prototype that checked its files serially lacked (design repo: `experiments/mini-d/`). Worker threads run with 64
+MB stacks, since a 10 000-deep query chain overflows 8 MB. Every phase calls `jobs::map(items, job)` on one persistent
+pool: one job per item, each over its own clone, results returned in item order, never in completion order, so a phase's
+output order is its input order whatever thread ran it, and objects are sorted by module name before the link. The
+`Executor` also runs a long-lived task, the build loop's, and two priorities, the language server's open files first. A
+long-lived task is resumable: the build loop suspends at each `next` with its frames in the interpreter's arena, so
+`SimulatedExecutor` steps it as one more job in its seeded queue and the real executor gives it its own thread. Measured
+2026-12-22 (design repo: `experiments/mini-a/`): 3.6 times on parse, 4.9 on check and 7.2 on codegen at 8 threads, and
+byte-identical executables over 1, 2 and 8 threads and four simulated orders on the first run.
+
+| phase               | jobs                                 | waits on                         |
+| :------------------ | :----------------------------------- | :------------------------------- |
+| parse and summarize | one per file                         | nothing                          |
+| signatures, layouts | one per scope                        | the summaries it reads           |
+| constants           | one per constant, demand-driven      | salsa dependencies               |
+| bodies, IR hashes   | one per instance, `body_check` then `function_code` | the signatures it calls |
+| codegen             | one per file module, at most 100 functions each | its functions' IR hashes  |
+| tagged sets, checks | one per check and per tag, consuming the canonical stream | every declaration, R-015 |
+| build loop          | one dedicated thread                 | the messages it consumes, R-260  |
+| link                | one                                  | every function                   |
+
+Four steps wait on the whole program, R-015: a constant whose value reads `meta.tagged`, the `@check` functions of
+R-246, the build loop's `.checked`, R-260, and the link. The compiler's own handlers, tag checks and `@check` functions,
+consume the canonical message stream in parallel, and their diagnostics merge by the reorder key; the build's loop runs
+on its own thread. A constant's type may depend on its evaluation, so evaluation is ordered by dependency rather than
+run in one pass, and independent constants run in parallel.
+
+- [ ] **R-015** Files parse in parallel, function bodies check in parallel, and functions generate code in parallel. The
+      whole-program waits are only those that Parallelism, under Compiler architecture, lists. Constants evaluate in
+      parallel in dependency order from P3, and the compiler's own handlers consume the message stream in parallel from
+      P5.
+
+Each stage is parallel from the phase it lands in, never added later: files parse and functions generate code in
+parallel from P1a, bodies check in parallel from P2, Plan. Checking and lowering an instance in one job keeps its data
+in one core's cache. Measured 2026-12-22, parallel file jobs add 0.3% instructions at 8 threads (design repo:
+`experiments/bench-pipeline/REPORT.md` 1); wall-time scaling past 4 threads was not measured on an idle machine. The
+output is byte-identical across thread counts: functions are laid out by symbol, data deduplicated by content hash, and
+the build timestamp comes from `SOURCE_DATE_EPOCH`, R-079.
+
+The project-owned `Executor` with `crossbeam-deque` is used, not rayon. Rayon's global pool cannot be swapped for a
+seeded one, and the simulation needs every spawn to go through one trait.
+
+## The compile time interpreter
+
+The interpreter runs a register bytecode compiled from the checked bodies, `CheckedBody`, the structure `meta.body`
+reads, R-244. It needs no IR first: compiling a body costs about 0.2 µs, so compile time code runs as soon as a body
+checks. The bytecode is compiled from `CheckedBody`, never from nya IR, so it shares no lowering with the backends and
+stays the independent oracle of R-349 and of the `macro_native` target. It lays memory out with `type_layout` and the
+target's sizes, R-080, so `size_of` and struct offsets agree with the executable, and it expands `defer` and default
+arguments by the rules the lowering uses; the differential tests under Fuzzing hold it to the backends' output. A
+`tail` call, R-390, is its own opcode that overwrites the current register window with the arguments and jumps, so the
+interpreter's frame stack never grows on a tail cycle.
+Checking and evaluation interleave: a constant's type can depend on a call, and that call is checked first.
+
+- [ ] **R-349** The interpreter has a reference mode, Miri's design over the same bytecode: budgets kept, memo caches,
+      suspension shortcuts and speed paths off, and on the checks the release backend lacks: provenance on every access,
+      per-byte initialization, validity at every typed load, R-087's ranges, and for threaded code R-297's
+      happens-before state and R-202's store histories over R-314's scheduler, so it traps on every entry of the
+      language's closed list of illegal behaviour, R-325, that an execution can show, on every host and for wasm and
+      `none` code, where ASan does not run. It is the judge of P10's differential: a generated program it finds illegal
+      is discarded, as Csmith's must be, and any other disagreement between executors is a compiler bug. `nya test
+      +reference` runs a test suite under it, slowly, as `cargo miri test` does; CI runs `std`'s suite so within 100
+      times `test`'s time. The written core semantics is tested by this mode, never proved. P3: it traps on every
+      illegal behaviour fixture.
+
+The interpreter keeps its state on the heap, not on the Rust stack: its frames, their register windows and each frame's
+instruction cursor live in the interpreter's arena beside the allocations of Compile time memory, below, and the
+dispatch is a loop over that frame stack, never a recursive Rust call. So a suspension is the arena as it stands, and a
+checkpoint of the message loop copies the arena and resumes from it, R-260. Measured 2026-12-22: a heap-frame tree walk
+costs 2.0 to 2.4 times a recursive walk and 3 to 6 times the bytecode, which suspends the same way; interpreting nya IR
+is 1.8 to 2.4 times slower than the bytecode and would share the lowering it should check, so compile time code
+never runs on nya IR (design repo: `experiments/bench-pipeline/REPORT.md` 2).
+
+Compile time code is pure, R-078. It reads source and the files `file.embed` names, R-105, and those become inputs of
+the query that read them, so a baked table rebuilds when its file changes and the editor computes what the build
+computes, R-081. Anything with an effect, writing a file or running a tool, is a request on the `Builder` that
+`nya build` carries out after `main` returns, in order: the same shape as run time I/O, R-139, requests as data carried
+out at the edge. Reaching a `@c_import`, a GPU builtin, a pointer made from an integer or a platform module is the error
+of R-077 at the compile time call.
+
+### Native macros
+
+A user macro compiles once to native code, `macro_code(definition, target)`, cached under `out/cache/macros/` by the
+nya IR hash of everything it reaches, the host, the target and the compiler version, R-345, since a macro's code may
+read `build.target` and an edited helper must not leave old code cached; a hot ordinary compile time function takes
+the same path. Native compile time code counts steps per back edge and call as the interpreter does, polls cancellation
+every 4096 steps, R-081, and runs on a guarded thread whose trap handler turns a trap or overrun into the compile time
+error, so a trap or an endless loop in a macro is a diagnostic; under `nya lsp` that thread lives in the macro host
+process of R-081, so a fault the handler cannot classify restarts the host, never the server. It lowers through
+nya IR and LLVM's ORC inside the compiler's process. `crates/frontend` cannot depend on `crates/backend`, so the driver
+injects a `MacroCompiler` trait into the database and the frontend calls through it. The prelude's macros ship
+compiled with the toolchain, one entry per host and target, read in place beside `std/` and never copied into a
+project's `out/`. Until ORC runs in the compiler, Plan, macros run in the interpreter, which stays the reference: the
+`macro_native` fuzz target holds native output equal to it. Native code is laid out with the target's sizes, not the
+host's: every target is 64-bit and little-endian, R-012, floating point is fixed, R-042, and every type whose layout
+differs between operating systems, a C type among them, is lowered with the target's layout, so R-080 holds for
+native macros too. A vendored package's macros run in the interpreter unless the root grants them native code, R-274.
+
+- [ ] **R-345** A macro's native code, R-274, compiles through nya IR and ORC in the compiler's process, R-069,
+      cached by the nya IR hash of everything it can reach, as R-017 keys inlined bodies, plus the host, the target and
+      the compiler version, `macro_code(definition, target)`, since its code may read `build.target`, so a helper edit
+      is a new key and a later build and the language server call the compiled code. The same native path runs any
+      compile time function whose interpreted steps pass the tier-up threshold, keyed the same way, the interpreter
+      staying the reference. Native compile
+      time code is compiled with trap checks and a step counter on every loop back edge and call, counted exactly as
+      the interpreter counts, and runs on a guarded thread, inside the macro host process of R-081 under `nya lsp`,
+      whose trap handler turns a trap or a budget overrun into the compile time error with its call stack, R-080.
+      Tiered-up code charges the evaluation's one step counter, which it reaches through a pointer argument, so the
+      steps before, during and after a tier-up sum to what the interpreter alone would count; at zero, and every 4096
+      steps, it calls the host, which raises the budget error or unwinds a cancelled revision, R-081, so an endless
+      loop in tiered code stops as one in the interpreter does. A call from tiered code to a function not yet tiered up
+      runs it in the interpreter through the host. The interpreter's frames and allocations are host memory and its
+      addresses host pointers, Compile time memory, so tiered-up code takes aggregates by address and writes results
+      through a destination as compiled code does, and a function returning `?T` or a `Result` tiers up like a scalar
+      one. A
+      fault the handler cannot classify reruns that call in the interpreter and reports the native fault as a compiler
+      bug. Where native and interpreted results differ, the interpreter's is used, the difference goes through the crash
+      funnel as a compiler bug, and the native entry is evicted. Every expansion is an interned salsa entry, R-003,
+      keyed by the input's hash and the macro's code key, a template's by its definition's hash, so an edit of the
+      macro or of a helper it reaches expands its uses again, and any other edit expands again only its own uses.
+
+### nya IR
+
+`IrFunction` is a typed SSA CFG with block arguments. Its parts are `blocks: Vec<Block>`,
+`instructions: Vec<Instruction>`, each an opcode `u16`, a type word `u32` and two `u32` operands, `extra: Vec<u32>` and
+`layouts`, the function's own table of aggregate layouts. An instruction's type is a machine class, `b1`, `b8`, `u8` to
+`u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one, `f16` only in `load`, `store`, `bitcast` and the
+conversions, R-199, or an index into `layouts` for an aggregate, never a
+`TypeId`. A compare's predicate is part of the opcode, and a conversion's source type, signedness included, is its
+operand's machine class, since two operand words leave no room for either. nya IR's hash, the R-017 key, never reads an
+id value: a `call`'s `InstanceId` hashes as its stable symbol plus canonical arguments and a layout as its canonical
+type key, the keys of Interned ids and arenas, so one function's IR hashes equal in every process. Interned ids are
+first come, first served, so a hash over them would miss the disk cache across processes and could let two different IRs
+hash equal and serve wrong code. A test builds one program in two processes at different thread counts and asserts equal
+IR hashes per function, from P3. An instruction is 16 bytes; variadic operands live in `extra`, never an enum with heap
+payloads or a box per instruction. Measured 2026-12-22 at 1M instructions: struct-of-arrays holds 17% less at the same
+speed on passes reading every field; a 32-byte Rust enum with a `Vec` per call costs 1.9 times the memory and 12 times
+the cycles to scan opcodes; a box per instruction 3 times the memory and 2 times the build (design repo:
+`experiments/bench-data/REPORT.md` 5). Every layout is resolved, every conversion explicit, every `defer` expanded into
+cleanup edges, every overload and operator resolved to one `InstanceId`, every default argument inlined at its call. It
+is the one input of LLVM and SPIR-V, and its hash is the R-017 cache key. The interpreter does not read it, and the cost
+is one more place that expands cleanup edges, which the differential tests cover. `crates/frontend/src/interpret.rs`
+compiles and runs the bytecode; its target is about a hundredth of debug executable speed, a target measured at P3 by
+`benches/compile_time_execution`, and the step and memory budgets are the real guard. The speed question is settled at
+P3 on real work, not at P11: `benches/compile_time_execution` runs a compile time corpus taken from nyangine, its books
+parsed through `serde`, its SoA tables, its tag sets and one shader, with a budget per item. Memory stays bytes plus
+masks, never a value per element, which is what made Zig's arrays slow. A function tiers up to ORC `-O0`, R-345, once
+its interpreted steps pass about 1 ms of work, twice the measured break-even; `-O1` for compile time code waits for a
+measured need. Measured 2026-12-22 on four kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per operation, 8 to 23
+times slower than ORC `-O0`; ORC `-O0` costs 0.25 to 0.45 ms of setup per function, so it wins after 100k to 160k
+interpreted operations; `-O1` costs 6 times that setup for 2 to 6 times the speed (design repo:
+`experiments/bench-pipeline/REPORT.md` 2). Measured again 2026-12-22 on a register bytecode with heap frames, over a
+Collatz kernel of 1.15 G steps (design repo: `experiments/mini-d/`): the interpreter took 2.32 s, 497 M steps/s, and
+244 to 309 M steps/s on generated programs; tier-up at 1 000, 100 000 or 1 000 000 steps took 0.25 s, 9.3 times
+faster, its compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0.04 s. A salsa lookup of the callee's
+bytecode per call cost 16% of interpreter time, so the interpreter caches each callee's bytecode per instance.
+
+Each opcode has one meaning, written once, here; lowering and the LLVM and SPIR-V emitters are checked against this
+table, not against each other. A trap is the `meta.TrapKind` raised, R-121; "removable" marks a check `checks = .off`
+removes, R-121's table.
+
+| opcode                                  | operands                          | meaning                                                   | traps |
+| :-------------------------------------- | :-------------------------------- | :-------------------------------------------------------- | :---- |
+| `const`                                 | a type, bytes and relocations     | a constant value of the type's layout                     | none |
+| `add`, `sub`, `mul`                     | two integers or vectors of one type | the exact result, per lane                              | `overflow` |
+| `add_wrap`, `sub_wrap`, `mul_wrap`      | two integers or vectors of one type | the result modulo 2 to the width, per lane              | none |
+| `add_overflow`, `sub_overflow`, `mul_overflow` | two integers of one type | the wrapped result and a `b1`, true when the exact result does not fit | none |
+| `div`, `rem`                            | two integers or vectors of one type | truncating quotient and its remainder, per lane         | `division` on zero, `overflow` on the minimum over -1 |
+| `shl`, `shr`                            | an integer or vector and a count, or a vector of counts | bits shifted out are discarded; `shr` is arithmetic on signed types, per lane | `shift` on a count at or past the width |
+| `and`, `or`, `xor`, `not`               | integers, `b1` or vectors         | bitwise                                                   | none |
+| `compare_eq`, `compare_ne`, `compare_lt`, `compare_le`, `compare_gt`, `compare_ge` | two values of one type | `b1`, per lane for vectors; floats compare as IEEE 754, NaN unordered | none |
+| `reduce_and`, `reduce_or`               | a `b1` vector                     | `b1`: every lane true, any lane true                      | none |
+| `fadd`, `fsub`, `fmul`, `fdiv`, `fma`   | floats of one type                | IEEE 754, round to nearest even, subnormals kept; `fma` always fused | none |
+| `fneg`                                  | a float or float vector           | the sign bit flipped, NaN included, per lane              | none |
+| `convert`                               | a value and a target type         | exact: widening, or narrowing, float to integer and integer to float whose value the target holds | `overflow` when it does not |
+| `convert_wrap`                          | an integer and a narrower integer type | the low bits                                         | none |
+| `convert_round`                         | a value and a float type, or a float and an integer type | to nearest, ties to even           | `overflow` on NaN, an infinity or a value past an integer target |
+| `convert_truncate`                      | a float and an integer type       | toward zero                                               | `overflow` on NaN, an infinity or a value past the target |
+| `convert_saturate`                      | a float or integer and an integer type | clamped to the target's range, NaN to zero           | none |
+| `bitcast`                               | a value and a type of equal size  | the same bits                                             | none |
+| `local`                                 | a layout                          | a stack slot, its own provenance, uninitialized           | `stack` at function entry |
+| `field`, `element`                      | a place and an index              | the place of a field or element, same provenance          | none: a step is address arithmetic, and a load or store outside the provenance is illegal behaviour, R-325, R-327 |
+| `load`                                  | a type and a place                | the bytes read; a `validated` load checks the valid patterns of R-329: `b8`, enum, tag, `char` and a declared niche | `tag`; `uninitialized`, removable |
+| `store`, `copy`                         | a place and a value, or two places and a size | bytes written                                 | none |
+| `atomic_load`, `atomic_store`, `atomic_rmw`, `compare_exchange`, `compare_exchange_weak`, `fence` | a place, values, orderings | R-297's model; `compare_exchange` takes a failure ordering | none |
+| `check`                                 | a trap kind, a `b1`, a message    | traps when false; never an assumption, R-348              | its kind; `assert`, `predicate`, `alias`, `uninitialized`, `limit` removable |
+| `trap`                                  | a trap kind, a message            | ends the thread's run at the crash handler, R-242         | its kind |
+| `call`                                  | an `InstanceId`, arguments        | a direct call; under `nya run` and `nya watch` from P4, R-002, through its slot of R-019 | `stack` |
+| `tail_call`                             | an `InstanceId`, arguments        | a call that replaces the frame, R-390; LLVM `musttail` then `ret` | none |
+| `call_c`                                | a `c_fn` value, arguments         | a call by the C ABI of R-303                              | none |
+| `yield`                                 | a source site number              | a schedule point of R-314, R-350                          | none |
+| `asm`                                   | the block of R-241                | what the block declares                                   | none |
+| `jump`, `branch`, `switch`, `return`    | blocks and their arguments        | control transfer; a `cleanup` edge runs `defer` code      | none |
+
+- [ ] **R-347** nya IR has the opcode table above, one row per opcode with its operands, meaning and traps, and
+      `crates/backend/src/ir/opcode.rs` declares no opcode the table lacks. An IR verifier checks types, dominance,
+      block arguments and that every exit of a scope holding a `defer` has its cleanup edge, and runs after every
+      lowering in the compiler's debug and fuzz builds, as LLVM's and Cranelift's verifiers do. P3: the verifier runs
+      inside the `interpret` and generator targets, and a planted lowering bug, a dropped cleanup edge, is caught by
+      the verifier before the differential runs. An IR interpreter is written only if P3's differential failures prove
+      hard to place between lowering and LLVM; the 2026-12-18 decision stands until then. There is no translation
+      validation.
+- [ ] **R-350** Lowering emits R-314's instrumented yield points as `yield` at source sites, one per source load, store
+      and call R-314 instruments, numbered by site before any optimization, and LLVM sees each as an opaque call it can
+      neither remove nor duplicate, so the `debug`, `test` and `fuzz` builds of one compiler give one schedule per seed.
+
+### Compile time memory
+
+Memory follows Miri. An `Allocation` holds `bytes: Vec<u8>`, an initialization `BitVec` and sorted relocations
+`(offset, AllocationId)`. A pointer is `(AllocationId, u64 offset)`; allocation zero is the null address. An
+allocation's bytes never move once made, and a pointer stored in memory or a frame holds its host address, the
+relocation naming its allocation, so tiered-up code reads the same bytes, R-345; comparing pointers of two allocations
+and casting one to an integer are errors, R-290, so no result reads an address. Sizes,
+alignment and float rules are the target's, R-080. Reading uninitialized bytes is a compile time error naming the
+read. Compile time values, `type`, `scope` and `meta.Code`, are 8-byte handles into the type pool, never raw
+structures. The type pool and every interned kind compile time memory can hold are immortal for the session, R-003, so
+a handle stored in a memoized constant never names a recycled entry.
+
+Evaluation is on the critical path of checking, because types are built by calls. It runs inside the query that needs
+the value, on that query's worker. Each top-level evaluation counts steps and bytes against its budget, R-080, and
+exceeding it is an error with the compile time call stack. Results are memoized by `(InstanceId, canonical argument
+encoding)`, R-289, legal because compile time code has no effects, and each memo entry keeps the steps and bytes its
+first evaluation charged, which a hit charges again, R-080. Memoization never defines identity: a type's identity is its
+constructing expression's stable key plus its captures, R-071, so the memo, the disk cache, eviction and the language
+server can disagree on hits without splitting a type in two. Zig still runs with comptime memoization off in
+incremental builds, having defined identity by the call until 0.12.
+
+A constant's allocations serialize into read-only data with relocations, R-070, after the interning walk of R-290. That
+serializer is its own fuzz target. Pointers carry their allocation, so comparing or ordering two from different
+allocations, or casting one to an integer, is the compile time error of R-290 and never depends on allocation order.
+
+### Null and zero in layouts
+
+The designer's rule: `.none` is never the same as a zero value, except for pointers, where address zero is `.none`.
+`type_layout` records the niche, so LLVM and the interpreter read one answer.
+
+| type                            | layout                                              |
+| :------------------------------ | :-------------------------------------------------- |
+| `*T`, `*mut T`                  | one pointer, never zero, R-254                      |
+| `?*T`, `?*mut T`                | one pointer, zero is `.none`, the niche             |
+| `?c_fn(...)`                    | one pointer, zero is `.none`                        |
+| `?T`, `T` declaring `@niche(value)` | `T` alone, that value is `.none`, R-330         |
+| `?u32`, `?f32`, `?b8`, any `?T` | a one-byte tag, then the payload at its alignment, R-330 |
+| struct                          | its fields, each by its own rule                    |
+
+`?u32` is therefore 8 bytes, and `.some(0)` and `.none` differ in their tag. The one other niche is a type's declared
+`@niche(value)`, R-330: a union of two variants, one without a payload, over such a type uses it, so `?Index(T)` and
+`?Handle(T)` cost no byte, R-379, R-187. No niche is inferred: one in `?b8` or an enum would make `size_of` depend on
+invalid-value analysis, and C layouts must stay predictable. A `?*T` from C binds directly, R-057. `meta.zero(T)` writes
+zero bytes only where every byte's zero is a declared value; for a pointer field that is impossible, so `meta.zero` over
+a type holding `*T` is a compile error naming the field.
+
+`meta.zero` over any `?T` whose payload is not a pointer, or over a `Result`, is a compile error, "write `.none` or a
+value", and so is a struct holding one, naming the field, R-117. `meta.default(T)` takes a declared default first and
+falls back to `meta.zero` only where none is declared.
+
+## Language items
+
+The compiler finds a `std` declaration only by its `@lang(.name)` mark, R-401, or by its `@intrinsic` name, R-247, and
+the two tables below are every such crossing. `crates/frontend/src/lang.rs` checks each item against its row when its
+declaring file loads, its kind and signature included, reports a duplicate or mistyped item as an error at the
+declaration and a missing one where the compiler first needs it, naming the row, and holds the native implementations,
+inside the type checker's line budget. A `@lang` mark in a file outside the `std` package is an error at the mark. The
+native column says what kind each is: a `mirror` is a native implementation of the item's `std` body, since `widen`,
+`types.converts` and `types.subtype` run per node of overload resolution from P2, before P3's interpreter, and the
+scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175. the
+`language_item` fuzz target holds each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on
+generated types and literals, natively against a hand-written oracle from the phase each native lands, the scalars'
+literal conversion from P0 and the relations from P2, and against the interpreted `std` body from P5, when the `meta`
+primitives those bodies read land, R-247; `std.Context`'s layout is tested by a fixture reading each field's offset
+through `meta.fields`, R-200. The same test fails when R-401's list and this table differ.
+
+Not items, though prose suggests it: `walk`, `next`, `Propagating`, `propagated`, `observe`, `#resource.Release`,
+`#bench`, `#invariant` and the `std/types` tower, which only `std` code names. The compiler resolves four attached
+functions by name, as calls on the operand's or the return type, never as items: `from_residual`, R-236, a shape's
+`induced`, R-237, a tag type's `check`, R-175, and a tag's `label`, R-064; `walk` and `next` are called by `std`'s
+`for`, never by the compiler. `void` and `noreturn` are items, since the compiler builds both: a function without `->`
+returns `void`, and `return`, `break`, `continue` and a `loop` without `break` have type `noreturn`; the rules of R-060
+and R-115 hold for every struct without fields and every union without variants alike.
+
+| item              | declared in                                    | compiler use                                                                              | contract                                                          | native    |
+| :---------------- | :--------------------------------------------- | :---------------------------------------------------------------------------------------- | :---------------------------------------------------------------- | :-------- |
+| `void`            | `std/core` `void`                              | result of a function without `->`; end of a `Result(void, E)` body, R-035, R-115          | struct without fields                                             | no        |
+| `noreturn`        | `std/core` `noreturn`                          | type of `return`, `break`, `continue` and an endless `loop`, R-060                        | union without variants                                            | no        |
+| `branch`          | `std/core` `Branch(T, R)`                      | early return of a postfix operator, R-036                                                 | union with `.proceed: T` and `.stop: R`                           | no        |
+| `option`          | `Option(T)`                                    | `.none` as `?_` in pass one; `?T`                                                         | union `some` (`@implicit`), `none`                                | no        |
+| `result`          | `Result(T, E)`                                 | inferred error sets, R-253; end of a `Result(void, E)` body                               | union `value` (`@implicit`), `error`                              | no        |
+| `error`           | `std/error` `error.Error`                      | top of the error lattice: `Result(T, _)` inference, R-253; native `converts`, R-279       | struct; every error union converts to it                          | no        |
+| `trace`           | `std/error` `error.Trace`                      | laid into every anonymous union, R-213; read by `meta.trace` and `meta.trace_set`        | struct of the ring index and generation, R-242                    | no        |
+| `string`          | `String`                                       | type of `"..."`, `switch` over text, R-106, R-111                                         | struct of a `*u8` start and a `u64` count, valid UTF-8, R-107; not `Plain`, R-331 | no |
+| `char`            | `std/core` `char`                              | type of an unplaced character literal, R-100, R-261; character range patterns, R-212     | struct of one `u32` field, `@niche(0x110000)`, R-108             | no: the compiler writes a character literal's scalar value into its field; `char` meets no `IntegerLiteral`, R-100 |
+| `slice`           | `Slice(P)`                                     | overlap of `*mut` arguments, batch receivers, `meta.tagged`'s result, R-087, R-185, R-248 | `start`, `count`                                                  | no        |
+| `literal_struct`  | `(.{ _ })` on a type                           | every `.{ }`, R-280                                                                       | macro over `meta.Literal`; `meta.storage_literal` never re-enters | no        |
+| `integer_literal` | `IntegerLiteral.from_integer_literal`          | untyped integer to `T`, R-310                                                             | `fn(value: meta.Integer) -> Result(Self, literal.Error)`          | `mirror` on the scalars |
+| `float_literal`   | `FloatLiteral.from_float_literal`              | untyped float to `T`, R-310                                                               | `fn(value: meta.Number) -> Result(Self, literal.Error)`           | `mirror` on the scalars |
+| `widen`           | `widen`                                        | the one implicit conversion, R-279                                                        | `@implicit` over `types.converts`, its trailing `site` the wrap site | `mirror`  |
+| `converts`        | `types.converts`                               | second tier, R-282                                                                        | `fn(from: type, to: type) -> b8`, coinductive                     | `mirror`  |
+| `subtype`         | `types.subtype`                                | `$T` binding, R-120                                                                       | as `converts`                                                     | `mirror`  |
+| `fallible`        | `Fallible.is_failure`                          | `defer(.error)`, R-056                                                                    | `fn(value: *Self) -> b8`                                          | no        |
+| `sendable`        | `Sendable`                                     | induced by `@synchronizes`, R-250                                                         | shape                                                             | no        |
+| `context`         | `std.Context`                                  | hidden parameter, R-315; fields from tags, R-200, R-175; a field held only at its default is a constant in `release`, `bench` and `profile`, R-224 | struct; fields `#context.Field`, `#context.State` | `layout, no body` |
+| `root`            | the executable root by mode, R-248             | entry symbol                                                                              | `fn(mode: build.Mode)` calling `main`, test or bench root         | no        |
+| `location`        | `meta.Location`                                | `meta.caller()` defaults, R-063                                                           | struct of file, line, column                                      | no        |
+| `trap`            | `meta.Trap`, `meta.TrapKind`, `@crash_handler` | every trap, R-121, R-208                                                                  | enum of kinds; handler `fn(trap: *meta.Trap) -> noreturn`         | no        |
+| `boundary`        | `testing.boundary`                             | sound trap target in `test` and `fuzz`, R-334                                             | one function per run                                              | no        |
+| `test`            | `std/test` `testing.Test`                      | doc examples as tests, R-009; tests per function in `nya query tests`, `holes` and the language server, `+affected`, R-216, R-340, R-351 | the tag type | no |
+| `tag_key`         | `std/core` `tag.Key`                           | stable symbol of `const _`, R-064, R-025                                                  | tag struct without fields                                         | no        |
+| `precedence`      | the `std/core` `const` whose value is a `meta.precedence_groups(.{ … })` literal | read as data by the syntax pass, R-269 | the literal, never evaluated | no |
+| `gpu_*`           | `std/gpu` marks, `@gpu.layout` among them      | the SPIR-V backend reads the resource marks; `@gpu.layout` gives a struct its std140 or std430 layout on the CPU too, computed by `std/gpu` through `meta.struct_make`, R-092, R-252 | marks | no |
+
+### Intrinsics
+
+A function or type marked `@intrinsic("name")` has no `std` body, R-247; its name is one of the forms below, and
+`lang.rs` checks it as it checks items: a name the table does not list, or a signature its row does not give, is an
+error at the declaration, as a missing item is, R-401. A type whose values the compiler builds or reads is such a
+handle, its fields and constructors intrinsics, so the compiler reads no `std` layout. `meta.same` is the one
+address comparison, lowering to `compare_eq` on `ptr`, R-110. A new name is a row change and a dated decision.
+
+| family             | names                                                                                       | declared in  | implemented by                                           |
+| :----------------- | :------------------------------------------------------------------------------------------ | :----------- | :------------------------------------------------------- |
+| scalar operations  | `<scalar>.<opcode>` for each arithmetic, bitwise, compare and `convert` opcode of nya IR, `u32.add`, `s64.compare_lt`, `f32.fma`; a conversion is named by both classes, `<source>.<opcode>.<target>`, `f64.convert_truncate.s32: fn(value: f64) -> s32`; `add_wrap`, `sub_wrap` and `mul_wrap` behind `+%`, `-%` and `*%`, R-116; the `convert_` opcodes behind `std/convert`, R-031, and the `_overflow` ones behind `math.add_checked` and its siblings, R-032; an `_overflow` intrinsic returns a tuple, `u32.add_overflow: fn(left: u32, right: u32) -> (u32, b1)`, R-213; the vector `==` and `!=` of R-045, `math.all` and `math.any` over `reduce_and` and `reduce_or` of a lane compare | `std/core` | that opcode on the scalar's machine class, R-116, R-347; the interpreter alike |
+| atomics            | `atomic.load`, `atomic.store`, `atomic.rmw`, `atomic.compare_exchange`, `atomic.compare_exchange_weak`, `atomic.fence` | `std/atomic` | the atomic opcodes, R-297 |
+| volatile           | `volatile.load`, `volatile.store`                                                           | `std/mmio`   | a load or store LLVM keeps, R-181                        |
+| target features    | `cpu.<arch>.<instruction>`, `cpu.x86.popcnt`, `cpu.arm.crc32`; `cpu.cycles`, the cycle counter `context.profiler.now()` reads, R-134                               | `std/cpu`    | that instruction, under the function's target features, R-232 |
+| `meta` primitives  | every bodiless function of `std/meta`, `meta.fields`, `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.tagged`, `meta.trap`, `meta.check`, `meta.require`, `meta.hole`, `meta.tail_call`, `meta.trace`, `meta.trace_set`, `meta.is_structural`, `meta.same`, `meta.address_order` among them | `std/meta` | the interpreter; `meta.element`, `meta.storage_bit`, `meta.storage_bit_set`, `meta.trap`, `meta.check`, `meta.hole`, `meta.tail_call`, `meta.same`, `meta.address_order`, `meta.trace` and `meta.trace_set` also lower to nya IR, the last two as a field load and store of the union's trace handle, R-213, R-247, R-267, R-277 |
+| `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310 |
+| `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
+| bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
+| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil` and the shader builtins                     | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094 |
+
+An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`, `meta.check`
+and the cycle counter, `cpu.cycles`; `#pure` and R-130 read that flag.
+
+## Overload and return-type resolution
+
+
+R-186 lets any name overload by parameter types or return type, with exactly one fit or an error, and no ranking.
+Operators are functions, R-192, so `+` on integers goes through the same resolver as a user's `Price.(_ + _)`; integer
+operators are `@intrinsic` overloads attached in `std/core`. Resolution runs two passes over an expression, as Ada's
+does, R-282, and never backtracks.
+
+- `overload_set(scope, name)` is a query returning a sorted `Arc<[DeclarationId]>`, sorted by stable symbol. It merges
+  the scope's own declarations, the attachments visible on the receiver's type, R-185, R-222, and the free operators
+  visible in the scope, those declared there or imported directly, R-192.
+- An operator's set holds the attachments of every operand's type, R-192, not only the first's, so an attached operator
+  whose first operand is another type is still found, and the visible free operators. An operand of type `*T` or `*mut
+  T` brings `T`'s attachments as a receiver does, R-185, R-283. An operand that is an untyped literal contributes the
+  attachments of the built-in scalars in its class; a distinct type in the class joins only when another operand names
+  it, since the class is a predicate and is never enumerated.
+- A function literal without parameter types and a name written as a value are postponed, R-313: pass one skips
+  them, and once the other arguments and the expected type leave one candidate, or several with one function type
+  at that position, the literal is checked once against it. So the resolver never checks a body per candidate.
+- Pass one runs bottom-up. Each node gets a `Candidates` value: a sorted list of type patterns, one `TypeId`, a small
+  sorted set from a return-overloaded call or a reading and writing pair, or a pattern with holes a free `$T` leaves,
+  `?_` for `.none`, which pass two unifies with the expected type, plus at most one literal class such as "any integer",
+  held as a predicate. A candidate fits when each argument's set holds its parameter's type exactly, or the argument is
+  an untyped literal the type holds, R-261, or, for an operator whose two operand sets are each one known type, the join
+  of the two, the one operand type the other widens to, R-031, an error where neither widens to the other, so
+  `u16 * f32` is `f32` and `u32 * f32` an error; vectors never widen. An inferred `.{ ... }` or `.name` removes the
+  candidates whose parameter type it cannot build, a candidate whose compile time `requires` entries fail drops out, an
+  entry that traps or passes its budget there is a hard error, R-186. A `$T` binds by equality, then through
+  `types.subtype`, so `Slice(*$T)` binds a `Slice(*mut u32)` with `T` as `u32`, then through a union's implicit payload,
+  outer first, and never through `types.converts`, which is checked once `$T` is bound, R-120. Set intersection on
+  sorted arrays is linear.
+- Pass two runs top-down. The expected type, from an annotation, a parameter or a field, picks one result type and with
+  it one candidate at each node; it never reaches through an operator to widen its operands, so `let t: u64 = a * b`
+  over two `u32` multiplies as `u32`, then widens. With nothing expected, mixed widths take the wider operand type, and
+  a reading and writing pair that differ only in pointer mutability takes the reading one unless the place is written or
+  demands `*mut`, R-278. The pass counts derivations, not candidates, so one candidate two choices below it reach is
+  ambiguous. Where several candidates remain and only untyped arguments tell them apart, those arguments take their
+  defaults once and the filter runs again, for calls and operators alike, R-261. A set left with zero, or with two or
+  more, is an error naming the candidates, so `let start := origin();` over two return types fails and `let start:
+  Transform = origin();` resolves; a pair whose members both fit is the error whose fix states the reading type. The
+  expected type comes from the statement alone; no later statement reaches back.
+- Conversion never picks among exact fits. Every implicit conversion is one `@implicit` application, never a chain: the
+  prelude's `widen` over `types.converts`, which holds numeric widening, R-031, `*mut` to `*`, R-283, an error union's
+  widening, R-253, and the wrap of R-120, or one an imported scope declares, R-279. Once the choice is made it applies
+  at R-120's coercion sites. It is also the second tier, tried at a node only when no candidate fits that node exactly,
+  decided per node so the brute-force differential can check it locally; there an exact payload wins over a widened one,
+  and two inexact ones are an error naming both. An untyped literal takes its parameter's type in the one overload that
+  fits, so `3 * price` resolves to `fn(count: s64, price: Price)`.
+- Defaulted parameters count in arity: a call leaving out trailing defaults fits every overload whose remaining
+  parameters all have defaults, and two such fits are the ordinary error.
+
+The cost is O(n · k²) for n nodes and overload sets of size k: each node's set is built once bottom-up and narrowed once
+top-down, so sets never multiply along a chain, and `values[..][1..]` costs a constant per link, not 2 to the power of
+the links. That is polynomial by construction, with no step budget, where Swift's solver searches combinations and goes
+exponential; it holds because postponed arguments, R-313, keep out the one input that makes C#'s resolution NP-hard, a
+literal typed by its candidate. A generic body whose parameters carry shapes resolves once at its definition, R-084, and
+its instances only lay out; a body without shapes, the copies of an `unroll for` and the arms of a compile time branch
+over `T` resolve per instance, each within the same O(n · k²) bound. Shape defaults come from an index from each name to
+the shapes that default it, and `type_meets(type, shape)` is a memoized query, R-223, a constructor keyed by its generic
+declaration and fixed arguments, R-373. `types.subtype` and `types.converts`, the relations `std/types` writes, R-279,
+run natively as language items, R-401, plain functions over `TypeId`s held equal to their `std` bodies, with an `a == b`
+fast path, then a per-thread `FxHashMap<(TypeId, TypeId), b8>` of (from, to) pairs cleared after each call site's
+resolution, coinductive on a pair reaching a recursive named type, charged to the step budget, never a salsa query per
+pair. Measured 2026-12-22 over 4M pairs of generated types: a memo entry costs 109 instructions against 63 to recompute
+a shallow relation, and a salsa memo hit 44 to 284 ns against about 12 ns (design repo:
+`experiments/bench-data/REPORT.md` 4); but a union whose implicit payloads are unions with implicit variants makes the
+wrap search visit 2^depth unions without the memo, a diamond of depth 16 costing 128M instructions against 93k with it,
+and a recursive `List(*mut u32)` into `List(*u32)` 3400 per site against 2700 (design repo:
+`experiments/types-impl/REPORT.md`). Sets are small; a `std/check` lint warns above 16. A per-body
+`FxHashMap<(OverloadSetId, ArgumentKey), DeclarationId>` caches repeated resolutions. Return-type overloads land in P6,
+after parameter overloads in P2, so the overload fuzzer and the frontend budget measure the parameter half first;
+indexing's reading and writing pair is chosen by place from P1b, Plan.
+
+## The message loop (compiler side)
+
+Jai's metaprogram calls `compiler_begin_intercept` and reads `compiler_wait_for_message` until the build ends. R-260
+keeps the loop and drops what breaks analysis: Jai's `add_build_string` and any declaration insertion into existing
+code, R-074. A handler observes the compilation and answers with data: diagnostics, `Builder` requests and generated
+scopes, R-243. Tag checks, R-175, and `@check` functions, R-246, are handlers of the same loop, run by the compiler
+beside the build's own, so every check is one mechanism. What a handler sees, in what order and what it may do is
+R-260; below is how the compiler delivers it.
+
+The loop as a project writes it is the example under The build's message loop, in Toolchain and build.
+
+R-260 wins over the 2026-12-19 technical review in four places. Messages are `.file`, `.declaration`, `.diagnostic`,
+`.checked`, `.linked` and `.complete`. Files arrive in a depth-first import walk, each once at its first visit, not by
+import depth then path. A handler adds no source file, so the review's `build.add_file` is out; it adds a constructed
+scope with `build.add_scope` instead. Options freeze at the first `build.messages` call, so link options such as the
+stack size are set in `main` before it, not by the review's `build.link_option` during the loop.
+
+Three more messages from the technical review are added within R-260's order once a handler in the port needs one:
+`.import(meta.Import)` after each `.file`, `.embedded(meta.Embed)` when a constant reads a file, and
+`.generated(sizes)` after code generation and before `.linked`, carrying function and data sizes for size budgets.
+
+### Canonical order
+
+Workers finish out of order, so `crates/frontend/src/build_loop.rs` keeps a reorder buffer keyed by R-260's order:
+the round, 0 for the first and one more for each round that a scope added at or after a `.checked`, or a pending
+file's import, starts, a pending file sorting first in its round by its index in the import walk; then message
+kind rank, `.linked` and `.complete` ranked after every round; then for `.file` and `.declaration` the file's index in
+the depth-first import walk and the declaration's index in its file; then generic instances and constructed types by
+stable symbol, R-025; then diagnostics by file, line and column. A generated scope's declarations, R-243, added before
+its round's `.checked`, sort right after the message that added it: that message's key extended by each declaration's
+index in the scope. One added at or after a `.checked` opens the next round, where it sorts by the adding message's key
+extended the same way. A message is released once every smaller key is done. The keys use only stable keys, never
+interned id values, so the stream is identical across thread counts, seeds, cold and incremental builds, `nya build` and
+`nya lsp`.
+
+A message is 16 bytes, a kind and a handle. `meta.body`, R-244, and the other reads go through salsa when the handler
+calls them, and each read is recorded as a dependency of the loop.
+
+### How it runs
+
+The loop is ordinary compile time code in the interpreter, on one dedicated `build-loop` thread per executable. The
+iterator's `next` over `build.messages` is an intrinsic that suspends the interpreter; its frames live in the
+interpreter's heap arena, as under The compile time interpreter, so no language coroutine is needed. Workers never wait
+for the loop. A file importing a generated path is pending: the loader sees the path in its import line, leaves the
+file out of the round's walk and enters it in the round after the one whose handler added the scope, R-260, so the
+reorder buffer never holds a message that waits on a later one and the loop cannot deadlock. A pending import no
+handler has added by the last round, a cycle of pending imports included, is the missing-import error. Before a scope
+added in round `n` is delivered, the loop compares its tags with the `meta.tagged` sets read in earlier rounds, which
+the journal records, and a match is the stale-set error of R-260. `.checked` is released only once every scope added
+before it and every file not pending is typed; a scope added at it or later opens the next round, and the loop ends its
+rounds when one adds no scope, or fails past the executable's `round_limit`, R-260. The compiler also waits for the loop
+before writing the executable, so an error a handler reports through the last `.checked` fails the build. One
+executable's stream never waits on another's. The step budget of R-080 counts per message. The loop's subscription,
+R-260, filters the stream before the reorder buffer, so a loop subscribed to the default kinds consumes no
+`.declaration` and a body edit that creates an instance leaves its journal untouched.
+
+| action              | allowed in              | effect                                                              |
+| :------------------ | :---------------------- | :------------------------------------------------------------------ |
+| read typed trees    | any message             | salsa reads, recorded as the loop's dependencies                    |
+| `build.report`      | any message             | a `meta.Diagnostic`, R-245; an error fails the build                |
+| `build.write_data`  | any, carried out after  | a typed data file under `out/gen/`, never an input of any build     |
+| `build.request_run` | any, carried out after  | a `Builder` request, R-078, never in the language server            |
+| `build.add_scope`   | any message             | a constructed scope, R-243; at `.checked` or later, a new round     |
+
+Files under `out/` are never program inputs, and no request may write a file the build reads as source or through
+`file.embed`, R-105, so a loop cannot write source and read it back. That closes the route around R-074.
+
+### Recording for reuse
+
+The loop is a salsa query, `build_loop(program) -> BuildJournal`. Its dependencies are exactly the messages it consumed
+and the trees it read. The journal lists each action with the index of the message that caused it, a generated scope
+included with its stable hash and its round, so a replay adds the same scope at the same point. On the next
+revision the driver finds the first consumed message or read whose hash changed, replays the journal's actions before
+that point and resumes the interpreter from the checkpoint before it. Each journal entry records the steps its handler
+call charged, which the replay charges again, R-080, and the journal lists every `meta.tagged` set the loop read
+with its round, for the stale-set check. A body edit that the loop never read leaves the
+journal untouched, so R-016's 8 ms path never runs the loop; under hot reload the loop runs off the patch path and its
+errors are reported without undoing the patch, R-260.
+
+The interpreter's arena, frames included, is checkpointed copy-on-write every 1024 messages and at each `.checked`, so a
+resume never re-runs more than 1024 messages of handler code.
+
+The language server runs the same loop on save, never per keystroke, to its last `.checked`, then `.complete`, never
+`.linked`, R-081, and shows its diagnostics; between saves it shows the last journal's. Writes and run requests stay
+in the journal and are never carried out.
+
+The simulated build drives the loop with a seeded message stream from a generated program and asserts three
+properties: release order equals canonical order under every job order and every round count up to the limit; a
+journal replay equals a fresh run; and an iteration after `.complete` ends the loop instead of blocking. A fourth, from
+P5: a handler adding a generated scope in answer to a late file's message leaves its importer pending, never hung,
+under 100 schedule seeds.
+
+## Backends, linking and targets
+
+| backend           | builds                                         | grain                   | output                               |
+| :---------------- | :--------------------------------------------- | :---------------------- | :----------------------------------- |
+| LLVM, per file    | `debug`, `dev` ahead of time; `release` until P10 | one file's functions and instances per module | objects, cached per function hash |
+| LLVM, ORC         | `debug`, `dev` under `nya run` and `nya watch` | a file's uncompiled functions per first call, a revision's patches per module | ORC-linked code in the program |
+| LLVM, units       | `release`, `bench`, `profile`                  | codegen units, 2 per core | objects, ThinLTO summaries |
+| LLVM, units       | `test`, `fuzz` at `-O1`, `coverage` at `-O0`   | codegen units, 2 per core | objects, no ThinLTO        |
+| SPIR-V            | `@shader` entries                              | one entry               | an `rspirv` module                   |
+
+Each build mode fixes its backend and optimization, R-134, R-069, as the table under Build modes, in Toolchain and
+build, lists.
+
+- [ ] **R-069** One CPU backend, LLVM, lowers the typed program in every mode, linked into `nya` as a library together
+      with lld, so `nya` stays one executable that needs nothing installed. `debug` and `dev`, at `-O0` with fast
+      instruction selection and at `-O1`, generate one LLVM module per file ahead of time and cache the object code,
+      R-017; under `nya run` on the host a first call compiles every not yet compiled function of the called function's
+      file in one module, each hot reload revision's patches are one module, usually one function, and both go through
+      LLVM's ORC JIT, R-014, R-018. Every other mode runs its pipeline over parallel code generation units, R-134:
+      `release`, `bench` and `profile` join them by ThinLTO, so the whole program is optimized without one serial
+      module, and `test`, `fuzz` and `coverage` link them without it, with per-function target features for R-232 in
+      every mode. Units come at P10; before it every mode is a module per file, and `release` exists from P3 as `-O2`
+      over those modules. The interpreter and every mode lower the same layouts, calls and traps, and the differential
+      tests under Fuzzing, in Compiler architecture, hold them to the same output. `benches/runtime_release` measures
+      the release result against the same programs written in C and built with `clang -O2`, and reports the ratio per
+      program, with no fixed budget. `nya` pins one exact LLVM point release, LLVM 23.1.7, through `inkwell` 0.11.0 with
+      its `llvm23-1` features, Dependencies, over `llvm-sys` 231.0.6, and upgrades it at most once a year on a dated
+      decision, never to follow LLVM's cadence. LLVM, clang and lld are built once per host triple in a separate pinned
+      job, cached by version and patch hash, with only the LLVM targets R-012 needs, X86, AArch64, RISCV and
+      WebAssembly, and `nya` links that archive, so nobody rebuilds LLVM to build `nya`; the `nya` binary's size has a
+      budget in `benches/budgets.toml`, first 200 MB, set from the first build. `crates/backend` calls LLVM and clang
+      only through the safe facade of `crates/nya_native`, whose header is the one file an upgrade edits, which wraps
+      `inkwell`'s `unsafe` calls, `llvm_sys::orc2` for the LLJIT, and C++ shims for what neither offers: ORC's
+      out-of-process executor control, the `SimpleRemoteEPC` session, `MemoryAccess` writes and calls into the executor,
+      and `lldMain`; inkwell's DIBuilder and `llvm_sys::orc2`'s objects, resource trackers, lookups and absolute symbols
+      cover the rest. LLVM stays the only CPU backend through v1, and SPIR-V is the shader backend, R-090; if the debug
+      gate of R-014 is missed, `debug` moves to TPDE over the same LLVM IR, R-294. ORC runs with one `TargetMachine` per
+      worker thread, the small PIC code model, so FastISel never falls back for the code model, and a reserved address
+      range for JIT code and the call table; LLJIT is built with no compile threads of its own, so every thread the
+      compiler runs is the `Executor`'s. ThinLTO on ELF and COFF goes through `fatlto-pre-link<O2;thinlto;emit-summary>`
+      and lld's `--fat-lto-objects`, C API only; `wasm64` release links its units without ThinLTO until a measured need,
+      since the embedded-bitcode pass refuses wasm.
+
+LLVM is linked statically into the shipped binary, `inkwell`'s `llvm23-1-force-static` over the pinned archive;
+development against a shared LLVM uses `llvm23-1-prefer-dynamic`. The archive's 709 static constructors run at every
+start, about 1 ms; targets, TargetMachines and LLJIT are created on the first codegen request, so `nya check`,
+`nya format`, `nya doc` and `nya lsp` never initialize them, spawn `llvm-jitlink-executor` or the macro host before a
+native macro is used, or decode an `out/` cache, which they map. A one-file `nya check` reaches its first diagnostic in
+under 2 ms of CPU, a target in `benches/budgets.toml`. There is no dlopen'd `libnya_llvm.so`. Measured 2026-12-22:
+0.86 ms to the first diagnostic of the 3 602-line overview without LLVM, 3.4 ms to `main` with libLLVM.so, 68% of it
+the dynamic loader's relocations, which a static link removes; initializing 4 targets and a TargetMachine 0.1 ms
+(design repo: `experiments/bench-io/REPORT.md` 1).
+
+Each module gets its TargetMachine's data layout before lowering, or loads take the default layout's alignments.
+`riscv64` is RV64GC, features `+m,+a,+f,+d,+c`, with the `lp64d` ABI, set on the TargetMachine and as the module flag
+`target-abi`; the `generic` CPU alone is soft-float RV64I. LLVM, clang and lld 23.1.7 build objects for every triple of
+R-012.
+
+Ahead of time, a debug or dev job lowers one file's function instances into one LLVM module and runs `-O0` with fast
+instruction selection, or `-O1`: FastISel on `x86_64`, `aarch64` and `wasm64`, SelectionDAG on `riscv64`, GlobalISel
+nowhere, over IR shaped for FastISel with its fallbacks counted, R-294, below. The object is rebuilt only when a
+function's IR hash changed, R-017, so a million lines make about as many objects and DWARF units as files, not
+functions. A file over 100 function instances splits into modules of at most 100, in symbol order, so one huge file
+cannot cost hundreds of ms per edit. An instance of a generic declaration is emitted in the module of the file whose
+function first instantiates it, in path order; an instance under 64 IR instructions of a `std` declaration is emitted
+`linkonce_odr` into every module that calls it, so the std forms inline before ThinLTO exists. Measured 2026-12-22
+over 2M uses each at `-O2` (design repo: `experiments/mini-d/`): with every `std/core` instance in `std/core`'s own
+module, std `?` cost 5.7 ns against 1.3 ns for its hand-written `switch`, `!` 9.9 against 5.3 ns and `for` 0.9 ns
+over `loop`, since no module could inline `Option._?`, and in the interpreter 19.2, 19.7 and 35 steps more per use;
+the instances are small, `Range.next` 50 IR instructions,
+`Result._!` 43, `Option._?` 37, `Result.or` 35, `Option.or` 31. Compile time cost is small either way: per use, std `?`
+lowers to 16 fewer IR instructions and checks 0.8 µs faster than the hand-written switch, std `for` 5 more and 1.6 µs
+slower than `loop`, and an expansion copies about 13 nodes. Modules pass between jobs as in-memory LLVM IR, never as
+bitcode. Ahead of time
+builds hand the objects to lld in symbol order. Under `nya run` the code goes to LLVM's ORC JIT, whose executor runs in
+the program's process, ORC's out-of-process execution: `std/hot`, with LLVM's `OrcTargetProcess` mapping and relocating
+until P10, so the code runs in the program, not in the compiler. Each function carries its debug info from
+`DIBuilder`.
+
+Measured 2026-12-22 on 6 000 generated functions, 98 929 lines at 4.9 LLVM instructions per line, with DWARF (design
+repo: `experiments/bench-pipeline/REPORT.md` 1 and 4, `notes/2026-12-22-spikes/llvm.md`): LLVM, emission and `-O0`
+codegen, is 97% of debug build CPU, 1.16 µs per LLVM instruction, 154k lines/s per core; our lowering runs at 12.5M
+lines/s; a bitcode hand-off adds 60% to codegen; one module per function costs 3 times the codegen, 4.2 times cold at
+10k functions, and 15 times the relink, about 90 µs of fixed setup per module. A body edit in a 165k-line program
+recompiles its file's module in 9 ms and relinks 100 objects in 6.7 ms; a first-call storm of 10 000 one-function
+modules would take about 1 s on one thread, hence a file per first call. Projected at 1M lines on 8 cores: about 0.85 s
+of LLVM and 60 ms of link, inside R-014's 3 s target, the risk being LLVM instructions per line.
+
+Every other mode gives LLVM one `inkwell::context::Context` per codegen unit and thread. Units are call-graph clusters
+sized to about equal IR. In `release`, `bench` and `profile` the `-O2` pipeline runs per unit, then ThinLTO joins them,
+so no single serial module exists; `test` and `fuzz` run `-O1` and `coverage` `-O0` per unit, with no ThinLTO, R-134.
+
+Parallel codegen units joined by ThinLTO are decided, R-069, as rustc's codegen units do; the new part is a call-graph
+partitioner, and the gain is release builds that scale with cores. `release` exists from P3 as `-O2` over the per-file
+modules, with no ThinLTO, so P3's and P9's gates measure an optimized build; P10 adds the units and ThinLTO, Plan.
+
+- [ ] **R-294** The LLVM lowering emits only what fast instruction selection handles: register-sized scalars and
+      pointers as values, aggregates through memory, booleans as `i8` in memory and `i1` only in branches, and no
+      intrinsic outside a list FastISel supports. `debug` and the ORC path select FastISel and never GlobalISel, on
+      every architecture LLVM has FastISel for, `x86_64`, `aarch64` and `wasm64`, and SelectionDAG on `riscv64`. The
+      backend counts FastISel fallbacks from `-fast-isel-report-on-fallback` diagnostics through the context's handler,
+      since release LLVM has no statistics, and a nonzero count in `debug` is a performance bug with a test. The facade
+      sets FastISel on and GlobalISel off on each `-O0` TargetMachine, since AArch64 defaults to GlobalISel at `-O0`.
+      x86_64 FastISel lowers only SysV arguments, so on `x86_64-windows` every function's argument lowering falls back;
+      that count is reported apart and is not a bug. Every module
+      runs with LLVM's library function recognition off, nya never emits a transcendental intrinsic, and `std/math`'s
+      functions keep stable symbols that collide with no `libm` name, so LLVM never folds a float call with the build
+      host's `libm`, R-042. If `benches/compile_cold` misses R-014's gate at P4 anyway, TPDE's LLVM-IR backend replaces
+      LLVM `-O0` for `debug` on `x86_64` and `aarch64` behind the same `function_code` query, consuming the same IR, so
+      one lowering stays.
+
+No mode emits `noalias`, `nocapture` or another unaliased-pointer parameter attribute on a nya function; the one
+aliasing fact the backend states is R-087's scoped `!alias.scope` and `!noalias` metadata among a call's checked
+arguments, where that check is compiled in. A test of the backend asserts that no emitted module carries the attribute
+on a nya function, and the P10 differential compares `-O2` with the metadata against `-O2` without it.
+
+- [ ] **R-348** The backend adds no illegal behaviour of its own. It emits only the LLVM attributes and metadata whose
+      violation is already on the language's closed list of illegal behaviour, R-325: `nonnull` on `*T`, R-254,
+      alignment, and R-087's scoped alias metadata. It emits no `noundef` and no `range` on a load, a load of a `b8`,
+      enum or tag from C, `meta.cast` or disk included, no `!nonnull` on a load from C memory, and no `nsw`, `nuw`,
+      `exact` or `inbounds` unless a nya check of that fact precedes it in the same block, so `-O2` has no poison to
+      exploit that `-O0` hides. A check `checks = .off` removes, R-121, is gone, never an assumption: no `llvm.assume`
+      and no `unreachable` on its failure path. A backend test scans every module the backend hands to LLVM's pass
+      manager, at every optimization level, before any pass runs, for each of these, `inbounds` and `nuw` on GEPs
+      included, as it scans for `noalias`, skipping intrinsic declarations, since `llvm.memcpy` carries `noalias` by
+      LLVM's contract; flags LLVM's passes derive are out of scope, as `default<O2>` soundly infers `inbounds`, `nuw`
+      and `noundef`. A nya `copy` never overlaps except the exact self-copy LangRef allows. It passes from P6. The
+      facade never calls inkwell's `build_struct_gep` or `build_in_bounds_gep`, which emit `getelementptr inbounds nuw`;
+      it lowers field addresses with `build_gep` and constant indices.
+
+A `tail` call, and a self call R-390 makes one without the word, lowers to an LLVM `musttail` call followed by `ret`;
+`body_check` records which self calls qualify, so the decision is the function's own and needs no call graph. Every
+other call is emitted `notail` and the `-O2` pipeline omits `tailcallelim`, so LLVM never drops a frame the crash report
+needs, R-208; a module test finds no `tail` marker on an ordinary call at `-O2`. Caller and callee have equal parameter
+and return types, R-390, so they share one LLVM prototype, context first, R-315, and the default convention; no `tailcc`
+and no thunk exist. Under `nya run` a call through the call table of R-016 is an indirect `musttail` of the same
+convention. `x86_64` and `aarch64` take every case, and `wasm64` sets the `tail-call` feature on each TargetMachine and
+emits `return_call`, which every browser with 64-bit memory ships, R-285. With equal prototypes the incoming argument
+area fits the outgoing arguments on every target, so a `musttail` LLVM refuses is a compiler bug, reported through the
+crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted
+apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC
+and in the interpreter.
+
+LLVM is the only CPU backend through v1, with no gate for a second one; SPIR-V is the shader backend. The fallback if
+`benches/compile_cold` misses the 6 s gate of R-014 at P4 is decided now: TPDE's LLVM-IR backend compiles `debug` on
+`x86_64` and `aarch64` behind the same `function_code` query, reading the same LLVM IR, so the lowering stays one and
+no `Backend` trait is kept for a Cranelift or hand-written debug backend, R-294. `benches/compile_cold` runs from week
+5, P1a's first week, so the trend is visible long before P4.
+
+lld is linked in through the facade's C++ shim in `crates/nya_native`, built by `build.rs` with the `cc` crate, calling
+`lld::lldMain` for ELF, COFF and, through lld's wasm linker, WebAssembly, R-011, R-285. For `none`, the memory layout
+`build.nl` states, R-181, becomes the linker script `crates/backend/src/link.rs` hands lld. clang is linked the same way
+for C sources, R-013, and classifies every C signature through `CodeGenABITypes`, a shim of `crates/nya_native` that
+`crates/backend/src/c_import.rs` calls, R-303, so nya keeps no per-target ABI tables of its own. lld keeps global state,
+so the facade serializes its calls with one lock; in process it links 100 objects in 0.5 to 1 ms where an `ld.lld`
+subprocess takes 6 to 13 ms. Until R-011 lands, P8, the toolchain links with the system `cc`, the call in `link.rs`
+marked as the temporary `system_cc_link` of Development. Debug builds never relink on the edit path, R-016. The whole
+program compiles at once, so the compiler knows every function, every piece of data and every relocation before it
+writes a byte.
+
+Containers, imports and shipped headers per os are the table under Targets and linking, in Toolchain and build. The
+`web` os is the target `wasm64-web`, R-285. Each reaches the kernel through its own platform module:
+
+| os      | talks to the kernel through                 |
+| :------ | :------------------------------------------ |
+| linux   | system calls from `std/os/linux`            |
+| windows | the Win32 API                               |
+| android | bionic and the NDK's stable APIs            |
+| none    | `std/mmio` and `asm`, R-180, R-181          |
+| web     | `std/os/web`'s JavaScript imports, R-285    |
+
+The architectures are `x86_64`, `aarch64` and `riscv64`, all 64-bit, R-012, and `wasm64`, R-285. LLVM covers more, but a
+32-bit one such as `wasm32` would break the `u64` of R-012 and stays out. `std` carries one platform module per os,
+chosen at compile time by the target constant, so cross compiling needs no sysroot. The shipped headers and stubs,
+musl, glibc's headers and symbol database, mingw-w64, bionic's headers, the NDK's library stubs
+and compiler-rt's source, R-305, each with its `SOURCE`, R-302, sit under the toolchain
+repository's `vendor/`, beside SDL_shadercross, R-011, R-013.
+
+### The SPIR-V backend
+
+A shader is a function with the `@shader` mark. The GPU backend lowers to SPIR-V, which needs structured control flow
+with a merge block per selection and loop, and the language has nothing else: no goto, every call direct. It lowers
+from the checked tree's regions, not from the SSA CFG nya IR gives LLVM, so no structurizer is written: a multi-level
+`break`, a `?` and an early `return` become a flag variable and a chain of conditional breaks, R-090. Shader code
+counts in `u32`, R-091, and the SPIR-V it emits is the fixed subset of R-094. Shaders lose what R-091 lists:
+recursion, registry callbacks, `@c_import`, pointers except to bound resources, and allocation. Bound resources are
+parameters with `@gpu` marks. The backend emits `OpName` and `OpMemberName` for every type, field and variable it
+knows, so naga's WGSL keeps nya's names instead of `type_3` and `global_1`.
+
+SPIR-V is the one format the compiler writes, R-094. Direct3D formats come from SDL_shadercross, vendored and
+statically linked into `nya`, and WGSL from the `naga` crate, both reached from `std/gpu` as compiler intrinsics. Users
+install nothing. No v1 os runs Metal, so there is no MSL output and no `gpu.msl`; SPIRV-Cross is never an output path
+of its own, only the reader inside SDL_shadercross's HLSL path and, in the shader tests, a validator that reads back
+every emitted module beside `spirv-val`.
+
+```
+@shader fn -> GPU backend -> SPIR-V -> Vulkan
+                                    -> SDL_shadercross -> HLSL -> DXIL -> Direct3D 12
+                                    -> naga            -> WGSL -> WebGPU
+```
+
+DXIL needs DXC, which SDL_shadercross loads at run time and `nya` does not ship. `gpu.dxil` works only where DXC is
+installed and fails with an error naming it elsewhere, so `std/gpu` on Windows defaults to Vulkan, R-094. The resource
+counts SDL_GPU wants come from the typed program, R-096.
+
+## Hot reload (compiler side)
+
+The running debug or dev program holds a small agent compiled in from `std/hot`, reachable over a local socket, or on
+Android over a TCP port `adb forward` maps, R-287; it is ORC's executor in the program. `nya watch` rebuilds the
+functions an edit touched with LLVM at the mode's level, `-O0` in `debug` and `-O1` in `dev`, with every inliner of a
+changed callee in `dev`, R-016; ORC links each into the program through the agent, and the agent swaps the table
+entries, R-018, R-019. The program never stops longer than the swap. Changed constants are patched the same way.
+
+`std/hot`'s nya side exists from P4: `hot.safe_point()`, the slot table swap of R-019 and the token check of R-353.
+Until it has `Result` and system calls, P6 and P8, ORC's memory mapping and relocation in the program are LLVM's own
+`OrcTargetProcess`, linked into `debug` and `dev` programs on the host through `crates/nya_native` as a temporary C++
+executor, the temporary `orc_target_process` of Development. `std/hot` takes them over at P10, gated by a protocol
+differential: one patch sequence through both executors gives one memory image.
+
+Stable names make this possible, R-025. There is no raw function pointer to go stale: a run time function value is a
+registry entry by name or a `c_fn` of a `@c_export` function, R-053, R-201. A type whose layout changed is the one thing
+patching cannot do safely, so `main` reruns in the same process with the context kept, R-029. The only state outside
+parameters is the context, R-200, so what survives a reload is exactly what the program holds in its own state.
+
+1. Under `nya run` and `nya watch`, from P4, every call of a debug or dev build is an indirect call through
+   `__nya_call_table[index]`, the lazy table of R-014 and the patch table of R-019; every other build calls directly.
+   The index comes from
+   `out/cache/symbols.index`, an append-only map from stable symbol to slot, so slots survive recompiles.
+2. At start every slot points at a resolver stub. The first call asks the compiler over the agent socket for that
+   function, R-014; the compiler compiles it and ORC's JITLink links it into the program's memory.
+3. On a save, `notify` reports the file's directory, each source directory watched non-recursively, since a watch on
+   the file itself ends at the first rename save, and `notify-debouncer-full` with a 1 ms window folds an editor's 4 to
+   8 events into one change in about 1.3 ms; batches arriving during a revision join the next one. Where inotify is
+   unavailable or its watch limit is reached, the watcher stats the loaded files every second and says so. Salsa
+   recomputes, and only changed `function_code` results produce a
+   `Patch { revision, slot, code, relocations, data }`. A function the edit deleted gets a patch to a stub that traps
+   with kind `hole`, naming its symbol and the revision that removed it, R-352.
+4. ORC's executor maps fresh pages read-write, copies, applies relocations against the call table and the data table,
+   then maps them read-execute. Windows uses `VirtualProtect`;
+   `aarch64` flushes the instruction cache and `riscv64` runs `fence.i` on every hart that may run the code.
+5. Once every running thread has reached `hot.safe_point()`, the main loop between frames and each worker between
+   jobs, the agent swaps every pending slot with release stores, all patches of one revision at once; pending
+   revisions coalesce, so only the newest is applied. A function value stored in data is a slot index, so it follows
+   the swap, R-019. A changed signature patches the function and every caller in one revision, since a caller's old
+   code calling the new slot passes the old arguments; if the safe point's frame-pointer walk, 6, finds a return
+   address inside a caller's old code, the revision is not applied and `main` reruns with the context kept, R-029,
+   the event naming the caller.
+6. Old code is freed once a frame-pointer walk of every thread at a later safe point finds no return address inside it,
+   R-019. Debug and dev builds keep frame pointers for this.
+7. A changed layout used by live data reruns `main` with the context kept, carrying `context.state` over field by field,
+   R-029: a field is carried only when its type's layout fingerprint, and that of every type it reaches by pointer,
+   slice or `std` container, is unchanged; otherwise its `migrate` hook rebuilds it or the reload fails. Changed
+   constants are patched through the data table; an old revision's constant data stays mapped for the session, since a
+   `String` or `Slice` in `context.state` may still point into it.
+8. A changed `@shader` entry changes the constant its `gpu.spirv` call made, with its translations. The constant is
+   patched as any other, and `std/gpu` hands the new SPIR-V to the program, which recreates the pipeline, R-097.
+
+The executable on disk is rewritten afterwards, off the path to the running program, R-016. The budget is R-016's:
+rebuilt in under 8 ms, ending when the changed function's object, compiled alone as its revision's ORC module, is handed
+to the agent, and pending in the agent under 10 ms from the save's first inotify event; the swap waits for the next safe
+point, and `benches/hot_reload` reports all three. Ahead of time objects stay per file module, R-069; code per function
+exists only on the ORC path. A thread that never reaches a safe point holds the patch pending, and `nya watch` names it
+after one second.
+
+Measured 2026-12-22 in process through the C API (design repo: `notes/2026-12-22-spikes/llvm.md`,
+`experiments/bench-io/REPORT.md` 4): edit to swapped 153 to 166 µs in process and 332 to 388 µs with an out-of-process
+executor, of it compiling one function 121 to 170 µs; LLJIT creation 0.5 ms, 1.5 ms out of process. Save to raw inotify
+event 0.03 to 0.28 ms; a 20 ms debounce window alone would take twice R-016's 10 ms. The call table is the redirection:
+the C API has lazy reexports but cannot repoint a resolved stub, so ORC's own laziness is not used. Measured 2026-12-22
+on three tiny compilers at about 110k lines (design repo: `notes/2026-12-22-tiny-compilers/COMPARE.md`): edit to
+swapped without a watcher 1.4 to 4.5 ms, one function compiled in 0.4 to 1.0 ms, ORC-linked in 80 to 133 µs, swapped
+in under 1 µs; through the watcher 2.8 to 11 ms, quiet windows of 2 to 10 ms taking 70 to 90% of it; a rebuild that
+relinks the executable 16 to 22.5 ms, a relink growing with the objects; compiling a whole program's 6 241 functions
+at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot session start under Compile speed.
+
+- [ ] **R-352** The compiler side of R-018's revisions, whose events and messages LANGUAGE_SPEC.md states: every save
+      that checks starts a numbered revision, and the session keeps the revision running and the revision of the
+      source; each event carries the patched symbols with file and line and the milliseconds taken or waited. A deleted
+      function's slot is pointed at a generated stub that traps with kind `hole`; an old revision's constant data stays
+      mapped for the session; pending revisions coalesce into one patch at the safe point. Crash reports and trace
+      frames under `nya watch` carry the revision, and `nya crash` reads that revision's debug info, which ORC registers
+      per revision. P4: one fixture per rule of R-018 and of this requirement in the simulated session suite.
+- [ ] **R-353** The agent's socket is owner-only: a Unix socket under `out/` with mode 0600, on Windows a named pipe
+      with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
+      connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
+      without it is closed and logged. The same authenticated channel is the program's control socket, so a program has
+      one. The warm database socket of R-351 follows the same rule, and `nya mcp` speaks stdio only. P4, with
+      `nya watch`; the simulated agent link injects a connection without the token.
+
+ORC's TargetMachines, R-069, are reused across compilations. JIT
+objects are registered with GDB and LLDB through the JIT interface once per object, and a revision's patches are one
+object, so registration is one batch per revision, never one per function, since GDB rewalks its whole list per
+registration; `LLVMOrcLLJITEnableDebugSupport` works in and out of process, debug info adding about 50 µs per compile,
+and `perf` gets a jitdump file. `nya debug` is the debugger for JIT builds; Windows debuggers read only PDBs, for which
+no JIT registration exists.
+
+Hot reload is specified per target, R-287: ORC patching on every os but `none` and `web`, that is Linux, Windows and
+Android; on `none` and `wasm64-web` `nya watch` rebuilds and restarts carrying the context, and on `wasm64-web` that
+restart may reinstantiate the module against the page's memory, which is the restart of R-018.
+
+`none` and `wasm64-web` allow no writable-then-executable memory, so there `nya watch` builds ahead of time and, on
+each save, restarts the program through its runner, R-287. At the last `hot.safe_point()` before the restart `std/hot`
+writes `context.state` out through reflection over the runner's channel, QEMU's serial port or the page's WebSocket
+to `nya`, and the new run reads it back field by field, R-029.
+
+## Debugging and debug info
+
+Debugging is reading the program's own description. The compiler already holds every scope, local and type, R-160, so a
+debug build keeps where each local lives, R-162, and the hot reload agent that patches functions also stops them,
+R-163. A breakpoint is one more patch, a probe is a breakpoint that prints the scope and continues, and a trap prints
+the scope by itself, R-164. With every effect at the platform modules, a recorded run replays exactly, so a bug seen
+once is a file that reproduces it, R-165. `nya debug` serves the Debug Adapter Protocol,
+`crates/backend/src/debug_adapter.rs`, sets breakpoints and probes on the running program through the agent and replays
+a recorded run, R-163, R-165. On `none` it speaks to QEMU's gdb stub and on `wasm64-web` to the browser's debugging
+protocol instead, R-287.
+
+- Variable locations come from LLVM's `DIBuilder` in every mode, written as DWARF on Linux and Android, as DWARF
+  in the ELF on `none`, as DWARF in custom sections on `wasm64-web`, and as CodeView in a PDB on Windows, through lld;
+  `release` and `bench` write them to the separate debug file of R-208, R-162.
+- `meta.locals()` at run time is built from the same location tables, without allocating, R-161.
+- Hot reloaded functions are announced through the GDB JIT interface, one object per patch revision, and a jitdump
+  file, R-259, so `perf`, gdb and lldb name patched code; each patch emits its function's DWARF and registers it
+  there. Every function ORC links on Windows registers its unwind table through `RtlAddFunctionTable`, so the stack
+  trace of R-242 walks through patched frames. On Windows `nya debug`, R-163, is the debugger for patched code; the RAD
+  Debugger and Visual Studio, which
+  do not read the GDB JIT interface, see the executable on disk only.
+- A trap of any `meta.TrapKind` reaches the crash handler with the stack trace of R-242, R-121; a debug or dev build
+  prints each frame's locals by reading the capture of R-208 against the location tables, R-164, and every build
+  renders them out of process in the viewer and `nya crash`.
+- Expanded code maps back through the span origin table, R-273: prelude glue collapses to the line of its use, so a
+  step never enters `std/core`, operand code keeps the user's lines, and a user macro is an inlined frame through
+  `DILocation.inlinedAt`. `@debug_info(.collapse)` or `@debug_info(.inline)` on a declaration picks.
+
+## LSP and the tool surface
+
+`nya lsp` keeps the `Database` on the main thread, which alone applies edits. Requests run as jobs on database clones.
+An edit bumps the revision, and running queries unwind with `salsa::Cancelled`, which the request turns into a
+`ContentModified` error. `$/cancelRequest` cancels one request through its clone's `cancellation_token()`, found in the
+server's own map from `RequestId` to token, since `lsp-server` tracks no cancellation. Measured 2026-12-22 through
+`Connection::memory()`: a hover round trip 12.7 µs median, `ContentModified` 0.01 to 0.15 ms after an edit,
+`RequestCanceled` 0.10 to 0.14 ms after a cancel (design repo: `notes/2026-12-22-spikes/tooling.md`). Every request runs
+under `catch_unwind` and reports through the crash funnel instead of dying.
+
+Diagnostics for open files run at priority zero, the rest of the program at priority one. Compile time code runs with
+the same budgets as in a build, so a runaway constant is a diagnostic, never a hung editor, and `Builder` requests are
+never carried out, R-081. Tests drive the server through `lsp_server::Connection::memory()`, in process, with no stdio.
+
+`catch_unwind` does not catch a signal, so native macros, R-274, never run in the server's process: one child, `nya`
+started as a macro host, runs them over a pipe and is restarted after a crash, which becomes a diagnostic at the use,
+R-081. The server never clones or fetches; a repository missing under `vendor/` is a diagnostic offering `nya build`.
+Completion and hover answer at a p99 under 50 ms, and the open file's diagnostics arrive at a p99 under 50 ms after a
+body edit and under 200 ms after a summary change, on the 1M-line corpus, R-312; three tiny compilers took 0.1 to 0.9 ms
+for a body edit at 110k lines. A generated test replays a seeded edit sequence into the server and compares its
+diagnostics and the checked type of every declaration with what `nya check` computes from the same files, from P2. User
+operators are highlighted by semantic tokens, never by the tree-sitter grammar, R-007.
+
+The formatter and the server read the tree as written, never an expansion, R-004, R-272; a hover shows the expansion
+of the form under the cursor, and `nya query expand -at <file:line:column>` prints it. Completion inside a macro
+operand, `timed("x", { player. })`, expands the call once speculatively with a placeholder identifier at the cursor and
+completes from the expansion's scopes, at most one expansion per request, cancelled with it, R-255.
+
+Compile time code in the server polls salsa's cancellation every 4096 steps, interpreted or native, and a cancelled
+result is never memoized, R-081. The server checks one active target, the host's or the project settings', and
+`nya check +all_targets` covers the rest.
+
+The commands are R-001's, in the table under One executable; `-compiler_trace <file>` writes the trace of Tracing,
+below.
+
+`crates/cli/src/queries.rs` declares each query once: its name, its arguments, the salsa queries it reads and the JSON
+shape of its answer. The `nya query` subcommands, `nya eval`, text `nya doc`, the MCP tools of `nya mcp` and the
+server's custom requests are generated from that one table, so a query added there exists in all of them.
+
+- [ ] **R-351** `nya query`, `nya eval`, `nya doc` and `nya mcp` answer from the same salsa queries the language server
+      uses, generated from one table in `crates/cli`. `nya lsp` and `nya watch` publish their database on a socket under
+      `out/database/`, owner-only as R-353 states; `nya query`, `nya check`, `nya test` and `nya mcp` attach to it when
+      it exists and run cold otherwise, saying which in their summary. Attached, a query answers under 50 ms at p99 and
+      `nya check` reports a one-file body edit's diagnostics under 200 ms from the command's start, on the 1M-line
+      corpus, R-312's numbers; cold, `nya check` reports its time against the frontend budget of R-014.
+      `nya test +affected` runs the tests whose call graph reaches a function or constant whose R-017 hash changed since
+      the last run in this `out/`. `nya eval` runs under the build's budgets and carries out no request, R-081. P2 for
+      `type`, `definition`, `references` and `symbols`; P5 for the attached `nya check`; P7 for `+affected`, with
+      `nya test`.
+
+## The compiler held to the language's principles
+
+The compiler is tested the way nya programs are: deterministic simulation and fuzzing are its main tests, unit and
+golden tests stand beside them, and every failure is a seed that replays exactly.
+
+### Deterministic simulation with seeds and faults
+
+Every source of nondeterminism enters through one trait of `crates/harness`, in `sim.rs`, or `jobs.rs` for threads, and
+`clippy.toml` forbids the direct call anywhere else. Its lists: `disallowed-methods` `std::fs::read`,
+`std::fs::read_to_string`, `std::fs::write`, `std::fs::read_dir`, `std::fs::metadata`, `std::fs::symlink_metadata`,
+`std::fs::create_dir`, `std::fs::create_dir_all`, `std::fs::remove_file`, `std::fs::remove_dir`,
+`std::fs::remove_dir_all`, `std::fs::rename`, `std::fs::copy`, `std::fs::canonicalize`, `std::fs::read_link`,
+`std::fs::hard_link`, `std::fs::set_permissions` and `std::fs::exists`, `std::time::Instant::now`,
+`std::time::Instant::elapsed`, `std::time::SystemTime::now`, `std::time::SystemTime::elapsed`, `std::thread::spawn`,
+`std::thread::Builder::spawn`, `std::thread::scope`, `std::thread::sleep`, `std::process::Command::new`,
+`std::env::var`, `std::env::vars`, `std::env::args`, `std::env::current_exe`, `std::env::current_dir`,
+`std::env::temp_dir`, the last three behind `Environment`, `std::io::stdout`, `std::io::stderr`, `memmap2::Mmap::map`
+and `notify::recommended_watcher`; `disallowed-types` `std::fs::File`, `std::fs::OpenOptions`, `std::fs::DirBuilder`,
+`std::collections::HashMap` and `std::collections::HashSet` with their `RandomState`, so `FxHashMap` passes;
+`disallowed-macros` `println`, `eprintln`, `print`, `eprint` and `dbg`. Clippy matches no glob, so each path is listed,
+and week 1 plants a call of each entry to test the list. `clippy::iter_over_hash_type` is denied in `[workspace.lints]`,
+so no output depends on a hash map's order. Exempt are `sim.rs`, `jobs.rs` and `log.rs` of `crates/harness`, each by one
+file-level `#![allow]`, `xtask/`, by its own `xtask/clippy.toml` without the lists, and each `build.rs`, by the same
+`#![allow]`; `cargo xtask structure` fails such an `#![allow]` anywhere else: everything else that touches files, tests,
+benches, the crash funnel, the trace and log writers and the fuzz mutator and reducer included, goes through
+`harness::sim::RealFileSystem`, so the list has no other exemption. `getrandom` is used only in `sim.rs`.
+
+| source           | trait                    | real implementation         | simulated implementation                      |
+| :--------------- | :----------------------- | :-------------------------- | :-------------------------------------------- |
+| files            | `FileSystem`             | `std::fs`, `notify` watcher debounced 1 ms, polling fallback; `map_read_only(path)` for `out/cache/`, `memmap2` | in-memory `BTreeMap`, seeded latency; `map_read_only` returns the stored bytes |
+| time             | `Clock`                  | `Instant`                   | virtual nanoseconds advanced by the scheduler |
+| threads          | `Executor`               | `ThreadExecutor`            | `SimulatedExecutor`, seeded ready queue       |
+| editor           | `lsp_server::Connection` | stdio                       | a seeded script of edits and requests         |
+| hot reload agent | `AgentLink`              | local socket, TCP over adb  | an in-memory model of the program             |
+| debugger client  | the DAP connection       | stdio                       | a seeded script of DAP requests               |
+| memory           | `Budget`                 | counted arena bytes         | counted, with a seeded ceiling                |
+| network, git     | `GitRemote`              | `gix` over `rustls`, R-286  | seeded in-memory repositories, tags, commits  |
+| processes        | `Processes`              | `std::process::Command`     | scripted exits, output and spawn failures by seed |
+| environment      | `Environment`            | `std::env` and the host's thread count | a fixed map and a fixed thread count from the scenario |
+| local sockets    | `LocalSocket`            | Unix socket, named pipe, TCP | in-memory pairs; R-351's database, R-353's agent |
+| terminal         | `Console`                | stdout, stderr              | captured buffers compared by the test         |
+| entropy          | `Entropy`                | `getrandom` of the OS       | drawn from the seed                           |
+
+Faults are injected at probe points: every query entry and exit, every file read, every job start.
+
+| fault                 | injected as                     | expected outcome                                |
+| :-------------------- | :------------------------------ | :---------------------------------------------- |
+| slow read             | virtual delay of 0 to 500 ms    | same output, later                              |
+| failing read          | `EIO` or a short read           | one diagnostic per path with the OS error, R-380, no crash |
+| cancelled LSP request | a cancel at a seeded probe      | `ContentModified`; the next answer equals fresh |
+| edit racing a build   | a `FileSystem` write mid-build  | output equals a fresh build of one revision     |
+| worker crash          | a panic in a seeded job         | an internal error diagnostic; other jobs finish |
+| out of memory         | the `Budget` ceiling hit        | a budget diagnostic with the call stack         |
+| agent loss            | socket closed mid-patch         | program keeps old code, `nya watch` reconnects  |
+| unreachable host      | `GitRemote` refuses to connect  | a diagnostic at the import naming the host      |
+| missing tag or commit | the remote lacks the `@`'s name | a diagnostic at the import naming the `@`       |
+| partial clone         | a fetch cut at a seeded byte    | no half clone kept; the next load clones again  |
+| moved tag             | the remote moves a tag's commit | the next build fails naming both, never changes |
+| hostile tree          | a hook, symlink or CR path      | checkout refused with a diagnostic, nothing run |
+| corrupt cache file    | a flipped byte in a mapped `out/cache/` file | an xxh3 mismatch, a rebuild, output equal to a cold build |
+| macro host death      | the host process killed at a seeded step | a diagnostic at the use, the host restarted, R-081 |
+| failed spawn          | `Processes` refuses `cc`, a runner or the executor | a diagnostic naming the tool, Failure modes 22 |
+
+A failure prints its seed. `nya-sim -replay <seed>` reruns it exactly, and the trace from the virtual clock is
+deterministic too, so two traces diff. A seeded test reads `NYA_SEED=<n>`, else the seeds `NYA_CI` picks from its
+budgets, Development, and prints `NYA_SEED=<n> cargo test --test <t> <name>` on failure. The `nya` binary takes the
+hidden flag `-compiler_seed <n>`, which runs the command on the `SimulatedExecutor` from seed `n` and seeds the fault
+points from `n`. Without it, a real platform runs on the `ThreadExecutor` and a simulated one on the `SimulatedExecutor`
+from the platform's own seed. `-compiler_threads <n>` sets the `ThreadExecutor`'s worker count, the host's thread count
+read through `Environment` by default and 1 running every job on the calling thread, and `-compiler_fault <probe>`
+panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence of edits, opens and
+requests, check every incremental answer against what a fresh database computes from the same files.
+
+Our own concurrency code, the executor, the reorder buffer and the request queue, uses a `sync` facade. Under
+`--cfg shuttle` it maps to the `shuttle` crate, which explores real thread interleavings by seed. The pool's deques are
+then `Mutex<VecDeque>` on the facade, since shuttle sees only its own primitives; the worker loop and the pending
+counter are the same code, so shuttle checks the pool's protocol and never the deque. `crossbeam-deque` is trusted, its
+own loom tests the reference. Executor tests run stub jobs. Salsa's `shuttle` feature routes salsa's own locks through
+the same scheduler, so readers on clones run real queries under it from P2. A writer cancelling readers is the honest
+limit: `Cancelled` unwinds while a salsa lock is held, shuttle's mutex poisons and salsa's shim panics, 1 of 3 runs of
+300 schedules. Until salsa takes the one-line fix ignoring poison, sent upstream, that case is covered by output hashes
+across thread counts. A failure prints its `check_random_with_seed` seed and persists its schedule through
+`FailurePersistence::File`; PCT runs through `PctScheduler::new_from_seed`, so both replay. Shuttle installs its panic
+hook once per process with the first run's `Config`, so `nya-sim` sets it at start. Measured 2026-12-22: 13 µs per
+schedule, a planted early-done bug found after 29 random schedules (design repo: `notes/2026-12-22-spikes/tooling.md`,
+`notes/2026-12-22-spikes/salsa.md`).
+
+### Live invariants
+
+Live invariants run after every simulated step:
+
+- The incremental answer equals a fresh database built from the same files: diagnostics, hover types, IR hashes,
+  constant values.
+- A body edit executes no query outside that body's instance and its file's `file_summary` and `declaration_syntax`,
+  counted per query kind: `body_check` and `function_code` once each, `declaration_signature` never, R-381.
+- Messages leave the reorder buffer in canonical order, R-260.
+- Every request is answered once; no job outlives its revision.
+- The executable hash is equal across seeds and thread counts.
+
+In production builds the same `invariant!` macro logs and recovers on paths the language server reaches,
+rust-analyzer's `never!`, and panics in `cargo test`.
+
+### Tracing
+
+`crates/harness/src/trace.rs` records spans into per-thread ring buffers of 32-byte events: timestamp, name id, argument
+and kind. Every query, job, phase and top-level evaluation is a span. The probe macro that injects faults also opens the
+span, so instrumentation costs one call site. `-compiler_trace out/trace.json` writes the Chrome trace format, which
+Perfetto loads, and query execution counts come from the same events. The probe is the first statement of each tracked
+function's body in `database.rs`, so a memo hit records nothing and the counters of R-381 count executions.
+
+No `tracing` crate is used. Its per-span field handling costs more than the queries it would measure, and the virtual
+clock must plug in. The build loop's messages and the trace share stable keys, so a trace event names the message it
+produced.
+
+`crates/harness/src/log.rs` is the one logger: leveled, structured events in the same per-thread rings, never a
+`println!` or `eprintln!` outside it, which clippy forbids. `-compiler_log <level>` or
+`NYA_COMPILER_LOG` sets the level, log events replay under the seed as trace events do, and the crash funnel writes the
+last ones into the crash file. Counters, items processed, cache hits, bytes and arena peak, are events too, exported
+in the trace and by `nya query compiler-stats`. A log event is a level, a `NameId` of its static message and two `u64`
+arguments; text beyond that, a path or an OS error, goes to a per-thread byte ring the event points into, both
+replaying under the seed. The crash file decodes both through the name table.
+
+- [ ] **R-378** From the first commit, every stage and crate ships with all of these, and a checklist test over
+      `crates/` fails CI for a stage lacking one: its data-oriented layout, flat arrays, `u32` ids and no per-node
+      heap box, its structures' sizes held by `const` asserts; a `divan` bench and a `gungraun` instruction-count gate
+      with its budget in `benches/budgets.toml`; unit, property and simulation tests (a simulation test runs the stage
+      over the simulated `FileSystem` and `SimulatedExecutor` and asserts one output under seeded schedules and faults)
+      and a fuzz target; trace spans at its entry points through the harness probe macro; its log events through the
+      harness logger; its counters; and a view of its data through `-compiler_dump <stage>` from week 1, in the forms
+      of R-336, one `dump` event per item under `-format json`, and `nya query` from P2. A stage is a `[stage.<name>]`
+      row of `benches/budgets.toml` naming its source files, bench, gate, tests, fuzz target, probes, log events,
+      counters and dump, and the checklist test checks that each named item exists, runs the row's bench input once
+      with tracing on, finds every named probe, log event and counter in the trace and the dump's output non-empty, and
+      finds a `const` size assert in each source file that declares a stored array element type. A row may be
+      `infrastructure = true`, naming its sources, a bench and its tests; the harness, the driver and the generator are
+      such rows. Every source file under `crates/` belongs to at least one row, `syntax.rs` to `lex` and `parse`, or the
+      checklist fails; a crate root holding no item but `//!` and module lines belongs to no row, and a crate with no
+      row holds no code. P0: the checklist test passes over every crate, the harness, the driver and the generator as
+      infrastructure rows and each stage hello reaches as a stage row.
+
+### Benchmarks and budgets
+
+Stage timings come from the trace spans, summed per stage over the generated corpus at 100 000 lines, one million and
+ten million. The corpus is generated by `nya` from `crates/fuzz/src/generate.rs` through a hidden `nya develop corpus
+-lines N -seed S`, its statement mix fitted to the ported files from P1b, and committed as a generator, never as output.
+`cargo bench` runs `divan` micro benchmarks per stage; CI gates on instruction counts from `gungraun`, formerly
+`iai-callgrind`, because they do not drift with machine load. Each needs its own `main`, so a stage's benches sit in two
+files, `benches/<name>.rs` with `divan`, reporting time and lines per second, and `benches/<name>_ir.rs` with
+`gungraun`, the instruction-count gate; a `[stage]` row's `bench` names the function of `benches/inputs.rs` that both
+call, `compile_frontend::lex` naming `inputs::lex`, and the checklist calls it once with tracing on; a row added in
+weeks 1 to 4 names `compile_frontend::<row>`, its input `inputs::<row>`, hello's sources for `load`, `check` and
+`codegen`. `cargo xtask bench
+--check` runs gungraun with `--save-summary=json`, reads each bench's `Ir` and fails a stage above its `budgets.toml`
+`instructions` by more than 10%; `--callgrind-limits` is not the gate. Every gungraun gate runs its stage on a
+one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `./ci nightly` on the reference machine,
+never a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from
+the lock file into `target/` and sets `GUNGRAUN_RUNNER`, so neither CI nor a developer installs it. Wall time is
+measured on the reference machine of Development and reported beside the counts, never gated per change. Measured
+2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up to 145% (design
+repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark reports
+interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
+regression past 10 percent fails the change.
+
+A stage's first budget, until its own first count replaces it, is a prototype's count per line,
+times its gate input's lines, plus 10%, measured 2026-12-22 by `gungraun` 0.20.1 on a generated 1 240-line input (design
+repo: `experiments/mini-d/`). A count more than 10% below its budget lowers the budget to the count plus 10% in the
+same change, a ratchet that needs no decision, and only a rise needs one.
+
+| gate             | instructions | per line |
+| :--------------- | -----------: | -------: |
+| parse            |    3 679 866 |    2 968 |
+| expand and check |   31 913 290 |   25 737 |
+| interpret `main` |    9 946 131 |          |
+| bytecode compile |    1 025 269 |      827 |
+| lower            |    1 029 074 |      830 |
+| emit `-O0`       |  145 624 194 |  117 439 |
+| build and link   |  167 695 000 |  135 238 |
+
+### Fuzzing
+
+| target, `fuzz/fuzz_targets/` | input                         | property                                     |
+| :--------------------------- | :---------------------------- | :------------------------------------------- |
+| `lex`                        | bytes                         | no panic; the tokens' texts give the input   |
+| `parse`                      | bytes                         | no panic; printing the tree gives the input  |
+| `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
+| `check`                      | `arbitrary` program structure | a diagnostic or success, never panic or hang; from week 4 a success is also lowered, and LLVM's verifier accepts every module |
+| `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
+| `serialize_constant`         | graphs with cycles, interior pointers, padding, every scalar | read-only data round trips, byte-equal across 1 and 8 threads |
+| `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |
+| `memo_identity`              | generated program             | memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics, R-071 |
+| `language_item` | generated types and literals | each `mirror` of Language items equals its oracle: the hand-written one from the phase the native lands, the interpreted `std` body from P5, R-401 |
+| `overload`                   | generated overload sets       | the brute-force resolver's answer, a unique fit or an error naming candidates, R-346 |
+| `build_loop`                 | generated program, job orders | message order equals canonical order         |
+| `incremental`                | program plus edit script      | incremental equals fresh                     |
+| `fold`                       | chains over random group graphs | equals precedence climbing over the graph  |
+| `hygiene`                    | templates and callers         | alpha-equivalent under renames in the caller |
+| `macro_native`               | generated macros, compile time functions, inputs, helper edits | native result equals the interpreter's |
+| `cross_target`               | generated terminating program | equal output on every target that runs it    |
+| `shader`                     | generated `@shader` entries   | `spirv-val` passes; GPU run equals CPU run as R-090 states |
+| `cache_load`                 | mutated `out/cache/` files    | rejected or loaded, never a panic or an out-of-bounds read |
+| `command_line`               | argument vectors              | a parse or a usage error with exit 2, never a panic, R-178, R-337 |
+
+Each fuzz target is a function over bytes in `crates/fuzz/src/targets.rs`; `cargo test` on the stable toolchain runs it
+over a seeded generator and mutator for a fixed count, which the R-378 checklist runs, and `fuzz/fuzz_targets/<name>.rs`
+wraps the same function for `cargo fuzz`. A wrapper is added in the change that gives its target a body, never over an
+open gate stub, and `cargo xtask fuzz-smoke` runs every wrapper under `fuzz/fuzz_targets/`. `cargo-fuzz` drives them
+with libFuzzer, from `fuzz/`, the package `nya-fuzz` outside the workspace, which depends on `crates/fuzz` by path, its
+bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` and `#[cfg(feature = "tree_sitter")]`,
+each such binary's `required-features` naming them, so a target that reaches no backend builds without LLVM: measured
+2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `./ci` runs `cargo xtask fuzz-smoke`,
+every wrapper at once, one core each, 30 s of wall in all,
+counted as one heavy process, and `./ci nightly` adds an hour of the same run, so none bitrots, the fate of
+rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s. Fuzzing uses the
+pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an
+explicit `--target` that keeps them out of build scripts; everything else builds on stable 1.100.1,
+`rust-toolchain.toml`'s channel, edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped
+pieces, so most inputs reach deep parser states. Measured 2026-12-22: three absent-child bugs found within seconds, then
+35k executions/s without ASan, 13k with it.
+
+A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
+phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and
+must agree on output and traps: differential testing of the executors, judged from P10 by the interpreter's reference
+mode, R-349. A reducer shrinks the generator's choice sequence, then the tree, and writes the smallest failing case to
+`tests/regressions/` with its seed as a golden test. The interpreter and the lowering are written as separate agent
+tasks whose brief is the requirement text, never the other implementation, so one misreading does not give two
+executors that agree on it.
+
+- [ ] **R-346** Every executor reads the same `CheckedBody`, so the checker is the blind spot of every differential
+      above, and it gets oracles that never read it, each kept permanently. The program generator carries its own typed
+      model, `crates/fuzz/src/model.rs`: it knows each generated expression's type and computes the expected output and
+      trap by evaluating its own tree, extended in each phase to what the generator generates. The model is written
+      apart from the interpreter, so each checks the other, and it keeps a typed value model, picking operands that stay
+      in range and planting traps at a set rate, so a program runs to its end rather than trapping at its first
+      unwrapped add: generators without one trapped in 56% to 98% of programs. For P1a's scalar, struct and loop subset
+      it also emits a C twin that clang builds, the machine's 23.1.7 under the version rule until P3 and `nya`'s own
+      from P3, so from week 5, P1a's first week, a generated program has two oracles outside the checker; P1a's gate
+      runs 10k seeds of `first_light`-shaped programs through both. The brute-force overload resolver of P2 stays the
+      `overload` target's oracle in CI, not only a gate. Beside them stand the hand-written expected output of every
+      example, the tree-sitter grammar for the parser, R-007, and the C nyangine per seed, R-191. A new semantic rule
+      without an independent oracle names that in its requirement. There is no second checker.
+
+### The test suite
+
+`cargo test` builds and runs every example and compares its output; formats every file and checks nothing changes;
+checks that parse, format, parse gives the same tree and that `nya format` is idempotent; and parses every file with the
+tree-sitter grammar, `./ci` having checked the pinned CLI first. Every diagnostic code has a golden test, R-145. From P8
+on every example builds for every target and runs through each runner the CI host has, R-012, R-287. From P10 on every
+shader in the examples runs on the CPU against expected output, R-095. From P7 on `nya test` runs the language's own
+test suite written in nya. Each property and simulation runs in `cargo test`, and so in `./ci`, with a fixed seed
+budget, and in `./ci nightly` with a larger one.
+
+### The crash funnel
+
+One panic hook, installed in `main`, and `catch_unwind` around every job and request lead to
+`crates/harness/src/crash.rs`. It writes `out/crash/compiler/<hash>.json`: compiler version, command, seed, the
+per-thread query stack the probe macro keeps, input file hashes and the last 4096 trace events. The user sees one
+internal error diagnostic with the replay command. Signals from LLVM or lld are caught by a handler on an alternate
+stack in `crates/nya_native`, which writes the same report.
+
+### Data-oriented layout
+
+- Every per-file and per-function structure is a few parallel arrays indexed by `u32`, never a tree of boxes: tokens,
+  nodes, checked types, IR instructions.
+- Ids are `u32` and interned; strings appear once, in the interner.
+- Per-node lists are flat item arrays with a start per node, never `Vec<Vec<_>>` or a small-vector type; scratch
+  lists reuse one per-thread `Vec`. There is no `smallvec` or `arrayvec` dependency. Measured 2026-12-22 over 1M nodes:
+  4 times fewer instructions and a quarter of the memory of `Vec<Vec<u32>>`, 30% fewer instructions than
+  `SmallVec<[u32; 4]>`, which is 24 bytes even empty (design repo: `experiments/bench-data/REPORT.md` 6).
+- Scratch memory is a per-thread stack of bump arenas, one per query nesting depth, Interned ids and arenas; nothing
+  frees per node.
+- One instance's check and lowering run in one job, so its arrays stay in that core's cache.
+- Cached results below the file are position-free, so caches survive inserted lines, R-381.
+- Memory budgets per structure are asserted in benchmarks and in the simulated session suite, below.
+
+## Speed and memory budgets
+
+The spec budgets are the table under Compile speed, in Toolchain and build. Its frontend and warm rows are fixed budgets
+and its cold debug row a 3 s target with a 6 s gate, R-014; the rest are targets. The stage and memory budgets below are
+targets from P0 and gates from P4, where the speed phase's measurements on the corpus confirm or raise them by dated
+decisions. R-085's instance counts are reported from that phase on. Measured 2026-12-22 on a generated corpus with
+generics (design repo: `experiments/mini-d/`): 100k lines made 6 535 instances, 444 of generic declarations, and
+instantiated `std/core` 9 times in all, since instances intern by declaration and arguments; 830 122 IR instructions,
+765 041 bytecode operations, 7.6 MB of `-O0` objects and a 5.9 MB executable. 1M lines made 65 620 instances, 8.2 M IR
+instructions, 76 MB of objects and a 59 MB executable.
+
+Stage budgets, from which the cold debug build lands between 3 and 6 s for a million lines on 8 cores, R-014's 3 s
+target as the best case and inside its 6 s gate, the price of LLVM as the only CPU backend. Comparable compilers spend
+90 to 98 percent of a debug build in LLVM and the link, so the codegen and link rows decide it:
+
+| stage                         | per core               | 100k lines, 1 core | 100k lines, 8 cores | grounding                                        |
+| :---------------------------- | :--------------------- | :----------------- | :------------------ | :----------------------------------------------- |
+| read and hash                 | 2 GB/s                 | 2 ms               | 1 ms                | measured warm 3.8 GB/s per core, cold 1.7 GB/s on 16 threads |
+| lex and parse                 | 5M lines/s             | 20 ms              | 3 ms                | Odin parses 80 727 lines in 13 ms; measured 3.5 to 4.5M lines/s at 46 bytes per line, lexing alone 7.1 to 9.5M |
+| summary and names             | 5M lines/s             | 20 ms              | 3 ms                | syntax only, no types; name interning measured at 366 instructions per line, about 40% of parsing; three tiny compilers 4.7 to 5.2M; the corpus states its import density, one had 174k names in 10.5k import lines |
+| fold, syntax only             | 10M lines/s            | 10 ms              | 2 ms                | counts in R-014's frontend row; measured 25 to 37M lines/s |
+| signatures                    | 4M lines/s             | 25 ms              | 4 ms                | frontend total over 1M lines/s, R-014; measured 12.5 to 58M without generics, `requires` or defaults, rechecked at P2 |
+| body check                    | 1.5M lines/s           | 67 ms              | 10 ms               | Odin checks 80 727 lines in 66 ms; a prototype with generics and `std` templates measured 690k to 728k lines/s, expansion included |
+| template expansion            | inside body check      | measured           | measured            | a target set at P2                               |
+| IR lowering                   | 2M lines/s             | 50 ms              | 7 ms                | one linear pass; measured 12.5M lines/s on toy IR, 1.2 to 3.8M on three real lowerings, 1.5 to 1.6M with monomorphisation; about 1% of debug CPU |
+| LLVM `-O0` debug codegen      | 100k lines/s, gated as LLVM instructions per source line, about 5 | 1000 ms | 140 ms | FastISel; measured 154k lines/s with DWARF at 4.9 LLVM instructions per line, 1.16 µs per instruction; 105k to 174k without DWARF, the slowest at 5 IR instructions per line |
+| lld link, debug, with DWARF   | measured MB/s, serial  | measured           | measured            | measured about 60 µs per 1k lines, 100 objects in 6 ms; `--threads=4` gains nothing at this size |
+| LLVM release                  | from measurement       | measured           | measured            | Odin: LLVM is "the slowest part"                 |
+| salsa revalidation, body edit | under 3 ms at 1M lines, over the edited files' declaration queries and their dependants; whole-program diagnostics through one root per file over its functions' `function_code` hashes, off the edit path | 3 ms | 3 ms | measured 0.21 to 0.26 ms at 100k declarations on the edit path; every file's diagnostics 1.3 to 1.95 ms at 110k lines, 12 to 19 ms projected at 1M; rust-analyzer 300 ms before durability |
+| body edit, rebuilt            | under 8 ms, any size, to the ORC hand-off | 8 ms | 8 ms             | R-016; measured 1.4 to 4.5 ms at 110k on ORC, 16 to 22.5 ms with a relink; Zig 37 to 70 ms |
+| save to pending in agent      | under 10 ms from the first inotify event, any size | 10 ms | 10 ms     | R-016, `benches/hot_reload`; 1.3 ms of it the debounce; windows of 2 to 10 ms took 70 to 90% of it |
+| body edit, executable rewritten | under 60 ms at 1M lines, off the hot path | 16 ms at 165k lines | measured | R-016's "afterwards"; measured 16 to 22.5 ms at 110k |
+| one-file `nya check`, first diagnostic | under 2 ms CPU | 2 ms           | 2 ms                | measured 0.86 ms without LLVM, static LLVM's constructors about 1 ms |
+| `nya format`, one file        | 10k lines in under 10 ms CPU; the server's formatting request p99 under 50 ms | 10 ms | 10 ms | syntax and the precedence table only, R-004; a target from P1a, measured by `benches/compile_frontend` |
+
+Memory budgets at one million lines. P0 measures the breakdown per row on the corpus, salsa bookkeeping its own row,
+and P4 sets the peak from it:
+
+| what                          | budget | how it stays there                               |
+| :---------------------------- | :----- | :----------------------------------------------- |
+| source text                   | 40 MB  | one copy, a salsa input                          |
+| tokens and nodes              | 150 MB | 5 bytes per token, 13 per node without a span, a `last_token` array adding 4, which the budget counts, about 5 per node in `extra`, no per-node heap; one copy: `declaration_syntax` copies nodes out and the file's node array is not kept past the copy; measured 190 MB used, 250 MB held at 46 bytes per line, over budget, decided at P4; a prototype with generics held 188 bytes per line in file trees and 300 in position-free copies |
+| salsa bookkeeping             | measured | its own row from P0, memos and dependency edges by `memory_usage` |
+| summaries, tables, signatures | 40 MB  | no positions, no bodies                          |
+| checked bodies                | 120 MB | parallel `TypeId` arrays, the expansion's added nodes only, Incremental model and queries; measured 431 MB with a full expanded copy |
+| expansions and origins        | 60 MB  | interned per use, origins as parallel arrays     |
+| IR                            | in flight only | lowered inside `function_code` and the module job, dropped after hashing and codegen |
+| type pool, interned kinds     | listed | immortal per session, count and bytes, R-003     |
+| one compile time evaluation   | 1 GB   | its budget, R-080, an error with the call stack  |
+| machine code in flight        | 100 MB | written to `out/cache/` and dropped              |
+| cold build peak               | 3 GB   | a target until P4 sets it from P0's breakdown, asserted in `benches/compile_cold`, under `mimalloc`, which holds 30 to 55% above the structures' own size on array-heavy phases; a prototype with generics, expansions and `std` but no DWARF peaked at 2.2 GB at 1M lines, 1.9 GB before emission, 1 303 accounted bytes per line, about 1.7 GB expected with one copy per declaration |
+| language server steady state  | 1.2 GB | asserted in the simulated session suite          |
+
+### Line budgets
+
+The compiler stays small by rule: each component has a line budget, counted by `cargo xtask lines` as `tokei` counts
+code: no comment, doc comment or blank line, no `#[cfg(test)]` item, nothing under `tests/`, `benches/`, `fuzz/`,
+`xtask/`, `std/`, `editor/tree-sitter-nya/`, `editor/nvim/test/` or the `ci` script; Rust and C++ under `crates/`, a crate's
+`build.rs` in the first row listing a path of its crate, and Lua and query files under `editor/nvim/` count. The
+budgets are kept in `benches/budgets.toml` beside the speed budgets, one `[component.<name>]` per row below with the
+row's paths as its map from source path to component. A change that pushes a component past its budget fails CI until a
+dated decision raises it. The v1 budgets, for a Rust compiler over LLVM and its own SPIR-V writer, are the review's
+table scaled to 100k lines, less the 2.5k the type checker no longer spends on move, destroy and alias checks, plus the
+rows for the LLVM facade and `nya bind` added 2026-12-20, which raised the total to 100.5k. Moving control flow, arrays
+and slices into `std` and adding expansion raise it to 102.5k, and moving every target, shaders, bare metal and the
+debugger into v1 raises it to 110.5k. Writing the five research notes of 2026-12-20 into the spec raises it to 130k, the
+generator's typed model of 2026-12-22, R-346, to 131.5k, and its re-derivation of 2026-12-22, which added the formatter,
+Neovim and path map rows, to 143.5k and 1k. Each raise is a dated decision in Decisions.
+
+Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
+set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
+`notes/2026-12-22-final-review/engineering.md`). mini-d's 9.3k cover roughly a quarter of the harness, a fifth of the
+syntax, 8% of the checker and 7% of the interpreter, the expected shape, infrastructure front-loaded. A row marked
+unmeasured is reset at its first measurement, P3's spikes or P10.
+
+| component | paths | lines | basis |
+| :-- | :-- | --: | :-- |
+| CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,main,commands,queries}.rs`, `crates/cli/src/bin/**` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
+| harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
+| lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
+| formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
+| scopes, modules, packages, `.ni` | `crates/frontend/src/{loader,checkout,summary,interface}.rs` | 6k | measured 0.06 to 0.36k without packages; summaries and scope tables 1.5k, the loader fixpoint and import graph 1k, fetch, repository keys, R-291 and `nya update` 1.2k, the checkout writer about 1k, `.ni` 0.8k, `file.embed` and R-306 0.3k |
+| type checker: guards, places, shapes, variance, the conversion memo, layouts and niches, exact literals, language items with native mirrors | `crates/frontend/src/{check,lang,layout,exact}.rs` | 24k | types-impl's 4.7k cover about 38% of the static semantics, so 12.5k, times 1.4 for diagnostics with candidates and fixes and the `Error` type, 17.5k; plus Maranget 0.8k, layouts and niches 0.6k, the items and mirrors 0.8k, variance and the per-thread memo 0.4k, `#pure` 0.3k, error-set SCCs 0.3k, exact arithmetic 1k: 21.7k to 23.5k, and one margin |
+| overload resolution | `crates/frontend/src/resolve.rs` | 3.5k | two passes, literal classes, postponed literals, return types, reading and writing pairs, defaults in arity, the per-body cache |
+| expansion | `crates/frontend/src/expand.rs` | 5k | measured 391 for copy templates without marks or origins; templates 1.5k, hygiene 1.5k, origins, interning, conflicts and `nya query expand` 0.5k each |
+| compile time interpreter, reflection, macros, message loop | `crates/frontend/src/{interpret,constant,meta,build_loop}.rs` | 16k | a register VM with heap frames, traps, budget and tail measured 1.2k, about 15% of the bytecode scope; bytecode compiler 3k, VM with the Miri memory model 2k, R-349's reference mode 2k, serializer and canonical encoding 1.4k, `meta` primitives and constructed types 2.5k, macros and the host process 0.6k, the loop's reorder buffer, journal, rounds and checkpoints 2k, the interpreter side of tier-up 0.5k: 14k to 14.5k, the slack kept for R-349's unmeasured threaded mode |
+| incremental queries, scheduler, on-disk cache | `crates/frontend/src/{database,schedule,cache}.rs` | 3.5k | measured 0.16 to 0.44k for about 12 queries; v1 declares about 30 with immortal adapters, `cycle_result` with the rotated backtrace, `file_diagnostics`; the project-owned scheduler and its reverse index 0.6k, the raw-array mapped cache 0.8k |
+| diagnostics | `crates/frontend/src/diagnostic.rs` | 3k | measured 0.06 to 0.16k for a renderer; R-140's model, secondary spans, edits, JSON, candidate lists closest first; `nya explain`'s long texts are data files, not code |
+| IR and lowering | `crates/backend/src/{ir,lower}.rs`, `crates/backend/src/ir/**` | 7.5k | measured 0.97 to 1.08k with a verifier over scalars, structs, calls, loops, unions and `tail`, 15 to 20% of v1's |
+| LLVM backend, native macros | `crates/backend/src/{codegen_llvm,macro_native}.rs` | 10.5k | measured 0.45 to 0.76k with ORC, tier-up and an object cache; tier-up sharing the step counter, `linkonce_odr` placement |
+| SPIR-V backend | `crates/backend/src/codegen_spirv.rs` | 5k | unmeasured; reset after P3's compute shader spike |
+| linking, targets, C import, packaging, runners | `crates/backend/src/{link,package,asm,c_import}.rs`, `crates/cli/src/runner.rs` | 12k | unmeasured beyond the lld shim; 1.5k of it the runners of R-287, qemu-user, qemu-system with the serial state channel, Wine, adb, WebDriver BiDi and the WebSocket |
+| `nya bind`, C headers to `.ni` | `crates/backend/src/bind.rs` | 1.5k | unmeasured; reset after P3's SDL3 spike |
+| `nya_native`: LLVM facade, C++ shims, signal handler | `crates/nya_native/**` | 3.5k | measured 0.6 to 0.7k of Rust and up to 101 lines of C for a facade over the slice, ORC and lld; the `SimpleRemoteEPC` and `MemoryAccess` shims, `CodeGenABITypes` and the temporary `OrcTargetProcess` |
+| debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
+| debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
+| hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
+| language server | `crates/lsp/src/**` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
+| `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
+| generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 8k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 19 target bodies 1k; reducer and mutator 0.8k |
+| total, Rust and C++ | | 143.5k | |
+| Neovim plugin, R-402 | `editor/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
+
+R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
+tree-sitter grammar, `./ci`, `xtask`, the checklist test and every other test stand outside the budget; the executor
+side of hot reload, `std/hot`, is nya and counts under `std`.
+
+The total aims at 100k lines; a little past it is fine, and 143.5k of Rust and C++ with 1k for the Neovim plugin is
+accepted. A component past its own budget still fails CI until a dated decision raises that budget.
+
+## Security
+
+Building a program runs its compile time code, which is pure, R-078: it reads source and embedded files and can only
+ask the build for effects. Opening a program in the editor runs the same pure code and never carries out the build's
+requests, R-081, and the message loop's writes and runs stay in its journal there. Compile time code comes from the
+project and its vendored packages, and `build.nl` requests come from the project, as with `build.zig`, `build.rs` and
+`make`. Vendoring by commit is the supply chain pin: the submodule's recorded commit is the truth, so a tag moved
+upstream fails the build instead of changing it, R-286. Fetching runs nothing: a checkout runs no hook, follows no
+nested submodule and refuses escaping symlinks and the paths of git's clone-time bugs, R-292, and the language server
+never fetches, R-081. Platform modules are granted per package and per module, R-132, so a dependency cannot reach
+the network unless the build granted it. `file.embed` stays inside the calling file's repository, R-105, so a
+dependency cannot bake a secret of the machine into what it builds. A vendored package's `build.nl` never runs on its
+own, and its requests to run a process or write outside `out/` need a grant of the root, R-307. No build output is
+ever an input, R-260, so a build cannot rewrite its own source. A user macro of the project runs as native code
+inside the compiler's process, R-274, bound as all compile time code is: pure, R-078, refused what cannot run at
+compile time, R-077; a vendored package's macros run in the interpreter unless granted, since purity is checked on
+nya, not on machine code, and in `nya lsp` native macros run in a child process, R-081. Purity guards determinism and
+the build, not trust: a dependency's run time code is trusted as much as one's own, and runs with whatever the
+program may do. The step and memory budgets stop a runaway evaluation. Nothing is logged beyond
+diagnostics and the local crash report, which holds file hashes, never file contents. `unsafe_code` is forbidden in
+every crate and allowed only in `crates/nya_native`.
+
+The hot reload agent links machine code into the running program, so any process reaching its socket could run code as
+the program: the socket is owner-only and token-checked, R-353, and so is the warm database's, R-351. Text a dependency
+writes reaches the reader, often an agent, as data: every diagnostic carries its `source`, the compiler, `std`, the
+project or the package path of the compile time code that emitted it, a vendored package's message renders with that
+path in front and is capped at 1 KiB, and program and test output is an `output` event, never a diagnostic.
+
+## Failure modes
+
+1. Source does not parse: diagnostics with file, line and column, exit 1, no executable written.
+2. A file lacks its `scope name;` first line: a compile error whose fix inserts `scope <file name>;`, R-238, R-141.
+3. A use fits no overload or several: an error naming every candidate, R-186.
+4. `nya format` meets a file with parse errors: the file is left unchanged and named, exit 1; the tree is lossless, so
+   a comment never stops it.
+5. Compile time code exceeds its step or memory budget: an error with its call stack; the build fails; the language
+   server shows it as a diagnostic and stays responsive.
+6. Compile time code reaches what cannot run there: an error at the call naming the path, R-077.
+7. A message loop handler reports an error: the build fails before the executable is written, R-260.
+8. A file read fails: a diagnostic naming the file, no crash.
+9. An internal panic or a signal in LLVM or lld: one internal error diagnostic, a crash report under
+   `out/crash/compiler/` with the replay command; other jobs finish.
+10. The hot reload agent's socket drops mid-patch: the program keeps its old code and `nya watch` reconnects.
+11. A layout change hits live data under hot reload: `main` reruns with the context kept, printing each field carried
+    over, added or dropped, R-029.
+12. A shader entry reaches a CPU-only construct: an error at the entry naming the path, R-091.
+13. `gpu.dxil` runs where DXC is missing: an error naming DXC, fail closed, other formats unaffected.
+14. A trap at run time, any `meta.TrapKind`: the crash handler runs with the stack trace of R-242, R-121, and no wrong
+    value continues.
+15. A feature parsed but not yet compiled: a diagnostic "not supported yet: P<n>" at its location, naming the phase
+    that brings it, fail closed.
+16. Two imported scopes declare a pattern of one shape: an error at the import naming both, R-270.
+17. Adjacent operators whose groups have no path between them: an error whose fix adds parentheses, R-269.
+18. An expansion, value or type that needs itself: the cycle error of R-198, naming each step.
+19. A git import fails to fetch, the host unreachable, the fetch cut off or offline: a diagnostic at the import naming
+    the host, the repository and the commit, no partial clone kept under `vendor/`, never a partial build, and the
+    next load tries again, R-286.
+20. A git import's `@` names a tag or commit the repository lacks, or names a branch: a diagnostic at the import
+    naming the `@` and the repository, R-286.
+21. Two packages import one repository at different `@`s and the root imports it at none: a compile error naming both
+    import chains, whose fix inserts the root import; with a root import, a warning per disagreeing package, R-291.
+22. A run on another target whose runner is missing, or a pair no runner covers: an error naming the target and the
+    runner it needs; `nya build` still writes the output, R-287.
+23. The build's message loop adds a scope in a round past its `round_limit`, or starts a second round with none
+    stated: an error naming the scopes that round added, R-260.
+24. A git import's `@` and its submodule's recorded commit disagree, a tag moved upstream among them: the build fails
+    naming both commits, and only `nya update` moves the submodule, R-286.
+25. A dependency's tree holds a hook, an escaping symlink, a `..`, carriage return or `.git` path, or two names
+    differing by case, or the repository is SHA-256: the checkout refuses it with a diagnostic naming the path or the
+    format, runs nothing and keeps nothing, R-292.
+26. A fetch is refused for lack of credentials, or the remote is SSH: a diagnostic naming the host and how to set up an
+    HTTPS credential helper; the language server never prompts, R-286, R-081.
+27. `nya lsp` meets a repository missing under `vendor/`: a diagnostic at the import offering `nya build`, no fetch,
+    R-081.
+28. A native macro crashes inside the language server: its host process restarts and the crash is a diagnostic at the
+    macro's use, R-081.
+29. `file.embed` escapes its repository through `..` or a symlink, or reads a file another package owns: a compile
+    error naming the path, R-105.
+30. A vendored package's code asks the build to run a process or write outside `out/` without a root grant: an error
+    naming the package and the request, R-307.
+31. A connection to the hot reload agent's socket or the warm database's presents no token or a wrong one: it is
+    closed and logged, and the program runs on, R-353.
+32. Lowering emits IR the verifier rejects, in the compiler's debug or fuzz build: an internal error naming the
+    function, the opcode and the broken rule, R-347.
+
+### Observability and accessibility
+
+Diagnostics carry spans, each with its byte range, its line and column with their ends, and the text it covers, so a
+cached result's declaration-relative span is resolved once when it is printed. Compile time errors carry the compile
+time call stack. A name, field, variant, overload or import that does not resolve lists every candidate of the right
+kind the scope tables hold, closest first, and each edit is `certain`, which `nya fix` applies, or `suggested`, which
+it never applies, R-141. A run time trap reaches the crash handler with the stack trace, R-121, R-242. A failing
+integration test prints the compiler's stderr and the program's output. The compiler's own trace, crash reports and
+query counts are above.
+
+Diagnostics render through the compiler's own renderer in `crates/frontend/src/diagnostic.rs`, rustc's layout over a
+line index built once per file, a binary search per span, never one that rescans a file per span; 10k diagnostics
+render in under 10 ms, a budget in `benches/budgets.toml`. It needs no adapter from R-140's model, secondary spans in
+any file, edits and JSON spans included. Measured 2026-12-22, 10k diagnostics on 1 000-line files: 5.8 ms, 0.58 µs
+each; codespan-reporting 43 ms, the fallback if the renderer slips; ariadne 71 ms; miette 0.74 s, and 6.9 s on 10k-line
+files, since it rescans from the file's start per span, so it is excluded (design repo:
+`experiments/bench-io/REPORT.md` 5).
+
+There is no UI. Diagnostics carry `file:line:column` and render plain without a terminal, with colour never the only
+signal, so screen readers and editors parse them. JSON output serves every other tool.
+
+## Workflows
+
+- Hello world: write `hello.nl` opening with `scope hello;`, run `nya run hello.nl`. No project file.
+- A project: a directory with `build.nl` and its modules, `nya build`.
+- A cross build: `nya build -target aarch64-windows`, from any host.
+- Running on another target: `nya run -target aarch64-android` installs and starts it through `adb`, R-287.
+- A dependency: write `scope "github.com/someone/engine@v2.1.0"`; the first `nya build`, `run`, `check` or `test`
+  fetches it into `vendor/` as a submodule, and the editor reports it missing until then. To move it, change the `@`
+  and run `nya update github.com/someone/engine`.
+- Mirroring: point git's `url.<base>.insteadOf` at the project's own forge, and every fetch goes there.
+- Watching the build: a `for message in build.messages(builder, game)` loop in `build.nl`, R-260.
+- A shader: write it beside the code that uses it, embed `gpu.spirv(entry)` as a constant, test it on the CPU.
+- A bug: read the trap's printed scope; set a probe on the running program, record the run, replay it.
+- A simulation: grant the core nothing so it is pure, substitute the simulated platform in a `test` build, run seeds.
+- A compiler bug: run the replay command from the internal error, reduce it, commit it under `tests/regressions/`.
+- Editing: point the editor at `nya lsp` and the tree-sitter grammar in `editor/tree-sitter-nya/`.
+
+None are broken; there is no prior version.
+
+## Dependencies
+
+All pinned exactly in `Cargo.toml`. The command line has no parser crate: `clap` cannot read R-178's flags, `-name
+value`, `+name` and `-/name`, so `crates/cli/src/commands.rs` declares every command and flag once and parses, prints
+help and writes shell completions from that table, beside the query table of R-351.
+
+| crate                                   | why                                                        |
+| :-------------------------------------- | :--------------------------------------------------------- |
+| LLVM, clang and lld, through `inkwell`  | all code generation, ORC hot reload, debug info, C, the C ABI, linking, R-069, R-303; one exact point release |
+| `llvm-sys`, its `orc2` module           | ORC's LLJIT, which `inkwell` lacks, inside the facade of `crates/nya_native` |
+| `inkwell` 0.11.0; `llvm-sys` 231.0.6 | the LLVM 23.1.7 C API, feature `llvm23-1-prefer-dynamic` in development, `llvm23-1-force-static` from P8 |
+| `salsa` 0.29.0                          | incremental queries shared by compiler and language server |
+| `lsp-server` 0.10.0, `lsp-types` 0.97.0 | the synchronous LSP scaffold rust-analyzer uses, no async  |
+| `target-lexicon` 0.13.6                 | target triples                                             |
+
+lld links every object format, and `object` reads C archives. LLVM, clang and lld are linked into `nya` by `build.rs`,
+with the musl, glibc stub, mingw-w64 and bionic headers under `vendor/`, R-011, R-013. Building `nya` from source then
+needs a C and C++ compiler and static LLVM, clang and lld libraries of the pinned major, which a rolling distribution's
+shared LLVM does not give: that build is a machine dependency, asked of the dotfiles session in week 1, never installed
+by hand. Until P8, development links the machine's shared LLVM, clang and lld while `llvm-config --version` prints
+exactly the pin, 23.1.7, the temporary `machine_llvm` of Development; `crates/nya_native/build.rs` checks it and stops
+with `LLVM <found> found, 23.1.7 required: the pinned static build, PROJECT_SPEC Week 1`, and `./ci` checks it with the
+tools. The pinned static build is required from P8, where lld and clang move into `nya`, and for any `nya` built for
+someone else. Using `nya` needs none of it. They are audited in the linking phase. The LLVM major moves at most once a
+year, by a dated decision gated by P8's cross-target examples and P10's three-way differential, since each upgrade
+touches code generation, debug info and ORC at once and `inkwell` may trail a new major, though 0.11.0 shipped two
+months after LLVM 23.1.0; the static LLVM build is a machine artifact cached by the pin, never rebuilt per change.
+Running a program on another target needs that target's runner on the host, R-287: `qemu-user`, `qemu-system`, Wine,
+`adb` or a headless browser, which `nya` finds and never ships; the development machine gets them from the dotfiles
+session before P8, as a machine dependency. The tools are the machine's too, their versions in
+`benches/budgets.toml [tools]` and checked by `./ci`: the `tree-sitter` CLI 0.26.9, `cargo-fuzz` 0.13.2, `cargo-mutants`
+27.1.0, and valgrind 3.25.1, which `gungraun` runs under.
+
+Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
+the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`
+0.17.2, `default-features = false`, for the interners' `HashTable`, the version `salsa` 0.29.0 and `naga` 31.0.1 take,
+so the tree holds one copy, whose names live in the never-moving chunks of Interned ids and arenas, written here;
+`mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in `crates/cli`, system malloc in tests;
+`notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
+cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 for `crates/nya_native`, and as a
+build-dependency of `crates/fuzz`, whose `build.rs` runs the pinned `tree-sitter generate` and compiles
+`editor/tree-sitter-nya/src/parser.c` for the parser differential; `getrandom` 0.4.4 for the `Entropy` trait, used only in
+`sim.rs`; `object` 0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM;
+`rspirv` `0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out`
+for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; SDL_shadercross with the SPIRV-Cross it builds on, vendored in C
+and C++ and statically linked; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner` 0.20.1, for benchmarks;
+`libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind `--cfg shuttle`;
+`serde_json` 1.0.157 for JSON output; and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git
+client over TLS, so cloning needs no system git or OpenSSL. `gix` takes `default-features = false` and
+`blocking-http-transport-reqwest-rust-tls`, `sha1` and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the
+faster of its two and the one it maintains first, at about 15 s of a cold build of `nya` and none after. Certificates
+come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of
+`crates/fuzz` behind its `tree_sitter` feature, for the parser differential, R-007, and `crates/fuzz`'s `build.rs` runs
+the pinned `tree-sitter generate` and compiles `editor/tree-sitter-nya/src/parser.c` through `cc`, its build-dependency;
+`nya-tests` reaches the grammar through `crates/fuzz`; week 2 confirms that it loads the `src/parser.c` the
+pinned 0.26.9 CLI generates, or the pin moves by a dated decision. `toml` 1.2.3, checked on crates.io 2026-12-22, is a
+dependency of `xtask` and a dev-dependency of `nya-tests` only, and the `sources` globs are matched by
+`xtask/src/lines.rs`'s own `**` and `*` matcher. `syn` with `full` and `visit`, over `proc-macro2`, is a dependency of
+`xtask` only, for `cargo xtask hash` and `cargo xtask structure`, pinned at the versions crates.io lists the day the
+skeleton adds them; the skeleton commit writes those versions into this sentence; `hash` hashes the `proc-macro2` tokens
+of the test's function item, which hold no comments but its doc comments, with `xxhash-rust`'s xxh3-128. `aws-lc-rs`
+1.20.0, already in the tree under `rustls`, is pinned as a direct dependency of `crates/backend` for the `.apk`
+signatures, R-300; the certificate's DER and the zip are written in `package.rs`. The web runner speaks WebDriver BiDi
+and the state channel's WebSocket over `std::net` in `runner.rs`, through `LocalSocket`'s TCP form, with no crate. Line
+coverage is `-C instrument-coverage` read through `cargo xtask coverage` by the rustup component `llvm-tools` of the
+pinned stable, listed in `rust-toolchain.toml`, so its profile format matches rustc's LLVM. Exact literal arithmetic,
+R-262, R-310, is own code, `crates/frontend/src/exact.rs`: schoolbook big integers up to 65,536 bits, rationals and
+correctly rounded `f32` and `f64` conversion, since the values are small, compile time only and their rounding rules
+nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are dev-dependencies only, the oracle of its property tests.
+`gix` fetches and runs the user's credential helpers; it has a checkout but no submodule editing, so `nya` writes the
+tree, `.gitmodules` and the gitlink itself, R-292. Fetches name a full commit id, since git fetches nothing by a prefix.
+
+Not dependencies: `proptest` and `loom`, since properties draw from the seeded generators and concurrency runs under
+`shuttle`; `boxcar`, since the interners' chunks are written here; `smallvec` and `arrayvec`, Data-oriented layout;
+codespan-reporting, ariadne and miette, Observability and accessibility; serde formats, rkyv and salsa's `persistence`
+for `out/cache/`, Incremental model and queries; the `ignore` crate and blake3, unless a cache crosses a trust boundary;
+jemalloc, which does not build for MSVC, and snmalloc, which doubled its resident memory at 4 threads. Measured
+2026-12-22 on cross-thread query-result churn at 4 threads: glibc's malloc took 2 to 3.5 times the CPU of mimalloc,
+while array-built phases do not see the allocator (design repo: `experiments/bench-data/REPORT.md` 1).
+
+## Porting nyangine: one form each
+
+The port table, one nya form per C form, R-190, is under Porting nyangine, in Toolchain and build.
+
+## Syntax decisions
+
+`examples/overview.nl` is the whole language in one file, top to bottom, every section a function its `main` calls. It
+is target syntax and does not compile yet. The pieces below are the ones the compiler design leans on. Every file opens
+with its scope line, R-238; only comments stand above it.
+
+```nya
+scope hello;
+
+const io := scope "std/io";
+
+const main := fn() {
+    io.print_line("hello, world");
+};
+```
+
+Option and result are ordinary unions in `std/core`, `Option(T)` and `Result(T, E)`, in every file without an import.
+`std/core` declares the `?T` shorthand and the postfix `!` and `?` over them as operators, R-236, R-192, and `if`,
+`while`, `for` and `unroll for` as operators whose patterns take blocks, templates over the core `switch`, `loop` and
+labelled `block`, R-267, R-275.
+
+```nya
+//! std/core.nl
+scope core;
+
+pub const Result := union(T: type, E: type) {
+    @implicit value: T;
+    error: E;
+};
+
+pub const type.(?_) := fn(T: type) -> type {
+    return Option(T);
+};
+
+pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code
+requires otherwise.kind == .block or otherwise.word == "if"
+{
+    return quote { switch $condition { case true { $then } case false { $otherwise } } };
+};
+```
+
+Binding is declared, R-269: `std/core` names precedence groups in one literal the syntax pass reads without running
+code, and an operator joins a group with `@precedence`. Groups form a graph, so `a + b << c` and `a < b == c` parse,
+and two adjacent operators whose groups have no path between them, as `a & m == 0`, need parentheses. Trimmed:
+
+```nya
+pub const PRECEDENCE := meta.precedence_groups(.{
+    .multiply = .{ higher_than = .{ .add } },
+    .add = .{ higher_than = .{ .shift } },
+    .compare = .{ higher_than = .{ .equal }, associativity = .none },
+    .not = .{ higher_than = .{ .and, .or } },
+});
+
+@precedence(.range)
+pub const (_ .. _) := fn(start: $T, end: T) -> Range(T)
+requires T: Addable
+{
+    return .{ start = start, end = end };
+};
+```
+
+Arrays and slices are `std/core` types, R-277: `u8[3][4]` is three rows of four, read `grid[row][column]`,
+`Slice(*T)` reads and `Slice(*mut T)` writes, and an index is a place like a field: `let x := xs[i]` copies and
+`&mut xs[i]` points into the buffer, R-278.
+
+Reading one is matching a pattern, R-212.
+
+```nya
+const config_require := fn(path: String, memory: *mut arena.Arena) -> Config {
+    return switch config_load(path, memory) {
+        case .value(config) { config }
+        case .error(_) { unreachable(f"no valid config at {path}") }
+    };
+};
+```
+
+A parsed type, R-044. Fields are public, so the guarantee that an `Email` was parsed comes from the conversion rule:
+only the scope declaring `Email` may write `Email.(address)`.
+
+```nya
+//! email.nl
+scope email;
+
+const error := scope "std/error";
+const text := scope "std/text";
+
+pub const Email := distinct String;
+
+pub const parse := fn(address: String) -> Result(Email, error.Error) {
+    if text.find(address, "@") is .none {
+        return .error(error.create(.invalid_input, "email has no @"));
+    }
+    return Email.(address);
+};
+```
+
+Overloads, defaults and free operators, R-186, R-063, R-192. One name over two return types, which an annotation
+picks; a trailing default read at the call site; an attached operator with its type first and a free one with the
+scalar first, which `3 * price` resolves to.
+
+```nya
+const origin := fn() -> f32x3 {
+    return .{ 0, 0, 0 };
+};
+
+const origin := fn() -> Transform {
+    return .{ position = origin() };
+};
+
+const Entity.heal := fn(entity: *mut Entity, amount: u32 = HEALTH_MAX - entity.health) {
+    entity.health += amount;
+};
+
+const Price.(_ * _) := fn(price: Price, count: s64) -> Price {
+    return .{ cents = price.cents * count };
+};
+
+const (_ * _) := fn(count: s64, price: Price) -> Price {
+    return price * count;
+};
+
+const warn := fn(message: String, site: meta.Location = meta.caller()) {
+    log.warn(f"{site.file}:{site.line}: {message}");
+};
+```
+
+The build, R-008, R-130, R-132, R-246, R-260. It runs at compile time, declares policy as data, reads the program it
+builds and watches it through its message loop. The empty grant is the overview's form of a pure module.
+
+```nya
+scope build;
+
+const .{ build, iter, meta } := scope "std";
+
+const LAYERS: String[_] = .{ "std", "base", "simulation", "game" };
+
+const main := fn(builder: *mut build.Builder) {
+    let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
+    build.grant(builder, "src/game", .{ "std/file", "std/thread" });
+    build.grant(builder, "src/simulation", .{});
+    for message in build.messages(builder, game) {
+        switch message {
+            case .linked(artifact) { build.copy_file(builder, artifact.path, "dist/game"); }
+            case _ {}
+        }
+    }
+};
+
+@check
+const layering_check := fn(program: *meta.Program) -> Slice(*meta.Diagnostic) {
+    return meta.imports(program)
+        |> iter.filter(fn(edge) layer_index(edge.target) > layer_index(edge.source))
+        |> iter.map(fn(edge) meta.Diagnostic.error(edge.location, "import of a higher layer"))
+        |> iter.collect(meta.arena());
+};
+```
+
+The stated scope name binds nothing inside its file, R-238, so `build.nl` binds `build` from `std`, and an empty grant,
+or none, makes a module pure, R-130.
+
+# Open questions of the compiler
+
+Everything still undecided. Deciding one moves it into Decisions, in `PROJECT_SPEC.md`, and into its requirement.
+
+- How vendor paths escape in stable symbols, R-025, decided before P5 brings vendored packages, so `github.com/x/y`
+  under `vendor/` and a local `github/com/x/y` cannot collide. Options: a fixed prefix before every vendored path;
+  escaping the dots of the host segment; or a compile error when two paths map to one symbol.

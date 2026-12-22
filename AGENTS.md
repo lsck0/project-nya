@@ -1,0 +1,154 @@
+# project-nya
+
+The nya language and its toolchain, built from three specs. They are the whole truth of the project; this file is how
+to work on it. "Go" means: read this file, then run the work loop below until the designer stops you.
+
+## Skills
+
+Agent skills live in `skills/<name>/SKILL.md`; `skills/nya/` is the shipped skill of R-324, the others are for working
+here. Write a skill when a workflow took more than one obvious command to work out, and add its row here in the same
+commit.
+
+| skill | use it for |
+|---|---|
+
+## The specs
+
+- `docs/PROJECT_SPEC.md`: conventions, layout, the Plan (phases P0 to P13, their requirements and exit criteria, the
+  first four weeks, Development) and the Decisions log. Read it through Plan whole at the start of every session; read
+  a Decisions entry when a change touches what it decided.
+- `docs/COMPILER_SPEC.md`: how the compiler is built: pipeline, data layout, queries, code generation, budgets,
+  dependency pins, how the compiler itself is simulated, fuzzed, traced and benchmarked. Read it whole before the first
+  code and before each phase.
+- `docs/LANGUAGE_SPEC.md`: the language and the `nya` command. Read the requirements the current phase lists, and the
+  section each one sits in, before writing code for them.
+
+Ids `R-NNN` are one space across the three. A requirement is done, `- [x]`, only when every test
+`tests/requirements.toml` lists for it passes.
+
+## Where the work stands
+
+`TODO.md` at the root holds the current phase, its start date and timebox, the open spec gaps and questions for the
+designer, and the stopping point of the last session. Read it first; update it before you stop. If it does not exist,
+the project is at its start: create it with the header below, P0's timebox being 28 days from the first commit, then
+`## Now`, `## Next`, `## Spec gaps decided by the agent`, `## Questions` and `## Last stop`. `./ci` reads the header.
+
+```
+phase: P0
+week: 1 of First four weeks
+started: YYYY-MM-DD
+timebox_days: 28
+designer_days: 0
+```
+
+The report to the designer is `TODO.md`: the phase's state under `## Now`, what needs them under `## Questions`, and
+what the session did under `## Last stop`.
+
+## The work loop
+
+1. Take the next unticked item of the current phase, in the order Plan gives: First four weeks, then the Phases table.
+2. Read its requirements and exit criteria. At a phase's first item, write all its gate tests first, with the public
+   API they call and nothing behind it, in their own commit, open until the phase passes, PROJECT_SPEC, Development;
+   named by R-id (`r123_overload_exact_tier_wins`), listed with their phase in `tests/requirements.toml`, each test
+   hashed in `benches/budgets.toml`. A fresh reviewer agent checks them against the requirement text before any
+   implementation. In week 1 the skeleton commit comes before P0's gate commit.
+3. Implement: public API, then bodies. Data-oriented as COMPILER_SPEC lays it out; parallel from the phase a stage
+   lands (R-015); every budget in `benches/budgets.toml` holds.
+4. Verify: the phase's command and `./ci`. A run is passed only when it ran and passed; say "not run" otherwise.
+5. A fresh reviewer agent reviews the change against the R-ids' text and this file. Fix every FAIL.
+6. Commit on the trunk, tick the requirements, update `TODO.md`. When the phase's exit criteria all pass, report the
+   phase to the designer in `TODO.md` and start the next.
+
+A reviewer's brief is the diff, the R-ids it serves with their text, and this file, nothing else; it answers `PASS`
+or `FAIL`, each finding a `file:line` and the rule it breaks.
+
+Implementation makes no decisions. Where a spec is silent, unclear or contradicted by a measurement, that is a spec
+gap:
+
+- If the fix follows from the specs' stated principles and drops or contradicts no requirement, write the requirement
+  text, add a dated Decisions entry ("decided by the agent, under the principles of ..."), update Plan if work moves,
+  all in the change that needs it, then go on.
+- If it would drop, reverse or contradict a requirement, or change a budget, a phase order or a public syntax, write
+  it under `## Questions` in `TODO.md` with the options and a recommendation, work on something else meanwhile, and
+  never guess.
+
+When only questions block the current phase and the designer is absent, take the next item that no question blocks:
+the next phase's independent work, a test tier, a budget measurement. When nothing is left that no question blocks,
+write `## Last stop` and stop.
+
+## Every stage, from the first commit
+
+A stage, crate or pass is not done, and `./ci` fails it, until it has all of these, R-378:
+
+- Data-oriented layout: flat arrays indexed by `u32` ids, no per-node boxes, element sizes fixed by const asserts.
+- A `divan` benchmark in `benches/<name>.rs` and a `gungraun` instruction-count gate in `benches/<name>_ir.rs`, run at
+  one thread, with its budget in `benches/budgets.toml`.
+- Unit, property and simulation tests, a simulation test running the stage over the simulated `FileSystem` and
+  `SimulatedExecutor` under seeded schedules and faults, and a fuzz target.
+- Trace spans at its entry points through the harness probe macro; leveled, structured logging through the harness
+  logger only (never `println!`); counters for items, cache hits, bytes and arena peak in the trace.
+- A dump of its data through `-compiler_dump <stage>` from week 1, and through `nya query` from P2.
+
+A stage is a `[stage.<name>]` row of `benches/budgets.toml` naming each of these; the harness, the driver and the
+generator are rows marked `infrastructure = true`, naming sources, a bench and tests. Every source file under `crates/`
+belongs to at least one row, `syntax.rs` to `lex` and `parse`, or the checklist fails; a crate root of only `//!` and
+module lines is excepted, and once the checklist lands a crate holds code only with its first row. Each fuzz target is a
+function in `crates/fuzz/src/targets.rs` that `cargo test` runs on stable; `fuzz/fuzz_targets/` wraps it once it
+has a body.
+
+## Layout
+
+PROJECT_SPEC, File system structure, is the map: a new file needs its row there in the same commit.
+
+## Commands
+
+Each week's command is listed here; week 1's from the start, each later one added once it passes `./ci`.
+
+- Heavy builds and tests: `fence <cmd>` (memory, CPU and IO caps).
+- The gate: `./ci` before every commit, `./ci sample` while iterating, from week 3, `./ci nightly` at each gate and
+  once a day of work; PROJECT_SPEC, Development, says what each runs. Every failure is one line starting `ci: FAIL`.
+- Week 1: `cargo test --test determinism --test checklist -- --skip hello`, the planted 10% instruction regression
+  among them; the hello test stays `ci: open` until week 4.
+- A failing seed replays from the line `./ci` printed: `NYA_SEED=<n> cargo test --test <t> <name>`, `cargo run
+  --package cli --features simulation --bin nya-sim -- -replay <n>` for a simulation, or `-compiler_seed <n>` on
+  `$NYA_BIN`, which `./ci` builds; fix it with that seed as a test.
+
+## Conventions
+
+- Done properly from day one, no quick hacks: no stub that fakes a result, no `todo!()` or `unwrap()` standing in for
+  error handling, no special case where the spec names a mechanism, no "fix later" comment, no disabled test, no
+  budget raised to pass. What a phase cannot do yet is unreachable or a reported error, never a shortcut. A shortcut
+  found in review is a FAIL. A temporary the Plan orders is a row of PROJECT_SPEC's temporaries table, marked
+  `// temporary(<name>): until P<n>` in code, and `./ci` fails any other marker, `TODO`, `FIXME`, `XXX` or `HACK`.
+- Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `./ci` pass, in small steps.
+  The trunk, `master`, is pushed to its remote `origin` once each change lands. No tags, no versions.
+- Commits: one line, `type(scope): summary`, imperative, lowercase, no body. No AI attribution, anywhere.
+- Rust, edition and toolchain pinned in `rust-toolchain.toml` and `Cargo.toml`; dependency and tool versions exactly
+  as COMPILER_SPEC, Dependencies, pins them. A new dependency or a version change is a spec change.
+- Determinism: time, files, threads and randomness go through the harness traits, so every run replays from its seed.
+  `clippy.toml` holds the disallowed lists; the exempt files and how each is exempt are COMPILER_SPEC, Deterministic
+  simulation with seeds and faults, and an exemption is added only there.
+- Tests: deterministic simulation with fault injection, fuzzing, property and golden tests, as COMPILER_SPEC's testing
+  sections say. A fix starts with a failing test.
+- Performance is a requirement: budgets in `benches/budgets.toml` never rise without a dated decision. Each change gates
+  on instruction counts; wall-time clauses run only in `./ci nightly` on the reference machine, at each gate,
+  PROJECT_SPEC, Development.
+- The five honesty rules of PROJECT_SPEC, Development, hold for every change, and `./ci` checks them.
+- Parallel work: at most 3 agents or heavy processes at once. The interpreter and the lowering are written by separate
+  agents, each briefed with the requirement ids, their text and the opcode table, never the other's code.
+
+## Machine
+
+Install nothing system-wide and change no system config; rustup fetching the pinned toolchains is allowed, nothing
+else installs. Development links the machine's LLVM, clang and lld while `llvm-config --version` prints exactly
+23.1.7, and the build stops with a clear error on any other version; the pinned static build is required from P8 and
+for any `nya` built for someone else, COMPILER_SPEC, Dependencies. A machine-level need goes to the dotfiles session
+(`arch-dotfiles-*`) as an exact request, sent by message; week 1 sends the static LLVM request of Week 1. Build output
+goes to `target/` and `out/`; delete what a task made when it ends.
+
+## Gotchas
+
+- The specs cite the design repository, where they were written: "design repo: ..." paths, `notes/`, `experiments/`, the
+  glyphs prototype, and `examples/overview.nl` until the designer brings it before P6. They are provenance, not files of
+  this repository; never look for them. Every number and rule a decision rests on is stated in the specs.
+- `tests/examples.rs` arrives as the prototype's golden tests, a reference only; week 4 rewrites it.

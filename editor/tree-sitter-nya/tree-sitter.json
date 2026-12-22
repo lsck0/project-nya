@@ -1,0 +1,17 @@
+{
+  "grammars": [
+    {
+      "name": "nya",
+      "camelcase": "Nya",
+      "scope": "source.nya",
+      "path": ".",
+      "file-types": ["nl"],
+      "highlights": "queries/highlights.scm"
+    }
+  ],
+  "metadata": {
+    "version": "0.0.0",
+    "license": "MIT",
+    "description": "nya lang grammar for tree-sitter"
+  }
+}
