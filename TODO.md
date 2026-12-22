@@ -132,6 +132,7 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
 
 ## Questions
 
+
 - User templates at P1b. Three clauses of P1b's R-268 and R-271 show only through a template that splices an operand
   twice or names a free name, and no prelude template of R-275 is known to: an eager operand spliced twice still runs
   once, R-268; a template's free name resolves where it is defined, so a caller's local of that name never reaches it,
@@ -163,9 +164,6 @@ devenv's prefix. `./ci fast` and `./ci full` print `ci: PASS`; 10 listed gate te
   where the operators land, P3's gate keeping `Range.next`; (b) pull R-035 and R-036 into P3, ahead of unions; (c)
   keep the criterion, P3's gate unable to pass until P6. Recommendation: (a), a dated decision moving the two names;
   P3's gate test `r069_release_inlines_range_next_and_emits_it_linkonce_odr` covers `Range.next` meanwhile.
-- `./ci full` builds `nya-sim` in release, and no spec names a seeded run of it beyond `-replay <seed>`. Options: (a)
-  the simulation tier's tests spawn it, each a replayable seed; (b) a `nya-sim -seeds <n>` run, a new public flag.
-  Recommended: (a), no syntax added.
 - Golden document gaps, 2026-12-22: of the 695 gaps the fragments of `tests/golden/language.md` found, the specs settle
   335, written into the specs and the document; these 360 wait on the designer, by theme, the largest first, each one
   question with its options and recommendation, then the gaps it covers, each with the reading its case takes. Meanwhile

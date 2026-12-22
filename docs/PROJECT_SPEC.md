@@ -1106,7 +1106,8 @@ before traceability, `cargo build --release --package cli --bin nya`, `NYA_BIN` 
 machine, the host's CPU compared with `[reference_machine]` and no other session's `fence` job running, exporting
 `NYA_REFERENCE=1` when both hold and printing `ci: skip reference` otherwise, since the wall-time clauses hold only on
 the idle reference machine; `cargo test --release` over the full tier's targets, then each listed test of them alone in
-release; `nya-sim` built in release with the `simulation` feature; `cargo xtask fuzz-smoke`, every wrapper at once, one
+release; `nya-sim` built in release with the `simulation` feature, which runs through the simulation tier's tests that
+spawn it, each a replayable seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one
 core each, 30 s of wall in all, an hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; and
 `cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off the reference machine the
 same steps run and the wall-time clauses skip, so `./ci full` passes on any host. A step whose files do not exist yet
@@ -4485,3 +4486,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   P7's row closing R-178 whole and its gate's 65, 66 and 141 clauses, which the base std entry of the same day observed
   landing ahead of their requirements. Rejected: pulling R-178, R-234's `parse` and R-224's process exit to P6 (moves
   two requirements the decision did not ask to move).
+
+- 2026-12-22, `nya-sim` in `./ci full`, decided by the agent under the principles of Development's tiers and
+  COMPILER_SPEC, Deterministic simulation with seeds and faults: `./ci full` runs `nya-sim` through the simulation
+  tier's tests that spawn it, each a seeded test whose failure prints its replay line, `-replay <seed>` the one flag the
+  command table names, so no flag is added; the release build of the step stays so that line replays the shipped build.
+  A file under `tests/` that spawns `nya-sim` belongs to the full tier, as the tier check already holds. Rejected: a
+  `nya-sim -seeds <n>` run (a public flag the specs do not name, a second budget beside the tests' own).
