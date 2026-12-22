@@ -41,6 +41,9 @@ timebox_days: 28
 designer_days: 0
 ```
 
+At twice the timebox the designer's dated decision that cuts, splits or extends the phase adds `timebox_decision:
+YYYY-MM-DD` to the header, and `./ci` fails until it does.
+
 The report to the designer is `TODO.md`: the phase's state under `## Now`, what needs them under `## Questions`, and
 what the session did under `## Last stop`.
 
@@ -54,7 +57,8 @@ what the session did under `## Last stop`.
    implementation. In week 1 the skeleton commit comes before P0's gate commit.
 3. Implement: public API, then bodies. Data-oriented as COMPILER_SPEC lays it out; parallel from the phase a stage
    lands (R-015); every budget in `benches/budgets.toml` holds.
-4. Verify: the phase's command and `./ci`. A run is passed only when it ran and passed; say "not run" otherwise.
+4. Verify: the phase's command and `./ci fast`; `./ci full` once a feature is finished. A run is passed only when it
+   ran and passed; say "not run" otherwise.
 5. A fresh reviewer agent reviews the change against the R-ids' text and this file. Fix every FAIL.
 6. Commit on the trunk, tick the requirements, update `TODO.md`. When the phase's exit criteria all pass, report the
    phase to the designer in `TODO.md` and start the next.
@@ -102,16 +106,18 @@ PROJECT_SPEC, File system structure, is the map: a new file needs its row there 
 
 ## Commands
 
-Each week's command is listed here; week 1's from the start, each later one added once it passes `./ci`.
+Each week's command is listed here; week 1's from the start, each later one added once it passes `./ci full`.
 
 - Heavy builds and tests: `fence <cmd>` (memory, CPU and IO caps).
-- The gate: `./ci` before every commit, `./ci sample` while iterating, from week 3, `./ci nightly` at each gate and
-  once a day of work; PROJECT_SPEC, Development, says what each runs. Every failure is one line starting `ci: FAIL`.
+- The gate has two modes: `./ci fast` before every commit, everything but the simulation and fuzz tiers on the
+  development build; `./ci full` at a finished feature, every few hours of work and at each gate, a release build with
+  the simulation, fuzz and bench tiers against it. `./ci` alone prints its usage and exits 2; PROJECT_SPEC,
+  Development, says what each runs and which targets are the full tier. Every failure is one line starting `ci: FAIL`.
 - Week 1: `cargo test --test determinism --test checklist -- --skip hello`, the planted 10% instruction regression
   among them; the hello test stays `ci: open` until week 4.
 - A failing seed replays from the line `./ci` printed: `NYA_SEED=<n> cargo test --test <t> <name>`, `cargo run
   --package cli --features simulation --bin nya-sim -- -replay <n>` for a simulation, or `-compiler_seed <n>` on
-  `$NYA_BIN`, which `./ci` builds; fix it with that seed as a test.
+  `$NYA_BIN`, which `./ci fast` builds in debug and `./ci full` in release; fix it with that seed as a test.
 
 ## Conventions
 
@@ -120,8 +126,8 @@ Each week's command is listed here; week 1's from the start, each later one adde
   budget raised to pass. What a phase cannot do yet is unreachable or a reported error, never a shortcut. A shortcut
   found in review is a FAIL. A temporary the Plan orders is a row of PROJECT_SPEC's temporaries table, marked
   `// temporary(<name>): until P<n>` in code, and `./ci` fails any other marker, `TODO`, `FIXME`, `XXX` or `HACK`.
-- Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `./ci` pass, in small steps.
-  The trunk, `master`, is pushed to its remote `origin` once each change lands. No tags, no versions.
+- Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `./ci fast` pass, in small
+  steps. The trunk, `master`, is pushed to its remote `origin` once each change lands. No tags, no versions.
 - Commits: one line, `type(scope): summary`, imperative, lowercase, no body. No AI attribution, anywhere.
 - Rust and its toolchain pinned in `devenv.nix`, the edition in `Cargo.toml`, the nixpkgs, rust-overlay and devenv
   revisions in `devenv.yaml` and `devenv.lock`; dependency and tool versions exactly as COMPILER_SPEC, Dependencies,
@@ -131,9 +137,9 @@ Each week's command is listed here; week 1's from the start, each later one adde
   simulation with seeds and faults, and an exemption is added only there.
 - Tests: deterministic simulation with fault injection, fuzzing, property and golden tests, as COMPILER_SPEC's testing
   sections say. A fix starts with a failing test.
-- Performance is a requirement: budgets in `benches/budgets.toml` never rise without a dated decision. Each change gates
-  on instruction counts; wall-time clauses run only in `./ci nightly` on the reference machine, at each gate,
-  PROJECT_SPEC, Development.
+- Performance is a requirement: budgets in `benches/budgets.toml` never rise without a dated decision. Each `./ci full`
+  gates on instruction counts and runs the wall-time clauses on the reference machine, at each finished feature and
+  each gate, PROJECT_SPEC, Development.
 - The five honesty rules of PROJECT_SPEC, Development, hold for every change, and `./ci` checks them.
 - Parallel work: agents unbounded, each heavy build or test through `fence`. The interpreter and the lowering are written by separate
   agents, each briefed with the requirement ids, their text and the opcode table, never the other's code.
@@ -141,12 +147,13 @@ Each week's command is listed here; week 1's from the start, each later one adde
 ## Machine
 
 Every package the project needs comes from its devenv: `devenv shell` enters it, `devenv shell -- <cmd>` runs one
-command in it, and `./ci` runs inside it, `fence devenv shell -- ./ci`. Install nothing system-wide, change no system
-config, and take no tool from the machine or the dotfiles: no rustup, no `rust-toolchain.toml`; a new tool or version
-is a change to `devenv.nix` and COMPILER_SPEC, Dependencies. The devenv's LLVM, clang and lld 23.1.7 carry every
-component also as a static archive; the build reads `llvm-config` from `LLVM_SYS_231_PREFIX`, which the devenv exports,
-never from `PATH`, and stops with a clear error on any other version. Build output goes to `target/` and `out/`, the
-devenv's state to `.devenv/`; delete what a task made when it ends.
+command in it, and `./ci` runs inside it: from any other shell it re-enters itself through `fence devenv shell`, so
+`./ci fast` works anywhere. Install nothing system-wide, change no system config, and take no tool from the machine or
+the dotfiles: no rustup, no `rust-toolchain.toml`; a new tool or version is a change to `devenv.nix` and COMPILER_SPEC,
+Dependencies. The devenv's LLVM, clang and lld 23.1.7 carry every component also as a static archive; the build reads
+`llvm-config` from `LLVM_SYS_231_PREFIX`, which the devenv exports, never from `PATH`, and stops with a clear error on
+any other version. Build output goes to `target/` and `out/`, the devenv's state to `.devenv/`; delete what a task made
+when it ends.
 
 ## Gotchas
 

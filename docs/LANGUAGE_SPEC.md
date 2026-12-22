@@ -5402,15 +5402,14 @@ const indexing_past_the_end_traps := fn() {
       as `main` does. The language server lists on each function the tests whose call graph reaches it, and coverage
       counts them. Tests are checked in every build and reached only from the test root, R-248, so other builds drop
       them. `nya test -only <symbol>` runs one test and `-match <text>` those whose symbol contains the text, R-001;
-      `-seed <s>` fixes the base seed and `-seeds <n>` overrides every `sim.seeds(n)` and property `cases`, which CI's
-      nightly run uses. `nya test +affected` runs the tests whose call graph reaches a function or constant changed
-      since the last run in this `out/`, compared by the hashes of R-017, and names the changed symbols in its summary,
-      R-351; `nya watch +test` reruns them after each patch. `nya test +reference` runs the suite under the
-      interpreter's reference mode, R-335. `nya fuzz` and `nya bench` follow R-166 and R-167.
-      `testing.main(main, .{ arguments, files, input })` runs a program's `main` with its own command line, an in-memory
-      disk and standard input, and returns `.{ exit_code: u8, output: String, error_output: String }`, so a test asserts
-      `testing.main(main, .{ arguments = .{ "-sed", "7" } }).exit_code == 64`. That it needs nothing more is the
-      acceptance test of R-160, R-175 and R-248.
+      `-seed <s>` fixes the base seed and `-seeds <n>` overrides every `sim.seeds(n)` and property `cases`. `nya test
+      +affected` runs the tests whose call graph reaches a function or constant changed since the last run in this
+      `out/`, compared by the hashes of R-017, and names the changed symbols in its summary, R-351; `nya watch +test`
+      reruns them after each patch. `nya test +reference` runs the suite under the interpreter's reference mode, R-335.
+      `nya fuzz` and `nya bench` follow R-166 and R-167. `testing.main(main, .{ arguments, files, input })` runs a
+      program's `main` with its own command line, an in-memory disk and standard input, and returns `.{ exit_code: u8,
+      output: String, error_output: String }`, so a test asserts `testing.main(main, .{ arguments = .{ "-sed", "7" }
+      }).exit_code == 64`. That it needs nothing more is the acceptance test of R-160, R-175 and R-248.
 - [ ] **R-207** A library, `std/test`, not the language: `#traps(.bounds)` beside `#test` runs the test in its own
       process and passes only when it ends in a trap of that `meta.TrapKind`, R-121. It skips the leak check, R-318,
       and its crash report is deleted when it passes. On `none` and `wasm64-web` the trap ends that run and the runner

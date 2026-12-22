@@ -102,11 +102,14 @@ devenv.nix                  the development shell: Rust, LLVM, clang, lld and ev
 devenv.yaml                 the nixpkgs, rust-overlay and devenv revisions devenv.nix builds from
 devenv.lock                 the locked inputs of devenv.yaml
 clippy.toml                 the disallowed lists of Deterministic simulation with seeds and faults
-ci                          the gate: one script every change passes before its commit, Development
+ci                          the gate: `./ci fast` before every commit, `./ci full` at a finished feature and each
+                            gate, Development
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      cargo xtask bench, fuzz-smoke, lines, hash, trace, parent, structure and coverage, the
                             tooling ./ci calls, outside the line budget; bench builds gungraun-runner into target/
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
+  src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
+  src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
   clippy.toml               the disallowed lists left out, Deterministic simulation with seeds and faults
 fuzz/                       the cargo-fuzz package nya-fuzz, outside the workspace: each fuzz_targets/<target>.rs
                             calls fuzz::targets::<target> through a path dependency on crates/fuzz, and a target
@@ -332,7 +335,7 @@ and build, which `engine/oracle/` runs as the oracle, until its last module is p
 The plan builds a new compiler in a new repository, `project-nya`, grows the language in phases, and ports nyangine onto
 it from the bottom of its module order up. The harness comes first, so every later phase is tested, traced and measured
 by the same machinery. Each phase ends at an exit gate written as a test. A phase is done when its gate passes
-`./ci`.
+`./ci full`.
 
 ## Starting point
 
@@ -414,10 +417,10 @@ C++ shims and signal handlers, the only crate allowed `unsafe`.
 
 | phase | goal | requirements closed | harness added | exit gate | main risk |
 | :---- | :--- | :------------------ | :------------ | :-------- | :-------- |
-| P0 | harness over hello | R-010 (`nya version`'s commit and dirty flag), R-145 (runner), R-337 (declared commands), R-378, R-401 (the item table, `void`, `noreturn`, `string` and native literal conversion into the scalars), R-044 (part, integer `T.(x)`), R-057 (part, scalar `@c_import`), R-106 (part, the literal and its layout) | seeds, xoshiro256** generator, `FileSystem` and `Clock` traits with simulated faults, the `Executor` trait with `ThreadExecutor` and the seeded `SimulatedExecutor`, trace rings, the harness logger and counters, R-378, crash funnel, golden diagnostics coded `N`, bench runner with `divan` and `gungraun` instruction counts and budgets and the reference machine in `benches/budgets.toml`, `cargo xtask lines` with the line budgets in `benches/budgets.toml`, in-tree byte fuzzer, reducer, one grep-able line per `./ci` failure, a deterministic 10% sample mode for agent runs, the `./ci` checks of Development: frozen gate tests, red on the parent, traceability through `tests/requirements.toml`, a gate naming no harness item of a later phase, and the timebox's days remaining from `TODO.md`, the R-378 checklist test over `crates/` | `nya build examples/hello/main.nl` at `-compiler_threads` 1, 2 and the host's count writes byte-identical executables, and `nya run examples/hello/main.nl` prints `hello, world` at each; `tests/determinism.rs` gives identical trace event sequences for 1000 seeds, and a job graph run under the `SimulatedExecutor` gives one result under 100 schedule seeds; 1M inputs of the in-tree mutator never panic or hang, each under 1 s wall; `benches/compile_frontend_ir` fails a 10% regression on instruction counts through `cargo xtask bench --check`, wall time reported beside them on the reference machine; the R-378 checklist passes over every crate, the harness, the driver and the generator as infrastructure rows; `budgets.toml` names the reference machine, P0's 2 CPU hours and the tool versions | the devenv's LLVM, built from source, is slow on a cold cache |
+| P0 | harness over hello | R-010 (`nya version`'s commit and dirty flag), R-145 (runner), R-337 (declared commands), R-378, R-401 (the item table, `void`, `noreturn`, `string` and native literal conversion into the scalars), R-044 (part, integer `T.(x)`), R-057 (part, scalar `@c_import`), R-106 (part, the literal and its layout) | seeds, xoshiro256** generator, `FileSystem` and `Clock` traits with simulated faults, the `Executor` trait with `ThreadExecutor` and the seeded `SimulatedExecutor`, trace rings, the harness logger and counters, R-378, crash funnel, golden diagnostics coded `N`, bench runner with `divan` and `gungraun` instruction counts and budgets and the reference machine in `benches/budgets.toml`, `cargo xtask lines` with the line budgets in `benches/budgets.toml`, in-tree byte fuzzer, reducer, one grep-able line per `./ci` failure, the two modes of `./ci`, `fast` before every commit and `full` in release, the `./ci` checks of Development: frozen gate tests, red on the parent, traceability through `tests/requirements.toml`, a gate naming no harness item of a later phase, and the timebox's days remaining from `TODO.md`, the R-378 checklist test over `crates/` | `nya build examples/hello/main.nl` at `-compiler_threads` 1, 2 and the host's count writes byte-identical executables, and `nya run examples/hello/main.nl` prints `hello, world` at each; `tests/determinism.rs` gives identical trace event sequences for 1000 seeds, and a job graph run under the `SimulatedExecutor` gives one result under 100 schedule seeds; 1M inputs of the in-tree mutator never panic or hang, each under 1 s wall; `benches/compile_frontend_ir` fails a 10% regression on instruction counts through `cargo xtask bench --check`, wall time reported beside them on the reference machine; the R-378 checklist passes over every crate, the harness, the driver and the generator as infrastructure rows; `budgets.toml` names the reference machine, P0's 2 CPU hours and the tool versions | the devenv's LLVM, built from source, is slow on a cold cache |
 | P1a | the core alone: structs, functions, calls, `switch`, `loop`, places, C calls, through LLVM | R-015 (parsing and code generation in parallel), R-001 (part), R-002 (ahead of time), R-004, R-007, R-021 (part), R-022, R-025 (but vendor paths), R-026 to R-028, R-030, R-044 (integer `T.(_)`, rest), R-047, R-050, R-057 (part), R-113 (part), R-121 (part), R-122, R-140 (part), R-198, R-210, R-211 (union variants in `switch`), R-221, R-238 (first line), R-262, R-267 (part), R-283 (the pointer read), R-284, R-294, R-315, R-326, R-336 (but the trust section), R-337 (rest), R-346 (typed model, C twin), R-247 (`meta.element`) | parser differential against tree-sitter, program generator over the core with its own typed model and a C twin that clang builds, an oracle that never reads the checker, a standing planted-bug test of that differential, corpus generator, `tests/c_abi/`'s seeded differential over scalar C signatures, R-057, R-303, a CI check finding `inkwell` and `llvm_sys` only in `crates/nya_native`, a fixture adding a `std/core` operator with no grammar change, R-007, `hello` compiled for every row of the target table from week 5, P1a's first week, `benches/compile_cold` from week 5, P1a's first week, on a generated corpus, reporting lines/s per core for LLVM alone and FastISel fallbacks per thousand functions on `x86_64` and `aarch64`, R-294, and the ORC measurement of 2026-12-22, edit to swap 0.15 to 0.39 ms per function, repeated on nya's own lowering with FastISel fallbacks counted, beside it lld's link of the 1M corpus with DWARF, only extrapolated so far, a golden test of evaluation order writing through `@c_import` `write` until `context.output` exists, then through it, a backend test that no emitted `nsw`, `nuw`, `exact`, `inbounds` or `noundef` lacks a nya check before it in its block | `examples/first_light/`, written in core forms, builds and runs, and its output equals its C twin byte for byte; the generator's model and C twin agree with the nya build on 10k `first_light`-shaped seeds, R-346, and each of two planted lowering bugs, a signed `<` lowered as an unsigned compare and an unsigned subtraction checked with the signed overflow flag, is found within 5 s; every command prints versioned JSON lines ending in one `summary` event under `-format json`, R-336, and exits 0 to 4 by its outcome, R-337; the order golden test records R-326's order, and P3's interpreter is held to it; every generated program of 10k seeds formats idempotently; the scalar C ABI differential agrees with clang-built C both ways; `nya` links LLVM 23.1.7 under the version rule of Dependencies, R-069, and a `cargo build` of `nya` with LLVM unchanged stays under 60 s cold and 2 s for a one-crate edit on the reference machine; `hello` compiles, without running, to an object for every target row in CI, linked for each from P8; the ORC path's per-function latency on nya's lowering is recorded as a dated measurement confirming R-016's 8 ms before P4 depends on it, with lld's DWARF link time of the 1M corpus and IR instructions per source line; a `debug` build of `first_light` counts zero FastISel fallbacks | the subset grows into P2 before the harness covers it; LLVM in the build from week 4 slows `nya`'s own build |
 | P1b | templates and the prelude: `if`, `while`, `for`, `and`, `or`, arrays, slices, ranges | R-034 (part), R-051 (part), R-059 (ranges, slices), R-067 (part), R-101, R-113 (rest), R-185 (part), R-211 (part), R-230 (but `while let`'s label), R-257, R-268 (but the `requires` of prelude operators, P5), R-269 (`std/core`'s groups), R-271, R-273 (origins), R-275 (but `unroll for`), R-276 (guards), R-277 (but `T[]`), R-278, R-280 (`meta.storage_literal`), R-401 (`option`, `slice`, `literal_struct`; each other item with its feature) | fold fuzz target against precedence climbing, hygiene fuzz target, template expansion differential, the first port probe, R-191 | `first_light` rewritten with `if`, `while` and `for` over `Slice(*Reading)` gives the same output; 10k generated programs fold as precedence climbing does; one real nyangine file's pure leaf, the generator core of `math/math_random.c`, its state step and integer draws, ported by R-190's table as `std/random`'s `random.Nyangine`, gives its C twin's output for 100 seeds; `benches/compile_body` over a corpus with one template use per three lines reports `body_check` time per expanded node, the number P2 gates, R-271; `let x := xs[i]` copies the element and `&mut xs[i]` is a pointer into the buffer, R-278 | the template engine, hygiene, generics and `Option` all land before the checker core |
-| P2 | checker core: parameter overloads, operators, defaults, attachment, prelude | R-015 (body checks in parallel), R-003, R-005, R-006, R-014 (frontend), R-024, R-031, R-033, R-044 (rest), R-063, R-115, R-116, R-124, R-140 (rest but `nya explain`'s texts), R-141, R-142, R-144, R-145 (every code), R-146, R-185 (rest but the struct-of-arrays receiver), R-186 (parameters), R-192, R-222, R-247 (but the `meta` primitives), R-249, R-258 (but `f"..."`, `\|>`, `!`, `?` and `Result`), R-261, R-269 (import rules), R-270, R-272 (diagnostics), R-276 (let-chains), R-279, R-282 (parameters), R-283 (rest), R-309, R-313, R-340 (`type`, `definition`, `references`, `symbols`), R-346 (resolver), R-351 (part), R-380, R-381, R-401 (native `widen`, `types.converts`, `types.subtype`) | metamorphic declaration shuffle, query execution counters, LSP session simulation, a brute-force overload resolver enumerating every assignment of candidates over generated expressions of up to 8 nodes, widening, literal classes and the conversion tier included, with a golden fixture per resolution niche of R-282, kept from here on as the `overload` fuzz target, the one-mutation diagnostics suite of R-309, the generated test of `nya check` against a replayed LSP session per seed, R-081, a CI check finding salsa's macros only in `crates/frontend/src/database.rs`, salsa's `shuttle` feature under `--cfg shuttle` for readers on clones, R-003, `cargo-mutants` nightly over the checker and resolver | parameter overload fixtures pass; the brute-force resolver and the two-pass one agree on "one solution, its choice" or "error" for 100k seeds; the mutation suite runs on 10k seeds and reports its rate against `benches/budgets.toml`; the checker's and resolver's surviving mutant share is recorded there as their budget; every diagnostic of the golden suite carries byte spans with text, `certain` or `suggested` edits and its `source` under `-format json`, R-141, R-309; `nya query` answers `type`, `definition`, `references` and `symbols` in the simulated session suite, R-340; `nya check` and the replayed server agree on every seed; 10k shuffled seeds resolve alike; 10k LSP session seeds equal a fresh database, and in them every body edit executes `body_check` and `function_code` once each and `declaration_signature` never, R-381; each known cascade gives one diagnostic, R-380, and a duplicate declaration one naming both, R-186; a golden cycle diagnostic is identical under 100 schedule seeds, R-198; the frontend, R-014's stages, runs over 1M generated lines under 1 s on one core, held to instruction counts, its wall time on the reference machine, and the body check, templates expanded at P1b's corpus mix, under 0.7 s | result-type sets over untyped literals and widening grow past the frontend budget on long chains |
+| P2 | checker core: parameter overloads, operators, defaults, attachment, prelude | R-015 (body checks in parallel), R-003, R-005, R-006, R-014 (frontend), R-024, R-031, R-033, R-044 (rest), R-063, R-115, R-116, R-124, R-140 (rest but `nya explain`'s texts), R-141, R-142, R-144, R-145 (every code), R-146, R-185 (rest but the struct-of-arrays receiver), R-186 (parameters), R-192, R-222, R-247 (but the `meta` primitives), R-249, R-258 (but `f"..."`, `\|>`, `!`, `?` and `Result`), R-261, R-269 (import rules), R-270, R-272 (diagnostics), R-276 (let-chains), R-279, R-282 (parameters), R-283 (rest), R-309, R-313, R-340 (`type`, `definition`, `references`, `symbols`), R-346 (resolver), R-351 (part), R-380, R-381, R-401 (native `widen`, `types.converts`, `types.subtype`) | metamorphic declaration shuffle, query execution counters, LSP session simulation, a brute-force overload resolver enumerating every assignment of candidates over generated expressions of up to 8 nodes, widening, literal classes and the conversion tier included, with a golden fixture per resolution niche of R-282, kept from here on as the `overload` fuzz target, the one-mutation diagnostics suite of R-309, the generated test of `nya check` against a replayed LSP session per seed, R-081, a CI check finding salsa's macros only in `crates/frontend/src/database.rs`, salsa's `shuttle` feature under `--cfg shuttle` for readers on clones, R-003, `cargo-mutants` in `./ci full` over the checker and resolver | parameter overload fixtures pass; the brute-force resolver and the two-pass one agree on "one solution, its choice" or "error" for 100k seeds; the mutation suite runs on 10k seeds and reports its rate against `benches/budgets.toml`; the checker's and resolver's surviving mutant share is recorded there as their budget; every diagnostic of the golden suite carries byte spans with text, `certain` or `suggested` edits and its `source` under `-format json`, R-141, R-309; `nya query` answers `type`, `definition`, `references` and `symbols` in the simulated session suite, R-340; `nya check` and the replayed server agree on every seed; 10k shuffled seeds resolve alike; 10k LSP session seeds equal a fresh database, and in them every body edit executes `body_check` and `function_code` once each and `declaration_signature` never, R-381; each known cascade gives one diagnostic, R-380, and a duplicate declaration one naming both, R-186; a golden cycle diagnostic is identical under 100 schedule seeds, R-198; the frontend, R-014's stages, runs over 1M generated lines under 1 s on one core, held to instruction counts, its wall time on the reference machine, and the body check, templates expanded at P1b's corpus mix, under 0.7 s | result-type sets over untyped literals and widening grow past the frontend budget on long chains |
 | P3 | nya IR complete, interpreter, all data, `release` as `-O2` per file | R-069 (`release`), R-032, R-042, R-043, R-045, R-049, R-056, R-059 (rest), R-070, R-077, R-080, R-100, R-102, R-106 (rest), R-107 to R-112, R-117, R-118, R-199, R-232, R-254, R-263, R-266, R-280 (`meta.constant` slice literals), R-289, R-290, R-303, R-325, R-327 to R-331, R-335 (text, fixtures), R-347, R-349 (fixtures), R-350 (the `yield` opcode), R-390 (but the stack report) | the oracle of `engine/oracle/`, moved here from P11: it builds the pinned C nyangine commit of each ported file in a worktree and compares typed values and bit patterns per seed, each probe through the interpreter before LLVM runs it, R-191, building each pinned C commit with nya's own pinned clang; the register bytecode compiled from `CheckedBody` and the interpreter's reference mode over it with every illegal behaviour checked; the IR verifier after every lowering in debug and fuzz builds; interpreter versus LLVM `-O0` differential, over generated arithmetic with edge values (`min`, `-1`, `0`, the width, NaN, infinities) on every operator and conversion too, vector lanes, `<<` with set high bits, subnormal inputs and `math.fma` included, initialization-mask memory model, step and memory budgets, NaN-producing and denormal inputs in the differential compared by canonical encoding, R-042, the `canonical_encoding` property test, R-289, the constant serializer fuzz target over graphs with cycles, interior pointers, padding and every scalar, byte-equal across 1 and 8 threads, R-290, `benches/compile_time_execution` over a nyangine compile time corpus, books read by a reader written for the bench, since `std/serde` comes at P8, SoA tables, tag sets and one shader, `tests/c_abi/` over aggregates, `@c_layout` structs up to 64 bytes with nested arrays, float-only and mixed, `u128` and `f32x4`, against the system `cc` until P8; three spikes beside the phase: `first_light` as `wasm64-web`, one compute shader, `nya bind` over SDL3's headers | the two executors agree on 10k generated programs and on the edge-value corpus; `benches/compile_time_execution` runs the nyangine corpus within its per-item budgets; `benches/runtime_release` fails when a checked summing loop is slower than 1.5x its `math.sum_wrap` twin, R-032, R-121; null-versus-zero fixtures pass; the aggregate C ABI differential agrees both ways; spike: `first_light` on `wasm64-web` with threads and one WebGPU clear, under headless Chromium and Firefox in CI, prints what the native build prints; spike: a compute shader with a labelled `break` and a `defer` passes `spirv-val`, translates through naga to WGSL and SPIRV-Cross to HLSL, and runs on lavapipe as its CPU run does, R-090; spike: SDL3's `.ni` offsets match clang's; the oracle runner runs every port probe so far in CI, each naming the C commit it compared against, and a deliberately moved C head leaves it green; the probe of an arena and a pool matches its C twin for 100 seeds; an interpreter run checkpointed and resumed at a seeded step equals the uninterrupted run on 10k seeds; the reference mode, R-349, traps on every fixture of `tests/semantics/`, R-325, R-335, out-of-provenance and cross-push steps, a read of a `push_uninitialized` slot, which `debug` reads as `0xaa`, and a C `bool` of `2`, which traps with `tag`; a golden test prints the `type_info` offsets of a fixed set of types on every target, the interpreter equal to native; a planted lowering bug, a dropped cleanup edge, is caught by the IR verifier, R-347, before the differential runs, and so are a mistyped add, a block without a terminator and an instruction using itself, each a standing CI test; one program built in two processes at different thread counts gives equal IR hashes per function, R-017; clang 23.1.7 is in `nya` before this phase starts, and nyangine's `./build` uses `-ffp-contract=off` before its first float-bearing probe; a tail cycle of 10⁸ calls runs on a 64 KiB thread stack in the interpreter, `debug` and `release`, so does a self call of 10⁸ without `tail`, and each refused `tail` gives its golden error, R-390; a module test finds `Option._?`, `Result._!` and `Range.next` inlined into their callers at `-O2`, their instances emitted `linkonce_odr`, R-069 | the interpreter's memory model drifts from the target layout |
 | P4 | speed: cached, incremental, hot reload | R-002 (ORC), R-014 (rest), R-015 (whole-program waits), R-016 to R-019, R-069 (per file and ORC, which R-274 needs), R-352, R-353, R-402 | the parallel scheduler over P0's seeded executor, asking only the edited files' queries and the dependants of a changed summary, the `notify-debouncer-full` watcher at 1 ms, the tier-up of hot compile time functions to ORC `-O0`, R-345, the query grain measured on the real checker, pair then fused then the analysis-unit table, wall-time scaling on 1 to 8 cores of the idle reference machine, `std/hot`'s nya side, safe points, the slot swap and the token check, R-019, R-353, with LLVM's `OrcTargetProcess` mapping memory and applying relocations through `crates/nya_native` until P10, hot reload simulation, `shuttle` over the executor, its deque swapped for a locked queue, the language server session suite under eviction pressure, `benches/hot_reload` reporting save to pending and pending to swap | a body edit is pending in the agent under 10 ms from the save's first inotify event on the 1M corpus, rebuilt to the ORC hand-off under 8 ms, and the wait for the next safe point is reported beside it, with the executable's rewrite against its 60 ms target and the hot session start against its 100 ms target; a changed signature patches its callers in one revision, and with a caller's old frame live the revision is refused naming the caller until R-029's rerun lands at P10; a project function edited under `nya watch` in `dev` regenerates one function; no handle outlives its interned entry under eviction, R-003; `benches/compile_cold` builds the 1M corpus on 8 cores under R-014's 6 s gate and reports against its 3 s target, a miss moving `debug` to TPDE, R-294, and rerunning, and a second miss failing unless a dated decision raises the gate; a warm build from the mapped `out/cache/` stays under 1 s; salsa bookkeeping stays under 15% of check time or the grain changes as Salsa, with a fence around it, orders; output is byte-identical across 1 and 8 threads and 100 schedule seeds; a fixture per rule of R-018 and R-352 passes in the simulated session suite; a connection to the agent's socket without its token is closed and logged, R-353; a compile time function returning `?T` tiers up and gives the interpreter's result, and an endless loop in tiered-up code ends in the budget error and a cancelled revision unwinds it, R-345 | salsa parallelism and seeded scheduling fight |
 | P5 | compile time, generics, reflection, `build.nl` and its message loop | R-001 (`query expand`, `update`), R-025 (vendor paths), R-008, R-048, R-051 (rest), R-052, R-053, R-065, R-066, R-067 (rest but per-process counters), R-071 to R-075, R-078, R-079, R-081 to R-086, R-374, R-105, R-154 (but its fuzz gate), R-175, R-195, R-197, R-200 (but the per-thread split), R-209, R-225, R-229, R-238 (rest), R-240 (but stores through `*mut`), R-243 to R-246, R-248, R-251, R-255, R-256, R-260, R-267 (`quote`, macros), R-272 (`nya query expand`, hover), R-274, R-345, R-275 (`unroll for`), R-277 (`T[]`, `std/list`), R-280 (the hooks), R-281, R-021 (rest), R-286, R-291, R-292, R-306, R-307, R-310, R-311, R-312, R-324, R-336 (the trust section), R-340 (rest but `holes` and `tests`), R-341, R-351 (attached `nya check`), R-391, R-247 (`meta` primitives declared in `std/meta`), R-370, R-268 (rest), R-401 (the `integer_literal` and `float_literal` items, and the interpreted differential of every mirror) | message sequence test, compile time fuzzing, which also generates type constructor calls over float, string and slice arguments and checks their identity after the metamorphic declaration shuffle and after an incremental edit elsewhere, constant serializer fuzz, a simulated git remote serving tags, commits and failures by seed, and repositories breaking each file name rule of R-306, moving tags, diamonds and each clone-time code execution shape of R-292; the macro host process of R-081; language server latency in the simulated session suite, R-312; the `memo_identity` fuzz target, R-071; fixtures for each interning error of R-290; a budget fixture failing at the same constant cold, warm and in `nya lsp`, R-080; dead-branch fixtures with a Windows-only `requires`, R-197; `nya check +all_targets` over `examples/`, R-081; fixtures for a cycle through a constructed tagged scope, the stale tagged-set error and a frame size check alike in the server and the build, R-160, R-175, R-260; the simulated build adding a generated import from a late file; `benches/language_server_edit` with a `build.nl` subscribed to every declaration; `macro_native` with random helper edits and over hot ordinary compile time functions, R-274; a native macro that traps and one that loops; completion inside a macro operand in the LSP session simulation, R-255; `skills/nya/SKILL.md` with its command table generated from the CLI's command table and checked in CI, printed by `nya version +skill` | the message sequence is identical across 100 schedule seeds; type identity is unchanged by the shuffle and the edit on 10k seeds, and polymorphic recursion gives the golden depth error, R-311; two distinct types of one layout attaching different `hash` functions give different map layouts per seed, and the interpreter and LLVM agree over generated generic code, R-085; `build.nl` fixtures give the same results in `nya build` and `nya lsp`; every R-306 violation a seeded remote serves is refused with an error naming the file; fixtures pass for a diamond agreed, one the root overrides, one in error and a package import without `@`, R-291; a remote moving a tag between two builds makes the second fail, never change; each CVE shape is refused with a diagnostic and runs nothing; an embed escape through `..` and through a symlink fails, an ungranted vendored native macro runs interpreted and gives the same tree, and an ungranted `Builder` run request from a package fails, R-105, R-274, R-307; a crashing native macro in `nya lsp` gives a diagnostic and the server answers on; completion and hover p99 under 50 ms and open-file diagnostics p99 under 50 ms after a body edit and 200 ms after a summary change on the 1M corpus, R-312; memo on, off and randomly evicted give equal identities, constants and diagnostics on 10k seeds; the late generated import leaves its file pending, never hung, under 100 schedule seeds; a body edit in the subscribed `benches/language_server_edit` stays under 50 ms; a trapping and a looping native macro each give a diagnostic and the server stays up; every `examples/` target pair passes `nya check +all_targets`; a warm `nya check` after a body edit finishes under 200 ms on the reference machine, R-351; query counters show that adding a tagged function reruns no signature query, R-175; every command in the skill runs in CI against an example, R-324; the summary's trust section counts holes, `limit none`, clauses off, allowlists, grants and C imports, and flags a rise, R-341; a `#pure` function two calls from a context write fails naming the path, and one filling a local `DynamicArray` passes, R-391 | the loop breaks "the editor computes what the build computes", R-081 |
@@ -433,15 +436,14 @@ C++ shims and signal handlers, the only crate allowed `unsafe`.
 Every exit gate also requires each component the phase touched to stay inside its line budget, Line budgets, and
 generator coverage: every node kind, IR opcode and diagnostic code the phase adds is reached at least 100 times in the
 gate's seed budget, counted from trace events, and the line coverage of `crates/frontend` by generated programs alone,
-reported per phase, may not fall. Wall-time clauses run on the reference machine of `benches/budgets.toml`, nightly
-and at the gate; instruction counts gate each change, and `./ci` stays under 15 minutes there. Each gate's CPU
-hours are listed in `budgets.toml`, and every speed budget is also reported per IR instruction, with IR instructions
-per source line for the generated corpus and every ported file, the generator's statement mix fitted to the ported
-files at each gate from P1b. From
-P1b on, every exit gate also ports one real nyangine file by the table of R-190, a port probe, and matches it to its
-C twin for 100 seeds, R-191: P1b a pure leaf, P3 an arena and a pool, P6 a file with tagged unions, P9 the job
-system, and the phases between them a file of what they add. So the first contact of real C with the language is P1b,
-not P11.
+reported per phase, may not fall. Wall-time clauses run in `./ci full` on the reference machine of
+`benches/budgets.toml`, at a finished feature and at the gate; instruction counts gate each `./ci full`, and `./ci full`
+stays under 15 minutes there. Each gate's CPU hours are listed in `budgets.toml`, and every speed budget is also
+reported per IR instruction, with IR instructions per source line for the generated corpus and every ported file, the
+generator's statement mix fitted to the ported files at each gate from P1b. From P1b on, every exit gate also ports one
+real nyangine file by the table of R-190, a port probe, and matches it to its C twin for 100 seeds, R-191: P1b a pure
+leaf, P3 an arena and a pool, P6 a file with tagged unions, P9 the job system, and the phases between them a file of
+what they add. So the first contact of real C with the language is P1b, not P11.
 
 Every compiler requirement has a phase, and none waits past v1. The libraries of R-172 to R-174, R-176 and R-379 are
 `std`, written in nya once the compiler they need exists, and have no phase; `std/cli`, R-178, and the basic-CLI modules
@@ -774,8 +776,8 @@ compile time through `file.embed` and `std/serde`, R-177.
 ## First four weeks
 
 The work happens in the new repository, made from the starter bundle, What is reused. Paths are relative to its root.
-Heavy runs go through `fence`. Each week ends with one command, listed in `AGENTS.md`, that passes `./ci`. The items of
-a week land in the order listed; no item needs anything of a later week.
+Heavy runs go through `fence`. Each week ends with one command, listed in `AGENTS.md`, that passes `./ci full`. The
+items of a week land in the order listed; no item needs anything of a later week.
 
 ### Week 1: skeleton, determinism and tracing
 
@@ -898,7 +900,7 @@ a week land in the order listed; no item needs anything of a later week.
   of Fuzzing. `fuzz/`, the `cargo-fuzz` package outside the workspace, depends on `crates/fuzz` by path and
   `fuzz/fuzz_targets/lex.rs` calls `fuzz::targets::lex`, `parse.rs` `fuzz::targets::parse`, Fuzzing, a wrapper
   landing only with its target's body; `cargo xtask fuzz-smoke` runs every wrapper under `fuzz/fuzz_targets/`, and
-  `./ci` runs it from this item.
+  `./ci full` runs it from this item.
 - `crates/fuzz/src/reduce.rs`: shrinks a failing choice sequence, then the tree; writes `tests/regressions/<seed>.nl`
   with its expected output.
 - `tests/diagnostics/`: one `.nl` and one `.expected` per diagnostic code, codes prefixed `N`, and
@@ -912,14 +914,16 @@ a week land in the order listed; no item needs anything of a later week.
   `experiments/mini-b/`).
 - `nya develop corpus -lines N -seed S`, hidden, writing a generated corpus to `out/corpus/`.
 - `benches/compile_frontend.rs` reporting lexing, parsing, interning and the fold as separate stages, in lines per
-  second beside the instruction counts. A `divan` bench parses one corpus at 1 and 8 threads, and `./ci nightly` gates
-  the speedup at 8 threads as `speedup_8` in `benches/budgets.toml`, written by its first nightly run less 10% and
-  ratcheted as instruction budgets are, `speedup_8 = 0` in the `[stage.parse]` row until the first nightly writes it,
+  second beside the instruction counts. A `divan` bench parses one corpus at 1 and 8 threads, and `./ci full` gates
+  the speedup at 8 threads as `speedup_8` in `benches/budgets.toml`, a wall-time clause written by its first run on
+  the reference machine less 10% and ratcheted as instruction budgets are, `speedup_8 = 0` in the `[stage.parse]` row
+  until that run writes it,
   through `jobs::map` over a `nya develop corpus` output.
 - `xtask/src/lines.rs`, run as `cargo xtask lines`: the line counter, with the component table of Line budgets and
   each row's paths in `benches/budgets.toml`; a component past its budget fails `./ci`.
 - The rest of the `./ci` checks of Development: red on the parent, the current phase's regression check in its worktree,
-  traceability, the days left, the sample mode and `./ci nightly`, through `cargo xtask parent` and `cargo xtask trace`.
+  traceability, the days left and the two modes, `./ci fast` and `./ci full`, through `cargo xtask parent` and `cargo
+  xtask trace`.
 - The week's command: `cargo test --test properties --test diagnostics --test fuzz`, the last being the target of
   `tests/fuzz/`.
 
@@ -980,7 +984,7 @@ The items land in dependency order, each adding the queries it serves; the hello
   `examples/*/main.nl`. `tests/determinism.rs`'s hello test, written in P0's gate commit, passes at 1, 2 and the host's
   thread count with byte-identical executables from `nya build` and equal `nya run` output.
 - The week's command: `cargo run --package cli --bin nya -- run examples/hello/main.nl`.
-- The gate of P0 passes `./ci`; P1a continues with structs, `switch` and `loop` in week 5.
+- The gate of P0 passes `./ci full`; P1a continues with structs, `switch` and `loop` in week 5.
 
 ## What v1 holds
 
@@ -1024,35 +1028,68 @@ There is no safe release mode: `release` keeps what R-121 and R-240 keep on and 
 
 ## Development
 
-`project-nya` is developed trunk based: every change lands on the trunk in small steps, each passing `./ci`, and a
-branch lives only as long as the change it carries. The trunk is `master`, pushed to its remote `origin`, which the designer
-added, once each change lands. Commits are conventional commits, `type(scope): summary`, one line, imperative and lowercase.
+`project-nya` is developed trunk based: every change lands on the trunk in small steps, each passing `./ci fast`, and
+each finished feature passes `./ci full`; a branch lives only as long as the change it carries. The trunk is `master`,
+pushed to its remote `origin`, which the designer added, once each change lands. Commits are conventional commits,
+`type(scope): summary`, one line, imperative and lowercase.
 
-`./ci` at the root is the gate, and "CI" in these specs means it. It is a shell script that runs itself under `fence`,
-in this order: `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo build --package cli
---bin nya`, its path exported as `NYA_BIN`; `cargo test --workspace` with the fixed seed budget, the unlisted tests of
-every file among them, passing `--exact --skip <name>` for every test `tests/requirements.toml` lists; then each listed
-test alone, `cargo test --test <file> -- --exact <name>`, its exit status classed by the first honesty rule; `cargo
-xtask bench --check` against `benches/budgets.toml`, and the line budgets through `cargo xtask lines`; the honesty
-checks below, frozen gate hashes, red on the parent in a worktree under `target/`, built with the trunk's
-`CARGO_TARGET_DIR` so dependencies are not rebuilt, traceability through `tests/requirements.toml` and a gate naming no
-later phase's harness item; the temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks
-of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros only in
-`crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the `nya` binary under its
-size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over `editors/nvim/` from P4,
-R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics the plugin receives with
-`nya check -format json`'s for each file, R-402; and `cargo xtask fuzz-smoke`, every wrapper at once, one core each,
-30 s of wall in all, once `fuzz/` exists. A step whose files do not exist yet prints `ci: skip <step>`. Every failure is
-one line, `ci: FAIL <step> <path or test> <message>`, and the last lines print the timebox's days remaining from
-`TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. `./ci sample` runs a deterministic
-10% of the seeded cases and fuzz targets, picked by hashing each case's name with the commit id, for agent runs while
-iterating; `./ci` passes its mode to every test as `NYA_CI`, `full`, `sample` or `nightly`, a test run without it, as
-the weeks' commands run, reading `full`, and the commit id as `NYA_COMMIT`: a seeded test runs its fixed seed budget
-under `full`, the cases its name's hash picks under `sample` and its larger budget under `nightly`, and a wall-time
-clause runs only under `nightly`, printing `ci: skip <test> wall time` otherwise; `./ci` in full runs before every
-commit. `./ci nightly` adds an hour of the same fuzz run, the larger seed budgets, `cargo-mutants` and the wall-time
-clauses on the idle reference machine, at every gate and once a day of work. A hosted runner may later run the same
-script; it adds no step of its own.
+`./ci` at the root is the gate, and "CI" in these specs means it. It is a shell script that runs itself under `fence` in
+one of two modes, the designer's of 2026-12-22: `./ci fast` before every commit, on the development build, and `./ci
+full` at a finished feature, every few hours of work and at each gate, which builds release and runs the simulation,
+fuzz and bench tiers against it, since optimizations expose bugs only the shipped build has. `./ci` alone, or with any
+other argument, prints `usage: ./ci fast | ./ci full` and exits 2. `./ci fast` runs, in this order: `cargo fmt --check`;
+`cargo clippy --workspace --all-targets -- -D warnings`; `cargo build --package cli --bin nya`, its path exported as
+`NYA_BIN`; `cargo test` over every crate's unit tests and every fast test target with the fixed seed budget, the
+unlisted tests of every file among them, passing `--exact --skip <name>` for every test `tests/requirements.toml` lists;
+then each listed test of a fast target alone, `cargo test --test <file> -- --exact <name>`, its exit status classed by
+the first honesty rule; the line budgets through `cargo xtask lines`; the honesty checks below, frozen gate hashes and
+the `harness::not_supported` calls a search finds under `crates/` and in the files of the listed gate tests, where a
+stub stands, a test of the mechanism itself living in neither; the temporary markers below; the tool versions of
+`[tools]` on `PATH`; the structure checks of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a,
+salsa's macros only in `crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the
+`nya` binary under its size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over
+`editors/nvim/` from P4, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics
+the plugin receives with `nya check -format json`'s for each file, R-402; traceability and the tier check through `cargo
+xtask trace`; red on the parent through `cargo xtask parent`; and the days left. `./ci full` runs the same steps and,
+before traceability, `cargo build --release --package cli --bin nya`, `NYA_BIN` then `target/release/nya`; the reference
+machine, the host's CPU compared with `[reference_machine]` and no other session's `fence` job running, exporting
+`NYA_REFERENCE=1` when both hold and printing `ci: skip reference` otherwise, since the wall-time clauses hold only on
+the idle reference machine; `cargo test --release` over the full tier's targets, then each listed test of them alone in
+release; `nya-sim` built in release with the `simulation` feature; `cargo xtask fuzz-smoke`, every wrapper at once, one
+core each, 30 s of wall in all, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; and
+`cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off the reference machine the
+same steps run and the wall-time clauses skip, so `./ci full` passes on any host. A step whose files do not exist yet
+prints `ci: skip <step>`. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, and the last lines
+print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
+`PASS`. A hosted runner may later run the same script; it adds no step of its own.
+
+A test target's tier is read, never judged: the `[[test]]` targets of the root `Cargo.toml` that `[package.metadata.ci]
+full` names are the full tier, which only `./ci full` runs, in release: the simulation tier, `tests/simulation/` and
+`tests/determinism.rs`, the fuzz tier, `tests/fuzz/`, and every target holding a test that spawns `NYA_BIN` or
+`nya-sim`. Every other target and every crate's unit tests are the fast tier, unit, property and golden tests, which
+both modes run on the development build. The tier check, part of `cargo xtask trace`, fails a name in that list that
+is no target, and a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target is fast; a new target is fast unless
+its change adds it to the list. `./ci` passes its mode to every test as `NYA_CI`, `fast` or `full`, a test run without
+it, as the weeks' commands run, reading `fast`: a seeded test runs its fixed seed budget and a fuzz test its fixed
+input budget in either mode, and a wall-time clause runs only under `full` with `NYA_REFERENCE=1`, printing `ci: skip
+<test> wall time` otherwise.
+
+Red on the parent, `cargo xtask parent`, runs in a worktree at `target/parent`, built with the trunk's
+`CARGO_TARGET_DIR` so dependencies are not rebuilt. The parent is `HEAD` while the working tree holds the change and
+`HEAD^` once it is committed. A listed test of the current phase that failed in the run and passes on the parent fails
+it as a regression. A test is added when no test of the parent in its target has the last segment of its name and none
+has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test the change adds
+under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over the parent's tree,
+and one that passes there is reported as vacuous, `ci: vacuous <test>`, without failing the run; a unit test inside a
+source file changes with its code and has no parent to run against. `./ci fast` checks the fast tier's tests, `./ci
+full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask
+trace`: every id `tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a
+`#[test]` function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds
+only while every listed test of its requirement passes in the run, and under `./ci fast`, where the full tier does not
+run, a tick held by a full-tier test prints `ci: skip trace` and is checked by `./ci full`; every requirement a phase's
+row closes, up to the current phase, lists a test of that phase, so a gate naming no test fails; and no exit gate up to
+the current phase names a harness item, a backticked bench, test, fuzz target or xtask command, that only a later row's
+harness column adds.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; each later gate's CPU hours are
@@ -1116,10 +1153,10 @@ one version the language will have is the edition of R-293, at v1.
 
 Agents write most of the code, and an agent team regresses on every change once its suite is loose. So an agent task is
 well-formed only when it carries a mechanical verifier: a failing test, a seed, a golden file or an oracle comparison,
-stated in `AGENTS.md`. Agents run in any number; every heavy build or test runs through `fence`. The oracle works per file, R-191, so ports
-parallelise as a C compiler's agents did under GCC's per-file oracle. CI prints one grep-able line per failure, has a
-deterministic 10% sample mode for agent runs, and reports each change's line budget diff, so a reimplementation of
-existing code shows as a budget diff.
+stated in `AGENTS.md`. Agents run in any number; every heavy build or test runs through `fence`. The oracle works per
+file, R-191, so ports parallelise as a C compiler's agents did under GCC's per-file oracle. CI prints one grep-able line
+per failure, runs fast before every commit and in full, in release, at each finished feature, and reports each change's
+line budget diff, so a reimplementation of existing code shows as a budget diff.
 
 Everything is built properly from its first commit: no quick hack, no stub that fakes a result, no special case
 where a spec names a mechanism, no `todo!()`, `unwrap()` or "fix later" standing in for handling, no disabled or
@@ -1154,15 +1191,16 @@ Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each ch
   fails such a call once its phase has passed. A gate test drives only the public surface: `cli::run`, the fuzz targets,
   the public API of `crates/harness` and `crates/fuzz`, the mutator and the job graph and trace sequences of P0's
   harness clauses among it, `cargo xtask`, the R-378 checklist of `tests/checklist.rs` and the API of a later phase's
-  crate. `./ci` runs every test `tests/requirements.toml` lists, and `./ci` reads each listed test's result from its own
-  run; a failing one tagged with the current phase of `TODO.md` or a later one prints `ci: open <test>` and does not
-  fail the run, and one tagged with a passed phase fails it. A test tagged with the current phase that passes on the
-  parent commit and fails on the change fails the run, checked in the parent worktree the red-on-parent check builds. A
-  phase writes all its gate tests in that commit, P0's hello at 1, 2 and the host's thread count of week 4 among them.
+  crate. `./ci full` runs every test `tests/requirements.toml` lists, `./ci fast` those of the fast tier, and `./ci`
+  reads each listed test's result from its own run; a failing one tagged with the current phase of `TODO.md` or a later
+  one prints `ci: open <test>` and does not fail the run, and one tagged with a passed phase fails it. A test tagged
+  with the current phase that passes on the parent commit and fails on the change fails the run, checked in the parent
+  worktree the red-on-parent check builds. A phase writes all its gate tests in that commit, P0's hello at 1, 2 and the
+  host's thread count of week 4 among them.
 - A change adding a test for a fix or feature runs that test against the parent commit; one that passes there is
   reported as vacuous.
-- `cargo-mutants` runs nightly over the checker, resolver, expansion and lowering; each crate's surviving mutant share
-  is a budget in `benches/budgets.toml` and may not rise.
+- `cargo-mutants` runs in `./ci full` over the checker, resolver, expansion and lowering from P2; each crate's surviving
+  mutant share is a budget in `benches/budgets.toml` and may not rise.
 - `tests/requirements.toml` maps each R-id to the tests that hold it; a tick, `- [x]`, is valid only when every listed
   test passes, checked against the three spec files.
 - No emitted function carries `nsw`, `nuw`, `exact`, `inbounds` or `noundef` without a nya check before it in its
@@ -1173,8 +1211,9 @@ implementation, so one misreading does not become two agreeing executors.
 
 Each phase has a timebox in `TODO.md`'s header, `timebox_days`, set by the designer when the phase starts, P0's 28 days
 from the first commit, with the designer's own time for gate review, probe stops and decisions counted beside it,
-`designer_days`; `./ci` prints the days remaining from `started`. At twice the timebox the phase
-stops for a dated decision that cuts, splits or extends it.
+`designer_days`; `./ci` prints the days remaining from `started` beside the designer days. At twice the timebox the
+phase stops for a dated decision that cuts, splits or extends it, and `./ci` fails until `TODO.md`'s header carries it
+as `timebox_decision: YYYY-MM-DD`, dated on or after the day twice the timebox was reached.
 
 ## Rollout and rollback
 
@@ -1194,7 +1233,8 @@ port, so it never waits on the port.
 - A ported module rolls back with `git revert` of its changes in the new repository. The C nyangine is never changed
   by the port, so nothing there rolls back.
 - A language decision rolls back through the decision log: a new dated entry states what was undone and why.
-- A budget regression past 10 percent fails `./ci`, so it never lands to need a rollback.
+- A budget regression past 10 percent fails `./ci full`, so it never passes a finished feature or a gate; a commit
+  between two full runs that regressed is fixed or reverted before its feature finishes.
 
 ## Gaps
 
@@ -3634,3 +3674,50 @@ confirmed it. Requirement ids point to where the rule lives now.
   one `lines <component> <count> of <budget>` line per component. Rejected: counting with `tokei` itself (it is no
   pinned dependency, and over this workspace's sources it disagrees with a line-by-line reading by up to 10 lines a
   file), leaving a crate root in no component (its lines would escape every budget).
+
+- 2026-12-22, ./ci modes, by the designer: ./ci fast before every commit runs everything but the simulation and fuzz
+  tiers on the dev build; ./ci full at a finished feature, every few hours and at each gate builds release and runs the
+  simulation, fuzz and bench tiers against it, because optimizations expose bugs only the shipped build has. Reverses
+  ./ci, ./ci sample and ./ci nightly.
+- 2026-12-22, the two modes' mechanics, decided by the agent under the principles of the ./ci modes decision and the
+  five honesty rules: a test target's tier is the list `[package.metadata.ci] full` of the root `Cargo.toml`, the
+  simulation tier, `tests/simulation/` and `tests/determinism.rs`, the fuzz tier, `tests/fuzz/`, and every target
+  spawning `NYA_BIN` or `nya-sim`, `cargo xtask trace` failing a fast target's file that names either; `NYA_CI` is
+  `fast` or `full`, unset reading `fast`, both running the fixed seed and input budgets, so `NYA_COMMIT`, which only the
+  sample mode read, is no longer passed; a wall-time clause runs only under `full` on the idle reference machine, which
+  `./ci full` alone decides from the host's CPU and from no other session's `fence` job running, the scopes `fence`
+  starts, and exports as `NYA_REFERENCE=1`, skipping the clauses on any other host and wherever the user's service
+  manager cannot list those jobs, so a hosted runner adds no step, load that bypasses `fence` being the operator's to
+  keep off; nightly's other work moves to `./ci full`, `cargo-mutants` from P2 and `cargo xtask fuzz-smoke`, while its
+  hour of fuzzing and its larger seed budgets have no mode, `TODO.md`, Questions; `cargo xtask bench --check` runs in
+  `./ci full` alone, as the designer listed it, so instruction counts no longer gate each commit: a regression may land
+  between two full runs and fails the next one, which a finished feature or a gate needs. Red on the parent measures
+  against `HEAD` while the tree holds the change and `HEAD^` once committed, and runs an added test against the parent's
+  code with the change's `tests/` laid over it, a unit test inside a source file having no parent to run against; a
+  vacuous test prints `ci: vacuous <test>` and does not fail the run, as the second honesty rule says it is reported,
+  whether it should fail being `TODO.md`, Questions; a test counts as added only when no parent test of its target has
+  the last segment of its name and none has its body's token hash, so renaming or moving a test is no new test.
+  Traceability fails an id no spec defines or one defined twice, a test tagged with a phase whose row does not close its
+  requirement, a requirement closed up to the current phase with no test of that phase, and a gate up to the current
+  phase naming a bench, test, fuzz target or xtask command that a later row's harness adds; under `./ci fast` a tick
+  held by a full-tier test, which did not run, prints `ci: skip trace` and is checked by `./ci full`, and a tick is
+  judged by its tests' results in the run alone, whatever phase they are tagged with. The honesty step searches
+  `crates/` and the files of the listed gate tests, where the first rule's stubs stand, for `harness::not_supported`
+  calls naming a passed phase, so a test of the mechanism itself, under `tests/harness/`, never trips it; the fifth rule
+  is left to P1a's backend test over emitted IR, the mechanism its harness column names. At twice the timebox `./ci`
+  fails until `TODO.md`'s header carries the dated decision as `timebox_decision: YYYY-MM-DD`, dated on or after the day
+  twice the timebox was reached, so the stop the timebox orders is mechanical and a decision that cuts or splits the
+  phase, changing neither `started` nor `timebox_days`, still turns it green. Rejected: a `tier` key per test in
+  `tests/requirements.toml` (it lists gate tests only, while a tier holds every test of a target), classing a target by
+  its name (a new target spawning `NYA_BIN` would land fast unnoticed), a vacuous check that runs the parent's own tests
+  (a test the change adds does not exist there, so it would never be vacuous), failing `./ci full` off the reference
+  machine (a hosted runner could never pass it), and a word search for poison flags before the backend test lands (a
+  stand-in for the named mechanism, blind to inkwell's `build_int_nsw_add`).
+
+- 2026-12-22, ./ci entering the devenv, decided by the agent under the principles of the devenv entry and
+  Development: `./ci fast` and `./ci full` from a shell where `DEVENV_ROOT` or `LLVM_SYS_231_PREFIX` is unset re-run
+  themselves through `devenv shell`, inside `fence` as before, once, failing with one line when the devenv still sets
+  neither; the `[tools]` check reads LLVM's version from `$LLVM_SYS_231_PREFIX/bin/llvm-config`, as the build does,
+  and fails `ci: FAIL tools llvm LLVM_SYS_231_PREFIX unset` without it, never from `PATH`. Rejected: failing outside the
+  devenv (the gate would depend on the caller's shell), probing `llvm-config` on `PATH` (it may name another LLVM than
+  the one the build links).

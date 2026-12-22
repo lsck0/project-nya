@@ -13,6 +13,8 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 
 mod lines;
+mod parent;
+mod trace;
 
 const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
@@ -25,7 +27,9 @@ const COMMANDS: &[(&str, CommandRun)] = &[
     ("commands", commands_print),
     ("hash", hash_run),
     ("lines", lines::lines_run),
+    ("parent", parent::parent_run),
     ("structure", structure_run),
+    ("trace", trace::trace_run),
 ];
 
 // ---------------------------------------------------------------------------------------------------------- failures
@@ -114,10 +118,12 @@ fn requirements_listed_tests() -> Result<Vec<ListedTest>, Failures> {
 // -------------------------------------------------------------------------------------------------------------- hash
 
 /// The xxh3-128 of a function item's tokens: its source text re-lexed, so comments and whitespace drop out and doc
-/// comments stay as attributes.
-fn item_tokens_hash(text: &str, item: &syn::ItemFn) -> Result<String, String> {
-    let tokens =
-        text[item.span().byte_range()].parse::<proc_macro2::TokenStream>().map_err(|error| error.to_string())?;
+/// comments stay as attributes. The spans index the text `syn` parsed, past a byte order mark and a shebang line.
+fn item_tokens_hash(text: &str, file: &syn::File, item: &syn::ItemFn) -> Result<String, String> {
+    let source = trace::text_parsed(text, file)
+        .and_then(|parsed| parsed.get(item.span().byte_range()))
+        .ok_or_else(|| "its span does not index the parsed text".to_owned())?;
+    let tokens = source.parse::<proc_macro2::TokenStream>().map_err(|error| error.to_string())?;
     Ok(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(tokens.to_string().as_bytes())))
 }
 
@@ -132,7 +138,7 @@ fn test_hash(test: &ListedTest) -> Result<String, Failures> {
         })
         .ok_or_else(|| Failures::one("frozen", &test.id, "the listed test function does not exist"))
         .and_then(|function| {
-            item_tokens_hash(&text, function).map_err(|error| Failures::one("frozen", &test.id, error))
+            item_tokens_hash(&text, &file, function).map_err(|error| Failures::one("frozen", &test.id, error))
         })
 }
 
@@ -716,6 +722,21 @@ fn failures_report(failures: Failures) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn item_tokens_hash_is_the_same_behind_a_byte_order_mark_or_shebang() {
+        let body = "#[test]\nfn a() { assert_eq!(\"\u{e9}\u{e9}\", \"\u{e9}\u{e9}\"); }\n";
+        let hash = |text: String| {
+            let file = syn::parse_file(&text).expect("the test source parses");
+            let syn::Item::Fn(function) = &file.items[0] else { panic!("the first item is the function") };
+            item_tokens_hash(&text, &file, function)
+        };
+        let plain = hash(body.to_owned());
+        assert!(plain.is_ok());
+        assert_eq!(hash(format!("\u{feff}{body}")), plain);
+        assert_eq!(hash(format!("#!/usr/bin/env run\n{body}")), plain);
+        assert_eq!(hash(format!("\u{feff}#!/usr/bin/env run\n{body}")), plain);
+    }
 
     #[test]
     fn budget_next_fails_only_past_the_margin() {

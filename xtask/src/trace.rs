@@ -1,0 +1,990 @@
+//! `cargo xtask trace`: traceability through `tests/requirements.toml`, PROJECT_SPEC, Development. Every listed id is
+//! a requirement of the three specs and every listed test a `#[test]` function of a declared target; a tick holds
+//! only while each of its tests passes, a test of the full tier holding it only in `./ci full`; every requirement a
+//! phase's row closes, up to the current phase, names a test of that phase, and no test is tagged with a phase whose
+//! row does not close its requirement; no exit gate up to the current phase names a harness item, a bench, test, fuzz
+//! target or xtask command, that only a later row adds; and a file under `tests/` naming `NYA_BIN` or `nya-sim`
+//! belongs to a target of the full tier. The modes, the test targets, their tiers and the test functions found in a
+//! tree live here too, since `cargo xtask parent` reads the same.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Display};
+use std::fs;
+use std::path::Path;
+
+use syn::spanned::Spanned;
+
+use crate::{
+    Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, TODO_PATH, file_read, git_output, phase_index,
+    requirements_listed_tests, toml_parse,
+};
+
+const SPEC_PATHS: &[&str] = &["docs/LANGUAGE_SPEC.md", "docs/COMPILER_SPEC.md", PROJECT_SPEC_PATH];
+const MANIFEST_PATH: &str = "Cargo.toml";
+const TESTS_PATH: &str = "tests";
+/// The names whose mention in a test file spawns a built binary, which puts its target in the full tier.
+const SPAWNED_BINARIES: &[&str] = &["NYA_BIN", "nya-sim"];
+
+/// The `phase:` line of `TODO.md`'s header.
+pub fn current_phase() -> Result<String, Failures> {
+    let text = file_read(TODO_PATH)?;
+    let phase = text
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| line.strip_prefix("phase:"))
+        .map(|phase| phase.trim().to_owned())
+        .ok_or_else(|| Failures::one("trace", TODO_PATH, "its header has no phase line"))?;
+    if phase_index(&phase).is_none() {
+        return Err(Failures::one("trace", TODO_PATH, format!("phase {phase} is not one of {}", PHASES.join(", "))));
+    }
+    Ok(phase)
+}
+
+/// The mode of `./ci` a command runs under, PROJECT_SPEC, Development.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Fast,
+    Full,
+}
+
+impl Mode {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "fast" => Some(Self::Fast),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Full => "full",
+        }
+    }
+}
+
+/// `<command> --mode <fast|full> [--failing <id>...]`, the ids being the listed tests that ran in this `./ci` run and
+/// failed.
+pub struct Arguments {
+    pub mode: Mode,
+    pub failing: BTreeSet<String>,
+}
+
+pub fn arguments_parse(command: &str, arguments: &[String]) -> Result<Arguments, Failures> {
+    let usage = || {
+        Failures::one("xtask", command, format!("usage: cargo xtask {command} --mode <fast|full> [--failing <id>...]"))
+    };
+    let [flag, mode, rest @ ..] = arguments else { return Err(usage()) };
+    let mode = Mode::parse(mode).filter(|_| flag == "--mode").ok_or_else(usage)?;
+    let failing = match rest.split_first() {
+        None => BTreeSet::new(),
+        Some((flag, ids)) if flag == "--failing" => ids.iter().cloned().collect(),
+        Some(_) => return Err(usage()),
+    };
+    Ok(Arguments { mode, failing })
+}
+
+/// Writes a `ci: ` line that is no failure, a skip, to stdout.
+pub fn line_print(line: &str) {
+    // A closed stdout leaves only the exit code to report with.
+    let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), format!("{line}\n").as_bytes());
+}
+
+// ------------------------------------------------------------------------------------------------------ test targets
+
+/// A `[[test]]` target of the root package and whether `./ci full` alone runs it, `[package.metadata.ci] full`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestTarget {
+    pub name: String,
+    pub path: String,
+    pub full: bool,
+}
+
+impl TestTarget {
+    /// The directory a `tests/<dir>/main.rs` target owns, or `None` for a one-file target.
+    fn directory(&self) -> Option<&str> {
+        self.path.strip_suffix("/main.rs")
+    }
+
+    fn owns(&self, path: &str) -> bool {
+        match self.directory() {
+            Some(directory) => path.strip_prefix(directory).is_some_and(|rest| rest.starts_with('/')),
+            None => path == self.path,
+        }
+    }
+
+    /// The module path of a file this target owns: empty for its root, `a::b` for `tests/<dir>/a/b.rs`.
+    fn module_path(&self, path: &str) -> Vec<String> {
+        let Some(directory) = self.directory() else { return Vec::new() };
+        let relative = path[directory.len() + 1..].trim_end_matches(".rs");
+        let mut modules: Vec<String> = relative.split('/').map(str::to_owned).collect();
+        if modules.last().is_some_and(|last| last == "main" || last == "mod") {
+            modules.pop();
+        }
+        modules
+    }
+}
+
+pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Failures> {
+    let full: Vec<&str> = manifest
+        .get("package")
+        .and_then(|package| package.get("metadata"))
+        .and_then(|metadata| metadata.get("ci"))
+        .and_then(|ci| ci.get("full"))
+        .and_then(toml::Value::as_array)
+        .map(|names| names.iter().filter_map(toml::Value::as_str).collect())
+        .unwrap_or_default();
+    let mut failures = Failures::default();
+    let mut targets = Vec::new();
+    for entry in manifest.get("test").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default() {
+        let name = entry.get("name").and_then(toml::Value::as_str);
+        let path = entry.get("path").and_then(toml::Value::as_str);
+        let (Some(name), Some(path)) = (name, path) else {
+            failures.push("trace", MANIFEST_PATH, "a [[test]] target lacks its name or path");
+            continue;
+        };
+        targets.push(TestTarget { name: name.to_owned(), path: path.to_owned(), full: full.contains(&name) });
+    }
+    for name in &full {
+        if !targets.iter().any(|target| target.name == *name) {
+            failures.push("trace", MANIFEST_PATH, format!("[package.metadata.ci] full names {name}, no test target"));
+        }
+    }
+    failures.into_result()?;
+    Ok(targets)
+}
+
+pub fn test_targets() -> Result<Vec<TestTarget>, Failures> {
+    test_targets_parse(&toml_parse(MANIFEST_PATH, &file_read(MANIFEST_PATH)?)?)
+}
+
+/// The target owning a test file, if any.
+pub fn target_owning<'a>(targets: &'a [TestTarget], path: &str) -> Option<&'a TestTarget> {
+    targets.iter().find(|target| target.owns(path))
+}
+
+/// Whether `./ci full` alone runs a target's tests.
+pub fn target_is_full(targets: &[TestTarget], name: &str) -> bool {
+    targets.iter().any(|target| target.name == name && target.full)
+}
+
+/// The working tree's files under `tests/`, tracked and untracked, ignored ones left out.
+pub fn test_paths() -> Result<Vec<String>, Failures> {
+    let arguments = ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", TESTS_PATH];
+    let listing =
+        git_output(&arguments).ok_or_else(|| Failures::one("trace", TESTS_PATH, "git ls-files does not list it"))?;
+    Ok(listing.split('\0').filter(|path| !path.is_empty() && Path::new(path).is_file()).map(str::to_owned).collect())
+}
+
+/// The `(path, text)` of each Rust file among the paths that `read` gives a text for.
+pub fn rust_files<Read>(paths: &[String], read: Read) -> Vec<(String, String)>
+where
+    Read: Fn(&str) -> Option<String>,
+{
+    paths.iter().filter(|path| path.ends_with(".rs")).filter_map(|path| Some((path.clone(), read(path)?))).collect()
+}
+
+/// A file naming a spawned binary belongs to a target of the full tier.
+pub fn tiers_check(targets: &[TestTarget], files: &[(String, String)], failures: &mut Failures) {
+    for (path, text) in files {
+        let Some(target) = target_owning(targets, path).filter(|target| !target.full) else { continue };
+        for binary in SPAWNED_BINARIES.iter().filter(|binary| text.contains(*binary)) {
+            failures.push("tiers", path, format!("names {binary} in {}, a target outside the full tier", target.name));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------- test functions
+
+/// A `#[test]` function of a target, by the name `cargo test --test <target> -- --exact` takes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TestFunction {
+    pub target: String,
+    pub name: String,
+}
+
+impl Display for TestFunction {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "{}::{}", self.target, self.name)
+    }
+}
+
+fn item_is_test(attributes: &[syn::Attribute]) -> bool {
+    attributes.iter().any(|attribute| attribute.path().is_ident("test"))
+}
+
+/// The xxh3-128 of a test's body, its block re-lexed so comments and whitespace drop out: a test renamed or moved
+/// keeps it. `source` is the text `syn` parsed, past the byte order mark and shebang it strips, so spans index it.
+fn body_hash(source: &str, function: &syn::ItemFn) -> Option<String> {
+    let body = source.get(function.block.span().byte_range())?;
+    let tokens = body.parse::<proc_macro2::TokenStream>().map_or_else(|_| body.to_owned(), |tokens| tokens.to_string());
+    Some(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(tokens.as_bytes())))
+}
+
+/// The `#[test]` functions of a file's items, each named under `modules` and the inline modules around it, with the
+/// hash of its body; none when a span does not index `source`.
+fn test_bodies(source: &str, items: &[syn::Item], modules: &[String], found: &mut Vec<(String, String)>) -> Option<()> {
+    for item in items {
+        match item {
+            syn::Item::Fn(function) if item_is_test(&function.attrs) => {
+                let mut path = modules.to_vec();
+                path.push(function.sig.ident.to_string());
+                found.push((path.join("::"), body_hash(source, function)?));
+            }
+            syn::Item::Mod(module) => {
+                if let Some((_, inner)) = &module.content {
+                    let mut path = modules.to_vec();
+                    path.push(module.ident.to_string());
+                    test_bodies(source, inner, &path, found)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// The text `syn::parse_file` parses: `text` past the byte order mark and the shebang line it strips first.
+pub fn text_parsed<'text>(text: &'text str, file: &syn::File) -> Option<&'text str> {
+    let byte_order_mark = text.strip_prefix('\u{feff}').unwrap_or(text);
+    byte_order_mark.get(file.shebang.as_ref().map_or(0, String::len)..)
+}
+
+/// Every test function of the given `(path, text)` files that a target owns, with its body hash; a file that does not
+/// parse holds none.
+pub fn tests_found(targets: &[TestTarget], files: &[(String, String)]) -> BTreeMap<TestFunction, String> {
+    let mut found = BTreeMap::new();
+    for (path, text) in files {
+        let Some(target) = target_owning(targets, path) else { continue };
+        let Ok(file) = syn::parse_file(text) else { continue };
+        let mut bodies = Vec::new();
+        let hashed = text_parsed(text, &file)
+            .and_then(|source| test_bodies(source, &file.items, &target.module_path(path), &mut bodies));
+        if hashed.is_none() {
+            continue;
+        }
+        for (name, hash) in bodies {
+            found.insert(TestFunction { target: target.name.clone(), name }, hash);
+        }
+    }
+    found
+}
+
+/// The listed test's target and `--exact` name, or why it is no test function of a declared target.
+pub fn listed_function(targets: &[TestTarget], test: &ListedTest) -> Result<TestFunction, String> {
+    let target = target_owning(targets, &test.path).ok_or("its file belongs to no [[test]] target of Cargo.toml")?;
+    let mut name = target.module_path(&test.path);
+    name.push(test.function.clone());
+    Ok(TestFunction { target: target.name.clone(), name: name.join("::") })
+}
+
+// ------------------------------------------------------------------------------------------------------------- specs
+
+/// A requirement's definition line, `- [ ] **R-NNN** ...` or ticked `- [x] **R-NNN** ...`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Definition {
+    pub id: String,
+    pub ticked: bool,
+    pub location: String,
+}
+
+pub fn definitions_parse(path: &str, text: &str) -> Vec<Definition> {
+    let mut definitions = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let (ticked, rest) = if let Some(rest) = line.strip_prefix("- [ ] **") {
+            (false, rest)
+        } else if let Some(rest) = line.strip_prefix("- [x] **") {
+            (true, rest)
+        } else {
+            continue;
+        };
+        let Some((id, _)) = rest.split_once("**") else { continue };
+        if requirement_number(id).is_some() {
+            definitions.push(Definition { id: id.to_owned(), ticked, location: format!("{path}:{}", index + 1) });
+        }
+    }
+    definitions
+}
+
+/// The requirement id at the start of `text`, `R-` and exactly three digits.
+fn requirement_at(text: &str) -> Option<u32> {
+    let number = requirement_number(text.get(..5)?)?;
+    (!text.as_bytes().get(5).is_some_and(u8::is_ascii_digit)).then_some(number)
+}
+
+fn requirement_number(id: &str) -> Option<u32> {
+    let digits = id.strip_prefix("R-")?;
+    (digits.len() == 3 && digits.bytes().all(|byte| byte.is_ascii_digit())).then(|| digits.parse().ok()).flatten()
+}
+
+/// A row of PROJECT_SPEC's Phases table: the requirements it closes, its harness column and its exit gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhaseRow {
+    pub phase: String,
+    pub closed: BTreeSet<u32>,
+    pub harness: String,
+    pub gate: String,
+}
+
+/// A table row's cells, split at each `|` that no backslash escapes.
+fn cells_split(line: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut characters = line.trim().trim_start_matches('|').chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' if characters.peek() == Some(&'|') => {
+                cell.push('|');
+                characters.next();
+            }
+            '|' => cells.push(std::mem::take(&mut cell).trim().to_owned()),
+            _ => cell.push(character),
+        }
+    }
+    if !cell.trim().is_empty() {
+        cells.push(cell.trim().to_owned());
+    }
+    cells
+}
+
+/// The requirement numbers a cell names, `R-026 to R-028` naming the three.
+pub fn requirements_named(text: &str) -> BTreeSet<u32> {
+    let mut named = BTreeSet::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("R-") {
+        let candidate = &rest[start..];
+        let Some(number) = requirement_at(candidate) else {
+            rest = &rest[start + 2..];
+            continue;
+        };
+        rest = &candidate[5..];
+        let last = rest.strip_prefix(" to ").and_then(requirement_at);
+        match last {
+            Some(last) if last >= number => {
+                named.extend(number..=last);
+                rest = &rest[" to ".len() + 5..];
+            }
+            _ => {
+                named.insert(number);
+            }
+        }
+    }
+    named
+}
+
+pub fn phase_rows_parse(text: &str) -> Vec<PhaseRow> {
+    let mut rows = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            inside = line == "## Phases";
+            continue;
+        }
+        if !inside || !line.starts_with("| P") {
+            continue;
+        }
+        let cells = cells_split(line);
+        if cells.len() < 5 || phase_index(&cells[0]).is_none() {
+            continue;
+        }
+        rows.push(PhaseRow {
+            phase: cells[0].clone(),
+            closed: requirements_named(&cells[2]),
+            harness: cells[3].clone(),
+            gate: cells[4].clone(),
+        });
+    }
+    rows
+}
+
+/// The backticked spans of a cell.
+fn code_spans(text: &str) -> BTreeSet<&str> {
+    text.split('`').skip(1).step_by(2).filter(|span| !span.is_empty()).collect()
+}
+
+/// The harness items of a harness cell: its backticked benches, tests, fuzz targets and xtask commands, the
+/// artifacts a gate runs. Its other spans name language items and examples, which later rows mention again.
+fn harness_items(text: &str) -> BTreeSet<&str> {
+    const PREFIXES: &[&str] = &["benches/", "tests/", "fuzz/", "xtask/", "cargo xtask "];
+    code_spans(text).into_iter().filter(|span| PREFIXES.iter().any(|prefix| span.starts_with(prefix))).collect()
+}
+
+// ------------------------------------------------------------------------------------------------------------ checks
+
+pub struct Traceability<'a> {
+    pub current: &'a str,
+    /// Under `fast` the full tier's tests did not run, so a tick they hold is left to `./ci full`.
+    pub mode: Mode,
+    pub listed: &'a [ListedTest],
+    pub requirements: &'a toml::Table,
+    pub definitions: &'a [Definition],
+    pub rows: &'a [PhaseRow],
+    pub targets: &'a [TestTarget],
+    /// The listed tests that ran in this `./ci` run and failed, by id.
+    pub failing: &'a BTreeSet<String>,
+}
+
+/// Every requirement the listed tests hold, by id, from `tests/requirements.toml`.
+fn tests_by_requirement<'a>(
+    requirements: &toml::Table,
+    listed: &'a [ListedTest],
+) -> BTreeMap<String, Vec<&'a ListedTest>> {
+    let mut held: BTreeMap<String, Vec<&ListedTest>> = BTreeMap::new();
+    for (requirement, entry) in requirements {
+        let ids: BTreeSet<&str> = entry
+            .get("tests")
+            .and_then(toml::Value::as_array)
+            .map(|entries| entries.iter().filter_map(|entry| entry.get("test")?.as_str()).collect())
+            .unwrap_or_default();
+        held.insert(requirement.clone(), listed.iter().filter(|test| ids.contains(test.id.as_str())).collect());
+    }
+    held
+}
+
+/// Pushes every failure of the checks and returns the `ci: skip` lines of the ticks left to `./ci full`.
+pub fn traceability_check(trace: &Traceability, failures: &mut Failures) -> Vec<String> {
+    let mut skipped = Vec::new();
+    let current = phase_index(trace.current).unwrap_or(0);
+    let held = tests_by_requirement(trace.requirements, trace.listed);
+    let mut defined: BTreeMap<&str, &Definition> = BTreeMap::new();
+    for definition in trace.definitions {
+        if let Some(first) = defined.insert(&definition.id, definition) {
+            failures.push(
+                "trace",
+                &definition.location,
+                format!("defines {}, defined first at {}", definition.id, first.location),
+            );
+        }
+    }
+    for test in trace.listed {
+        if phase_index(&test.phase).is_none() {
+            failures.push("trace", &test.id, format!("is tagged {}, no phase of the Plan", test.phase));
+        }
+        if let Err(message) = listed_function(trace.targets, test) {
+            failures.push("trace", &test.id, message);
+        }
+    }
+    for (requirement, tests) in &held {
+        if !defined.contains_key(requirement.as_str()) {
+            failures.push("trace", REQUIREMENTS_PATH, format!("lists {requirement}, which no spec defines"));
+        }
+        for test in tests {
+            let row = trace.rows.iter().find(|row| row.phase == test.phase);
+            let number = requirement_number(requirement);
+            if row.is_some_and(|row| number.is_some_and(|number| !row.closed.contains(&number))) {
+                failures.push(
+                    "trace",
+                    &test.id,
+                    format!("is tagged {}, whose row does not close {requirement}", test.phase),
+                );
+            }
+        }
+    }
+    for definition in trace.definitions.iter().filter(|definition| definition.ticked) {
+        let tests = held.get(&definition.id).map(Vec::as_slice).unwrap_or_default();
+        if tests.is_empty() {
+            failures.push("trace", &definition.location, format!("ticks {}, which lists no test", definition.id));
+        }
+        for test in tests {
+            let full_tier = listed_function(trace.targets, test)
+                .is_ok_and(|function| target_is_full(trace.targets, &function.target));
+            if trace.mode == Mode::Fast && full_tier {
+                skipped.push(format!(
+                    "ci: skip trace {} ticks {}, and {} runs in ./ci full",
+                    definition.location, definition.id, test.id
+                ));
+            } else if trace.failing.contains(&test.id) {
+                failures.push(
+                    "trace",
+                    &definition.location,
+                    format!("ticks {}, and {} does not pass", definition.id, test.id),
+                );
+            }
+        }
+    }
+    for row in trace.rows.iter().filter(|row| phase_index(&row.phase).is_some_and(|index| index <= current)) {
+        if !trace.listed.iter().any(|test| test.phase == row.phase) {
+            failures.push("trace", REQUIREMENTS_PATH, format!("the gate of {} names no test", row.phase));
+        }
+        for number in &row.closed {
+            let requirement = format!("R-{number:03}");
+            let tagged = held.get(&requirement).is_some_and(|tests| tests.iter().any(|test| test.phase == row.phase));
+            if !tagged {
+                failures.push(
+                    "trace",
+                    REQUIREMENTS_PATH,
+                    format!("{} closes {requirement}, which lists no {} test", row.phase, row.phase),
+                );
+            }
+        }
+    }
+    for (index, row) in trace.rows.iter().enumerate() {
+        if phase_index(&row.phase).is_none_or(|phase| phase > current) {
+            continue;
+        }
+        let earlier: BTreeSet<&str> = trace.rows[..=index].iter().flat_map(|row| harness_items(&row.harness)).collect();
+        let gate = code_spans(&row.gate);
+        for later in &trace.rows[index + 1..] {
+            for item in harness_items(&later.harness).difference(&earlier) {
+                if gate.contains(item) {
+                    failures.push(
+                        "trace",
+                        PROJECT_SPEC_PATH,
+                        format!("the gate of {} names `{item}`, a harness item of {}", row.phase, later.phase),
+                    );
+                }
+            }
+        }
+    }
+    skipped
+}
+
+/// `trace --mode <fast|full> [--failing <id>...]`.
+pub fn trace_run(arguments: &[String]) -> Result<(), Failures> {
+    let arguments = arguments_parse("trace", arguments)?;
+    let current = current_phase()?;
+    let listed = requirements_listed_tests()?;
+    let requirements = toml_parse(REQUIREMENTS_PATH, &file_read(REQUIREMENTS_PATH)?)?;
+    let mut definitions = Vec::new();
+    for path in SPEC_PATHS {
+        definitions.extend(definitions_parse(path, &file_read(path)?));
+    }
+    let rows = phase_rows_parse(&file_read(PROJECT_SPEC_PATH)?);
+    if rows.is_empty() {
+        return Err(Failures::one("trace", PROJECT_SPEC_PATH, "holds no Phases table"));
+    }
+    let targets = test_targets()?;
+    let mut failures = Failures::default();
+    let trace = Traceability {
+        current: &current,
+        mode: arguments.mode,
+        listed: &listed,
+        requirements: &requirements,
+        definitions: &definitions,
+        rows: &rows,
+        targets: &targets,
+        failing: &arguments.failing,
+    };
+    for line in traceability_check(&trace, &mut failures) {
+        line_print(&line);
+    }
+    for test in &listed {
+        let missing = match fs::read_to_string(&test.path) {
+            Ok(text) => listed_test_missing(&targets, test, &text),
+            Err(error) => Some(format!("its file does not read: {error}")),
+        };
+        if let Some(message) = missing {
+            failures.push("trace", &test.id, message);
+        }
+    }
+    tiers_check(&targets, &rust_files(&test_paths()?, |path| fs::read_to_string(path).ok()), &mut failures);
+    failures.into_result()
+}
+
+/// Why a listed test is no `#[test]` function of its file's text, found under its target's module path, if it is
+/// not; a test whose file belongs to no target is the traceability check's to report.
+fn listed_test_missing(targets: &[TestTarget], test: &ListedTest, text: &str) -> Option<String> {
+    let function = listed_function(targets, test).ok()?;
+    if let Err(error) = syn::parse_file(text) {
+        return Some(format!("its file does not parse: {error}"));
+    }
+    let found = tests_found(targets, &[(test.path.clone(), text.to_owned())]);
+    (!found.contains_key(&function)).then(|| "is no #[test] function of its file".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(id: &str, phase: &str) -> ListedTest {
+        let (path, function) = id.split_once("::").expect("a test id has a path");
+        ListedTest { id: id.to_owned(), path: path.to_owned(), function: function.to_owned(), phase: phase.to_owned() }
+    }
+
+    fn targets() -> Vec<TestTarget> {
+        let manifest: toml::Table = "[package.metadata.ci]\nfull = [\"simulation\"]\n\
+            [[test]]\nname = \"cli\"\npath = \"tests/cli/main.rs\"\n\
+            [[test]]\nname = \"simulation\"\npath = \"tests/simulation/main.rs\"\n\
+            [[test]]\nname = \"checklist\"\npath = \"tests/checklist.rs\"\n"
+            .parse()
+            .expect("the manifest parses");
+        let Ok(targets) = test_targets_parse(&manifest) else { panic!("the targets parse") };
+        targets
+    }
+
+    #[test]
+    fn test_targets_read_their_tier() {
+        let targets = targets();
+        assert_eq!(
+            targets.iter().filter(|target| target.full).map(|target| target.name.as_str()).collect::<Vec<_>>(),
+            ["simulation"]
+        );
+        let manifest: toml::Table = "[package.metadata.ci]\nfull = [\"absent\"]\n".parse().expect("parses");
+        let failures = test_targets_parse(&manifest).expect_err("a full name that is no target fails");
+        assert_eq!(
+            failures.lines,
+            ["ci: FAIL trace Cargo.toml [package.metadata.ci] full names absent, no test target"]
+        );
+    }
+
+    #[test]
+    fn listed_function_names_the_target_and_module_path() {
+        let targets = targets();
+        let function = |id| listed_function(&targets, &listed(id, "P0"));
+        let expected = |target: &str, name: &str| Ok(TestFunction { target: target.into(), name: name.into() });
+        assert_eq!(function("tests/cli/commands.rs::r010_a"), expected("cli", "commands::r010_a"));
+        assert_eq!(function("tests/cli/main.rs::r010_a"), expected("cli", "r010_a"));
+        assert_eq!(function("tests/checklist.rs::r378_a"), expected("checklist", "r378_a"));
+        assert!(function("tests/examples.rs::r106_a").is_err());
+        assert!(function("tests/client/commands.rs::r010_a").is_err());
+    }
+
+    #[test]
+    fn tests_found_walks_inline_modules_and_skips_non_tests() {
+        let text = "#[test]\nfn a() {}\nfn helper() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn b() {}\n}\n";
+        let files =
+            [("tests/cli/commands.rs".to_owned(), text.to_owned()), ("tests/examples.rs".to_owned(), text.to_owned())];
+        let found = tests_found(&targets(), &files);
+        let names: Vec<&str> = found.keys().map(|test| test.name.as_str()).collect();
+        assert_eq!(names, ["commands::a", "commands::tests::b"]);
+    }
+
+    #[test]
+    fn requirements_named_expands_ranges() {
+        let named = requirements_named("R-015 (part), R-026 to R-028, R-1, R-3001, R-100 to R-099");
+        assert_eq!(named.into_iter().collect::<Vec<_>>(), [15, 26, 27, 28, 99, 100]);
+    }
+
+    #[test]
+    fn phase_rows_split_unescaped_pipes_only() {
+        let text = "## Phases\n\n| phase | goal | closed | harness | gate | risk |\n\
+            | :- | :- | :- | :- | :- | :- |\n\
+            | P0 | a \\| b | R-010, R-020 to R-021 | `tool` | runs `tool` | none |\n\n\
+            ## Other\n| P1a | x | R-1 | y | z | w |\n";
+        let rows = phase_rows_parse(text);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].phase, "P0");
+        assert_eq!(rows[0].closed.iter().copied().collect::<Vec<_>>(), [10, 20, 21]);
+        assert_eq!(rows[0].gate, "runs `tool`");
+    }
+
+    #[test]
+    fn definitions_parse_reads_ticks_and_locations() {
+        let text = "intro\n- [ ] **R-001** one\n- [x] **R-002** two\n- [ ] **bold** not one\n";
+        let definitions = definitions_parse("docs/X.md", text);
+        assert_eq!(definitions.len(), 2);
+        assert_eq!(definitions[1], Definition { id: "R-002".into(), ticked: true, location: "docs/X.md:3".into() });
+    }
+
+    struct World {
+        listed: Vec<ListedTest>,
+        requirements: toml::Table,
+        definitions: Vec<Definition>,
+        rows: Vec<PhaseRow>,
+        targets: Vec<TestTarget>,
+    }
+
+    fn world() -> World {
+        World {
+            listed: vec![listed("tests/cli/commands.rs::r010_a", "P0"), listed("tests/checklist.rs::r020_b", "P1a")],
+            requirements: "[R-010]\ntests = [{ test = \"tests/cli/commands.rs::r010_a\", phase = \"P0\" }]\n\
+                [R-020]\ntests = [{ test = \"tests/checklist.rs::r020_b\", phase = \"P1a\" }]\n"
+                .parse()
+                .expect("the requirements parse"),
+            definitions: vec![
+                Definition { id: "R-010".into(), ticked: false, location: "docs/A.md:1".into() },
+                Definition { id: "R-020".into(), ticked: false, location: "docs/A.md:2".into() },
+            ],
+            rows: vec![
+                PhaseRow {
+                    phase: "P0".into(),
+                    closed: BTreeSet::from([10]),
+                    harness: "`seeds`".into(),
+                    gate: "g".into(),
+                },
+                PhaseRow {
+                    phase: "P1a".into(),
+                    closed: BTreeSet::from([20]),
+                    harness: "`fuzz`".into(),
+                    gate: "h".into(),
+                },
+            ],
+            targets: targets(),
+        }
+    }
+
+    fn check(world: &World, failing: &[&str]) -> Vec<String> {
+        let (failures, skipped) = check_in(Mode::Full, world, failing);
+        assert_eq!(skipped, Vec::<String>::new());
+        failures
+    }
+
+    /// The failure lines and the skip lines of a check under the mode.
+    fn check_in(mode: Mode, world: &World, failing: &[&str]) -> (Vec<String>, Vec<String>) {
+        let failing = failing.iter().map(|id| (*id).to_owned()).collect();
+        let trace = Traceability {
+            current: "P0",
+            mode,
+            listed: &world.listed,
+            requirements: &world.requirements,
+            definitions: &world.definitions,
+            rows: &world.rows,
+            targets: &world.targets,
+            failing: &failing,
+        };
+        let mut failures = Failures::default();
+        let skipped = traceability_check(&trace, &mut failures);
+        (failures.lines, skipped)
+    }
+
+    #[test]
+    fn traceability_passes_a_consistent_world() {
+        assert_eq!(check(&world(), &[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn traceability_judges_a_tick_by_its_tests_results_alone() {
+        let mut world = world();
+        world.definitions[0].ticked = true;
+        assert_eq!(
+            check(&world, &["tests/cli/commands.rs::r010_a"]),
+            ["ci: FAIL trace docs/A.md:1 ticks R-010, and tests/cli/commands.rs::r010_a does not pass"]
+        );
+        world.definitions[0].ticked = false;
+        world.definitions[1].ticked = true;
+        assert_eq!(check(&world, &[]), Vec::<String>::new(), "a passing test of a later phase holds its tick");
+        assert_eq!(
+            check(&world, &["tests/checklist.rs::r020_b"]),
+            ["ci: FAIL trace docs/A.md:2 ticks R-020, and tests/checklist.rs::r020_b does not pass"]
+        );
+    }
+
+    #[test]
+    fn traceability_fails_a_gate_naming_no_test_and_an_untested_closed_requirement() {
+        let mut world = world();
+        world.rows[0].closed.insert(11);
+        world.definitions.push(Definition { id: "R-011".into(), ticked: false, location: "docs/A.md:3".into() });
+        assert_eq!(
+            check(&world, &[]),
+            ["ci: FAIL trace tests/requirements.toml P0 closes R-011, which lists no P0 test"]
+        );
+        world.listed.remove(0);
+        let lines = check(&world, &[]);
+        assert!(
+            lines.contains(&"ci: FAIL trace tests/requirements.toml the gate of P0 names no test".to_owned()),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn traceability_fails_an_undefined_or_twice_defined_requirement() {
+        let mut world = world();
+        world.definitions.push(Definition { id: "R-010".into(), ticked: false, location: "docs/B.md:9".into() });
+        world.definitions.remove(1);
+        assert_eq!(
+            check(&world, &[]),
+            [
+                "ci: FAIL trace docs/B.md:9 defines R-010, defined first at docs/A.md:1",
+                "ci: FAIL trace tests/requirements.toml lists R-020, which no spec defines"
+            ]
+        );
+    }
+
+    #[test]
+    fn traceability_fails_a_test_of_a_phase_not_closing_its_requirement() {
+        let mut world = world();
+        world.listed[1].phase = "P0".into();
+        world.requirements = "[R-010]\ntests = [{ test = \"tests/cli/commands.rs::r010_a\", phase = \"P0\" }]\n\
+            [R-020]\ntests = [{ test = \"tests/checklist.rs::r020_b\", phase = \"P0\" }]\n"
+            .parse()
+            .expect("parses");
+        assert_eq!(
+            check(&world, &[]),
+            ["ci: FAIL trace tests/checklist.rs::r020_b is tagged P0, whose row does not close R-020"]
+        );
+    }
+
+    #[test]
+    fn traceability_fails_a_gate_naming_a_later_harness_item() {
+        let mut world = world();
+        world.rows[1].harness = "`benches/runtime`, `first_light`".into();
+        world.rows[0].gate = "`benches/runtime` and `first_light` pass".into();
+        assert_eq!(
+            check(&world, &[]),
+            ["ci: FAIL trace docs/PROJECT_SPEC.md the gate of P0 names `benches/runtime`, a harness item of P1a"]
+        );
+        world.rows[0].harness = "`seeds`, `benches/runtime`".into();
+        assert_eq!(check(&world, &[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn traceability_leaves_a_later_gate_to_its_phase() {
+        let mut world = world();
+        world.rows.push(PhaseRow {
+            phase: "P1b".into(),
+            closed: BTreeSet::new(),
+            harness: "`benches/later`".into(),
+            gate: String::new(),
+        });
+        world.rows[1].gate = "`benches/later` passes".into();
+        assert_eq!(check(&world, &[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn traceability_fails_a_test_outside_any_target_or_phase() {
+        let mut world = world();
+        world.listed.push(listed("tests/examples.rs::r010_c", "P9x"));
+        let lines = check(&world, &[]);
+        assert_eq!(
+            lines,
+            [
+                "ci: FAIL trace tests/examples.rs::r010_c is tagged P9x, no phase of the Plan",
+                "ci: FAIL trace tests/examples.rs::r010_c its file belongs to no [[test]] target of Cargo.toml"
+            ]
+        );
+    }
+
+    #[test]
+    fn traceability_leaves_a_full_tier_tick_to_full_mode() {
+        let mut world = world();
+        world.listed[0] = listed("tests/simulation/schedule.rs::r010_a", "P0");
+        world.requirements = "[R-010]\ntests = [{ test = \"tests/simulation/schedule.rs::r010_a\", phase = \"P0\" }]\n\
+            [R-020]\ntests = [{ test = \"tests/checklist.rs::r020_b\", phase = \"P1a\" }]\n"
+            .parse()
+            .expect("the requirements parse");
+        world.definitions[0].ticked = true;
+        assert_eq!(
+            check_in(Mode::Fast, &world, &[]),
+            (
+                Vec::new(),
+                vec![
+                    concat!(
+                        "ci: skip trace docs/A.md:1 ticks R-010, ",
+                        "and tests/simulation/schedule.rs::r010_a runs in ./ci full"
+                    )
+                    .to_owned()
+                ]
+            )
+        );
+        assert_eq!(check_in(Mode::Full, &world, &[]), (Vec::new(), Vec::new()));
+        assert_eq!(
+            check(&world, &["tests/simulation/schedule.rs::r010_a"]),
+            ["ci: FAIL trace docs/A.md:1 ticks R-010, and tests/simulation/schedule.rs::r010_a does not pass"]
+        );
+    }
+
+    #[test]
+    fn traceability_leaves_a_later_full_tier_tick_to_full_mode() {
+        let mut world = world();
+        world.listed[1] = listed("tests/simulation/main.rs::r020_b", "P1a");
+        world.requirements = "[R-010]\ntests = [{ test = \"tests/cli/commands.rs::r010_a\", phase = \"P0\" }]\n\
+            [R-020]\ntests = [{ test = \"tests/simulation/main.rs::r020_b\", phase = \"P1a\" }]\n"
+            .parse()
+            .expect("the requirements parse");
+        world.definitions[1].ticked = true;
+        assert_eq!(
+            check_in(Mode::Fast, &world, &[]),
+            (
+                Vec::new(),
+                vec![
+                    "ci: skip trace docs/A.md:2 ticks R-020, and tests/simulation/main.rs::r020_b runs in ./ci full"
+                        .to_owned()
+                ]
+            )
+        );
+        assert_eq!(check_in(Mode::Full, &world, &[]), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn tests_found_hashes_bodies_so_a_renamed_test_keeps_its_hash() {
+        let before = "#[test]\nfn a() { assert_eq!(1, 1); }\n#[test]\nfn b() { assert!(true); }\n";
+        let after = "#[test]\nfn renamed() {\n    // a comment\n    assert_eq!(1,  1);\n}\n";
+        let found = |text: &str| tests_found(&targets(), &[("tests/checklist.rs".to_owned(), text.to_owned())]);
+        let (before, after) = (found(before), found(after));
+        let hash = |found: &BTreeMap<TestFunction, String>, name: &str| {
+            found[&TestFunction { target: "checklist".into(), name: name.into() }].clone()
+        };
+        assert_eq!(hash(&before, "a"), hash(&after, "renamed"));
+        assert_ne!(hash(&before, "a"), hash(&before, "b"));
+    }
+
+    #[test]
+    fn tests_found_hashes_the_same_body_behind_a_byte_order_mark_or_shebang() {
+        let body = "#[test]\nfn a() { assert_eq!(\"\u{e9}\u{e9}\", \"\u{e9}\u{e9}\"); }\n";
+        let hash = |text: String| {
+            tests_found(&targets(), &[("tests/checklist.rs".to_owned(), text)])
+                [&TestFunction { target: "checklist".into(), name: "a".into() }]
+                .clone()
+        };
+        let plain = hash(body.to_owned());
+        assert_eq!(hash(format!("\u{feff}{body}")), plain);
+        assert_eq!(hash(format!("#!/usr/bin/env run\n{body}")), plain);
+        assert_eq!(hash(format!("\u{feff}#!/usr/bin/env run\n{body}")), plain);
+    }
+
+    #[test]
+    fn listed_test_missing_finds_a_test_inside_an_inline_module() {
+        let text =
+            "#[test]\nfn r010_top() {}\nmod nested {\n    #[test]\n    fn r010_inner() {}\n}\nfn r010_plain() {}\n";
+        let missing = |id: &str| listed_test_missing(&targets(), &listed(id, "P0"), text);
+        assert_eq!(missing("tests/cli/commands.rs::r010_top"), None);
+        assert_eq!(missing("tests/cli/commands.rs::nested::r010_inner"), None);
+        assert_eq!(missing("tests/cli/commands.rs::r010_plain").as_deref(), Some("is no #[test] function of its file"));
+        assert_eq!(
+            missing("tests/cli/commands.rs::r010_absent").as_deref(),
+            Some("is no #[test] function of its file")
+        );
+        assert_eq!(missing("tests/examples.rs::r010_top"), None, "a file outside every target is traceability's");
+        let broken = listed_test_missing(&targets(), &listed("tests/cli/commands.rs::r010_top", "P0"), "fn (");
+        assert!(broken.is_some_and(|message| message.starts_with("its file does not parse")));
+    }
+
+    #[test]
+    fn tiers_check_fails_a_fast_target_naming_a_spawned_binary() {
+        let files = [
+            ("tests/cli/commands.rs".to_owned(), "env(\"NYA_BIN\"); Command::new(\"nya-sim\")".to_owned()),
+            ("tests/simulation/main.rs".to_owned(), "env(\"NYA_BIN\")".to_owned()),
+            ("tests/checklist.rs".to_owned(), "fn plain() {}".to_owned()),
+            ("tests/examples.rs".to_owned(), "env(\"NYA_BIN\")".to_owned()),
+        ];
+        let mut failures = Failures::default();
+        tiers_check(&targets(), &files, &mut failures);
+        assert_eq!(
+            failures.lines,
+            [
+                "ci: FAIL tiers tests/cli/commands.rs names NYA_BIN in cli, a target outside the full tier",
+                "ci: FAIL tiers tests/cli/commands.rs names nya-sim in cli, a target outside the full tier"
+            ]
+        );
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn arguments_parse_reads_mode_and_failing_ids() {
+        let Ok(parsed) = arguments_parse("trace", &strings(&["--mode", "full", "--failing", "a", "b"])) else {
+            panic!("parses")
+        };
+        assert_eq!(parsed.mode, Mode::Full);
+        assert_eq!(parsed.failing.into_iter().collect::<Vec<_>>(), ["a", "b"]);
+        let Ok(fast) = arguments_parse("trace", &strings(&["--mode", "fast"])) else { panic!("parses") };
+        assert_eq!((fast.mode, fast.failing.len()), (Mode::Fast, 0));
+        for wrong in [&["--mode", "sample"][..], &["fast"], &[], &["--mode", "fast", "--other"]] {
+            let Err(failures) = arguments_parse("parent", &strings(wrong)) else { panic!("{wrong:?} parses") };
+            assert_eq!(
+                failures.lines,
+                ["ci: FAIL xtask parent usage: cargo xtask parent --mode <fast|full> [--failing <id>...]"],
+                "{wrong:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_function_displays_target_and_name() {
+        let function = TestFunction { target: "cli".into(), name: "commands::new".into() };
+        assert_eq!(function.to_string(), "cli::commands::new");
+    }
+}

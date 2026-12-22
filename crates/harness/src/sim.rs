@@ -691,7 +691,10 @@ impl Platform {
 
 // ----------------------------------------------------------------------------------------------------- seeded tests
 
-/// `NYA_CI`'s mode, `full` when unset, PROJECT_SPEC, Development.
+/// The seed and input budget a test runs, PROJECT_SPEC, Development. Both modes of `./ci`, `NYA_CI=fast` and
+/// `NYA_CI=full`, and a run without `NYA_CI` run the fixed budget, `Full`. `Sample` and `Nightly` name the modes the
+/// designer removed on 2026-12-22; no value of `NYA_CI` selects them, and they stay while the frozen gate test
+/// `r378_mutator_million_inputs_never_panic` names them, TODO.md, Questions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CiMode {
     Full,
@@ -699,7 +702,9 @@ pub enum CiMode {
     Nightly,
 }
 
-/// A seeded test: its target and name print in the replay line, its budgets pick its seeds.
+/// A seeded test: its target and name print in the replay line, `seeds_full` is the budget it runs.
+/// `seeds_nightly`, the budget of the removed nightly mode, is run by no mode and stays while frozen gate tests set
+/// it, TODO.md, Questions.
 pub struct SeededTest {
     pub target: &'static str,
     pub name: &'static str,
@@ -707,30 +712,29 @@ pub struct SeededTest {
     pub seeds_nightly: u64,
 }
 
-/// Panics on a value of `NYA_CI` other than `full`, `sample` or `nightly`, a misconfigured run.
+fn ci_misconfigured(value: &str) -> ! {
+    panic!("NYA_CI is `{value}`, and it is one of fast and full")
+}
+
+/// Panics on a value of `NYA_CI` other than `fast` or `full`, a misconfigured run.
 pub fn ci_mode(environment: &dyn Environment) -> CiMode {
     match environment.variable("NYA_CI").as_deref() {
-        None | Some("full") => CiMode::Full,
-        Some("sample") => CiMode::Sample,
-        Some("nightly") => CiMode::Nightly,
-        Some(other) => panic!("NYA_CI is `{other}`, and it is one of full, sample and nightly"),
+        None | Some("fast" | "full") => CiMode::Full,
+        Some(other) => ci_misconfigured(other),
     }
 }
 
-/// The FNV-1a hash of the test name and commit, mixed with the seed through splitmix64.
-fn sample_hash(name: &str, commit: &str, seed: u64) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes().chain([0]).chain(commit.bytes()) {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+/// Whether the run is `./ci full`, `NYA_CI=full`; unset reads `fast`. Panics on any other value, a misconfigured run.
+pub fn ci_full(environment: &dyn Environment) -> bool {
+    match environment.variable("NYA_CI").as_deref() {
+        None | Some("fast") => false,
+        Some("full") => true,
+        Some(other) => ci_misconfigured(other),
     }
-    let mut state = hash ^ seed;
-    splitmix64_next(&mut state)
 }
 
-/// The seeds a test runs: `NYA_SEED` alone when set, else `0..seeds_full` under `full`, `0..seeds_nightly` under
-/// `nightly`, and under `sample` those of the full range whose hash with the test name and `NYA_COMMIT` picks them,
-/// a deterministic tenth: the tenth, rounded up, with the smallest hashes, in seed order. Panics on an `NYA_SEED`
-/// that is no decimal or `0x` hexadecimal `u64`.
+/// The seeds a test runs: `NYA_SEED` alone when set, else `0..seeds_full`, the same in either mode. Panics on an
+/// `NYA_SEED` that is no decimal or `0x` hexadecimal `u64`.
 pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed> {
     if let Some(text) = environment.variable("NYA_SEED") {
         let text = text.trim();
@@ -743,20 +747,7 @@ pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed>
             Err(error) => panic!("NYA_SEED is `{text}`, no u64: {error}"),
         };
     }
-    match ci_mode(environment) {
-        CiMode::Full => (0..test.seeds_full).map(Seed).collect(),
-        CiMode::Nightly => (0..test.seeds_nightly).map(Seed).collect(),
-        CiMode::Sample => {
-            let commit = environment.variable("NYA_COMMIT").unwrap_or_default();
-            let mut hashed: Vec<(u64, u64)> =
-                (0..test.seeds_full).map(|seed| (sample_hash(test.name, &commit, seed), seed)).collect();
-            hashed.sort_unstable();
-            let mut picked: Vec<Seed> =
-                hashed.iter().take(test.seeds_full.div_ceil(10) as usize).map(|(_, seed)| Seed(*seed)).collect();
-            picked.sort_unstable_by_key(|seed| seed.0);
-            picked
-        }
-    }
+    (0..test.seeds_full).map(Seed).collect()
 }
 
 /// A panic payload's message, when it has one.
@@ -785,10 +776,12 @@ where
     }
 }
 
-/// Whether a wall-time clause runs: only under `nightly`; otherwise it writes `ci: skip <name> wall time` to the
-/// console and returns false.
+/// Whether a wall-time clause runs: only in `./ci full` on the reference machine, `NYA_CI=full` with
+/// `NYA_REFERENCE=1`, which `./ci full` exports once the host's CPU is `[reference_machine]`'s; otherwise it writes
+/// `ci: skip <name> wall time` to the console and returns false.
 pub fn wall_time_clause_runs(name: &str, platform: &Platform) -> bool {
-    if ci_mode(platform.environment.as_ref()) == CiMode::Nightly {
+    let environment = platform.environment.as_ref();
+    if ci_full(environment) && environment.variable("NYA_REFERENCE").as_deref() == Some("1") {
         return true;
     }
     platform.console.output_write(format!("ci: skip {name} wall time\n").as_bytes());

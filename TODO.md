@@ -53,11 +53,50 @@ inside `devenv shell`, and the week 1 dotfiles request is withdrawn.
   Decisions.
 - 2026-12-22, the line counter: what a code line is per language, `cfg(test)` items, a crate root no row names going
   to its crate's first row, the rows' names and globs, the diff against `HEAD`; PROJECT_SPEC, Decisions.
+- 2026-12-22, the two modes' mechanics: the full tier in `[package.metadata.ci] full` and its check in `cargo xtask
+  trace`, `NYA_CI` `fast` or `full` and `NYA_COMMIT` dropped, wall-time clauses only on the reference machine through
+  `NYA_REFERENCE=1`, where nightly's work went, red on the parent over the change's `tests/` laid on the parent, vacuous
+  tests reported and twice the timebox failing the run until `timebox_decision:` dates the decision, the traceability
+  checks with full-tier ticks left to `./ci full`, and the poison-flag rule left to P1a's backend test; PROJECT_SPEC,
+  Decisions.
 
 ## Questions
+
+- The removed modes in frozen gate tests. `tests/fuzz/fuzz.rs::r378_mutator_million_inputs_never_panic` matches
+  `CiMode::Sample` and `CiMode::Nightly`, and five gate tests set `SeededTest::seeds_nightly`, so `harness::sim` keeps
+  both variants and the field though no value of `NYA_CI` selects them since the designer's 2026-12-22 modes. Options:
+  (a) a dated decision rehashing those gate tests with the variants and the field removed; (b) keep them, unreachable;
+  (c) let `./ci full` run `seeds_nightly` and the 10M-input arm, in release. Recommended: (a), the budget of `full`
+  being the million inputs R-378 names.
+- Nightly's hour of fuzzing and its larger seed budgets have no mode now; `cargo-mutants` and `fuzz-smoke` moved to
+  `./ci full`. Options: (a) drop them; (b) run them in the `./ci full` run of each gate only.
+  Recommended: (b), so a gate still sees the long run.
+- The gates of P3, P8 and P9 name `benches/runtime_release`, which only P10's harness column adds; `cargo xtask trace`
+  fails P3's gate once P3 is current. Options: (a) move `benches/runtime_release` into P3's harness column; (b) drop it
+  from those gates. Recommended: (a), P3 being where the interpreter and release speed first meet.
+- Whether a vacuous test fails the run. Honesty rule 2 says it is reported, so `cargo xtask parent` prints `ci:
+  vacuous <test>` and goes on; failing would turn red every test-only change over code that already works, a test
+  tier, a property test over the lexer or a characterization test before a refactor. Options: (a) keep the report;
+  (b) fail the run; (c) fail only a change that also touches sources outside `tests/`. Recommended: (c), a fix or
+  feature with a test that never failed being what the rule is after.
+- `./ci full` builds `nya-sim` in release, and no spec names a seeded run of it beyond `-replay <seed>`. Options: (a)
+  the simulation tier's tests spawn it, each a replayable seed; (b) a `nya-sim -seeds <n>` run, a new public flag.
+  Recommended: (a), no syntax added.
 
 ## Last stop
 
 2026-12-22: ran week 1's command; the checklist named `crates/cli/build.rs` in no row, so the driver row now lists it.
 `./ci` passes with 10 listed gate tests `ci: open`. `r145_runner_reads_every_golden` is open only for want of
 `tests/diagnostics/N0001.nl` and its blessed `.expected`, which can land now. Next is the dotfiles request of week 1.
+2026-12-22: landed the rest of week 3's `./ci` checks on `wip/ci-checks`: the designer's two modes, `./ci fast` and
+`./ci full`, bare `./ci` printing its usage; the full tier in `Cargo.toml`, `cargo xtask parent` and `cargo xtask
+trace`, the honesty and timebox checks. Rebased on master after review: an added test is one the parent lacks by name
+and body, ticks are judged by the run alone, the honesty search covers `crates/` and the listed gate tests' files, and
+the reference machine also needs no other `fence` job. `./ci fast` and `./ci full` print `ci: PASS`. `./ci full` ran
+fmt, clippy, both builds, both tiers, frozen, honesty, markers, tools, structure, bench `--check`, trace, parent and
+the days; it skipped lines (no `cargo xtask lines` yet), nvim (P4), reference (other `fence` jobs ran), nya-sim (no
+`nya-sim.rs` yet), fuzz-smoke (no `fuzz/` yet) and mutants (P2).
+2026-12-22: second review of `wip/ci-checks`: a vacuous test is reported, `ci: vacuous <test>`, as honesty rule 2 says,
+whether it fails being a question; twice the timebox passes once the header's `timebox_decision:` dates the decision;
+the reference check skips when the user's service manager cannot list `fence` jobs; the scratch repository of the
+parent test reads no global git configuration or hooks. `./ci fast` and `./ci full` print `ci: PASS`.

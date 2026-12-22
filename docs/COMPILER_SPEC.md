@@ -242,11 +242,11 @@ core and is not used; salsa's interned storage costs 37% more instructions than 
 ingredient lookup per `data(id)`, and a structural type 25 times the memory and 80 times the cycles per compare.
 
 A reader never locks: a `Vec` that grows moves, so names live in chunks of doubling size, each an
-`OnceLock<Box<[OnceLock<&str>]>>` allocated once and never moved, in safe code. `./ci nightly` gates the parallel parse
-speedup at 8 threads as `speedup_8` in `benches/budgets.toml`, written by its first nightly run less 10% and ratcheted
-as instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`): `RwLock` reads made
-parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster, 3.6 times the
-one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
+`OnceLock<Box<[OnceLock<&str>]>>` allocated once and never moved, in safe code. `./ci full` gates the parallel parse
+speedup at 8 threads as `speedup_8` in `benches/budgets.toml`, written by its first run on the reference machine less
+10% and ratcheted as instruction budgets are. Measured 2026-12-22 on 110k lines (design repo: `experiments/mini-a/`):
+`RwLock` reads made parsing 132 ms on 8 threads against 148 ms on one; never-moving chunks took 29 ms, 4.5 times faster,
+3.6 times the one-thread speed; another frontend with an `RwLock` beside its shards scaled 1.9 times on 8 cores.
 
 The `TypeId` pool interns lock-free as well, since the checker interns from every thread: a type's key is hashed once,
 its slot in a shard claimed by compare-and-swap in the same never-moving chunks, and a thread losing the race takes the
@@ -322,8 +322,9 @@ listed under The toolchain repository, in File system structure. The simulation 
 `crates/cli`, behind the `simulation` feature. `crates/cli` is a library, `src/lib.rs`, with `cli::run(arguments,
 &Platform) -> u8` over the traits of `sim.rs`, which `main.rs` and `bin/nya-sim.rs` call; tests drive the compiler
 through it in process, real or simulated. A test that needs the process itself, an exit code from a panic or a built
-executable run, spawns `target/<profile>/nya` through `Processes`, which `./ci` builds first with `cargo build --package
-cli --bin nya`, and finds it through `NYA_BIN`. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one
+executable run, spawns `target/<profile>/nya` through `Processes`, which `./ci fast` builds first with `cargo build
+--package cli --bin nya` and `./ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of
+the full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one
 `Arc<dyn Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`,
 `budget`, `git`, `processes`, `environment`, `sockets`, `console` and `entropy`, each field joining with its trait and
 its first user, and the seed; a job and the database each hold a clone. The simulated implementations, which run on the
@@ -1453,14 +1454,14 @@ Faults are injected at probe points: every query entry and exit, every file read
 | failed spawn          | `Processes` refuses `cc`, a runner or the executor | a diagnostic naming the tool, Failure modes 22 |
 
 A failure prints its seed. `nya-sim -replay <seed>` reruns it exactly, and the trace from the virtual clock is
-deterministic too, so two traces diff. A seeded test reads `NYA_SEED=<n>`, else the seeds `NYA_CI` picks from its
-budgets, Development, and prints `NYA_SEED=<n> cargo test --test <t> <name>` on failure. The `nya` binary takes the
-hidden flag `-compiler_seed <n>`, which runs the command on the `SimulatedExecutor` from seed `n` and seeds the fault
-points from `n`. Without it, a real platform runs on the `ThreadExecutor` and a simulated one on the `SimulatedExecutor`
-from the platform's own seed. `-compiler_threads <n>` sets the `ThreadExecutor`'s worker count, the host's thread count
-read through `Environment` by default and 1 running every job on the calling thread, and `-compiler_fault <probe>`
-panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence of edits, opens and
-requests, check every incremental answer against what a fresh database computes from the same files.
+deterministic too, so two traces diff. A seeded test reads `NYA_SEED=<n>`, else runs its fixed seed budget in either
+mode of `NYA_CI`, Development, and prints `NYA_SEED=<n> cargo test --test <t> <name>` on failure. The `nya` binary takes
+the hidden flag `-compiler_seed <n>`, which runs the command on the `SimulatedExecutor` from seed `n` and seeds the
+fault points from `n`. Without it, a real platform runs on the `ThreadExecutor` and a simulated one on the
+`SimulatedExecutor` from the platform's own seed. `-compiler_threads <n>` sets the `ThreadExecutor`'s worker count, the
+host's thread count read through `Environment` by default and 1 running every job on the calling thread, and
+`-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence
+of edits, opens and requests, check every incremental answer against what a fresh database computes from the same files.
 
 Our own concurrency code, the executor, the reorder buffer and the request queue, uses a `sync` facade. Under
 `--cfg shuttle` it maps to the `shuttle` crate, which explores real thread interleavings by seed. The pool's deques are
@@ -1543,7 +1544,7 @@ weeks 1 to 4 names `compile_frontend::<row>`, its input `inputs::<row>`, hello's
 `codegen`. `cargo xtask bench
 --check` runs gungraun with `--save-summary=json`, reads each bench's `Ir` and fails a stage above its `budgets.toml`
 `instructions` by more than 10%; `--callgrind-limits` is not the gate. Every gungraun gate runs its stage on a
-one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `./ci nightly` on the reference machine,
+one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `./ci full` on the reference machine,
 never a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from
 the lock file into `target/` and sets `GUNGRAUN_RUNNER`, so neither CI nor a developer installs it. Wall time is
 measured on the reference machine of Development and reported beside the counts, never gated per change. Measured
@@ -1598,9 +1599,8 @@ open gate stub, and `cargo xtask fuzz-smoke` runs every wrapper under `fuzz/fuzz
 with libFuzzer, from `fuzz/`, the package `nya-fuzz` outside the workspace, which depends on `crates/fuzz` by path, its
 bodies reaching the backend or tree-sitter under `#[cfg(feature = "backend")]` and `#[cfg(feature = "tree_sitter")]`,
 each such binary's `required-features` naming them, so a target that reaches no backend builds without LLVM: measured
-2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `./ci` runs `cargo xtask fuzz-smoke`,
-every wrapper at once, one core each, 30 s of wall in all,
-counted as one heavy process, and `./ci nightly` adds an hour of the same run, so none bitrots, the fate of
+2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `./ci full` runs `cargo xtask fuzz-smoke`,
+every wrapper at once, one core each, 30 s of wall in all, counted as one heavy process, so none bitrots, the fate of
 rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take those 30 s. Fuzzing uses the
 pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags, SanitizerCoverage and AddressSanitizer, and an
 explicit `--target` that keeps them out of build scripts, reached only through the devenv script `cargo-fuzz-nightly`;
@@ -1637,8 +1637,8 @@ checks that parse, format, parse gives the same tree and that `nya format` is id
 tree-sitter grammar, `./ci` having checked the pinned CLI first. Every diagnostic code has a golden test, R-145. From P8
 on every example builds for every target and runs through each runner the CI host has, R-012, R-287. From P10 on every
 shader in the examples runs on the CPU against expected output, R-095. From P7 on `nya test` runs the language's own
-test suite written in nya. Each property and simulation runs in `cargo test`, and so in `./ci`, with a fixed seed
-budget, and in `./ci nightly` with a larger one.
+test suite written in nya. Each property and simulation runs in `cargo test` with a fixed seed budget, a property in
+`./ci fast` and `./ci full`, a simulation in `./ci full`, in release.
 
 ### The crash funnel
 

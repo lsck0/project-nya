@@ -2,11 +2,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use harness::log::Level;
 use harness::sim::{
     CiMode, Clock, Console, Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, SimulatedFileSystem, ci_mode, seeded_run, seeds_pick, splitmix64_next,
+    SimulatedEnvironment, SimulatedFileSystem, ci_full, ci_mode, seeded_run, seeds_pick, splitmix64_next,
+    wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -181,29 +183,65 @@ fn simulated_console_captures_both_streams() {
 }
 
 #[test]
-fn ci_mode_reads_nya_ci() {
-    assert_eq!(ci_mode(&variables(&[])), CiMode::Full);
-    assert_eq!(ci_mode(&variables(&[("NYA_CI", "full")])), CiMode::Full);
-    assert_eq!(ci_mode(&variables(&[("NYA_CI", "sample")])), CiMode::Sample);
-    assert_eq!(ci_mode(&variables(&[("NYA_CI", "nightly")])), CiMode::Nightly);
+fn ci_mode_reads_both_modes_as_the_fixed_budget() {
+    for pairs in [&[][..], &[("NYA_CI", "fast")], &[("NYA_CI", "full")]] {
+        assert_eq!(ci_mode(&variables(pairs)), CiMode::Full, "{pairs:?}");
+    }
 }
 
 #[test]
-fn seeds_pick_follows_the_mode_and_nya_seed() {
+fn ci_mode_and_ci_full_refuse_the_removed_modes() {
+    for removed in ["sample", "nightly", ""] {
+        let environment = variables(&[("NYA_CI", removed)]);
+        let outcomes = [
+            std::panic::catch_unwind(|| ci_mode(&environment)).map(|_| ()),
+            std::panic::catch_unwind(|| ci_full(&environment)).map(|_| ()),
+        ];
+        for outcome in outcomes {
+            let payload = outcome.expect_err("a value other than fast and full panics");
+            let message = payload.downcast_ref::<String>().expect("the panic carries its message");
+            assert_eq!(message, &format!("NYA_CI is `{removed}`, and it is one of fast and full"));
+        }
+    }
+}
+
+#[test]
+fn ci_full_reads_only_full() {
+    for (pairs, full) in [(&[][..], false), (&[("NYA_CI", "fast")], false), (&[("NYA_CI", "full")], true)] {
+        assert_eq!(ci_full(&variables(pairs)), full, "{pairs:?}");
+    }
+}
+
+#[test]
+fn seeds_pick_runs_the_fixed_budget_or_nya_seed() {
     let test = SeededTest { target: "harness", name: "seeds_pick_case", seeds_full: 1000, seeds_nightly: 5000 };
-    assert_eq!(seeds_pick(&test, &variables(&[])), (0..1000).map(Seed).collect::<Vec<_>>());
-    assert_eq!(seeds_pick(&test, &variables(&[("NYA_CI", "nightly")])).len(), 5000);
-    assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "42"), ("NYA_CI", "nightly")])), [Seed(42)]);
+    let budget: Vec<Seed> = (0..1000).map(Seed).collect();
+    assert_eq!(seeds_pick(&test, &variables(&[])), budget);
+    assert_eq!(seeds_pick(&test, &variables(&[("NYA_CI", "fast")])), budget);
+    assert_eq!(seeds_pick(&test, &variables(&[("NYA_CI", "full")])), budget);
+    assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "42"), ("NYA_CI", "full")])), [Seed(42)]);
     assert_eq!(seeds_pick(&test, &variables(&[("NYA_SEED", "0x10")])), [Seed(16)]);
-    let sample = [("NYA_CI", "sample"), ("NYA_COMMIT", "abc")];
-    let picked = seeds_pick(&test, &variables(&sample));
-    assert_eq!(picked.len(), 100);
-    assert!(picked.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    assert_eq!(picked, seeds_pick(&test, &variables(&sample)));
-    let other_commit = seeds_pick(&test, &variables(&[("NYA_CI", "sample"), ("NYA_COMMIT", "def")]));
-    assert_ne!(picked, other_commit);
-    let single = SeededTest { target: "harness", name: "single", seeds_full: 1, seeds_nightly: 1 };
-    assert_eq!(seeds_pick(&single, &variables(&sample)), [Seed(0)]);
+}
+
+#[test]
+fn wall_time_clause_runs_only_in_full_on_the_reference_machine() {
+    let cases = [
+        (&[][..], false),
+        (&[("NYA_CI", "fast")], false),
+        (&[("NYA_CI", "fast"), ("NYA_REFERENCE", "1")], false),
+        (&[("NYA_CI", "full")], false),
+        (&[("NYA_CI", "full"), ("NYA_REFERENCE", "0")], false),
+        (&[("NYA_CI", "full"), ("NYA_REFERENCE", "1")], true),
+    ];
+    for (pairs, runs) in cases {
+        let mut platform = Platform::simulated(Seed(1), Faults::NONE);
+        let console = Arc::new(SimulatedConsole::new());
+        platform.environment = Arc::new(variables(pairs));
+        platform.console = console.clone();
+        assert_eq!(wall_time_clause_runs("clause", &platform), runs, "{pairs:?}");
+        let skipped: &[u8] = if runs { b"" } else { b"ci: skip clause wall time\n" };
+        assert_eq!(console.output(), skipped, "{pairs:?}");
+    }
 }
 
 #[test]
