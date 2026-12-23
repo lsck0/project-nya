@@ -3671,36 +3671,45 @@ with context.allocator = memory {
       `thread.start` and `workers.spawn` take an options struct, `.{ name, context }`, before the function the thread
       runs, R-250, its `context` the new thread's, built by the caller with `context.for_thread(.{ ... })`, which keeps
       the parent's effect tables, R-224, as `with` replaced them, so a simulated program stays simulated on every
-      thread, keeps the parent's `allocator` unless the call sets one, so a container a worker grows first, R-277, never
-      holds the worker's memory, gives the thread a fresh `temporary`, gives `random` a child generator split from the
-      parent's by the new thread's index, so the streams differ and are fixed by the seed, never by start order, keeps
-      the parent's `environment`, so a thread started in a simulation sees the simulated platform, keeps the parent's
-      `logger`, so a chosen sink and level, R-265, hold on every thread, keeps the parent's `hash_key`, so a map crosses
-      threads as it is, R-226, starts every other field from its defaults, carries none of the parent's other `with`
-      replacements, and sets only what the call names, such as `state`, the struct the program tags `#context.State`,
-      passed as a value that must be `Sendable`, R-250, usually a struct of `Mutex` handles, or the call is a compile
-      error. Mutable data both threads write lives in a `thread.Mutex(T)` handle, R-235, that the creator passes. A
-      pool, a job system or a server's workers take one such context in their options, `.{ context =
-      context.for_thread(.{ ... }) }`, and each worker starts from a copy of it with its own `temporary` arena. A worker
-      of `thread.group`, and so of `iter`'s parallel folds, gets a child arena of the parent's `allocator` as its own,
-      which the parent takes over at the join, so no arena is written from two threads. A test or a simulation gives its
-      own. Before `main` and before each test, every field starts from its struct's defaults, R-117, and the environment
-      from the process, or from the test's own. Context fields lay out ordered by the stable key of their declaring
-      scope, R-025, so entry from C and the crash capture read them by offset, and a patch that adds or removes a field
-      reruns `main` under `nya watch`, R-029. The context is the one state not passed as a parameter, and every function
-      reaches it without naming it: no signature lists it and nothing propagates through callers. The language server
-      shows on each function the context fields it and its callees read and write, and `nya check +context` lists them,
-      so the dependency is seen without being written. The field list is a library, `std/context`, not the language:
-      `context.environment` is the program's start: `program`, the name it was started under, argv's first entry;
-      `arguments`, the rest of argv; `variables`, the environment variables; `executable`, the path of the running file;
-      `working_directory`; `process_id`; and `platform`, the operating system, architecture, CPU features, page size and
-      processor count, R-232. Beside it stand `context.allocator`, the default arena, and `context.temporary`, a scratch
-      arena reset per frame or request; the observers `context.logger` and `context.profiler`, while the crash handler
-      is only the one `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator,
-      and `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the effect tables
-      of R-224 and the registries of R-263; `context.thread`, its index and name; and `context.state`, the one struct
-      the program tags `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere
-      else, so a test runs `main` with any command line.
+      thread, gives the thread an arena of its own as `allocator`, with the capacity of the starting thread's, and a
+      fresh `temporary`, both made by `thread.start`, gives `random` a child generator split from the parent's by the
+      new thread's index, so the streams differ and are fixed by the seed, never by start order, keeps the parent's
+      `environment`, so a thread started in a simulation sees the simulated platform, keeps the parent's `logger`, so a
+      chosen sink and level, R-265, hold on every thread, keeps the parent's `hash_key`, so a map crosses threads as it
+      is, R-226, starts every other field from its defaults, carries none of the parent's other `with` replacements, and
+      sets only what the call names, such as `state`, the struct the program tags `#context.State`, passed as a value
+      that must be `Sendable`, R-250, usually a struct of `Mutex` handles, or the call is a compile error. Mutable data
+      both threads write lives in a `thread.Mutex(T)` handle, R-235, that the creator passes. A pool, a job system or a
+      server's workers take one such context in their options, `.{ context = context.for_thread(.{ ... }) }`, and each
+      worker starts from a copy of it with an `allocator` and a `temporary` arena of its own. `join` hands the arena
+      `thread.start` made as `allocator` over to the `context.allocator` of the thread that joins, `adopt`, R-188, which
+      cannot fail; one the call named stays its owner's: what the thread allocated, a container it grew first, R-277,
+      among it, stays valid as if the joining thread had pushed it there, and the container may grow again on that
+      thread. A worker of `thread.group`, and so of `iter`'s parallel folds, follows the same rule, its arena handed
+      over at the end of the block, and so does a pool's or a server's worker when the pool or the server ends. A thread
+      that is never joined keeps its arena until the process ends. An arena takes pushes from one thread at a time, so
+      sharing one is asked for by name, `context.for_thread(.{ allocator = memory })`, by a caller that sees to it that
+      no other thread pushes into `memory` until the join; the race detector of R-297 reports one that does. An
+      `allocator` named in the context a pool or a server takes is refused with kind `assert`, R-121, where more than
+      one worker starts from it. A container that several threads grow under one lock, R-235, is created with an arena
+      named for it and used under that lock alone, since otherwise it keeps the arena of whichever thread grew it first.
+      A test or a simulation gives its own. Before `main` and before each test, every field starts from its struct's
+      defaults, R-117, and the environment from the process, or from the test's own. Context fields lay out ordered by
+      the stable key of their declaring scope, R-025, so entry from C and the crash capture read them by offset, and a
+      patch that adds or removes a field reruns `main` under `nya watch`, R-029. The context is the one state not passed
+      as a parameter, and every function reaches it without naming it: no signature lists it and nothing propagates
+      through callers. The language server shows on each function the context fields it and its callees read and write,
+      and `nya check +context` lists them, so the dependency is seen without being written. The field list is a library,
+      `std/context`, not the language: `context.environment` is the program's start: `program`, the name it was started
+      under, argv's first entry; `arguments`, the rest of argv; `variables`, the environment variables; `executable`,
+      the path of the running file; `working_directory`; `process_id`; and `platform`, the operating system,
+      architecture, CPU features, page size and processor count, R-232. Beside it stand `context.allocator`, the default
+      arena, and `context.temporary`, a scratch arena reset per frame or request; the observers `context.logger` and
+      `context.profiler`, while the crash handler is only the one `@crash_handler` function, R-121, never a context
+      field; `context.random`, the seeded generator, and `context.entropy`; `context.hash_key: (u64, u64)`, the key of
+      every `Map` and `Set`, R-226; the effect tables of R-224 and the registries of R-263; `context.thread`, its index
+      and name; and `context.state`, the one struct the program tags `#context.State`. A program reads its arguments as
+      `context.environment.arguments` and nowhere else, so a test runs `main` with any command line.
 - [ ] **R-315** nya's calling convention passes `context` to every nya function as an implicit first parameter in a
       register, as Odin does, and no signature shows it, R-200. A `@c_import` call passes none. One thread-local slot
       per thread holds the pointer only for entry from C, a `@c_export` function or a callback trampoline, R-227, and
@@ -4685,8 +4694,8 @@ started.add(1, .relaxed);
       neither the compiler nor an assert: the halves of `slice.split_at_mut` pass. Overlapping writes are found by the
       race detector of R-297 in `test` and `fuzz` builds, never by a check of the release program. `thread.start` takes
       `Sendable` values only: `thread.start(.{ name, context }, fn[captures]() { ... }) -> Result(thread.Thread,
-      error.Error)` starts a thread as `workers.spawn` does, `handle.join()` waits for it, and a capture whose type is
-      not `Sendable` is a compile error at the capture.
+      error.Error)` starts a thread as `workers.spawn` does, `handle.join()` waits for it and takes over its arena,
+      R-200, and a capture whose type is not `Sendable` is a compile error at the capture.
 - [ ] **R-297** A library, `std/sim`, over one compiler hook, R-259: `test` and `fuzz` builds carry a happens-before
       race detector. The compiler instruments every load and store that may reach memory another thread can see,
       anything but a local whose address never escapes, as LLVM's ThreadSanitizer pass does, and `std/sim` keeps
@@ -4807,18 +4816,21 @@ const memory_tour := fn(memory: *mut arena.Arena) -> Result(void, error.Error) {
 - [ ] **R-188** A library, `std/arena`, not the language, over one compiler hook, R-259.
       `arena.Arena.create(.{ capacity_bytes })` reserves an arena, returning `Result(arena.Arena, arena.OutOfMemory)`,
       which fails when the system refuses the reservation, and `destroy` releases it; `push`, `push_slice`,
-      `push_uninitialized`, `scope_begin`, `scope_end` and `reset`; a push fails with `arena.OutOfMemory`,
-      `union { out_of_memory; }`. In `debug`, `test` and `fuzz` builds, where the capability table's `address sanitizer`
-      column says so, R-308, the compiler adds LLVM's AddressSanitizer instrumentation, HWASan on `aarch64` Android, and
-      `std/arena` and `std/handle` call its poison and unpoison interface instead of unmapping or protecting pages: a
-      freed block, a redzone after each push into an arena block and a reset arena are poisoned. So a pointer to a stack
-      local kept past its frame, through the sanitizer's fake stack, a pointer into a `std/list` or hash map buffer kept
-      across the push that grew it, a stale pointer into an arena reset and refilled, and an overflow inside one
-      allocation or arena block trap with kind `memory`, R-121, the sanitizer's report routed through its death callback
-      into the capture of R-208, printing the allocating and the freeing stack. Freed memory is handed out again only
-      after a quarantine of `Q` bytes, an arena's own bytes included: the bytes `scope_end` and `reset` give back stay
-      poisoned for `Q`, and the arena refills from fresh address space reserved beyond `capacity_bytes`, which counts
-      live bytes only; `Q` is `quarantine_bytes`, a field of the executable's options written as `checks = .off` is,
+      `push_uninitialized`, `scope_begin`, `scope_end` and `reset`; `child()`, an arena of the same capacity for another
+      thread, and `adopt(child)`, which takes one over: what it holds stays where it is, counts toward no capacity of
+      the adopting arena and is released by that arena's next `reset` or `destroy`, or by the `scope_end` of a scope
+      begun before; a push fails with `arena.OutOfMemory`, `union { out_of_memory; }`. In `debug`, `test` and `fuzz`
+      builds, where the capability table's `address sanitizer` column says so, R-308, the compiler adds LLVM's
+      AddressSanitizer instrumentation, HWASan on `aarch64` Android, and `std/arena` and `std/handle` call its poison
+      and unpoison interface instead of unmapping or protecting pages: a freed block, a redzone after each push into an
+      arena block and a reset arena are poisoned. So a pointer to a stack local kept past its frame, through the
+      sanitizer's fake stack, a pointer into a `std/list` or hash map buffer kept across the push that grew it, a stale
+      pointer into an arena reset and refilled, and an overflow inside one allocation or arena block trap with kind
+      `memory`, R-121, the sanitizer's report routed through its death callback into the capture of R-208, printing the
+      allocating and the freeing stack. Freed memory is handed out again only after a quarantine of `Q` bytes, an
+      arena's own bytes included: the bytes `scope_end` and `reset` give back stay poisoned for `Q`, and the arena
+      refills from fresh address space reserved beyond `capacity_bytes`, which counts live bytes only; `Q` is
+      `quarantine_bytes`, a field of the executable's options written as `checks = .off` is,
       `build.add_executable(builder, .{ ..., quarantine_bytes = 1073741824 })`, 1 GiB by default, so a long debug
       session or soak test stays inside its address space. A double free is a finding of AddressSanitizer and traps with
       kind `memory`, status 101, R-121; a leak found at shutdown prints its report, with the stack that made it, R-318,

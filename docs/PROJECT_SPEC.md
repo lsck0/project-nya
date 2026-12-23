@@ -6644,3 +6644,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   `s12_tail_inside_for_over_walk_with_end_error` and `s12_handle_pool_free_then_break_reuses_slot`. No frozen hash
   changes. Rejected: at most 16 waiting slots and a forced reuse (a full pool of 4 would refuse the next `insert` for
   good after a `break`), and a closure given to the pool, `pool.each(fn ...)` (a `break` or `return` cannot leave it).
+- 2026-12-23, the allocator of a new thread, decided by the designer: a thread gets an arena of its own as
+  `context.allocator`, `join` hands it to the thread that joins, and sharing one is asked for by name. R-200, R-250,
+  R-188; P9 as before, with the per-thread split. Reverses S1, K9's clause that `context.for_thread` gives a thread its
+  parent's `allocator`, and the child arenas `thread.group` alone gave its workers: an arena takes pushes from one
+  thread, and a started thread runs beside its parent, so the default was a race no call showed. Of 16 starts read in
+  the standard library and the engine none wanted the parent's arena: three pushed into it beside the parent, three
+  could, three replaced it by hand and seven pushed nothing. The container a worker grows first, for which K9 kept the
+  parent's, stays valid through the hand-over. The cost: address space and one written page per thread, given back with
+  the joining thread's arena, so a program that starts and joins threads for ever resets that arena. Taken with it by
+  the agent, under R-297's race detector and R-121: pools and servers follow the same rule and refuse one named
+  `allocator` for several workers. No golden case and no frozen hash changes. Rejected: a lock in every arena (each push
+  of every program would pay for it), and no allocator until the call names one (every start would write the same line).
