@@ -238,6 +238,39 @@ fn an_operand_has_the_type_its_parameter_declares_and_no_other() {
     assert_eq!(diagnostics[0]["code"], "N0034");
 }
 
+/// A quote may write its operand where the same write by hand may stand, and no value, constant, local without `mut` or
+/// pointee of a reading pointer.
+#[test]
+fn a_quote_writes_only_an_operand_that_may_be_written() {
+    let platform = platform_with_std(Seed(0));
+    let operands = [
+        ("4", false),
+        ("same(count)", false),
+        ("LIMIT", false),
+        ("fixed", false),
+        ("*reading", false),
+        ("reading", false),
+        ("given", false),
+        ("count", true),
+        ("*writing", true),
+        ("writing", true),
+    ];
+    for (operand, is_writable) in operands {
+        let source = format!(
+            "scope main;\n\nconst meta := scope \"std/meta\";\n\nconst LIMIT: s32 = 9;\n\n\
+             const same := fn(value: s32) -> s32 {{\n    return value;\n}};\n\n\
+             const (put _ to _) := fn(at: s32, value: s32) -> meta.Code {{\n    \
+             return quote {{ {{ $at = $value; }} }};\n}};\n\n\
+             const run := fn(given: s32) {{\n    let mut count: s32 = 4;\n    let fixed: s32 = 5;\n    \
+             let reading := &count;\n    let writing := &mut count;\n    put {operand} to 3;\n}};\n"
+        );
+        let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
+        let codes: Vec<&str> = diagnostics.iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
+        let expected = if is_writable { vec![] } else { vec!["N0034"] };
+        assert_eq!(codes, expected, "`{operand}`: {diagnostics:?}");
+    }
+}
+
 /// The condition of each form is a `b8`, said at the operand and never of the `switch` a template wrote around it.
 #[test]
 fn a_condition_that_is_no_b8_is_the_one_error_of_its_form() {

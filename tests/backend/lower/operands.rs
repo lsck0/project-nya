@@ -38,6 +38,9 @@ const NUMBERS: &[Operand] = &[
     place("to_line.to.y", "let held := &mut to_line.to.y;"),
     place("found(&mut calls, to_line).to.x", "let held := &mut found(&mut calls, to_line).to.x;"),
     place("chain.line.from.x", "let held := &mut chain.line.from.x;"),
+    value("(two number plus 1)", "let held: u64 = same(number) + same(1);"),
+    value("({ let one := number;\n one + 1 })", "let held: u64 = { let one := number;\n one + 1 };"),
+    value("(if truth { 3 } else { 4 })", "let held: u64 = if truth { 3 } else { 4 };"),
 ];
 
 /// Operands of a parameter of type `Point`.
@@ -57,6 +60,30 @@ const POINTERS: &[Operand] = &[
     value("&number", "let held: *u64 = &number;"),
     value("&line.to.x", "let held: *u64 = &line.to.x;"),
     value("given(&mut calls, pointer)", "let held: *u64 = given(&mut calls, pointer);"),
+];
+
+/// Operands of a parameter of type `*mut u64`.
+const WRITING_POINTERS: &[Operand] = &[
+    value("pointer", "let held := pointer;"),
+    value("&mut number", "let held := &mut number;"),
+    value("given(&mut calls, pointer)", "let held := given(&mut calls, pointer);"),
+];
+
+/// Operands of a parameter of type `b8`.
+const TRUTHS: &[Operand] = &[
+    value("true", "let held := true;"),
+    value("READY", "let held := READY;"),
+    value("(number < 6)", "let held := number < 6;"),
+    place("truth", "let held := &mut truth;"),
+    place("to_truth", "let held := to_truth;"),
+    place("*to_truth", "let held := to_truth;"),
+];
+
+/// Operands of a type without bytes, which have no storage.
+const NOTHINGS: &[Operand] = &[
+    value("nothing_made(&mut calls)", "let held := nothing_made(&mut calls);"),
+    place("nothing", "let held := &mut nothing;"),
+    place("to_nothing", "let held := to_nothing;"),
 ];
 
 /// What a template does with its operand `$a`.
@@ -146,11 +173,142 @@ const POINTER_USES: &[Use] = &[
     hands_on("handed_on", "(peek *$a) + read($a)", "read(&*$a) + read($a)"),
 ];
 
+const WRITING_POINTER_USES: &[Use] = &[
+    reads("pointee_written", "{ *$a = 9;\n *$a }"),
+    reads("pointee_written_in_a_branch", "{ if $on { *$a = *$a + 3; }\n raise($a);\n *$a }"),
+];
+
+const TRUTH_USES: &[Use] = &[
+    reads("condition", "if $a { 1 } else { 2 }"),
+    reads(
+        "condition_in_a_branch_and_after",
+        "{ let mut sum: u64 = 0;\n if $on { if $a { sum = 1; } }\n if $a { sum = sum + 10; }\n sum }",
+    ),
+    reads(
+        "address",
+        "{ let at := &$a;\n let mut sum: u64 = 0;\n if *at { sum = 1; }\n if $a { sum = sum + 10; }\n sum }",
+    ),
+    writes("written", "{ if $on { $a = false; }\n if $a { 1 } else { 2 } }"),
+];
+
+const NOTHING_USES: &[Use] = &[
+    reads("in_place", "taken($a)"),
+    reads(
+        "value_and_address",
+        "{ let mut sum: u64 = 0;\n if $on { sum = pointed(&$a); }\n sum + taken($a) + pointed(&$a) }",
+    ),
+];
+
+/// Uses with a second operand that matters, or whose caller changes storage between two reads, written out: the
+/// template named `apply`, a body that uses it and the same body by hand. Each body gives `got`.
+struct Pair {
+    name: &'static str,
+    template: &'static str,
+    by_template: &'static str,
+    by_hand: &'static str,
+}
+
+/// Reads its operand before and after code of the caller.
+const AROUND: &str = "const (apply _ then _) := fn(a: u64, $then: meta.Code) -> meta.Code {
+    return quote { { let before := $a; $then; (before * 100) + $a } };
+};
+";
+
+const BOTH: &str = "const (apply _ with _) := fn(a: u64, b: u64) -> meta.Code { return quote { ($a * 10) + $b }; };\n";
+
+const RETARGET: &str = "const (apply _ to _) := fn(a: *u64, b: *u64) -> meta.Code {
+    return quote { { let before := *$a; $a = $b; (before * 10) + *$a } };
+};
+";
+
+const POINTED: &str = "const (apply _) := fn(a: *u64) -> meta.Code {
+    return quote { { let at := &$a; let inner := *at; *inner + *$a } };
+};
+";
+
+const PAIRS: &[Pair] = &[
+    // A place without a pointer reads what stands there now.
+    Pair {
+        name: "a_local_the_caller_changes",
+        template: AROUND,
+        by_template: "let got: u64 = apply number then { number = 9; };",
+        by_hand: "let before := number;\n number = 9;\n let got: u64 = (before * 100) + number;",
+    },
+    Pair {
+        name: "a_pointee_the_caller_changes",
+        template: AROUND,
+        by_template: "let got: u64 = apply *pointer then { target = 9; };",
+        by_hand: "let before := *pointer;\n target = 9;\n let got: u64 = (before * 100) + *pointer;",
+    },
+    // A pointer that leads to the place is read once, before the quote.
+    Pair {
+        name: "a_pointer_the_caller_moves",
+        template: AROUND,
+        by_template: "let mut walker := pointer;\n let got: u64 = apply *walker then { walker = &mut number; };",
+        by_hand: "let mut walker := pointer;\n let held := walker;\n let before := *held;\n walker = &mut number;\n \
+                  let got: u64 = (before * 100) + *held;",
+    },
+    Pair {
+        name: "a_converted_pointer_the_caller_moves",
+        template: AROUND,
+        by_template: "let mut walker := pointer;\n let got: u64 = apply walker then { walker = &mut number; };",
+        by_hand: "let mut walker := pointer;\n let held := walker;\n let before := *held;\n walker = &mut number;\n \
+                  let got: u64 = (before * 100) + *held;",
+    },
+    Pair {
+        name: "a_field_behind_a_pointer_the_caller_moves",
+        template: AROUND,
+        by_template: "let mut walker := to_line;\n let got: u64 = apply walker.to.y then { walker = &mut line; };",
+        by_hand: "let mut walker := to_line;\n let held := &mut walker.to.y;\n let before := *held;\n \
+                  walker = &mut line;\n let got: u64 = (before * 100) + *held;",
+    },
+    Pair {
+        name: "two_operands_run_in_order",
+        template: BOTH,
+        by_template: "let got: u64 = apply next(&mut calls) with next(&mut calls);",
+        by_hand: "let first := next(&mut calls);\n let second := next(&mut calls);\n \
+                  let got: u64 = (first * 10) + second;",
+    },
+    Pair {
+        name: "a_second_operand_changes_the_first_place",
+        template: BOTH,
+        by_template: "let got: u64 = apply number with raised(&mut number);",
+        by_hand: "let second := raised(&mut number);\n let got: u64 = (number * 10) + second;",
+    },
+    Pair {
+        name: "a_second_operand_follows_the_first_value",
+        template: BOTH,
+        by_template: "let got: u64 = apply (number + 0) with raised(&mut number);",
+        by_hand: "let first := number + 0;\n let second := raised(&mut number);\n \
+                  let got: u64 = (first * 10) + second;",
+    },
+    // A pointer is itself a place when it has the declared type.
+    Pair {
+        name: "a_pointer_that_is_a_place_is_written",
+        template: RETARGET,
+        by_template: "let mut walker: *u64 = &number;\n let first: u64 = apply walker to &line.to.x;\n \
+                      let got := (first * 10) + *walker;",
+        by_hand: "let mut walker: *u64 = &number;\n let second: *u64 = &line.to.x;\n let before := *walker;\n \
+                  walker = second;\n let first := (before * 10) + *walker;\n let got := (first * 10) + *walker;",
+    },
+    Pair {
+        name: "a_pointer_that_is_a_place_is_pointed_to",
+        template: POINTED,
+        by_template: "let walker: *u64 = &number;\n let got: u64 = apply walker;",
+        by_hand: "let walker: *u64 = &number;\n let at := &walker;\n let inner := *at;\n \
+                  let got: u64 = *inner + *walker;",
+    },
+];
+
 const DECLARATIONS: &str = "scope main;
 
 const meta := scope \"std/meta\";
 
 const SEVEN: u64 = 7;
+
+const READY: b8 = true;
+
+const Nothing := struct {};
 
 const Point := struct { x: u64; y: u64; };
 
@@ -163,6 +321,14 @@ const same := fn(value: u64) -> u64 { return value; };
 const read := fn(at: *u64) -> u64 { return *at; };
 
 const raise := fn(at: *mut u64) { *at = *at + 2; };
+
+const raised := fn(at: *mut u64) -> u64 { *at = *at + 2; return 1; };
+
+const nothing_made := fn(calls: *mut u64) -> Nothing { *calls = *calls + 1; return .{}; };
+
+const taken := fn(value: Nothing) -> u64 { return 3; };
+
+const pointed := fn(at: *Nothing) -> u64 { return taken(*at) + 1; };
 
 const next := fn(calls: *mut u64) -> u64 { *calls = *calls + 1; return *calls + 12; };
 
@@ -198,6 +364,10 @@ const BEFORE: &str = "    let mut calls: u64 = 0;
     let mut far: Line = .{ from = .{ x = 5, y = 6 }, to = .{ x = 7, y = 8 } };
     let to_line := &mut far;
     let chain: Chain = .{ line = to_line };
+    let mut truth: b8 = true;
+    let to_truth := &mut truth;
+    let mut nothing: Nothing = .{};
+    let to_nothing := &mut nothing;
 ";
 
 const AFTER: &str = "    let mut told := (got * 100) + calls;
@@ -209,8 +379,13 @@ const AFTER: &str = "    let mut told := (got * 100) + calls;
     told = (told * 31) + (line.to.x * 20) + line.to.y;
     told = (told * 31) + (far.from.x * 20) + far.from.y;
     told = (told * 31) + (far.to.x * 20) + far.to.y;
+    if truth { told = told + 1; }
     return told;
 ";
+
+fn function_text(name: &str, body: &str) -> String {
+    format!("\nconst {name} := fn(on: b8) -> u64 {{\n{BEFORE}    {body}\n{AFTER}}};\n")
+}
 
 /// The template of one use and, for each operand, a function that uses it and one that has the same code by hand.
 fn program_text(used: &Use, operand_type: &str, operands: &[&Operand]) -> String {
@@ -229,12 +404,7 @@ fn program_text(used: &Use, operand_type: &str, operands: &[&Operand]) -> String
         let by_hand = used.by_hand.unwrap_or(used.quote).replace("$on", "on");
         let by_hand = by_hand.replace("$a =", &format!("{} =", operand.name)).replace("$a", &name);
         for (kind, held, got) in [("template", "", form), ("by_hand", operand.held, by_hand)] {
-            write!(
-                text,
-                "\nconst {kind}_{index} := fn(on: b8) -> u64 {{\n{BEFORE}    {held}\n    let got: u64 = {got};\n\
-                 {AFTER}}};\n"
-            )
-            .expect("writing to a string succeeds");
+            text.push_str(&function_text(&format!("{kind}_{index}"), &format!("{held}\n    let got: u64 = {got};")));
         }
         for flag in [false, true] {
             for kind in ["template", "by_hand"] {
@@ -249,7 +419,7 @@ fn program_text(used: &Use, operand_type: &str, operands: &[&Operand]) -> String
 fn use_compare(used: &Use, operand_type: &str, operands: &[Operand]) -> Result<(), String> {
     let operands: Vec<&Operand> = operands.iter().filter(|operand| operand.is_writable || !used.writes).collect();
     let source = program_text(used, operand_type, &operands);
-    let name = format!("lower_operand_{}_{}", operand_type.replace('*', "to_"), used.name);
+    let name = format!("lower_operand_{}_{}", operand_type.replace('*', "to_").replace(' ', "_"), used.name);
     let (code, output) = program_run(&name, &source);
     let told: Vec<&str> = output.split_whitespace().collect();
     if code != 0 || told.len() != operands.len() * 4 {
@@ -268,10 +438,37 @@ fn use_compare(used: &Use, operand_type: &str, operands: &[Operand]) -> Result<(
 
 #[test]
 fn an_operand_means_what_it_means_written_by_hand() {
-    let groups = [("u64", NUMBERS, NUMBER_USES), ("Point", POINTS, POINT_USES), ("*u64", POINTERS, POINTER_USES)];
+    let groups = [
+        ("u64", NUMBERS, NUMBER_USES),
+        ("Point", POINTS, POINT_USES),
+        ("*u64", POINTERS, POINTER_USES),
+        ("*mut u64", WRITING_POINTERS, WRITING_POINTER_USES),
+        ("b8", TRUTHS, TRUTH_USES),
+        ("Nothing", NOTHINGS, NOTHING_USES),
+    ];
     let mut failures = Vec::new();
     for (operand_type, operands, uses) in groups {
         failures.extend(uses.iter().filter_map(|used| use_compare(used, operand_type, operands).err()));
+    }
+    assert!(failures.is_empty(), "{} uses fail:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// An operand's place is chosen before the quote and read where its name stands, whatever the caller's own code or the
+/// next operand changes in between.
+#[test]
+fn an_operand_is_chosen_once_and_read_where_its_name_stands() {
+    let mut failures = Vec::new();
+    for Pair { name, template, by_template, by_hand } in PAIRS {
+        let functions = function_text("template", by_template) + &function_text("by_hand", by_hand);
+        let main = "const main := fn() {\n    decimal_put(template(true));\n    byte_put(32);\n    \
+                    decimal_put(by_hand(true));\n};\n";
+        let source = format!("{DECLARATIONS}\n{template}{functions}\n{main}");
+        let (code, output) = program_run(&format!("lower_operand_pair_{name}"), &source);
+        let told: Vec<&str> = output.split_whitespace().collect();
+        match told[..] {
+            [by_template, by_hand] if code == 0 && by_template == by_hand => {}
+            _ => failures.push(format!("{name}: exit {code}, {output}\n{source}")),
+        }
     }
     assert!(failures.is_empty(), "{} uses fail:\n{}", failures.len(), failures.join("\n"));
 }
