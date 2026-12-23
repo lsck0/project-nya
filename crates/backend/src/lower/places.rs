@@ -117,18 +117,18 @@ impl Lowerer<'_, '_> {
     /// no later write reaches it.
     pub(super) fn struct_make(&mut self, shape: Shape, fields: [u32; 2]) -> Option<Value> {
         let input = self.input;
-        let pairs = input.body.list(fields).chunks_exact(2);
+        let (pairs, _) = input.body.list(fields).as_chunks::<2>();
         let Shape::Aggregate(aggregate) = shape else {
             // A struct without bytes: it has no fields, or no value, R-060, and a field's then ends the path.
-            for pair in pairs {
-                self.expression(pair[1])?;
+            for &[_, value] in pairs {
+                self.expression(value)?;
             }
             return Some(Value::NONE);
         };
         let slot = self.builder.local(ir_type(shape));
-        for pair in pairs {
-            let value = self.expression(pair[1])?;
-            self.part_store(aggregate, slot, pair[0], value);
+        for &[field, value] in pairs {
+            let value = self.expression(value)?;
+            self.part_store(aggregate, slot, field, value);
         }
         Some(self.builder.load(ir_type(shape), slot))
     }
