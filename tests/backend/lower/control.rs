@@ -314,6 +314,49 @@ const main := fn() {
     assert_eq!(program_run("lower_converted_operands", source), (0, "33 1101 10 ".to_owned()));
 }
 
+/// An operand's name is a place that a quote may never use, or use first on a path the later uses are not on, R-268.
+#[test]
+fn an_operand_s_place_is_used_on_any_path_or_none() {
+    let source = "scope main;
+
+const meta := scope \"std/meta\";
+
+const Point := struct { x: u64; y: u64; };
+
+const Line := struct { from: Point; to: Point; };
+
+const same := fn(value: u64) -> u64 { return value; };
+
+const (one _ also _) := fn(first: u64, second: u64) -> meta.Code { return quote { same($first) }; };
+
+const (keep _ by _) := fn(value: u64, flag: b8) -> meta.Code {
+    return quote { { let mut result: u64 = 0; if $flag { result = $value; } result + $value } };
+};
+
+const kept := fn(point: *Point, line: *Line, flag: b8) -> u64 {
+    return (keep point.y by flag) + (keep line.to.x by flag) + (keep *(&line.to.y) by flag);
+};
+
+const show := fn(value: u64) { decimal_put(value); byte_put(32); };
+
+const main := fn() {
+    let count: u64 = 4;
+    let pointer := &count;
+    let point: Point = .{ x = 3, y = 5 };
+    let mut line: Line = .{ from = point, to = .{ x = 100, y = 1000 } };
+    let to_line := &line;
+    show(one 3 also *pointer);
+    show(one 6 also to_line.to.x);
+    show(keep point.y by false);
+    show(keep point.y by true);
+    show(keep line.to.x by false);
+    show(kept(&point, &line, false));
+    show(kept(&point, &line, true));
+};
+";
+    assert_eq!(program_run("lower_operand_places", source), (0, "3 6 5 10 100 1105 2210 ".to_owned()));
+}
+
 const GENERATED_DEPTH_MAX: u32 = 4;
 const GENERATED_STEPS_MAX: u32 = 20_000;
 

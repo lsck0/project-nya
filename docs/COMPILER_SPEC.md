@@ -217,15 +217,17 @@ ranges of one argument array, and every operand comes before its user. Storage i
 pointee, a field of a place, a value held while a part of it is read, or a constant's bytes, which `&CONSTANT` names,
 R-113, and which lower to a `const` of a layout holding the value alone, a read-only global. `Read`, `Address` and
 `Assign` name a place; rows naming one place by the same index evaluate its operands once, at the first of them, which
-is how a compound assignment evaluates its place once, R-116. A block is a range of statements and an optional value; a
-`break` or `continue` names its target by index. A local records whether it is mutable and whether its address is taken,
-so the lowering gives only those a `local`. An expression whose operand ended the path, R-060, is not lowered. An
-operation that can trap records its R-121 token as an offset in the declaration's copy; the driver turns it into a line
-and column after lowering, and the IR hash reads only the offset, so moving a function changes neither its body nor its
-hash. In nya IR a place is a `ptr` and an aggregate a value of its layout, which only a `const`, a parameter, a call, an
-`_overflow` row or a `load` of a place gives: calls, `return` and `copy` take the value, never the place, and no later
-write to the place reaches it. Codegen holds the value as the address of bytes of its own. A block argument carries
-scalars and pointers, and an aggregate joining several paths is copied into one slot on each and loaded where they join.
+is how a compound assignment evaluates its place once, R-116. The first of them runs before the others on every path, so
+each use of an operand's name in a quote has field rows of its own. A block is a range of statements and an optional
+value; a `break` or `continue` names its target by index. A local records whether it is mutable and whether its address
+is taken, so the lowering gives only those a `local`. An expression whose operand ended the path, R-060, is not lowered.
+An operation that can trap records its R-121 token as an offset in the declaration's copy; the driver turns it into a
+line and column after lowering, and the IR hash reads only the offset, so moving a function changes neither its body nor
+its hash. In nya IR a place is a `ptr` and an aggregate a value of its layout, which only a `const`, a parameter, a
+call, an `_overflow` row or a `load` of a place gives: calls, `return` and `copy` take the value, never the place, and
+no later write to the place reaches it. Codegen holds the value as the address of bytes of its own. A block argument
+carries scalars and pointers, and an aggregate joining several paths is copied into one slot on each and loaded where
+they join.
 
 - [ ] **R-380** An expression, binding or import that failed has the type `Error`. `Error` is compatible with every
       type, every rule that meets it reports nothing, and the flow checks, a missing `return` or a `break` outside a

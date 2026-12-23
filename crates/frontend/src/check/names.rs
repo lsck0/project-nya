@@ -781,9 +781,11 @@ impl<'checker> BodyChecker<'checker> {
         };
         let is_operand =
             self.view.expanded.is_some_and(|expanded| expanded.temporaries.binary_search(&statement).is_ok());
-        // The place an operand's name stands for has the type its parameter declares.
         let checked = if is_operand { self.converted_read(checked) } else { checked };
-        if let (true, Expression::Read(place)) = (is_operand, self.body.expressions[checked as usize])
+        // The place an operand's name stands for has the type its parameter declares. One of another type was reported,
+        // and the name is then a local of the declared type, so its uses are not errors too.
+        let is_as_declared = declared.is_none_or(|declared| declared == self.type_of(checked));
+        if let (true, Expression::Read(place)) = (is_operand && is_as_declared, self.body.expressions[checked as usize])
             && let Some((place, pointer)) = self.place_held(place)
         {
             self.name_bind(name, Binding::Place(place));
@@ -876,6 +878,8 @@ impl<'checker> BodyChecker<'checker> {
                 let local = self.local_push(pointer_type, false);
                 let held = self.place_push(Place::Local(local), pointer_type);
                 let read = self.push(Expression::Read(held), pointer_type);
+                // A quote may never use the name.
+                self.unreached.push(read);
                 let pointee = self.place_push(Place::Pointee(read), written);
                 Some((pointee, Some(Statement::Let { local, value: pointer })))
             }
@@ -883,6 +887,21 @@ impl<'checker> BodyChecker<'checker> {
                 let (outer, pointer) = self.place_held(outer)?;
                 Some((self.place_push(Place::Field { place: outer, index }, written), pointer))
             }
+        }
+    }
+
+    /// The place an operand's name stands for, for one more use of it. The lowering computes a place's address once, at
+    /// the first row that names it, and a quote may use the name on paths that do not meet, so each use has rows of its
+    /// own for what is computed there. A local and the held pointer stand before every use.
+    fn place_again(&mut self, place: u32) -> u32 {
+        let written = self.body.place_types[place as usize];
+        match self.body.places[place as usize] {
+            Place::Field { place: outer, index } => {
+                let outer = self.place_again(outer);
+                self.place_push(Place::Field { place: outer, index }, written)
+            }
+            constant @ Place::Constant(_) => self.place_push(constant, written),
+            Place::Local(_) | Place::Pointee(_) | Place::Value(_) => place,
         }
     }
 
@@ -901,7 +920,7 @@ impl<'checker> BodyChecker<'checker> {
                     self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
                     self.place_push(Place::Local(local), local_type)
                 }
-                Binding::Place(place) => place,
+                Binding::Place(place) => self.place_again(place),
             };
             return self.push(Expression::Read(place), self.body.place_types[place as usize]);
         }

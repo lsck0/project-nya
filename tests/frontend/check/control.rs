@@ -208,6 +208,36 @@ fn a_condition_that_never_returns_ends_the_path() {
     body_checks("    while leave() {}\n    return 1;\n");
 }
 
+/// An operand of the wrong type is one error, at the operand, however often the quote uses its name, R-272; and a
+/// quote writes through an operand only where its parameter is a `*mut` pointer, whatever pointer it is given.
+#[test]
+fn an_operand_has_the_type_its_parameter_declares_and_no_other() {
+    let platform = platform_with_std(Seed(0));
+    let source = |body: &str| {
+        format!(
+            "scope main;\n\nconst meta := scope \"std/meta\";\n\n\
+             const id := fn(value: s32) -> s32 {{\n    return value;\n}};\n\n\
+             const (two _ plus _) := fn(a: s32, b: s32) -> meta.Code {{\n    \
+             return quote {{ id($a) + id($b) }};\n}};\n\n\
+             const (fill _ with _) := fn(at: *mut s32, value: s32) -> meta.Code {{\n    \
+             return quote {{ {{ *$at = $value; }} }};\n}};\n\n\
+             const (store _ with _) := fn(at: *s32, value: s32) -> meta.Code {{\n    \
+             return quote {{ {{ *$at = $value; }} }};\n}};\n\n\
+             const run := fn(flag: b8) {{\n    let mut count: s32 = 4;\n    let at := &mut count;\n    {body}\n}};\n"
+        )
+    };
+    let run = |body: &str| check_run(&platform, source(body).as_bytes());
+    let (_, code, diagnostics) = run("let sum := two flag plus count;");
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0009");
+    assert_eq!(primary_span(&diagnostics[0])["text"], "flag", "{diagnostics:?}");
+    let (_, code, diagnostics) = run("fill at with 3;");
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let (_, code, diagnostics) = run("store at with 3;");
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0034");
+}
+
 /// The condition of each form is a `b8`, said at the operand and never of the `switch` a template wrote around it.
 #[test]
 fn a_condition_that_is_no_b8_is_the_one_error_of_its_form() {
