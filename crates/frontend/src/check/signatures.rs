@@ -14,6 +14,7 @@ use super::names::{
     Bound, Found, Scope, Walk, local_named, local_type_error, path_names, path_seen, path_walk, target_walk,
 };
 use super::scopes::import_scope;
+use super::union_conversions::implicit_variants;
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span, declaration_table,
     file_is_std, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
@@ -25,7 +26,7 @@ use crate::database::{
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
 use crate::query::{Seen, Target};
-use crate::syntax::{NodeIndex, NodeKind};
+use crate::syntax::{Fixity, NodeIndex, NodeKind};
 use harness::intern::NameId;
 
 /// How a function's calls run: its body, a C function, R-057, or a scalar intrinsic, R-247.
@@ -329,6 +330,12 @@ impl<'reader> SignatureReader<'reader> {
     }
 }
 
+/// One symbol before a type, `*` or `?`, and the operator token it stands in.
+struct TypePrefix {
+    operator: NodeIndex,
+    symbol: u8,
+}
+
 impl SignatureReader<'_> {
     fn error(&mut self, code: Code, message: String, span: Span, label: &str) {
         self.diagnostics.push(Diagnostic::error(code, message).with_primary(span, label));
@@ -347,6 +354,7 @@ impl SignatureReader<'_> {
                     }
                 }),
                 None => {
+                    self.not_supported_if_constant_wraps(declared);
                     let (noun, label) = literal_noun(&number);
                     let message = format!("expected `{}`, found {noun}", type_name(self.db, declared));
                     Err(LiteralError::Refused(Code::TypeMismatch, message, label))
@@ -385,8 +393,17 @@ impl SignatureReader<'_> {
         }
     }
 
+    /// Ends in "not supported yet" where a constant's value may wrap into its declared type, R-120: no signature holds a
+    /// union's value before P3.
+    fn not_supported_if_constant_wraps(&self, declared: Type) {
+        if !implicit_variants(self.db, declared).is_empty() {
+            harness::not_supported("P3");
+        }
+    }
+
     /// The error of a literal its constant's declared type does not take, silent for a type already in error.
     fn literal_refuse(&mut self, literal: &str, declared: Type, span: Span) -> SignatureKind {
+        self.not_supported_if_constant_wraps(declared);
         if !declared.is_error() {
             let message = format!("expected `{}`, found {literal}", type_name(self.db, declared));
             self.error(Code::TypeMismatch, message, span, literal);
@@ -431,46 +448,7 @@ impl SignatureReader<'_> {
                     None => Type::ERROR,
                 }
             }
-            NodeKind::Chain => {
-                let children = view.children(node);
-                if let [operator, operand @ ..] = children.as_slice()
-                    && view.kind(*operator) == NodeKind::Operator
-                    && view.token_text(*operator).bytes().all(|byte| matches!(byte, b'*' | b'&'))
-                    && (operand.is_empty() || view.token_text(*operator).contains('&'))
-                {
-                    let (message, label) = if view.token_text(*operator).contains('&') {
-                        ("a pointer's type is written `*T`, and `&` points to a value", "no operator of a type")
-                    } else {
-                        ("`*` points to the type after it, `*T`, and none stands there", "no type")
-                    };
-                    self.error(Code::OperatorUnknown, message.to_owned(), view.token_span(*operator), label);
-                    return Type::ERROR;
-                }
-                let [operator, operand] = children.as_slice() else { harness::not_supported("P1a") };
-                if view.kind(*operator) == NodeKind::Operator && view.token_text(*operator) == "?" {
-                    let payload = self.type_read(*operand);
-                    return self.type_operator_apply("?_", &[payload], *operator);
-                }
-                // Neighbouring `*` are one token, `**T`.
-                let levels = view.token_text(*operator).len();
-                if view.kind(*operator) != NodeKind::Operator
-                    || view.token_text(*operator).bytes().any(|byte| byte != b'*')
-                {
-                    harness::not_supported("P1a");
-                }
-                let (operand, mutable) = match view.kind(*operand) {
-                    NodeKind::Mut => match view.slot(*operand, 0) {
-                        Some(inner) => (inner, true),
-                        None => return Type::ERROR,
-                    },
-                    _ => (*operand, false),
-                };
-                let pointee = self.type_read(operand);
-                if pointee.is_error() {
-                    return Type::ERROR;
-                }
-                (1..levels).fold(pointee.pointer_to(self.db, mutable), |inner, _| inner.pointer_to(self.db, false))
-            }
+            NodeKind::Chain => self.prefixed_type_read(node),
             NodeKind::Function => {
                 let function = self.function_read(node, Implementation::Missing);
                 if function.result.is_error() || function.parameters.contains(&Type::ERROR) {
@@ -478,6 +456,7 @@ impl SignatureReader<'_> {
                 }
                 Type::function(self.db, &function.parameters, function.result)
             }
+            NodeKind::Union => self.union_read(node),
             _ => harness::not_supported("P1a"),
         }
     }
@@ -537,7 +516,65 @@ impl SignatureReader<'_> {
         Some((bound.unwrap_or_else(|| Type::parameter(self.db, index as u32)), self.parameters[index].is_value))
     }
 
-    /// `$T` or `$count` in a parameter's type, which declares a compile time parameter at its first use, R-051.
+    /// `*T`, `*mut T`, `?T` and any run of them. Neighbouring symbols are one token, `**T` and `??T`, and each applies to
+    /// what stands after it.
+    fn prefixed_type_read(&mut self, chain: NodeIndex) -> Type {
+        let children = self.view.children(chain);
+        if self.is_undeclared_bang(&children) {
+            return Type::ERROR;
+        }
+        let is_address = |&child: &NodeIndex| {
+            self.view.kind(child) == NodeKind::Operator && self.view.token_text(child).contains('&')
+        };
+        if let Some(operator) = children.iter().copied().find(is_address) {
+            let message = "a pointer's type is written `*T`, and `&` points to a value".to_owned();
+            self.error(Code::OperatorUnknown, message, self.view.token_span(operator), "no operator of a type");
+            return Type::ERROR;
+        }
+        let Some((&last, operators)) = children.split_last() else { harness::not_supported("P1a") };
+        let is_operator = self.view.kind(last) == NodeKind::Operator;
+        if is_operator && self.view.token_text(last).bytes().all(|symbol| symbol == b'*') {
+            let message = "`*` points to the type after it, `*T`, and none stands there".to_owned();
+            self.error(Code::OperatorUnknown, message, self.view.token_span(last), "no type");
+            return Type::ERROR;
+        }
+        let mut prefixes = Vec::new();
+        for &operator in operators {
+            if self.view.kind(operator) != NodeKind::Operator {
+                harness::not_supported("P1a");
+            }
+            for symbol in self.view.token_text(operator).bytes() {
+                prefixes.push(TypePrefix { operator, symbol });
+            }
+        }
+        let Some(innermost) = prefixes.last() else { harness::not_supported("P1a") };
+        let mut is_mutable = innermost.symbol == b'*' && self.view.kind(last) == NodeKind::Mut;
+        let operand = if is_mutable { self.view.slot(last, 0) } else { Some(last) };
+        let Some(operand) = operand else { return Type::ERROR };
+        let mut written = self.type_read(operand);
+        for prefix in prefixes.iter().rev() {
+            if written.is_error() {
+                return Type::ERROR;
+            }
+            written = match prefix.symbol {
+                b'?' => self.type_operator_apply("?_", &[written], prefix.operator),
+                b'*' => written.pointer_to(self.db, is_mutable),
+                _ => harness::not_supported("P1a"),
+            };
+            is_mutable = false;
+        }
+        written
+    }
+
+    /// Whether a type is written `T ! E`, which the chain's own check reports, since no scope declares an infix `!`,
+    /// R-257.
+    fn is_undeclared_bang(&self, children: &[NodeIndex]) -> bool {
+        let [_, operator, _] = *children else { return false };
+        self.view.token_text(operator) == "!" && !queries::precedence_table(self.db).declares("!", Fixity::Infix)
+    }
+
+    /// `$T` or `$count` in a parameter's or the result's type, which declares a compile time parameter at its first
+    /// use, R-051.
     fn parameter_declare(&mut self, node: NodeIndex, is_value: bool) -> Type {
         let name = self.view.slot(node, 0).filter(|&name| self.view.kind(name) == NodeKind::Identifier);
         let Some(name) = name.filter(|_| self.declares) else { harness::not_supported("P5") };
@@ -909,6 +946,7 @@ impl SignatureReader<'_> {
         if own.widens_to(declared) {
             harness::not_supported("P2");
         }
+        self.not_supported_if_constant_wraps(declared);
         if !declared.is_error() {
             let message = format!("expected `{}`, found `{}`", type_name(self.db, declared), type_name(self.db, own));
             self.error(Code::TypeMismatch, message, span, "of another type");
@@ -962,10 +1000,13 @@ impl SignatureReader<'_> {
                 self.declares = false;
             }
         }
+        // A `$T` of the result alone is bound by what the call's place wants, R-051.
+        self.declares = !is_type;
         let result = match self.view.slot(function, 2) {
             Some(node) => self.type_read(node),
             None => self.void_type(function),
         };
+        self.declares = false;
         match self.view.slot(function, 3) {
             Some(requires) if !is_type => {
                 self.requirements = requirements_read(self.db, self.scope, &self.view, requires, &self.parameters);
@@ -1363,18 +1404,7 @@ pub(super) fn signature_copy_read<'read>(
                 harness::not_supported("P6");
             }
             reader.head_read(declaration, members);
-            let mut variants: Vec<VariantSignature> = Vec::new();
-            let mut named = BTreeSet::new();
-            for member in reader.view.slot(members, 2).map(|list| reader.view.children(list)).unwrap_or_default() {
-                let (variant, implicit) = reader.variant_marks(member);
-                let name = reader.member_name_read(variant, &mut named);
-                if reader.view.slot(variant, 2).is_some() {
-                    harness::not_supported("P1a");
-                }
-                let payload = reader.view.slot(variant, 1).map(|node| reader.type_read(node));
-                variants.push(VariantSignature { name, payload, implicit });
-            }
-            SignatureKind::Union(variants)
+            SignatureKind::Union(reader.variants_read(members))
         }
         (None, Some((import, NodeKind::ScopeImport))) => {
             if reader.view.slot(import, 1).is_some() {
@@ -1479,6 +1509,38 @@ impl SignatureReader<'_> {
         self.requirements.clone_from(&head.requirements);
     }
 
+    /// A union's variants in the order written.
+    fn variants_read(&mut self, members: NodeIndex) -> Vec<VariantSignature> {
+        let mut variants: Vec<VariantSignature> = Vec::new();
+        let mut named = BTreeSet::new();
+        for member in self.view.slot(members, 2).map(|list| self.view.children(list)).unwrap_or_default() {
+            let (variant, implicit) = self.variant_marks(member);
+            let name = self.member_name_read(variant, &mut named);
+            if self.view.slot(variant, 2).is_some() {
+                harness::not_supported("P1a");
+            }
+            let payload = self.view.slot(variant, 1).map(|node| self.type_read(node));
+            variants.push(VariantSignature { name, payload, implicit });
+        }
+        variants
+    }
+
+    /// `union { ... }` written in place of a type, R-253. It takes no parameters and no tag type of its own, and what
+    /// marks a variant is a declared union's.
+    fn union_read(&mut self, node: NodeIndex) -> Type {
+        if [0, 1, 3, 4].into_iter().any(|slot| self.view.slot(node, slot).is_some()) {
+            harness::not_supported("P6");
+        }
+        let errors = self.diagnostics.len();
+        let variants = self.variants_read(node);
+        if variants.iter().any(|variant| variant.implicit) {
+            harness::not_supported("P6");
+        }
+        let is_wrong = self.diagnostics.len() > errors
+            || variants.iter().any(|variant| variant.payload.is_some_and(Type::is_error));
+        if is_wrong { Type::ERROR } else { Type::union(self.db, &variants) }
+    }
+
     /// A union's member without its marks, and whether `@implicit` is one of them.
     fn variant_marks(&mut self, member: NodeIndex) -> (NodeIndex, bool) {
         if self.view.kind(member) != NodeKind::Annotated {
@@ -1493,8 +1555,8 @@ impl SignatureReader<'_> {
         (self.view.slot(member, 1).unwrap_or(member), true)
     }
 
-    /// An attached function, `T.name`, `T.(_[_])` or `T.(_[_] = _)`, a shape's requirement or a free operator of the
-    /// prelude, `(_ .. _)`; an operator or conversion of a type is `operator_read`'s.
+    /// An attached function, `T.name`, `T.(_[_])`, `T.(_[_] = _)` or `T.(_!)`, a shape's requirement or a free operator
+    /// of the prelude, `(_ .. _)`; any other operator or a conversion of a type is `operator_read`'s.
     fn attached_read(
         &mut self,
         node: NodeIndex,
@@ -1508,6 +1570,8 @@ impl SignatureReader<'_> {
         };
         let is_requirement = function.implementation == Implementation::Requirement;
         let is_index = matches!(name.as_str(), "_[_]" | "_[_]=_");
+        // `(_!)` and `(_?)`, or any symbol after its one operand, R-036.
+        let is_postfix = function.parameters.len() == 1 && name.starts_with('_') && !name.ends_with(['_', ']']);
         let is_function = self.view.kind(node) == NodeKind::Member;
         if owner_name.is_empty() {
             if prelude(self.db) != Some(self.scope.file) {
@@ -1516,7 +1580,7 @@ impl SignatureReader<'_> {
             let name = name_intern(self.db, &name);
             return SignatureKind::Attached(AttachedSignature { owner: Owner::Free, name, group, function });
         }
-        if !is_requirement && !is_index && !is_function {
+        if !is_requirement && !is_index && !is_postfix && !is_function {
             return self.operator_read(node, SignatureKind::Function(function), group);
         }
         // An operator attached in a body travels no further than the body, R-192.
@@ -1652,9 +1716,12 @@ impl SignatureReader<'_> {
             | TypeKey::Lanes(_)
             | TypeKey::Function { .. }
             | TypeKey::Storage { .. }
+            | TypeKey::Union(_)
             | TypeKey::Parameter(_)
             | TypeKey::Value(_) => prelude(self.db) == Some(self.scope.file),
-            TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
+            TypeKey::ListEnd | TypeKey::List { .. } | TypeKey::Variant { .. } | TypeKey::VariantBare(_) => {
+                panic!("a list's id is no type")
+            }
         }
     }
 
@@ -1768,10 +1835,23 @@ impl SignatureReader<'_> {
                         })
                     })
             }
-            (_, SignatureKind::Error) => return None,
-            ("void" | "noreturn" | "string" | "precedence" | "literal_struct" | "slice" | "option" | "fallible", _) => {
-                false
+            ("branch" | "result", SignatureKind::Union(variants)) => {
+                let is_result = row.name == "result";
+                let wanted = if is_result { ["value", "error"] } else { ["proceed", "stop"] };
+                self.parameters.len() == 2
+                    && variants.len() == 2
+                    && variants.iter().zip(wanted).enumerate().all(|(index, (variant, name))| {
+                        name_text(self.db, variant.name) == name
+                            && variant.payload == Some(Type::parameter(self.db, index as u32))
+                            && variant.implicit == (is_result && index == 0)
+                    })
             }
+            (_, SignatureKind::Error) => return None,
+            (
+                "void" | "noreturn" | "string" | "precedence" | "literal_struct" | "slice" | "option" | "fallible"
+                | "branch" | "result",
+                _,
+            ) => false,
             _ => harness::not_supported(row.phase),
         };
         if !fits {

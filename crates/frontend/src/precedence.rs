@@ -814,7 +814,7 @@ impl PrecedenceTable {
     }
 
     /// Whether the language or a scope declares the symbol in this fixity.
-    fn declares(&self, symbol: &str, fixity: Fixity) -> bool {
+    pub(crate) fn declares(&self, symbol: &str, fixity: Fixity) -> bool {
         self.symbol_find(symbol.as_bytes(), 0..symbol.len(), fixity).is_some()
     }
 
@@ -2024,7 +2024,11 @@ impl<'fold> ChainFolder<'fold> {
         let symbol = self.view.first_text(operator);
         let span = self.operator_span(operator);
         let message = format!("no scope declares an infix operator `{symbol}`");
-        let diagnostic = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
+        let mut diagnostic = Diagnostic::error(Code::OperatorUnknown, message).with_primary(span, "this operator");
+        if symbol == "!" {
+            let help = "`!` stands after a value; a function that may fail returns a `Result(T, E)`, R-035";
+            diagnostic = diagnostic.with_help(help);
+        }
         let Some(joined) = self.joined_operators(operator) else { return diagnostic };
         let JoinedOperators { infix, prefix } = joined;
         let parts = [

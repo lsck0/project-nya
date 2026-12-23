@@ -215,6 +215,126 @@ fn r211_switch_over_union_variants_runs_natively() {
     assert_eq!(run, expected, "each variant's tag and payload survive the native build");
 }
 
+/// `Result`, `!` and `?` in one program: values wrapped into `.value` and `.some`, an error returned past a
+/// `defer(.error)` and widened into the caller's list, `?` dropping it, and the success at the end of a `void` one.
+const FAILURES: &str = "scope main;
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+
+const Failure := union { empty; too_long: u64; };
+
+const checked_count := fn(count: u64) -> Result(u64, Failure) {
+    if count == 0 {
+        return .error(.empty);
+    }
+    if count > 9 {
+        return .error(.too_long(count));
+    }
+    return count;
+};
+
+const narrow := fn(count: u64) -> Result(u64, union { empty; }) {
+    if count == 0 {
+        return .error(.empty);
+    }
+    return count;
+};
+
+const wide := fn(count: u64) -> Result(u64, union { other; empty; }) {
+    let mut log: u64 = 0;
+    defer(.error) log_line(1);
+    let found := narrow(count)! + 1;
+    return found * 2;
+};
+
+const log_line := fn(which: u64) {
+    write(1, \"deferred\\n\", 9);
+};
+
+const require := fn(count: u64) -> Result(void, Failure) {
+    let checked := checked_count(count)!;
+    write(1, \"required\\n\", 9);
+};
+
+const maybe := fn(count: u64) -> ?u64 {
+    return wide(count)?;
+};
+
+const say := fn(good: b8) {
+    if good { write(1, \"yes\\n\", 4); } else { write(1, \"no\\n\", 3); }
+};
+
+const same := fn(count: u64) -> Result(u16, union { big: u64; }) {
+    if count > 60000 {
+        return .error(.big(count));
+    }
+    return 7;
+};
+
+const widened := fn(count: u64) -> Result(u64, union { small; big: u64; }) {
+    return same(count);
+};
+
+const main := fn() {
+    switch wide(4) {
+        case .value(value) { say(value == 10); }
+        case .error(_) { say(false); }
+    }
+    switch wide(0) {
+        case .value(_) { say(false); }
+        case .error(failure) {
+            switch failure {
+                case .empty { say(true); }
+                case .other { say(false); }
+            }
+        }
+    }
+    switch require(12) {
+        case .value(_) { say(false); }
+        case .error(failure) {
+            switch failure {
+                case .empty { say(false); }
+                case .too_long(count) { say(count == 12); }
+            }
+        }
+    }
+    switch require(3) {
+        case .value(_) { say(true); }
+        case .error(_) { say(false); }
+    }
+    switch maybe(0) {
+        case .some(_) { say(false); }
+        case .none { say(true); }
+    }
+    let given: ?u64 = 7;
+    switch given {
+        case .some(value) { say(value == 7); }
+        case .none { say(false); }
+    }
+    switch widened(3) {
+        case .value(value) { say(value == 7); }
+        case .error(_) { say(false); }
+    }
+    switch widened(70000) {
+        case .value(_) { say(false); }
+        case .error(failure) {
+            switch failure {
+                case .small { say(false); }
+                case .big(count) { say(count == 70000); }
+            }
+        }
+    }
+};
+";
+
+#[test]
+fn failures_return_early_and_widen_natively() {
+    let run = program_run("failures", FAILURES);
+    let stdout = "yes\ndeferred\nyes\nyes\nrequired\nyes\ndeferred\nyes\nyes\nyes\nyes\n".to_owned();
+    let expected = ProgramRun { code: Some(0), stdout, summary_exit_code: Some(0) };
+    assert_eq!(run, expected, "each failure reaches its caller, and each value its use");
+}
+
 /// P1a's core in one program: `const`, `let` and `let mut`, functions and calls, a struct with field access, the
 /// integer scalars and `b8`, `*T` and `*mut T`, `&` and `&mut`, `meta.element`, the labelled block, `switch` over `b8`,
 /// integers and a union's variants with and without a payload, binding each payload, `loop` with `limit`, a labelled

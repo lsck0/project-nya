@@ -67,7 +67,7 @@ impl BodyChecker<'_> {
     }
 
     /// The place an expression names, for a part of it: the place a read is of, or else the value itself.
-    fn place_of(&mut self, checked: u32) -> u32 {
+    pub(super) fn place_of(&mut self, checked: u32) -> u32 {
         match self.body.expressions[checked as usize] {
             Expression::Read(place) => place,
             _ => self.place_push(Place::Value(checked), self.type_of(checked)),

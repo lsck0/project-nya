@@ -575,19 +575,38 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   go into a local, both calls read these locals, and a conversion stands after the read, since the two overloads may
   take different types. The rows this adds count in `rows_extra`, or `rows_complete_assert` stops a debug build.
 
+`Result`, `!` and `?`, P5, R-035 and R-036:
+`Result` and `Branch` in `std/core`, `!` returning the error and `?` dropping it, unions written in place and widened by
+their variants, and the wraps of R-120. What stays open:
+
+- The `site` of R-063 and `propagated` of R-242: `Result.(_!)` takes no `meta.caller()` default and calls no
+  `propagated`, both added in `std` alone once `meta.caller` and `std/error` exist.
+- `!` and `?` on a failure in a constant's initializer, which fails the build with its trace: the interpreter's.
+- `or`, `or_error` and the help that writes them for a `?` in a `Result` function, R-034.
+- An error union inferred as `Result(T, _)`, and `error.Error`, R-253; the trace handle in the layout of a union
+  written in place, R-213.
+- A constant's initializer that wraps, `const X: ?u32 = 3;`, reported as P3; a call of an overloaded free function whose
+  argument would wrap or widen, reported as P2; and the conversions part by part through arrays and the fields of a
+  struct, R-279, `u8[2]` into `u32[2]`, still a mismatch.
+- Patterns inside patterns, `case .error(.empty)`, P6; until then a second `switch` reads the error.
+- A bare `.none` arm that takes `?T` from the other arms' `T`, and `$M($A)`, R-120.
+- A `main` that returns a `Result`; the stopping path out of line in the backend, and the language server's mark at
+  each early return, R-036.
+- An `induced` without a `requires`, over the parts of a type, R-237.
+
 ## Spec gaps decided by the agent
 
 - 2026-12-23, P3's values in the checker: floats, list literals and untyped literals; vectors and matrices as their lane
   type's operators lane by lane, and the order of a matrix product's sums; which jumps a deferred statement may hold and
-  when a failure is asked; what a refused zero, default or view as bytes names; PROJECT_SPEC, Decisions. Open, R-198: a
-  struct that holds itself through a constructor's argument, `held: Pair(Loop)` with `Pair` holding a `T` by value, is
-  refused as `N0043`, more than 256 declarations in a row, and not as a type that needs itself, since a cycle is
-  followed through the names a field writes, an array's element, an optional's payload and parentheses, not through a
-  constructor's own fields. A struct whose field passes the largest size and takes a default is reported twice, at the
+  when a failure is asked; what a refused zero, default or view as bytes names; PROJECT_SPEC, Decisions. A struct whose field passes the largest size and takes a default is reported twice, at the
   struct and at a function that asks for the struct's default, R-142. Open, R-045: a vector among an array's values,
   `let packed: f32[4] = .{ position.xyz, 1 };`, waits for P3, whose row that lays its lanes out in the array is not
   written. R-045 is not ticked and P3 does not end before that. Open, R-439: completion offers the scalar types and not
   the vector and matrix ones, and no lane after a vector's `.`.
+- 2026-12-23, which types a shape's `induced` with a `requires` makes members, and a shape named by a path;
+  PROJECT_SPEC, Decisions.
+- 2026-12-23, `Result`, `!` and `?`: what `!` asks of an error until `Propagating` exists, which unions convert into
+  which, and that a wrap, a widening and an early return are rows the checker had; PROJECT_SPEC, Decisions.
 - 2026-12-23, nya IR's remaining rows: vectors as type words, where `f16` stands, the module's own fused multiply-add,
   the checked conversions, a `validated` load's ranges, atomics past the lock-free width, `__nya_yield`, cleanup scopes;
   PROJECT_SPEC, Decisions.

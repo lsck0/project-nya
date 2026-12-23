@@ -182,6 +182,8 @@ fn std_core_marks_each_language_item_once() {
         "@ lang ( . noreturn ) pub const noreturn := union { }",
         "@ lang ( . string ) pub const String := struct { start : * u8 ; count : u64 ; }",
         "@ lang ( . option ) pub const Option := union ( T : type ) { none ; @ implicit some : T ; }",
+        "@ lang ( . result ) pub const Result := union ( T : type , E : type ) { @ implicit value : T ; error : E ; }",
+        "@ lang ( . branch ) pub const Branch := union ( T : type , R : type ) { proceed : T ; stop : R ; }",
         "@ lang ( . slice ) pub const Slice := struct ( P : type ) { start : P = meta . dangling ( P ) ; \
          count : u64 = 0 ; } requires meta . kind ( P ) is . pointer",
         "@ lang ( . fallible ) const Fallible . is_failure : fn ( value : * Self ) -> b8",

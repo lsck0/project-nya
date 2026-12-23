@@ -57,11 +57,14 @@ impl BodyChecker<'_> {
     pub(super) fn function_block_check(&mut self, block: NodeIndex) {
         let join = self.join_open(Wanted::Nothing);
         // The parameters are names of the function's own block, R-210.
-        self.block_statements(block, join);
-        let reaches_end = self.joins.pop().is_some_and(|join| join.reached && !join.reported);
+        let own = self.block_statements(block, join);
+        let end = self.joins.pop().filter(|join| join.reached);
+        let reaches_end = end.is_some_and(|join| !join.reported);
         if let Some(value) = self.block_value(block).filter(|&value| !self.view.tree.ends_in_block(value)) {
             let message = "a function's body returns only through `return`, so it ends in no value".to_owned();
             self.error(Code::BlockValueInvalid, message, self.view.span(value), "a value");
+        } else if end.is_some() && self.success_return_at_end(own) {
+            // The end of a `Result(void, E)` function is its success.
         } else if reaches_end && Some(self.result) != self.void() && !self.result.is_error() {
             let message =
                 format!("this function returns `{}` and its body ends without `return`", self.name(self.result));
@@ -475,10 +478,10 @@ impl BodyChecker<'_> {
     }
 
     /// The error of a jump that would leave a deferred statement, whose exit is already being made, R-056.
-    fn deferred_leave_error(&mut self, statement: NodeIndex) {
-        let word = self.view.token_text(statement).to_owned();
+    pub(super) fn deferred_leave_error(&mut self, jump: NodeIndex) {
+        let word = self.view.token_text(jump).to_owned();
         let message = format!("a `{word}` never leaves a deferred statement, which runs while its block exits");
-        self.error(Code::JumpInvalid, message, self.view.token_span(statement), "inside a `defer`");
+        self.error(Code::JumpInvalid, message, self.view.token_span(jump), "inside a `defer`");
     }
 
     /// `break`, `break name`, `break name value` and `continue`, R-284, each on the loop or labelled block the
@@ -590,6 +593,15 @@ impl RowCount {
 }
 
 impl BodyChecker<'_> {
+    /// Runs `build`, whose rows no syntax writes: the `switch` of an early return, or of a union turned into another.
+    pub(super) fn rows_unwritten<Built>(&mut self, build: impl FnOnce(&mut Self) -> Built) -> Built {
+        let (extra, before) = (self.rows_extra, self.body.row_ends());
+        let built = build(self);
+        // What a build inside this one added is among this one's rows.
+        self.rows_extra = extra.with(self.body.rows_held_from(before), 1);
+        built
+    }
+
     /// Panics when a body without a diagnostic lacks a row: a row, an arm or an expression is dropped only for a
     /// diagnostic, so what the syntax holds and what the rows hold agree, and each expression is evaluated once.
     pub(super) fn rows_complete_assert(&self, block: NodeIndex) {
@@ -619,10 +631,23 @@ enum Operand {
 
 impl CheckedBody {
     pub(super) fn rows_held(&self) -> RowCount {
-        let values = self.blocks.iter().filter(|block| block.value.is_some()).count();
+        self.rows_held_from(RowCount::default())
+    }
+
+    /// The rows behind those that `ends` counts, a block's value counted as a statement.
+    fn rows_held_from(&self, ends: RowCount) -> RowCount {
+        let blocks = &self.blocks[ends.blocks as usize..];
+        let values = blocks.iter().filter(|block| block.value.is_some()).count();
+        let mut held = self.row_ends().with(ends, -1);
+        held.statements += values as isize;
+        held
+    }
+
+    /// The length of each list of rows.
+    fn row_ends(&self) -> RowCount {
         RowCount {
             blocks: self.blocks.len() as isize,
-            statements: (self.statements.len() + values) as isize,
+            statements: self.statements.len() as isize,
             arms: self.arms.len() as isize,
             patterns: self.patterns.len() as isize,
             guards: self.guards.len() as isize,

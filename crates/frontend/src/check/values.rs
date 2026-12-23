@@ -35,7 +35,7 @@ fn zero_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
     match *written.key(db) {
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => Some(Refusal::new(written, "is never null")),
         TypeKey::Storage { element, .. } => zero_refusal(db, element),
-        TypeKey::Named(_) | TypeKey::Instance { .. } => match members_of(db, written) {
+        TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Union(_) => match members_of(db, written) {
             Members::Fields(fields) => fields.iter().find_map(|field| zero_refusal(db, field.field_type)),
             Members::Variants(_) if written.is_optional_pointer(db) => None,
             Members::Variants(_) => {
@@ -55,7 +55,7 @@ fn plain_refusal(db: Db<'_>, written: Type) -> Option<Refusal> {
         }
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => Some(Refusal::new(written, "holds an address")),
         TypeKey::Storage { element, .. } => plain_refusal(db, element),
-        TypeKey::Named(_) | TypeKey::Instance { .. } => match members_of(db, written) {
+        TypeKey::Named(_) | TypeKey::Instance { .. } | TypeKey::Union(_) => match members_of(db, written) {
             Members::Fields(fields) => {
                 if let Some(refusal) = fields.iter().find_map(|field| plain_refusal(db, field.field_type)) {
                     return Some(refusal);

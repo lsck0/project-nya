@@ -1,8 +1,10 @@
 //! Literals, conversions and operator chains, R-261, R-310, R-044, R-269. The item "integers, conversions and traps" of
 //! P1a is this file's.
 
+use super::calls::Receiver;
 use super::names::Found;
 use super::operators::operators_find;
+use super::union_conversions::UntypedValue;
 use super::{BodyChecker, Expression, SignatureKind, Type, View, prelude_broken};
 use crate::database as queries;
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
@@ -491,6 +493,26 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
+    /// Whether a number type holds the value of a literal or of a constant without a type, R-261, R-262.
+    pub(super) fn number_fits(&self, node: NodeIndex, negative: bool, scalar: Scalar) -> bool {
+        let holds = |text: &str| {
+            literal_parse(text).and_then(|number| literal_value(&number, text, scalar).map(|_| ())).is_ok()
+        };
+        match self.view.kind(node) {
+            NodeKind::Paren => self.view.slot(node, 0).is_some_and(|inner| self.number_fits(inner, negative, scalar)),
+            NodeKind::Number => holds(&self.view.number_text(node, negative)),
+            NodeKind::Chain => match self.view.children(node)[..] {
+                [operator, number] if self.negates(operator, number) => self.number_fits(number, true, scalar),
+                _ => false,
+            },
+            _ => match self.untyped_constant(node) {
+                Some(UntypedNumber::Integer(value)) => holds(&value.to_string()),
+                Some(UntypedNumber::Written(literal)) => holds(literal),
+                None => false,
+            },
+        }
+    }
+
     /// Whether an integer type holds a number literal's exact value.
     fn written_fits(literal: &str, scalar: Scalar) -> bool {
         scalar.is_integer() && literal_parse(literal).is_ok_and(|number| number.integer(scalar).is_ok())
@@ -596,7 +618,16 @@ impl<'checker> BodyChecker<'checker> {
         match self.fold_operand(root, expected) {
             Operand::Checked(checked) => self.value_place(checked, self.fold_span(root), expected),
             Operand::Node(node) | Operand::Literal(node) => self.expression_check(node, expected),
-            Operand::Negated { operator, number } => self.negated_check(operator, number, expected),
+            Operand::Negated { operator, number } => {
+                let span = self.fold_span(root);
+                let value = UntypedValue::Number { node: number, negative: true };
+                let plan = expected.map(|expected| self.wrap_plan(value, span, expected));
+                let checked = self.negated_check(operator, number, plan.as_ref().map(|plan| plan.built_type));
+                if let Some(plan) = plan {
+                    self.wrap_plan_apply(checked, &plan);
+                }
+                checked
+            }
         }
     }
 
@@ -667,7 +698,19 @@ impl<'checker> BodyChecker<'checker> {
                 }
                 (Some(left), Some(right)) => Operand::Checked(self.binary_check(left, right, node.operator)),
                 (None, Some(operand)) => self.prefix_check(node.operator, node.right, operand),
-                _ => harness::not_supported("P2"),
+                (Some(operand), None) => {
+                    let start = self.body.expressions.len() as u32;
+                    let checked = self.operand_value(operand, None);
+                    let place = self.place_of(checked);
+                    let reached = [start, self.body.expressions.len() as u32];
+                    // A chain's value has no node of its own, and no storage that could be reached again to be written.
+                    let receiver = match self.node_named(node.left) {
+                        Some(side) => Receiver { place, node: side, reached, writing: false },
+                        None => Receiver { place, node: node.operator, reached, writing: true },
+                    };
+                    Operand::Checked(self.postfix_operator_call(receiver, node.operator))
+                }
+                (None, None) => panic!("a folded operator without operands is `..`, a range"),
             }));
         }
         operands.pop().flatten().expect("a tree ends in its root")

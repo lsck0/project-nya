@@ -13,8 +13,9 @@ use super::names::{
     target_walk, type_members,
 };
 use super::{
-    Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, View, binding_spans, declaration_kind,
-    declaration_name_span, declaration_table, file_at, layout, prelude, program_files, scope_path,
+    Db, FunctionSignature, INSTANCE_DEPTH_MAX, Implementation, Members, NEEDS_MAX, SignatureKind, Type, TypeKey, View,
+    binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at, layout, members_of, prelude,
+    program_files, scope_path,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, NameEntry,
@@ -340,6 +341,78 @@ pub(crate) fn name_diagnostics(db: Db<'_>, file: SourceFile, names: &Declaration
 /// A declaration another needs before it is computed, and where that one names it.
 type Use = (Declaration, Span);
 
+/// The types that a type written out of others holds by value: a union's payloads in place, what `?` stands before,
+/// what `[n]` stands after, a tuple's elements and the arguments a generic holds; `None` for a name or any other type.
+fn held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> Option<Vec<NodeIndex>> {
+    let is_optional = |operator: NodeIndex| view.token_text(operator).bytes().all(|symbol| symbol == b'?');
+    match view.kind(written) {
+        NodeKind::Paren => Some(view.slot(written, 0).into_iter().collect()),
+        NodeKind::Union => {
+            let members = view.slot(written, 2).map(|list| view.children(list)).unwrap_or_default();
+            Some(members.into_iter().filter_map(|member| view.slot(member_without_marks(view, member), 1)).collect())
+        }
+        NodeKind::Index => {
+            // `T[]` is a dynamic array, whose elements stand behind a pointer, R-277.
+            let is_sized = view.slot(written, 1).is_some_and(|sizes| !view.children(sizes).is_empty());
+            Some(view.slot(written, 0).filter(|_| is_sized).into_iter().collect())
+        }
+        NodeKind::Tuple => Some(view.children(written)),
+        NodeKind::Chain => match view.children(written)[..] {
+            [ref operators @ .., held] if operators.iter().all(|&operator| is_optional(operator)) => Some(vec![held]),
+            _ => None,
+        },
+        NodeKind::Call => generic_held_parts(db, scope, view, written),
+        _ => None,
+    }
+}
+
+/// What an instance `Generic(A, B)` holds by value: the generic itself, and each argument that it holds one of.
+fn generic_held_parts(db: Db<'_>, scope: Scope, view: &View<'_>, instance: NodeIndex) -> Option<Vec<NodeIndex>> {
+    let callee = view.slot(instance, 0)?;
+    let path = path_names(view, callee)?;
+    let names: Vec<&str> = path.iter().map(|(name, _)| *name).collect();
+    let mut parts = vec![callee];
+    let Some(generic) = path_walk(db, scope, &names).found.declaration() else { return Some(parts) };
+    let held = held_parameters(db, generic);
+    let arguments = view.slot(instance, 1).map(|list| view.children(list)).unwrap_or_default();
+    for (index, argument) in arguments.into_iter().enumerate() {
+        if held.contains(&(index as u32)) {
+            parts.push(argument);
+        }
+    }
+    Some(parts)
+}
+
+/// A member without its marks, `x: T` of `@implicit x: T`.
+fn member_without_marks(view: &View<'_>, member: NodeIndex) -> NodeIndex {
+    match view.kind(member) {
+        NodeKind::Annotated => view.slot(member, 1).unwrap_or(member),
+        _ => member,
+    }
+}
+
+/// The compile time parameters whose types a value of the generic holds by value, by index.
+fn held_parameters(db: Db<'_>, generic: Declaration) -> Vec<u32> {
+    let mut open = vec![Type::declared(db, generic, &[])];
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    let mut held = Vec::new();
+    while let Some(written) = open.pop() {
+        if !seen.insert(written.index()) || written.nests_past(db, INSTANCE_DEPTH_MAX) {
+            continue;
+        }
+        match *written.key(db) {
+            TypeKey::Parameter(index) => held.push(index),
+            TypeKey::Storage { element, .. } => open.push(element),
+            _ => match members_of(db, written) {
+                Members::Fields(fields) => open.extend(fields.iter().map(|field| field.field_type)),
+                Members::Variants(variants) => open.extend(variants.iter().filter_map(|variant| variant.payload)),
+                Members::Error | Members::None => {}
+            },
+        }
+    }
+    held
+}
+
 /// The declarations a constant's value or a type's layout needs, in source order, each once: the names of an alias's
 /// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198.
 fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
@@ -382,49 +455,20 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
         DeclarationKind::Constant => value.into_iter().for_each(path_add),
         DeclarationKind::Type => {
             let members = value.and_then(|value| view.slot(value, 2)).map(|list| view.children(list));
-            let fields = members.unwrap_or_default().into_iter().filter(|&member| view.kind(member) == NodeKind::Field);
-            let mut held: Vec<NodeIndex> = Vec::new();
-            fields
-                .filter_map(|field| view.slot(field, 1))
-                .for_each(|written| types_held_add(&view, written, &mut held));
-            held.into_iter().for_each(&mut path_add);
+            let fields = members.unwrap_or_default().into_iter().map(|member| member_without_marks(&view, member));
+            let fields = fields.filter(|&member| view.kind(member) == NodeKind::Field);
+            let mut held: Vec<NodeIndex> = fields.filter_map(|field| view.slot(field, 1)).collect();
+            held.reverse();
+            while let Some(written) = held.pop() {
+                match held_parts(db, scope, &view, written) {
+                    Some(parts) => held.extend(parts.into_iter().rev()),
+                    None => path_add(written),
+                }
+            }
         }
         DeclarationKind::Function | DeclarationKind::Import => {}
     }
     uses
-}
-
-/// Adds the names of the types whose bytes a value of the written type holds: the type itself, an array's element or an
-/// optional's payload. What a pointer or a function type names is none of them. A constructor's arguments are not
-/// followed, since only its fields tell which of them it holds.
-fn types_held_add(view: &View<'_>, written: NodeIndex, held: &mut Vec<NodeIndex>) {
-    match view.kind(written) {
-        NodeKind::Identifier | NodeKind::Member => held.push(written),
-        NodeKind::Paren => {
-            if let Some(inner) = view.slot(written, 0) {
-                types_held_add(view, inner, held);
-            }
-        }
-        NodeKind::Index => {
-            // `T[]` is a dynamic array, whose elements stand behind a pointer, R-277.
-            let is_sized = view.slot(written, 1).is_some_and(|sizes| !view.children(sizes).is_empty());
-            if let Some(element) = view.slot(written, 0).filter(|_| is_sized) {
-                types_held_add(view, element, held);
-            }
-        }
-        NodeKind::Tuple => {
-            view.children(written).into_iter().for_each(|element| types_held_add(view, element, held));
-        }
-        NodeKind::Chain => {
-            let children = view.children(written);
-            if let [operator, payload] = children.as_slice()
-                && view.token_text(*operator) == "?"
-            {
-                types_held_add(view, *payload, held);
-            }
-        }
-        _ => {}
-    }
 }
 
 /// `declaration_needs`' body.

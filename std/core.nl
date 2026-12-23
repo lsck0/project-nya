@@ -672,6 +672,52 @@ pub const Option := union(T: type) {
     @implicit some: T;
 };
 
+/// A value or the error that stands in its place, R-035.
+@lang(.result)
+pub const Result := union(T: type, E: type) {
+    @implicit value: T;
+    error: E;
+};
+
+/// What a postfix operator answers, R-036: go on with a value, or return early with what `from_residual` of the
+/// function's return type takes.
+@lang(.branch)
+pub const Branch := union(T: type, R: type) {
+    proceed: T;
+    stop: R;
+};
+
+pub const Option.(_?) := fn(option: Option($T)) -> Branch(T, void) {
+    return switch option {
+        case .some(value) { .proceed(value) }
+        case .none { .stop(.{}) }
+    };
+};
+
+pub const Option.from_residual := fn(residual: void) -> Option($T) {
+    return .none;
+};
+
+/// Only a union's variants lie in R-253's lattice, so an error of any other type takes no `!`.
+pub const Result.(_!) := fn(result: Result($T, $E)) -> Branch(T, E) requires meta.kind(E) is .union {
+    return switch result {
+        case .value(value) { .proceed(value) }
+        case .error(failure) { .stop(failure) }
+    };
+};
+
+/// Drops the error.
+pub const Result.(_?) := fn(result: Result($T, $E)) -> Branch(T, void) {
+    return switch result {
+        case .value(value) { .proceed(value) }
+        case .error(_) { .stop(.{}) }
+    };
+};
+
+pub const Result.from_residual := fn(residual: $E) -> Result($T, E) {
+    return .error(residual);
+};
+
 /// The types whose values may be failures, R-056: `defer(.error)` runs where a returned one is, `defer(.success)` at
 /// every other exit.
 pub const Fallible := struct {};
@@ -682,6 +728,20 @@ pub const Option.is_failure := fn(value: *Option($T)) -> b8 {
     return switch *value {
         case .none { true }
         case .some(_) { false }
+    };
+};
+
+pub const Result.is_failure := fn(value: *Result($T, $E)) -> b8 {
+    return switch *value {
+        case .value(_) { false }
+        case .error(_) { true }
+    };
+};
+
+pub const Branch.is_failure := fn(value: *Branch($T, $R)) -> b8 {
+    return switch *value {
+        case .proceed(_) { false }
+        case .stop(_) { true }
     };
 };
 

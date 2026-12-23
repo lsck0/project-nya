@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::names::{Found, Scope, name_find};
+use super::names::{Scope, path_names, path_walk};
 use super::operators::{attached_in, operator_name_key, operators_find, type_operators};
 use super::signatures::SignatureReader;
 use super::{
@@ -40,6 +40,8 @@ pub struct Requirement {
 pub enum Rule {
     /// `meta.kind(T) is .pointer`.
     Pointer,
+    /// `meta.kind(T) is .union`.
+    Union,
     /// `T: Shape`, R-223.
     Shape(Declaration),
     /// `T != b1`, by the scalar.
@@ -98,8 +100,8 @@ pub(crate) fn type_parameters_build(db: Db<'_>, declaration: Declaration) -> Typ
     found
 }
 
-/// The entries of a `requires`: `T: Shape`, `T != b1` and `meta.kind(T) is .pointer`, over one parameter each; any other
-/// clause is evaluated from P5, R-082.
+/// The entries of a `requires`: `T: Shape`, `T != b1`, `meta.kind(T) is .pointer` and `is .union`, over one parameter
+/// each; any other clause is evaluated from P5, R-082.
 pub(super) fn requirements_read(
     db: Db<'_>,
     scope: Scope,
@@ -117,24 +119,23 @@ pub(super) fn requirements_read(
         let text = name_intern(db, std::str::from_utf8(bytes).unwrap_or_default().trim());
         let (subject, rule) = match *entry {
             [entry] if view.kind(entry) == NodeKind::Named => {
-                let shape_node = view.slot(entry, 1).filter(|&shape| view.kind(shape) == NodeKind::Identifier)?;
-                let Found::Declarations(named) = name_find(db, scope, view.token_text(shape_node)) else { return None };
-                (view.slot(entry, 0)?, Rule::Shape(named.first()))
+                (view.slot(entry, 0)?, Rule::Shape(shape_find(db, scope, view, view.slot(entry, 1)?)?))
             }
             [subject, operator, scalar] if view.token_text(operator) == "!=" => {
                 (subject, Rule::Not(Scalar::from_name(view.text(scalar))?))
             }
-            [kind, is, pointer] => {
+            [kind, is, named] => {
                 let argument = view.slot(kind, 1).map(|list| view.children(list)).unwrap_or_default();
                 let [subject] = argument.as_slice() else { return None };
                 let is_kind = view.kind(kind) == NodeKind::Call
                     && view.slot(kind, 0).is_some_and(|callee| view.text(callee) == "meta.kind")
-                    && view.token_text(is) == "is"
-                    && view.enum_name(pointer) == Some("pointer");
-                if !is_kind {
-                    return None;
-                }
-                (*subject, Rule::Pointer)
+                    && view.token_text(is) == "is";
+                let rule = match view.enum_name(named).filter(|_| is_kind)? {
+                    "pointer" => Rule::Pointer,
+                    "union" => Rule::Union,
+                    _ => return None,
+                };
+                (*subject, rule)
             }
             _ => return None,
         };
@@ -148,6 +149,16 @@ pub(super) fn requirements_read(
         .collect()
 }
 
+/// The shape that `Shape` or `scope.Shape` names.
+fn shape_find(db: Db<'_>, scope: Scope, view: &View<'_>, written: NodeIndex) -> Option<Declaration> {
+    let names: Vec<&str> = path_names(view, written)?.into_iter().map(|(name, _)| name).collect();
+    let walk = path_walk(db, scope, &names);
+    if walk.steps.len() != names.len() {
+        return None;
+    }
+    walk.found.declaration()
+}
+
 /// The first of the requirements the arguments do not meet, as an error writes it.
 pub(super) fn requirement_missed(db: Db<'_>, requirements: &[Requirement], arguments: &[Type]) -> Option<String> {
     requirements.iter().find_map(|requirement| {
@@ -155,6 +166,10 @@ pub(super) fn requirement_missed(db: Db<'_>, requirements: &[Requirement], argum
         let meets = argument.is_error()
             || match requirement.rule {
                 Rule::Pointer => argument.is_pointer(db) || matches!(argument.key(db), TypeKey::Parameter(_)),
+                Rule::Union => {
+                    matches!(members_of(db, argument), Members::Variants(_) | Members::Error)
+                        || matches!(argument.key(db), TypeKey::Parameter(_))
+                }
                 Rule::Shape(shape) => shape_meets(db, argument, shape),
                 Rule::Not(scalar) => argument != Type::scalar(scalar),
             };
@@ -194,30 +209,44 @@ fn shape_meets(db: Db<'_>, written: Type, shape: Declaration) -> bool {
             let (found, lost) = operators_find(db, operator, *left, *right);
             return lost || found.mistaken || found.first.is_some_and(|(_, result)| result == wanted.result);
         }
-        let attached = owner.map(|owner| attached_in(db, &files, owner, name)).unwrap_or_default();
-        attached.into_iter().any(|entry| {
-            let signature = queries::declaration_signature(db, entry.declaration);
-            if signature.is_mistaken() {
-                return true;
-            }
-            let Some(function) = signature.function().filter(|function| {
-                function.implementation != Implementation::Requirement
-                    && function.parameters.len() == wanted.parameters.len()
-            }) else {
-                return false;
-            };
-            // A type constructor's function serves each of its types, `Range.walk` a `Range(u64)`.
-            let mut bound: Vec<Option<Type>> = vec![None; signature.parameters.len()];
-            let pairs = function.parameters.iter().zip(&wanted.parameters);
-            let binds = pairs
-                .chain([(&function.result, &wanted.result)])
-                .all(|(pattern, given)| pattern.bind(db, *given, &mut bound));
-            let arguments: Option<Vec<Type>> = bound.into_iter().collect();
-            binds
-                && arguments
-                    .is_some_and(|arguments| requirement_missed(db, &signature.requirements, &arguments).is_none())
-        })
+        let own = owner.map(|owner| attached_in(db, &files, owner, name)).unwrap_or_default();
+        if own.is_empty() {
+            return is_induced(db, shape, &wanted);
+        }
+        own.into_iter().any(|entry| function_provides(db, entry.declaration, &wanted))
     })
+}
+
+/// Whether an `induced` function of the shape gives a function it requires. One without a `requires` is induced over
+/// the parts of a type, which no phase before P6 reads, so it gives nothing yet.
+fn is_induced(db: Db<'_>, shape: Declaration, wanted: &FunctionSignature) -> bool {
+    let induced = attached_in(db, &[shape.file(db)], Owner::Declared(shape), "induced");
+    induced.into_iter().any(|entry| {
+        let has_clause = !queries::declaration_signature(db, entry.declaration).requirements.is_empty();
+        has_clause && function_provides(db, entry.declaration, wanted)
+    })
+}
+
+/// Whether a function with a body has the wanted signature; a mistaken one, whose error stands where it is declared,
+/// counts as one that has. A type constructor's function serves each of its types, `Range.walk` a `Range(u64)`.
+fn function_provides(db: Db<'_>, declaration: Declaration, wanted: &FunctionSignature) -> bool {
+    let signature = queries::declaration_signature(db, declaration);
+    if signature.is_mistaken() {
+        return true;
+    }
+    let Some(function) = signature.function() else { return false };
+    if function.implementation == Implementation::Requirement || function.parameters.len() != wanted.parameters.len() {
+        return false;
+    }
+    let mut bound: Vec<Option<Type>> = vec![None; signature.parameters.len()];
+    let pairs = function.parameters.iter().zip(&wanted.parameters).chain([(&function.result, &wanted.result)]);
+    for (pattern, given) in pairs {
+        if !pattern.bind(db, *given, &mut bound) {
+            return false;
+        }
+    }
+    let Some(arguments) = bound.into_iter().collect::<Option<Vec<Type>>>() else { return false };
+    requirement_missed(db, &signature.requirements, &arguments).is_none()
 }
 
 /// A function's signature with its parameters replaced by an instance's arguments.
@@ -248,6 +277,9 @@ pub(crate) enum Members {
 }
 
 pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
+    if let Some(variants) = written.union_variants(db) {
+        return Members::Variants(variants);
+    }
     let Some((declaration, arguments)) = written.as_declared(db) else {
         return if written.is_error() { Members::Error } else { Members::None };
     };

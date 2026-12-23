@@ -153,7 +153,10 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => {
             Arc::new(TypeLayout::of(u64::from(POINTER_BYTES), POINTER_BYTES, LayoutKind::Pointer))
         }
-        TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
+        TypeKey::Union(_) => Arc::new(members_layout(db, &members_of(db, written))),
+        TypeKey::ListEnd | TypeKey::List { .. } | TypeKey::Variant { .. } | TypeKey::VariantBare(_) => {
+            panic!("a list's id is no type")
+        }
     }
 }
 
@@ -194,21 +197,30 @@ impl Drop for NestedBuild {
     }
 }
 
-/// The declared type a part is, or is an array of: the instance whose layout the part's own needs; `None` for a part of
-/// any other type and for an instance nested past `INSTANCE_DEPTH_MAX`, which `type_layout` refuses.
-fn part_instance(db: Db<'_>, mut part: Type) -> Option<Instance> {
-    while let TypeKey::Storage { element, .. } = part.key(db) {
-        part = *element;
+/// The declared types whose layouts a part's own needs: the part, what an array holds and what the variants of a union
+/// written in place carry; none for an instance nested past `INSTANCE_DEPTH_MAX`, which `type_layout` refuses.
+fn part_instances(db: Db<'_>, part: Type) -> Vec<Instance> {
+    let mut instances = Vec::new();
+    let mut open = vec![part];
+    while let Some(part) = open.pop() {
+        if let TypeKey::Storage { element, .. } = part.key(db) {
+            open.push(*element);
+        } else if let Some((declaration, arguments)) = part.as_declared(db) {
+            if !part.nests_past(db, INSTANCE_DEPTH_MAX) {
+                instances.push(Instance::new(db, declaration, arguments.to_vec(db)));
+            }
+        } else if let TypeKey::Union(_) = part.key(db) {
+            open.extend(parts_of(&members_of(db, part)).into_iter().rev().flatten());
+        }
     }
-    let (declaration, arguments) = part.as_declared(db)?;
-    (!part.nests_past(db, INSTANCE_DEPTH_MAX)).then(|| Instance::new(db, declaration, arguments.to_vec(db)))
+    instances
 }
 
 /// The declared types an instance holds by value, each once, those of one part after another.
 pub(crate) fn instances_held(db: Db<'_>, instance: Instance) -> Vec<Instance> {
     let mut met = BTreeSet::new();
     let parts = parts_of(&instance_members(db, instance)).into_iter().flatten();
-    parts.filter_map(|part| part_instance(db, part)).filter(|&part| met.insert(instance_index(part))).collect()
+    parts.flat_map(|part| part_instances(db, part)).filter(|&part| met.insert(instance_index(part))).collect()
 }
 
 /// Lays out what `instance` holds at any depth, the innermost types first, so each finds its parts' layouts built.
@@ -244,12 +256,17 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLa
     if matches!(members, Members::Fields(_) | Members::Variants(_)) && needs_too_long(db, instance.declaration(db)) {
         return TypeLayout::cyclic();
     }
+    members_layout(db, &members)
+}
+
+/// The layout of the members of a struct or a union.
+fn members_layout(db: Db<'_>, members: &Members) -> TypeLayout {
     // `b1` fields pack into the bits of one integer, R-239.
-    if parts_of(&members).into_iter().flatten().any(|part| part.as_scalar() == Some(Scalar::B1)) {
+    if parts_of(members).into_iter().flatten().any(|part| part.as_scalar() == Some(Scalar::B1)) {
         harness::not_supported("P6");
     }
     let layouts: Vec<Option<Arc<TypeLayout>>> =
-        parts_of(&members).into_iter().map(|part| part.map(|part| type_layout(db, part))).collect();
+        parts_of(members).into_iter().map(|part| part.map(|part| type_layout(db, part))).collect();
     let holds = |wanted: &LayoutKind| layouts.iter().flatten().any(|layout| layout.kind == *wanted);
     if holds(&LayoutKind::Cyclic) {
         return TypeLayout::cyclic();
@@ -297,6 +314,12 @@ pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
     match written.key(db) {
         TypeKey::Instance { declaration, arguments } => {
             declaration_passes_size_max(db, Instance::new(db, *declaration, arguments.to_vec(db)))
+        }
+        TypeKey::Union(_) => {
+            let parts = parts_of(&members_of(db, written));
+            let passes = |part: Type| type_layout(db, part).kind == LayoutKind::TooLarge;
+            type_layout(db, written).kind == LayoutKind::TooLarge
+                && parts.into_iter().flatten().all(|part| !passes(part) || type_passes_size_max(db, part))
         }
         TypeKey::Storage { element, .. } => {
             type_layout(db, written).kind == LayoutKind::TooLarge

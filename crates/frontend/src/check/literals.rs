@@ -159,12 +159,12 @@ impl BodyChecker<'_> {
     }
 
     /// The field an item names, `x` for the bare `x` too, R-102; `None` for a positional value.
-    fn item_key(&self, item: &Item) -> Option<NodeIndex> {
+    pub(super) fn item_key(&self, item: &Item) -> Option<NodeIndex> {
         let bare = || self.node_named(item.value).filter(|&node| self.view.kind(node) == NodeKind::Identifier);
         item.name.or_else(bare)
     }
 
-    fn literal_items(&self, literal: NodeIndex) -> Vec<Item> {
+    pub(super) fn literal_items(&self, literal: NodeIndex) -> Vec<Item> {
         let items = self.view.slot(literal, 1).map(|list| self.view.children(list)).unwrap_or_default();
         let read = |node: NodeIndex| {
             let positional = Item { name: None, value: FoldRef::syntax(node) };

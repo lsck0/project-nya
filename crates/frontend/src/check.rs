@@ -38,6 +38,7 @@ use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKi
 mod calls;
 mod control;
 mod dump;
+mod early_return;
 mod generics;
 mod input;
 mod integers;
@@ -49,6 +50,7 @@ mod places;
 mod scopes;
 mod signatures;
 mod types;
+mod union_conversions;
 mod values;
 mod vectors;
 
@@ -859,6 +861,8 @@ struct BodyChecker<'checker> {
     open_targets: Vec<control::OpenTarget>,
     /// Inside a deferred statement, how many targets were open before it, which no jump in it leaves, R-056.
     deferred_from: Option<usize>,
+    /// The conversions this body asked for.
+    conversions: union_conversions::UnionConversions,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -1113,6 +1117,7 @@ impl<'checker> BodyChecker<'checker> {
             joins: Vec::new(),
             open_targets: Vec::new(),
             deferred_from: None,
+            conversions: union_conversions::UnionConversions::default(),
             path_ended: false,
             unreached: Vec::new(),
             receivers_written: BTreeSet::new(),
@@ -1218,13 +1223,21 @@ impl BodyChecker<'_> {
         if self.seen.is_recording() {
             self.wanted_record(node, expected);
         }
+        // What takes its type from its place takes it from the payload of an `@implicit` variant too, R-120.
+        let plan = expected.map(|expected| self.untyped_wrap_plan(node, expected));
+        let built_type = plan.as_ref().map(|plan| plan.built_type);
         if self.is_literal(node) {
-            return self.literal_check(node, expected);
+            let checked = self.literal_check(node, built_type);
+            if let Some(plan) = plan {
+                self.wrap_plan_apply(checked, &plan);
+            }
+            return checked;
         }
         if self.takes_its_type(node) || self.view.kind(node) == NodeKind::Literal {
-            let checked = self.typed_literal_check(node, expected);
-            if let Some(expected) = expected {
-                self.coerce(checked, node, expected);
+            let checked = self.typed_literal_check(node, built_type);
+            if let Some(plan) = plan {
+                self.coerce(checked, node, plan.built_type);
+                self.wrap_plan_apply(checked, &plan);
             }
             return checked;
         }
@@ -1330,11 +1343,10 @@ impl BodyChecker<'_> {
             self.body.converted[checked as usize] = expected;
             return;
         }
-        // A `T` where a union that carries it `@implicit` is wanted wraps itself, R-120.
-        if let Members::Variants(variants) = members_of(self.db, expected)
-            && variants.iter().any(|variant| variant.implicit && variant.payload == Some(found))
-        {
-            harness::not_supported("P6");
+        // A `T` where a union that carries it `@implicit` is wanted wraps itself, R-120, and an error union widens,
+        // R-253.
+        if self.rows_unwritten(|checker| checker.union_convert(checked, span, expected)) {
+            return;
         }
         // A number widens into the place that wants a wider one, R-031.
         if found.widens_to(expected) {
@@ -1391,9 +1403,8 @@ impl BodyChecker<'_> {
             | NodeKind::ScopeBlock
             | NodeKind::ScopeImport
             | NodeKind::CaptureBlock => harness::not_supported("P5"),
-            NodeKind::Tuple | NodeKind::Postfix | NodeKind::PrefixedString | NodeKind::Enum => {
-                harness::not_supported("P6")
-            }
+            NodeKind::Postfix => self.postfix_expression_check(node),
+            NodeKind::Tuple | NodeKind::PrefixedString | NodeKind::Enum => harness::not_supported("P6"),
             // `@trace("name") { ... }`, R-134.
             NodeKind::Annotated => harness::not_supported("P7"),
             NodeKind::Asm => harness::not_supported("P8"),

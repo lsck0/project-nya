@@ -2,10 +2,10 @@
 //! pool, so two types are equal exactly when their ids are, and a key names other types by id. The error type and the
 //! scalars are the pool's seeds, whose ids are constants, so asking a type for its scalar reads no pool.
 
-use harness::intern::{TypeId, TypePool};
+use harness::intern::{NameId, TypeId, TypePool};
 
-use super::{Db, SignatureKind, path_named};
-use crate::database::{self as queries, Declaration, declaration_name, declaration_signature, type_pool};
+use super::{Db, SignatureKind, VariantSignature, path_named};
+use crate::database::{self as queries, Declaration, declaration_name, declaration_signature, name_text, type_pool};
 use crate::lang::{Lanes, Scalar};
 use crate::syntax::NESTING_MAX;
 
@@ -22,7 +22,8 @@ pub struct Type(TypeId);
 pub struct TypeList(TypeId);
 
 /// What a type is, its canonical key. A declared type is its declaration, R-030; a pointer and a function type are
-/// structural, equal when their parts are. `ListEnd` and `List` are lists, no types; every key is its node's bytes alone.
+/// structural, equal when their parts are, and so is a union written in place, R-253. `ListEnd`, `List`, `Variant` and
+/// `VariantBare` are parts of a type, no types; every key is its node's bytes alone.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TypeKey {
     /// The type of what a diagnostic already reported; every operation over it is silent.
@@ -41,6 +42,14 @@ pub enum TypeKey {
         parameters: TypeList,
         result: Type,
     },
+    /// `union { ... }` written in place, R-213: its variants in the order of their names, so no spelling differs.
+    Union(TypeList),
+    /// A variant of such a union with its payload.
+    Variant {
+        name: NameId,
+        payload: Type,
+    },
+    VariantBare(NameId),
     ListEnd,
     List {
         first: Type,
@@ -148,6 +157,29 @@ impl Type {
         Self::of(db, TypeKey::Storage { element, count })
     }
 
+    /// The structural union of `variants`, whose names differ.
+    pub fn union(db: Db<'_>, variants: &[VariantSignature]) -> Self {
+        let mut sorted: Vec<&VariantSignature> = variants.iter().collect();
+        sorted.sort_by_key(|variant| name_text(db, variant.name));
+        let of = |variant: &VariantSignature| match variant.payload {
+            Some(payload) => Self::of(db, TypeKey::Variant { name: variant.name, payload }),
+            None => Self::of(db, TypeKey::VariantBare(variant.name)),
+        };
+        let parts: Vec<Type> = sorted.into_iter().map(of).collect();
+        Self::of(db, TypeKey::Union(TypeList::of(db, &parts)))
+    }
+
+    /// The variants of a union written in place, `None` for any other type.
+    pub fn union_variants(self, db: Db<'_>) -> Option<Vec<VariantSignature>> {
+        let TypeKey::Union(variants) = *self.key(db) else { return None };
+        let of = |variant: Type| match *variant.key(db) {
+            TypeKey::Variant { name, payload } => VariantSignature { name, payload: Some(payload), implicit: false },
+            TypeKey::VariantBare(name) => VariantSignature { name, payload: None, implicit: false },
+            _ => panic!("a union's parts are its variants"),
+        };
+        Some(variants.types(db).map(of).collect())
+    }
+
     pub fn key(self, db: Db<'_>) -> &TypeKey {
         type_pool(db).key(self.0)
     }
@@ -230,8 +262,11 @@ impl Type {
             | TypeKey::Scalar(_)
             | TypeKey::Lanes(_)
             | TypeKey::Named(_)
+            | TypeKey::VariantBare(_)
             | TypeKey::Parameter(_)
             | TypeKey::Value(_) => (TypeList::EMPTY, [None; 2]),
+            TypeKey::Union(variants) => (variants, [None; 2]),
+            TypeKey::Variant { payload, .. } => (TypeList::EMPTY, [Some(payload), None]),
             TypeKey::Pointer { pointee, .. } => (TypeList::EMPTY, [Some(pointee), None]),
             TypeKey::Function { parameters, result } => (parameters, [Some(result), None]),
             TypeKey::Instance { arguments, .. } => (arguments, [None; 2]),
@@ -256,6 +291,11 @@ impl Type {
     /// Whether the type names a compile time parameter, as a generic signature's does.
     pub fn is_generic(self, db: Db<'_>) -> bool {
         self.all_parts(db).iter().any(|part| matches!(part.key(db), TypeKey::Parameter(_)))
+    }
+
+    /// Whether the type is `part` or written over it.
+    pub(super) fn names(self, db: Db<'_>, part: Type) -> bool {
+        self.all_parts(db).contains(&part)
     }
 
     /// Whether the type nests types deeper than `depth`, each level's types looked at once.
@@ -283,7 +323,14 @@ impl Type {
         let list = |parts: TypeList| parts.types(db).map(of).collect::<Vec<Type>>();
         match *self.key(db) {
             _ if arguments.is_empty() => self,
-            TypeKey::Error | TypeKey::Scalar(_) | TypeKey::Lanes(_) | TypeKey::Named(_) | TypeKey::Value(_) => self,
+            TypeKey::Error
+            | TypeKey::Scalar(_)
+            | TypeKey::Lanes(_)
+            | TypeKey::Named(_)
+            | TypeKey::VariantBare(_)
+            | TypeKey::Value(_) => self,
+            TypeKey::Union(variants) => Self::of(db, TypeKey::Union(TypeList::of(db, &list(variants)))),
+            TypeKey::Variant { name, payload } => Self::of(db, TypeKey::Variant { name, payload: of(payload) }),
             TypeKey::Parameter(index) => arguments.get(index as usize).copied().unwrap_or(self),
             TypeKey::Pointer { pointee, mutable } => of(pointee).pointer_to(db, mutable),
             TypeKey::Function { parameters, result } => Self::function(db, &list(parameters), of(result)),
@@ -314,9 +361,29 @@ impl Type {
                 left == right
             }
             (TypeKey::Storage { .. }, TypeKey::Storage { .. }) => true,
+            (TypeKey::Union(left), TypeKey::Union(right)) => left.types(db).count() == right.types(db).count(),
+            (TypeKey::Variant { name: left, .. }, TypeKey::Variant { name: right, .. }) => left == right,
             _ => false,
         };
         same_outermost && self.parts(db).zip(given.parts(db)).all(|(part, given)| part.bind(db, given, bound))
+    }
+
+    /// Binds the parameters that nothing bound yet from what of `given` stands in their places, whatever its other parts
+    /// are: a function's result under the type its place wants, which the value then converts into, R-120.
+    pub fn bind_open(self, db: Db<'_>, given: Type, bound: &mut [Option<Type>]) {
+        if let TypeKey::Parameter(index) = *self.key(db) {
+            if let Some(slot @ None) = bound.get_mut(index as usize) {
+                *slot = Some(given);
+            }
+            return;
+        }
+        if let (Some((left, own)), Some((right, others))) = (self.as_declared(db), given.as_declared(db))
+            && left == right
+        {
+            for (part, given) in own.types(db).zip(others.types(db)) {
+                part.bind_open(db, given, bound);
+            }
+        }
     }
 
     /// A function type's parameters and result.
@@ -351,6 +418,9 @@ impl Type {
     /// Whether this is a union without variants, R-060: no value has it, so evaluating an expression of it ends the
     /// path, and it stands where any type is wanted.
     pub fn is_never(self, db: Db<'_>) -> bool {
+        if let TypeKey::Union(variants) = *self.key(db) {
+            return variants == TypeList::EMPTY;
+        }
         self.as_named(db).is_some_and(|declaration| {
             matches!(&declaration_signature(db, declaration).kind, SignatureKind::Union(variants) if variants.is_empty())
         })
@@ -456,6 +526,23 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
                 text.push('(');
                 parts.push(TypePart::Text(")"));
                 type_list_push(&mut parts, &arguments.to_vec(db), depth);
+            }
+            TypeKey::Union(variants) if *variants == TypeList::EMPTY => text.push_str("union {}"),
+            TypeKey::Union(variants) => {
+                text.push_str("union {");
+                parts.push(TypePart::Text(" }"));
+                for variant in variants.to_vec(db).into_iter().rev() {
+                    parts.extend([TypePart::Type(variant, depth), TypePart::Text(" ")]);
+                }
+            }
+            TypeKey::Variant { name, payload } => {
+                text.push_str(name_text(db, *name));
+                text.push_str(": ");
+                parts.extend([TypePart::Text(";"), TypePart::Type(*payload, depth)]);
+            }
+            TypeKey::VariantBare(name) => {
+                text.push_str(name_text(db, *name));
+                text.push(';');
             }
             TypeKey::Parameter(index) => text.push_str(&format!("${index}")),
             TypeKey::Value(_) => text.push_str(&written.as_value(db).unwrap_or_default().to_string()),

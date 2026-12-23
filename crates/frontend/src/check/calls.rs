@@ -3,10 +3,14 @@
 
 use std::sync::Arc;
 
-use super::generics::{function_substitute, instance_function, pattern_name, requirement_missed};
+use harness::intern::NameId;
+
+use super::generics::{Members, function_substitute, instance_function, members_of, pattern_name, requirement_missed};
 use super::names::{Found, name_find, path_names};
 use super::operators::attached_find;
 use super::places::is_malformed_number;
+use super::union_conversions::wrap_plans_find;
+use super::values::is_cyclic;
 use super::{
     BodyChecker, Db, Expression, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey,
     declaration_kind, declaration_span, name_lost, prelude, prelude_broken,
@@ -69,6 +73,19 @@ enum ReceiverForm {
 pub(super) struct Candidate {
     declaration: Declaration,
     signature: Arc<Signature>,
+}
+
+/// A call's arguments with the value of each that is checked before the choice, `None` for an untyped one.
+#[derive(Clone, Copy)]
+struct Given<'given> {
+    nodes: &'given [FoldRef],
+    values: &'given [Option<u32>],
+}
+
+/// An `@implicit` variant whose payload takes a value, and the compile time arguments bound with it.
+struct ImplicitBinding {
+    variant: NameId,
+    arguments: Vec<Option<Type>>,
 }
 
 /// A candidate that takes a call's arguments: its own compile time arguments, and whether each value stands exactly,
@@ -249,7 +266,12 @@ impl BodyChecker<'_> {
 
     /// The functions a receiver's type, or what it points to, has attached under a name.
     pub(super) fn receiver_candidates(&self, receiver: Receiver, name: &str) -> Vec<Candidate> {
-        let owner = Owner::of(self.db, self.receiver_base(receiver));
+        self.type_candidates(self.receiver_base(receiver), name)
+    }
+
+    /// The functions a type has attached under a name.
+    fn type_candidates(&self, written: Type, name: &str) -> Vec<Candidate> {
+        let owner = Owner::of(self.db, written);
         owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default()
     }
 
@@ -263,6 +285,22 @@ impl BodyChecker<'_> {
             None => None,
         };
         declaring.is_some_and(|file| name_lost(self.db, file, name)) || name_lost(self.db, self.scope.file, name)
+    }
+
+    /// The call of `from_residual` of the function's return type over a residual already read, `None`
+    /// when no overload takes it, R-236. `node` is the expression it returns from, `span` its operator.
+    pub(super) fn residual_convert_call(&mut self, residual: u32, node: NodeIndex, span: Span) -> Option<u32> {
+        let candidates = self.type_candidates(self.result, "from_residual");
+        let (values, nodes) = ([Some(residual)], [FoldRef::syntax(node)]);
+        let expected = Some(self.result);
+        let takes =
+            |candidate: &Candidate| self.candidate_fit(&candidate.signature, None, &values, &nodes, expected).is_ok();
+        if !candidates.iter().any(takes) {
+            return None;
+        }
+        let given = Given { nodes: &nodes, values: &values };
+        let site = CallSite { named: node, span, trap: span.start };
+        Some(self.values_call(&candidates, None, given, expected, site))
     }
 
     /// Whether a function attached under `name` takes the receiver's type, so its family is the receiver's.
@@ -306,6 +344,9 @@ impl BodyChecker<'_> {
             let written = self.name(self.receiver_type(receiver));
             let (code, message) = match name {
                 "_[_]" => (Code::OperatorUnknown, format!("`{written}` has no index operator `(_[_])`")),
+                name if name.starts_with('_') => {
+                    (Code::OperatorUnknown, format!("`{written}` has no postfix operator `({name})`"))
+                }
                 name => (Code::NameUnknown, format!("nothing named `{name}` is attached to `{written}`")),
             };
             self.error(code, message, span, "not found");
@@ -323,8 +364,8 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// Whether a value of `given` stands where the pattern `parameter` is wanted, exactly or as R-283 narrows it,
-    /// `None` when it does not; binds the parameters it names.
+    /// Whether a value of `given` stands where the pattern `parameter` is wanted, exactly, as R-283 narrows it or as the
+    /// payload of an `@implicit` variant, R-120, `None` when it does not; binds the parameters it names.
     fn value_bind(&self, parameter: Type, given: Type, bound: &mut Vec<Option<Type>>) -> Option<bool> {
         let narrowed = given.narrowed(self.db);
         for (given, exact) in [Some((given, true)), narrowed.map(|narrowed| (narrowed, false))].into_iter().flatten() {
@@ -334,7 +375,50 @@ impl BodyChecker<'_> {
                 return Some(exact);
             }
         }
-        given.is_never(self.db).then_some(true)
+        if given.is_never(self.db) {
+            return Some(true);
+        }
+        if !parameter.is_generic(self.db) {
+            return self.conversions.converts(self.db, given, parameter).then_some(false);
+        }
+        let mut bindings = self.implicit_bindings(parameter, given, bound);
+        if bindings.len() != 1 {
+            return None;
+        }
+        *bound = bindings.pop()?.arguments;
+        Some(false)
+    }
+
+    /// The `@implicit` variants of the pattern `parameter` whose payload takes a value of `given`. Two of them bind
+    /// nothing, an error that names both, R-120.
+    fn implicit_bindings(&self, parameter: Type, given: Type, bound: &[Option<Type>]) -> Vec<ImplicitBinding> {
+        let Members::Variants(variants) = members_of(self.db, parameter) else { return Vec::new() };
+        let mut bindings = Vec::new();
+        for variant in variants.iter().filter(|variant| variant.implicit) {
+            let Some(payload) = variant.payload else { continue };
+            let mut arguments = bound.to_vec();
+            if self.value_bind(payload, given, &mut arguments).is_some() {
+                bindings.push(ImplicitBinding { variant: variant.name, arguments });
+            }
+        }
+        bindings
+    }
+
+    /// What is wrong with an argument that two `@implicit` variants of its parameter's pattern would bind, `None` where
+    /// fewer do.
+    fn ambiguous_binding(&self, candidate: &Candidate, position: usize, value: u32) -> Option<String> {
+        let given = self.type_of(value);
+        let signature = &candidate.signature;
+        let parameter = signature.function()?.parameters[position];
+        let bindings = self.implicit_bindings(parameter, given, &vec![None; signature.parameters.len()]);
+        let [first, second, ..] = &bindings[..] else { return None };
+        Some(format!(
+            "`{}` binds the parameters of `{}` through `.{}` and through `.{}`, two `@implicit` variants",
+            self.name(given),
+            pattern_name(self.db, parameter, &signature.parameters),
+            queries::name_text(self.db, first.variant),
+            queries::name_text(self.db, second.variant)
+        ))
     }
 
     /// Whether a candidate takes the arguments: values bind its parameters first, then the expected type through its
@@ -387,6 +471,8 @@ impl BodyChecker<'_> {
             let mut tried = bound.clone();
             if function.result.bind(self.db, expected, &mut tried) {
                 bound = tried;
+            } else {
+                function.result.bind_open(self.db, expected, &mut bound);
             }
         }
         for ((parameter, value), &node) in each().map(|(_, row)| row) {
@@ -399,7 +485,7 @@ impl BodyChecker<'_> {
         // A parameter that no argument binds, a literal's or a result's alone, is R-282's hole, P2's.
         let Some(arguments) = bound.into_iter().collect::<Option<Vec<Type>>>() else { harness::not_supported("P2") };
         for (index, ((parameter, value), &node)) in each() {
-            if value.is_none() && !self.untyped_fits(node, parameter.substitute(self.db, &arguments)) {
+            if value.is_none() && !self.untyped_argument_converts(node, parameter.substitute(self.db, &arguments)) {
                 return Err(Misfit::Argument(index + shift));
             }
         }
@@ -407,6 +493,12 @@ impl BodyChecker<'_> {
             Some(missed) => Err(Misfit::Requirement(missed)),
             None => Ok((arguments, exact, form)),
         }
+    }
+
+    /// Whether an argument without a type of its own becomes the parameter's type, as it is or in an `@implicit` variant,
+    /// R-120.
+    fn untyped_argument_converts(&self, argument: FoldRef, parameter: Type) -> bool {
+        !wrap_plans_find(self.db, parameter, &|candidate| self.untyped_fits(argument, candidate)).is_empty()
     }
 
     /// Whether an argument without a type of its own may take one: a literal by R-261, a boolean by R-115, and `.{ ... }`
@@ -456,11 +548,24 @@ impl BodyChecker<'_> {
         if candidates.iter().any(|candidate| candidate.signature.function().is_none()) {
             return self.error_expression();
         }
+        self.values_call(candidates, receiver, Given { nodes: arguments, values: &values }, expected, site)
+    }
+
+    /// `candidates_call` of arguments whose values are checked, `None` for each untyped one.
+    fn values_call(
+        &mut self,
+        candidates: &[Candidate],
+        receiver: Option<(Receiver, bool)>,
+        given: Given<'_>,
+        expected: Option<Type>,
+        site: CallSite,
+    ) -> u32 {
+        let Given { nodes: arguments, values } = given;
         let first = receiver.map(|(receiver, _)| receiver);
         let mut fits = Vec::new();
         let mut misfits = Vec::new();
         for (index, candidate) in candidates.iter().enumerate() {
-            match self.candidate_fit(&candidate.signature, first, &values, arguments, expected) {
+            match self.candidate_fit(&candidate.signature, first, values, arguments, expected) {
                 Ok((arguments, exact, form)) => fits.push(Fit { candidate: index, arguments, exact, form }),
                 Err(misfit) => misfits.push(misfit),
             }
@@ -491,7 +596,7 @@ impl BodyChecker<'_> {
                     candidates.first().is_some_and(|candidate| self.overload_lost(site.named, candidate.declaration))
                 };
                 if !candidates.iter().zip(&misfits).any(is_unknown) && !is_lost() {
-                    self.misfit_report(candidates, &misfits, first, &values, arguments, site.span);
+                    self.misfit_report(candidates, &misfits, first, values, arguments, site.span);
                 }
                 return self.error_expression();
             }
@@ -506,7 +611,7 @@ impl BodyChecker<'_> {
             checked.push(self.receiver_value(receiver, fit.form, parameters[0]));
             parameters = &parameters[1..];
         }
-        for ((&argument, value), &parameter) in arguments.iter().zip(&values).zip(parameters) {
+        for ((&argument, value), &parameter) in arguments.iter().zip(values).zip(parameters) {
             checked.push(match value {
                 Some(value) => {
                     self.coerce_at(*value, self.fold_span(argument), parameter);
@@ -556,6 +661,12 @@ impl BodyChecker<'_> {
         if let ([candidate], [misfit]) = (candidates, misfits)
             && let Some(function) = candidate.signature.function()
         {
+            // The parameter's type that holds itself has its error, R-198.
+            if let Misfit::Argument(index) = misfit
+                && is_cyclic(self.db, function.parameters[*index])
+            {
+                return;
+            }
             let shift = usize::from(receiver.is_some());
             let (code, message, at) = match misfit {
                 Misfit::Count => {
@@ -579,7 +690,11 @@ impl BodyChecker<'_> {
                             (given(self, &values[position]), self.fold_span(arguments[position]))
                         }
                     };
-                    (Code::TypeMismatch, format!("expected `{wanted}`, found {found}"), at)
+                    let value = index.checked_sub(shift).and_then(|position| values[position]);
+                    match value.and_then(|value| self.ambiguous_binding(candidate, *index, value)) {
+                        Some(message) => (Code::OverloadAmbiguous, message, at),
+                        None => (Code::TypeMismatch, format!("expected `{wanted}`, found {found}"), at),
+                    }
                 }
                 Misfit::Requirement(missed) => {
                     let named = match queries::declaration_name(self.db, candidate.declaration) {
@@ -878,6 +993,26 @@ impl BodyChecker<'_> {
         malformed.map(|node| self.literal_check(node, Some(Type::ERROR))).is_some()
     }
 
+    /// Whether each argument becomes the type of its parameter, by a conversion where it has another.
+    fn arguments_convert(&self, values: &[Option<u32>], nodes: &[NodeIndex], function: &FunctionSignature) -> bool {
+        if function.parameters.len() != nodes.len() {
+            return false;
+        }
+        for ((&parameter, value), &node) in function.parameters.iter().zip(values).zip(nodes) {
+            let Some(value) = *value else {
+                if !self.untyped_argument_converts(FoldRef::syntax(node), parameter) {
+                    return false;
+                }
+                continue;
+            };
+            let value_type = self.type_of(value);
+            if !value_type.passes_as(self.db, parameter) && !self.conversions.converts(self.db, value_type, parameter) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// A call of the one overload whose parameters take the arguments, R-186: each value of its parameter's type,
     /// each literal of a type it fits. Every value is checked once, into the body, before the choice; the literals
     /// take the chosen parameters' types after it.
@@ -939,15 +1074,7 @@ impl BodyChecker<'_> {
             }
             // A candidate that takes the arguments once a value converts into its parameter is R-282's choice, P2's.
             (None, _)
-                if signatures.iter().any(|(_, function)| {
-                    function.parameters.len() == arguments.len()
-                        && function.parameters.iter().zip(&values).zip(arguments).all(|((&parameter, value), &node)| {
-                            match value {
-                                Some(value) => self.type_of(*value).passes_as(self.db, parameter),
-                                None => self.literal_fits(node, parameter),
-                            }
-                        })
-                }) =>
+                if signatures.iter().any(|(_, function)| self.arguments_convert(&values, arguments, function)) =>
             {
                 harness::not_supported("P2")
             }

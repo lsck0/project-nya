@@ -27,6 +27,7 @@ mod places;
 mod scopes;
 mod signatures;
 mod types;
+mod unions_and_early_return;
 mod values;
 mod vectors;
 

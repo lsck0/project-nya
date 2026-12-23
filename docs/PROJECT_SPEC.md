@@ -152,6 +152,8 @@ crates/
     check/calls.rs          calls and the choice of an overload
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
     check/patterns.rs       `switch`: patterns, guards and the check that the arms cover every value
+    check/union_conversions.rs  a value wrapped into the union its place wants, a union widened into another
+    check/early_return.rs   the early return of `!` and `?`, and the success a function's end returns
     check/integers.rs       literals, integer types, conversions and operator chains
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
@@ -8856,3 +8858,27 @@ confirmed it. Requirement ids point to where the rule lives now.
   one `s` finds 83 in `std/` and `engine/`. A request reads a file larger than its 256 KiB, `sdl.ni` with its 334 KB,
   only when it read no other. Rejected: a bound per scope, which hides names of a scope while places are free, and a
   larger bound, which every keystroke would send.
+- 2026-12-23, `Result`, `!`, `?` and the conversions of unions in the checker, decided by the agent under the principles
+  of R-036, R-120, R-213 and R-253. `Result.(_!)` requires `meta.kind(E) is .union`, which `noreturn` meets as the union
+  of no variants, in place of `E: Propagating`, whose shape waits for `std/error`; it takes neither the `site` of R-063
+  nor calls the `propagated` of R-242, and both are added in `std` without a change to the checker, which knows only a
+  postfix operator that returns a `Branch`. A union written in place takes any union whose variants it holds with the
+  same payloads, and a union a `const` names takes such a union written in place; between two named unions nothing
+  converts as a value, since each is a type of its own, while the error of a `Result` widens by its variants whatever
+  names it, R-213, where the `Result` converts as a whole or returns early; the `e` of a written `return .error(e)` is a
+  value like any other, so an `A` is no `B` there. Two instances of one generic union convert payload by payload. A
+  value that is one `@implicit` payload exactly takes that variant before any payload that it would convert or wrap
+  into; an untyped number takes the variant whose type holds it, its default type first, and a `.{ ... }` the one whose
+  fields it names; and a conversion variant by variant beside a wrap is the error of two values. A wrap, a widening and
+  an early return are written in the rows of a variant, a `switch` and a `return`, so the lowering and the interpreter
+  need nothing for them. `Result` and `Branch` meet `Fallible` as `Option` does, so an early return runs the
+  `defer(.error)` statements, R-056, and a `!` or `?` in a deferred statement is the error of any jump that would leave
+  it. Rejected: rows of their own (each a case in every stage after the checker, for code a `switch` already says).
+- 2026-12-23, a shape's `induced` function with a `requires`, and a shape named through its scope, decided by the agent
+  under the principles of R-036, R-223 and R-237. `requires E: Propagating` has to hold for every union, for
+  `error.Error` and for `noreturn`, and `std/error` says so with `Propagating.induced := fn(failure: *mut $U, ...)
+  requires meta.kind(U) is .union`. So a type that attaches a shape's function itself is judged by that function alone,
+  and any other is a member when an `induced` of the shape, declared in the shape's file, has the wanted signature and
+  its `requires` holds. An `induced` without a `requires` gives nothing yet, since it asks for the parts of a type,
+  which only an induction over them can answer. A `requires` names a shape by a path, `E: error.Propagating`, as any
+  other type is named. Rejected: a rule of the checker's own for `Propagating` (a program's shapes induce the same way).

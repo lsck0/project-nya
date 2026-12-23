@@ -48,6 +48,8 @@ struct PatternRead {
 struct Coverage {
     /// A variant's index, an integer's bits or a truth value's.
     taken: BTreeSet<u128>,
+    /// The variants among them that no value has, which no arm needs.
+    empty: BTreeSet<u128>,
     /// Whether an arm takes every value.
     all: bool,
     /// Whether that arm is a `case _`, which a `switch` over a number ends in whatever stands before it.
@@ -69,7 +71,8 @@ impl Coverage {
             Matched::Union(_) => Some(variants.len()),
             Matched::Integer(_) | Matched::Float | Matched::Unknown => None,
         };
-        Self { taken: taken.collect(), all: false, wildcard: false, count }
+        let empty: BTreeSet<u128> = taken.collect();
+        Self { taken: empty.clone(), empty, all: false, wildcard: false, count }
     }
 
     /// Whether no value is left to the arms after these.
@@ -204,9 +207,15 @@ impl BodyChecker<'_> {
             let patterns = &self.body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
             let values: Vec<Option<u128>> = patterns.iter().map(|&pattern| self.body.pattern_value(pattern)).collect();
             let wildcard = arm.binding.is_none() && values.contains(&None);
-            let reached = coverage.take(&values, arm.guards[0] != arm.guards[1], wildcard);
+            let is_reached = coverage.take(&values, arm.guards[0] != arm.guards[1], wildcard);
             // An arm a template wrote never reports, R-272: the `else` of a `let` whose pattern takes every value.
-            if !reached && judged && self.view.mark(case) == 0 {
+            let is_written = self.view.mark(case) == 0;
+            // In an instance a payload may be empty where another instance's is not, R-215.
+            let is_of_instance = !self.arguments.is_empty()
+                && values.iter().all(|value| value.is_some_and(|value| coverage.empty.contains(&value)));
+            if wildcard && scrutinee_type.union_variants(self.db).is_some() {
+                self.wildcard_report(case);
+            } else if !is_reached && !is_of_instance && is_written && judged {
                 let message = "the arms before this `case` take every value it matches".to_owned();
                 self.error(Code::ArmUnreachable, message, self.view.token_span(case), "no value reaches it");
             }
@@ -218,6 +227,17 @@ impl BodyChecker<'_> {
         let start = self.body.arms.len() as u32;
         self.body.arms.extend(arms);
         self.join_close(Expression::Switch { scrutinee, arms: [start, self.body.arms.len() as u32] }, node)
+    }
+
+    /// The error of a `case _` that a user writes over an error union, whose arms name every variant, so a new one makes
+    /// each `switch` decide, R-253.
+    fn wildcard_report(&mut self, case: NodeIndex) {
+        let Some(&pattern) = self.view.children(case).first() else { return };
+        if self.view.mark(pattern) != 0 {
+            return;
+        }
+        let message = "a `switch` over an error union names every variant, so it takes no `case _`".to_owned();
+        self.error(Code::PatternInvalid, message, self.view.token_span(case), "takes the variants it does not name");
     }
 
     /// `b8` for the condition a template branches on, an operand of its `switch` over `true` and `false`: lazy code
@@ -424,7 +444,11 @@ impl BodyChecker<'_> {
             return refused;
         }
         let variants = matched.variants();
-        let index = scrutinee.as_declared(self.db).and_then(|(union, _)| variant_find(self.db, union, name));
+        let index = match scrutinee.as_declared(self.db) {
+            Some((union, _)) => variant_find(self.db, union, name),
+            // A union written in place has no declaration, and its variants stand in the order of their names, R-253.
+            None => variants.binary_search_by(|variant| name_text(self.db, variant.name).cmp(name)).ok(),
+        };
         let Some(index) = index else {
             let message = format!("`{}` has no variant `{name}`", self.name(scrutinee));
             self.error(Code::PatternInvalid, message, span, "no such variant");
@@ -503,7 +527,7 @@ mod tests {
     use super::*;
 
     fn coverage(count: Option<usize>) -> Coverage {
-        Coverage { taken: BTreeSet::new(), all: false, wildcard: false, count }
+        Coverage { taken: BTreeSet::new(), empty: BTreeSet::new(), all: false, wildcard: false, count }
     }
 
     #[test]
