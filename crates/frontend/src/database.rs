@@ -29,6 +29,7 @@ use crate::check::{
     self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, Type, TypeKey,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::interpret::{self, Bytecode, Evaluation, Functions, Limits};
 use crate::lang::{self, Scalar};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
@@ -506,6 +507,72 @@ pub(crate) fn declaration_lowers(db: &dyn salsa::Database, declaration: Declarat
     check::function_duplicated(db, declaration).is_none()
 }
 
+/// An invocation's id, its index in its interner as a declaration's is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct InvocationId(u32);
+
+impl salsa::plumbing::AsId for InvocationId {
+    fn as_id(&self) -> salsa::Id {
+        salsa::Id::from_index(self.0)
+    }
+}
+
+impl salsa::plumbing::FromId for InvocationId {
+    fn from_id(id: salsa::Id) -> Self {
+        assert_eq!(id.generation(), 0, "an interner of `revisions = usize::MAX` reused an invocation's slot");
+        Self(id.index())
+    }
+}
+
+/// A call an evaluation begins with, its function and the value of its arguments, R-080.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = InvocationId, debug)]
+pub struct Invocation {
+    #[returns(copy)]
+    pub declaration: Declaration,
+    #[returns(ref)]
+    pub arguments: interpret::Value,
+}
+
+/// What a declaration is to the interpreter: the bytecode of its body, position-free as the body is.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn function_bytecode(db: &dyn salsa::Database, declaration: Declaration) -> interpret::Code {
+    let _span = harness::probe!("function_bytecode");
+    let signature = declaration_signature(db, declaration);
+    match signature.function().map(|function| &function.implementation) {
+        Some(check::Implementation::CImport { .. }) => interpret::Code::Foreign,
+        Some(check::Implementation::Intrinsic(intrinsic)) => {
+            interpret::Code::Bytecode(Arc::new(Bytecode::of_intrinsic(*intrinsic)))
+        }
+        _ => {
+            let Some(input) = check::function_input_build(db, declaration) else {
+                let waits_for = body_check(db, declaration).waits_for;
+                return waits_for.map_or(interpret::Code::Broken, interpret::Code::Awaits);
+            };
+            let bytecode = interpret::bytecode_build(db, declaration, &input);
+            harness::counter!("interpret.instructions", bytecode.instructions.len() as u64);
+            interpret::Code::Bytecode(Arc::new(bytecode))
+        }
+    }
+}
+
+/// What a top level evaluation gave under the build's budgets, R-080. A cancelled one unwinds and is never held,
+/// R-081.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn evaluation(db: &dyn salsa::Database, invocation: Invocation) -> Arc<Evaluation> {
+    let _span = harness::probe!("evaluation");
+    let (declaration, arguments) = (invocation.declaration(db), invocation.arguments(db));
+    Arc::new(interpret::evaluate(db, &QueriedFunctions(db), declaration, arguments, Limits::BUILD))
+}
+
+/// The program's functions, each through its query.
+struct QueriedFunctions<'database>(&'database dyn salsa::Database);
+
+impl Functions for QueriedFunctions<'_> {
+    fn code(&self, declaration: Declaration) -> interpret::Code {
+        function_bytecode(self.0, declaration)
+    }
+}
+
 /// The hash and the stack of the function's lowered code, `None` for a declaration that lowers to no function or when
 /// no lowering is installed, as on the check-only path.
 #[salsa::tracked(returns(copy))]
@@ -753,6 +820,25 @@ impl Database {
     /// The fields and the line of the declaration's `-compiler_dump check` event, R-378, without its file.
     pub fn declaration_item(&self, declaration: Declaration) -> (Map<String, Value>, String) {
         self.asked(|database| check::declaration_item(database, declaration))
+    }
+
+    pub fn function_bytecode(&self, declaration: Declaration) -> interpret::Code {
+        self.asked(|database| function_bytecode(database, declaration))
+    }
+
+    /// Calls a function while compiling, R-077, on arguments `interpret::arguments_join` laid out.
+    pub fn evaluation(&self, declaration: Declaration, arguments: interpret::Value) -> Arc<Evaluation> {
+        self.asked(|database| evaluation(database, Invocation::new(database, declaration, arguments)))
+    }
+
+    /// `evaluation` under other budgets than the build's, outside salsa, for the executors of the differential tests.
+    pub fn evaluation_within(
+        &self,
+        declaration: Declaration,
+        arguments: &interpret::Value,
+        limits: Limits,
+    ) -> Evaluation {
+        interpret::evaluate(self, &QueriedFunctions(self), declaration, arguments, limits)
     }
 
     pub fn type_layout(&self, written: Type) -> Arc<TypeLayout> {

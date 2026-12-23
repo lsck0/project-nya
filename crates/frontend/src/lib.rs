@@ -4,6 +4,7 @@ pub mod check;
 pub mod database;
 pub mod diagnostic;
 pub mod format;
+pub mod interpret;
 pub mod lang;
 pub mod layout;
 pub mod loader;

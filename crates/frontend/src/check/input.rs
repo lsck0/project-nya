@@ -152,18 +152,19 @@ pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Opti
     let is_unnameable = around.any(|outer| declaration_name(db, outer) == "_");
     // The diagnostics and not the scope's names, so another declaration's new name executes no `function_code`.
     let is_broken = !queries::file_diagnostics(db, declaration.file(db)).is_empty();
-    if is_unnameable || is_broken {
+    if is_unnameable || is_broken || !queries::declaration_lowers(db, declaration) {
         return None;
     }
+    function_input_of(db, declaration, queries::body_check(db, declaration))
+}
+
+/// The input of a function whose body is `body`, the checker's or one a test builds from rows.
+pub fn function_input_of(db: Db<'_>, declaration: Declaration, body: Arc<CheckedBody>) -> Option<FunctionInput> {
     let signature = queries::declaration_signature(db, declaration);
     let function = signature.function()?;
     if function.implementation != Implementation::Body || !signature.diagnostics.is_empty() {
         return None;
     }
-    if !queries::declaration_lowers(db, declaration) {
-        return None;
-    }
-    let body = queries::body_check(db, declaration);
     if !body.is_clean() {
         return None;
     }

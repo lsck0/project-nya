@@ -18,6 +18,7 @@ use frontend::diagnostic::{
     Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
     render_human, render_json, render_short, render_terminal,
 };
+use frontend::interpret::{Object, Pointer, Value};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
 use frontend::query;
@@ -25,16 +26,14 @@ use harness::crash::{NotSupported, not_supported};
 use harness::jobs::SimulatedExecutor;
 #[cfg(feature = "backend")]
 use harness::jobs::ThreadExecutor;
-#[cfg(feature = "backend")]
-use harness::sim::Random;
-use harness::sim::Seed;
-use harness::sim::{Faults, Platform};
+use harness::sim::{Faults, Platform, Random, Seed};
 
 use crate::checkout::std_reached;
 use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, OperatorGroup, precedence_climb};
 
 #[cfg(feature = "backend")]
 use crate::executors::LoweringBug;
+use crate::generate_body::program_check;
 #[cfg(feature = "backend")]
 use crate::generate_ir::{module_random, module_random_blocks};
 #[cfg(feature = "backend")]
@@ -395,9 +394,67 @@ pub fn interpret(_bytes: &[u8]) {
     not_supported("P3")
 }
 
-/// A value graph the input describes and a copy with its allocations relabelled encode equally, R-289.
-pub fn canonical_encoding(_bytes: &[u8]) {
-    not_supported("P3")
+/// The most objects one `canonical_encoding` input's graph holds, and the most pointers one of them does.
+const GRAPH_OBJECTS_MAX: usize = 8;
+const GRAPH_POINTERS_MAX: usize = 4;
+
+/// A value graph the input describes and a copy with its allocations relabelled encode equally, R-289, and the graph
+/// with one written byte changed does not. The input gives the number of objects, then for each its pointers' targets
+/// and its bytes, a missing byte zero; the relabelling turns the objects after the first by an amount it gives too.
+pub fn canonical_encoding(bytes: &[u8]) {
+    let mut input = bytes.iter().copied();
+    let mut next = || input.next().unwrap_or(0);
+    let count = usize::from(next()) % GRAPH_OBJECTS_MAX + 1;
+    let turn = usize::from(next());
+    let mut objects: Vec<Object> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let pointers = usize::from(next()) % (GRAPH_POINTERS_MAX + 1);
+        let plain = usize::from(next()) % 16 + 1;
+        // Each pointer's eight bytes, then the plain ones, some of them left unwritten.
+        let mut object = Object::unwritten(pointers * 8 + plain);
+        object.mark(0, pointers * 8, true);
+        for index in 0..pointers {
+            let (target, inside) = (usize::from(next()) % count, u64::from(next()));
+            object.pointers.push(Pointer { offset: index as u64 * 8, target: inside, object: target as u32 });
+        }
+        for at in pointers * 8..pointers * 8 + plain {
+            let (byte, written) = (next(), next() % 4 != 0);
+            object.bytes[at] = byte;
+            object.mark(at, at + 1, written);
+        }
+        objects.push(object);
+    }
+    let encode = |objects: Vec<Object>| Value::new(objects).encode(|_| String::new());
+    let relabel = |index: usize| if index == 0 { 0 } else { (index - 1 + turn) % (count - 1) + 1 };
+    let mut relabelled = vec![Object::default(); count];
+    for (index, object) in objects.iter().enumerate() {
+        let mut object = object.clone();
+        object.pointers.reverse();
+        for pointer in &mut object.pointers {
+            pointer.object = relabel(pointer.object as usize) as u32;
+        }
+        relabelled[relabel(index)] = object;
+    }
+    let encoded = encode(objects.clone());
+    assert_eq!(encoded, encode(relabelled), "a relabelled graph encodes alike");
+    let last = objects[0].bytes.len() - 1;
+    objects[0].bytes[last] ^= 1;
+    let changed = encode(objects.clone());
+    assert_eq!(encoded != changed, objects[0].is_written(last, last + 1), "a written byte counts, padding never");
+}
+
+/// The program `generate_body::program_random` draws from the input's seed, its first 8 bytes little endian and zero
+/// padded, ends in the interpreter as its model does: one value or trap after the same steps, with room for all of
+/// them and with fewer, R-080.
+pub fn interpret_body(bytes: &[u8]) {
+    let mut seed = [0; 8];
+    for (slot, byte) in seed.iter_mut().zip(bytes) {
+        *slot = *byte;
+    }
+    let mut random = Random::from_seed(Seed(u64::from_le_bytes(seed)));
+    if let Err(difference) = program_check(&mut random) {
+        panic!("{difference}");
+    }
 }
 
 /// A constant's value graph the input describes, with cycles, interior pointers, padding and every scalar, serializes

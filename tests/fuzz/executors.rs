@@ -1082,3 +1082,59 @@ fn r349_reference_mode_traps_on_every_illegal_behaviour_fixture() {
     };
     assert!(!read_bytes.is_empty() && read_bytes.iter().all(|byte| *byte == UNINITIALIZED_FILL), "debug reads 0xaa");
 }
+
+const CHECKED_SOURCE: &str = "scope main;
+
+const Pair := struct {
+    left: u32;
+    right: u64;
+};
+
+const sum := fn(pair: Pair) -> u64 {
+    return u64.(pair.left) + pair.right;
+};
+
+const twice := fn(pair: Pair) -> u64 {
+    return sum(pair) * 2;
+};
+";
+
+/// What P1a's checker takes runs through the interpreter: a result, a trap by its name, a budget by its kind, and a
+/// program with a diagnostic or a call of no function as the error it is.
+#[test]
+fn the_interpreter_runs_calls_of_a_checked_program() {
+    let platform = Platform::real();
+    let path = source_write(&platform, "checked", CHECKED_SOURCE);
+    let pair = |left: u32, right: u64| {
+        let mut bytes = left.to_le_bytes().to_vec();
+        bytes.extend([0; 4]);
+        bytes.extend(right.to_le_bytes());
+        Value { type_name: "checked.Pair".to_owned(), bytes }
+    };
+    let call = |function: &str, pair: Value| Call { function: function.to_owned(), arguments: vec![pair] };
+    let calls = [call("twice", pair(3, 4)), call("sum", pair(1, u64::MAX))];
+    let interpreter = options(Executor::Interpreter);
+    assert_eq!(run(&platform, &path, &interpreter, &calls), vec![returned("u64", 14, 8), trapped("overflow")]);
+    let bounded = |steps, bytes| RunOptions {
+        executor: Executor::Interpreter,
+        budgets: Some(Budgets { steps, bytes }),
+        planted: None,
+    };
+    let exceeded = |options: RunOptions| run(&platform, &path, &options, &calls[..1]);
+    assert_eq!(exceeded(bounded(1, u64::MAX)), vec![Outcome::Exceeded(Budget::Steps)], "`twice` calls `sum`");
+    assert_eq!(exceeded(bounded(u64::MAX, 64)), vec![Outcome::Exceeded(Budget::Memory)]);
+    let absent = calls_run(&platform, &path, &interpreter, &[call("absent", pair(1, 1))]);
+    assert!(matches!(absent, Err(ExecutionError::Build(_))), "{absent:?}");
+    let wrong = CHECKED_SOURCE.replace("u64.(pair.left)", "pair.absent");
+    let path = source_write(&platform, "checked_wrong", &wrong);
+    let refused = calls_run(&platform, &path, &interpreter, &calls);
+    assert!(matches!(refused, Err(ExecutionError::Diagnostics(_))), "{refused:?}");
+    // An operator declared outside the prelude is a form of P2, refused only where the program has no error.
+    let later = "\nconst u64.(_ <+> _) := fn(left: u64, right: u64) -> u64 {\n    return left;\n};\n";
+    let path = source_write(&platform, "checked_later", &format!("{CHECKED_SOURCE}{later}"));
+    let refused = calls_run(&platform, &path, &interpreter, &calls);
+    assert!(matches!(&refused, Err(ExecutionError::Build(reason)) if reason.contains("P2")), "{refused:?}");
+    let path = source_write(&platform, "checked_wrong_later", &format!("{wrong}{later}"));
+    let refused = calls_run(&platform, &path, &interpreter, &calls);
+    assert!(matches!(refused, Err(ExecutionError::Diagnostics(_))), "{refused:?}");
+}

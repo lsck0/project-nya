@@ -103,3 +103,17 @@ path = "fuzz_targets/render.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "canonical_encoding"
+path = "fuzz_targets/canonical_encoding.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "interpret_body"
+path = "fuzz_targets/interpret_body.rs"
+test = false
+doc = false
+bench = false

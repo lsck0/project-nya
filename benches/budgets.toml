@@ -97,6 +97,18 @@ log = ["query.references", "query.symbols"]
 counters = ["query.names", "query.types", "query.searched"]
 dump = "names"
 
+[stage.interpret]
+sources = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**"]
+bench = "compile_frontend::interpret"
+gate = "compile_frontend::interpret"
+instructions = 34948344
+fuzz = "interpret_body"
+tests = { unit = "crates/frontend/src/interpret/memory.rs", property = "tests/fuzz/generate_body.rs::the_interpreter_agrees_with_the_model", simulation = "tests/simulation/main.rs::interpret_schedules" }
+probes = ["interpret", "function_bytecode", "evaluation"]
+log = ["interpret"]
+counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", "interpret.memo_hits", "interpret.instructions"]
+dump = "interpret"
+
 [stage.harness]
 infrastructure = true
 sources = ["crates/harness/src/**"]
@@ -162,8 +174,8 @@ lines = 5000
 paths = ["crates/frontend/src/expand.rs"]
 [component.interpreter]         # Line budgets: compile time interpreter, reflection, macros, message loop
 lines = 16000
-paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/constant.rs", "crates/frontend/src/meta.rs",
-         "crates/frontend/src/build_loop.rs"]
+paths = ["crates/frontend/src/interpret.rs", "crates/frontend/src/interpret/**", "crates/frontend/src/constant.rs",
+         "crates/frontend/src/meta.rs", "crates/frontend/src/build_loop.rs"]
 [component.queries]             # Line budgets: incremental queries, scheduler, on-disk cache
 lines = 3500
 paths = ["crates/frontend/src/database.rs", "crates/frontend/src/query.rs", "crates/frontend/src/schedule.rs",

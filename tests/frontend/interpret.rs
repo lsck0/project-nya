@@ -20,6 +20,9 @@
 //! `crates/frontend/src/interpret.rs` from outside: compile time functions derive what their callers bind with
 //! `const`, and compile time code has no effects, no clock and no entropy, R-074, R-078, R-079.
 
+mod bytecode;
+mod memory;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

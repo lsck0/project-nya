@@ -180,6 +180,11 @@ error nodes and where the grammar still reads `5. and` as a member.
 - P10's gate for R-406, `tests/shaders.rs`: SDL creates every shader of `examples/` from `gpu.spirv` and
   `gpu.shader_info`, and a pipeline of the test is drawn and held against its CPU run. Drawing or dispatching each
   example itself needs its inputs, so that clause joins when `examples/` holds shaders, `overview.nl` first.
+- A function that reads a name bound by a pattern over a value at file scope, P6, is `Code::Broken` to the interpreter,
+  not `Code::Awaits`: `names_lost` does not tell such a name from one a syntax error lost, so the body's error is silent
+  and has no `waits_for`. The driver refuses the program with the form `file_check` gives, so only a caller that
+  evaluates before the check sees it. Whoever evaluates constants in the checker, R-070, lets `names_lost` tell the two
+  apart, with a test that expects `Cause::Awaits("P6")`.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through

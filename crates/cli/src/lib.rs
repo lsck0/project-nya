@@ -20,12 +20,14 @@ use backend::ir::Module;
 use backend::link::{LinkError, executable_link, objects_write};
 use backend::lower;
 
+use frontend::check::Implementation;
 use frontend::database::{self, Database, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_render, span_json,
 };
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
+use frontend::interpret;
 use frontend::loader::{self, Layout, Loaded};
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
@@ -435,8 +437,10 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen"],
-        "build" | "run" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen", "llvm"],
+        "check" => &["tokens", "syntax", "format", "load", "fold", "check", "names", "interpret", "codegen"],
+        "build" | "run" => {
+            &["tokens", "syntax", "format", "load", "fold", "check", "names", "interpret", "codegen", "llvm"]
+        }
         "format" => &["tokens", "syntax", "format"],
         _ => &[],
     }
@@ -511,8 +515,8 @@ fn command_run(
 /// file's diagnostics in path order, its own, its imports' and the checker's, R-380, and lowers every function of a
 /// program that checked. For `build` and `run` a root without its entry is an error too. A program without an error
 /// that holds a value a later phase brings is refused last. `-compiler_dump format` also lays each file out as `nya
-/// format` would, writing nothing; `check` dumps each declaration's signature, and `codegen` each lowered function's
-/// instructions. The load is returned beside the exit code for `build`.
+/// format` would, writing nothing; `check` dumps each declaration's signature, `interpret` each function's bytecode and
+/// `codegen` each lowered function's instructions. The load is returned beside the exit code for `build`.
 fn check(
     invocation: &Invocation,
     target: &Target,
@@ -566,6 +570,7 @@ fn check(
     let dump = invocation.text("compiler_dump");
     match dump {
         Some("check") => check_dump(&loaded, output),
+        Some("interpret") if exit_code == EXIT_SUCCESS => interpret_dump(&loaded, output),
         Some(stage @ "names") => {
             for (fields, line) in names_dump(&loaded) {
                 output.event(&dump_event(stage, fields, &line));
@@ -612,6 +617,29 @@ fn check_dump(loaded: &Loaded, output: &Output<'_>) {
             let Ok((mut fields, line)) = supported(|| database.declaration_item(declaration)) else { continue };
             fields.insert("path".to_owned(), path.clone().into());
             output.event(&dump_event("check", fields, &format!("{path} {line}")));
+        }
+    }
+}
+
+/// `-compiler_dump interpret`: one event per function with a body, in load order, with its bytecode, a line per
+/// instruction.
+fn interpret_dump(loaded: &Loaded, output: &Output<'_>) {
+    let database = &loaded.database;
+    for loaded_file in &loaded.files {
+        for declaration in database.declarations(loaded_file.file) {
+            let signature = database.declaration_signature(declaration);
+            if !signature.function().is_some_and(|function| function.implementation == Implementation::Body) {
+                continue;
+            }
+            let interpret::Code::Bytecode(bytecode) = database.function_bytecode(declaration) else { continue };
+            let symbol = database.function_symbol(declaration);
+            let instructions = bytecode.describe();
+            let line = format!("{symbol} registers {}\n  {}", bytecode.registers, instructions.join("\n  "));
+            let mut fields = Map::new();
+            fields.insert("symbol".to_owned(), symbol.into());
+            fields.insert("registers".to_owned(), bytecode.registers.into());
+            fields.insert("instructions".to_owned(), instructions.into());
+            output.event(&dump_event("interpret", fields, &line));
         }
     }
 }

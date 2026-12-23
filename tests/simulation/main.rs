@@ -24,6 +24,7 @@ use editor::{
 use frontend::database::SourceText;
 use frontend::diagnostic::{Code, FileId, Label};
 use frontend::format::{Refusal, format};
+use frontend::interpret::{Cause, Code as FunctionCode, Evaluation, arguments_join};
 use frontend::loader::{self, Layout};
 use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
@@ -1028,6 +1029,87 @@ fn fix_command_schedules() {
             1 => fixed(&unread, 0, seed).map(drop),
             _ => Err(format!("exit {code} under failing reads of {seed:?}: {error}")),
         }
+    });
+}
+
+const INTERPRET_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\n\
+    const Pair := struct {\n    left: u32;\n    right: u64;\n};\n\n\
+    const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right;\n};\n\n\
+    const twice := fn(pair: Pair) -> u64 {\n    return sum(pair) * 2;\n};\n\n\
+    const fourfold := fn(pair: Pair) -> u64 {\n    return twice(pair) + twice(pair);\n};\n\n\
+    const main := fn() {\n    io.println(\"hello, world\");\n};\n";
+
+/// What `sum`, `twice` and `fourfold` give for each pair, one job per call on a clone of the loaded program's
+/// database, or the crash a faulted load leads to.
+fn interpret_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<Option<Evaluation>>, String> {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let executor = SimulatedExecutor::new(schedule);
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loader::load(platform, &executor, layout, Path::new(ROOT_PATH))
+    }))
+    .map_err(|_| format!("the load crashed under schedule {schedule:?}"))?;
+    // A salsa handle moves to its job behind a lock, as it is `Send` and not `Sync`.
+    let database = Mutex::new(loaded.database.clone());
+    let calls: Vec<(&str, u64)> = ["sum", "twice", "fourfold"]
+        .into_iter()
+        .flat_map(|name| [1, 7, 1, u64::MAX].map(|right| (name, right)))
+        .collect();
+    let work = Arc::new(move |(name, right): (&str, u64)| {
+        let database = database.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let file = database.file(Path::new(ROOT_PATH))?;
+        let summary = database.file_summary(file);
+        let found = summary.declarations.iter().find(|&&found| database.declaration_key(found).name == name);
+        let &declaration = found?;
+        let FunctionCode::Bytecode(bytecode) = database.function_bytecode(declaration) else { return None };
+        let mut pair = vec![Some(3), Some(0), Some(0), Some(0), None, None, None, None];
+        pair.extend(right.to_le_bytes().map(Some));
+        let arguments = arguments_join(&bytecode, &[pair]).expect("a pair is sixteen bytes");
+        Some(Evaluation::clone(&database.evaluation(declaration, arguments)))
+    });
+    map(&executor, calls, work)
+        .into_iter()
+        .map(|result| result.map_err(|crash| format!("an evaluation crashed under {schedule:?}: {}", crash.message)))
+        .collect()
+}
+
+/// Evaluations on clones of one database, two of them equal, give what the first schedule gives under every seeded
+/// one; under the standard faults each gives that or, its program not read, nothing or a function in error, never a
+/// crash.
+#[test]
+fn interpret_schedules() {
+    let written = |platform: Platform| {
+        let platform = std_write(platform);
+        platform.files.write(Path::new(ROOT_PATH), INTERPRET_SOURCE.as_bytes()).expect("the file system writes");
+        platform
+    };
+    let reference_platform = written(Platform::simulated(Seed(0), Faults::NONE));
+    let reference = interpret_outcome(&reference_platform, Seed(0)).expect("the fault-free run ends");
+    let numbers: Vec<Option<u64>> = reference
+        .iter()
+        .map(|evaluation| {
+            let value = evaluation.as_ref()?.outcome.as_ref().ok()?;
+            Some(u64::from_le_bytes(value.bytes().try_into().ok()?))
+        })
+        .collect();
+    let expected = [4, 10, 4].into_iter().map(Some).chain([None]);
+    let expected: Vec<Option<u64>> =
+        [1, 2, 4].into_iter().flat_map(|times| expected.clone().map(move |sum| sum.map(|sum| sum * times))).collect();
+    assert_eq!(numbers, expected, "the last sum of each overflows");
+    let test = SeededTest::new("simulation", "interpret_schedules", 100);
+    seeded_run(&test, |seed| {
+        if interpret_outcome(&reference_platform, seed)? != reference {
+            return Err(format!("an evaluation differs under schedule {seed:?}"));
+        }
+        let faulted = written(Platform::simulated(seed, Faults::STANDARD));
+        for (index, evaluation) in interpret_outcome(&faulted, seed)?.into_iter().enumerate() {
+            let broken = evaluation.as_ref().is_none_or(|evaluation| {
+                evaluation.outcome.as_ref().is_err_and(|failure| failure.cause == Cause::Broken)
+            });
+            if !broken && evaluation != reference[index] {
+                return Err(format!("call {index} gives {evaluation:?} after a faulted load under {seed:?}"));
+            }
+        }
+        Ok(())
     });
 }
 

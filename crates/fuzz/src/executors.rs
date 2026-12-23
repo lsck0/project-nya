@@ -9,8 +9,13 @@ use std::fmt;
 use std::path::Path;
 
 use backend::ir::VerifyError;
-use harness::not_supported;
+use frontend::check::type_symbol;
+use frontend::database::Database;
+use frontend::interpret::{self, Cause, Code, Failure, Limits, arguments_join};
+use frontend::loader::{self, Layout};
+use harness::jobs::ThreadExecutor;
 use harness::sim::{Platform, Seed};
+use harness::{NotSupported, not_supported};
 
 /// What runs a program's calls.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -117,12 +122,82 @@ impl fmt::Display for ExecutionError {
 /// Checks the program at `source_path` on `platform` and runs `calls` through `options.executor`, each call apart, so
 /// a trap ends only its own call; one outcome per call, in order.
 pub fn calls_run(
-    _platform: &Platform,
-    _source_path: &Path,
-    _options: &RunOptions,
-    _calls: &[Call],
+    platform: &Platform,
+    source_path: &Path,
+    options: &RunOptions,
+    calls: &[Call],
 ) -> Result<Vec<Outcome>, ExecutionError> {
-    Err(ExecutionError::Build("not supported yet: P3".to_owned()))
+    if options.executor != Executor::Interpreter {
+        return Err(ExecutionError::Build("not supported yet: P3".to_owned()));
+    }
+    let project = source_path.parent().unwrap_or(Path::new("")).to_path_buf();
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let layout = Layout { std: loader::std_directory(platform, &checkout), project };
+    let loaded = loader::load(platform, &ThreadExecutor::new(1), layout, source_path);
+    let database = &loaded.database;
+    let mut reported = String::new();
+    let mut unsupported: Option<NotSupported> = None;
+    for &file in database.files() {
+        let (diagnostics, form) = loaded.file_check(file);
+        unsupported = unsupported.or(form);
+        for diagnostic in diagnostics {
+            reported.push_str(&format!(
+                "{}: {} {}\n",
+                database.path(file).display(),
+                diagnostic.code,
+                diagnostic.message
+            ));
+        }
+    }
+    if !reported.is_empty() {
+        return Err(ExecutionError::Diagnostics(reported));
+    }
+    // Only once nothing else is wrong, R-142.
+    if let Some(NotSupported(phase)) = unsupported {
+        return Err(ExecutionError::Build(format!("not supported yet: {phase}")));
+    }
+    let limits = options.budgets.map_or(Limits::BUILD, |budgets| Limits { steps: budgets.steps, bytes: budgets.bytes });
+    calls.iter().map(|call| call_interpret(database, source_path, limits, call)).collect()
+}
+
+/// One call through the interpreter.
+fn call_interpret(
+    database: &Database,
+    source_path: &Path,
+    limits: Limits,
+    call: &Call,
+) -> Result<Outcome, ExecutionError> {
+    let refused = |reason: String| ExecutionError::Build(format!("`{}` {reason}", call.function));
+    let file = database.file(source_path).ok_or_else(|| refused("has no root file".to_owned()))?;
+    let summary = database.file_summary(file);
+    let given: Vec<&str> = call.arguments.iter().map(|argument| argument.type_name.as_str()).collect();
+    let found = summary.declarations.iter().find_map(|&declaration| {
+        let signature = database.declaration_signature(declaration);
+        let function = signature.function()?;
+        let parameters: Vec<String> =
+            function.parameters.iter().map(|&parameter| type_symbol(database, parameter)).collect();
+        let is_called = database.declaration_key(declaration).name == call.function && parameters == given;
+        is_called.then_some((declaration, function.result))
+    });
+    let (declaration, result) = found.ok_or_else(|| refused(format!("takes no ({})", given.join(", "))))?;
+    let bytecode = match database.function_bytecode(declaration) {
+        Code::Bytecode(bytecode) => bytecode,
+        Code::Awaits(phase) => return Err(refused(format!("waits for {phase}"))),
+        Code::Foreign | Code::Broken => return Err(refused("has no body to interpret".to_owned())),
+    };
+    let arguments: Vec<Vec<Option<u8>>> =
+        call.arguments.iter().map(|argument| argument.bytes.iter().copied().map(Some).collect()).collect();
+    let arguments = arguments_join(&bytecode, &arguments)
+        .ok_or_else(|| refused("is given arguments of other sizes than its parameters".to_owned()))?;
+    match database.evaluation_within(declaration, &arguments, limits).outcome {
+        Ok(value) => {
+            Ok(Outcome::Returned(Value { type_name: type_symbol(database, result), bytes: value.bytes().to_vec() }))
+        }
+        Err(Failure { cause: Cause::Trap(kind), .. }) => Ok(Outcome::Trapped(kind.name().to_owned())),
+        Err(Failure { cause: Cause::Exceeded(interpret::Budget::Steps), .. }) => Ok(Outcome::Exceeded(Budget::Steps)),
+        Err(Failure { cause: Cause::Exceeded(interpret::Budget::Bytes), .. }) => Ok(Outcome::Exceeded(Budget::Memory)),
+        Err(failure) => Err(refused(format!("does not run at compile time: {:?}", failure.cause))),
+    }
 }
 
 /// One operation a generated program performs, R-042: an operator or a `std` call by the symbol its source writes,

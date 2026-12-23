@@ -1931,6 +1931,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `query`                      | bytes                         | the queries of R-340 at every place: each span lies in its file, a name's use is among its declaration's references |
 | `codegen`                    | generated IR of the opcode table's rows for a row of the target table, both seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module or per part of a split one, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
+| `interpret_body`             | generated checked bodies, seeded by the input | the interpreter ends each call as the generator's model does, in value, trap and steps, within a full and a smaller budget |
 | `serialize_constant`         | graphs with cycles, interior pointers, padding, every scalar | read-only data round trips, byte-equal across 1 and 8 threads |
 | `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |
 | `memo_identity`              | generated program             | memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics, R-071 |

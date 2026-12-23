@@ -159,6 +159,8 @@ crates/
     interpret.rs            the compile time interpreter, a register bytecode from CheckedBody over a heap frame
                             stack, tiering up to ORC -O0, and its reference mode, every illegal behaviour checked,
                             R-070, R-345, R-349
+    interpret/bytecode.rs   the register bytecode and its compiler
+    interpret/memory.rs     the arena: allocations, registers and frames, and values in canonical form, R-289
     meta.rs                 reflection, constructed types and the meta primitives, R-160, R-243
     build_loop.rs           build.nl and its message loop, R-260
     diagnostic.rs           diagnostics and the own renderer over a per-file line index, R-140
@@ -210,6 +212,7 @@ crates/
     src/checkout.rs         the checkout's std/ for tests, benches and fuzz targets: a platform's copy, and the files a
                             program reaches
     src/generate.rs         the seeded choice-sequence generator of valid P1a core programs, replayed from its choices
+    src/generate_body.rs    checked bodies written row by row, and seeded programs of them beside their model, R-080
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/generate_shader.rs  the image example's shaders as nya IR and seeded compute entries, behind it too
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
@@ -7948,3 +7951,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   `directory_scopes` and the declarations that name one of its scopes. Rejected: a second entry that adds or removes one
   file (it would repeat the loader's rules for `index.nl`, a file beside a directory of its name and a missing import),
   and reading the program's file list in each import's signature (every import in the program would execute again).
+- 2026-12-23, what the compile time interpreter counts, decided by the agent under the principles of R-080 (one answer
+  on every host), R-289 and R-378 (flat arrays): a step is one call, the evaluation's own included, and one back edge of
+  a loop, so every endless program spends steps and straight code costs none. The bytes are the most the calls held at
+  once, an allocation its size and 64, a frame 64 and 16 for each register, which are fixed numbers and not the host's
+  sizes, and what the literals read and the functions whose address is taken need, each once, so a call counts the same
+  whoever read them first. A call's result is remembered from 256 steps up, for arguments and results of at most 1024
+  bytes each and at most 65536 results of one evaluation, and a function whose lookups mostly miss is no longer looked
+  up; none of these numbers changes a result or a count, since a hit charges what the first call did. The interpreter
+  names a failure's cause and call stack and leaves the diagnostic's code to its caller, whose first is the constant
+  evaluation of R-070. The `interpret_body` target holds the interpreter to a model written apart from it, over checked
+  bodies built row by row, until the differential of `interpret` runs against LLVM. An expression 1024 deep, which only
+  a chain folded into calls or to the right reaches, reports P3. Rejected: a step per instruction (every change of the
+  bytecode would move the budget) and counting the host's allocations.

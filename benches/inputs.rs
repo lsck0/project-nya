@@ -13,13 +13,17 @@ use backend::codegen_spirv::{Form, shaders_generate};
 use backend::link::executable_link;
 use backend::lower;
 use cli::LanguageServer;
-use frontend::database::{Database, SourceText};
+use frontend::check::{CheckedBody, Expression, Pattern, Statement, Target, Type};
+use frontend::database::{Database, Declaration, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
 };
+use frontend::interpret::{Limits, evaluate};
+use frontend::lang::{Operation, Scalar};
 use fuzz::checkout::std_reached;
 use fuzz::fuzz::Mutator;
 use fuzz::generate::{GenerateOptions, program_generate, program_replay};
+use fuzz::generate_body::{Rows, Written, database_of, declared};
 use fuzz::generate_ir::{hello_module, module_random};
 use fuzz::generate_shader::{DEPTH_MAX, image_fragment, image_vertex, shader_random};
 use harness::intern::{NameInterner, TypeId, TypePool};
@@ -96,6 +100,7 @@ pub const INPUTS: &[Input] = &[
         items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
     },
     Input { name: "names_layers", run: names_layers, prepare: None, items: NAMES_LAYERS * NAMES_LAYER },
+    Input { name: "interpret", run: interpret, prepare: None, items: INTERPRET_STEPS },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -946,4 +951,118 @@ pub fn check_literal() {
         assert!(loaded.database.file_check_diagnostics(file).is_empty(), "the literal and std/ check clean");
     }
     black_box(loaded);
+}
+
+// ---------------------------------------------------------------------------------------------------------- interpret
+
+/// `collatz` and `total` are given their bodies row by row, so that the checker's choice of rows does not move the
+/// instructions counted for running them; `twice` runs `collatz`'s own body, through the queries.
+const INTERPRET_SOURCE: &str = "scope main;\n\n\
+    const collatz := fn(start: u64) -> u64 {\n    return start;\n};\n\n\
+    const total := fn(count: u64) -> u64 {\n    return count;\n};\n\n\
+    const twice := fn(value: u64) -> u64 {\n    return collatz(collatz(value));\n};\n";
+const INTERPRET_COUNT: u64 = 1_000;
+/// The rounds `collatz` takes over every start up to `INTERPRET_COUNT`, and one more step for each call and for each
+/// round of `total`, and `total`'s own call.
+const INTERPRET_STEPS: u64 = 59_542 + 2 * INTERPRET_COUNT + 1;
+
+/// `let mut value = start; let mut rounds = 0;`, then until `value` is 1 its half or three times it and one.
+fn collatz_body(database: &Database) -> CheckedBody {
+    let (scalar, number) = (Scalar::U64, Type::scalar(Scalar::U64));
+    let mut rows = Rows::new(database, &[number]);
+    let (value, rounds) = (rows.local(number, true), rows.local(number, true));
+    let (start, zero) = (rows.read_local(0), rows.integer(scalar, 0));
+    let target = rows.target(Target::Loop { limit: None });
+    let (read, one) = (rows.read_local(value), rows.integer(scalar, 1));
+    let ended = rows.operate(Operation::Equal, scalar, read, one);
+    let result = rows.read_local(rounds);
+    let done = rows.block(&[Statement::Return(Some(result))], None);
+    let go_on = rows.block(&[], None);
+    let arms: [(&[Pattern], _, _); 2] = [(&[Pattern::Boolean(true)], None, done), (&[Pattern::Any], None, go_on)];
+    let leave = rows.switch(ended, &arms, rows.void);
+    let (read, two) = (rows.read_local(value), rows.integer(scalar, 2));
+    let odd = rows.operate(Operation::Remainder, scalar, read, two);
+    let (read, two) = (rows.read_local(value), rows.integer(scalar, 2));
+    let half = rows.operate(Operation::Divide, scalar, read, two);
+    let half = rows.block(&[], Some(half));
+    let (read, three) = (rows.read_local(value), rows.integer(scalar, 3));
+    let tripled = rows.operate(Operation::Multiply, scalar, read, three);
+    let one = rows.integer(scalar, 1);
+    let more = rows.operate(Operation::Add, scalar, tripled, one);
+    let more = rows.block(&[], Some(more));
+    rows.body.integers.push(0);
+    let even = Pattern::Integer(rows.body.integers.len() as u32 - 1);
+    let next = rows.switch(odd, &[(&[even], None, half), (&[Pattern::Any], None, more)], number);
+    let place = rows.place_local(value);
+    let counted = rows.place_local(rounds);
+    let (read, one) = (rows.read(counted), rows.integer(scalar, 1));
+    let count = rows.operate(Operation::Add, scalar, read, one);
+    let round = [
+        Statement::Expression(leave),
+        Statement::Assign { place, value: next },
+        Statement::Assign { place: counted, value: count },
+    ];
+    let block = rows.block(&round, None);
+    let repeated = rows.push(Expression::Loop { block, target }, rows.void);
+    rows.finish(&[
+        Statement::Let { local: value, value: start },
+        Statement::Let { local: rounds, value: zero },
+        Statement::Expression(repeated),
+    ])
+}
+
+/// The sum of `collatz` over every number from `count` down to 1.
+fn total_body(database: &Database, collatz: Declaration) -> CheckedBody {
+    let (scalar, number) = (Scalar::U64, Type::scalar(Scalar::U64));
+    let mut rows = Rows::new(database, &[number]);
+    let (left, sum) = (rows.local(number, true), rows.local(number, true));
+    let (start, zero) = (rows.read_local(0), rows.integer(scalar, 0));
+    let target = rows.target(Target::Loop { limit: None });
+    let (read, none) = (rows.read_local(left), rows.integer(scalar, 0));
+    let ended = rows.operate(Operation::Equal, scalar, read, none);
+    let result = rows.read_local(sum);
+    let done = rows.block(&[Statement::Return(Some(result))], None);
+    let go_on = rows.block(&[], None);
+    let arms: [(&[Pattern], _, _); 2] = [(&[Pattern::Boolean(true)], None, done), (&[Pattern::Any], None, go_on)];
+    let leave = rows.switch(ended, &arms, rows.void);
+    let place = rows.place_local(sum);
+    let (read, argument) = (rows.read(place), rows.read_local(left));
+    let call = rows.call(collatz, &[argument], number);
+    let more = rows.operate(Operation::Add, scalar, read, call);
+    let counted = rows.place_local(left);
+    let (read, one) = (rows.read(counted), rows.integer(scalar, 1));
+    let less = rows.operate(Operation::Subtract, scalar, read, one);
+    let round = [
+        Statement::Expression(leave),
+        Statement::Assign { place, value: more },
+        Statement::Assign { place: counted, value: less },
+    ];
+    let block = rows.block(&round, None);
+    let repeated = rows.push(Expression::Loop { block, target }, rows.void);
+    rows.finish(&[
+        Statement::Let { local: left, value: start },
+        Statement::Let { local: sum, value: zero },
+        Statement::Expression(repeated),
+    ])
+}
+
+/// Compiles two bodies to bytecode and runs them for `INTERPRET_STEPS`, then evaluates a checked function through its
+/// queries.
+pub fn interpret() {
+    let database = database_of(INTERPRET_SOURCE);
+    let argument = number_argument(INTERPRET_COUNT);
+    let [collatz, total, twice] = ["collatz", "total", "twice"].map(|name| declared(&database, name));
+    let mut written = Written::new(&database);
+    written.write(collatz, collatz_body(&database));
+    written.write(total, total_body(&database, collatz));
+    let evaluation = evaluate(&database, &written, total, black_box(&argument), Limits::BUILD);
+    assert!(evaluation.outcome.is_ok(), "the sum is found: {evaluation:?}");
+    assert_eq!(evaluation.steps, INTERPRET_STEPS, "every call and round is a step");
+    let checked = database.evaluation(twice, argument.clone());
+    assert_eq!(checked.outcome.as_ref().map(frontend::interpret::Value::bytes), Ok(argument.bytes()));
+}
+
+/// The arguments of a function of one `u64`.
+fn number_argument(number: u64) -> frontend::interpret::Value {
+    frontend::interpret::Value::of_bytes(&number.to_le_bytes())
 }

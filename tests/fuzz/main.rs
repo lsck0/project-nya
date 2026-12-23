@@ -5,6 +5,7 @@ mod differential;
 mod executors;
 mod fuzz;
 mod generate;
+mod generate_body;
 mod generate_ir;
 mod generate_shader;
 mod grammar;
