@@ -1625,16 +1625,20 @@ files, `benches/<name>.rs` with `divan`, reporting time and lines per second, an
 `gungraun`, the instruction-count gate; a `[stage]` row's `bench` names the function of `benches/inputs.rs` that both
 call, `compile_frontend::lex` naming `inputs::lex`, and the checklist calls it once with tracing on; a row added in
 weeks 1 to 4 names `compile_frontend::<row>`, its input `inputs::<row>`, hello's sources for `load`, `check` and
-`codegen`. A `[bench]` row is a bench beside the stages, `benches/hot_reload` from P4: its `bench`
-`<file>::<input>` names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, and `benches/<file>_ir.rs`, whose
-library benchmark `input` in the group `<file>` counts the bench id `<input>`, as `compile_frontend::lex` names both
-files of the stages. `cargo xtask bench
---check` walks every `[stage]` and `[bench]` row, runs each row's gungraun file with `--save-summary=json`, reads each
-bench's `Ir` and fails a row above its `budgets.toml` `instructions` by more than 10%; `--callgrind-limits` is not the gate. Every gungraun gate runs its stage on a
-one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `./ci full` on the reference machine,
-never a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from
-the lock file into `target/` and sets `GUNGRAUN_RUNNER`, so neither CI nor a developer installs it. Wall time is
-measured on the reference machine of Development and reported beside the counts, never gated per change. Measured
+`codegen`. A `[bench]` row is a bench beside the stages, `benches/hot_reload` from P4: its `bench` `<file>::<input>`
+names `benches/<file>.rs`, whose `-wall` prints `wall <input> <ns>`, and `benches/<file>_ir.rs`, whose library benchmark
+`input` in the group `<file>` counts the bench id `<input>`, as `compile_frontend::lex` names both files of the stages.
+`cargo xtask bench --check` walks every `[stage]` and `[bench]` row, counts each row's bench under gungraun, reading the
+`Ir` of its JSON summary, and fails a row above its `budgets.toml` `instructions` by more than 10%; `--callgrind-limits`
+is not the gate. The benches of a run are counted side by side, as many as cargo runs jobs, since a count does not
+depend on load; wall times are taken one after the other. A count is kept in `target/bench_counts.json` under the hash
+of the bench's executable, its id, `valgrind --version`, the runner, xtask's executable, `std/`, which a bench may read
+while it runs, and any `GUNGRAUN_*` variable; `--check` takes a kept count only when that hash is the same, printing
+`ci: bench <n> of <m> counts reused`, and `cargo xtask bench` alone always counts. Every gungraun gate runs its stage on
+a one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `./ci full` on the reference machine, never
+a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds it from the
+lock file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs it. Wall time
+is measured on the reference machine of Development and reported beside the counts, never gated per change. Measured
 2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up to 145% (design
 repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark reports
 interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a

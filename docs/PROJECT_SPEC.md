@@ -107,6 +107,7 @@ ci                          the gate: `./ci fast` before every commit, `./ci ful
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
 xtask/                      cargo xtask bench, fuzz-smoke, lines, hash, trace, parent, structure and coverage, the
                             tooling ./ci calls, outside the line budget; bench builds gungraun-runner into target/
+  src/counts.rs             the instruction counts of cargo xtask bench: counted side by side, kept under target/ by hash
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
@@ -5582,7 +5583,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   `check` row, whose trace names the lowering's probes, log and counter and the check's counts. Rejected: folding
   every chain from the left (`a == b == c` checked over `b8`), and an `OverloadAmbiguous` error for a call the spec
   accepts.
-
 - 2026-12-23, the listed tests of a target run together, decided by the agent under the principles of Development, a
   gate short enough to run before every commit: `./ci` started cargo once per listed test, more than 1 100 starts a run.
   It now builds each target, runs its listed tests in one process and reads each result line. A pass counts only from a
@@ -5597,3 +5597,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   hides no other test. A target that does not build fails its own listed tests only. The first honesty rule read each
   result from the test's own run and now reads its result line. Rejected: one run over every target (a compile error
   would name none), and running a failed test again alone (it would hide a test that fails beside others).
+- 2026-12-23, a bench run compiles once and counts once, decided by the agent under the principles of COMPILER_SPEC,
+  Benchmarks and budgets, and of Development. `r378_bench_check_fails_planted_regression` took 700 to 800 s, nearly all
+  of it compiling: each cargo call of `cargo xtask bench` compiled `cli` and the bench again in release, 30 to 60 s, up
+  to 35 times a test. `crates/cli/build.rs` watched the whole `refs` directory of the repository, which every fetch and
+  every commit in any worktree writes, and `GUNGRAUN_RUNNER`, which gungraun reads while it compiles, was set for some
+  calls and not for others. The build script now watches `HEAD`, the index, the reflogs of `HEAD` and of the checked out
+  branch, and that branch's own ref; for a packed branch without a reflog the directory its ref will appear in, and in a
+  reftable repository the tables; and `bench` builds each bench once and runs its executable, the runner found on
+  `PATH`. The counts of a run are taken side by side and kept by the hash of what they depend on, COMPILER_SPEC,
+  Benchmarks and budgets, `std/` among it since a bench may read it as it runs, and xtask's own executable since it says
+  how to count; a commit that leaves all of it unchanged keeps its counts. The bench gets no `LD_LIBRARY_PATH`: cargo's
+  moved the stack and with it `codegen`'s count by 0.1%, LLVM hashing addresses. Measured: the uncached counts of all
+  ten rows equal the kept ones, counted side by side and one at a time. `--check` still times each input once, about a
+  second, since that run is what finds a row `not supported yet`. Rejected: a kept count for `cargo xtask bench` alone
+  (nothing would measure afresh), and a lighter profile for the gate (it would gate a binary nobody ships).

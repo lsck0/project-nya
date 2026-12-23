@@ -1,10 +1,9 @@
 //! The tooling `./ci` calls, `cargo xtask <command>`, outside the line budget. Every failure is one line,
 //! `ci: FAIL <step> <path or test> <message>`, and a command with failures exits 1.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -13,10 +12,13 @@ use gungraun_runner as _;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
+mod counts;
 mod fuzz_smoke;
 mod lines;
 mod parent;
 mod trace;
+
+use counts::{Counts, bench_id, counts_measure};
 
 const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
@@ -335,13 +337,12 @@ fn target_directory() -> PathBuf {
 }
 
 /// Runs cargo to its end and returns its stdout, or a one-line reason naming the command and its first error.
-fn cargo_run(arguments: &[&str], environment: &[(&str, &Path)]) -> Result<String, String> {
+fn cargo_run(arguments: &[&str]) -> Result<String, String> {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    command.args(arguments);
-    for (name, value) in environment {
-        command.env(name, value);
-    }
-    let output = command.output().map_err(|error| format!("cargo {} does not start: {error}", arguments.join(" ")))?;
+    let output = command
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("cargo {} does not start: {error}", arguments.join(" ")))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
@@ -357,7 +358,7 @@ fn cargo_run(arguments: &[&str], environment: &[(&str, &Path)]) -> Result<String
 
 /// Builds `gungraun-runner` at the version `Cargo.lock` pins into the target directory and returns its absolute path.
 fn runner_build() -> Result<PathBuf, Failures> {
-    cargo_run(&["build", "--locked", "--package", RUNNER, "--bin", RUNNER], &[])
+    cargo_run(&["build", "--locked", "--package", RUNNER, "--bin", RUNNER])
         .map_err(|reason| Failures::one("bench", RUNNER, reason))?;
     std::path::absolute(target_directory().join("debug").join(RUNNER))
         .map_err(|error| Failures::one("bench", RUNNER, error))
@@ -390,10 +391,20 @@ impl RowBench {
     }
 }
 
+/// Builds the wall and gate benches of every row in one cargo call, so that their links run side by side. What fails
+/// here fails again, by name, in the call that needs it.
+fn benches_build(budgets: &toml::Table) {
+    let rows = BENCH_TABLES.iter().filter_map(|table| budgets.get(*table)?.as_table()).flatten();
+    let benches = rows.filter_map(|(_, entry)| RowBench::parse(entry.get("bench")?.as_str()?));
+    let names: BTreeSet<String> = benches.flat_map(|bench| [bench.gate_bench(), bench.file]).collect();
+    let selected = names.iter().flat_map(|name| ["--bench", name.as_str()]);
+    let _ = cargo_run(&["bench", "--locked", "--no-run"].into_iter().chain(selected).collect::<Vec<_>>());
+}
+
 /// Runs every input of `benches/<file>.rs` natively once to warm up and a few times timed, through `-wall`.
 fn wall_runs(file: &str) -> Result<Vec<(String, WallRun)>, String> {
     let path = format!("benches/{file}.rs");
-    let stdout = cargo_run(&["bench", "--locked", "--bench", file, "--", "-wall"], &[])?;
+    let stdout = cargo_run(&["bench", "--locked", "--bench", file, "--", "-wall"])?;
     let mut runs = Vec::new();
     for line in stdout.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
@@ -407,35 +418,6 @@ fn wall_runs(file: &str) -> Result<Vec<(String, WallRun)>, String> {
         }
     }
     Ok(runs)
-}
-
-/// The input's instruction count: its gungraun bench alone, its summary's callgrind `Ir`.
-fn gate_count(bench: &RowBench, runner: &Path) -> Result<u64, String> {
-    let gate = bench.gate_bench();
-    let summary = target_directory()
-        .join("gungraun")
-        .join(BENCH_PACKAGE)
-        .join(&gate)
-        .join(&bench.file)
-        .join(format!("input.{}", bench.input))
-        .join("summary.json");
-    match fs::remove_file(&summary) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(format!("{}: {error}", summary.display())),
-        _ => {}
-    }
-    let filter = format!("{gate}::{}::input::{}", bench.file, bench.input);
-    cargo_run(
-        &["bench", "--locked", "--bench", &gate, "--", "--save-summary=json", &filter],
-        &[("GUNGRAUN_RUNNER", runner)],
-    )?;
-    let text = fs::read_to_string(&summary).map_err(|error| format!("{}: {error}", summary.display()))?;
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", summary.display()))?;
-    value["profiles"]
-        .as_array()
-        .and_then(|profiles| profiles.iter().find(|profile| profile["tool"] == "Callgrind"))
-        .and_then(|profile| profile["data"]["total"]["metrics"]["Ir"]["values"]["new"].as_u64())
-        .ok_or_else(|| format!("{} holds no callgrind Ir", summary.display()))
 }
 
 fn phase_current() -> Result<String, Failures> {
@@ -500,8 +482,9 @@ fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> O
 /// `bench` measures every `[stage]` and `[bench]` row's input and prints `bench <row> instructions <count> wall_ns
 /// <ns>`; `--check` fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over
 /// <budget>`, and, against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget
-/// more than 10% above its count to the count plus 10%. A row whose input reaches `harness::not_supported` prints `ci:
-/// open bench` until that phase has passed, as a listed gate test does.
+/// more than 10% above its count to the count plus 10%. It takes a count an earlier run kept when neither the bench's
+/// executable nor anything else its count depends on changed, and prints how many it took. A row whose input reaches
+/// `harness::not_supported` prints `ci: open bench` until that phase has passed, as a listed gate test does.
 fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let options = bench_options(arguments)?;
     let budgets_path = options.budgets_path.as_deref().unwrap_or(BUDGETS_PATH);
@@ -509,13 +492,14 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let budgets = toml_parse(budgets_path, &budgets_text)?;
     let current_index = phase_index(&phase_current()?);
     let runner = runner_build()?;
+    benches_build(&budgets);
     let mut walls: BTreeMap<String, Result<Vec<(String, WallRun)>, String>> = BTreeMap::new();
     let mut failures = Failures::default();
     let mut report = String::new();
-    let mut budgets_next: Vec<(&str, String, u64)> = Vec::new();
+    let mut budgets_next: Vec<(&str, &str, u64)> = Vec::new();
+    let mut timed = Vec::new();
     for table in BENCH_TABLES {
-        let rows = budgets.get(*table).and_then(toml::Value::as_table).cloned().unwrap_or_default();
-        for (row, entry) in &rows {
+        for (row, entry) in budgets.get(*table).and_then(toml::Value::as_table).into_iter().flatten() {
             let Some(bench) = entry.get("bench").and_then(toml::Value::as_str).and_then(RowBench::parse) else {
                 failures.push("bench", row, "names no <file>::<input> bench");
                 continue;
@@ -550,24 +534,40 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
                 }
                 Some(WallRun::Timed(wall)) => *wall,
             };
-            let count = match gate_count(&bench, &runner) {
-                Ok(count) => count,
-                Err(reason) => {
-                    failures.push("bench", bench.gate_path(), format!("{row}: {reason}"));
-                    continue;
-                }
-            };
-            report.push_str(&format!("bench {row} instructions {count} wall_ns {wall}\n"));
-            if !options.check {
+            timed.push((table, row, entry, bench, wall));
+        }
+    }
+    let benches: Vec<&RowBench> = timed.iter().map(|(_, _, _, bench, _)| bench).collect();
+    let counts = counts_measure(&benches, &runner, options.check).unwrap_or_else(|reason| {
+        failures.push("bench", "gungraun", reason);
+        Counts::default()
+    });
+    if options.check {
+        report.push_str(&format!(
+            "ci: bench {} of {} counts reused, their benches unchanged\n",
+            counts.reused,
+            counts.by_id.len()
+        ));
+    }
+    for (table, row, entry, bench, wall) in &timed {
+        let count = match counts.by_id.get(&bench_id(bench)) {
+            Some(Ok(count)) => *count,
+            None => continue,
+            Some(Err(reason)) => {
+                failures.push("bench", bench.gate_path(), format!("{row}: {reason}"));
                 continue;
             }
-            let Some(budget) = row_budget(row, entry, &mut failures) else { continue };
-            if let Some(next) = budget_next(row, count, budget, &mut failures)
-                && options.budgets_path.is_none()
-            {
-                report.push_str(&format!("bench {row} budget {budget} set to {next}\n"));
-                budgets_next.push((table, row.clone(), next));
-            }
+        };
+        report.push_str(&format!("bench {row} instructions {count} wall_ns {wall}\n"));
+        if !options.check {
+            continue;
+        }
+        let Some(budget) = row_budget(row, entry, &mut failures) else { continue };
+        if let Some(next) = budget_next(row, count, budget, &mut failures)
+            && options.budgets_path.is_none()
+        {
+            report.push_str(&format!("bench {row} budget {budget} set to {next}\n"));
+            budgets_next.push((table, row, next));
         }
     }
     std::io::Write::write_all(&mut std::io::stdout().lock(), report.as_bytes())
