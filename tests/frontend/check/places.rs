@@ -281,6 +281,27 @@ fn a_chain_of_structs_needs_no_stack_of_its_length() {
     }
 }
 
+/// A long cycle entered through structs outside it: a chain that ends as deep as layouts nest, one short of it, one
+/// past it and far past it. Each struct of the chain and of the cycle has no layout, and one that the cycle only follows
+/// has its own.
+#[test]
+fn a_cycle_entered_from_outside_needs_no_stack_of_its_length() {
+    for chain in [63, 64, 65, 200] {
+        let mut source = structs_nested(20_000, "T20000");
+        source.push_str("const Plain := struct { value: u64; };\n");
+        source.push_str("const S0 := struct { plain: Plain; held: T20000; again: T7; };\n");
+        for index in 1..=chain {
+            source.push_str(&format!("const S{index} := struct {{ held: S{}; }};\n", index - 1));
+        }
+        let database = database_of(&source);
+        let kind = |name: &str| database.type_layout(Type::named(&database, declared(&database, name))).kind.clone();
+        for name in [&format!("S{chain}"), "S1", "S0", "T20000", "T0", "T7", "T10000"] {
+            assert_eq!(kind(name), LayoutKind::Cyclic, "{name}, entered through a chain of {chain}");
+        }
+        assert_eq!(kind("Plain"), LayoutKind::Struct { offsets: vec![0] });
+    }
+}
+
 /// One token of joined pointer operators is as deep as its symbols, in an expression and in a type.
 #[test]
 fn joined_pointer_operators_count_against_the_nesting_limit() {

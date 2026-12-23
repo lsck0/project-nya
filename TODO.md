@@ -113,7 +113,8 @@ type. An operator without its operand is `N0015`, each joined `*` or `&` counts 
 visibility word before a field is `N0003` with the fix that deletes it. The `check` fuzz target holds that a body the
 checker gave up on has a diagnostic, and `[bench.check_literal]` counts a literal's of 4,000 fields, a row that gates
 nothing before the first `cargo xtask ci full` writes its count. Indexed elements, P1b, defaults of fields, P3, and
-`limits.of`, P1b, report their phase.
+`limits.of`, P1b, report their phase. Open from its reviews: an operator in a type but a prefix `*` or `&`, as `-u8` or
+`u8 & u8`, still ends the check as not supported, with no place.
 
 ## Next
 
