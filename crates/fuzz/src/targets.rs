@@ -24,6 +24,7 @@ use frontend::exact::Number;
 use frontend::interpret::{Object, Pointer, Value};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
+use frontend::precedence::FoldedChains;
 use frontend::query;
 use harness::crash::{NotSupported, not_supported};
 use harness::jobs::SimulatedExecutor;
@@ -593,6 +594,11 @@ fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
     }
 }
 
+/// Whether every operator chain of a declaration folded into a tree.
+fn chains_fold(folded: &FoldedChains) -> bool {
+    folded.chains.iter().all(|chain| chain.root.is_some())
+}
+
 /// The input as `CHECK_PATH` beside the files of the checkout's `std/` it reaches, loaded.
 pub(crate) fn input_load(bytes: &[u8]) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
@@ -671,10 +677,12 @@ pub fn check_reach_from(
     // after the file's check, which reports a later phase only when it meets the phase itself and not its echo.
     for placed in database.declarations_placed(file) {
         let declaration = placed.declaration;
-        let folds_chains = supported_run(|| !database.expression_fold(declaration).chains.is_empty());
-        if let Some(folds_chains) = folds_chains {
+        if let Some(folded) = supported_run(|| database.expression_fold(declaration)) {
             let name = database.declaration_key(declaration).name;
-            assert_eq!(placed.has_chains, folds_chains, "`{name}` is marked by whether it holds an operator chain");
+            let holds_chain = !folded.chains.is_empty();
+            assert_eq!(placed.has_chains, holds_chain, "`{name}` is marked by whether it holds an operator chain");
+            // The check of a body says nothing of a chain without a tree, so another report must stand for it.
+            assert!(chains_fold(&folded) || reported, "`{name}` holds a chain that does not fold and nothing says so");
         }
         if placed.is_bodiless
             && let Some(body) = supported_run(|| database.body_check(declaration))
@@ -709,11 +717,11 @@ pub fn check_reach_from(
             let is_defined =
                 signature.function().is_some_and(|function| function.implementation == Implementation::Body);
             // Nothing names a function within a `const _`, and a body in error says what of its constants is. A chain
-            // that does not fold is the file's error and none of the declaration's.
+            // that does not fold is the file's error and none of the declaration's; the marks above hold it reported.
             let is_due = is_defined
                 && signatures_sound
                 && diagnostics.is_empty()
-                && database.expression_fold(declaration).diagnostics.is_empty()
+                && chains_fold(&database.expression_fold(declaration))
                 && !waits
                 && declaration.owner(database).is_none()
                 && database.declaration_key(declaration).name != "_";

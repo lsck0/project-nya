@@ -377,6 +377,8 @@ const CHECK_INPUTS: &[&[u8]] = &[
     b"scope main;\nconst .{ meta } := scope \"std/meta\";\nconst GROUPS := meta.precedence_groups(.{});\n",
     // A chain that does not fold, and one in every place of a declaration that holds one, a body's function among them.
     b"scope main;\nconst f := fn(a: u32) -> u32 { return a*&a; };\n",
+    b"scope main;\nconst (_ <+> _) := fn(left: u32, right: u32) -> u32 { return left; };\nconst f := fn(a: u32) -> u32 { return a <+> a <+> a; };\n",
+    b"scope main;\n@precedence(.missing) const (_ <+> _) := fn(left: u32, right: u32) -> u32 { return left; };\nconst f := fn(a: u32) -> u32 { return a <+> a <+> a; };\n",
     b"scope main;\nconst f := fn(a: u32 = 1 + 2) -> u32 { return a; };\n",
     b"scope main;\nconst f := fn(a: u32)\nrequires a > 0\n{\n};\n",
     b"scope main;\nconst h: fn(a: u32 = 1 + 2) -> u32;\n",
