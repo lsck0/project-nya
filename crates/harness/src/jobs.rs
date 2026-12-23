@@ -1,13 +1,18 @@
-//! Every thread the compiler runs, COMPILER_SPEC, Parallelism: one `Executor` trait, `ThreadExecutor` on a persistent
-//! work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue; and
-//! `watched_run`, a watchdog over a run of calls on a thread of its own, which the fuzz mutator's hang check needs; and
-//! `detached_thread_start`, the thread that waits for a crash signal.
+//! Every thread the compiler runs, COMPILER_SPEC, Parallelism.
 //!
-//! A job carries the context of the thread that spawned it: its `JobContext`, the trace session and whether a
-//! `crash::catch` reports its panics, entered on the thread that runs the job, and every context of a hook
-//! `context_hook_set` registers, a `capture` called on the spawning thread at each spawn and an `install` called on the
-//! running thread just before the job runs, whose returned guard is dropped once the job has finished. Hooks run in
-//! registration order after the `JobContext` is entered, and their guards drop in reverse, before it is left.
+//! A run of jobs goes through these steps:
+//!
+//! 1. `Executor::run` starts a `Run` with its root job, and `map` does so with one job per item.
+//! 2. `Spawner::spawn` makes each further job a `Task`, which holds the context of the thread that spawned it.
+//! 3. A worker finds its next task, `Pool::task_find`, or `run_local` picks one when all jobs share one thread.
+//! 4. `Task::execute` runs the job under that context and catches its panic.
+//! 5. `Run::job_finish` counts the job as done, and the last one ends the run.
+//! 6. `Run::panic_resume` raises the first panic on the caller.
+//!
+//! `ThreadExecutor` runs on a persistent work-stealing pool, `SimulatedExecutor` on one thread with a seeded order.
+//!
+//! Two threads run no jobs: `watched_run` makes a run of calls on a thread of its own and ends it when one hangs, for
+//! the fuzz mutator, and `detached_thread_start` starts the thread that waits for a crash signal.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
@@ -23,7 +28,7 @@ use std::time::Duration;
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
-use crate::crash::{Caught, NotSupported, PanicRecord, panic_catch, payload_message};
+use crate::crash::{Caught, NotSupported, PanicRecord, panic_catch, panic_message_or_phase};
 use crate::sim::{Clock, Random, Seed, SimulatedClock};
 use crate::trace::SESSION_THREAD_LIMIT;
 
@@ -58,19 +63,22 @@ struct ContextHook {
 
 static CONTEXT_HOOKS: RwLock<Vec<ContextHook>> = RwLock::new(Vec::new());
 
-/// Adds a job context hook for the rest of the process; each kind of context registers once, at its setup.
+/// Adds a job context hook for the rest of the process; each kind of context registers once, at its setup. `capture` is
+/// called on the spawning thread at each spawn and `install` on the running thread just before the job runs; the guard
+/// it returns drops once the job has finished. Hooks run in the order they were added, after the `JobContext` is
+/// installed, and their guards drop in reverse, before it is removed.
 pub fn context_hook_set(capture: ContextCapture, install: ContextInstall) {
     CONTEXT_HOOKS.write().unwrap_or_else(PoisonError::into_inner).push(ContextHook { capture, install });
 }
 
-fn context_capture() -> Vec<Box<dyn Any + Send>> {
+fn hook_contexts_capture() -> Vec<Box<dyn Any + Send>> {
     let hooks = CONTEXT_HOOKS.read().unwrap_or_else(PoisonError::into_inner);
     hooks.iter().map(|hook| (hook.capture)()).collect()
 }
 
 /// Installs each captured context through its hook; the guards come back in reverse, so dropping them restores the
 /// thread in the reverse order of installing.
-fn context_install(contexts: Vec<Box<dyn Any + Send>>) -> Vec<Box<dyn Any>> {
+fn hook_contexts_install(contexts: Vec<Box<dyn Any + Send>>) -> Vec<Box<dyn Any>> {
     if contexts.is_empty() {
         return Vec::new();
     }
@@ -102,7 +110,7 @@ impl Run {
         })
     }
 
-    fn panic_record(&self, caught: Caught) {
+    fn panic_keep_first(&self, caught: Caught) {
         lock(&self.panic_first).get_or_insert(caught);
     }
 
@@ -146,21 +154,21 @@ struct Task {
 
 impl Task {
     fn new(job: Job, run: Arc<Run>) -> Self {
-        Self { job, job_context: JobContext::capture(), context: context_capture(), run }
+        Self { job, job_context: JobContext::capture(), context: hook_contexts_capture(), run }
     }
 
     /// Runs the job under its context, catching its panic into the run; true when it finished the run.
     fn execute(self, target: SpawnTarget) -> bool {
         let Task { job, job_context, context, run } = self;
         let job_context_guard = job_context.install();
-        let guard = context_install(context);
+        let hook_guards = hook_contexts_install(context);
         let spawner = Spawner { target, run: run.clone() };
         let result = panic_catch(|| job(&spawner));
         drop(spawner);
-        drop(guard);
+        drop(hook_guards);
         drop(job_context_guard);
         if let Err(caught) = result {
-            run.panic_record(caught);
+            run.panic_keep_first(caught);
         }
         run.job_finish()
     }
@@ -535,8 +543,8 @@ struct RunningCall {
     seen_ns: u64,
 }
 
-/// What a look of the watchdog found.
-enum Look {
+/// What the watchdog found at one look.
+enum WatchedRunState {
     Running,
     Done,
     Hung(WatchedHang),
@@ -558,7 +566,8 @@ struct Watchdog<'run> {
 }
 
 impl Watchdog<'_> {
-    fn look(&mut self) -> Look {
+    /// One look at the run: which call runs now, and whether it is past the limit.
+    fn running_call_check(&mut self) -> WatchedRunState {
         let now_ns = self.clock.now_ns();
         let done = self.shared.done.load(Ordering::Acquire);
         let started = self.shared.started.load(Ordering::Acquire);
@@ -569,12 +578,12 @@ impl Watchdog<'_> {
             self.since_ns = self.previous_look_ns;
         }
         if done {
-            return Look::Done;
+            return WatchedRunState::Done;
         }
         match self.running.filter(|call| call.index == finished) {
             Some(call) => {
-                if let Some(hang) = self.hang_claim(call, now_ns) {
-                    return Look::Hung(hang);
+                if let Some(hang) = self.hung_call_claim(call, now_ns) {
+                    return WatchedRunState::Hung(hang);
                 }
             }
             // At `end` every call has returned, and only the runner's own end is awaited.
@@ -584,11 +593,11 @@ impl Watchdog<'_> {
             None => {}
         }
         self.previous_look_ns = now_ns;
-        Look::Running
+        WatchedRunState::Running
     }
 
     /// Claims the call as hung once it ran past the limit, unless it returned in the meantime.
-    fn hang_claim(&self, call: RunningCall, now_ns: u64) -> Option<WatchedHang> {
+    fn hung_call_claim(&self, call: RunningCall, now_ns: u64) -> Option<WatchedHang> {
         let ns = now_ns.saturating_sub(call.seen_ns);
         if ns <= self.limit_ns {
             return None;
@@ -627,7 +636,7 @@ where
     let spawned_ns = clock.now_ns();
     let runner =
         std::thread::Builder::new().name("nya-watched".to_owned()).stack_size(WORKER_STACK_BYTES).spawn(move || {
-            watched_runner(work.as_ref(), &runner_shared, first, end);
+            watched_calls_run(work.as_ref(), &runner_shared, first, end);
             watching_thread.unpark();
         })?;
     let wait = WATCH_WAIT_MAX.min(Duration::from_nanos(limit_ns / WATCH_LOOKS_PER_LIMIT));
@@ -643,10 +652,10 @@ where
         slowest_ns: 0,
     };
     let hang = loop {
-        match watchdog.look() {
-            Look::Running => std::thread::park_timeout(wait),
-            Look::Done => break None,
-            Look::Hung(hang) => break Some(hang),
+        match watchdog.running_call_check() {
+            WatchedRunState::Running => std::thread::park_timeout(wait),
+            WatchedRunState::Done => break None,
+            WatchedRunState::Hung(hang) => break Some(hang),
         }
     };
     let slowest_ns = watchdog.slowest_ns;
@@ -667,7 +676,7 @@ pub fn detached_thread_start(name: &str, work: impl FnOnce() + Send + 'static) -
     std::thread::Builder::new().name(name.to_owned()).spawn(work).map(drop)
 }
 
-fn watched_runner<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: usize, end: usize) {
+fn watched_calls_run<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: usize, end: usize) {
     shared.started.store(true, Ordering::Release);
     for index in first..end {
         let result = catch_unwind(AssertUnwindSafe(|| work(index)));
@@ -683,7 +692,7 @@ fn watched_runner<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: u
             break;
         }
         if let Err(payload) = result {
-            panics.push(WatchedPanic { index, message: payload_message(payload.as_ref()) });
+            panics.push(WatchedPanic { index, message: panic_message_or_phase(payload.as_ref()) });
         }
     }
     shared.done.store(true, Ordering::Release);

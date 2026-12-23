@@ -1,8 +1,17 @@
-//! The crash funnel, COMPILER_SPEC, The crash funnel: one panic hook and a catch around every command and job lead
-//! here, and a report lands in `out/crash/compiler/<hash>.json` with the command, seed, query stack, input hashes and
-//! last 4096 events. A signal that stops a thread reaches `signal_report` from the thread that watches for it,
-//! `crates/nya_native`'s handler, and writes the same report. `not_supported` is the one allowed panic, reported as
-//! `not supported yet: P<n>`, exit 2, no report.
+//! The crash funnel, COMPILER_SPEC, The crash funnel: every panic of the compiler becomes one report in
+//! `out/crash/compiler/<hash>.json`.
+//!
+//! A panic goes through these steps:
+//!
+//! 1. The hook of `hook_install` keeps what it saw as a `PanicRecord`: message, place and every thread's open spans.
+//! 2. `panic_catch` stops the panic at its job and takes that record, and `Caught::resume` carries it to the caller.
+//! 3. `catch`, around every command, receives it at the end.
+//! 4. `report_json` puts the command, the seed, the files read and the last events beside it.
+//! 5. `report_write` writes the report through the platform's files.
+//!
+//! A signal that stops a thread has no panic: the thread that watches for it, `crates/nya_native`'s handler, calls
+//! `signal_report`, which writes the same report. `not_supported` is the one allowed panic: `catch` gives it back as
+//! `Crash::NotSupported`, exit 2, and no report is written.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -100,7 +109,7 @@ static HOOK: Once = Once::new();
 /// another thread than the one that crashed.
 static RUNNING: Mutex<Option<(CrashContext, JobContext)>> = Mutex::new(None);
 
-pub(crate) fn payload_message(payload: &(dyn Any + Send)) -> String {
+pub(crate) fn panic_message_or_phase(payload: &(dyn Any + Send)) -> String {
     match payload.downcast_ref::<NotSupported>() {
         Some(NotSupported(phase)) => format!("not supported yet: {phase}"),
         None => panic_message(payload).unwrap_or("a panic without a message").to_owned(),
@@ -114,7 +123,7 @@ pub fn hook_install() {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
             let record = PanicRecord {
-                message: payload_message(info.payload()),
+                message: panic_message_or_phase(info.payload()),
                 location: info.location().map(|location| location.to_string()),
                 stacks: trace::open_spans_snapshot(),
             };
@@ -162,7 +171,7 @@ pub(crate) fn panic_catch<Output>(work: impl FnOnce() -> Output) -> Result<Outpu
             Ok(record) => return Caught::Panic(*record),
             Err(payload) => payload,
         };
-        let message = payload_message(payload.as_ref());
+        let message = panic_message_or_phase(payload.as_ref());
         Caught::Panic(match seen {
             Some(record) if record.message == message => record,
             _ => PanicRecord { message, location: None, stacks: trace::open_spans_snapshot() },
@@ -253,9 +262,9 @@ mod tests {
 
     #[test]
     fn payload_message_reads_strings_and_phases() {
-        assert_eq!(payload_message(&NotSupported("P3")), "not supported yet: P3");
-        assert_eq!(payload_message(&"static text"), "static text");
-        assert_eq!(payload_message(&String::from("owned text")), "owned text");
-        assert_eq!(payload_message(&5u8), "a panic without a message");
+        assert_eq!(panic_message_or_phase(&NotSupported("P3")), "not supported yet: P3");
+        assert_eq!(panic_message_or_phase(&"static text"), "static text");
+        assert_eq!(panic_message_or_phase(&String::from("owned text")), "owned text");
+        assert_eq!(panic_message_or_phase(&5u8), "a panic without a message");
     }
 }
