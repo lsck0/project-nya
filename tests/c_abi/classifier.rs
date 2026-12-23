@@ -229,7 +229,8 @@ fn record_draw(random: &mut Random, target: &Target, case: &mut Case, name: &str
     record_add(case, name, kind, fields, end, align_bytes);
 }
 
-/// Adds a record of `fields` whose last byte lies before `end` and that is aligned to `align_bytes`, and C's declaration of it.
+/// Adds a record of `fields` whose last byte lies before `end` and that is aligned to `align_bytes`, and C's
+/// declaration of it.
 fn record_add(case: &mut Case, name: &str, kind: CTypeKind, fields: Vec<CField>, end: u64, align_bytes: u32) {
     let types = &case.signatures.types;
     let natural = |field: &CField| field.align_bytes.max(types[field.type_id as usize].align_bytes);

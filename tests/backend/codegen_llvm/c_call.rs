@@ -251,7 +251,7 @@ fn shapes_module() -> Module {
 #[test]
 fn c_values_fall_back_only_where_the_spec_says() {
     let platform = Platform::real();
-    let expected: [(&str, &[&str]); 2] = [
+    let expected: [(&str, &[&str]); 3] = [
         (
             "x86_64-unknown-linux-gnu",
             &[
@@ -281,10 +281,30 @@ fn c_values_fall_back_only_where_the_spec_says() {
                 "wrapper_words",
             ],
         ),
+        (
+            "wasm64-unknown-unknown",
+            &[
+                "argument_floats",
+                "argument_huge",
+                "argument_large",
+                "argument_mixed",
+                "argument_words",
+                "variadic",
+                "wrapper_floats",
+                "wrapper_huge",
+                "wrapper_large",
+                "wrapper_mixed",
+                "wrapper_words",
+            ],
+        ),
     ];
     for (triple, expected) in expected {
         let mut found = BTreeSet::new();
-        for (_, definition) in fastisel_fallbacks(&platform, triple, shapes_module()) {
+        for (remark, definition) in fastisel_fallbacks(&platform, triple, shapes_module()) {
+            if triple.starts_with("wasm64") && remark.contains("@llvm.memcpy") {
+                // Every copy of memory falls back there, one between nya's own aggregates too.
+                continue;
+            }
             let name = definition.split_once('@').and_then(|(_, rest)| rest.split('(').next());
             found.insert(name.unwrap_or_default().trim_start_matches("unit.").to_owned());
         }
@@ -315,4 +335,61 @@ fn a_call_unlike_the_modules_own_c_function_is_refused_on_wasm64() {
     target_object("wasm64-unknown-unknown", module(Class::U32)).expect("the call and the definition agree");
     let refused = target_object("wasm64-unknown-unknown", module(Class::U64)).expect_err("they differ");
     assert!(refused.to_string().contains("`exported`"), "{refused}");
+}
+
+/// `aarch64` aligns no vector over 16 bytes and nya an `f64x4` to 32. So what C passes by address is copied before nya
+/// reads it, and the slot nya gives C for a result is read as it lies, the one slot the frame counts.
+#[test]
+fn a_vector_c_aligns_less_is_copied_only_out_of_cs_memory() {
+    let vector = Type::vector(Class::F64, 4);
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.wrapped");
+    let mut wrapped = FunctionBuilder::new(symbol, &[vector], vector);
+    wrapped.c_symbol_set(symbols.add(SymbolKind::CFunction, b"wrapper"));
+    wrapped.return_value(Some(wrapped.parameter(0)));
+    let symbol = symbols.add(SymbolKind::Function, b"unit.caller");
+    let mut caller = FunctionBuilder::new(symbol, &[Type::class(Class::Pointer)], Type::VOID);
+    let give = caller.address(symbols.add(SymbolKind::CFunction, b"give"));
+    let value = caller.call_c(give, vector, &[]);
+    caller.store(vector, caller.parameter(0), value);
+    caller.return_value(None);
+    let functions = vec![wrapped.finish(), caller.finish()];
+    assert_eq!(functions[1].frame_bytes(), 32);
+    let module = Module { name: "unit".to_owned(), symbols, functions, entry: None };
+    let text = target_object("aarch64-unknown-linux-gnu", module).expect("it generates").text.expect("text was asked");
+    let definition = |name: &str| {
+        let start = text.find(&format!("@{name}(")).expect("the function is defined");
+        &text[start..start + text[start..].find("\n}").expect("the function ends")]
+    };
+    let wrapper = definition("wrapper");
+    // C's memory is `%0`, the result's, and `%1`, the argument's; the slots follow.
+    assert!(wrapper.contains("(ptr sret([32 x i8]) align 16 %0, ptr %1)"), "{wrapper}");
+    let accesses: Vec<&str> =
+        wrapper.lines().skip(1).filter(|line| line.contains(" %0,") || line.contains(" %1,")).collect();
+    assert_eq!(accesses.len(), 2, "one copy out of C's memory and one into it: {wrapper}");
+    for access in accesses {
+        assert!(access.contains("@llvm.memcpy") && !access.contains("align 32"), "{access}");
+    }
+    let caller = definition("unit.caller");
+    assert_eq!(caller.matches(" = alloca ").count(), 1, "{caller}");
+    assert!(!caller.contains("@llvm.memcpy"), "{caller}");
+}
+
+/// C lays a record that holds such a vector out otherwise, so it is an error, never a wrong read.
+#[test]
+fn a_record_of_a_vector_c_aligns_less_is_refused() {
+    let module = || {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.caller");
+        let mut caller = FunctionBuilder::new(symbol, &[Type::layout(0)], Type::VOID);
+        caller.layout_add(32, 32, &[(0, Type::vector(Class::F64, 4))]);
+        let take = caller.address(symbols.add(SymbolKind::CFunction, b"take"));
+        caller.call_c(take, Type::VOID, &[caller.parameter(0)]);
+        caller.return_value(None);
+        Module { name: "unit".to_owned(), symbols, functions: vec![caller.finish()], entry: None }
+    };
+    for triple in ["aarch64-unknown-linux-gnu", "aarch64-pc-windows-gnu"] {
+        let refused = target_object(triple, module()).expect_err("clang gives the record another alignment");
+        assert!(refused.to_string().contains("clang"), "{refused}");
+    }
 }

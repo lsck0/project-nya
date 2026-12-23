@@ -41,11 +41,15 @@ struct CallSite {
     signature: u32,
 }
 
+const _: () = assert!(size_of::<CallSite>() == 12);
+
 /// A nya function that C calls through a wrapper, by its place in the module, and its row of the signatures.
 struct Wrapper {
     function: u32,
     signature: u32,
 }
+
+const _: () = assert!(size_of::<Wrapper>() == 8);
 
 /// The classified signatures of one module, empty and clang not asked where nothing crosses to C.
 #[derive(Default)]
@@ -411,7 +415,7 @@ fn llvm_parameters_add(parameters: &mut Vec<CParameter>, calls: &CCalls, passing
     }
 }
 
-// ------------------------------------------------------------------------------------------------ what LLVM cannot compile
+// ------------------------------------------------------------------------------------------ what LLVM cannot compile
 
 /// LLVM 23.1.7 ends the process on a variadic call with an `f16` on `aarch64-windows`, in clang's own output too.
 fn variadic_half_check(triple: &str, prototypes: &[CPrototype]) -> Result<(), NativeError> {

@@ -1304,6 +1304,8 @@ same way, `c_values_fall_back_only_where_the_spec_says` holding the list:
   parameter.
 - On `aarch64` a struct passed as an array, `[2 x i64]` or `[2 x float]`; a result written to an address, `sret`; every
   variadic call; and in the wrapper an array parameter, a result in two registers and an `sret` parameter.
+- On `wasm64` a `byval` argument, every variadic call, and in the wrapper a `byval` parameter. `llvm.memcpy` falls back
+  there wherever it stands, also between nya's own aggregates.
 
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits, C's `main`
 included,
@@ -1359,11 +1361,11 @@ copies the aggregate to a slot of the caller's frame and passes that, but passes
 is the result of a `load`, `call` or `call_value` of the same block and no other operand of the function names it, so
 nothing else reads those bytes and a loop fills them again before it calls again. A `tail_call` writes each new
 aggregate over its own parameter's bytes, which lie in the frame of the last ordinary caller, and passes the address on.
-It copies each parameter it passes at another position to a temporary first, and only then writes. No nya call
-emits `byval`; a C call does where clang says so, R-303. So a `musttail` LLVM refuses is a compiler bug, reported
-through the crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are
-counted apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode,
-under ORC and in the interpreter.
+It copies each parameter it passes at another position to a temporary first, and only then writes. No nya call emits
+`byval`; a C call does where clang says so, R-303. So a `musttail` LLVM refuses is a compiler bug, reported through the
+crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted
+apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC
+and in the interpreter.
 
 LLVM is the only CPU backend through v1, with no gate for a second one; SPIR-V is the shader backend. The fallback if
 `benches/compile_cold` misses the 6 s gate of R-014 at P4 is decided now: TPDE's LLVM-IR backend compiles `debug` on

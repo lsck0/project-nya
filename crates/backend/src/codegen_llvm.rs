@@ -265,8 +265,8 @@ impl CodegenError {
 /// A function's LLVM parameters and result.
 type Signature = (Vec<ValueType>, Option<ValueType>);
 
-/// The LLVM signature a file module's calls give a function it does not define: the first one's in symbol order, and
-/// whether every other agrees.
+/// The LLVM signature a file module gives a function: its first call's in symbol order, or its definition's for a C
+/// function the module defines, and whether every call agrees.
 struct ImportSignature<Signature> {
     signature: Signature,
     agreed: bool,
@@ -969,8 +969,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     /// The address a relocation names: a string literal's global, its zero byte after its count, R-106, or a function,
     /// declared once by name with its definition's signature or, when the file module defines none, that of the
     /// module's first call of it. Each C call states its own type again, which is all native code reads, but
-    /// WebAssembly types the function itself, so there a function whose address no call of the module types, or two C
-    /// calls type apart, is refused.
+    /// WebAssembly types the function itself, so there a function whose address no call of the module types, or that a
+    /// C call types unlike another or unlike the module's own definition, is refused.
     fn symbol_address(&mut self, symbol: SymbolIndex) -> Result<Address, NativeError> {
         let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a relocation out of range"))?;
         let bytes = self.module.symbols.symbol_bytes(entry);
@@ -1010,7 +1010,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
     }
 
-    /// The signature the file module's calls give the function `name` it does not define, `None` for no call. On
+    /// The signature the file module gives the function `name`, `None` where it has no call and no C definition. On
     /// `wasm64`, where the object holds it, none and two that differ are errors.
     fn import_signature<Signature>(
         &self,
@@ -1020,7 +1020,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let signature = signatures.get(name);
         if self.architecture == Architecture::Wasm64 && !signature.is_some_and(|signature| signature.agreed) {
             let name = String::from_utf8_lossy(name);
-            let message = format!("the function `{name}` needs one signature from the module's calls on wasm64");
+            let message = format!("the function `{name}` needs one signature in all of the module on wasm64");
             return Err(NativeError { message });
         }
         Ok(signature.map(|signature| &signature.signature))

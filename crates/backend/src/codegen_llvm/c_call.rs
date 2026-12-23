@@ -4,16 +4,16 @@
 //! nya calls C, `call_c_write`:
 //!
 //! 1. `result_slot_add` makes the stack slot for a result that C writes to memory.
-//! 2. `argument_to_c` turns each nya argument into the LLVM values C takes for it.
+//! 2. `value_to_c` turns each nya argument into the LLVM values C takes for it.
 //! 3. `ModuleWriter::call_c` calls the C function.
-//! 4. `value_from_c` turns what C returned into the nya value.
+//! 4. `value_from_c` turns what C returned into the nya value, or `value_in_place` reads it from the slot of step 1.
 //!
 //! C calls nya, R-058: `c_wrapper_write` writes a C function around the nya function.
 //!
 //! 1. `nya_result_address` picks where the nya function writes a result it returns through memory.
 //! 2. `nya_arguments_read` turns the C parameters into nya arguments, each by `value_from_c`.
 //! 3. The wrapper calls the nya function.
-//! 4. `nya_result_return` or `nya_result_in_memory_return` gives the result to C.
+//! 4. `nya_result_return` or `nya_result_in_memory_return` gives the result to C, in LLVM values by `value_to_c`.
 
 use nya_native::c_abi::{Part, Passing, PassingKind};
 use nya_native::{NativeError, ValueId};
@@ -115,11 +115,11 @@ impl<'part> PartWriter<'part, '_, '_> {
         for (argument, passing) in call.arguments.iter().zip(signature.parameters) {
             let (value, nya_type) = body.operand(*argument)?;
             let parameter = CValue::new(function, nya_type, &signature, *passing);
-            self.argument_to_c(&parameter, value, &mut c_arguments)?;
+            self.value_to_c(&parameter, value, &mut c_arguments)?;
         }
         let returned = self.writer.call_c(callee, signature.prototype, &c_arguments)?;
         match result_slot {
-            Some(slot) => self.value_from_c(&result, &[slot]),
+            Some(slot) => self.value_in_place(&result, slot).map(Some),
             None => self.value_from_c(&result, &returned),
         }
     }
@@ -133,45 +133,45 @@ impl<'part> PartWriter<'part, '_, '_> {
         Ok(Some(slot.address))
     }
 
-    /// Appends the LLVM values that pass `value` to C to `c_arguments`: the value itself, the address of its bytes, or
+    /// Appends the LLVM values by which C takes or gets back `value` to `llvm_values`: the value itself, the address of its bytes, or
     /// one value for each part.
-    fn argument_to_c(
+    fn value_to_c(
         &mut self,
-        parameter: &CValue<'_>,
+        c_value: &CValue<'_>,
         value: ValueId,
-        c_arguments: &mut Vec<ValueId>,
+        llvm_values: &mut Vec<ValueId>,
     ) -> Result<(), NativeError> {
-        if parameter.passing.kind == PassingKind::Ignore {
+        if c_value.passing.kind == PassingKind::Ignore {
             return Ok(());
         }
-        if parameter.is_same_llvm_value() {
-            c_arguments.push(value);
+        if c_value.is_same_llvm_value() {
+            llvm_values.push(value);
             return Ok(());
         }
-        let memory = self.value_in_memory(parameter, value)?;
-        if parameter.is_passed_by_address() {
-            c_arguments.push(memory.address);
+        let memory = self.value_in_memory(c_value, value)?;
+        if c_value.is_passed_by_address() {
+            llvm_values.push(memory.address);
             return Ok(());
         }
-        for part in parameter.parts {
+        for part in c_value.parts {
             let part_address = self.writer.offset_address(memory.address, part.offset_bytes)?;
             let align = part_align(part, memory.align);
-            c_arguments.push(self.writer.load_array(part_type(part), part.count, part_address, align)?);
+            llvm_values.push(self.writer.load_array(part_type(part), part.count, part_address, align)?);
         }
         Ok(())
     }
 
     /// Memory C can read `value` from: the aggregate's own bytes, or a slot the value is written to.
-    fn value_in_memory(&mut self, parameter: &CValue<'_>, value: ValueId) -> Result<Memory, NativeError> {
-        let Some(layout) = parameter.function.layout(parameter.nya_type) else {
-            let slot = self.c_slot_add(parameter)?;
-            self.place_store(parameter.nya_type, value, slot.address, false)?;
+    fn value_in_memory(&mut self, c_value: &CValue<'_>, value: ValueId) -> Result<Memory, NativeError> {
+        let Some(layout) = c_value.function.layout(c_value.nya_type) else {
+            let slot = self.c_slot_add(c_value)?;
+            self.place_store(c_value.nya_type, value, slot.address, false)?;
             return Ok(slot);
         };
-        if parameter.is_readable_in_place(layout) {
+        if c_value.is_readable_in_place(layout) {
             return Ok(Memory { address: value, align: layout.align });
         }
-        let slot = self.c_slot_add(parameter)?;
+        let slot = self.c_slot_add(c_value)?;
         self.memory_copy(slot.address, value, layout.size, layout.align)?;
         Ok(slot)
     }
@@ -201,10 +201,15 @@ impl<'part> PartWriter<'part, '_, '_> {
         } else {
             self.parts_store(c_value, llvm_values)?
         };
+        self.value_in_place(c_value, address).map(Some)
+    }
+
+    /// The nya value whose bytes lie at `address`, aligned as nya aligns them.
+    fn value_in_place(&mut self, c_value: &CValue<'_>, address: ValueId) -> Result<ValueId, NativeError> {
         if c_value.is_aggregate() {
-            return Ok(Some(address));
+            return Ok(address);
         }
-        self.place_load(c_value.nya_type, address).map(Some)
+        self.place_load(c_value.nya_type, address)
     }
 
     /// `c_address`, or the address of a copy where C aligns the bytes less than nya's type.
@@ -315,13 +320,13 @@ impl<'part> PartWriter<'part, '_, '_> {
             }
             return self.writer.return_values(&[]);
         }
-        let value = if result.is_aggregate() { address } else { self.place_load(result.nya_type, address)? };
+        let value = self.value_in_place(result, address)?;
         self.c_result_return(result, value)
     }
 
     fn c_result_return(&mut self, result: &CValue<'_>, value: ValueId) -> Result<(), NativeError> {
         let mut llvm_values = Vec::new();
-        self.argument_to_c(result, value, &mut llvm_values)?;
+        self.value_to_c(result, value, &mut llvm_values)?;
         self.writer.return_values(&llvm_values)
     }
 }
