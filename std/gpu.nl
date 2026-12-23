@@ -2,9 +2,10 @@
 //!
 //! The marks are the compiler's own, R-092: `@gpu.position`, `@gpu.target(n)`, `@gpu.uniform(n)`, `@gpu.storage(n)`,
 //! `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.texture(n, .rgba16_float)`, `@gpu.workgroup(n)`, `@gpu.invocation`,
-//! `@gpu.layout(.std140)`, `@gpu.layout(.std430)`, and on a `u32` parameter of a vertex entry `@gpu.vertex_index` and
-//! `@gpu.instance_index`, both counted from the draw's `first_vertex` and `first_instance`. The marks are public names
-//! of this scope, which another module takes and hands on as it does the declarations below.
+//! `@gpu.local_invocation`, `@gpu.shared`, `@gpu.layout(.std140)`, `@gpu.layout(.std430)`, and on a `u32` parameter of
+//! a vertex entry `@gpu.vertex_index` and `@gpu.instance_index`, both counted from the draw's `first_vertex` and
+//! `first_instance`. The marks are public names of this scope, which another module takes and hands on as it does the
+//! declarations below.
 //!
 //! ```nya
 //! @shader(.fragment)
@@ -16,9 +17,10 @@
 //!
 //! Every function a shader calls runs on the CPU too, R-095, so a shader is tested as any other function is.
 //!
-//! What a shader cannot do yet: there are no atomics, no barriers, no memory a workgroup shares and no invocation id
-//! within a workgroup. A plain `counts[place] += 1` from many invocations compiles and loses counts, since two of them
-//! read the same value: let each invocation write elements of its own.
+//! A plain `counts[place] += 1` from many invocations compiles and loses counts, since two of them read the same value:
+//! `atomic_add` counts them all. In a compute entry `@gpu.local_invocation cell: u32x3` is the invocation's place in
+//! its workgroup, and `@gpu.shared cells: *mut u32[64]` memory that one workgroup shares, whose contents are undefined
+//! until it writes them.
 scope gpu;
 
 const convert := scope "std/convert";
@@ -273,6 +275,101 @@ pub const DISCARDED: String = "the pixel is discarded";
 @intrinsic("gpu.ddy") const shader_ddy: fn(value: $V) -> V;
 @intrinsic("gpu.fwidth") const shader_fwidth: fn(value: $V) -> V;
 @intrinsic("gpu.discard", .{ effect = true }) const shader_discard: fn() -> noreturn;
+
+// COUNTING TOGETHER
+
+/// Adds as one step among all invocations and returns what `target` held before, as each of these does. It wraps.
+/// `target` lies in a read-write storage buffer or in shared memory. Compute entries only; on the CPU, where one
+/// invocation runs alone, the plain step.
+pub const atomic_add := fn(target: *mut $T, value: T) -> T
+requires is_atomic(T)
+{
+    if meta.in_shader() {
+        return shader_atomic_add(target, value);
+    } else {
+        return replaced(target, *target +% value);
+    }
+};
+
+pub const atomic_max := fn(target: *mut $T, value: T) -> T
+requires is_atomic(T)
+{
+    if meta.in_shader() {
+        return shader_atomic_max(target, value);
+    } else {
+        return replaced(target, math.max(*target, value));
+    }
+};
+
+pub const atomic_min := fn(target: *mut $T, value: T) -> T
+requires is_atomic(T)
+{
+    if meta.in_shader() {
+        return shader_atomic_min(target, value);
+    } else {
+        return replaced(target, math.min(*target, value));
+    }
+};
+
+pub const atomic_exchange := fn(target: *mut $T, value: T) -> T
+requires is_atomic(T)
+{
+    return if meta.in_shader() { shader_atomic_exchange(target, value) } else { replaced(target, value) };
+};
+
+/// Stores `value` exactly where what it returns equals `expected`. An entry that reaches it has no WGSL, whose own form
+/// may leave an equal value unchanged.
+pub const atomic_compare_exchange := fn(target: *mut $T, expected: T, value: T) -> T
+requires is_atomic(T)
+{
+    if meta.in_shader() {
+        return shader_atomic_compare_exchange(target, expected, value);
+    } else {
+        return replaced(target, if *target == expected { value } else { *target });
+    }
+};
+
+/// Waits until every invocation of the workgroup has reached it, and lets each see what the others wrote to shared
+/// memory. Undefined where only some of them reach it. Compute entries only; on the CPU a trap of kind `unreachable`,
+/// since one invocation runs alone there and no other could reach it.
+pub const workgroup_barrier := fn() {
+    if meta.in_shader() {
+        shader_workgroup_barrier();
+    } else {
+        meta.trap(.unreachable, ALONE_AT_BARRIER);
+    }
+};
+
+/// The same for what they wrote to storage buffers.
+pub const storage_barrier := fn() {
+    if meta.in_shader() {
+        shader_storage_barrier();
+    } else {
+        meta.trap(.unreachable, ALONE_AT_BARRIER);
+    }
+};
+
+const ALONE_AT_BARRIER: String = "a barrier on the CPU, where one invocation runs alone";
+
+const is_atomic := fn(T: type) -> b8 {
+    return T == u32 or T == s32;
+};
+
+const replaced := fn(target: *mut $T, value: T) -> T {
+    let before := *target;
+    *target = value;
+    return before;
+};
+
+@intrinsic("gpu.atomic_add", .{ effect = true }) const shader_atomic_add: fn(target: *mut $T, value: T) -> T;
+@intrinsic("gpu.atomic_max", .{ effect = true }) const shader_atomic_max: fn(target: *mut $T, value: T) -> T;
+@intrinsic("gpu.atomic_min", .{ effect = true }) const shader_atomic_min: fn(target: *mut $T, value: T) -> T;
+@intrinsic("gpu.atomic_exchange", .{ effect = true })
+const shader_atomic_exchange: fn(target: *mut $T, value: T) -> T;
+@intrinsic("gpu.atomic_compare_exchange", .{ effect = true })
+const shader_atomic_compare_exchange: fn(target: *mut $T, expected: T, value: T) -> T;
+@intrinsic("gpu.workgroup_barrier", .{ effect = true }) const shader_workgroup_barrier: fn();
+@intrinsic("gpu.storage_barrier", .{ effect = true }) const shader_storage_barrier: fn();
 
 // ENTRIES, READ WHILE COMPILING
 
