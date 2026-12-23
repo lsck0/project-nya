@@ -218,11 +218,13 @@ impl Tokens {
 
     /// The token's bytes in the source, `Eof`'s empty.
     pub fn range(&self, index: TokenIndex) -> Range<u32> {
-        let position = index.0 as usize;
-        let last = self.starts.last().copied().unwrap_or(0);
-        let start = self.starts.get(position).copied().unwrap_or(last);
-        let end = self.starts.get(position + 1).copied().unwrap_or(start);
-        start..end
+        match self.starts.get(index.0 as usize..) {
+            Some(&[start, end, ..]) => start..end,
+            _ => {
+                let end = self.starts.last().copied().unwrap_or(0);
+                end..end
+            }
+        }
     }
 
     pub fn text<'source>(&self, index: TokenIndex, source: &'source [u8]) -> &'source [u8] {
@@ -406,30 +408,28 @@ fn number_end(source: &[u8], position: usize, previous: &[TokenKind]) -> usize {
     if member {
         return run_end(source, position, |byte| byte.is_ascii_digit());
     }
-    let hexadecimal = source[position] == b'0' && matches!(source.get(position + 1), Some(b'x' | b'X'));
+    let hexadecimal = || source[position] == b'0' && matches!(source.get(position + 1), Some(b'x' | b'X'));
     let mut has_dot = false;
     let mut end = position + 1;
-    while let Some(&byte) = source.get(end) {
-        let joins = match byte {
-            _ if is_identifier_continue(byte) => true,
-            b'.' => {
-                !has_dot
-                    && (source.get(end + 1).is_some_and(u8::is_ascii_digit)
-                        || hexadecimal && hexadecimal_fraction(source, end + 1))
+    loop {
+        end = run_end(source, end, |byte| byte.is_ascii_digit() || is_identifier_continue(byte));
+        let joins = match source.get(end) {
+            Some(b'.') if !has_dot => {
+                has_dot = true;
+                source.get(end + 1).is_some_and(u8::is_ascii_digit)
+                    || hexadecimal() && hexadecimal_fraction(source, end + 1)
             }
-            b'+' | b'-' => {
-                let exponent: &[u8] = if hexadecimal { b"pP" } else { b"eE" };
+            Some(b'+' | b'-') => {
+                let exponent: &[u8] = if hexadecimal() { b"pP" } else { b"eE" };
                 exponent.contains(&source[end - 1])
             }
             _ => false,
         };
         if !joins {
-            break;
+            return end;
         }
-        has_dot |= byte == b'.';
         end += 1;
     }
-    end
 }
 
 /// Whether hexadecimal digits from `position` end in the binary exponent `p` or `P`, a hexadecimal float's fraction.
@@ -474,14 +474,11 @@ pub fn number_radix(text: &[u8]) -> (u32, usize) {
 /// `0b` integer, a decimal float with a fraction, an exponent or both, or a hexadecimal float with its binary
 /// exponent, `_` only between two digits. The parser reports it, and the checker and the formatter read it.
 pub fn number_fault(text: &[u8]) -> Option<NumberFault> {
-    let digits_plain = text.first().is_some_and(|&first| first != b'0' || text.len() == 1);
-    if digits_plain && text.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
     let (radix, prefix) = number_radix(text);
-    let zero_leads = text.first() == Some(&b'0')
-        && text[1..].iter().find(|&&byte| byte != b'_').is_some_and(|byte| byte.is_ascii_digit());
-    if radix == 10 && zero_leads {
+    if radix == 10
+        && text.first() == Some(&b'0')
+        && text[1..].iter().find(|&&byte| byte != b'_').is_some_and(|byte| byte.is_ascii_digit())
+    {
         return Some(NumberFault::LeadingZero);
     }
     let parts = || -> Result<(), NumberFault> {
@@ -507,13 +504,37 @@ pub fn number_fault(text: &[u8]) -> Option<NumberFault> {
     parts().err()
 }
 
+/// Whether a number token is a decimal or `0x` integer, judged in one pass over its bytes: literals `number_fault` takes
+/// too, which decides every other token.
+#[inline]
+fn is_integer(text: &[u8]) -> bool {
+    let (hexadecimal, digits) = match text {
+        [b'0', b'x' | b'X', digits @ ..] => (true, digits),
+        _ => (false, text),
+    };
+    let mut after_digit = false;
+    for &byte in digits {
+        let digit = byte.is_ascii_digit() || hexadecimal && byte.is_ascii_hexdigit();
+        if !digit && !(after_digit && byte == b'_') {
+            return false;
+        }
+        after_digit = digit;
+    }
+    after_digit && (hexadecimal || digits.len() == 1 || digits[0] != b'0')
+}
+
 /// The end of the run of digits and `_` from `start`, which holds a digit and each `_` between two of them.
 fn digits_end(text: &[u8], start: usize, radix: u32) -> Result<usize, NumberFault> {
-    let digit = |index: usize| text.get(index).is_some_and(|&byte| char::from(byte).is_digit(radix));
+    let digit = |byte: &u8| {
+        if radix == 16 { byte.is_ascii_hexdigit() } else { u32::from(byte.wrapping_sub(b'0')) < radix }
+    };
     let mut end = start;
-    while end < text.len() {
-        let separator = text[end] == b'_' && end > start && digit(end - 1) && digit(end + 1);
-        if !digit(end) && !separator {
+    loop {
+        while text.get(end).is_some_and(digit) {
+            end += 1;
+        }
+        let separator = end > start && text.get(end) == Some(&b'_') && text.get(end + 1).is_some_and(digit);
+        if !separator {
             break;
         }
         end += 1;
@@ -1956,9 +1977,24 @@ impl Parser<'_> {
         }
     }
 
-    /// A number where an operand starts, with a `.` beside no digit taken in, `.5`, `5.` or `0755.`, R-262: a `Number`
-    /// leaf, or one `Error` leaf over its tokens where such a `.` stands.
+    /// A number where an operand starts, R-262: a `Number` leaf, checked unless it is a plain integer.
+    #[inline]
     fn number(&mut self) -> u32 {
+        if self.kind_at(1) == TokenKind::Dot {
+            return self.number_beside_dot();
+        }
+        let first = self.token(0);
+        let range = self.tree.tokens.range(TokenIndex(first));
+        let node = self.leaf(NodeKind::Number);
+        if !self.source.get(range.start as usize..range.end as usize).is_some_and(is_integer) {
+            self.number_check(first, NumberPlace::Operand { dot_leads: false, dot_trails: false });
+        }
+        node
+    }
+
+    /// A number with a `.` before or after it, taken in where it stands beside no digit, `.5`, `5.` or `0755.`, R-262: a
+    /// `Number` leaf, or one `Error` leaf over its tokens where such a `.` stands.
+    fn number_beside_dot(&mut self) -> u32 {
         let first = self.token(0);
         let dot_leads = self.eat(TokenKind::Dot);
         let digits = self.advance();
@@ -1985,28 +2021,39 @@ impl Parser<'_> {
 
     /// Whether the token at `offset` is a `.` touching the number before it that opens no suffix: what opens one, a
     /// field, a conversion or a literal, touches its `.`, so in `x > 5. and y` the `.` is the number's.
+    #[inline]
     fn dot_without_digit_at(&self, offset: usize) -> bool {
+        if self.kind_at(offset) != TokenKind::Dot {
+            return false;
+        }
         let next = self.kind_at(offset + 1);
         let suffix =
             matches!(next, TokenKind::BraceOpen | TokenKind::ParenOpen | TokenKind::Identifier | TokenKind::Number)
                 || next.is_keyword();
-        self.kind_at(offset) == TokenKind::Dot && self.adjacent(offset) && !(suffix && self.adjacent(offset + 1))
+        self.adjacent(offset) && !(suffix && self.adjacent(offset + 1))
     }
 
-    /// Reports the number from the token `first` to the last one consumed when it is no literal of R-262, once, at its
-    /// first wrong byte or at the `.` that misses a digit, with its fix. The number is judged with that digit, a `0`,
-    /// in place, so an edit always writes a literal or a conversion of one.
+    /// Reports the number from the token `first` to the last one consumed when it is no literal of R-262.
     fn number_check(&mut self, first: u32, place: NumberPlace) {
         let start = self.tree.tokens.range(TokenIndex(first)).start;
         let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
+        let text = self.source.get(start as usize..end as usize).unwrap_or_default();
+        let dotted = matches!(place, NumberPlace::Operand { dot_leads, dot_trails } if dot_leads || dot_trails);
+        if dotted || number_fault(text).is_some() {
+            self.number_refuse(start, end, place);
+        }
+    }
+
+    /// Reports the malformed number from the byte `start` to `end`, once, at its first wrong byte or at the `.` that
+    /// misses a digit, with its fix. The number is judged with that digit, a `0`, in place, so an edit always writes a
+    /// literal or a conversion of one.
+    #[cold]
+    fn number_refuse(&mut self, start: u32, end: u32, place: NumberPlace) {
         let text = self.source.get(start as usize..end as usize).unwrap_or_default();
         let (dot_leads, dot_trails) = match place {
             NumberPlace::Operand { dot_leads, dot_trails } => (dot_leads, dot_trails),
             NumberPlace::Member => (false, false),
         };
-        if !dot_leads && !dot_trails && number_fault(text).is_none() {
-            return;
-        }
         let zero = |missing: bool| if missing { "0" } else { "" };
         let text = format!("{}{}{}", zero(dot_leads), String::from_utf8_lossy(text), zero(dot_trails));
         let span = |start: u32, end: u32| Span::new(self.file, start, end);
@@ -2130,7 +2177,14 @@ impl Parser<'_> {
     /// The error node of a reserved word standing as a declared name, after `$` or `mut` too, reported once and passed
     /// over so what follows it still parses, R-122; 0 where none stands. `let true := f() else` matches the value
     /// `true`, R-276, and names nothing.
+    #[inline]
     fn reserved_name(&mut self, what: &str) -> u32 {
+        let opens = self.peek();
+        if opens == TokenKind::Dollar || opens.is_keyword() { self.reserved_name_refuse(what) } else { 0 }
+    }
+
+    /// `reserved_name` where a reserved word, `$` or `mut` stands.
+    fn reserved_name_refuse(&mut self, what: &str) -> u32 {
         let modifier = match self.peek() {
             TokenKind::Dollar => Some(NodeKind::CompileTime),
             TokenKind::Mut => Some(NodeKind::Mut),
@@ -2160,8 +2214,8 @@ impl Parser<'_> {
     fn semicolon_expect(&mut self) {
         // A `;` the statement ends in already went to the recovery from an error in it, which is the one to report,
         // R-142; a second `;` behind it would mend nothing.
-        let recovered = self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Semicolon;
-        if recovered || self.eat(TokenKind::Semicolon) {
+        let found = self.eat(TokenKind::Semicolon);
+        if found || self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Semicolon {
             return;
         }
         let goes_on = self.line_goes_on();
@@ -2722,7 +2776,7 @@ impl Parser<'_> {
             let name = if self.peek() == TokenKind::Identifier {
                 self.leaf(NodeKind::Identifier)
             } else {
-                self.expected("a new name after `as`");
+                self.name_expected("a new name after `as`");
                 0
             };
             let rename = self.node(NodeKind::Rename, first, [node, name]);
@@ -3456,7 +3510,7 @@ impl Parser<'_> {
                 let items = parser.literal_items();
                 parser.node(NodeKind::Literal, first, [0, items])
             }),
-            TokenKind::Dot if self.kind_at(1) == TokenKind::Number && self.adjacent(1) => self.number(),
+            TokenKind::Dot if self.kind_at(1) == TokenKind::Number && self.adjacent(1) => self.number_beside_dot(),
             TokenKind::Dot => {
                 self.advance();
                 if self.peek() == TokenKind::Identifier || self.peek().is_keyword() {
@@ -4988,7 +5042,7 @@ mod tests {
     #[test]
     fn a_token_that_opens_no_statement_gets_no_semicolon() {
         for (body, wrong) in [("let x := 1 limit;", "limit"), ("return 3 limit;", "limit"), ("let x := 1 if;", "if")] {
-            let source = format!("scope main;\n{body}\nstop();\n");
+            let source = body_source(&format!("{body}\nstop();"));
             let at = source.find(wrong).unwrap_or_default();
             assert_eq!(one_fix(&source), (Code::UnexpectedToken, at, vec![], source.clone()), "{body}");
         }
@@ -4998,9 +5052,11 @@ mod tests {
     fn a_reserved_word_opening_a_statement_as_a_name_is_one_error_at_it() {
         for word in ["limit", "else", "in", "case", "and", "requires"] {
             for rest in [";", " := 3;", ": u32 = 3;", " = 3;"] {
-                let source = format!("scope main;\n{word}{rest}\nstop();\n");
-                assert_eq!(one_fix(&source), (Code::UnexpectedToken, 12, vec![], source.clone()));
-                let (statements, _) = statements(&format!("{word}{rest}\nstop();\n"));
+                let body = format!("{word}{rest}\nstop();");
+                let source = body_source(&body);
+                let at = source.find(&body).expect("the body");
+                assert_eq!(one_fix(&source), (Code::UnexpectedToken, at, vec![], source.clone()));
+                let (statements, _) = statements(&body);
                 assert_eq!(statements.len(), 2, "the word's line and the next statement: {statements:?}");
             }
         }
@@ -5065,6 +5121,23 @@ mod tests {
         }
         let applicabilities = diagnostic.edits.iter().map(|edit| edit.applicability).collect();
         (diagnostic.code, diagnostic.labels[0].span.start as usize, applicabilities, fixed)
+    }
+
+    #[test]
+    fn is_integer_takes_only_what_number_fault_takes() {
+        const BYTES: &[u8] = b"019_xXafFe.";
+        let mut integers = 0;
+        for length in 1..=5 {
+            for index in 0..BYTES.len().pow(length) {
+                let text: Vec<u8> =
+                    (0..length).map(|place| BYTES[index / BYTES.len().pow(place) % BYTES.len()]).collect();
+                if is_integer(&text) {
+                    integers += 1;
+                    assert_eq!(number_fault(&text), None, "{}", String::from_utf8_lossy(&text));
+                }
+            }
+        }
+        assert!(integers > 100, "{integers}");
     }
 
     #[test]
@@ -5188,19 +5261,25 @@ mod tests {
             ("switch 5. { }", "switch 5.0 { }"),
             ("switch x { case 5. { } }", "switch x { case 5.0 { } }"),
         ] {
-            let source = |statement: &str| format!("scope main;\n{statement}\n");
+            let source = body_source;
             let dot = source(wrong).find("5.").unwrap_or_default() + 1;
             let expected = (Code::LiteralInvalid, dot, vec![certain], source(fixed));
             assert_eq!(one_fix(&source(wrong)), expected, "{wrong}");
             assert_eq!(codes_of(&source(fixed)), [], "the fix of {wrong} parses");
         }
-        let broken = parse(b"scope main;\nlet a := 5.\nf();\n", FileId(0), "main").diagnostics;
-        let found: Vec<(Code, u32)> = broken.iter().map(|error| (error.code, error.labels[0].span.start)).collect();
-        assert_eq!(found, [(Code::LiteralInvalid, 22), (Code::UnexpectedToken, 23)], "the `5.` and the missing `;`");
+        let broken = body_source("let a := 5.\nf();");
+        let dot = broken.find("5.").expect("the number") as u32 + 1;
+        let found: Vec<(Code, u32)> = parse(broken.as_bytes(), FileId(0), "main")
+            .diagnostics
+            .iter()
+            .map(|error| (error.code, error.labels[0].span.start))
+            .collect();
+        let expected = [(Code::LiteralInvalid, dot), (Code::UnexpectedToken, dot + 1)];
+        assert_eq!(found, expected, "the `5.` and the missing `;`");
         for body in ["let a := 5. y;", "let a := f(5. y);", "let a := 5. u8.(3);"] {
-            assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [Code::LiteralInvalid], "{body}");
+            assert_eq!(codes_of(&body_source(body)), [Code::LiteralInvalid], "{body}");
         }
-        for source in ["scope main;\nlet a := 5.", "scope main;\n{ let a := 5. }\n"] {
+        for source in ["scope main;\nlet a := 5.", "scope main;\nconst f := fn() { let a := 5. };\n"] {
             assert_eq!(
                 codes_of(source),
                 [Code::LiteralInvalid, Code::UnexpectedToken],
@@ -5279,7 +5358,7 @@ mod tests {
         }
         for body in ["let x := if;", "f(while);", "return tail;", "let true := f() else { return; };"] {
             let expected = usize::from(!body.contains("else"));
-            assert_eq!(codes_of(&format!("scope main;\n{body}\n")).len(), expected, "{body}");
+            assert_eq!(codes_of(&body_source(body)).len(), expected, "{body}");
         }
     }
 
