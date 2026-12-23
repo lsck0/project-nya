@@ -88563,6 +88563,55 @@ command: nya test main.nl
 exit: 0
 ```
 
+### A log record carries fields
+
+The fields stand behind the message, each under its name.
+
+<!-- case: s28_log_fields_follow_the_message | requires: R-265, R-102, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const log := scope "std/log";
+
+const main := fn() {
+    let path := "a.txt";
+    let code: u32 = 5;
+    log.warn("the read failed", .{ path, code });
+};
+```
+```expected
+exit: 0
+stdout:
+stderr:
+~ .*the read failed path=a[.]txt code=5.*
+diagnostics:
+```
+
+### A log record with too many fields
+
+A record takes at most 16 fields, so the seventeenth is an error at the call.
+
+<!-- case: s28_log_too_many_fields_error | requires: R-265 | phase: P7 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const log := scope "std/log";
+
+const main := fn() {
+    log.info(
+        "many",
+        .{ a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8, i = 9, j = 0, k = 1, l = 2, m = 3, n = 4, o = 5, p = 6, q = 7 },
+    );
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:6:5
+```
+
 ## Proofs, dropped
 
 ### A literal inside the predicate checks clean

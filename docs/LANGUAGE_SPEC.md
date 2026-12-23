@@ -2548,20 +2548,20 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       a pattern it binds the field `x`, R-212, `.{ width, height }`, and `nya format` writes that short form wherever
       name and field agree. Where no type is expected, a `.{ ... }` is an error whose fix writes `T.{ ... }`, never an
       anonymous struct that converts later, except as the argument of a `$T` parameter, which a function reads through
-      reflection, `io.print_fields("label", .{ small, rounded })` and `log.info(.{ ... })`: there it makes an anonymous
-      struct, the same structural type as a `struct { ... }` written in place, R-213, so two such literals with the same
-      field names in the same order and of the same types are one type, their fields carrying no default, mark, tag or
-      `///` line, and every `log.info(.{ ... })` of one form shares one instance of its callee, and it never converts to
-      a nominal type. A positional `.{ 1, 2 }` where no type is expected is an error that offers the tuple `(1, 2)`.
-      `.name` is an enum value whose enum comes from where it stands the same way. `T.{ ... }` is the same literal with
-      `T` as its expected type, as C's `(T){ ... }`, built by `T`'s hook, R-280, under the same clause checks, R-240. It
-      is written only where no type is expected: a receiver, `Velocity.{ 1, 1, 1 }.weight()`, an operand, or a generic
-      argument. Where one is, `nya format` writes `.{ ... }`, so a `let` states its type, `let v: Velocity = .{ 3, 4, 0
-      };`, and `let v := Velocity.{ 3, 4, 0 };` and a redundant `T.{ ... }` are rewritten to that form; `T.(x)` is the
-      conversion operator of R-044. A `.{ ... }` where a distinct type is expected builds through its base's hook and
-      converts as an untyped literal does, R-033, R-044, its clause checked while compiling, R-154, when its elements
-      are untyped literals or constants; one holding a run time value converts only where R-044 lets a run time value
-      in.
+      reflection, `io.print_fields("label", .{ small, rounded })` and the fields of `log.info("saved", .{ ... })`: there
+      it makes an anonymous struct, the same structural type as a `struct { ... }` written in place, R-213, so two such
+      literals with the same field names in the same order and of the same types are one type, their fields carrying no
+      default, mark, tag or `///` line, and every `log.info("saved", .{ ... })` of one form shares one instance of its
+      callee, and it never converts to a nominal type. A positional `.{ 1, 2 }` where no type is expected is an error
+      that offers the tuple `(1, 2)`. `.name` is an enum value whose enum comes from where it stands the same way. `T.{
+      ... }` is the same literal with `T` as its expected type, as C's `(T){ ... }`, built by `T`'s hook, R-280, under
+      the same clause checks, R-240. It is written only where no type is expected: a receiver, `Velocity.{ 1, 1, 1
+      }.weight()`, an operand, or a generic argument. Where one is, `nya format` writes `.{ ... }`, so a `let` states
+      its type, `let v: Velocity = .{ 3, 4, 0 };`, and `let v := Velocity.{ 3, 4, 0 };` and a redundant `T.{ ... }` are
+      rewritten to that form; `T.(x)` is the conversion operator of R-044. A `.{ ... }` where a distinct type is
+      expected builds through its base's hook and converts as an untyped literal does, R-033, R-044, its clause checked
+      while compiling, R-154, when its elements are untyped literals or constants; one holding a run time value converts
+      only where R-044 lets a run time value in.
 - [ ] **R-118** Positional `.{ a, b }` builds only arrays, slices, vectors and a type whose `(.{ _ })` hook takes a
       list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. A struct
       literal may take the fields it does not name from another value of its type, `.{ volume = 0.0, ..options }`:
@@ -6470,26 +6470,30 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
 ```
 
 - [ ] **R-265** A library, `std/log`, not the language: `log.trace`, `log.debug`, `log.info`, `log.warn` and `log.error`
-      take a message, an f-string, R-209, R-281, `log.info(f"todo {id} is still open")`, and the call site, R-063. They
-      go to `context.logger`, R-200. They are macros, R-255, so a record the level drops never builds its message or
-      evaluates its holes. `log.count(name, n)`, `log.gauge(name, value)` and `log.histogram(name, value)` are metrics
-      named by compile time strings, `count` taking a `u64` and `gauge` and `histogram` any integer or float scalar;
-      what they add up to stands in `context.live`, R-432. An exporter wraps `context.logger` as an effect table wrapper
-      does, R-224: text, JSON lines, or OTLP over `context.network`. The default level is `info`, and the default
-      exporter writes every record the level passes, `info` too, as text to standard error, through `context.output`,
-      which carries both streams, R-130. Standard output belongs to the program's own output, so a log line never stands
-      in what the next program of a pipe reads. A program chooses another sink by putting another exporter into
-      `context.defaults.logger`, for every thread it starts from then on, and into `context.logger` for the thread that
-      does so, R-200, text or JSON lines to standard output or a file among them, and one that takes `cli.Diagnostics`
-      sets the level from its command line, R-178. The level is state of the logger `context.logger` points to and no
-      field of the context: `log.level_set(level)` stores it there, so it holds from then on, on every thread; an
-      exporter that wraps a logger holds no level of its own and passes both the set and the read to the one it wraps. A
-      logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that keep it share it. A test
-      reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the capture
-      being the `logger` of the test's own `context.defaults`, R-200, which its own `context.logger` is too, so what its
-      threads log is among them. The last 64 records of each thread stay in a ring the crash report prints, R-208. The
-      program's control socket is the hot reload agent's owner-only, token-checked link, R-353, and `std/log` serves its
-      records there; the list of R-432 is read there through the console's commands.
+      take a message, an f-string, R-209, R-281, `log.info(f"todo {id} is still open")`, then the record's fields, a
+      struct literal, `log.warn("the read failed", .{ path, code })`, and the call site, R-063. A message that says the
+      same each time, with what differs in its fields, can be searched and counted: the text exporter writes each behind
+      the message as ` name=value`, in R-209's form, and JSON lines and OTLP keep its type. A record takes at most
+      `log.FIELDS_MAX`, 16, more being an error at the call, and a value tagged `#secret`, R-208, reads `<redacted>`.
+      They go to `context.logger`, R-200. They are macros, R-255, so a record the level drops never builds its message
+      or evaluates its holes or its fields. `log.count(name, n)`, `log.gauge(name, value)` and `log.histogram(name,
+      value)` are metrics named by compile time strings, `count` taking a `u64` and `gauge` and `histogram` any integer
+      or float scalar; what they add up to stands in `context.live`, R-432. An exporter wraps `context.logger` as an
+      effect table wrapper does, R-224: text, JSON lines, or OTLP over `context.network`. The default level is `info`,
+      and the default exporter writes every record the level passes, `info` too, as text to standard error, through
+      `context.output`, which carries both streams, R-130. Standard output belongs to the program's own output, so a log
+      line never stands in what the next program of a pipe reads. A program chooses another sink by putting another
+      exporter into `context.defaults.logger`, for every thread it starts from then on, and into `context.logger` for
+      the thread that does so, R-200, text or JSON lines to standard output or a file among them, and one that takes
+      `cli.Diagnostics` sets the level from its command line, R-178. The level is state of the logger `context.logger`
+      points to and no field of the context: `log.level_set(level)` stores it there, so it holds from then on, on every
+      thread; an exporter that wraps a logger holds no level of its own and passes both the set and the read to the one
+      it wraps. A logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that keep it share
+      it. A test reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the
+      capture being the `logger` of the test's own `context.defaults`, R-200, which its own `context.logger` is too, so
+      what its threads log is among them. The last 64 records of each thread stay in a ring the crash report prints,
+      R-208. The program's control socket is the hot reload agent's owner-only, token-checked link, R-353, and `std/log`
+      serves its records there; the list of R-432 is read there through the console's commands.
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,

@@ -7240,3 +7240,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   time." R-209, P5 as before. Taken with it by the agent, under the principles of R-209: any unsigned integer type for
   it and for the width, so a negative one never has to be given a meaning. New golden case:
   `s13_format_precision_from_a_hole`.
+- 2026-12-23, fields in a log record, decided by the designer: "Log messages carry searchable fields: `log.warn("the
+  read failed", .{ path, code })`." R-265, R-102, P7 as before. Taken with it by the agent, under the principles of
+  R-265 and R-208: the fields stand between the message and the site; a dropped record evaluates none; 16 at most, so
+  that a record has a fixed size; text writes ` name=value` and JSON keeps the types; and a secret stays one. New golden
+  cases: `s28_log_fields_follow_the_message`, `s28_log_too_many_fields_error`.
