@@ -199,14 +199,17 @@ impl<'checker> BodyChecker<'checker> {
         if value_node.is_some() {
             nodes.pop();
         }
+        let mut statements: Vec<Statement> = Vec::with_capacity(nodes.len());
+        let mut last = None;
+        for node in nodes {
+            if let Some(statement) = self.statement_check(node) {
+                statements.push(statement);
+                last = Some((node, statement));
+            }
+        }
         // A call says itself whether it may have been of a function that never returns, by `path_ended`.
-        let last = nodes.last().and_then(|&last| self.view.slot(last, 0));
-        let ends_in_call = last.is_some_and(|last| self.view.kind(last) == NodeKind::Call);
-        let statements: Vec<Statement> =
-            nodes.into_iter().filter_map(|statement| self.statement_check(statement)).collect();
-        let reported = matches!(statements.last(),
-            Some(&Statement::Expression(last))
-                if value_node.is_none() && !ends_in_call && self.type_of(last).is_error());
+        let reported = matches!(last, Some((node, Statement::Expression(expression)))
+            if value_node.is_none() && self.type_of(expression).is_error() && !self.is_call_statement(node));
         let value = value_node.map(|value| self.join_value(join, value));
         if let Wanted::Value(expected) = wanted
             && value.is_none()
@@ -229,6 +232,15 @@ impl<'checker> BodyChecker<'checker> {
         self.body.statements.extend(statements);
         self.body.blocks.push(Block { statements: [start, self.body.statements.len() as u32], value });
         (self.body.blocks.len() - 1) as u32
+    }
+
+    /// Whether a statement is a call alone, in parentheses or not.
+    fn is_call_statement(&self, statement: NodeIndex) -> bool {
+        let mut expression = self.view.slot(statement, 0);
+        while let Some(paren) = expression.filter(|&node| self.view.kind(node) == NodeKind::Paren) {
+            expression = self.view.slot(paren, 0);
+        }
+        expression.is_some_and(|node| self.view.kind(node) == NodeKind::Call)
     }
 
     /// `block_statements` of a block no path enters, whose end is then none into `join`.

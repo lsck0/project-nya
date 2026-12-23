@@ -1237,6 +1237,28 @@ fn a_comparison_of_strings_waits_for_its_phase() {
     assert_eq!(check_alone(sum), expected(&[("N0015", 4)]), "no operator joins two strings, R-112");
 }
 
+/// P6 induces `==` over a struct and a union, R-237, and no order.
+#[test]
+fn an_equality_of_structs_and_unions_waits_for_its_phase() {
+    let program = |declaration: &str, parameter: &str, operator: &str| {
+        format!(
+            "scope main;\n\nconst f := fn(a: {parameter}, b: Point) -> b8 {{\n    return a {operator} b;\n}};\n\n\
+             const Point := {declaration};\n"
+        )
+    };
+    for declaration in ["struct { x: u32; }", "union { near: u32; far; }"] {
+        for (parameter, operator) in [("Point", "=="), ("Point", "!="), ("*Point", "==")] {
+            let source = program(declaration, parameter, operator);
+            let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+            assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "{source}");
+        }
+        for operator in ["<", "+"] {
+            let source = program(declaration, "Point", operator);
+            assert_eq!(check_alone(&source), expected(&[("N0015", 4)]), "{source}");
+        }
+    }
+}
+
 const NESTED_SCOPE: &str = "scope main;
 
 const outer := fn(count: u32) -> u32 {
@@ -17215,6 +17237,11 @@ fn a_failed_call_ends_the_path_only_when_it_may_not_return() {
         let mut both = expected(&[(code, 3), ("N0016", 3)]);
         both.sort();
         assert_eq!(found, both, "{call:?} returns, so the missing `return` is a mistake of its own");
+    }
+    let gives_up = expected(&[("N0008", 3), ("N0016", 3)]);
+    for call in ["(die(gone))", "die(gone); const X := 1"] {
+        assert_eq!(program(&gives, call), gives_up, "{call:?} returns too");
+        assert_eq!(program(die, call), expected(&[("N0008", 3)]), "{call:?} never returns");
     }
     for call in ["u32(1)", "LIMIT(1)"] {
         let found = program("const LIMIT := 2;\nconst g := 1 +;", call);

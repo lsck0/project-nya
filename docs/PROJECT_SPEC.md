@@ -7576,7 +7576,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   unsigned count widens; a signed one is an error, since a negative count of back edges means nothing. A `switch`
   over an integer needs its `case _` even after an arm whose name takes every value, as R-046 says. A pattern refused
   silences the coverage of its `switch` alone, and a block that ends in an expression a diagnostic reported is not
-  judged for a value or a `return`, since that expression may be the one that never returns. A variant whose payload has no value needs no arm and an arm for one is
+  judged for a value or a `return`, since that expression may be the one that never returns; a failed call says itself
+  whether it may be, so a call of a function that returns is judged. A variant whose payload has no value needs no arm and an arm for one is
   unreachable, R-060, R-215, and a type is without a value when it is a union no variant of which can be built or a
   struct holding such a type by value. Patterns inside a payload's pattern, ranges and those of strings, structs, floats
   and pointers report P6, with R-212. Rejected: widening the arms to a common type (the place would not say which
@@ -7705,9 +7706,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   it and a missing `;` at a line's end, whose fix inserts it, lose nothing, so they skip nothing. A form of a later
   phase, in a signature or a body, is refused only once no file has an error, yet before the missing entry, `N0021`, and
   a frame too large, `N0026`, which are asked of a program that checked whole; the part that holds the form gives no
-  error, its declaration is missing from a `check` or `names` dump, and `nya fix` refuses it where `nya check` does. A
-  comparison of two `String`s is such a form, R-110's, no unknown operator. A failed call of a function that returns
-  leaves the path open, so a missing `return` after it is an error of its own.
+  error, its declaration is missing from a `check` or `names` dump, and `nya fix` over one file refuses it where
+  `nya check` does; over several it fixes the named one alone, as that command's entry says. A comparison of two
+  `String`s, R-110, and `==` or `!=` over two values of one struct or union, R-237, are such forms, no unknown
+  operators. A failed call of a function that returns leaves the path open, so a missing `return` after it is an error
+  of its own.
   A lookup that finds nothing is silent only for a name a pattern over a value binds, until P6 binds it, or a statement
   in error could have declared, `_` for an operator, for any name of a file that did not read or holds a declaration
   whose own name is missing: each name spelled by a statement whose error stands outside a body, and by one whose error

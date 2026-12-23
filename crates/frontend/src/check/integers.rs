@@ -518,7 +518,6 @@ impl BodyChecker<'_> {
             (found, _) = self.operators_find(symbol, left_type, right_type);
         }
         let span = self.view.token_span(operator);
-        let string = queries::language_items(self.db).string.map(|string| Type::named(self.db, string));
         match (found.first, found.count) {
             (Some(entry), 1) => {
                 self.seen.uses(span, Target::Declaration(entry.declaration));
@@ -534,14 +533,8 @@ impl BodyChecker<'_> {
             {
                 harness::not_supported("P3")
             }
-            // `String` attaches its comparisons with R-110, P3's.
-            (None, _)
-                if matches!(symbol, "==" | "!=" | "<" | "<=" | ">" | ">=")
-                    && string.is_some_and(|string| {
-                        self.operand_pairs(left_type, right_type).contains(&(string, string))
-                    }) =>
-            {
-                harness::not_supported("P3")
+            (None, _) if let Some(phase) = self.comparison_phase(symbol, left_type, right_type) => {
+                harness::not_supported(phase)
             }
             // R-031's operand join takes the wider of two integer types when one widens into the other, P2's.
             (None, _)
@@ -564,6 +557,24 @@ impl BodyChecker<'_> {
                 self.error_expression()
             }
         }
+    }
+
+    /// The phase that brings a comparison of two values of one declared type, `None` for a mistake: `String` attaches all
+    /// six in P3, R-110, and P6 induces `==` and `!=` over a struct and a union part by part, R-237.
+    fn comparison_phase(&self, symbol: &str, left: Type, right: Type) -> Option<&'static str> {
+        let is_equality = matches!(symbol, "==" | "!=");
+        if !is_equality && !matches!(symbol, "<" | "<=" | ">" | ">=") {
+            return None;
+        }
+        let string = queries::language_items(self.db).string;
+        let same = self.operand_pairs(left, right).into_iter().filter(|(left, right)| left == right);
+        same.filter_map(|(written, _)| written.as_named(self.db)).find_map(|declaration| {
+            if string == Some(declaration) {
+                return Some("P3");
+            }
+            let kind = &queries::declaration_signature(self.db, declaration).kind;
+            (is_equality && matches!(kind, SignatureKind::Struct(_) | SignatureKind::Union(_))).then_some("P6")
+        })
     }
 
     /// What an operand of a pointer type may also stand as, R-283: its pointee, and `*T` for a `*mut T`.
