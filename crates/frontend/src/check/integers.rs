@@ -347,9 +347,8 @@ impl BodyChecker<'_> {
     /// several operators wait for P1b's precedence pass. Prefix operators bind tighter than every binary one.
     pub(super) fn chain_check(&mut self, children: &[NodeIndex]) -> u32 {
         let view = &self.view;
-        if let Some(&assignment) = children.iter().find(|&&child| self.assigns(child)) {
-            let message = "an assignment is a statement and gives no value, R-116".to_owned();
-            self.error(Code::ChainInvalid, message, view.token_span(assignment), "inside an expression");
+        // An assignment inside an expression is the parser's error, R-116.
+        if children.iter().any(|&child| self.assigns(child)) {
             return self.error_expression();
         }
         let operators: Vec<NodeIndex> = children.iter().copied().filter(|&child| view.is_infix(child)).collect();

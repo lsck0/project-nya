@@ -86,7 +86,8 @@ impl BodyChecker<'_> {
             harness::not_supported("P2");
         }
         let (target, value) = (&children[..at], &children[at + 1..]);
-        let place = self.place_check(target);
+        let written = self.run_check(target, None);
+        let place = self.place_named(written, target);
         let writable = place.is_some_and(|place| self.place_writable(place, self.run_span(target)));
         let place_type = place.map_or(Type::ERROR, |place| self.body.place_types[place as usize]);
         let value = self.run_check(value, Some(place_type));
@@ -112,10 +113,9 @@ impl BodyChecker<'_> {
         self.body.places[place as usize]
     }
 
-    /// The place neighbouring nodes of a chain name, R-113: a local, a pointee, a field of either, or a constant's
+    /// The place `checked`, written as neighbouring nodes of a chain, names, R-113: a local, a pointee, a field of either, or a constant's
     /// bytes. `None` after the error of what is none of them.
-    fn place_check(&mut self, nodes: &[NodeIndex]) -> Option<u32> {
-        let checked = self.run_check(nodes, None);
+    fn place_named(&mut self, checked: u32, nodes: &[NodeIndex]) -> Option<u32> {
         let written = self.type_of(checked);
         if written.is_error() {
             return None;
@@ -163,51 +163,66 @@ impl BodyChecker<'_> {
     /// declares, R-192.
     pub(super) fn prefix_check(&mut self, nodes: &[NodeIndex]) -> u32 {
         let [operator, operand @ ..] = nodes else { return self.error_expression() };
-        match self.view.token_text(*operator) {
-            "&" => self.address_check(operand),
-            "*" => self.pointee_check(*operator, operand),
-            _ => harness::not_supported("P1a"),
+        let symbol = self.view.token_text(*operator);
+        if symbol.bytes().any(|byte| !matches!(byte, b'&' | b'*')) {
+            harness::not_supported("P1a");
+        }
+        self.pointer_operator_check(symbol, *operator, operand)
+    }
+
+    /// The operators `symbol` spells before `operand`, the outermost first: neighbouring symbols are one token.
+    fn pointer_operator_check(&mut self, symbol: &str, operator: NodeIndex, operand: &[NodeIndex]) -> u32 {
+        let (outer, inner) = symbol.split_at(1);
+        if outer == "*" && inner.starts_with('*') {
+            let message = "an expression reads through one pointer; bind the inner one to a `let`, R-113".to_owned();
+            self.error(Code::PlaceInvalid, message, self.view.token_span(operator), "a second level");
+            return self.error_expression();
+        }
+        let marked = match operand {
+            [node] if inner.is_empty() && outer == "&" && self.view.kind(*node) == NodeKind::Mut => {
+                self.view.slot(*node, 0)
+            }
+            _ => None,
+        };
+        let named = marked.map_or(operand.to_vec(), |place| vec![place]);
+        let checked = if inner.is_empty() {
+            self.run_check(&named, None)
+        } else {
+            self.pointer_operator_check(inner, operator, operand)
+        };
+        if outer == "&" {
+            self.address_of(checked, &named, marked.is_some())
+        } else {
+            self.pointee_of(checked, operator)
         }
     }
 
-    fn address_check(&mut self, operand: &[NodeIndex]) -> u32 {
-        let marked = match operand {
-            [node] if self.view.kind(*node) == NodeKind::Mut => self.view.slot(*node, 0),
-            _ => None,
-        };
-        let named = marked.map_or(operand.to_vec(), |inner| vec![inner]);
-        let Some(place) = self.place_check(&named) else { return self.error_expression() };
-        if marked.is_some() && !self.place_writable(place, self.run_span(&named)) {
+    /// The pointer to the place `checked`, written as `nodes`, names.
+    fn address_of(&mut self, checked: u32, nodes: &[NodeIndex], mutable: bool) -> u32 {
+        let Some(place) = self.place_named(checked, nodes) else { return self.error_expression() };
+        if mutable && !self.place_writable(place, self.run_span(nodes)) {
             return self.error_expression();
         }
         if let Place::Local(local) = self.place_root(place) {
             self.body.locals[local as usize].addressed = true;
         }
-        let pointer = self.body.place_types[place as usize].pointer_to(self.db, marked.is_some());
+        let pointer = self.body.place_types[place as usize].pointer_to(self.db, mutable);
         self.push(Expression::Address(place), pointer)
     }
 
-    fn pointee_check(&mut self, operator: NodeIndex, operand: &[NodeIndex]) -> u32 {
-        let span = self.view.token_span(operator);
-        if let [next, _, ..] = operand
-            && self.view.token_text(*next) == "*"
-        {
-            let message = "an expression reads through one pointer; bind the inner one to a `let`, R-113".to_owned();
-            self.error(Code::PlaceInvalid, message, span, "a second level");
-            return self.error_expression();
-        }
-        let pointer = self.run_check(operand, None);
-        let written = self.type_of(pointer);
+    /// The value the pointer `checked` points to.
+    fn pointee_of(&mut self, checked: u32, operator: NodeIndex) -> u32 {
+        let written = self.type_of(checked);
         match written.pointee(self.db) {
             Some((pointee, _)) => {
-                let place = self.place_push(Place::Pointee(pointer), pointee);
+                let place = self.place_push(Place::Pointee(checked), pointee);
                 self.push(Expression::Read(place), pointee)
             }
             None if written.is_error() => self.error_expression(),
             None => {
                 let message =
                     format!("prefix `*` reads what a pointer points to, and `{}` is none", self.name(written));
-                self.error(Code::OperatorUnknown, message, span, "of no pointer");
+                self.error(Code::OperatorUnknown, message, self.view.token_span(operator), "of no pointer");
                 self.error_expression()
             }
         }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use frontend::database::{Database, SourceText};
-use frontend::diagnostic::{Diagnostic, FileId};
+use frontend::diagnostic::{Code, Diagnostic, FileId};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
@@ -1071,6 +1071,66 @@ fn in_range(scalar: Scalar, negative: bool, magnitude: u128) -> bool {
         (true, true) => magnitude <= 1u128 << (bits - 1),
         (true, false) => magnitude < 1u128 << (bits - 1),
     }
+}
+
+/// A field at any depth under a local, a parameter or a pointer is written, and pointed to by `&mut`, exactly when `mut`
+/// marks what it is reached through last, R-047, R-113: a write a `mut` allows checks clean, any other is one `N0029`.
+#[test]
+fn check_places_are_written_through_mut_alone() {
+    const DEPTH_MAX: u64 = 5;
+    let test = SeededTest::new("properties", "check_places_are_written_through_mut_alone", 500);
+    let (std_paths, std_texts) = std_texts();
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let depth = 1 + random.below(DEPTH_MAX);
+        let mut writable = false;
+        let mut types = "const Level0 := struct {\n    value: u32;\n};\n".to_owned();
+        let mut path = ".value".to_owned();
+        let mut decided = false;
+        // The innermost pointer a path crosses alone decides, so the levels are drawn from the innermost out.
+        for level in 1..=depth {
+            let form = ["", "*", "*mut "][random.below(3) as usize];
+            types.push_str(&format!(
+                "const Level{level} := struct {{\n    before: u8;\n    next: {form}Level{};\n}};\n",
+                level - 1
+            ));
+            path.insert_str(0, ".next");
+            if !form.is_empty() && !decided {
+                writable = form == "*mut ";
+                decided = true;
+            }
+        }
+        let root = ["value: ", "value: *", "value: *mut "][random.below(3) as usize];
+        if !decided {
+            writable = root == "value: *mut ";
+        }
+        let local = random.below(2) == 1;
+        let (binding, name) = if local { ("    let mut held := value;\n", "held") } else { ("", "value") };
+        if !decided && root == "value: " {
+            writable = local;
+        }
+        let write = if random.below(2) == 1 {
+            format!("{name}{path} = 1;")
+        } else {
+            format!("let writer := &mut {name}{path};")
+        };
+        let source =
+            format!("scope main;\n\n{types}\nconst f := fn({root}Level{depth}) {{\n{binding}    {write}\n}};\n");
+        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let mut database = Database::new(layout, 1);
+        let mut paths = std_paths.clone();
+        let mut texts = std_texts.clone();
+        paths.push(PathBuf::from("/project/main.nl"));
+        texts.push(SourceText::read(source.clone().into_bytes()));
+        database.apply_edit(&paths, texts);
+        let main = database.file(std::path::Path::new("/project/main.nl")).ok_or("main is held")?;
+        let codes: Vec<Code> = database.file_check_diagnostics(main).iter().map(|diagnostic| diagnostic.code).collect();
+        let expected: &[Code] = if writable { &[] } else { &[Code::PlaceInvalid] };
+        if codes != expected {
+            return Err(format!("{source:?} gives {codes:?}, {expected:?} expected"));
+        }
+        Ok(())
+    });
 }
 
 /// An integer literal returned as an integer scalar checks clean exactly when it lies in the scalar's range, and is

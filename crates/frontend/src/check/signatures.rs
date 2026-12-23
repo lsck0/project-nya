@@ -296,7 +296,11 @@ impl SignatureReader<'_> {
             NodeKind::Chain => {
                 let children = view.children(node);
                 let [operator, operand] = children.as_slice() else { harness::not_supported("P1a") };
-                if view.kind(*operator) != NodeKind::Operator || view.token_text(*operator) != "*" {
+                // Neighbouring `*` are one token, `**T`.
+                let levels = view.token_text(*operator).len();
+                if view.kind(*operator) != NodeKind::Operator
+                    || view.token_text(*operator).bytes().any(|byte| byte != b'*')
+                {
                     harness::not_supported("P1a");
                 }
                 let (operand, mutable) = match view.kind(*operand) {
@@ -310,7 +314,7 @@ impl SignatureReader<'_> {
                 if pointee.is_error() {
                     return Type::ERROR;
                 }
-                pointee.pointer_to(self.db, mutable)
+                (1..levels).fold(pointee.pointer_to(self.db, mutable), |inner, _| inner.pointer_to(self.db, false))
             }
             NodeKind::Function => {
                 let function = self.function_read(node, Implementation::Missing);

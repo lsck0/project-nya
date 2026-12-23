@@ -110,7 +110,16 @@ fn a_place_is_written_and_pointed_to_through_mut_alone() {
         ("Point.{ x = 1, y = 2 }.x = 3;".to_owned(), &["N0029"]),
         ("let number: u32 = 3; let read := *number;".to_owned(), &["N0015"]),
         ("let number: u32 = 3; let outer := &number; let twice := &outer; let read := **twice;".to_owned(), &["N0029"]),
-        ("let mut number: u32 = 3; let value := (number = 4);".to_owned(), &["N0022"]),
+        ("let number: u32 = 3; let outer: **u32 = &number;".to_owned(), &["N0009"]),
+        (
+            "let number: u32 = 3; let inner := &number; let outer: **u32 = &inner; let read: u32 = *(*outer);"
+                .to_owned(),
+            &[],
+        ),
+        ("let number: u32 = 3; let read: u32 = *&number;".to_owned(), &[]),
+        ("let number: u32 = 3; let twice := &&number;".to_owned(), &["N0029"]),
+        ("let mut number: u32 = 3; let value := (number = 4);".to_owned(), &["N0003"]),
+        ("let mut number: u32 = 3; number = number = 4;".to_owned(), &["N0003"]),
     ] {
         let expected: Vec<(String, u64)> = codes.iter().map(|code| ((*code).to_owned(), 15)).collect();
         assert_eq!(statement_codes(&statement), expected, "{statement}");
