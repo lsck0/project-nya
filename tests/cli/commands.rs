@@ -18,6 +18,8 @@ use harness::sim::{
 
 const SOURCE_PATH: &str = "/project/main.nl";
 const SOURCE: &[u8] = b"scope main;\n";
+const HEADER_PATH: &str = "/project/limits.h";
+const HEADER: &[u8] = b"#define LIMIT 4\n";
 const CRASH_DIRECTORY: &str = "/project/out/crash/compiler";
 const EXIT_USAGE: u8 = 2;
 const EXIT_INTERNAL: u8 = 4;
@@ -59,11 +61,12 @@ const HELLO_SOURCE: &[u8] = include_bytes!("../../examples/hello/main.nl");
 /// Where the job crash test writes its projects, one per command and thread count.
 const CRASH_PROJECT_PATH: &str = "target/cli_crash";
 
-/// A simulated platform holding the one source file, with its console.
+/// A simulated platform holding the one source file and the one C header, with its console.
 fn platform_simulated() -> (Platform, Arc<SimulatedConsole>) {
     let console = Arc::new(SimulatedConsole::new());
     let platform = Platform { console: console.clone(), ..Platform::simulated(Seed(1), Faults::NONE) };
     platform.files.write(Path::new(SOURCE_PATH), SOURCE).expect("the simulated file system writes");
+    platform.files.write(Path::new(HEADER_PATH), HEADER).expect("the simulated file system writes");
     (platform, console)
 }
 
@@ -867,7 +870,7 @@ fn r336_every_command_writes_json_lines_ending_in_one_summary() {
         (&["format", "+check", &source_path], EXIT_SUCCESS),
         (&["version"], EXIT_SUCCESS),
     ];
-    let landed_simulated: &[&[&str]] = &[&["develop", "corpus", "-lines", "10", "-seed", "1"]];
+    let landed_simulated: &[&[&str]] = &[&["develop", "corpus", "-lines", "10", "-seed", "1"], &["bind", HEADER_PATH]];
     let checked: Vec<&str> = landed
         .iter()
         .map(|(words, _)| words[0])

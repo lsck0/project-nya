@@ -8069,3 +8069,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   C's name from the header would reach the other declaration, and the marked fields' names join those of their whole
   tree, so R-227 needs no exception. A builtin that clang declares by itself is no function of the library. Rejected: a
   new mark in the `.ni` for each of the four, syntax for structs that hardly any library passes by value.
+- 2026-12-23, the frozen gate `r336_every_command_writes_json_lines_ending_in_one_summary`, decided by the agent under
+  the principles of R-336: `nya bind` landed before its phase, so the test's list of landed commands gains `bind` of a
+  small header on the simulated platform, and `tests/cli/commands.rs` is rehashed. The test asks more than before: it
+  wants every command of the table checked, and `bind` now has to exit 0 with JSON lines that end in one summary.
+  Rejected: leaving `bind` with the commands that have not landed (it would pass there only on a header that is
+  missing, under a text that says it has not landed).
