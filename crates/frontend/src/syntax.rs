@@ -5040,6 +5040,15 @@ mod tests {
     }
 
     #[test]
+    fn a_reserved_word_as_a_pattern_new_name_is_one_error_at_it() {
+        let source = body_source("let .{ size as limit } := f();\nstop();");
+        let at = source.find("limit").expect("the word");
+        assert_eq!(one_fix(&source), (Code::UnexpectedToken, at, vec![], source.clone()));
+        let message = &parse(source.as_bytes(), FileId(0), "main").diagnostics[0].message;
+        assert_eq!(*message, "expected a new name after `as`, found the reserved word `limit`");
+    }
+
+    #[test]
     fn a_token_that_opens_no_statement_gets_no_semicolon() {
         for (body, wrong) in [("let x := 1 limit;", "limit"), ("return 3 limit;", "limit"), ("let x := 1 if;", "if")] {
             let source = body_source(&format!("{body}\nstop();"));
