@@ -114,6 +114,16 @@ pub struct Session {
     thread_bound: PhantomData<*const ()>,
 }
 
+/// What every thread recording into one session shares.
+struct SessionShared {
+    clock: Arc<dyn Clock>,
+    fault_probe: Option<String>,
+    log_level: Level,
+    rings: Mutex<Vec<RegisteredRing>>,
+    /// The xxh3 of each file's bytes at its last read, for the crash report.
+    inputs: Mutex<BTreeMap<PathBuf, u64>>,
+}
+
 pub fn session_begin(options: SessionOptions) -> Session {
     let shared = Arc::new(SessionShared {
         clock: options.clock,
@@ -335,16 +345,6 @@ type SharedRing = Arc<Mutex<ThreadRing>>;
 struct RegisteredRing {
     thread_id: ThreadId,
     ring: SharedRing,
-}
-
-/// What every thread recording into one session shares.
-struct SessionShared {
-    clock: Arc<dyn Clock>,
-    fault_probe: Option<String>,
-    log_level: Level,
-    rings: Mutex<Vec<RegisteredRing>>,
-    /// The xxh3 of each file's bytes at its last read, for the crash report.
-    inputs: Mutex<BTreeMap<PathBuf, u64>>,
 }
 
 impl SessionShared {
