@@ -433,7 +433,7 @@ impl Compiler<'_> {
         self.emit_plain(Opcode::Text, register, 0, index);
     }
 
-    fn temporary(&mut self) -> u32 {
+    fn temporary_register(&mut self) -> u32 {
         self.temporaries(1)
     }
 
@@ -487,7 +487,7 @@ impl Compiler<'_> {
         if address.offset == 0 {
             return address.pointer;
         }
-        let register = self.temporary();
+        let register = self.temporary_register();
         self.pointer(address, register);
         register
     }
@@ -552,7 +552,7 @@ impl Compiler<'_> {
             if self.body.locals[local as usize].addressed {
                 addressed = true;
                 let mark = self.next;
-                let storage = self.temporary();
+                let storage = self.temporary_register();
                 self.allocate(storage, self.size(shape));
                 let register = local_register(local);
                 match shape {
@@ -675,7 +675,7 @@ impl Compiler<'_> {
             (Location::Nothing, _) => self.evaluate(value, Destination::Nothing),
             (Location::Register(register), _) => self.evaluate(value, Destination::Register(register)),
             (Location::Memory(address), Shape::Aggregate(_)) => {
-                let built = self.temporary();
+                let built = self.temporary_register();
                 self.allocate(built, self.size(shape));
                 self.evaluate(value, Destination::Memory(Address { pointer: built, offset: 0 }));
                 let pointer = self.pointer_register(address);
@@ -776,7 +776,7 @@ impl Compiler<'_> {
                     Destination::Memory(to) => self.pointer_register(to),
                     // The bytes dropped are still read, so an access outside its storage is found.
                     _ => {
-                        let storage = self.temporary();
+                        let storage = self.temporary_register();
                         self.allocate(storage, self.size(shape));
                         storage
                     }
@@ -800,7 +800,7 @@ impl Compiler<'_> {
     fn register_for(&mut self, destination: Destination) -> u32 {
         match destination {
             Destination::Register(register) => register,
-            Destination::Nothing | Destination::Memory(_) => self.temporary(),
+            Destination::Nothing | Destination::Memory(_) => self.temporary_register(),
         }
     }
 
@@ -844,7 +844,7 @@ impl Compiler<'_> {
                 }
             }
             Place::Constant(integer) => {
-                let register = self.temporary();
+                let register = self.temporary_register();
                 let bytes = self.body.integers[integer as usize].to_le_bytes();
                 self.bytes(register, &bytes[..self.size(shape) as usize]);
                 Location::Memory(Address { pointer: register, offset: 0 })
@@ -856,7 +856,7 @@ impl Compiler<'_> {
                 }
                 Shape::Scalar(_) | Shape::Pointer => Location::Register(self.operand(value, guarded)),
                 shape @ Shape::Aggregate(_) => {
-                    let storage = self.temporary();
+                    let storage = self.temporary_register();
                     self.allocate(storage, self.size(shape));
                     let address = Address { pointer: storage, offset: 0 };
                     self.evaluate(value, Destination::Memory(address));
@@ -902,7 +902,7 @@ impl Compiler<'_> {
                 _ => {}
             }
         }
-        let register = self.temporary();
+        let register = self.temporary_register();
         let mark = self.next;
         self.evaluate(expression, Destination::Register(register));
         self.next = mark;
@@ -933,7 +933,7 @@ impl Compiler<'_> {
                 self.never_trap(self.input.shapes[expression as usize]);
             }
             Conversion::Pointee(shape) => {
-                let pointer = self.temporary();
+                let pointer = self.temporary_register();
                 self.produce(expression, Destination::Register(pointer));
                 self.load(shape, Location::Memory(Address { pointer, offset: 0 }), destination);
             }
@@ -987,7 +987,7 @@ impl Compiler<'_> {
                 let address = self.storage_for(shape, destination);
                 self.building += 1;
                 let (_, tag_shape) = self.part(shape, 0);
-                let tag = self.temporary();
+                let tag = self.temporary_register();
                 self.constant_write(u128::from(index), tag_shape, Destination::Register(tag));
                 self.store(tag_shape, tag, address);
                 if let Some(payload) = payload {
@@ -1026,7 +1026,7 @@ impl Compiler<'_> {
                     panic!("the first element is what a pointer points to");
                 };
                 let count = self.operand(index, false);
-                let bytes = self.temporary();
+                let bytes = self.temporary_register();
                 let stride = self.constant(u128::from(stride));
                 self.emit_plain(Opcode::Scale, bytes, count, stride);
                 self.emit_plain(Opcode::Step, register, from, bytes);
@@ -1062,7 +1062,7 @@ impl Compiler<'_> {
         if let Destination::Memory(address) = destination {
             return address;
         }
-        let storage = self.temporary();
+        let storage = self.temporary_register();
         self.allocate(storage, self.size(shape));
         Address { pointer: storage, offset: 0 }
     }
@@ -1085,7 +1085,7 @@ impl Compiler<'_> {
         }
         let address = self.storage_for(shape, destination);
         let ((start_offset, start_shape), (count_offset, count_shape)) = (self.part(shape, 0), self.part(shape, 1));
-        let register = self.temporary();
+        let register = self.temporary_register();
         self.bytes(register, &bytes);
         self.store(start_shape, register, Address { offset: address.offset + start_offset, ..address });
         let count = Destination::Memory(Address { offset: address.offset + count_offset, ..address });
@@ -1098,7 +1098,7 @@ impl Compiler<'_> {
             Location::Memory(address) => address,
             // A value no storage names is given some for as long as the statement runs.
             location => {
-                let storage = self.temporary();
+                let storage = self.temporary_register();
                 self.allocate(storage, self.size(shape));
                 let address = Address { pointer: storage, offset: 0 };
                 if let Location::Register(register) = location {
@@ -1131,7 +1131,7 @@ impl Compiler<'_> {
             }
             self.site_enter(first);
         }
-        let between = if chain.len() > 1 { self.temporary() } else { register };
+        let between = if chain.len() > 1 { self.temporary_register() } else { register };
         let mark = self.next;
         let innermost = chain.last().and_then(|&(_, right, _)| right);
         let mut left = self.operand(first, innermost.is_some_and(|right| self.contents[right as usize].statements));
@@ -1223,7 +1223,7 @@ impl Compiler<'_> {
             Target::Block => None,
         };
         let remaining = limit.map(|limit| {
-            let remaining = self.temporary();
+            let remaining = self.temporary_register();
             self.evaluate(limit, Destination::Register(remaining));
             remaining
         });
@@ -1328,7 +1328,7 @@ impl Compiler<'_> {
         let location = self.scrutinee_locate(expression, shape, guarded);
         let selector = match (location, shape) {
             (Location::Memory(address), Shape::Aggregate(_)) => {
-                let tag = self.temporary();
+                let tag = self.temporary_register();
                 let (offset, tag_shape) = self.part(shape, 0);
                 let at = Location::Memory(Address { offset: address.offset + offset, ..address });
                 self.load(tag_shape, at, Destination::Register(tag));
