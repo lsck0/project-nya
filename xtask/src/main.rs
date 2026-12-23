@@ -10,7 +10,8 @@
 //!   them; `--check` compares the frozen ones with the tests, `frozen_check`, and with the parent's,
 //!   `frozen_change_check`.
 //! - `bench_run` measures the rows of `benches/budgets.toml`: `benches_build`, `BenchRun::rows_time` for the wall
-//!   times, `BenchRun::rows_count` for the instructions, `BenchRun::row_judge` for each row against its budget.
+//!   times, `BenchRun::rows_count` for the instructions, `BenchRun::row_judge` for each row against its budget. Under
+//!   `--check` it writes the budgets that change, `budgets_text_set`.
 //! - `structure_run` holds every file to the layout: `test_mirror_check`, `disallowed_allow_check`,
 //!   `llvm_names_check`, `manifest_check`.
 
@@ -97,13 +98,22 @@ fn failures_report(failures: Failures) -> ExitCode {
 
 /// `commands` prints the name of every command, one a line.
 fn commands_run(arguments: &[String]) -> Result<(), Failures> {
-    if let Some(argument) = arguments.first() {
-        return Err(Failures::one("xtask", "commands", format!("unknown argument {argument}")));
-    }
+    arguments_end("commands", arguments)?;
     for command in COMMANDS {
         trace::line_print(command.name);
     }
     Ok(())
+}
+
+/// Fails the first argument a command has no use for.
+fn arguments_end(command: &str, rest: &[String]) -> Result<(), Failures> {
+    let Some(argument) = rest.first() else { return Ok(()) };
+    Err(Failures::one("xtask", command, format!("unknown argument {argument}")))
+}
+
+fn stdout_write(step: &str, text: &str) -> Result<(), Failures> {
+    std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes())
+        .map_err(|error| Failures::one(step, "stdout", error))
 }
 
 // ------------------------------------------------------------------------------------------------------------ failures
@@ -224,7 +234,6 @@ fn phase_index(phase: &str) -> Option<usize> {
 
 // ---------------------------------------------------------------------------------------------------------------- hash
 
-/// The files that freeze a gate test.
 const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, BUDGETS_PATH];
 
 /// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
@@ -235,10 +244,8 @@ fn hash_run(arguments: &[String]) -> Result<(), Failures> {
     match flag.as_str() {
         "--check" => {
             let (change, rest) = Change::from_arguments("hash", rest, Path::new("."))?;
-            match rest.first() {
-                None => hash_check(tests, &change),
-                Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
-            }
+            arguments_end("hash", &rest)?;
+            hash_check(tests, &change)
         }
         "--write" => hash_write(&tests),
         other => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
@@ -248,9 +255,7 @@ fn hash_run(arguments: &[String]) -> Result<(), Failures> {
 fn hashes_print(tests: &[ListedTest]) -> Result<(), Failures> {
     let mut sources = TestSources::default();
     for test in tests {
-        let line = format!("\"{}\" = \"{}\"\n", test.id, sources.hash(test)?);
-        std::io::Write::write_all(&mut std::io::stdout().lock(), line.as_bytes())
-            .map_err(|error| Failures::one("hash", "stdout", error))?;
+        stdout_write("hash", &format!("\"{}\" = \"{}\"\n", test.id, sources.hash(test)?))?;
     }
     Ok(())
 }
@@ -358,16 +363,10 @@ fn frozen_test_change(
     (hash_after != Some(hash_before)).then(|| "rehashed".to_owned())
 }
 
-/// A test file's text and its syntax.
-struct TestSource {
-    text: String,
-    file: syn::File,
-}
-
-/// The sources of the listed tests by path, each read and parsed once: the tests are a hundred times the files.
+/// The text and syntax of the listed tests' files by path, each parsed once: the tests are a hundred times the files.
 #[derive(Default)]
 struct TestSources {
-    by_path: BTreeMap<String, TestSource>,
+    by_path: BTreeMap<String, (String, syn::File)>,
 }
 
 impl TestSources {
@@ -375,21 +374,22 @@ impl TestSources {
         if !self.by_path.contains_key(&test.path) {
             let text = file_read(&test.path)?;
             let file = syn::parse_file(&text).map_err(|error| Failures::one("frozen", &test.id, error))?;
-            self.by_path.insert(test.path.clone(), TestSource { text, file });
+            self.by_path.insert(test.path.clone(), (text, file));
         }
-        test_hash(test, &self.by_path[&test.path])
+        let (text, file) = &self.by_path[&test.path];
+        test_hash(test, text, file)
     }
 }
 
-fn test_hash(test: &ListedTest, source: &TestSource) -> Result<String, Failures> {
-    let function = source.file.items.iter().find_map(|item| match item {
+fn test_hash(test: &ListedTest, text: &str, file: &syn::File) -> Result<String, Failures> {
+    let function = file.items.iter().find_map(|item| match item {
         syn::Item::Fn(function) if function.sig.ident == test.function => Some(function),
         _ => None,
     });
     let Some(function) = function else {
         return Err(Failures::one("frozen", &test.id, "the listed test function does not exist"));
     };
-    item_tokens_hash(&source.text, &source.file, function).map_err(|error| Failures::one("frozen", &test.id, error))
+    item_tokens_hash(text, file, function).map_err(|error| Failures::one("frozen", &test.id, error))
 }
 
 /// The xxh3-128 of a function item's tokens: its source text re-lexed, so comments and whitespace drop out and doc
@@ -534,8 +534,7 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
         }
     }
 
-    std::io::Write::write_all(&mut std::io::stdout().lock(), run.report.as_bytes())
-        .map_err(|error| Failures::one("bench", "stdout", error))?;
+    stdout_write("bench", &run.report)?;
     if !run.budgets_next.is_empty() {
         let text = run.budgets_next.iter().fold(budgets_text, |text, write| budgets_text_set(&text, write));
         fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("bench", BUDGETS_PATH, error))?;
@@ -701,7 +700,7 @@ impl<'a> BenchRun<'a> {
 
     /// Reports the row's count and, under `--check`, holds it and its speedup to their budgets.
     fn row_judge(&mut self, row: &TimedRow<'a>, counted: &Result<u64, String>) {
-        let TimedRow { table, name, entry, .. } = *row;
+        let name = row.name;
         let count = match counted {
             Ok(count) => *count,
             Err(reason) => {
@@ -712,19 +711,20 @@ impl<'a> BenchRun<'a> {
         if !self.check {
             return;
         }
-        if let Some(speedup) = entry.get(SPEEDUP_KEY) {
+        if let Some(speedup) = row.entry.get(SPEEDUP_KEY) {
             self.row_speedup_judge(row, speedup);
         }
-        let Some(budget) = row_budget(name, entry, &mut self.failures) else { return };
+        let Some(budget) = row_budget(name, row.entry, &mut self.failures) else { return };
         let Some(next) = budget_next(name, count, budget, &mut self.failures) else { return };
         if self.budgets_are_the_projects {
             self.report.push_str(&format!("ci: bench {name} budget {budget} set to {next}\n"));
-            self.budgets_next.push(BudgetWrite { table, row: name, key: "instructions", value: next.to_string() });
+            let value = next.to_string();
+            self.budgets_next.push(BudgetWrite { table: row.table, row: name, key: "instructions", value });
         }
     }
 
     fn row_speedup_judge(&mut self, row: &TimedRow<'a>, budget: &toml::Value) {
-        let TimedRow { table, name, .. } = *row;
+        let name = row.name;
         let clause = format!("bench {name} {SPEEDUP_KEY}");
         let runs = if self.budgets_are_the_projects {
             wall_time_clause_runs(&clause, &self.platform)
@@ -738,7 +738,8 @@ impl<'a> BenchRun<'a> {
         };
         let next = speedup_check(name, budget, runs, measure, &mut self.report, &mut self.failures);
         if let Some(next) = next {
-            self.budgets_next.push(BudgetWrite { table, row: name, key: SPEEDUP_KEY, value: format!("{next:.2}") });
+            let value = format!("{next:.2}");
+            self.budgets_next.push(BudgetWrite { table: row.table, row: name, key: SPEEDUP_KEY, value });
         }
     }
 }
@@ -905,9 +906,7 @@ const DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-
 /// outside the exempt files, a source or `Cargo.toml` naming an LLVM crate outside `crates/nya_native`, and a
 /// dependency of any `Cargo.toml` without an exact `=` version.
 fn structure_run(arguments: &[String]) -> Result<(), Failures> {
-    if let Some(argument) = arguments.first() {
-        return Err(Failures::one("xtask", "structure", format!("unknown argument {argument}")));
-    }
+    arguments_end("structure", arguments)?;
     let mut files = Vec::new();
     files_collect(Path::new("."), &mut files)?;
     let mut failures = Failures::default();
@@ -943,15 +942,9 @@ fn files_collect(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failu
     Ok(())
 }
 
-/// A crate whose tests live in another crate's directory, since only that crate calls it, PROJECT_SPEC, File system
-/// structure.
-struct TestDirectoryOwner {
-    crate_name: &'static str,
-    owner: &'static str,
-}
-
-const TEST_DIRECTORY_OWNERS: &[TestDirectoryOwner] =
-    &[TestDirectoryOwner { crate_name: "nya_native", owner: "backend" }];
+/// Each crate whose tests live in another crate's directory, since only that crate calls it, with that crate,
+/// PROJECT_SPEC, File system structure.
+const TEST_DIRECTORY_OWNERS: &[(&str, &str)] = &[("nya_native", "backend")];
 
 fn test_mirror_check(path: &str, failures: &mut Failures) {
     if let Some(mirror) = test_mirror(path)
@@ -968,8 +961,8 @@ fn test_mirror(path: &str) -> Option<String> {
     if matches!(part, "lib.rs" | "main.rs") || part.starts_with("bin/") {
         return None;
     }
-    let moved = TEST_DIRECTORY_OWNERS.iter().find(|moved| moved.crate_name == crate_name);
-    let directory = moved.map_or(crate_name, |moved| moved.owner);
+    let owner = TEST_DIRECTORY_OWNERS.iter().find(|(owned, _)| *owned == crate_name);
+    let directory = owner.map_or(crate_name, |(_, owner)| owner);
     Some(format!("tests/{directory}/{part}"))
 }
 
@@ -998,7 +991,6 @@ fn disallowed_exempt(path: &str) -> bool {
     DISALLOWED_EXEMPT.contains(&path) || path.ends_with("/build.rs") || path == "build.rs"
 }
 
-/// The lines of `text` lifting a disallowed list.
 fn disallowed_allow_lines(text: &str) -> Result<Vec<usize>, String> {
     let file = syn::parse_file(text).map_err(|error| format!("does not parse: {error}"))?;
     let mut allows = DisallowedAllows::default();

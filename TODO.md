@@ -276,11 +276,11 @@ operator whose declaration has a body, and for nothing the grammar already colou
   corpus of a million lines in each `cargo xtask ci fast`; its share of `ci: took` is unmeasured.
 - `benches/budgets.toml`, `[stage.parse]`, `speedup_8`: still 0; the first `cargo xtask ci full` on the idle reference
   machine sets it, and that change is to be committed.
-- `xtask/src/parent.rs`, `vacuous_push`: an added test whose name cargo's own configuration hides on the parent reads as
+- `xtask/src/parent.rs`, `vacuous_tests_report`: an added test whose name cargo's own configuration hides on the parent reads as
   red there, so a vacuous one passes unseen.
 - `xtask/src/ci.rs`, `not_run_line`: counts the shuttle test but points to `cargo xtask parent --tier full`, which
   leaves it out; only `cargo xtask ci full` runs it.
-- `xtask/src/change.rs`, `steps_list`: a loosening that landed without a Decisions entry fails a later branch that
+- `xtask/src/change.rs`, `change_parts_list`: a loosening that landed without a Decisions entry fails a later branch that
   merges the trunk; it fails closed.
 
 Known wrong or unproven in the library of `std/`, found by reading:

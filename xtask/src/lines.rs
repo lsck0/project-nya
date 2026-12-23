@@ -23,7 +23,7 @@ use std::process::Stdio;
 use syn::visit::Visit;
 
 use crate::change::{Change, git, git_command};
-use crate::{BUDGETS_PATH, Failures};
+use crate::{BUDGETS_PATH, Failures, arguments_end, stdout_write};
 
 const STEP: &str = "lines";
 
@@ -62,16 +62,14 @@ struct Source {
 /// change against the parent.
 pub fn lines_run(arguments: &[String]) -> Result<(), Failures> {
     let (change, rest) = Change::from_arguments(STEP, arguments, Path::new("."))?;
-    if let Some(argument) = rest.first() {
-        return Err(Failures::one("xtask", STEP, format!("unknown argument {argument}")));
-    }
+    arguments_end(STEP, &rest)?;
     let (parent, parent_failures) = match change.parent.as_deref().map(commit_sources_read).transpose() {
         Ok(parent) => (parent, Failures::default()),
         Err(failures) => (None, failures),
     };
     let (report, mut failures) = lines_check(Path::new("."), parent.as_deref());
     failures.lines.extend(parent_failures.lines);
-    std::io::stdout().lock().write_all(report.as_bytes()).map_err(|error| Failures::one("xtask", "stdout", error))?;
+    stdout_write("xtask", &report)?;
     failures.into_result()
 }
 
@@ -95,9 +93,14 @@ fn lines_check(root: &Path, parent: Option<&[Source]>) -> (String, Failures) {
 /// differs from `parent`'s; with a failure for each component past its budget.
 fn lines_report(components: &[Component], sources: &[Source], parent: Option<&[Source]>) -> (String, Failures) {
     let (counts, mut failures) = component_lines_count(components, sources);
-    let parent_counts = parent.map(|parent| component_lines_count(components, parent).0);
+    // What fails to count on the parent is the parent's gate's to report.
+    let parent_counts = parent.map(|parent| {
+        let (counts, _failures) = component_lines_count(components, parent);
+        counts
+    });
     let mut report = String::new();
-    for (index, Component { name, budget, .. }) in components.iter().enumerate() {
+    for (index, component) in components.iter().enumerate() {
+        let (name, budget) = (&component.name, component.budget);
         let count = counts[index];
         // Writing to a String cannot fail.
         let _ = writeln!(report, "lines {name} {count} of {budget}");
@@ -106,7 +109,7 @@ fn lines_report(components: &[Component], sources: &[Source], parent: Option<&[S
         {
             let _ = writeln!(report, "ci: lines {name} {} to {count} of {budget}", parent_counts[index]);
         }
-        if count > *budget {
+        if count > budget {
             failures.push(STEP, name, format!("{count} over {budget}"));
         }
     }
@@ -337,7 +340,6 @@ fn entry_sources_read(
     }
 }
 
-/// Every counted source of the change's parent commit.
 fn commit_sources_read(commit: &str) -> Result<Vec<Source>, Failures> {
     let mut arguments = vec!["ls-tree", "-r", "-z", commit, "--"];
     arguments.extend(COUNTED_ROOTS.iter().map(|root| root.path));

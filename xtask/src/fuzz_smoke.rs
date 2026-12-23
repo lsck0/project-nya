@@ -28,7 +28,7 @@ use harness::sim::{Environment, RealEnvironment, ci_gate};
 use syn::visit::Visit;
 
 use crate::ci::environment_enter;
-use crate::{Failures, file_read, toml_parse};
+use crate::{Failures, file_read, stdout_write, toml_parse};
 
 const STEP: &str = "fuzz-smoke";
 /// The fuzzing toolchain of COMPILER_SPEC, Fuzzing: the devenv's variable naming its directory, and the version its
@@ -80,9 +80,9 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
         }
     }
     let deadline = Instant::now() + Duration::from_secs(seconds + INPUT_SECONDS_LIMIT + RUN_SECONDS_GRACE);
-    for FinishedRun { target, outcome } in runs_wait(runs, deadline) {
+    for (target, outcome) in runs_wait(runs, deadline) {
         match outcome {
-            Ok(summary) => stdout_write(&format!("{STEP} {target}: {summary}\n"))?,
+            Ok(summary) => stdout_write("xtask", &format!("{STEP} {target}: {summary}\n"))?,
             Err(message) => failures.push(STEP, &target, message),
         }
         if let Err(message) = artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), &target) {
@@ -277,7 +277,8 @@ fn input_is_bytes(input: &syn::FnArg) -> bool {
     element.path.is_ident("u8")
 }
 
-/// The names of `name` and of every function it reaches through `calls`, one `bodies` does not hold among them.
+/// The names of `name` and of the functions it reaches through `calls`. The walk ends at the first name `bodies` does
+/// not hold, so functions still pending then are left out.
 fn functions_reached(
     bodies: &BTreeMap<String, FunctionBody>,
     name: &str,
@@ -553,15 +554,9 @@ fn wrapper_run_start(
 
 // ------------------------------------------------------------------------------------------------------------ outcomes
 
-/// How a wrapper's run ended: its summary or its failure.
-struct FinishedRun {
-    target: String,
-    outcome: Result<String, String>,
-}
-
-/// Waits for every run, killing those past `deadline`, and gives how each ended, by target.
-fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> Vec<FinishedRun> {
-    let mut finished = Vec::new();
+/// Waits for every run, killing those past `deadline`, and gives the summary or the failure of each, by target.
+fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> BTreeMap<String, Result<String, String>> {
+    let mut finished = BTreeMap::new();
     while !runs.is_empty() {
         let mut running = Vec::new();
         for mut run in runs {
@@ -575,14 +570,13 @@ fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> Vec<FinishedRun> {
                 Err(error) => Err(format!("cannot be waited for: {error}")),
             };
             let outcome = run_outcome(&run.log_path, &run.replay, status);
-            finished.push(FinishedRun { target: run.target, outcome });
+            finished.insert(run.target, outcome);
         }
         runs = running;
         if !runs.is_empty() {
             std::thread::sleep(POLL_INTERVAL);
         }
     }
-    finished.sort_by(|left, right| left.target.cmp(&right.target));
     finished
 }
 
@@ -691,11 +685,6 @@ fn artifacts_empty_remove(artifacts: &Path, target: &str) -> Result<(), String> 
         }
     }
     Ok(())
-}
-
-fn stdout_write(text: &str) -> Result<(), Failures> {
-    std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes())
-        .map_err(|error| Failures::one("xtask", "stdout", error))
 }
 
 #[cfg(test)]

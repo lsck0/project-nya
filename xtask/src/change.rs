@@ -15,10 +15,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 use crate::trace::line_print;
-use crate::{BUDGETS_PATH, Failures, PROJECT_SPEC_PATH, toml_parse};
+use crate::{BUDGETS_PATH, Failures, PROJECT_SPEC_PATH, arguments_end, toml_parse};
 
 /// What `--parent` says for a change whose commit has no parent.
 pub const PARENT_NONE: &str = "none";
@@ -119,7 +119,7 @@ impl Change {
 
     /// Runs `check` over the texts of `paths` before and after, a missing file an empty text, and whether the dated
     /// Decisions entries added between the two name a word. The whole change, its base against the working tree as its
-    /// files stand, is judged always, and each step of it beside that. Gives whether nothing differs from the trunk's
+    /// files stand, is judged always, and each part of it beside that. Gives whether nothing differs from the trunk's
     /// remote, so that nothing was judged.
     pub fn check(
         &self,
@@ -158,8 +158,8 @@ impl Change {
         let entries_now = entries_at(None)?;
         let mut decided_so_far = Vec::new();
         let mut hidden = Vec::new();
-        for ChangePart { before, after } in &self.parts {
-            let after = after.as_deref();
+        for part in &self.parts {
+            let (before, after) = (part.before.as_str(), part.after.as_deref());
             let entries_before = entries_at(Some(before))?;
             let decisions = Decisions::between(&self.step, root, before, after)?;
             decided_so_far.push(PartDecisions { decisions, entries_before });
@@ -168,7 +168,7 @@ impl Change {
             if texts_before == texts_after {
                 continue;
             }
-            let decides = |name: &str| decided_so_far.iter().any(|step| step.still_names(name, &entries_now));
+            let decides = |name: &str| decided_so_far.iter().any(|part| part.still_names(name, &entries_now));
             let failures = check(&texts_before, &texts_after, &decides).err().unwrap_or_default();
             let place = after.map_or("the working tree", |commit| &commit[..12]);
             for line in failures.lines.iter().filter(|line| !whole.contains(line)) {
@@ -258,14 +258,14 @@ fn change_parts_list(step: &str, root: &Path, parent: &str, head: &str) -> Resul
 
 // ----------------------------------------------------------------------------------------------------------- decisions
 
-/// What a step decides, and the dated entries that stood before it.
+/// What a part of the change decides, and the dated entries that stood before it.
 struct PartDecisions {
     decisions: Decisions,
     entries_before: String,
 }
 
 impl PartDecisions {
-    /// Whether the step names the word and `entries_now`, the tree's, still does: an entry taken out again once it was
+    /// Whether the part names the word and `entries_now`, the tree's, still does: an entry taken out again once it was
     /// used decides nothing, so the tree has to name the word more often than what stood before the entry did.
     fn still_names(&self, name: &str, entries_now: &str) -> bool {
         self.decisions.names(name)
@@ -373,9 +373,7 @@ fn word_count_in_text(text: &str, name: &str) -> usize {
 pub fn budgets_run(arguments: &[String]) -> Result<(), Failures> {
     let root = Path::new(".");
     let (change, rest) = Change::from_arguments("budgets", arguments, root)?;
-    if let Some(argument) = rest.first() {
-        return Err(Failures::one("xtask", "budgets", format!("unknown argument {argument}")));
-    }
+    arguments_end("budgets", &rest)?;
     if budgets_change_check(&change, root)? {
         line_print(NOTHING_LINE);
     }
@@ -460,14 +458,17 @@ pub fn git_command(directory: &Path) -> Command {
     command
 }
 
-/// Git's output, a failure under the name of the step that asks. It takes no lock it can do without: a `git status`
-/// that refreshes the index looks to `crates/nya/build.rs` like a change of the tree, and `nya` links again.
+/// What git printed and how it ended. It takes no lock it can do without: a `git status` that refreshes the index looks
+/// to `crates/nya/build.rs` like a change of the tree, and `nya` links again.
+fn git_output(step: &str, arguments: &[&str], directory: &Path) -> Result<Output, Failures> {
+    let mut command = git_command(directory);
+    command.arg("--no-optional-locks").args(arguments);
+    command.output().map_err(|error| Failures::one(step, "git", error))
+}
+
+/// Git's output, a failure under the name of the step that asks.
 pub fn git(step: &str, arguments: &[&str], directory: &Path) -> Result<String, Failures> {
-    let output = git_command(directory)
-        .arg("--no-optional-locks")
-        .args(arguments)
-        .output()
-        .map_err(|error| Failures::one(step, "git", error))?;
+    let output = git_output(step, arguments, directory)?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).lines().next().unwrap_or_default().to_owned();
         return Err(Failures::one(step, format!("git_{}", arguments.first().unwrap_or(&"")), message));
@@ -477,10 +478,7 @@ pub fn git(step: &str, arguments: &[&str], directory: &Path) -> Result<String, F
 
 /// The last commit both hold; git says nothing when there is none.
 fn merge_base(step: &str, root: &Path, landed: &str, head: &str) -> Result<String, Failures> {
-    let output = git_command(root)
-        .args(["merge-base", landed, head])
-        .output()
-        .map_err(|error| Failures::one(step, "git", error))?;
+    let output = git_output(step, &["merge-base", landed, head], root)?;
     match output.status.code() {
         Some(0) => Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned()),
         Some(1) => Err(Failures::one(step, LANDED_REF, "shares no commit with HEAD; fetch the full history")),
@@ -489,10 +487,7 @@ fn merge_base(step: &str, root: &Path, landed: &str, head: &str) -> Result<Strin
 }
 
 fn commit_resolve(step: &str, root: &Path, revision: &str) -> Result<Option<String>, Failures> {
-    let output = git_command(root)
-        .args(["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")])
-        .output()
-        .map_err(|error| Failures::one(step, "git", error))?;
+    let output = git_output(step, &["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")], root)?;
     Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
 }
 

@@ -236,7 +236,6 @@ fn variable_is_set(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
-/// This executable.
 fn xtask_path() -> Result<PathBuf, Failures> {
     std::env::current_exe().map_err(|error| Failures::one("ci", "xtask", error))
 }
@@ -325,7 +324,6 @@ struct CurrentPhase {
     header: BTreeMap<String, String>,
 }
 
-/// The lists and tables the steps judge by.
 struct RunInputs {
     plan: Plan,
     /// The listed tests but the shuttle ones.
@@ -384,13 +382,6 @@ enum Verdict {
     Failed,
     /// Its run exits 0 without running it: it does not exist or is ignored.
     Missing,
-}
-
-/// What running a target's tests in one process settled.
-struct ProcessVerdicts {
-    /// Whether the process exited 0.
-    succeeded: bool,
-    verdicts: BTreeMap<String, Verdict>,
 }
 
 /// A process run to its end; `code` is `None` when a signal ended it or it did not start, `stderr` then the reason.
@@ -533,9 +524,9 @@ impl Ci {
     /// A phase gate's run, PROJECT_SPEC, Development: `full` while the header's `gate:` names the current phase runs
     /// the gate's seed and input budgets and the hour of fuzzing; a `gate:` naming another phase is stale.
     fn gate_budgets_select(&mut self, phase: &CurrentPhase) {
-        let CurrentPhase { name, header, .. } = phase;
-        if self.mode == Mode::Full && header.get("gate") == Some(name) {
+        if self.mode == Mode::Full && phase.header.get("gate") == Some(&phase.name) {
             self.environment_set("NYA_GATE", "1");
+            let name = &phase.name;
             self.print(&format!("ci: gate {name}, the gate's seed and input budgets and an hour of fuzzing run"));
         }
     }
@@ -650,8 +641,6 @@ impl Ci {
         if found == required { Ok(()) } else { Err(format!("{found} found, {required} required")) }
     }
 
-    // ------------------------------------------------------------------------------------------------------------ slot
-
     /// Waits for one of the machine's slots. No step's limit runs yet and no part's time counts the wait.
     fn slot_wait(&mut self) -> Result<Ticket, Failures> {
         // Resolved only here, so that a machine without a place for it has run the checks before it fails.
@@ -743,8 +732,8 @@ impl Ci {
         let started = targets_started(&outcome.stdout);
         let mut failures = Failures::default();
         if !outcome.succeeded() {
-            for result in outcome.stdout.lines().filter_map(result_line_parse) {
-                if let (name, false) = result {
+            for (name, passed) in outcome.stdout.lines().filter_map(result_line_parse) {
+                if !passed {
                     failures.push(run.step, name, "failed");
                 }
             }
@@ -786,27 +775,27 @@ impl Ci {
     /// exited 0, as it does for a test alone, so the tests that passed beside a failure run together once more without
     /// it.
     fn tests_run_together(&mut self, test: &[&str], names: &[&str]) -> BTreeMap<String, Verdict> {
-        let first = self.tests_run_in_one_process(test, names);
-        if first.succeeded {
-            return first.verdicts;
+        let (succeeded, verdicts) = self.tests_run_in_one_process(test, names);
+        if succeeded {
+            return verdicts;
         }
         let (passed, mut settled): (BTreeMap<_, _>, BTreeMap<_, _>) =
-            first.verdicts.into_iter().partition(|(_, verdict)| *verdict == Verdict::Passed);
+            verdicts.into_iter().partition(|(_, verdict)| *verdict == Verdict::Passed);
         if passed.is_empty() {
             return settled;
         }
         let passed: Vec<&str> = passed.keys().map(String::as_str).collect();
-        let second = self.tests_run_in_one_process(test, &passed);
-        if second.succeeded {
-            settled.extend(second.verdicts);
+        let (succeeded, confirmed) = self.tests_run_in_one_process(test, &passed);
+        if succeeded {
+            settled.extend(confirmed);
         }
         settled
     }
 
-    /// Runs the tests together in one process. A test has a verdict when it has exactly one result line: one without is
-    /// missing or ignored, it ended or hung the process, or another did before it finished; one with more shares its
-    /// lines with another process.
-    fn tests_run_in_one_process(&mut self, test: &[&str], names: &[&str]) -> ProcessVerdicts {
+    /// Runs the tests together in one process and gives whether it exited 0, with the verdicts. A test has one when it
+    /// has exactly one result line: one without is missing or ignored, it ended or hung the process, or another did
+    /// before it finished; one with more shares its lines with another process.
+    fn tests_run_in_one_process(&mut self, test: &[&str], names: &[&str]) -> (bool, BTreeMap<String, Verdict>) {
         let outcome = self.cargo_limited(TOGETHER_LIMIT, test, names);
         let mut results: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
         // Every result line comes before `failures:`, under which libtest repeats what the failed tests printed.
@@ -822,7 +811,7 @@ impl Ci {
                 verdicts.insert(name.to_owned(), if passed { Verdict::Passed } else { Verdict::Failed });
             }
         }
-        ProcessVerdicts { succeeded: outcome.succeeded(), verdicts }
+        (outcome.succeeded(), verdicts)
     }
 
     fn test_run_alone(&mut self, test: &[&str], name: &str) -> Verdict {
@@ -950,9 +939,9 @@ impl Ci {
     /// `[package.metadata.ci] shuttle` that `tests/requirements.toml` does not list fails, so no shuttle test skips
     /// unseen.
     fn shuttle_tests_run(&mut self, inputs: &RunInputs) {
-        let RunInputs { plan, tests: other_tests, shuttle_names, shuttle_tests, .. } = inputs;
+        let (plan, shuttle_tests) = (&inputs.plan, &inputs.shuttle_tests);
         let is_listed = |name: &str| shuttle_tests.iter().any(|test| test.id == name);
-        let unlisted: Vec<&String> = shuttle_names.iter().filter(|name| !is_listed(name)).collect();
+        let unlisted: Vec<&String> = inputs.shuttle_names.iter().filter(|name| !is_listed(name)).collect();
         if !unlisted.is_empty() {
             for name in unlisted {
                 self.fail("shuttle", name, "is in [package.metadata.ci] shuttle but no requirement lists it");
@@ -965,7 +954,7 @@ impl Ci {
         let holds_shuttle_test = |target: &str| shuttle_tests.iter().any(|test| test.function.target == target);
         let targets = plan.targets.iter().filter(|target| holds_shuttle_test(&target.name)).collect();
         let skipped: Vec<GateTest> =
-            other_tests.iter().filter(|test| holds_shuttle_test(&test.function.target)).cloned().collect();
+            inputs.tests.iter().filter(|test| holds_shuttle_test(&test.function.target)).cloned().collect();
         let run =
             TestRun { step: "shuttle", release: true, units: false, targets, listed: shuttle_tests, skipped: &skipped };
         let environment = self.environment.clone();
@@ -996,8 +985,6 @@ impl Ci {
         let message = "cargo-mutants over the checker, resolver, expansion and lowering lands with P2";
         self.fail("mutants", "crates", message);
     }
-
-    // ------------------------------------------------------------------------------------------------------ the change
 
     /// Runs an xtask command that judges by the listed tests that failed.
     fn failing_tests_judge(&mut self, command: &[&str]) {
@@ -1043,7 +1030,6 @@ impl Ci {
         self.print(&format!("ci: took {} s{parts}", total.as_secs()));
     }
 
-    /// Says how many listed tests a fast run left out.
     fn tests_left_out_print(&mut self, inputs: &RunInputs) {
         let full_tier = inputs.tests.iter().filter(|test| target_is_full(&inputs.plan.targets, &test.function.target));
         let left_out = full_tier.chain(&inputs.shuttle_tests);
@@ -1189,7 +1175,6 @@ fn temporaries_allowed(specification: &str, current: usize) -> BTreeMap<String, 
 
 // --------------------------------------------------------------------------------------- reading what the checks print
 
-/// A line `rg` found: `<path>:<line>` and its text.
 struct FoundLine {
     place: String,
     text: String,
@@ -1202,12 +1187,6 @@ fn found_line_parse(line: &str) -> Option<FoundLine> {
     Some(FoundLine { place: format!("{path}:{number}"), text: text.to_owned() })
 }
 
-/// A `temporary(<name>): until P<n>` marker.
-struct TemporaryMarker<'a> {
-    name: &'a str,
-    phase: &'a str,
-}
-
 /// Why a line `MARKER_PATTERN` matched fails; `None` for a temporary its open row allows and for a line whose only
 /// marker is the name of `TODO.md`, the file that holds where work stands.
 fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<String> {
@@ -1215,7 +1194,7 @@ fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<
     if line.contains(IGNORED) {
         return Some("an ignored test".to_owned());
     }
-    if let Some(TemporaryMarker { name, phase }) = temporary_marker_parse(&line) {
+    if let Some((name, phase)) = temporary_marker_parse(&line) {
         return match temporaries.get(name) {
             None => Some(format!("{TEMPORARY}{name}) has no open row in the temporaries table")),
             Some(row) if row != phase => Some(format!("{TEMPORARY}{name}) is removed at {row}")),
@@ -1232,13 +1211,13 @@ fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<
     None
 }
 
-/// The first well-formed marker of the line.
-fn temporary_marker_parse(line: &str) -> Option<TemporaryMarker<'_>> {
+/// The name and phase of the line's first well-formed `temporary(<name>): until P<n>` marker.
+fn temporary_marker_parse(line: &str) -> Option<(&str, &str)> {
     line.split(TEMPORARY).skip(1).find_map(|rest| {
         let (name, after) = rest.split_once(')')?;
         let until = after.strip_prefix(": until ")?;
         let phase = until.split(|character: char| !character.is_ascii_alphanumeric()).next()?;
-        phase_index(phase).is_some().then_some(TemporaryMarker { name, phase })
+        phase_index(phase).is_some().then_some((name, phase))
     })
 }
 
@@ -1315,7 +1294,6 @@ struct StartedTarget<'a> {
     ended: bool,
 }
 
-/// The test processes that started, in order.
 fn targets_started(stdout: &str) -> Vec<StartedTarget<'_>> {
     let mut targets: Vec<StartedTarget> = Vec::new();
     for line in stdout.lines() {

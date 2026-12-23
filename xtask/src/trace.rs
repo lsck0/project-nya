@@ -303,7 +303,6 @@ pub fn traceability_check(trace: &Traceability, failures: &mut Failures) -> Vec<
     skipped
 }
 
-/// Every requirement the listed tests hold, by id, from `tests/requirements.toml`.
 fn tests_group_by_requirement<'a>(requirements: &toml::Table, listed: &'a [ListedTest]) -> HeldTests<'a> {
     let mut held: BTreeMap<String, Vec<&ListedTest>> = BTreeMap::new();
     for (requirement, row) in requirements {
@@ -314,7 +313,6 @@ fn tests_group_by_requirement<'a>(requirements: &toml::Table, listed: &'a [Liste
     held
 }
 
-/// The specs define each requirement once.
 fn definitions_once_check(trace: &Traceability, failures: &mut Failures) {
     let mut defined: BTreeMap<&str, &Definition> = BTreeMap::new();
     for definition in trace.definitions {
@@ -419,7 +417,6 @@ fn phase_has_begun(phase: &str, current: usize) -> bool {
     phase_index(phase).is_some_and(|index| index <= current)
 }
 
-/// Fails each listed test that is no `#[test]` function of its file.
 fn listed_tests_exist_check(targets: &[TestTarget], listed: &[ListedTest], failures: &mut Failures) {
     // Each file parsed once: the listed tests are a hundred times the files.
     let mut found_by_path = BTreeMap::new();
@@ -470,7 +467,6 @@ fn listed_test_missing(
     }
 }
 
-/// A file naming a spawned binary belongs to a target of the full tier.
 pub fn binary_users_tier_check(targets: &[TestTarget], files: &[(String, String)], failures: &mut Failures) {
     for (path, text) in files {
         let Some(target) = target_owning(targets, path) else { continue };
@@ -557,12 +553,10 @@ pub fn manifest_names(manifest: &toml::Table, key: &str) -> Vec<String> {
     names.map(str::to_owned).collect()
 }
 
-/// The target owning a test file, if any.
 pub fn target_owning<'a>(targets: &'a [TestTarget], path: &str) -> Option<&'a TestTarget> {
     targets.iter().find(|target| target.owns(path))
 }
 
-/// Whether `cargo xtask ci full` alone runs a target's tests.
 pub fn target_is_full(targets: &[TestTarget], name: &str) -> bool {
     targets.iter().any(|target| target.name == name && target.full)
 }
@@ -623,28 +617,22 @@ pub fn tests_found(targets: &[TestTarget], files: &[(String, String)]) -> BTreeM
         if test_bodies(source, &file.items, &target.module_path(path), &mut bodies).is_none() {
             continue;
         }
-        for TestBody { name, hash } in bodies {
+        for (name, hash) in bodies {
             found.insert(TestFunction { target: target.name.clone(), name }, hash);
         }
     }
     found
 }
 
-/// A `#[test]` function of a file: its path from the crate root and the hash of its body.
-struct TestBody {
-    name: String,
-    hash: String,
-}
-
-/// The `#[test]` functions of a file's items, each named under `modules` and the inline modules around it; none when a
-/// span does not index `source`.
-fn test_bodies(source: &str, items: &[syn::Item], modules: &[String], found: &mut Vec<TestBody>) -> Option<()> {
+/// The `#[test]` functions of a file's items, the name of each under `modules` and the inline modules around it, and
+/// its body's hash; none when a span does not index `source`.
+fn test_bodies(source: &str, items: &[syn::Item], modules: &[String], found: &mut Vec<(String, String)>) -> Option<()> {
     let path_of = |name: &syn::Ident| [modules, &[name.to_string()]].concat();
     for item in items {
         match item {
             syn::Item::Fn(function) if item_is_test(&function.attrs) => {
                 let name = path_of(&function.sig.ident).join("::");
-                found.push(TestBody { name, hash: body_hash(source, function)? });
+                found.push((name, body_hash(source, function)?));
             }
             syn::Item::Mod(module) => {
                 if let Some((_, inner)) = &module.content {

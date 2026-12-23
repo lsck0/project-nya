@@ -179,17 +179,17 @@ impl ParentComparison<'_> {
 
     /// Runs the listed tests of the full tier on the change and gives those that failed, by id.
     fn change_full_tier_run(&self, change: Cargo, failures: &mut Failures) -> Result<BTreeSet<String>, Failures> {
-        let mut function_of: BTreeMap<&String, TestFunction> = BTreeMap::new();
+        let mut functions_by_id: BTreeMap<&String, TestFunction> = BTreeMap::new();
         for test in self.listed.iter().filter(|test| !self.shuttle.contains(&test.id)) {
             let Ok(function) = listed_function(self.targets, test) else { continue };
             if target_is_full(self.targets, &function.target) {
-                function_of.insert(&test.id, function);
+                functions_by_id.insert(&test.id, function);
             }
         }
         let nya = change.nya_build(&["--package", "nya"])?;
-        let functions: Vec<&TestFunction> = function_of.values().collect();
+        let functions: Vec<&TestFunction> = functions_by_id.values().collect();
         let passed = Cargo { nya: Some(&nya), ..change }.tests_run(&functions, self.targets, true, failures)?;
-        let failed = function_of.into_iter().filter(|(_, function)| !passed.contains(function));
+        let failed = functions_by_id.into_iter().filter(|(_, function)| !passed.contains(function));
         Ok(failed.map(|(id, _)| id.clone()).collect())
     }
 
