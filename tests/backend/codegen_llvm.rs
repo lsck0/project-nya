@@ -2946,11 +2946,27 @@ fn attribute_groups(text: &str) -> BTreeMap<&str, &str> {
     text.lines().filter_map(|line| line.strip_prefix("attributes ")?.split_once(" = ")).collect()
 }
 
+/// The parameters each declared intrinsic of a module takes as immediates, `immarg`, by its name.
+fn immediate_parameters(text: &str) -> BTreeMap<String, Vec<usize>> {
+    let declarations = text.lines().filter(|line| line.starts_with("declare ") && line.contains("@llvm."));
+    declarations
+        .map(|line| {
+            let (start, open) = applied_name(line, 0).expect("a declaration names its function");
+            let parameters = split_top_level(bracketed(line, open)).into_iter().enumerate();
+            let immediates = parameters.filter(|(_, parameter)| words(parameter).contains(&"immarg"));
+            (name_text(&line[start..open]), immediates.map(|(index, _)| index).collect())
+        })
+        .collect()
+}
+
 /// Every place `text` breaks R-294's shape: a value of a type that is not a register-sized scalar or a pointer, an
 /// aggregate value, an `i1` outside a branch's condition, an intrinsic FastISel does not select, and a definition
-/// without `no-builtins`.
+/// without `no-builtins`. An intrinsic's immediate `i1 false`, as the one of `llvm.memcpy` that says it is not
+/// volatile, is part of the call and no value; `i1 true` there is a volatile copy, which FastISel hands to
+/// SelectionDAG.
 fn shape_violations(text: &str) -> Vec<String> {
     let mut violations = Vec::new();
+    let immediate_parameters = immediate_parameters(text);
     let attribute_groups = attribute_groups(text);
     let mut overflow_results = BTreeSet::new();
     for raw in text.lines() {
@@ -3039,13 +3055,15 @@ fn shape_violations(text: &str) -> Vec<String> {
         let branch = line.starts_with("br i1 ");
         let conversion = line.contains("zext i1 ") || (line.contains("trunc ") && line.ends_with(" to i1"));
         let overflow_flag = overflow_call || line.contains("extractvalue ");
-        // The volatile flag of a copy or a fill, an immediate LLVM's own signature types as `i1`, is no value.
-        let volatile_flag = call_parse(line).is_some_and(|call| {
-            let fills = call.callee.starts_with("llvm.memcpy.") || call.callee.starts_with("llvm.memset.");
-            let flags = call.arguments.iter().filter(|argument| type_word(argument) == "i1").count();
-            fills && flags == 1 && call.arguments.last().is_some_and(|argument| argument.trim() == "i1 false")
-        });
-        if words(line).contains(&"i1") && !(branch || conversion || overflow_flag || volatile_flag) {
+        let immediate = |call: Call| {
+            let positions = immediate_parameters.get(&call.callee).into_iter().flatten();
+            positions
+                .filter(|&&index| call.arguments.get(index).is_some_and(|given| given.trim() == "i1 false"))
+                .count()
+        };
+        let immediates = call_parse(line).map_or(0, immediate);
+        let flags = words(line).iter().filter(|word| **word == "i1").count();
+        if flags > immediates && !(branch || conversion || overflow_flag) {
             violations.push(format!("an i1 outside a branch's condition: {line}"));
         }
     }
@@ -3128,6 +3146,61 @@ fn r294_fallbacks_are_counted_from_llvm_and_windows_argument_lowering_apart() {
         "every function's argument lowering falls back on x86_64-windows and is counted apart: {totals:?}"
     );
     assert_eq!(totals.get(FALLBACK_COUNTER), Some(&0), "no fallback of hello is a performance bug: {totals:?}");
+}
+
+/// The one `i1` a call may name is the `false` of a parameter its intrinsic declares `immarg`.
+#[test]
+fn a_shape_scan_passes_an_immediate_flag_and_no_other() {
+    let module = |body: &str| {
+        format!(
+            "define void @f(ptr %0, ptr %1) #0 {{\nentry:\n  {body}\n  ret void\n}}\n\n\
+             declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly captures(none), ptr noalias readonly \
+             captures(none), i64, i1 immarg) #1\n\ndeclare void @g(i8)\n\nattributes #0 = {{ \"no-builtins\" }}\n"
+        )
+    };
+    let copy = "call void @llvm.memcpy.p0.p0.i64(ptr align 8 %0, ptr align 8 %1, i64 16, i1 false)";
+    assert_eq!(shape_violations(&module(copy)), Vec::<String>::new());
+    for body in [
+        copy.replace("i1 false", "i1 true"),
+        copy.replace("i1 false", "i1 %2"),
+        "call void @g(i1 false)".to_owned(),
+        "%2 = select i1 false, i8 1, i8 2".to_owned(),
+    ] {
+        let violations = shape_violations(&module(&body));
+        assert!(violations.iter().any(|violation| violation.starts_with("an i1 outside")), "{body}: {violations:?}");
+    }
+}
+
+/// The copies of the core program's structs are calls of `llvm.memcpy`, and FastISel selects its whole module, where
+/// `llc` ends at the first function FastISel hands on, as the control's volatile copies are.
+#[test]
+fn fastisel_selects_the_copies_of_aggregates() {
+    const COPY_END: &str = ", i1 false)";
+    let (platform, console) = platform_real_captured();
+    let path = program_write(&platform, "core_copies", CORE_SOURCE);
+    let (code, dumps) = llvm_dump(&platform, &console, &path, &[]);
+    assert_eq!(code, 0, "the core program builds in debug");
+    let text = &module_texts(&dumps)[0];
+    assert!(text.contains("call void @llvm.memcpy.") && text.contains(COPY_END), "the core program copies a struct");
+    let prefix = platform.environment.variable("LLVM_SYS_231_PREFIX").expect("the devenv exports LLVM's prefix");
+    let selected = |name: &str, text: &str| {
+        let module = Path::new(PROGRAM_DIRECTORY).join("core_copies").join(name);
+        platform.files.write(&module, text.as_bytes()).expect("the module is written");
+        let command = ProcessCommand {
+            program: Path::new(&prefix).join("bin/llc"),
+            arguments: ["-O0", "-fast-isel-abort=3", "-filetype=null", &module.to_string_lossy()]
+                .map(str::to_owned)
+                .to_vec(),
+            directory: None,
+            environment: Vec::new(),
+        };
+        let output = platform.processes.run(&command).expect("llc runs");
+        (output.code == Some(0), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let (every, errors) = selected("copies.ll", text);
+    assert!(every, "{errors}");
+    let (every, errors) = selected("volatile.ll", &text.replace(COPY_END, ", i1 true)"));
+    assert!(!every && errors.contains("FastISel"), "{errors}");
 }
 
 #[test]

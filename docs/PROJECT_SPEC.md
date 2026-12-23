@@ -7572,6 +7572,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   where a name follows it, so a field may have one of the last three as its name. Rejected: a parser's error for the
   operator (the grammar of R-007 and the parser would part, and R-257's own operators with it).
 
+- 2026-12-23, the immediate flag of a copy in R-294's scan, decided by the agent under the principle that a gate test
+  says what its requirement says: `r294_debug_ir_holds_only_what_fastisel_selects` refused every `i1` outside a branch,
+  the `i1 false` of `llvm.memcpy` among them, though R-294 copies aggregates through memory and R-305 names that call.
+  Its scan now passes an `i1 false` where the module declares the intrinsic's parameter `immarg`, and nothing else: a
+  flag in a register, one given to another function and an immediate `true` stay violations. `llc` 23.1.7 at `-O0` with
+  `-fast-isel-abort=3` selects the call with `false` for 8 bytes to 2^33 on `x86_64` and `aarch64` and refuses it with
+  `true`, a volatile copy. The test's own text and hash are as they were, the scan being a helper beside it. Rejected:
+  passing every argument of an intrinsic (a volatile copy would pass), and a call of C's `memcpy` for each copy (LLVM
+  could not open a small one).
+
 - 2026-12-23, constants of a function's body, decided by the agent under the principles of R-025 (one symbol in every
   build), R-198 (order says nothing), R-210 and R-381: a constant a body declares, a function among them, is a
   declaration like a file's, its key holding the function that declares it, so its signature, its body, its layout, its
