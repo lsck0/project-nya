@@ -6426,9 +6426,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   `std/wire`, since it reaches no network, and a pure module that writes a document would otherwise need the network's
   grant. Under R-409's "Hostile input costs no more than its size": `ns_dump` stops past 256 bytes of text for each byte
   of the file and 65,536 more, since a small file can name a long field once and hold very many values of it; `ns_parse`
-  still reads such a file as its type. Rejected: an exemption for it in R-130 (a list of exceptions to read before a
-  grant can be trusted), one form for messages and files (a schema per message costs more than most messages, and a file
-  without one cannot be read after its type changes), and a redacted plain form (a message is only ever read back).
+  still reads such a file as its type. Under R-177's one form for each value: `text.Fixed` is written as the `String` it
+  holds, so a field may change between the two, and a text too long for it is refused, since a cut one would be written
+  back over the whole. Rejected: an exemption for `std/wire` in R-130 (a list of exceptions to read before a grant can
+  be trusted), one form for messages and files (a schema per message costs more than most messages, and a file without
+  one cannot be read after its type changes), and a redacted plain form (a message is only ever read back).
 - 2026-12-23, a `Keyed` in a document, decided by the agent under the principles of R-177 and R-408, found by the review
   of the engine's port: `std/keyed`'s table is written by the names of its keys, as a struct is, in all but the plain
   form, whose two ends run one build. By position, a value added to the enum in the middle would hand every later value

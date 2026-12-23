@@ -7054,6 +7054,9 @@ ns 1 2 096b6a9c12d76735
       R-410, R-412, may leave one out, and `serde.mend`, below, puts a default there and says so. An enum value and a
       union's variant are written by name, a set of `flags`, R-204, as its value names, a `distinct` as its base, its
       predicate, R-154, checked on reading, and a field whose type attaches `parse` and `format`, R-234, as a string.
+      `std/text`'s `text.Fixed(n)`, a text of at most `n` bytes held where it is declared, is a string in every form,
+      the plain one, R-431, among them, so a field may change between it and `String` without a migration; reading one
+      of more than `n` bytes is `value_refused`, never a cut text, and one that is not UTF-8 fails as a `String` does.
       JSON writes a `u128` and an `s128` as a string of digits, since most peers keep a number in an `f64`, and reads
       one from either. A tuple is written as nya writes it, `(1, "a")`, and in JSON as an array. A map is an object in
       JSON, each key the text its value has there, a string's without its quotes, a key type that is no string, number,
@@ -7164,13 +7167,13 @@ ns 1 2 096b6a9c12d76735
       root is not used. A name in `removed` is skipped, and every other unknown name is `unknown_field`, unless
       `skipped` takes it, R-177. The one exception is a `Keyed`, R-177, since an enum gains and loses values without a
       version: a key that a file of any version leaves out takes `V`'s default and is `missing_field` where `V` has
-      none. `V` has one where nobody has to guess it: `.none` for an option, 0 for a number, `false`, an empty `String`
-      or `Slice`, a `Keyed` whose own `V` has one, any other struct each of whose fields declares one, an empty set of
-      `flags`, and an array, a tuple and a `distinct` without a predicate or a `@niche` whose parts have one; an enum, a
-      union, a `char`, an `@opaque` type but `flags` and every other type have none, an enum's first value being
-      nobody's choice. A key that `K` no longer has goes into `skipped` where that is given. JSON fills a key left out
-      only with `absent = .fill`, and `.nc` only from what the file lies over, R-410. A file newer than its reader is
-      `version_differs`. A change no such rule covers, a field renamed or of another meaning, is code:
+      none. `V` has one where nobody has to guess it: `.none` for an option, 0 for a number, `false`, an empty `String`,
+      `text.Fixed` or `Slice`, a `Keyed` whose own `V` has one, any other struct each of whose fields declares one, an
+      empty set of `flags`, and an array, a tuple and a `distinct` without a predicate or a `@niche` whose parts have
+      one; an enum, a union, a `char`, an `@opaque` type but `flags` and every other type have none, an enum's first
+      value being nobody's choice. A key that `K` no longer has goes into `skipped` where that is given. JSON fills a
+      key left out only with `absent = .fill`, and `.nc` only from what the file lies over, R-410. A file newer than its
+      reader is `version_differs`. A change no such rule covers, a field renamed or of another meaning, is code:
       `serde.ns_version(bytes)` returns `Result(u32, serde.Error)`, and the program reads an old file as the old struct
       and converts it.
 - [ ] **R-409** A library, `std/serde`, not the language: the binary form of `.ns` is a header of 24 bytes, a schema and
@@ -7183,58 +7186,59 @@ ns 1 2 096b6a9c12d76735
       `u16` byte count, at most 255, and its UTF-8, a longer name in the type being a compile error and in a file
       `corrupt`. A type is one kind byte, its high bit set where a value of it is one secret as a whole, by its tag,
       R-208, by that of the variant it is the payload of, or as R-177 says of a map, a set and a type written as
-      another, and then: 0, a scalar, its name, `f32`; 1, a `String` and a type written through `parse` and `format`,
-      nothing; 2, a `Slice`, a list and a set, the element's number; 3, an array and a vector, a `u32` count and the
-      element's number, a map being kind 2 over a kind 5 of the key and the value, named `0` and `1`; 4, a `?T`, the
-      number of `T`; 5, a struct, a `u16` count and each field's name, number and one byte, 1 where the field is tagged
-      `#secret` and 0 otherwise, a tuple's fields being named `0`, `1` and so on; 6, an enum, the name of its integer
-      type, a `u16` count and each value's name and value; 7, a union, a `u16` count and each variant's name and number,
-      `0xFFFF` for one without a payload; 8, a set of `flags`, the number of its unsigned type and of its enum. A
-      `distinct` is its base, a pointer its target, a `Keyed` the struct of its keys, R-177, and a type with its own
+      another, and then: 0, a scalar, its name, `f32`; 1, a `String`, a `text.Fixed` and a type written through `parse`
+      and `format`, nothing; 2, a `Slice`, a list and a set, the element's number; 3, an array and a vector, a `u32`
+      count and the element's number, a map being kind 2 over a kind 5 of the key and the value, named `0` and `1`; 4, a
+      `?T`, the number of `T`; 5, a struct, a `u16` count and each field's name, number and one byte, 1 where the field
+      is tagged `#secret` and 0 otherwise, a tuple's fields being named `0`, `1` and so on; 6, an enum, the name of its
+      integer type, a `u16` count and each value's name and value; 7, a union, a `u16` count and each variant's name and
+      number, `0xFFFF` for one without a payload; 8, a set of `flags`, the number of its unsigned type and of its enum.
+      A `distinct` is its base, a pointer its target, a `Keyed` the struct of its keys, R-177, and a type with its own
       `Serializable` the type it writes, and a type of more than 65,534 types is a compile error. Types are told apart
-      as nya types after those reductions, a type written through `parse` and `format` being a `String` and a list and a
-      set the `Slice` of their element, a map the `Slice` of its `(key, value)` tuple; the high bit keeps a type apart,
-      and two structs, enums or unions are always two entries. So a file explains itself and no name is repeated per
-      value. The value is its fields in schema order with no padding, no tags and no names: a scalar at its width, a
-      `b8` and `b1` one byte of 0 or 1, a `char` a `u32`, an enum its value, a set of `flags` its bits, a union a `u16`
-      variant index and the payload, a `?T` one byte and the payload, a `String`, a `Slice`, a list, a set and a map a
-      `u32` count and the elements, the last two sorted as the text form sorts them, an array its elements; in a file
-      with bit 0 set each value the schema marks secret, by its type's high bit or its field's byte, is the one byte 0,
-      any other there being `corrupt`, its type still in the schema. The reader compares the schema with the one its own
-      type would write, a constant: where they are equal it reads by code derived from the type, a `Slice` of a `Plain`
-      type, R-331, that holds no `b1`, no `flags` and no predicated type, its memory then being its encoding, in one
-      copy, and where they differ it matches fields, enum values, variants and flags by name under R-408's version
-      rules, the `#secret` bit and byte no part of the match and no difference, a field of another type being
-      `type_differs`, since a file states its types here and a text one cannot. What was left out is for the file's own
-      schema to say: reading such a value into any field is `redacted`, whether or not the reader's type has the tag, a
-      skipped one is stepped over, and no type that holds a secret is read in one copy. Hostile input costs no more than
-      its size: a count is checked against the bytes left before anything is allocated, a field, an element or a payload
-      whose type encodes to no bytes, an empty struct or a `u32[0]`, is a compile error, a variant without a payload
-      being none, and a file whose schema holds one is `corrupt` before its value is read, since it could ask for work
-      without bytes, a `b8` that is not 0 or 1, an unknown variant, enum value or flag, unless `skipped` takes its name,
-      R-177, text that is not UTF-8 and bytes after the end are errors, nesting past 128 levels is `limit_exceeded`,
-      R-177, everything read is copied into `memory`, whose budget, R-188, ends in `out_of_memory`, and no read recurses
-      past that depth. A value has one binary encoding, so reading a file with an equal schema and writing it again
-      gives the same bytes but for the bits of a NaN, a checksum left out, bit 0 of a file that held no secret to leave
-      out and a map or a set another writer left unsorted. A pointer is written as the value it points to, so shared
-      data is written twice and cyclic data ends in `limit_exceeded`. A binary file is never opaque. `serde.ns_dump(out:
-      *mut text.Buffer, bytes)`, returning `Result(void, serde.Error)`, needs no type: it writes the file as the text
-      form, with the form, the versions, the sizes, the count of values and the schema as `//` lines under the first,
-      and reads back as the same value. A file has a field's name once and its dump has it for every value, so a dump is
-      at most 256 bytes for each byte of the file and 65,536 more, `limit_exceeded` past that. The sizes and the count
-      leave the secret values out, since a size can tell a password's length. `serde.ns_difference(T, bytes, out)`
-      compares the file's schema with `T`'s and returns `Result(u32, serde.Error)`, the number of differences, writing
-      one line for each: the field's path, its type in the file and in `T`, and what a read does, `armor: absent in the
-      file, u32 in the type, since 3: takes its default`, `mana: u32 in the file, removed: skipped`, `camera.zoom: f64
-      in the file, f32 in the type: refused`; of a `Keyed`'s key that is new it says that it takes its default, or that
-      it is refused where `V` has none, and of one that is gone that it is refused without `skipped`. A `type_differs`
-      from `ns_parse` names both types the same way. A value the schema marks secret, whatever it holds, is dumped as
-      `<redacted>`, so reading a dump that holds one is `redacted`, R-177. `nya query data <file>`, R-340, prints the
-      dump, and with `-type <symbol>` the differences. `benches/serde` measures, over a save of mixed records and a mesh
-      of one `Plain` slice, bytes per second for reading and writing each form, with an equal and with a differing
-      schema, `json_parse` and `json_write` over the same values, a plain copy of the bytes, and `nc_parse` over a theme
-      of 200 fields. Its gates are orders, never figures nobody measured: binary reads faster than text and text faster
-      than JSON; the absolute budgets are the first measurement's, at P8.
+      as nya types after those reductions, a `text.Fixed` and a type written through `parse` and `format` being a
+      `String` and a list and a set the `Slice` of their element, a map the `Slice` of its `(key, value)` tuple; the
+      high bit keeps a type apart, and two structs, enums or unions are always two entries. So a file explains itself
+      and no name is repeated per value. The value is its fields in schema order with no padding, no tags and no names:
+      a scalar at its width, a `b8` and `b1` one byte of 0 or 1, a `char` a `u32`, an enum its value, a set of `flags`
+      its bits, a union a `u16` variant index and the payload, a `?T` one byte and the payload, a `String`, a `Slice`, a
+      list, a set and a map a `u32` count and the elements, the last two sorted as the text form sorts them, an array
+      its elements; in a file with bit 0 set each value the schema marks secret, by its type's high bit or its field's
+      byte, is the one byte 0, any other there being `corrupt`, its type still in the schema. The reader compares the
+      schema with the one its own type would write, a constant: where they are equal it reads by code derived from the
+      type, a `Slice` of a `Plain` type, R-331, that holds no `b1`, no `flags`, no predicated type, no `text.Fixed` and
+      no other type written as another, its memory then being its encoding, in one copy, and where they differ it
+      matches fields, enum values, variants and flags by name under R-408's version rules, the `#secret` bit and byte no
+      part of the match and no difference, a field of another type being `type_differs`, since a file states its types
+      here and a text one cannot. What was left out is for the file's own schema to say: reading such a value into any
+      field is `redacted`, whether or not the reader's type has the tag, a skipped one is stepped over, and no type that
+      holds a secret is read in one copy. Hostile input costs no more than its size: a count is checked against the
+      bytes left before anything is allocated, a field, an element or a payload whose type encodes to no bytes, an empty
+      struct or a `u32[0]`, is a compile error, a variant without a payload being none, and a file whose schema holds
+      one is `corrupt` before its value is read, since it could ask for work without bytes, a `b8` that is not 0 or 1,
+      an unknown variant, enum value or flag, unless `skipped` takes its name, R-177, text that is not UTF-8 and bytes
+      after the end are errors, nesting past 128 levels is `limit_exceeded`, R-177, everything read is copied into
+      `memory`, whose budget, R-188, ends in `out_of_memory`, and no read recurses past that depth. A value has one
+      binary encoding, so reading a file with an equal schema and writing it again gives the same bytes but for the bits
+      of a NaN, a checksum left out, bit 0 of a file that held no secret to leave out and a map or a set another writer
+      left unsorted. A pointer is written as the value it points to, so shared data is written twice and cyclic data
+      ends in `limit_exceeded`. A binary file is never opaque. `serde.ns_dump(out: *mut text.Buffer, bytes)`, returning
+      `Result(void, serde.Error)`, needs no type: it writes the file as the text form, with the form, the versions, the
+      sizes, the count of values and the schema as `//` lines under the first, and reads back as the same value. A file
+      has a field's name once and its dump has it for every value, so a dump is at most 256 bytes for each byte of the
+      file and 65,536 more, `limit_exceeded` past that. The sizes and the count leave the secret values out, since a
+      size can tell a password's length. `serde.ns_difference(T, bytes, out)` compares the file's schema with `T`'s and
+      returns `Result(u32, serde.Error)`, the number of differences, writing one line for each: the field's path, its
+      type in the file and in `T`, and what a read does, `armor: absent in the file, u32 in the type, since 3: takes its
+      default`, `mana: u32 in the file, removed: skipped`, `camera.zoom: f64 in the file, f32 in the type: refused`; of
+      a `Keyed`'s key that is new it says that it takes its default, or that it is refused where `V` has none, and of
+      one that is gone that it is refused without `skipped`. A `type_differs` from `ns_parse` names both types the same
+      way. A value the schema marks secret, whatever it holds, is dumped as `<redacted>`, so reading a dump that holds
+      one is `redacted`, R-177. `nya query data <file>`, R-340, prints the dump, and with `-type <symbol>` the
+      differences. `benches/serde` measures, over a save of mixed records and a mesh of one `Plain` slice, bytes per
+      second for reading and writing each form, with an equal and with a differing schema, `json_parse` and `json_write`
+      over the same values, a plain copy of the bytes, and `nc_parse` over a theme of 200 fields. Its gates are orders,
+      never figures nobody measured: binary reads faster than text and text faster than JSON; the absolute budgets are
+      the first measurement's, at P8.
 - [ ] **R-410** A library, `std/serde`, not the language: an `.nc` file is nya configuration, written by a person and
       read by a program: settings, themes, balance tables, a project's description. It is written in nya's own
       expression syntax, never a second language, and holds only what configuration needs. A file holds `const`
@@ -7303,12 +7307,13 @@ ns 1 2 096b6a9c12d76735
       text.Buffer, options: serde.SchemaOptions = .{})` returns `Result(void, serde.Error)` and writes the JSON Schema,
       draft 2020-12, of what `json_write` writes and `json_parse` takes for `T`, for an editor or a peer in another
       language: each struct, union and enum once under `$defs`, the `///` lines of a type and a field as its
-      `description`, an integer's range, a predicate that is a plain bound of the value or its `count`, any other being
-      the reader's alone to check, and no field but the declared ones, each `required` unless `absent = .fill` lets it
-      take its default or `.none`. `is_object = true` writes the root's own properties at the top, for a peer that
-      follows no reference there, and `pretty` is on. A `#secret` value shows in none of these, R-177: it is one place
-      in `differences`, which says that it differs and not how, and a field of the schema says `writeOnly`. A failed
-      write leaves `out` as it was.
+      `description`, an integer's range, a predicate that is a plain bound of the value or of a list's, a set's or a
+      map's `count`, any other being the reader's alone to check, the bound of a `text.Fixed(n)` and of a `String`'s
+      `count` in the `description`, since both count bytes and `maxLength` characters, and no field but the declared
+      ones, each `required` unless `absent = .fill` lets it take its default or `.none`. `is_object = true` writes the
+      root's own properties at the top, for a peer that follows no reference there, and `pretty` is on. A `#secret`
+      value shows in none of these, R-177: it is one place in `differences`, which says that it differs and not how, and
+      a field of the schema says `writeOnly`. A failed write leaves `out` as it was.
 - [ ] **R-431** A library, `std/serde`, not the language: the plain form is a value in the fewest bytes, for a message
       between two runs of one build, a command, an event or a greeting, which make sure of that first, as it carries no
       name, no version and no schema; what a program keeps or another program reads is `.ns`. It goes through
@@ -7322,16 +7327,16 @@ ns 1 2 096b6a9c12d76735
       value. One message may hold several values, so the caller asks two things once, at its end, which are no error of
       these two: `out.written()`, a `?Slice(*u8)`, is `.none` where not everything fit, and `reader.finish()` is `false`
       where bytes are left over. `serde.is_plain(T, secrets)` says which types have the form: numbers of at most 64
-      bits, `b8`, `char`, `String`, enums, `flags` and the structs, unions, tuples, arrays, vectors, `distinct`s and
-      `Slice`s of them, and no pointer, container, handle, `b1`, type with a `@niche` but an index, `@c_union`, union
-      with a `requires` clause, `Slice` of elements without bytes or `@opaque` type but `flags`, whatever that attaches;
-      any other is a compile error at the call, and so is a type nested past 32 levels, which every recursive one is. So
-      is a type with a value tagged `#secret` anywhere in it, unless the call passes `.sent`: a message goes out as it
-      is, so there is no redacted form. Each value has one encoding and other bytes in its place are `malformed`, as is
-      what the type itself refuses, a number out of range, an unknown enum value, a `requires` that does not hold or
-      text that is not UTF-8, so equal messages are equal bytes, and reading never traps. `serde.plain_copy(item, into)`
-      copies a value with its texts and lists, and `serde.plain_bytes_max(T)` is the most bytes one takes, `.none` for a
-      type with a text or a list.
+      bits, `b8`, `char`, `String`, `text.Fixed`, enums, `flags` and the structs, unions, tuples, arrays, vectors,
+      `distinct`s and `Slice`s of them, and no pointer, container, handle, `b1`, type with a `@niche` but an index,
+      `@c_union`, union with a `requires` clause, `Slice` of elements without bytes or `@opaque` type but `flags`,
+      whatever that attaches; any other is a compile error at the call, and so is a type nested past 32 levels, which
+      every recursive one is. So is a type with a value tagged `#secret` anywhere in it, unless the call passes `.sent`:
+      a message goes out as it is, so there is no redacted form. Each value has one encoding and other bytes in its
+      place are `malformed`, as is what the type itself refuses, a number out of range, an unknown enum value, a
+      `requires` that does not hold, a text too long for its `text.Fixed` or one that is not UTF-8, so equal messages
+      are equal bytes, and reading never traps. `serde.plain_copy(item, into)` copies a value with its texts and lists,
+      and `serde.plain_bytes_max(T)` is the most bytes one takes, `.none` for a type with a `String` or a list.
 - [ ] **R-412** A library, `std/config`, not the language: a running program reloads its `.nc` file in any build,
       `release` included. `config.Watched(T).open(path, .{ baked = file.embed("settings.nc") })` reads the file through
       `context.files`, the baked bytes where no file is there, and returns `Result(config.Watched(T), config.Error)`,
