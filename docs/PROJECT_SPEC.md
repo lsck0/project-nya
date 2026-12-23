@@ -7273,3 +7273,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   "no code")." R-086, R-304, P8 with the binder. Taken with it by the agent, under the principles of R-086: the type is
   always stated and the value is one literal, so whoever reads a `.ni` evaluates nothing. New golden cases:
   `s02_ni_literal_constant`, `s02_ni_constant_expression_error`.
+- 2026-12-23, a second name for an enum's value, decided by the designer: "A second C enum name for one value works as a
+  value, not as a `switch` case." R-304, R-086, P8. Taken with it by the agent, under the principles of R-046: the first
+  name in C's order is the enum's own, so coverage counts each value once, and the constant is one of R-086's. New
+  golden cases: `s16_second_enum_name_is_a_value`, `s16_second_enum_name_as_case_error`.

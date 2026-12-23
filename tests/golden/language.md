@@ -61832,6 +61832,70 @@ diagnostics:
 - error main.nl:7:25
 ```
 
+### A second name of an enum's value
+
+`.OTHER` stands wherever a `Kind` is expected.
+
+<!-- case: s16_second_enum_name_is_a_value | requires: R-304, R-086 | phase: P8 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const kinds := scope "kinds";
+
+const KIND: kinds.Kind = .OTHER;
+
+const main := fn() {};
+```
+```nya path=kinds.ni
+scope kinds;
+
+pub const Kind := enum open u32 {
+    FIRST = 0;
+    NEXT = 1;
+};
+pub const Kind.OTHER: Kind = .FIRST;
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### A second name as a case
+
+`.OTHER` and `.FIRST` are one value, so the `case` must name the first.
+
+<!-- case: s16_second_enum_name_as_case_error | requires: R-304, R-046 | phase: P8 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const kinds := scope "kinds";
+
+const rank := fn(kind: kinds.Kind) -> u32 {
+    switch kind {
+        case .OTHER { return 1; }
+        case _ { return 2; }
+    }
+};
+
+const main := fn() {};
+```
+```nya path=kinds.ni
+scope kinds;
+
+pub const Kind := enum open u32 {
+    FIRST = 0;
+    NEXT = 1;
+};
+pub const Kind.OTHER: Kind = .FIRST;
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:14
+```
+
 ## Compile time
 
 ### A constant table built by a compile time function
