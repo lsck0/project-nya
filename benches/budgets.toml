@@ -59,7 +59,7 @@ sources = [
 ]
 bench = "compile_frontend::check"
 gate = "compile_frontend::check"
-instructions = 13161913
+instructions = 14233624
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["scope_declarations", "prelude", "language_items", "declaration_signature", "declaration_layout", "body_check", "function_code", "functions_lower", "lower", "lower.module"]

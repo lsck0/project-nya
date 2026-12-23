@@ -7736,3 +7736,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   for every path (each diagnostic would name the link's target), `scope_declarations` carrying the lost names (every
   keystroke inside a broken body would re-check the file and its importers), and silence for every name of a file with a
   syntax error (an unknown name in another function is an independent error), as for every name a faulty body uses.
+- 2026-12-23, the instruction budget of checking, decided by the designer: `stage.check` rises from 13,161,913 to
+  14,233,624 instructions, the count of its bench once structs, pointers, places, patterns, scopes and members and the
+  database's repair stand together. 13,161,913 was measured before that merge, on the checker without the language's new
+  forms, so it no longer said what the stage costs. The new budget stays under the 14,832,266 that held before both. No
+  other budget changes with it.
