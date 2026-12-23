@@ -205,16 +205,16 @@ Known wrong or unproven in the library of `std/`, found by reading:
 
 - `std/`: 306 of its 309 files have only been parsed. `nya check` stops at P5, in `std/math/shader.nl` at P1a, before
   their types, so only the trunk's `core.nl`, `io.nl` and `meta.nl` are checked, and most of the library has never run.
-- `std/core.nl`, `io.nl` and `meta.nl` of the library wait on `wip/std-prelude`, the trunk's own in their place, so
+- `std/core.nl`, `io.nl` and `meta.nl` of the library wait on `wip/std-prelude-2`, the trunk's own in their place, so
   `Slice`, `Result` and many more names of `std/` and `engine/` do not resolve. Each comes over in parts, a part as soon
   as its phase lands. The phases below follow from Plan and what the files use; none was tried.
-- `std/meta.nl`, whole at P7, the first of the three: at P5 the intrinsics and types of reflection that name no `Result`
-  and no `?T`, at P6 those that do, R-034, R-035, and at P7 the rest, once `std/arena`, `std/error`, `std/list`,
-  `std/slice` and `std/text`, which it imports, check.
+- `std/meta.nl`, whole at P7, the first of the three: at P5 the intrinsics and types of reflection that name no `?T`, at
+  P6 those that do, R-034, and at P7 the rest, once `std/arena`, `std/error`, `std/list`, `std/slice` and `std/text`,
+  which it imports, check.
 - `std/core.nl`, whole at P9, block by block, each with those of its 19 imports it uses: at P1b `Option`, `Slice`,
-  ranges, `and`, `or` and the control forms the parser reads; at P5 the generic operators and the templates that splice
-  a label or a bound, `loop:$label` and `limit $bound`, 14 syntax errors today, R-268; at P6 `Result`, `!`, `?` and the
-  shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250.
+  ranges, `and`, `or` and the control forms the parser reads; at P5 `Result`, `!` and `?`, R-035, R-036, the generic
+  operators and the templates that splice a label or a bound, `loop:$label` and `limit $bound`, 14 syntax errors today,
+  R-268; at P6 the shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250.
 - `std/core.nl`, before it is whole: its names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of
   `std/build.nl`, `std/meta.nl`, `std/cli.nl`, `std/text/index.nl`, `std/test/index.nl` and `std/test/tags.nl`, which
   R-021 then refuses as shadowing.
@@ -222,8 +222,8 @@ Known wrong or unproven in the library of `std/`, found by reading:
   loader answers with `not supported yet: P5`. The loader reads the prelude for every program, so a part that brings one
   of these imports stops all of them until then: before P5 only parts without them come over.
 - `std/io.nl`, whole at P9: at P5 `print` and `println` as macros, R-209; at P7 `Writer` and `Reader`, which need
-  `Result`, `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9 `Stream`, whose lock
-  comes from `std/thread` and `std/atomic`, R-202, R-250.
+  `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9 `Stream`, whose lock comes from
+  `std/thread` and `std/atomic`, R-202, R-250.
 - `std/sim/process.nl`, `Program.run`: a child program that leaves does not close its files, so its locks stay.
 - `std/sim/schedule.nl`, `Schedule.threads_end`: a visitor that lost its host to the power and had no turn yet is told
   `.exited` where a second visitor's exit follows. It needs a value, set once, that says why the visit ended.
