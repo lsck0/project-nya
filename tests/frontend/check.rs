@@ -17096,13 +17096,16 @@ fn an_import_path_literal_reads_as_any_string_literal() {
     assert_eq!(check_beside(doc, &main("d\\u{6f}c", "GONE")), expected(&[("N0008", 6)]), "the escape names doc.nl");
     assert_eq!(check_beside(doc, &main("d\\qoc", "LIMIT")), expected(&[("N0010", 3)]), "a bad escape is one error");
     assert_eq!(check_beside(doc, &main("d\\0oc", "LIMIT")), expected(&[("N0007", 3)]), "a zero byte names no file");
-    for (escape, shown) in [("\\n", "\\n"), ("\\u{1b}", "\\u{1b}"), ("\\0", "\\0")] {
+    for (escape, shown) in [("\\n", '\u{240a}'), ("\\u{1b}", '\u{241b}'), ("\\0", '\u{2400}')] {
         let source = main(&format!("a{escape}b"), "LIMIT");
-        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!(codes_and_lines(&diagnostics), expected(&[("N0007", 3)]));
-        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
-        assert!(!message.contains(char::is_control), "{message:?} writes a control character raw");
-        assert!(message.contains(&format!("a{shown}b")), "{message:?} shows the path");
+        assert_eq!(check_beside(doc, &source), expected(&[("N0007", 3)]));
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = Platform { console: console.clone(), ..platform_with_std(Seed(0)) };
+        platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+        cli::run(&["check", SOURCE_PATH, "-format", "short"].map(str::to_owned), &platform);
+        let output = String::from_utf8_lossy(&console.output()).into_owned();
+        assert!(!output.contains(|c: char| c.is_control() && c != '\n'), "{output:?} writes a control character raw");
+        assert!(output.contains(&format!("`a{shown}b`")), "{output:?} shows the path");
     }
 }
 
@@ -17243,7 +17246,8 @@ fn a_form_of_a_later_phase_hides_no_error() {
     assert_eq!(codes_and_lines(&diagnostics), all, "every other error of both files is reported");
 }
 
-/// A pattern waits for a later phase and binds nothing yet, so a use of its names is no error beside that.
+/// A pattern over an import binds its names; one over a value waits for a later phase and binds nothing yet, so a use of
+/// its names is no error beside that.
 #[test]
 fn a_name_a_pattern_binds_is_not_missed() {
     let platform = platform_with_std(Seed(0));
@@ -17254,6 +17258,9 @@ fn a_name_a_pattern_binds_is_not_missed() {
     };
     let main = |pattern: &str| using(pattern, "say");
     let (_, code, diagnostics) = check_run(&platform, main(".{ println as say }").as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (0, Vec::new()), "the pattern binds `say`");
+    let value = main(".{ println as say }").replace("scope \"std/io\"", "bounds()");
+    let (_, code, diagnostics) = check_run(&platform, value.as_bytes());
     assert_eq!((code, codes_and_lines(&diagnostics)), (2, Vec::new()), "the pattern is refused, not its use");
     let (_, code, diagnostics) = check_run(&platform, main(".{ println = say }").as_bytes());
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected(&[("N0032", 3)])), "one mistake is one error");
