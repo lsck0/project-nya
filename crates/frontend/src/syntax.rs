@@ -2158,7 +2158,10 @@ impl Parser<'_> {
     /// A `limit` it goes on with starts no statement, so no `;` before it helps: the error is the reserved word, R-122.
     /// Any other reserved word that opens no statement, `1 else;`, is what is wrong too and stands in the error.
     fn semicolon_expect(&mut self) {
-        if self.eat(TokenKind::Semicolon) {
+        // A `;` the statement ends in already went to the recovery from an error in it, which is the one to report,
+        // R-142; a second `;` behind it would mend nothing.
+        let recovered = self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Semicolon;
+        if recovered || self.eat(TokenKind::Semicolon) {
             return;
         }
         let goes_on = self.line_goes_on();
@@ -5001,6 +5004,12 @@ mod tests {
                 assert_eq!(statements.len(), 2, "the word's line and the next statement: {statements:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_semicolon_the_recovery_took_is_not_missing() {
+        let source = "scope main;\nconst f := fn(value -> u64 {\n    return value + f(value);\n};\n";
+        assert_eq!(codes_of(source), [Code::UnexpectedToken], "the parameter list that never closes");
     }
 
     #[test]
