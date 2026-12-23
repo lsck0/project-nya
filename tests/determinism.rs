@@ -108,9 +108,10 @@ fn r106_hello_run_prints_hello_at_each_thread_count() {
             .map(|line| serde_json::from_str(line).expect("every line is one JSON event"))
             .collect();
         let outputs: Vec<&serde_json::Value> = events.iter().filter(|event| event["event"] == "output").collect();
-        assert_eq!(outputs.len(), 1, "one output event at {threads} threads");
-        assert_eq!(outputs[0]["stream"], "stdout");
-        assert_eq!(outputs[0]["text"], HELLO_OUTPUT);
+        assert!(outputs.iter().all(|output| output["stream"] == "stdout"), "at {threads} threads: {outputs:?}");
+        // One event for each read of the program's pipe, which may fall between the writes of one line.
+        let texts = outputs.iter().map(|output| output["text"].as_str().expect("an output event has its text"));
+        assert_eq!(texts.collect::<String>(), HELLO_OUTPUT, "at {threads} threads");
         let summary = events.last().expect("a summary closes the output");
         assert_eq!(summary["event"], "summary");
         assert_eq!(summary["exit_code"], 0);

@@ -7551,3 +7551,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   deleting about 2,000 lines of working tests. Measured with the interpreter's generator alone: 8,184. Added by the
   agent, under the principle that a budget holds what its component needs: a generator is still cut to what its coverage
   needs.
+- 2026-12-23, a program's output is read whole, decided by the agent under the principles of R-317 and R-336:
+  `r106_hello_run_prints_hello_at_each_thread_count` joins the text of the `output` events and compares it, where it
+  asked for one event. The events hold the bytes as the program writes them, one for each read of its pipe, and
+  `println` writes its text and its newline in two calls until P8 brings the buffered writer, so on a loaded machine a
+  read fell between the two and the test failed on a correct run. No requirement says that a line is one write or one
+  event. The test still fails on a byte too many, too few or on the wrong stream, and it is rehashed. Rejected: one
+  `writev` in `println` (its array of texts is a local the lowering does not support yet), a copy of the line in
+  allocated memory for one `write` (an allocation at each line, for a promise nobody made), and joining neighbouring
+  events in `nya run` (it would hold back what a program has written).
