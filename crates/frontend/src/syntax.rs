@@ -315,7 +315,7 @@ pub fn lex(source: &[u8]) -> Tokens {
 }
 
 /// The lexer behind `lex`, without its probe.
-fn tokens_scan(source: &[u8]) -> Tokens {
+pub(crate) fn tokens_scan(source: &[u8]) -> Tokens {
     if source.len() > SOURCE_LENGTH_MAX {
         return Tokens { kinds: vec![TokenKind::TooLarge, TokenKind::Eof], starts: vec![0, u32::MAX] };
     }

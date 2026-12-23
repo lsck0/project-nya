@@ -8359,9 +8359,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   operators from the table where it cannot have lost a declaration: before, each unfinished line in a body would have
   changed the table twice and folded every body of the program again, and other files lost the errors of their own
   chains meanwhile. It still does where the body spells a `const`, a local one too, or a pattern over a value binds
-  names in the file, since either may hide a declaration, and where a string left open spells one, which may have lost
-  every name. A group literal that waits for a later phase is held as such and ends the run where the table is built,
-  not in the edit. A command that checks once holds nothing and pays nothing. Rejected: holding the table from the first
+  names in the file, since either may hide a declaration. A string left open takes the lines up to the next quote, so
+  the `const`s in a string over several lines count as the body's do, by their own names, and hide no other name, R-142.
+  A group literal that waits for a later phase is held as such and ends the run where the table is built, not in the
+  edit. A command that checks once holds nothing and pays nothing. Rejected: holding the table from the first
   `apply_edit` on (each round of a load would read every file again, one after another, before the parallel check),
   holding it at the first edit of a loaded file (the write then ends the durability of every checked body of `std` once,
   at the first key pressed), and the joined table as the input (a second place to join it, whose imports would be

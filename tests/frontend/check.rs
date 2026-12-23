@@ -17159,6 +17159,26 @@ fn a_name_a_syntax_error_lost_is_not_missed_aloud() {
     assert_eq!(typed.iter().filter(|(_, line)| *line == 5).count(), 0, "a faulty type is missed as one: {typed:?}");
 }
 
+/// A string left open hides the declarations it swallowed and no other name, R-142 and R-380.
+#[test]
+fn a_string_left_open_loses_only_the_names_it_swallowed() {
+    let program = |used: &str, below: &str| {
+        let source = format!(
+            "scope main;\n\nconst first := fn() -> u32 {{\n    return {used};\n}};\n\nconst second := fn() {{\n    \
+             let words := \"a constant\";\n    let text := \"abc;\n}};\n{below}"
+        );
+        check_alone(&source).into_iter().filter(|&(_, line)| line == 4).collect::<Vec<_>>()
+    };
+    let limit = "\nconst LIMIT: u32 = 2;\n";
+    let quoted = format!("{limit}\nconst late := fn(byte: u8) -> b8 {{\n    return byte == '\"';\n}};\n");
+    for below in ["", limit, &quoted] {
+        assert_eq!(program("gone", below), expected(&[("N0008", 4)]), "`gone` is its own mistake above {below:?}");
+    }
+    for below in [limit, &quoted] {
+        assert_eq!(program("LIMIT", below), [], "the string took `LIMIT` with it: {below:?}");
+    }
+}
+
 #[test]
 fn a_conversion_is_found_from_the_scope_of_either_type() {
     let doc = "scope doc;\n\npub const Meters := struct { count: u32; };\n\n\

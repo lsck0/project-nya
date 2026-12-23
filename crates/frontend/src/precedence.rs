@@ -136,7 +136,8 @@ const _: () = assert!(size_of::<Problem>() == 72);
 pub struct FilePrecedence {
     /// The file did not read, or a syntax error in it could have lost a declaration; it declares nothing here and what
     /// it would declare is not missed aloud, R-380. An error inside a function's body leaves the file whole here,
-    /// unless the body spells a `const`, which may be one it swallowed, or a pattern over a value binds names.
+    /// unless the body or a string over several lines spells a `const`, which it may have swallowed, or a pattern over
+    /// a value binds names.
     broken: bool,
     /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
     partial: bool,
@@ -2533,10 +2534,13 @@ mod tests {
                        .merge = .{ higher_than = .{ .add } },\n});\n";
         let declared = grouped("merge") + literal;
         let literal_faulty = declared.replace("});", "");
-        // A string left open takes the operator with it, to the file's end or to the next string's opening quote.
+        // A string left open takes the operator with it, to the file's end or to the next quote, wherever that stands.
         let string_open = added.replacen("\n\n", "\n\nconst early := fn() {\n    let text := \"abc;\n};\n\n", 1);
-        let string_shifted = format!("{string_open}\nconst late := fn() {{\n    let text := \"done\";\n}};\n");
-        for faulty in [&body_faulty, &head_faulty, &literal_faulty, &string_open, &string_shifted] {
+        let followed = |late: &str| format!("{string_open}\nconst late := fn() {{\n    let late := {late};\n}};\n");
+        let strings = ["\"done\"", "'\"'", "\"https://example.com\"", "\"say \\\"hi\""].map(followed);
+        let mut faulty_texts = vec![&body_faulty, &head_faulty, &literal_faulty, &string_open];
+        faulty_texts.extend(&strings);
+        for faulty in &faulty_texts {
             let database = program_faulty(&core, &[(MAIN, &main), (OPERATORS, faulty)]);
             let file = database.file(std::path::Path::new(OPERATORS)).expect("the file is held");
             assert!(!database.file_diagnostics(file).is_empty(), "a syntax error stands in {faulty}");
@@ -2554,19 +2558,10 @@ mod tests {
         // The first adds the file; each text then follows each other one, so every group and head appears and vanishes.
         let none = "scope operators;\n".to_owned();
         let multiplied = grouped("multiply");
-        let texts = [
-            &none,
-            &added,
-            &body_faulty,
-            &head_faulty,
-            &declared,
-            &literal_faulty,
-            &string_open,
-            &string_shifted,
-            &multiplied,
-        ];
-        for from in texts {
-            for to in texts {
+        let mut texts = vec![&none, &added, &declared, &multiplied];
+        texts.extend(&faulty_texts);
+        for &from in &texts {
+            for &to in &texts {
                 for text in [from, to] {
                     database.apply_edit(&[PathBuf::from(OPERATORS)], vec![SourceText::read(text.clone().into_bytes())]);
                 }

@@ -43,6 +43,7 @@ use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
 use crate::query::{self, DeclarationNames};
 use crate::syntax::{
     NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, names_bound, parse, pattern_names_check,
+    tokens_scan,
 };
 
 // ----------------------------------------------------------------------------------------------------------- inputs
@@ -2542,13 +2543,10 @@ fn fault_within(faults: &[u32], first: u32, last: u32, body: Option<Range<u32>>)
 /// The names the top level statements holding a fault could have declared: every name one with a fault outside its body
 /// spells, `_` too when it names an operator, whose hole may be what is missing, any name at all when its own is
 /// missing, and of one with a fault in its body alone, whose own name was read and whose body may have run past its end
-/// and swallowed the declarations below it, each name in the body between a `const` and its type or value. Every name
-/// when a string left open may hold a declaration, `string_swallowed`. A pattern's names over a value are among them
-/// without a fault too: P6 binds them, R-212, and the checker refuses the pattern.
+/// and swallowed the declarations below it, each name in the body between a `const` and its type or value. The same
+/// names of each string over several lines, which one left open swallowed. A pattern's names over a value are among
+/// them without a fault too: P6 binds them, R-212, and the checker refuses the pattern.
 fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLost {
-    if !faults.is_empty() && string_swallowed(tree, source) {
-        return NamesLost { every: true, names: Vec::new() };
-    }
     let mut names = Vec::new();
     for statement in tree.children(SyntaxTree::ROOT) {
         let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
@@ -2593,36 +2591,52 @@ fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLo
                 _ => return NamesLost { every: true, names: Vec::new() },
             }
         }
-        let mut declared = false;
-        let kinds = tree.tokens.kinds.get(doubtful.start as usize..doubtful.end as usize).unwrap_or_default();
-        for (token, kind) in (doubtful.start..).map(TokenIndex).zip(kinds) {
-            match kind {
-                TokenKind::Const => declared = true,
-                TokenKind::Colon | TokenKind::ColonEqual => declared = false,
-                TokenKind::Symbol if declared => declared = tree.tokens.text(token, source) != b"=",
-                TokenKind::Identifier if declared || whole => {
-                    names.extend_from_slice(tree.tokens.text(token, source));
-                    names.push(0);
-                }
-                _ => {}
-            }
-        }
+        names_push(&tree.tokens, source, doubtful, whole, &mut names);
+    }
+    if !faults.is_empty() {
+        names_swallowed_push(tree, source, &mut names);
     }
     NamesLost { every: false, names }
 }
 
-/// Whether the file ends in a string left open and a string of it spells `const`: the open quote takes the text up to
-/// the next string's, whose own then opens one, and so on to the file's end, so any of them may hold a declaration.
-fn string_swallowed(tree: &SyntaxTree, source: &[u8]) -> bool {
-    let kinds = &tree.tokens.kinds;
-    let open = |kind: &TokenKind| matches!(kind, TokenKind::StringUnterminated | TokenKind::PrefixedStringUnterminated);
-    let string = |kind: &TokenKind| open(kind) || matches!(kind, TokenKind::String | TokenKind::PrefixedString);
-    let holds_const = |token: usize| {
-        tree.tokens.text(TokenIndex(token as u32), source).windows(b"const".len()).any(|word| word == b"const")
-    };
-    // An open string runs to the end, so nothing but the end's own token follows it.
-    kinds.iter().rev().take(2).any(open)
-        && kinds.iter().enumerate().any(|(token, kind)| string(kind) && holds_const(token))
+/// Adds each name a run of tokens declares or, when it is `whole`, spells: declared is one between a `const` and its type
+/// or value, `_` among an operator's.
+fn names_push(tokens: &Tokens, source: &[u8], run: Range<u32>, whole: bool, names: &mut Vec<u8>) {
+    let kinds = tokens.kinds.get(run.start as usize..run.end as usize).unwrap_or_default();
+    let mut declared = false;
+    for (token, kind) in (run.start..).map(TokenIndex).zip(kinds) {
+        match kind {
+            TokenKind::Const => declared = true,
+            TokenKind::Colon | TokenKind::ColonEqual => declared = false,
+            TokenKind::Symbol if declared => declared = tokens.text(token, source) != b"=",
+            TokenKind::Identifier if declared || whole => {
+                names.extend_from_slice(tokens.text(token, source));
+                names.push(0);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Adds the names declared in the text of each string over several lines: one left open takes the lines up to the next
+/// quote, wherever that stands, and with them whole declarations.
+fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], names: &mut Vec<u8>) {
+    for (token, kind) in (0..).map(TokenIndex).zip(&tree.tokens.kinds) {
+        let string = matches!(
+            kind,
+            TokenKind::String
+                | TokenKind::StringUnterminated
+                | TokenKind::PrefixedString
+                | TokenKind::PrefixedStringUnterminated
+        );
+        let text = if string { tree.tokens.text(token, source) } else { &[] };
+        if text.contains(&b'\n') {
+            let opening = text.iter().position(|&byte| byte == b'"').map_or(0, |quote| quote + 1);
+            let swallowed = &text[opening..];
+            let tokens = tokens_scan(swallowed);
+            names_push(&tokens, swallowed, 0..tokens.count(), false, names);
+        }
+    }
 }
 
 /// The summary of a file's tree, its declarations not yet interned.
