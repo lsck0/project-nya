@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use frontend::database::{Database, SourceText};
-use frontend::diagnostic::FileId;
+use frontend::diagnostic::{Applicability, FileId};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
@@ -1087,14 +1087,24 @@ fn command_over(platform: &Platform, command: &str, source: &[u8]) -> (u8, Vec<u
     (code, platform.files.read(Path::new(SOURCE_PATH)).expect("the source reads"))
 }
 
+/// Whether the text of `source` alone, no import loaded, gives a diagnostic with a certain edit.
+fn certain_edit_in_text(source: &[u8]) -> bool {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    database.apply_edit(&[PathBuf::from(SOURCE_PATH)], vec![SourceText::read(source.to_vec())]);
+    let diagnostics = database.file_diagnostics(database.files()[0]);
+    diagnostics.iter().flat_map(|diagnostic| &diagnostic.edits).any(|edit| edit.applicability == Applicability::Certain)
+}
+
 /// One drawn program in this many at least must be one `nya fix` changes, or the property holds of nothing; one in
-/// two measured, 508 of 1 000.
+/// two measured, 588 of 1 000.
 const FIX_CHANGED_SHARE: u64 = 10;
 /// Below this many programs, a replayed seed, the share says nothing.
 const FIX_SHARED_INPUTS_MIN: u64 = 100;
 
 /// `nya fix` never turns a program that checks into one that does not, its output parses at least as well as its
-/// input, a second run changes nothing, and a run a later phase's form ends writes nothing, R-141.
+/// input, and a second run changes nothing and exits the same, R-141. All of it holds of a run a later phase's form
+/// ends too, which changes a file only where the file's own text gives a certain edit.
 #[test]
 fn fix_breaks_no_program_and_is_idempotent() {
     let test = SeededTest::new("properties", "fix_breaks_no_program_and_is_idempotent", 1_000);
@@ -1111,10 +1121,12 @@ fn fix_breaks_no_program_and_is_idempotent() {
         if !matches!(code, 0..=2) {
             return Err(format!("nya fix exits {code} over {shown:?}"));
         }
-        if code == 2 {
-            return if fixed == source { Ok(()) } else { Err(format!("a run that ended early wrote over {shown:?}")) };
-        }
         let after = String::from_utf8_lossy(&fixed).into_owned();
+        if code == 2 && fixed != source && !certain_edit_in_text(&source) {
+            return Err(format!(
+                "a run that ended early turned {shown:?}, whose text has no certain edit, into {after:?}"
+            ));
+        }
         if checked == 0 && code != 0 {
             return Err(format!("{shown:?} checks and {after:?} does not"));
         }

@@ -7158,6 +7158,9 @@ confirmed it. Requirement ids point to where the rule lives now.
     is whole or not at all stay as they are.
   - The run says on standard error which file it changed, then names the phase, and exits 2 as it did. Its summary
     counts `changed` and `edits`. Nothing is said of the rest of the program, which was not checked.
+  - The property `fix_breaks_no_program_and_is_idempotent`, no gate test, asked that such a run write nothing. It now
+    asks of it what it asks of every run, an output that parses no worse and a second run that changes nothing and exits
+    the same, and that a file whose own text gives no certain edit stay as it was.
   - Every phase that lands leaves fewer programs to stop, so the exception ends by itself. Rejected: an option for it (a
     second way to run one command, needed only until the phases are in), and exit 0 or 1 (either claims a program that
     was checked).
