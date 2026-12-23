@@ -298,7 +298,7 @@ const main := fn() {
         assert!(places.contains(&place), "the error names the declaration in {file}: {places:?}");
     }
     let containing =
-        "scope main;\n\nconst left := scope \"left\";\n\nconst main := fn() {\n    let limit := left.LIMIT;\n};\n";
+        "scope main;\n\nconst left := scope \"left\";\n\nconst main := fn() {\n    let bound := left.LIMIT;\n};\n";
     let files = [(MAIN, containing), ("left.nl", LEFT_NODE), ("right.nl", RIGHT_NODE)];
     let (code, diagnostics) = project_check(&files);
     assert_eq!((code, diagnostics.len()), (1, 1), "a type holding itself by value is one error: {diagnostics:?}");

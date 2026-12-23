@@ -637,8 +637,8 @@ const main := fn() {
     let view := &point;
     let x: s32 = view.x;
     let whole: Point = *view;
-    let limit: *s32 = &LIMIT;
-    let bound: s32 = *limit;
+    let ceiling: *s32 = &LIMIT;
+    let bound: s32 = *ceiling;
 };
 ";
     let (_, code, diagnostics) = check_run(&platform, places);
@@ -821,6 +821,42 @@ const main := fn() {
 };
 ";
     check_one_error(&platform, escaping, "break outer;", "a `break` never leaves its function");
+}
+
+#[test]
+fn r284_loop_label_stands_before_the_limit_and_break_and_continue_name_it() {
+    let platform = platform_with_std(Seed(0));
+    let labelled = br"scope main;
+
+const main := fn() {
+    let mut row: s32 = 0;
+    loop:outer limit iterations 10 {
+        row = row + 1;
+        loop:inner limit none {
+            switch row == 4 {
+                case true { break outer; }
+                case false {}
+            }
+            switch row == 2 {
+                case true { continue outer; }
+                case false { break inner; }
+            }
+        }
+    }
+};
+";
+    let (_, code, diagnostics) = check_run(&platform, labelled);
+    assert_eq!((code, diagnostics.len()), (0, 0), "a labelled loop is left and continued by name: {diagnostics:?}");
+    let after = b"scope main;\n\nconst main := fn() {\n    loop limit iterations 3 :outer { break outer; }\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, after);
+    let line = diagnostics.first().and_then(primary_line);
+    assert_eq!((code, line), (1, Some(4)), "a label after the `limit` clause is an error: {diagnostics:?}");
+    for statement in ["break inner;", "continue inner;"] {
+        let source = format!(
+            "scope main;\n\nconst main := fn() {{\n    loop:outer limit iterations 3 {{\n        {statement}\n    }}\n}};\n"
+        );
+        check_one_error(&platform, source.as_bytes(), statement, "no enclosing loop has the label `inner`");
+    }
 }
 
 /// `nya check` over one source at `SOURCE_PATH` on a platform from seed 0.
@@ -1526,14 +1562,14 @@ pub fn position(source: &[u8], needle: &str) -> (u64, u64) {
 fn r022_unexported_declaration_stays_in_its_module() {
     let platform = platform_with_std(Seed(0));
     platform.files.write(Path::new(INVENTORY_PATH), INVENTORY).expect("the simulated file system writes");
-    let exported = b"scope main;\n\nconst inventory := scope \"inventory\";\n\nconst main := fn() {\n    let limit := inventory.capacity();\n};\n";
+    let exported = b"scope main;\n\nconst inventory := scope \"inventory\";\n\nconst main := fn() {\n    let bound := inventory.capacity();\n};\n";
     let (_, code, diagnostics) = check_run(&platform, exported);
     assert_eq!(
         (code, diagnostics.len()),
         (0, 0),
         "a pub declaration is seen, and uses its own module's: {diagnostics:?}"
     );
-    let unexported = b"scope main;\n\nconst inventory := scope \"inventory\";\n\nconst main := fn() {\n    let limit := inventory.weight_limit();\n};\n";
+    let unexported = b"scope main;\n\nconst inventory := scope \"inventory\";\n\nconst main := fn() {\n    let bound := inventory.weight_limit();\n};\n";
     let (_, code, diagnostics) = check_run(&platform, unexported);
     assert_eq!((code, diagnostics.len()), (1, 1), "a declaration without pub stays in its module: {diagnostics:?}");
     let (line, column) = position(unexported, "weight_limit");
@@ -8101,7 +8137,7 @@ const scaled := fn(value: u32) -> u32 {
 fn r053_a_constants_literal_captures_nothing_and_sees_constants_only() {
     let source = |body: &str| {
         format!(
-            "scope main;\n\nconst apply := fn(value: u32, $transform: fn(item: u32) -> u32) -> u32 {{\n    return transform(value);\n}};\n\nconst limit: u32 = 4;\n\nconst shifted := fn(value: u32) -> u32 {{\n    let offset: u32 = 4;\n    const add := fn(item: u32) -> u32 {{ return item + {body}; }};\n    return apply(value, add) + offset;\n}};\n"
+            "scope main;\n\nconst apply := fn(value: u32, $transform: fn(item: u32) -> u32) -> u32 {{\n    return transform(value);\n}};\n\nconst bound: u32 = 4;\n\nconst shifted := fn(value: u32) -> u32 {{\n    let offset: u32 = 4;\n    const add := fn(item: u32) -> u32 {{ return item + {body}; }};\n    return apply(value, add) + offset;\n}};\n"
         )
     };
     let local = crate::check_source(source("offset").as_bytes());
@@ -8111,7 +8147,7 @@ fn r053_a_constants_literal_captures_nothing_and_sees_constants_only() {
         "a constant's literal reads the enclosing local `offset`: {:?}",
         local.errors()
     );
-    let constant = crate::check_source(source("limit").as_bytes());
+    let constant = crate::check_source(source("bound").as_bytes());
     assert_eq!(
         (constant.code, constant.error_lines()),
         (0, vec![]),
@@ -8154,7 +8190,7 @@ const main := fn() {
 fn r066_a_capture_block_sees_only_its_list_and_constants_and_writes_only_mut_captures() {
     let block = |list: &str| {
         format!(
-            "scope main;\n\nconst limit: u64 = 10;\n\nconst summed := fn(count: u64) -> u64 {{\n    let mut total: u64 = 0;\n    let step: u64 = 2;\n    {list} {{\n        total += count * step + limit;\n    }}\n    return total;\n}};\n"
+            "scope main;\n\nconst bound: u64 = 10;\n\nconst summed := fn(count: u64) -> u64 {{\n    let mut total: u64 = 0;\n    let step: u64 = 2;\n    {list} {{\n        total += count * step + bound;\n    }}\n    return total;\n}};\n"
         )
     };
     let unlisted = crate::check_source(block("[count, mut total]").as_bytes());
@@ -9664,8 +9700,8 @@ const limit_of := fn(given: b8) -> ?u32 {
     return .none;
 };
 
-const count_or_zero := fn(limit: ?u32) -> u32 {
-    return switch limit {
+const count_or_zero := fn(bound: ?u32) -> u32 {
+    return switch bound {
         case .some(count) { count }
         case .none { 0 }
     };
@@ -9693,8 +9729,8 @@ const negative := fn() -> ?s64 {
 };
 
 const main := fn() {
-    let limit: ?u32 = 3;
-    report(limit is .some(3), "an initializer wraps");
+    let bound: ?u32 = 3;
+    report(bound is .some(3), "an initializer wraps");
     report(count_or_zero(4) == 4, "an argument wraps");
     report(limit_of(true) is .some(3), "a return wraps");
     report(limit_of(false) is .none, "none is written out");
@@ -9703,8 +9739,8 @@ const main := fn() {
     report(changed is .some(5), "an assignment wraps");
     let settings: Settings = .{ port = 8080 };
     report(settings.port is .some(8080), "a field of a literal wraps");
-    report(limit == 3, "an operand wraps");
-    let flag := count_or_zero(limit) == 3;
+    report(bound == 3, "an operand wraps");
+    let flag := count_or_zero(bound) == 3;
     let chosen: ?u32 = if flag { 7 } else { .none };
     report(chosen is .some(7), "the expected type reaches the arms of an if");
     let picked: ?u32 = switch flag {
@@ -10853,13 +10889,13 @@ const found := fn(count: u32) -> Result(u32, union { empty; }) {
     return .value(count);
 };
 
-const limit := fn(count: u32) -> ?u32 {
+const bound := fn(count: u32) -> ?u32 {
     let wrapped: ?u32 = .some(count);
     return wrapped;
 };
 
-const present := fn(limit: ?u32) -> b8 {
-    return limit is .some(_);
+const present := fn(bound: ?u32) -> b8 {
+    return bound is .some(_);
 };
 ";
     let fixed = "scope main;
@@ -10871,13 +10907,13 @@ const found := fn(count: u32) -> Result(u32, union { empty; }) {
     return count;
 };
 
-const limit := fn(count: u32) -> ?u32 {
+const bound := fn(count: u32) -> ?u32 {
     let wrapped: ?u32 = count;
     return wrapped;
 };
 
-const present := fn(limit: ?u32) -> b8 {
-    return limit is .some(_);
+const present := fn(bound: ?u32) -> b8 {
+    return bound is .some(_);
 };
 ";
     let console = Arc::new(SimulatedConsole::new());
@@ -12511,8 +12547,8 @@ const describe := fn(found: ?u32) {
 };
 
 const main := fn() {
-    let limit: ?u32 = 3;
-    describe(limit);
+    let bound: ?u32 = 3;
+    describe(bound);
     describe(4);
     describe(halve(6));
     describe(halve(7));

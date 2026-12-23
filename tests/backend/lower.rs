@@ -277,8 +277,8 @@ const main := fn() {
     let target := &mut point;
     *target = .{ x = 5, y = 1 };
     digit_print(point.x);
-    let limit: *s32 = &LIMIT;
-    digit_print(*limit);
+    let bound: *s32 = &LIMIT;
+    digit_print(*bound);
     let ended := putchar(10);
 };
 ",
@@ -358,6 +358,54 @@ const main := fn() {
     );
     let run = source_run("r284_labelled_block_yields_its_break_or_last_value", &source);
     assert_prints(&run, "492\n");
+}
+
+#[test]
+fn r284_break_and_continue_of_a_labelled_loop_act_on_the_loop_they_name() {
+    let source = printing(
+        "const main := fn() {
+    let mut total: s32 = 0;
+    let mut row: s32 = 0;
+    loop:outer limit iterations 3 {
+        row = row + 1;
+        switch row == 4 {
+            case true { break; }
+            case false {}
+        }
+        let mut cell: s32 = 0;
+        loop limit iterations 10 {
+            cell = cell + 1;
+            switch cell == 2 {
+                case true { continue outer; }
+                case false {}
+            }
+            switch cell == 5 {
+                case true { break; }
+                case false {}
+            }
+            total = total + row;
+        }
+        total = 0;
+    }
+    digit_print(total);
+    digit_print(row);
+    let mut count: s32 = 0;
+    loop:outer limit iterations 1 {
+        loop limit iterations 10 {
+            count = count + 1;
+            switch count == 7 {
+                case true { break outer; }
+                case false {}
+            }
+        }
+    }
+    digit_print(count);
+    let ended := putchar(10);
+};
+",
+    );
+    let run = source_run("r284_break_and_continue_of_a_labelled_loop_act_on_the_loop_they_name", &source);
+    assert_prints(&run, "647\n");
 }
 
 /// A program whose `main` calls `function`, declared with two parameters of type `type_name`, with `arguments`, then
@@ -668,8 +716,8 @@ const Settings := struct {
     muted: b8 = true;
 };
 
-const limit_print := fn(limit: ?u32) {
-    switch limit {
+const limit_print := fn(bound: ?u32) {
+    switch bound {
         case .some(_) { io.print_line(\"some\"); }
         case .none { io.print_line(\"none\"); }
     }

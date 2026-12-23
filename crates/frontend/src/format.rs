@@ -1349,6 +1349,14 @@ mod tests {
     }
 
     #[test]
+    fn loop_label_touches_and_stands_before_the_limit() {
+        assert_eq!(
+            stable("scope main;\nconst f := fn() {\n loop:outer   limit  iterations 3{ continue outer ; }\n};\n"),
+            "scope main;\nconst f := fn() {\n    loop:outer limit iterations 3 { continue outer; }\n};\n"
+        );
+    }
+
+    #[test]
     fn function_clauses_stand_on_their_own_lines() {
         assert_eq!(
             stable("scope main;\nconst f := fn(x: u32) -> u32 requires x > 0 limit depth 8 {\n    return x;\n};\n"),

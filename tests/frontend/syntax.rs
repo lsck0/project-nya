@@ -167,8 +167,8 @@ const main := fn() {
     }
 }
 
-/// The reserved words of R-122: the core's, then `std/core`'s, all but `limit`, which R-270 reads as a variable
-/// where it leads no form.
+/// The reserved words of R-122: the core's, then `std/core`'s, all but `limit`, which has a test of its own,
+/// `r122_limit_is_no_name_anywhere`.
 const RESERVED_WORDS: &[&str] = &[
     "scope", "const", "let", "mut", "pub", "fn", "struct", "union", "distinct", "switch", "case", "loop", "break",
     "continue", "return", "defer", "asm", "quote", "requires", "block", "enum", "if", "else", "while", "for", "in",
@@ -210,6 +210,29 @@ fn r122_reserved_words_are_no_names_and_limit_words_are() {
     let words = b"scope main;\n\nconst iterations: u32 = 1;\nconst calls: u32 = 2;\nconst iffy: u32 = 3;\n";
     let (_, code, diagnostics) = check_run(&platform, words);
     assert_eq!((code, diagnostics.len()), (0, 0), "`iterations`, `calls` and `iffy` are names: {diagnostics:?}");
+}
+
+#[test]
+fn r122_limit_is_no_name_anywhere() {
+    let platform = platform_with_std(Seed(0));
+    let named = [
+        ("a constant", "const limit: u32 = 1;"),
+        ("a function", "const limit := fn() {};"),
+        ("a local", "const main := fn() { let limit: u32 = 1; };"),
+        ("a parameter", "const same := fn(limit: u32) -> u32 { return 1; };"),
+        ("a field", "const Range := struct { limit: u32; };"),
+        ("an operand", "const above := fn(count: u32) -> b8 { return count > limit; };"),
+        ("a loop's label", "const main := fn() { loop:limit limit iterations 3 { break; } };"),
+    ];
+    for (what, declaration) in named {
+        let source = format!("scope main;\n\n{declaration}\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        let column = declaration.find("limit").expect("the declaration writes `limit`") as u64 + 1;
+        errors_on_line_assert(&format!("`limit` as {what}"), code, &diagnostics, 3, Some(column));
+    }
+    let clause = b"scope main;\n\nconst main := fn() {\n    let bound: u64 = 3;\n    loop limit iterations bound {\n        break;\n    }\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, clause);
+    assert_eq!((code, diagnostics.len()), (0, 0), "`limit` opens a loop's clause: {diagnostics:?}");
 }
 
 #[test]

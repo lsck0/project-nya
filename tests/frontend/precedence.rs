@@ -321,9 +321,9 @@ const (twice _ {_}) := fn($count: u32, $body: meta.Code) -> meta.Code {
 };
 
 const main := fn() {
-    let limit: u32 = 3;
+    let bound: u32 = 3;
     let mut count: u32 = 0;
-    while count < limit {
+    while count < bound {
         count += 1;
     }
     let ready := count > 1;

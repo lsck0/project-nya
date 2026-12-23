@@ -183,8 +183,8 @@ const Settings := struct {
     muted: b8 = true;
 };
 
-const is_none := fn(limit: ?u32) -> b8 {
-    return switch limit {
+const is_none := fn(bound: ?u32) -> b8 {
+    return switch bound {
         case .some(_) { false }
         case .none { true }
     };
@@ -1189,13 +1189,13 @@ const Pair := struct {
 
 const made := meta.scope_make(.{
     (\"twice\", double),
-    (\"limit\", LIMIT),
+    (\"bound\", LIMIT),
     (\"Duo\", Pair),
     (\"inner\", meta.scope_make(.{ (\"x\", LIMIT) }))
 });
 
 const duo_sum := fn(duo: made.Duo) -> u32 {
-    return made.twice(duo.left) + made.limit;
+    return made.twice(duo.left) + made.bound;
 };
 ";
 
@@ -1206,7 +1206,7 @@ fn r243_scope_make_constructs_a_scope_its_caller_binds() {
         &platform,
         CONSTRUCTED,
         &[
-            "made.limit == 7",
+            "made.bound == 7",
             "made.twice(3) == 6",
             "meta.size_of(made.Duo) == 8",
             "made.inner.x == 7",

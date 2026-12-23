@@ -59,9 +59,9 @@ const twice := fn(count: u32) -> u32 {
     return count * 2;
 };
 
-const limit := 3;
+const bound := 3;
 
-const limit := fn() -> u32 {
+const bound := fn() -> u32 {
     return 3;
 };
 "#;
@@ -73,7 +73,7 @@ fn r186_duplicate_declaration_is_one_error_naming_both() {
     let (code, located, _) = project_located(&files);
     let expected = vec![
         error_at(at("fn(count: u32)"), &[at("fn(value: u32)"), at("fn(count: u32)")]),
-        error_at(at("const limit := fn"), &[at("const limit := 3"), at("const limit := fn")]),
+        error_at(at("const bound := fn"), &[at("const bound := 3"), at("const bound := fn")]),
     ];
     assert_eq!((code, located), (1, expected), "equal parameter types, and a constant beside a function");
 }
@@ -728,11 +728,11 @@ const is_small := fn(value: String) -> b8 {
     return value.count < 10;
 };
 
-const apply := fn(predicate: fn(value: u32) -> b8, limit: u32) -> b8 {
-    return predicate(limit);
+const apply := fn(predicate: fn(value: u32) -> b8, bound: u32) -> b8 {
+    return predicate(bound);
 };
 
-const apply := fn(predicate: fn(value: u32) -> b8, limit: s32) -> String {
+const apply := fn(predicate: fn(value: u32) -> b8, bound: s32) -> String {
     return "s32";
 };
 

@@ -1657,11 +1657,7 @@ impl Parser<'_> {
             TokenKind::Break | TokenKind::Continue => {
                 let kind = if self.peek() == TokenKind::Break { NodeKind::Break } else { NodeKind::Continue };
                 self.advance();
-                let label = if matches!(self.peek(), TokenKind::Identifier | TokenKind::Limit) {
-                    self.leaf(NodeKind::Identifier)
-                } else {
-                    0
-                };
+                let label = if self.name_at(0) { self.leaf(NodeKind::Identifier) } else { 0 };
                 let value = if kind == NodeKind::Break && label != 0 && !self.statement_ends() {
                     self.value_expect()
                 } else {
@@ -1692,9 +1688,20 @@ impl Parser<'_> {
                 let expression = self.chain(NORMAL);
                 if expression == 0 {
                     self.expected("a statement");
+                    // A reserved word standing as a name, `limit = 3;`, takes the rest of its line with it.
+                    self.recovery_pending = self.peek().is_keyword() && self.kind_at(1) == TokenKind::Symbol;
                     return 0;
                 }
                 let semicolon = self.peek() == TokenKind::Semicolon;
+                // A label after the clause, `loop limit none :outer {`, is one error, its line skipped with it.
+                let slots = self.tree.data[expression as usize];
+                if self.tree.kinds[expression as usize] == NodeKind::Loop
+                    && self.tree.extra[slots[1] as usize - 1] == 0
+                    && !self.statement_ends()
+                    && !self.newline_before(0)
+                {
+                    self.recovery_pending = true;
+                }
                 let value = value_allowed && self.peek() == TokenKind::BraceClose;
                 if semicolon || !(self.tree.ends_in_block(NodeIndex(expression)) || value) {
                     self.semicolon_expect();
@@ -1781,6 +1788,7 @@ impl Parser<'_> {
                 let name = self.operand(RESTRICTED);
                 if name == 0 {
                     self.expected("a field");
+                    self.recovery_pending = true;
                     return 0;
                 }
                 self.stack.push(name);
@@ -1927,9 +1935,9 @@ impl Parser<'_> {
         self.node(NodeKind::Operator, first, [fixity as u32, 0])
     }
 
-    /// A name a form or a limit may take as a word: an identifier or `limit`.
+    /// A name, which no reserved word of R-122 is.
     fn name_at(&self, offset: usize) -> bool {
-        matches!(self.kind_at(offset), TokenKind::Identifier | TokenKind::Limit)
+        self.kind_at(offset) == TokenKind::Identifier
     }
 
     /// The token at `offset` is spaced from the one before and starts an operand, or a `{` where blocks may stand.
@@ -1956,7 +1964,6 @@ impl Parser<'_> {
             | TokenKind::CharacterUnterminated
             | TokenKind::True
             | TokenKind::False
-            | TokenKind::Limit
             | TokenKind::ParenOpen
             | TokenKind::BracketOpen
             | TokenKind::At
@@ -2080,11 +2087,14 @@ impl Parser<'_> {
     fn primary(&mut self, context: Context) -> u32 {
         let first = self.token(0);
         match self.peek() {
-            // A leading word, R-270: a name where an operand starts that a spaced operand or a `{` follows.
-            TokenKind::Identifier if context.leading_words && self.adjacent_operand_starts(1, context) => {
+            // A leading word, R-270: a name where an operand starts that a spaced operand, a `{` or `limit` follows.
+            TokenKind::Identifier
+                if context.leading_words
+                    && (self.adjacent_operand_starts(1, context) || self.kind_at(1) == TokenKind::Limit) =>
+            {
                 self.nested(Self::form)
             }
-            TokenKind::Identifier | TokenKind::Limit => self.leaf(NodeKind::Identifier),
+            TokenKind::Identifier => self.leaf(NodeKind::Identifier),
             TokenKind::Number => self.leaf(NodeKind::Number),
             TokenKind::String | TokenKind::StringUnterminated => self.leaf(NodeKind::String),
             TokenKind::PrefixedString | TokenKind::PrefixedStringUnterminated => self.leaf(NodeKind::PrefixedString),
@@ -2167,14 +2177,19 @@ impl Parser<'_> {
         }
     }
 
-    /// `:name` touching a `loop`, `block` or form's word.
+    /// `:name` touching a `loop`, `block` or form's word; a reserved word there is an error and passed over.
     fn label(&mut self) -> u32 {
-        let labeled = self.peek() == TokenKind::Colon && self.adjacent(0) && self.name_at(1) && self.adjacent(1);
-        if !labeled {
+        let touching = self.peek() == TokenKind::Colon && self.adjacent(0) && self.adjacent(1);
+        if !touching || !(self.name_at(1) || self.kind_at(1).is_keyword()) {
             return 0;
         }
         self.advance();
-        self.leaf(NodeKind::Identifier)
+        if self.name_at(0) {
+            return self.leaf(NodeKind::Identifier);
+        }
+        self.expected("a label");
+        self.advance();
+        0
     }
 
     /// `(expression)`, a tuple, or an operator's name.
@@ -2273,7 +2288,7 @@ impl Parser<'_> {
                 Item::Argument => self.chain(NORMAL),
                 Item::Element => self.element(),
                 Item::Parameter => self.parameter(),
-                Item::Capture if matches!(self.peek(), TokenKind::Identifier | TokenKind::Limit | TokenKind::Mut) => {
+                Item::Capture if matches!(self.peek(), TokenKind::Identifier | TokenKind::Mut) => {
                     self.operand(RESTRICTED)
                 }
                 Item::Capture => 0,
@@ -2451,7 +2466,6 @@ impl Parser<'_> {
         loop {
             match self.peek() {
                 TokenKind::Requires if requires == 0 && limit == 0 => requires = self.requires(),
-                TokenKind::Limit if limit == 0 && !self.adjacent_operand_starts(1, RESTRICTED) => break,
                 TokenKind::Limit if limit == 0 => limit = self.limit(),
                 _ => break,
             }
@@ -2756,7 +2770,8 @@ impl Parser<'_> {
     }
 
     /// Whether the token here is a word of the form: `in` and `else` always, a reserved form word before the form's
-    /// first operand, a name after an operand, and else a name before a spaced operand or, after a block, a `{`.
+    /// first operand, a name or `limit` after an operand, and else one before a spaced operand or, after a block, a
+    /// `{`.
     fn word_at(&self, previous: Element, has_operand: bool) -> bool {
         match self.peek() {
             TokenKind::In | TokenKind::Else => true,
@@ -3136,17 +3151,64 @@ mod tests {
     }
 
     #[test]
-    fn limit_is_a_variable_except_where_a_word_stands() {
+    fn limit_is_reserved_and_opens_its_clause() {
         assert_eq!(
-            statement("while count < limit { }"),
-            "(expression_statement (form word:while (chain identifier:count infix:< identifier:limit) (block)))"
+            statement("while count < bound { }"),
+            "(expression_statement (form word:while (chain identifier:count infix:< identifier:bound) (block)))"
+        );
+        assert_eq!(
+            statement("while running limit iterations 8 { }"),
+            "(expression_statement (form word:while identifier:running word:limit word:iterations number:8 (block)))"
+        );
+        assert_eq!(
+            statement("retry limit iterations 3 { send(); }"),
+            "(expression_statement (form word:retry word:limit word:iterations number:3 (block (expression_statement \
+             (call identifier:send (argument_list))))))"
         );
         assert_eq!(
             statement("while x > 0 limit iterations 8 { }"),
             "(expression_statement (form word:while (chain identifier:x infix:> number:0) word:limit \
              word:iterations number:8 (block)))"
         );
-        assert_eq!(statement("let limit: u32 = 3;"), "(declaration identifier:limit identifier:u32 number:3)");
+        assert_eq!(expression("account.limit"), "(member identifier:account)");
+        assert_eq!(expression("f(.limit)"), "(call identifier:f (argument_list enum_literal:.))");
+        for body in [
+            "let limit: u32 = 3;",
+            "const limit := 3;",
+            "let total := limit;",
+            "let total := count + limit;",
+            "f(limit);",
+            "let apply := fn(limit: u32) { };",
+            "const Pair := struct { limit: u32; };",
+            "let pair := .{ limit = 3 };",
+            "while count < limit { }",
+            "for x in limit { }",
+            "[limit] { }",
+            "loop:limit { }",
+            "limit = 3;",
+            "break limit;",
+            "loop { continue limit; }",
+        ] {
+            let source = format!("scope main;\n{body}\n");
+            let diagnostics = parse(source.as_bytes(), FileId(0), "main").diagnostics;
+            let at = source.find("limit").map(|at| at as u32);
+            let starts: Vec<u32> =
+                diagnostics.iter().filter_map(|diagnostic| Some(diagnostic.labels.first()?.span.start)).collect();
+            assert_eq!((starts.len(), starts.first().copied()), (1, at), "{body} is one error at its `limit`");
+        }
+    }
+
+    #[test]
+    fn loop_label_after_the_limit_is_one_error_and_skips_its_line() {
+        let (parsed, codes) = statements("loop limit none :outer { break outer; }\nstop();\n");
+        assert_eq!(codes, [Code::UnexpectedToken]);
+        assert_eq!(parsed.len(), 3, "the loop, its skipped line and the next statement: {parsed:?}");
+        assert!(parsed[1].contains("error") && parsed[2].contains("stop"), "{parsed:?}");
+        for nested in ["f(loop limit none :outer { });", "f(loop);", "let x := loop;"] {
+            let (parsed, codes) = statements(&format!("{nested}\nstop();\n"));
+            assert_eq!(codes, [Code::UnexpectedToken], "{nested}");
+            assert!(parsed.last().is_some_and(|last| last.contains("stop")), "{nested} keeps the next: {parsed:?}");
+        }
     }
 
     #[test]

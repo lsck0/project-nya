@@ -991,8 +991,8 @@ const lift := fn(M: fn(T: type) -> type, A: type) -> type {
 };
 
 const main := fn() {
-    let limit: lift(Option, u32) = 3;
-    switch limit {
+    let bound: lift(Option, u32) = 3;
+    switch bound {
         case .some(value) { io.print_line(f"some {value}"); }
         case .none { io.print_line("none"); }
     }
@@ -2953,8 +2953,8 @@ scope main;
 
 const io := scope "std/io";
 
-const describe := fn(limit: ?u32) {
-    switch limit {
+const describe := fn(bound: ?u32) {
+    switch bound {
         case .some(value) { io.print_line(f"some {value}"); }
         case .none { io.print_line("none"); }
     }
@@ -6612,7 +6612,7 @@ scope main;
 const rules := scope "rules";
 
 const main := fn() {
-    let limit: u32 = rules.LIMIT;
+    let bound: u32 = rules.LIMIT;
 };
 ```
 ```nya path=rules.nl
@@ -6686,7 +6686,7 @@ scope main;
 const inventory := scope "inventory";
 
 const main := fn() {
-    let limit: u32 = inventory.weight_limit();
+    let bound: u32 = inventory.weight_limit();
 };
 ```
 ```nya path=inventory.nl
@@ -7630,7 +7630,7 @@ scope main;
 
 const Counter := struct {
     clicks: u32 = 0;
-    limit: u32 = 10;
+    bound: u32 = 10;
     label: String;
 };
 
@@ -9069,6 +9069,67 @@ stderr:
 diagnostics:
 ```
 
+### A labelled loop is left and continued by its label
+
+A core loop's label stands before its `limit` clause, and `continue rows;` and `break rows;` name it from the inner loop.
+
+<!-- case: s03_labelled_loop_break_and_continue | requires: R-284, R-267 | phase: P1a | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let mut row: u32 = 0;
+    loop:rows limit iterations 10 {
+        row = row + 1;
+        loop limit iterations 10 {
+            switch row == 1 {
+                case true { continue rows; }
+                case false {}
+            }
+            switch row == 2 {
+                case true { break; }
+                case false { break rows; }
+            }
+        }
+        io.print_line("row 2 ends its inner loop alone");
+    }
+    switch row == 3 {
+        case true { io.print_line("left at row 3"); }
+        case false { io.print_line("left elsewhere"); }
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| row 2 ends its inner loop alone
+| left at row 3
+stderr:
+diagnostics:
+```
+
+### A label after the limit clause is an error
+
+The label touches the word `loop`, so one written after the clause stands where the body should open.
+
+<!-- case: s03_loop_label_after_limit_error | requires: R-284 | phase: P1a | kind: error -->
+```nya path=main.nl
+scope main;
+
+const main := fn() {
+    loop limit iterations 3 :rows { break rows; }
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:4:29
+```
+
 ### A labelled block used as a value may end in a break
 
 A block that a `noreturn` statement ends needs no trailing value, as a function body ended by one needs no `return`.
@@ -9079,7 +9140,7 @@ scope main;
 
 const io := scope "std/io";
 
-const first_even := fn(limit: u32) -> u32 {
+const first_even := fn(bound: u32) -> u32 {
     let mut candidate: u32 = 1;
     let found := block:search {
         loop {
@@ -9088,7 +9149,7 @@ const first_even := fn(limit: u32) -> u32 {
                 case true { break search candidate; }
                 case false {}
             }
-            switch candidate > limit {
+            switch candidate > bound {
                 case true { break search 0; }
                 case false {}
             }
@@ -9573,10 +9634,10 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    let limit: u32 = 3;
+    let bound: u32 = 3;
     block:search {
-        [limit] {
-            if limit > 2 {
+        [bound] {
+            if bound > 2 {
                 break search;
             }
         }
@@ -23563,9 +23624,9 @@ const u32.doubled := fn(value: u32) -> u32 {
     return value * 2;
 };
 
-const u32.capped := fn(value: u32, limit: u32) -> u32 {
-    if value > limit {
-        return limit;
+const u32.capped := fn(value: u32, bound: u32) -> u32 {
+    if value > bound {
+        return bound;
     }
     return value;
 };
@@ -23848,13 +23909,13 @@ diagnostics:
 
 ### A predicate over the distinct's parameters
 
-`distinct(limit: u32) u32 requires value <= limit` checks literals against each instance.
+`distinct(bound: u32) u32 requires value <= bound` checks literals against each instance.
 
 <!-- case: s06_distinct_parameter_predicate_error | requires: R-033, R-051, R-052, R-154 | phase: P5 | kind: error -->
 ```nya path=main.nl
 scope main;
 
-const Bounded := distinct(limit: u32) u32 requires value <= limit;
+const Bounded := distinct(bound: u32) u32 requires value <= bound;
 
 const main := fn() {
     let fits: Bounded(10) = 10;
@@ -25697,7 +25758,7 @@ diagnostics:
 
 ### Entries are checked after the defaults are evaluated
 
-`limit` defaults to `count * 2`, so `count < limit` holds for 3 and fails for 0.
+`bound` defaults to `count * 2`, so `count < bound` holds for 3 and fails for 0.
 
 <!-- case: s07_entry_checked_after_defaults | requires: R-240, R-326, R-063, R-121 | phase: P5 | kind: run -->
 ```nya path=main.nl
@@ -25705,10 +25766,10 @@ scope main;
 
 const io := scope "std/io";
 
-const batch := fn(count: u32, limit: u32 = count * 2) -> u32
-requires count < limit
+const batch := fn(count: u32, bound: u32 = count * 2) -> u32
+requires count < bound
 {
-    return limit - count;
+    return bound - count;
 };
 
 const main := fn() {
@@ -25764,8 +25825,8 @@ exit: 0
 ```nya path=main.nl
 scope main;
 
-const fits := fn(used: u32, extra: u32, limit: u32) -> b8
-requires used + extra < limit
+const fits := fn(used: u32, extra: u32, bound: u32) -> b8
+requires used + extra < bound
 {
     return true;
 };
@@ -25792,8 +25853,8 @@ exit: 0
 ```nya path=main.nl
 scope main;
 
-const fits := fn(used: u32, extra: u32, limit: u32) -> b8
-requires used + extra < limit
+const fits := fn(used: u32, extra: u32, bound: u32) -> b8
+requires used + extra < bound
 {
     return true;
 };
@@ -27735,7 +27796,7 @@ diagnostics:
 
 ### A bank account combining a struct clause, entries and named returns
 
-The third deposit asks for more room than the limit leaves, and its entry traps before the balance changes.
+The third deposit asks for more room than `bound` leaves, and its entry traps before the balance changes.
 
 <!-- case: s07_use_bank_account | requires: R-319, R-240, R-121 | phase: P7 | kind: run -->
 ```nya path=main.nl
@@ -27745,11 +27806,11 @@ const io := scope "std/io";
 
 const Account := struct {
     balance: u64 = 0;
-    limit: u64;
-} requires balance <= limit;
+    bound: u64;
+} requires balance <= bound;
 
 const Account.deposit := fn(account: *mut Account, amount: u64) -> balance: u64
-requires amount <= account.limit - account.balance and balance == account.balance
+requires amount <= account.bound - account.balance and balance == account.balance
 {
     account.balance += amount;
     return account.balance;
@@ -27763,7 +27824,7 @@ requires amount <= account.balance and left == account.balance
 };
 
 const main := fn() {
-    let mut account: Account = .{ limit = 500 };
+    let mut account: Account = .{ bound = 500 };
     io.print_line(f"balance {account.deposit(200)}");
     io.print_line(f"balance {account.withdraw(50)}");
     io.print_line(f"balance {account.deposit(350)}");
@@ -30488,7 +30549,7 @@ const io := scope "std/io";
 
 const Counter := struct {
     clicks: u32 = 0;
-    limit: u32 = 8;
+    bound: u32 = 8;
 };
 
 const main := fn() {
@@ -30497,9 +30558,9 @@ const main := fn() {
         case true { io.print_line("clicks: 0"); }
         case false { io.print_line("clicks: wrong"); }
     }
-    switch counter.limit == 8 {
-        case true { io.print_line("limit: 8"); }
-        case false { io.print_line("limit: wrong"); }
+    switch counter.bound == 8 {
+        case true { io.print_line("bound: 8"); }
+        case false { io.print_line("bound: wrong"); }
     }
 };
 ```
@@ -30507,7 +30568,7 @@ const main := fn() {
 exit: 0
 stdout:
 | clicks: 0
-| limit: 8
+| bound: 8
 stderr:
 diagnostics:
 ```
@@ -42245,8 +42306,8 @@ const Celsius := distinct s32 requires value <= 60;
 
 const main := fn() {
     let room: Celsius = 21;
-    let limit: Celsius = 60;
-    io.print_line(f"{s32.(room)} {s32.(limit)}");
+    let bound: Celsius = 60;
+    io.print_line(f"{s32.(room)} {s32.(bound)}");
 };
 ```
 ```expected
@@ -43486,7 +43547,7 @@ scope main;
 const Account := struct {
     owner: String;
     balance: s64 = 0;
-    limit: s64;
+    bound: s64;
 };
 
 const main := fn() {
@@ -43510,14 +43571,14 @@ const io := scope "std/io";
 const Account := struct {
     owner: String;
     balance: s64 = 0;
-    limit: s64;
+    bound: s64;
 };
 
 const main := fn() {
-    let account: Account = .{ owner = "ana", limit = 500 };
-    let rich: Account = .{ limit = 0, owner = "bo", balance = 90 };
-    io.print_line(f"{account.owner} {account.balance} {account.limit}");
-    io.print_line(f"{rich.owner} {rich.balance} {rich.limit}");
+    let account: Account = .{ owner = "ana", bound = 500 };
+    let rich: Account = .{ bound = 0, owner = "bo", balance = 90 };
+    io.print_line(f"{account.owner} {account.balance} {account.bound}");
+    io.print_line(f"{rich.owner} {rich.balance} {rich.bound}");
 };
 ```
 ```expected
@@ -45326,7 +45387,7 @@ scope main;
 const meta := scope "std/meta";
 
 const main := fn() {
-    let limit := meta.zero(?u32);
+    let bound := meta.zero(?u32);
 };
 ```
 ```expected
@@ -45434,13 +45495,13 @@ const Settings := struct {
 
 const main := fn() {
     let settings := meta.default(Settings);
-    let limit := meta.default(?u32);
+    let bound := meta.default(?u32);
     let name := meta.default(String);
     let values := meta.default(Slice(*u32));
     let count := meta.default(u32);
     let slots := meta.default(Settings[2]);
     io.print_line(f"{settings.volume} {name.count} {values.count} {count} {slots[1].volume}");
-    switch limit {
+    switch bound {
         case .some(_) { io.print_line("some"); }
         case .none { io.print_line("none"); }
     }
@@ -45522,8 +45583,8 @@ scope main;
 
 const io := scope "std/io";
 
-const describe := fn(limit: ?u32) -> String {
-    return switch limit {
+const describe := fn(bound: ?u32) -> String {
+    return switch bound {
         case .some(_) { "limited" }
         case .none { "unlimited" }
     };
@@ -45537,11 +45598,11 @@ const offset := fn(negative: b8) -> ?s64 {
 };
 
 const main := fn() {
-    let limit: ?u32 = 3;
+    let bound: ?u32 = 3;
     let count: u32 = 5;
     let flag: b8 = true;
     let chosen: ?u32 = if flag { 4 } else { .none };
-    io.print_line(describe(limit));
+    io.print_line(describe(bound));
     io.print_line(describe(count));
     io.print_line(describe(.none));
     io.print_line(describe(chosen));
@@ -45866,9 +45927,9 @@ const io := scope "std/io";
 
 const FRAME_BUDGET_MS := 16;
 
-const count_visits := fn(limit: u32) -> u32 {
+const count_visits := fn(bound: u32) -> u32 {
     let mut visits: u32 = 0;
-    for _ in 0..limit {
+    for _ in 0..bound {
         visits += 1;
     }
     return visits;
@@ -49009,9 +49070,9 @@ A constant and a function of one name in one scope are an error at the second.
 ```nya path=main.nl
 scope main;
 
-const limit := 10;
+const bound := 10;
 
-const limit := fn() -> u32 {
+const bound := fn() -> u32 {
     return 10;
 };
 
@@ -54800,10 +54861,10 @@ const (repeat _ {_}) := fn(count: u32, $body: meta.Code) -> meta.Code {
     };
 };
 
-const first_over := fn(limit: u32) -> u32 {
+const first_over := fn(bound: u32) -> u32 {
     let mut value: u32 = 1;
     repeat 10 {
-        if value > limit {
+        if value > bound {
             return value;
         }
         value *= 2;
@@ -55460,9 +55521,9 @@ stderr:
 diagnostics:
 ```
 
-### Only a leading word is reserved
+### A word inside a form is not reserved
 
-In `while count < limit {}` the name `limit` is a variable, since only a leading word opens a form.
+In `while count < bound {}` the name `bound` is a variable, since only a leading word opens a form.
 
 <!-- case: s15_non_leading_word_is_a_variable | requires: R-270, R-275 | phase: P2 | kind: run -->
 ```nya path=main.nl
@@ -55471,20 +55532,20 @@ scope main;
 const io := scope "std/io";
 
 const main := fn() {
-    let limit: u32 = 3;
+    let bound: u32 = 3;
     let mut count: u32 = 0;
-    while count < limit {
+    while count < bound {
         count += 1;
     }
-    if count == limit {
-        io.print_line("counted to limit");
+    if count == bound {
+        io.print_line("counted to bound");
     }
 };
 ```
 ```expected
 exit: 0
 stdout:
-| counted to limit
+| counted to bound
 stderr:
 diagnostics:
 ```
@@ -60325,7 +60386,7 @@ const main := fn(builder: *mut build.Builder) {
 scope engine(entities_max: u64 = 1024);
 @single
 
-pub const limit := fn() -> u64 {
+pub const bound := fn() -> u64 {
     return entities_max;
 };
 ```
@@ -60335,7 +60396,7 @@ scope render;
 const engine := scope "engine"(.{ entities_max = 4096 });
 
 pub const batch_count := fn() -> u64 {
-    return engine.limit() / 256;
+    return engine.bound() / 256;
 };
 ```
 ```nya path=main.nl
@@ -60346,7 +60407,7 @@ const engine := scope "engine"(.{ entities_max = 4096 });
 const render := scope "render";
 
 const main := fn() {
-    io.print_line(f"{engine.limit()} {render.batch_count()}");
+    io.print_line(f"{engine.bound()} {render.batch_count()}");
 };
 ```
 ```expected
@@ -60376,7 +60437,7 @@ const main := fn(builder: *mut build.Builder) {
 scope engine(entities_max: u64 = 1024);
 @single
 
-pub const limit := fn() -> u64 {
+pub const bound := fn() -> u64 {
     return entities_max;
 };
 ```
@@ -60386,7 +60447,7 @@ scope render;
 const engine := scope "engine"(.{ entities_max = 2048 });
 
 pub const batch_count := fn() -> u64 {
-    return engine.limit() / 256;
+    return engine.bound() / 256;
 };
 ```
 ```nya path=main.nl
@@ -60397,7 +60458,7 @@ const engine := scope "engine"(.{ entities_max = 4096 });
 const render := scope "render";
 
 const main := fn() {
-    io.print_line(f"{engine.limit()} {render.batch_count()}");
+    io.print_line(f"{engine.bound()} {render.batch_count()}");
 };
 ```
 ```expected
@@ -65631,7 +65692,7 @@ scope main;
 
 const main := fn() {
     let mut count: u32 = 0;
-    while count < limit {
+    while count < bound {
         count = count + 1;
     }
 };
@@ -69040,7 +69101,7 @@ const meta := scope "std/meta";
 
 const Counter := struct {
     clicks: u32 = 7;
-    limit: u32 = 10;
+    bound: u32 = 10;
 };
 
 const main := fn() {
@@ -69053,8 +69114,8 @@ const main := fn() {
 ```expected
 exit: 0
 stdout:
-| Counter.{ clicks = 0, limit = 0 }
-| Counter.{ clicks = 7, limit = 10 }
+| Counter.{ clicks = 0, bound = 0 }
+| Counter.{ clicks = 7, bound = 10 }
 stderr:
 diagnostics:
 ```
@@ -69270,9 +69331,9 @@ const io := scope "std/io";
 const meta := scope "std/meta";
 
 const main := fn() {
-    let limit := meta.default(?u32);
+    let bound := meta.default(?u32);
     let name := meta.default(String);
-    let unset := limit is .none;
+    let unset := bound is .none;
     io.print_line(f"{unset} {name.count}");
 };
 ```
@@ -69402,7 +69463,7 @@ scope main;
 const meta := scope "std/meta";
 
 const main := fn() {
-    let limit := meta.zero(?u32);
+    let bound := meta.zero(?u32);
 };
 ```
 ```expected
@@ -69446,7 +69507,7 @@ scope main;
 const meta := scope "std/meta";
 
 const Request := struct {
-    limit: ?u32;
+    bound: ?u32;
     retries: u32;
 };
 
@@ -80610,10 +80671,10 @@ const Quiver := struct {
 const main := fn() {
     let quiver: Quiver = .{};
     unroll for field in meta.fields(Quiver) {
-        if let .some(limit) := meta.tag_find(field, Limit) {
+        if let .some(bound) := meta.tag_find(field, Limit) {
             let count: u32 = meta.field_get(quiver, field);
-            if count > limit.maximum {
-                io.print_line(f"{field.name} over {limit.maximum}");
+            if count > bound.maximum {
+                io.print_line(f"{field.name} over {bound.maximum}");
             }
         }
     }
@@ -81199,7 +81260,7 @@ const scale := fn(value: u32, factor: u32 = 2) -> u32 {
     return value * factor;
 };
 
-const clamp_to := fn(value: u32, limit: u32, ceiling: u32 = limit * 2) -> u32 {
+const clamp_to := fn(value: u32, bound: u32, ceiling: u32 = bound * 2) -> u32 {
     if value > ceiling {
         return ceiling;
     }
@@ -86950,9 +87011,9 @@ scope main;
 
 const benchmark := scope "std/bench";
 
-const sum_to := fn(limit: u64) -> u64 {
+const sum_to := fn(bound: u64) -> u64 {
     let mut total: u64 = 0;
-    for index in 0..limit {
+    for index in 0..bound {
         total += index;
     }
     return total;
@@ -86978,9 +87039,9 @@ scope main;
 
 const benchmark := scope "std/bench";
 
-const sum_to := fn(limit: u64) -> u64 {
+const sum_to := fn(bound: u64) -> u64 {
     let mut total: u64 = 0;
-    for index in 0..limit {
+    for index in 0..bound {
         total += index;
     }
     return total;
@@ -87013,9 +87074,9 @@ scope main;
 
 const benchmark := scope "std/bench";
 
-const sum_to := fn(limit: u64) -> u64 {
+const sum_to := fn(bound: u64) -> u64 {
     let mut total: u64 = 0;
-    for index in 0..limit {
+    for index in 0..bound {
         total += index;
     }
     return total;
@@ -89307,9 +89368,9 @@ const main := fn() {
     let x: s32 = 3;
     let point: Point = .{ x, y = 4 };
     let values: u32[3] = .{ 1, 2, 3 };
-    let limit: u32 = 5;
+    let bound: u32 = 5;
     if 2 in values[..] {
-        io.print_line(f"{point.x + point.y} {sum(values[..]) + limit}");
+        io.print_line(f"{point.x + point.y} {sum(values[..]) + bound}");
     }
 };
 ```
@@ -94463,20 +94524,20 @@ exit: 0
 diagnostics:
 ```
 
-### limit names a local outside a leading position
+### limit opens the clause after a condition
 
-Only a leading word is reserved, so `limit` is a local here and the loop's own bound follows it.
+`limit` is reserved everywhere, so after the condition `count < bound` it opens the loop's own bound.
 
-<!-- case: s31_limit_as_local_name | requires: R-122, R-270, R-275 | phase: P5 | kind: run -->
+<!-- case: s31_limit_clause_after_condition | requires: R-122, R-270, R-275 | phase: P5 | kind: run -->
 ```nya path=main.nl
 scope main;
 
 const .{ io } := scope "std";
 
 const main := fn() {
-    let limit: u32 = 3;
+    let bound: u32 = 3;
     let mut count: u32 = 0;
-    while count < limit limit iterations 8 {
+    while count < bound limit iterations 8 {
         count += 1;
     }
     io.print_line(f"{count}");

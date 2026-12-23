@@ -919,27 +919,27 @@ fn r074_a_compile_time_function_derives_a_generic_instance_and_a_constructed_sco
 
 const .{ io, list, meta } := scope \"std\";
 
-const limit: u64 = 4;
+const bound: u64 = 4;
 
 const numbers_of := fn(T: type) -> type {
     return list.DynamicArray(T);
 };
 
 const Numbers := numbers_of(u64);
-const extra := meta.scope_make(.{ (\"limit\", 9) });
+const extra := meta.scope_make(.{ (\"bound\", 9) });
 
 const main := fn() {
     let mut numbers := Numbers.create(context.allocator);
-    _ = numbers.push(limit);
-    _ = numbers.push(extra.limit);
-    io.print_line(f\"{numbers.items.count} {numbers.items[0]} {numbers.items[1]} {limit}\");
+    _ = numbers.push(bound);
+    _ = numbers.push(extra.bound);
+    io.print_line(f\"{numbers.items.count} {numbers.items[0]} {numbers.items[1]} {bound}\");
 };
 ";
     let outcome = run_source("r074_instance_and_scope", source, &[]);
     assert_eq!(
         (outcome.code, outcome.stdout.as_str()),
         (0, "2 4 9 4\n"),
-        "the constructed scope's `limit` joins no scope someone wrote: {:?}",
+        "the constructed scope's `bound` joins no scope someone wrote: {:?}",
         outcome.errors()
     );
 }

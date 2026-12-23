@@ -1337,8 +1337,8 @@ const Sample := struct {
     valid: b8;
 };
 
-const sample_check := fn(sample: *mut Sample, limit: u64) -> b8 {
-    let below := sample.value < limit;
+const sample_check := fn(sample: *mut Sample, bound: u64) -> b8 {
+    let below := sample.value < bound;
     sample.valid = below;
     return below;
 };

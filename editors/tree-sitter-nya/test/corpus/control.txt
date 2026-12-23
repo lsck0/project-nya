@@ -87,6 +87,57 @@ const f := fn() {
               (number))))))))
 
 ================================================================================
+labelled loops left and continued by name
+================================================================================
+
+scope t;
+const f := fn() {
+    loop:outer limit iterations 3 {
+        loop {
+            continue outer;
+        }
+        break outer;
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (loop_expression
+          (label
+            (identifier))
+          (limit_clause
+            (limit_entry
+              (identifier)
+              (number)))
+          (block
+            (loop_expression
+              (block
+                (continue_statement
+                  (identifier))))
+            (break_statement
+              (identifier))))))))
+
+================================================================================
+a loop's label after its limit clause
+:error
+================================================================================
+
+scope t;
+const f := fn() {
+    loop limit iterations 3 :outer {}
+};
+
+--------------------------------------------------------------------------------
+
+================================================================================
 labeled block
 ================================================================================
 
