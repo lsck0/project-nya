@@ -28259,7 +28259,7 @@ const main := fn() -> Result(void, error.Error) {
 
     let mut squares: u64[64] = .{};
     let (low, high) := slice.split_at_mut(squares[..], 32);
-    thread.scope(fn[low, high, tally](workers) -> Result(void, error.Error) {
+    thread.group(fn[low, high, tally](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low, tally]() {
             squares_fill(low, 0, tally);
         })!;
@@ -28407,7 +28407,7 @@ const count_up := fn(tally: thread.Mutex(u64)) {
 const main := fn() -> Result(void, error.Error) {
     let tally := thread.Mutex.create(u64, 0)!;
     defer tally.destroy();
-    thread.scope(fn[tally](workers) -> Result(void, error.Error) {
+    thread.group(fn[tally](workers) -> Result(void, error.Error) {
         for _ in 0..4 {
             workers.spawn(.{ name = "counter", context = context.for_thread(.{}) }, fn[tally]() {
                 count_up(tally);
@@ -28476,7 +28476,7 @@ const main := fn() -> Result(void, error.Error) {
     let (left, right) := slice.split_at_mut(cells[..], 32);
     let (first, second) := slice.split_at_mut(left, 16);
     let (third, fourth) := slice.split_at_mut(right, 16);
-    thread.scope(fn[first, second, third, fourth](workers) -> Result(void, error.Error) {
+    thread.group(fn[first, second, third, fourth](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "first", context = context.for_thread(.{}) }, fn[first]() {
             quarter_fill(first, 1);
         })!;
@@ -28531,7 +28531,7 @@ const main := fn() -> Result(void, error.Error) {
         values[index] = index + 1;
     }
     let (low, high) := slice.split_at_mut(values[..], 50);
-    thread.scope(fn[low, high, tally](workers) -> Result(void, error.Error) {
+    thread.group(fn[low, high, tally](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low, tally]() {
             half_sum(low, tally);
         })!;
@@ -28562,7 +28562,7 @@ const .{ error, slice, thread } := scope "std";
 const halves_fill_without_a_lock := fn() -> Result(void, error.Error) {
     let mut cells: u64[64] = .{};
     let (low, high) := slice.split_at_mut(cells[..], 32);
-    thread.scope(fn[low, high](workers) -> Result(void, error.Error) {
+    thread.group(fn[low, high](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low]() {
             for index in 0..low.count {
                 low[index] = 1;
@@ -28649,7 +28649,7 @@ const kept_pointer_races_with_the_lock := fn() -> Result(void, error.Error) {
     let mut kept: ?*mut u64 = .none;
     tally.locked(fn[mut kept](total) { kept = total; });
     if let .some(pointer) := kept {
-        thread.scope(fn[pointer, tally](workers) -> Result(void, error.Error) {
+        thread.group(fn[pointer, tally](workers) -> Result(void, error.Error) {
             workers.spawn(.{ name = "locked", context = context.for_thread(.{}) }, fn[tally]() {
                 tally.locked(fn(total) { *total += 1; });
             })!;
@@ -28680,7 +28680,7 @@ const .{ error, slice, thread } := scope "std";
 const main := fn() -> Result(void, error.Error) {
     let mut cells: u64[4] = .{};
     let (whole, rest) := slice.split_at_mut(cells[..], 4);
-    thread.scope(fn[whole](workers) -> Result(void, error.Error) {
+    thread.group(fn[whole](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "one", context = context.for_thread(.{}) }, fn[whole]() {
             whole[0] = 1;
         })!;
@@ -28709,7 +28709,7 @@ const .{ error, slice, thread } := scope "std";
 const overlapping_workers_race := fn() -> Result(void, error.Error) {
     let mut cells: u64[4] = .{};
     let (whole, rest) := slice.split_at_mut(cells[..], 4);
-    thread.scope(fn[whole](workers) -> Result(void, error.Error) {
+    thread.group(fn[whole](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "one", context = context.for_thread(.{}) }, fn[whole]() {
             whole[0] = 1;
         })!;
@@ -28827,7 +28827,7 @@ const count_up := fn(counter: *atomic.Atomic(u64)) {
 const main := fn() -> Result(void, error.Error) {
     let counter: atomic.Atomic(u64) = .{};
     let shared := &counter;
-    thread.scope(fn[shared](workers) -> Result(void, error.Error) {
+    thread.group(fn[shared](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "first", context = context.for_thread(.{}) }, fn[shared]() {
             count_up(shared);
         })!;
@@ -28870,7 +28870,7 @@ const main := fn() -> Result(void, error.Error) {
     let counter: atomic.Atomic(u64) = .{};
     let shared := &counter;
     let (low, high) := slice.split_at_mut(values[..], 45);
-    thread.scope(fn[low, high, shared](workers) -> Result(void, error.Error) {
+    thread.group(fn[low, high, shared](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low, shared]() {
             multiples_count(low, shared);
         })!;
@@ -29066,7 +29066,7 @@ const publish_with_release_is_ordered := fn() -> Result(void, error.Error) {
     let data_pointer := &mut data;
     let ready: atomic.Atomic(u32) = .{};
     let ready_pointer := &ready;
-    thread.scope(fn[data_pointer, ready_pointer](workers) -> Result(void, error.Error) {
+    thread.group(fn[data_pointer, ready_pointer](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "writer", context = context.for_thread(.{}) }, fn[data_pointer, ready_pointer]() {
             *data_pointer = 42;
             ready_pointer.store(1, .release);
@@ -29097,7 +29097,7 @@ const publish_without_release_races := fn() -> Result(void, error.Error) {
     let data_pointer := &mut data;
     let ready: atomic.Atomic(u32) = .{};
     let ready_pointer := &ready;
-    thread.scope(fn[data_pointer, ready_pointer](workers) -> Result(void, error.Error) {
+    thread.group(fn[data_pointer, ready_pointer](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "writer", context = context.for_thread(.{}) }, fn[data_pointer, ready_pointer]() {
             *data_pointer = 42;
             ready_pointer.store(1, .relaxed);
@@ -29128,7 +29128,7 @@ const .{ error, thread } := scope "std";
 const plain_flag_races := fn() -> Result(void, error.Error) {
     let mut flag: u64 = 0;
     let flag_pointer := &mut flag;
-    thread.scope(fn[flag_pointer](workers) -> Result(void, error.Error) {
+    thread.group(fn[flag_pointer](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "writer", context = context.for_thread(.{}) }, fn[flag_pointer]() {
             *flag_pointer = 1;
         })!;
@@ -29158,7 +29158,7 @@ const .{ atomic, error, thread } := scope "std";
 const atomic_flag_does_not_race := fn() -> Result(void, error.Error) {
     let flag: atomic.Atomic(u64) = .{};
     let flag_pointer := &flag;
-    thread.scope(fn[flag_pointer](workers) -> Result(void, error.Error) {
+    thread.group(fn[flag_pointer](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "writer", context = context.for_thread(.{}) }, fn[flag_pointer]() {
             flag_pointer.store(1, .relaxed);
         })!;
@@ -29357,7 +29357,7 @@ diagnostics:
 
 ### thread.start refuses a capture that is not Sendable
 
-A `*mut` crosses only into a worker of one `thread.scope`, so capturing it in `thread.start` fails at the capture.
+A `*mut` crosses only into a worker of one `thread.group`, so capturing it in `thread.start` fails at the capture.
 
 <!-- case: s08_thread_start_refuses_non_sendable_capture | requires: R-250, R-200 | phase: P9 | kind: error -->
 ```nya path=main.nl
@@ -29406,7 +29406,7 @@ diagnostics:
 
 ### thread.start refuses a capture that is not Sendable
 
-A `*mut u64` crosses only as a capture of one `thread.scope`'s worker, so `thread.start` refuses it at the capture.
+A `*mut u64` crosses only as a capture of one `thread.group`'s worker, so `thread.start` refuses it at the capture.
 
 <!-- case: s08_thread_start_pointer_capture_error | requires: R-250, R-237 | phase: P9 | kind: error -->
 ```nya path=main.nl
@@ -60575,12 +60575,12 @@ const .{ build } := scope "std";
 const main := fn(builder: *mut build.Builder) {
     build.add_executable(builder, .{ name = "main", root = "main.nl" });
     build.grant(builder, "main.nl", .{ "std/terminal" });
-    build.grant(builder, "engine.nl", .{});
+    build.grant(builder, "entity.nl", .{});
     build.grant(builder, "render.nl", .{});
 };
 ```
-```nya path=engine.nl
-scope engine(entities_max: u64 = 1024);
+```nya path=entity.nl
+scope entity(entities_max: u64 = 1024);
 @single
 
 pub const bound := fn() -> u64 {
@@ -60590,21 +60590,21 @@ pub const bound := fn() -> u64 {
 ```nya path=render.nl
 scope render;
 
-const engine := scope "engine"(.{ entities_max = 4096 });
+const entity := scope "entity"(.{ entities_max = 4096 });
 
 pub const batch_count := fn() -> u64 {
-    return engine.bound() / 256;
+    return entity.bound() / 256;
 };
 ```
 ```nya path=main.nl
 scope main;
 
 const io := scope "std/io";
-const engine := scope "engine"(.{ entities_max = 4096 });
+const entity := scope "entity"(.{ entities_max = 4096 });
 const render := scope "render";
 
 const main := fn() {
-    io.print_line(f"{engine.bound()} {render.batch_count()}");
+    io.print_line(f"{entity.bound()} {render.batch_count()}");
 };
 ```
 ```expected
@@ -60626,12 +60626,12 @@ const .{ build } := scope "std";
 const main := fn(builder: *mut build.Builder) {
     build.add_executable(builder, .{ name = "main", root = "main.nl" });
     build.grant(builder, "main.nl", .{ "std/terminal" });
-    build.grant(builder, "engine.nl", .{});
+    build.grant(builder, "entity.nl", .{});
     build.grant(builder, "render.nl", .{});
 };
 ```
-```nya path=engine.nl
-scope engine(entities_max: u64 = 1024);
+```nya path=entity.nl
+scope entity(entities_max: u64 = 1024);
 @single
 
 pub const bound := fn() -> u64 {
@@ -60641,21 +60641,21 @@ pub const bound := fn() -> u64 {
 ```nya path=render.nl
 scope render;
 
-const engine := scope "engine"(.{ entities_max = 2048 });
+const entity := scope "entity"(.{ entities_max = 2048 });
 
 pub const batch_count := fn() -> u64 {
-    return engine.bound() / 256;
+    return entity.bound() / 256;
 };
 ```
 ```nya path=main.nl
 scope main;
 
 const io := scope "std/io";
-const engine := scope "engine"(.{ entities_max = 4096 });
+const entity := scope "entity"(.{ entities_max = 4096 });
 const render := scope "render";
 
 const main := fn() {
-    io.print_line(f"{engine.bound()} {render.batch_count()}");
+    io.print_line(f"{entity.bound()} {render.batch_count()}");
 };
 ```
 ```expected
@@ -60677,29 +60677,29 @@ const .{ build } := scope "std";
 const main := fn(builder: *mut build.Builder) {
     build.add_executable(builder, .{ name = "main", root = "main.nl" });
     build.grant(builder, "main.nl", .{ "std/terminal" });
-    build.grant(builder, "engine", .{});
+    build.grant(builder, "world", .{});
 };
 ```
-```nya path=engine/internal/fixed.nl
+```nya path=world/internal/fixed.nl
 scope fixed;
 
 pub const scale := fn(value: u32) -> u32 {
     return value * 16;
 };
 ```
-```nya path=engine/physics.nl
+```nya path=world/physics.nl
 scope physics;
 
-const fixed := scope "engine/internal/fixed";
+const fixed := scope "world/internal/fixed";
 
 pub const step := fn(value: u32) -> u32 {
     return fixed.scale(value) + 1;
 };
 ```
-```nya path=engine/tools/probe.nl
+```nya path=world/tools/probe.nl
 scope probe;
 
-const fixed := scope "engine/internal/fixed";
+const fixed := scope "world/internal/fixed";
 
 pub const scaled_unit := fn() -> u32 {
     return fixed.scale(1);
@@ -60709,8 +60709,8 @@ pub const scaled_unit := fn() -> u32 {
 scope main;
 
 const io := scope "std/io";
-const physics := scope "engine/physics";
-const probe := scope "engine/tools/probe";
+const physics := scope "world/physics";
+const probe := scope "world/tools/probe";
 
 const main := fn() {
     io.print_line(f"{physics.step(2)} {probe.scaled_unit()}");
@@ -60735,10 +60735,10 @@ const .{ build } := scope "std";
 const main := fn(builder: *mut build.Builder) {
     build.add_executable(builder, .{ name = "main", root = "main.nl" });
     build.grant(builder, "main.nl", .{ "std/terminal" });
-    build.grant(builder, "engine", .{});
+    build.grant(builder, "world", .{});
 };
 ```
-```nya path=engine/internal/fixed.nl
+```nya path=world/internal/fixed.nl
 scope fixed;
 
 pub const scale := fn(value: u32) -> u32 {
@@ -60749,7 +60749,7 @@ pub const scale := fn(value: u32) -> u32 {
 scope main;
 
 const io := scope "std/io";
-const fixed := scope "engine/internal/fixed";
+const fixed := scope "world/internal/fixed";
 
 const main := fn() {
     io.print_line(f"{fixed.scale(2)}");
@@ -60774,11 +60774,11 @@ const .{ build } := scope "std";
 const main := fn(builder: *mut build.Builder) {
     build.add_executable(builder, .{ name = "main", root = "main.nl" });
     build.grant(builder, "main.nl", .{ "std/terminal" });
-    build.grant(builder, "engine", .{});
+    build.grant(builder, "world", .{});
     build.grant(builder, "editor", .{});
 };
 ```
-```nya path=engine/internal/fixed.nl
+```nya path=world/internal/fixed.nl
 scope fixed;
 
 pub const scale := fn(value: u32) -> u32 {
@@ -60788,7 +60788,7 @@ pub const scale := fn(value: u32) -> u32 {
 ```nya path=editor/view.nl
 scope view;
 
-const fixed := scope "engine/internal/fixed";
+const fixed := scope "world/internal/fixed";
 
 pub const zoom := fn() -> u32 {
     return fixed.scale(3);
@@ -68483,7 +68483,7 @@ stderr:
 diagnostics:
 ```
 
-### Disjoint halves cross to workers of one scope
+### Disjoint halves cross to workers of one group
 
 The spec's `threads_tour`: the halves of `split_at_mut` cross as captures, and the mutex is `Sendable`.
 
@@ -68506,7 +68506,7 @@ const threads_tour := fn() -> Result(void, error.Error) {
 
     let mut squares: u64[64] = .{};
     let (low, high) := slice.split_at_mut(squares[..], 32);
-    thread.scope(fn[low, high, tally](workers) -> Result(void, error.Error) {
+    thread.group(fn[low, high, tally](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low, tally]() {
             squares_fill(low, 0, tally);
         })!;
@@ -68544,7 +68544,7 @@ const .{ error, io, thread } := scope "std";
 const GREETING: String = "hello from a worker";
 
 const main := fn() {
-    _ = thread.scope(fn(workers) -> Result(void, error.Error) {
+    _ = thread.group(fn(workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "greeter", context = context.for_thread(.{}) }, fn() {
             io.print_line(GREETING);
         })!;
@@ -68684,7 +68684,7 @@ const .{ error, thread } := scope "std";
 const counter_race := fn() {
     let mut hits: u64 = 0;
     let shared := &mut hits;
-    _ = thread.scope(fn[shared](workers) -> Result(void, error.Error) {
+    _ = thread.group(fn[shared](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "first", context = context.for_thread(.{}) }, fn[shared]() {
             *shared += 1;
         })!;
@@ -68717,7 +68717,7 @@ const .{ atomic, error, thread } := scope "std";
 const counter_atomic := fn() {
     let hits: atomic.Atomic(u64) = .{};
     let shared := &hits;
-    _ = thread.scope(fn[shared](workers) -> Result(void, error.Error) {
+    _ = thread.group(fn[shared](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "first", context = context.for_thread(.{}) }, fn[shared]() {
             shared.add(1, .relaxed);
         })!;
@@ -73307,6 +73307,64 @@ exit: 0
 stdout:
 | HELLO
 | hello, nya
+```
+
+### One field gives a program the diagnostics flags
+
+`#cli.Flatten` puts the flags of `cli.Diagnostics` among the program's own, here the log level.
+
+<!-- case: s22_r178_diagnostics_field_sets_the_log_level | requires: R-178, R-265 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const .{ cli, io, log } := scope "std";
+
+const Options := struct {
+    #cli.Positional
+    name: String;
+    #cli.Flatten
+    diagnostics: cli.Diagnostics;
+};
+
+const main := fn() {
+    let options := cli.parse(Options);
+    log.info("dropped at the level error");
+    io.print_line(f"hello, {options.name}");
+};
+```
+```expected
+command: nya run main.nl -- -log error nya
+exit: 0
+stdout:
+| hello, nya
+stderr:
+```
+
+### A program without the field has none of the flags
+
+`-seed` is then an unknown flag as any other is.
+
+<!-- case: s22_r178_without_diagnostics_seed_is_unknown | requires: R-178 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const cli := scope "std/cli";
+const io := scope "std/io";
+
+const Options := struct {
+    #cli.Positional
+    name: String;
+};
+
+const main := fn() {
+    let options := cli.parse(Options);
+    io.print_line(f"hello, {options.name}");
+};
+```
+```expected
+command: nya run main.nl -- -seed 7 nya
+exit: 64
+stdout:
 ```
 
 ### Selection by -match runs only the matching tests
@@ -83096,6 +83154,25 @@ stdout:
 stderr:
 ```
 
+### A single-file program reaches a shipped library
+
+One file calls SDL with no `build.nl` and no grant written.
+
+<!-- case: s27_single_file_reaches_a_shipped_library | requires: R-132, R-403, R-021 | phase: P8 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const sdl := scope "sdl";
+
+const main := fn() {
+    _ = sdl.SDL_GetVersion();
+};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
 ### Write then read on the simulated disk
 
 Inside `with context.files`, a file created and written is read back from the in-memory disk.
@@ -87637,6 +87714,30 @@ const main := fn() {};
 ```expected
 command: nya test main.nl
 exit: 0
+```
+
+### Log lines go to standard error
+
+Standard output holds what the program prints and no log line, `info` included.
+
+<!-- case: s28_log_lines_on_standard_error | requires: R-265, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, log } := scope "std";
+
+const main := fn() {
+    log.info("greeted 3 users");
+    io.print_line("42");
+};
+```
+```expected
+exit: 0
+stdout:
+| 42
+stderr:
+~ .*greeted 3 users.*
+diagnostics:
 ```
 
 ## Proofs, dropped
@@ -93055,6 +93156,77 @@ const doubled_compute := fn(@gpu.invocation id: u32x3, @gpu.storage(0) values: S
 };
 
 const DOUBLED_COMPUTE_SPIRV := gpu.spirv(doubled_compute);
+
+const main := fn() {};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### A writable texture states its texel format
+
+<!-- case: s31_writable_texture_with_format | requires: R-092 | phase: P10 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+@shader(.compute) @gpu.workgroup(8)
+const image_compute := fn(@gpu.invocation id: u32x3, @gpu.texture(0, .rgba16_float) image: *mut gpu.Texture2D(f32x4)) {
+};
+
+const IMAGE_COMPUTE_SPIRV := gpu.spirv(image_compute);
+
+const main := fn() {};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### A writable texture without a texel format is an error
+
+The error stands at the mark and names the formats, R-092.
+
+<!-- case: s31_writable_texture_without_format_error | requires: R-092 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+@shader(.compute) @gpu.workgroup(8)
+const image_compute := fn(@gpu.invocation id: u32x3, @gpu.texture(0) image: *mut gpu.Texture2D(f32x4)) {};
+
+const IMAGE_COMPUTE_SPIRV := gpu.spirv(image_compute);
+
+const main := fn() {};
+```
+```expected
+exit: 1
+diagnostics:
+- error main.nl:6:54
+```
+
+### A program reads a compute shader's trap itself
+
+<!-- case: s31_trap_read_by_the_program | requires: R-091 | phase: P10 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+const io := scope "std/io";
+
+@shader(.compute) @gpu.workgroup(64)
+const doubled_compute := fn(@gpu.invocation id: u32x3, @gpu.storage(0) values: Slice(*mut u32)) {
+    values[id.x] = values[id.x] *% 2;
+};
+
+const trap_report := fn(bytes: Slice(*u8)) {
+    if let .some(trap) := gpu.trap_read(doubled_compute, bytes) {
+        io.print_line(f"{trap.kind:?} at {trap.site.file}:{trap.site.line} in lane {trap.lane.x}");
+    }
+};
 
 const main := fn() {};
 ```

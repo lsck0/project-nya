@@ -308,7 +308,7 @@ const ENGINE_REPOSITORY: &str = "vendor/github.com/someone/engine";
 const ENGINE_URL: &str = "https://github.com/someone/engine";
 const ENGINE_COMMIT: [u8; 20] = [0x5a; 20];
 const ENGINE_PATH: &str = "/project/vendor/github.com/someone/engine/macros.nl";
-const OWN_ENGINE_PATH: &str = "/project/engine/macros.nl";
+const OWN_ENGINE_PATH: &str = "/project/src/engine/macros.nl";
 /// `KEYED`'s macro, as the vendored package and as the project's own file.
 const ENGINE: &str = r#"scope macros;
 
@@ -335,7 +335,7 @@ const six := fn() -> u64 {
 };
 "#;
 const VENDORED_IMPORT: &str = "github.com/someone/engine/macros";
-const OWN_IMPORT: &str = "engine/macros";
+const OWN_IMPORT: &str = "src/engine/macros";
 
 /// Every string of the value of `value`, in order.
 fn strings_in(value: &Value, found: &mut Vec<String>) {

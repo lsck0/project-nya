@@ -1,5 +1,5 @@
-//! The oracle of `engine/oracle/`, R-191, from P3, PROJECT_SPEC, How a module moves: for each ported file
-//! `engine/oracle/pins.nc` pins, the commit of the C nyangine it was ported from, built in a worktree of the C
+//! The oracle of `tests/oracle/`, R-191, from P3, PROJECT_SPEC, How a module moves: for each ported file
+//! `tests/oracle/pins.nc` pins, the commit of the C nyangine it was ported from, built in a worktree of the C
 //! repository by the clang linked in the `nya` executable the run names, with `-ffp-contract=off`, R-013, beside the
 //! file's probe in nya; each seed's outputs compare as typed values and bit patterns, through the interpreter first
 //! and the LLVM build after it. A moved C head never changes a result, since only the pinned commit builds.
@@ -25,7 +25,7 @@ pub struct OracleOptions<'a> {
     pub nya: &'a Path,
     /// The C nyangine's repository, whose pinned commits are built in worktrees.
     pub nyangine_repository: &'a Path,
-    /// `engine/oracle/pins.nc`: each ported file and the C commit it was ported from.
+    /// `tests/oracle/pins.nc`: each ported file and the C commit it was ported from.
     pub pins_path: &'a Path,
     /// Where the worktrees, the C twins and the probes' builds go.
     pub work_directory: &'a Path,

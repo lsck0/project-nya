@@ -881,7 +881,7 @@ fn r229_unset_parameters_take_their_defaults() {
 }
 
 /// An engine singleton: one set of arguments per program.
-const ENGINE: &str = r#"scope engine(frames_max: u32 = 2);
+const ENGINE: &str = r#"scope render(frames_max: u32 = 2);
 @single
 
 pub const Frames := struct {
@@ -891,8 +891,8 @@ pub const Frames := struct {
 
 const ENGINE_IMPORTS: &str = r#"scope main;
 
-const first := scope "engine"(.{ frames_max = 3 });
-const second := scope "engine"(.{ frames_max = 3 });
+const first := scope "render"(.{ frames_max = 3 });
+const second := scope "render"(.{ frames_max = 3 });
 
 const run := fn(left: *first.Frames, right: *second.Frames) -> u32 {
     return 0;
@@ -901,10 +901,10 @@ const run := fn(left: *first.Frames, right: *second.Frames) -> u32 {
 
 #[test]
 fn r229_single_scope_refuses_a_second_argument_set_naming_both_imports() {
-    scope_checks_clean(&[("engine.nl", ENGINE), ("main.nl", ENGINE_IMPORTS)], "one set of arguments, imported twice");
+    scope_checks_clean(&[("render.nl", ENGINE), ("main.nl", ENGINE_IMPORTS)], "one set of arguments, imported twice");
     let two_sets = ENGINE_IMPORTS
-        .replace("const second := scope \"engine\"(.{ frames_max = 3 });", "const second := scope \"engine\";");
-    let (code, diagnostics) = project_check(&[("engine.nl", ENGINE), ("main.nl", &two_sets)]);
+        .replace("const second := scope \"render\"(.{ frames_max = 3 });", "const second := scope \"render\";");
+    let (code, diagnostics) = project_check(&[("render.nl", ENGINE), ("main.nl", &two_sets)]);
     assert_eq!((code, diagnostics.len()), (1, 1), "a second set of arguments is one error: {diagnostics:?}");
     let spans = diagnostics[0]["spans"].as_array().expect("a diagnostic carries its spans");
     let main_lines: BTreeSet<u64> = spans

@@ -1085,7 +1085,7 @@ impl LocalSocket for SimulatedLocalSocket {
 /// step.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ProgramStep {
-    /// Thread `thread` starts running, as a worker of a `thread.scope` or a pool does, R-019.
+    /// Thread `thread` starts running, as a worker of a `thread.group` or a pool does, R-019.
     ThreadStart { thread: u32 },
     /// Thread `thread` calls `hot.safe_point()`, R-019.
     SafePoint { thread: u32 },

@@ -634,7 +634,7 @@ const threads_tour := fn() -> Result(void, error.Error) {
 
     let mut squares: u64[64] = .{};
     let (low, high) := slice.split_at_mut(squares[..], 32);
-    thread.scope(fn[low, high, tally](workers) -> Result(void, error.Error) {
+    thread.group(fn[low, high, tally](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low, tally]() {
             squares_fill(low, 0, tally);
         })!;

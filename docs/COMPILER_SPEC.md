@@ -889,7 +889,7 @@ address comparison, lowering to `compare_eq` on `ptr`, R-110. A new name is a ro
 | `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Use`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310 |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
-| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil` and the shader builtins                     | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094 |
+| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091 |
 
 An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`, `meta.check`
 and the cycle counter, `cpu.cycles`; `#pure` and R-130 read that flag.
@@ -1275,11 +1275,14 @@ Sets, bindings and registers are SDL's, R-406, as `SDL_gpu.h` states them at `SD
 | compute  | 2          | uniform buffers                                                       | `b` in `space2`                   |
 
 A sampled texture is one combined image sampler. A read-only storage texture is declared as a sampled image and read by
-`OpImageFetch`, since SDL binds it as one. A storage buffer is a `BufferBlock` struct in the `Uniform` storage class,
+`OpImageFetch`, since SDL binds it as one. A read-write one is an `OpTypeImage` with `Sampled` 2 and the image format of
+its mark, `Rgba16f` for `.rgba16_float`, R-092; `R32G32_FLOAT`, which SDL guarantees too, is not offered, since it needs
+the `StorageImageExtendedFormats` capability. A storage buffer is a `BufferBlock` struct in the `Uniform` storage class,
 SPIR-V 1.0's form, since the `StorageBuffer` class needs an extension SDL does not enable, and it is `NonWritable`
-wherever the entry only reads it. The error buffer of R-091 is the last binding of compute's set 1. WGSL has no combined
-image sampler, so the module handed to naga holds each pair as a texture and a sampler; SDL has no WebGPU backend, so
-that module's bindings are bound by no SDL.
+wherever the entry only reads it. The error buffer of R-091 is the last binding of compute's set 1, `gpu.TRAP_SIZE`
+bytes whose layout only the backend, which writes them, and `gpu.trap_read`, which decodes them, know. WGSL has no
+combined image sampler, so the module handed to naga holds each pair as a texture and a sampler; SDL has no WebGPU
+backend, so that module's bindings are bound by no SDL.
 
 A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation
 of SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:

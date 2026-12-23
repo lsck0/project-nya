@@ -289,27 +289,41 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Questions
 
-- 2026-12-23, a compute shader's trap in a program that drives SDL itself, R-091. The error buffer holds the kind, site
-  and lane in a form only the compiler knows, and what raises it, the engine's GPU device, comes at P12. Options:
-  (a) `gpu.trap_read(entry, bytes: Slice(*u8)) -> ?gpu.Trap`, a pure function of `std/gpu` that decodes the bytes;
-  (b) the buffer's layout stated as public, each program decoding it; (c) nothing until P12. Recommended: (a), marked
-  `Proposed:` under R-091.
-- 2026-12-23, the texel format of a read-write storage texture, R-092. SPIR-V must declare it, since SDL enables no
-  access without one, and `gpu.Texture2D(f32x4)` cannot tell `rgba8` from `rgba32f`. Options: (a) in the mark,
-  `@gpu.texture(0, .rgba16_float)`; (b) in the type, `gpu.StorageTexture2D(.rgba16_float)`. Recommended: (a), the type
-  staying what the shader computes with; marked `Proposed:` under R-092.
-- 2026-12-23, where the engine's modules lie and how a program imports them. They ship with `nya` beside `std` and are
-  not in it. Options: (a) `engine/<module>` in this repository and `scope "engine/window"`, `engine` a scope of the
-  toolchain's beside `std` in R-021, so a project's own `engine/` does not compile; (b) a package of R-286 shipped with
-  `nya` under a dotted path, no new rule and no reserved name, but it reads as somebody's repository; (c) `scope
-  "std/engine/window"`, which puts it back into `std`. Recommended: (a), `engine/oracle/` moving to `tests/oracle/`.
-  Nothing needs it before P12.
 - 2026-12-23, the edit that splits an unspaced run, R-257. Its text makes the help machine-applicable for every run that
   names no operator, `x=-1`; the fold gives a certain edit only where the split is what the writer most likely meant,
   and a suggested one for `a&&b`, `a**b`, the statement `x<-1;` and an assignment where none may stand, `f(x=-1)`.
   Options: (a) R-257 says so, its machine-applicable help being for a run whose split has one likely reading; (b) every
   split that folds is certain, and `nya fix` writes `a & &b`. Recommended: (a), what the fold does until this is
   answered, since a certain edit is applied unseen.
+- 2026-12-23, how a built program writes a recording, R-178 and R-165. `cli.Diagnostics` holds `replay` and no `record`,
+  and only `nya run -record` writes a recording, while a replay refuses one of another build. Options: (a) a fifth
+  field, `record: ?String`, `-record <file>`, so an executable replays what it recorded itself, on a user's machine too;
+  (b) `replay` alone, for a recording `nya run` made of the same build, which also needs R-165 to say that `nya run` and
+  `nya build` share a build id for the same sources and mode. Recommended: (a), since a crash worth replaying happens in
+  the built program.
+- 2026-12-23, how a shader reads and writes a storage texture, R-092. The mark, the type and the format are stated, the
+  call or index that loads or stores a texel is not. Options: (a) `image.load(position)` and `image.store(position,
+  texel)`, functions of `gpu.Texture2D`; (b) an index, `image[position] = texel`, as a slice's. Recommended: (a), since
+  an index promises a `bounds` trap, R-121, whose check needs the texture's size, and SPIR-V reads that only with the
+  `ImageQuery` capability, which is not in R-094's subset; under (a) a load outside the texture gives zero and a store
+  there does nothing.
+- 2026-12-23, how `build.nl` names a library file of the developer's, R-233 and R-405. `build.link_optional(builder, .{
+  name })` has no field for the file Steam's SDK brings, so nothing says what lies beside the executable or in the
+  `.apk`. Options: (a) `build.link_optional(builder, .{ name, path })`, `path` the library file for the build's target,
+  copied beside the executable or into the `.apk`, R-288, and without `path` the library is the system's and nothing is
+  copied; (b) a separate `build.copy_file` beside it, two lines that can disagree; (c) a list of one path per target in
+  one call. Recommended: (a), `build.nl` choosing the path by `build.target` as it chooses everything else.
+- 2026-12-23, how `nya bind` reads Steam's flat header, R-227 and R-405. `steam_api_flat.h` is C++: it takes references,
+  names classes without a tag and includes `steam_api.h`. Read at the SDK nyangine holds: `steam_api.json` beside it
+  lists all 1021 functions of the flat header, the enums, structs and callbacks, but no struct's packing, which is 4 on
+  Linux and 8 on Windows, and none of the C functions `steam_api.h` alone declares, `SteamAPI_InitFlat`,
+  `SteamAPI_Shutdown` and `SteamAPI_ManualDispatch_*` among them, without which no program starts Steam. clang reads the
+  header as C++ with no C++ library present, since it includes `<stdint.h>`, `<stdio.h>` and `<string.h>` alone.
+  Options: (a) `nya bind +cpp <header>`: its `extern "C"` functions, enums and plain structs bind, a class as an opaque
+  type, a reference as a pointer, anything else reported as skipped; (b) `nya bind` reads `steam_api.json`, a format of
+  Valve's in the toolchain, with the packing as a rule of its own and the missing functions declared by hand, R-057.
+  Recommended: (a), since the clang `nya` links gives the packing and the missing functions, and it serves any C++
+  header with a C surface.
 - 2026-12-23, `nya format` of a file with syntax errors. COMPILER_SPEC, Failure modes 4, leaves the file unchanged and
   names it, exit 1; PROJECT_SPEC's P1a text and the formatter's Decisions entry of 2026-12-22 say `nya format` never
   refuses a file, a statement with an error kept as written and the rest formatted. Options: (a) the command leaves the
@@ -357,7 +371,7 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   and most formatters lay out a trailing closure, since (a) indents every callback body twice; it changes R-004's text,
   so it waits for the designer, and the formatter does (a) meanwhile: `std/core.nl` is laid out so, its
   `meta.precedence_groups(` with `.{` on the next line, one level deeper, while the examples of LANGUAGE_SPEC, among
-  them that literal and `thread.scope(fn[low, high](workers) -> ... {`, keep the opener on the call's line and change
+  them that literal and `thread.group(fn[low, high](workers) -> ... {`, keep the opener on the call's line and change
   under (a).
 
 
@@ -1199,6 +1213,12 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   holds today.
 
 ## Last stop
+
+2026-12-23: wrote six answers of the designer into the specs, logs on standard error, `cli.Diagnostics`, `scope
+"engine/window"` with the oracle at `tests/oracle/`, a writable texture's texel format, `gpu.trap_read`, and
+`thread.group` for `thread.scope`, and fixed the twelve findings of the review of the shipped libraries' change, a
+single file reaching every shipped library first; PROJECT_SPEC, Decisions, 2026-12-23. Four questions are new: two for
+Steam's SDK, one for `-record` in a built program and one for a storage texture's load and store.
 
 2026-12-23: fixed the review's eleven findings on the lexer, the parser, the formatter and the renderer: `not` before
 any operand, the clauses and the block after a returned function type, a `;` after a block, `N0001`'s two fixes, a `:`

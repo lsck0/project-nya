@@ -1,4 +1,4 @@
-//! The oracle of `engine/oracle/`, `crates/fuzz/src/oracle.rs`, R-191 from P3: every port probe so far runs against
+//! The oracle of `tests/oracle/`, `crates/fuzz/src/oracle.rs`, R-191 from P3: every port probe so far runs against
 //! its C twin built from its pinned commit by the clang linked in the `nya` `cargo xtask ci` builds, `$NYA_BIN`, with
 //! `-ffp-contract=off` and never `-ffast-math`, each report naming that commit, the interpreter comparing before
 //! LLVM; P3's own probe, an arena and a pool, agrees for 100 seeds; and a C head moved past the pins, even one that no
@@ -28,7 +28,7 @@ use serde_json::Value;
 
 /// The C nyangine, PROJECT_SPEC, What exists.
 const NYANGINE_REPOSITORY: &str = "/home/luca/projects/nyangine";
-const PINS_PATH: &str = "engine/oracle/pins.nc";
+const PINS_PATH: &str = "tests/oracle/pins.nc";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 /// The probes ported so far: P1b's generator core and P3's arena and pool, R-190's table.
 const PROBE_FILES: &[&str] = &["src/nyangine-std/math/math_random.c", "src/nyangine-std/base/memory/memory_arena.c"];
