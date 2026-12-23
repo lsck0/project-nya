@@ -275,10 +275,10 @@ pub(crate) fn opcode_module(opcode: Opcode) -> Module {
 
 #[test]
 fn every_opcode_has_codegen() {
-    for opcode in Opcode::ALL.iter().filter(|opcode| **opcode != Opcode::Asm) {
-        let module = opcode_module(*opcode);
+    for opcode in Opcode::landed() {
+        let module = opcode_module(opcode);
         let used =
-            module.functions.iter().any(|function| function.instructions.iter().any(|item| item.opcode == *opcode));
+            module.functions.iter().any(|function| function.instructions.iter().any(|item| item.opcode == opcode));
         assert!(used, "the `{opcode}` module uses `{opcode}`");
         assert_eq!(module_verify(&module), Ok(()), "the `{opcode}` module verifies");
         let object = generate_one(module).unwrap_or_else(|error| panic!("`{opcode}` generates: {error}"));
@@ -337,8 +337,8 @@ fn every_target_generates_the_rows_and_refuses_an_atomic_too_wide() {
     for (triple, wide_atomic) in targets {
         for mut options in [options_with_text(), CodegenOptions { verify: true, ..CodegenOptions::release() }] {
             options.target.triple = triple.to_owned();
-            for opcode in Opcode::ALL.iter().filter(|opcode| **opcode != Opcode::Asm) {
-                module_generate(&Arc::new(opcode_module(*opcode)), &options)
+            for opcode in Opcode::landed() {
+                module_generate(&Arc::new(opcode_module(opcode)), &options)
                     .unwrap_or_else(|error| panic!("{triple}, {:?}, `{opcode}`: {error}", options.optimization));
             }
             for seed in 0..8 {
@@ -383,11 +383,16 @@ fn wide_atomic_module() -> Module {
     Module { name: "wide".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
 }
 
+/// A row the tests over `Opcode::landed` leave out stops at its phase, so one that is built has to give up its phase and
+/// those tests ask for it again.
 #[test]
-fn asm_reports_the_phase_that_brings_it() {
-    let reached = std::panic::catch_unwind(|| opcode_module(Opcode::Asm));
-    let payload = reached.expect_err("asm is not supported yet");
-    assert_eq!(payload.downcast_ref::<harness::crash::NotSupported>(), Some(&harness::crash::NotSupported("P8")));
+fn a_row_of_a_later_phase_reports_it() {
+    for opcode in Opcode::ALL.iter().copied() {
+        let Some(phase) = opcode.phase() else { continue };
+        let reached = std::panic::catch_unwind(|| opcode_module(opcode));
+        let payload = reached.err().unwrap_or_else(|| panic!("`{opcode}` is built, so it has no phase to wait for"));
+        assert_eq!(payload.downcast_ref::<harness::crash::NotSupported>(), Some(&harness::crash::NotSupported(phase)));
+    }
 }
 
 // --------------------------------------------------------------------------------------------- random IR

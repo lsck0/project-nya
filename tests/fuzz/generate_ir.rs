@@ -63,7 +63,7 @@ fn generated_blocks_verify_and_repeat_from_their_seed() {
     });
 }
 
-/// Every row of the opcode table comes out of the generator, so the property tests and the fuzz target over it reach
+/// Every landed row of the opcode table comes out of the generator, so the property tests and the fuzz target over it reach
 /// each one's code.
 #[test]
 fn generated_blocks_reach_every_opcode() {
@@ -75,7 +75,7 @@ fn generated_blocks_reach_every_opcode() {
         }
     }
     let missing: Vec<&str> =
-        Opcode::ALL.iter().map(|opcode| opcode.name()).filter(|name| !reached.contains(name)).collect();
+        Opcode::landed().map(|opcode| opcode.name()).filter(|name| !reached.contains(name)).collect();
     assert!(missing.is_empty(), "the generator never writes {missing:?}");
 }
 

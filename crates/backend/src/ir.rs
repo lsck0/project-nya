@@ -1034,7 +1034,7 @@ impl FunctionBuilder {
 
     /// A block of inline assembly, R-241.
     pub fn asm(&mut self) -> Value {
-        harness::not_supported("P8")
+        Opcode::Asm.not_supported()
     }
 
     pub fn store(&mut self, value_type: Type, place: Value, value: Value) {
@@ -1954,7 +1954,7 @@ impl<'module> FunctionVerifier<'module> {
                 }
                 Ok(())
             }
-            Opcode::Asm => harness::not_supported("P8"),
+            Opcode::Asm => instruction.opcode.not_supported(),
             Opcode::Copy => {
                 if type_word.as_layout().is_none() {
                     return fail("a copy moves an aggregate; a scalar is a store");

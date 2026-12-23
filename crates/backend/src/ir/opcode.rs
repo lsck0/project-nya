@@ -346,6 +346,22 @@ impl Opcode {
         self.row().name
     }
 
+    /// The opcodes the compiler builds, verifies and generates today: every row but those of a later phase.
+    pub fn landed() -> impl Iterator<Item = Self> {
+        Self::ALL.iter().copied().filter(|opcode| opcode.phase().is_none())
+    }
+
+    /// The phase that brings what a row does when it lands after the row, at which every use of the row stops.
+    pub fn phase(self) -> Option<&'static str> {
+        (self == Self::Asm).then_some("P8")
+    }
+
+    /// Stops at a row whose phase has not landed.
+    pub fn not_supported(self) -> ! {
+        let phase = self.phase().unwrap_or_else(|| panic!("`{self}` is a landed row"));
+        harness::not_supported(phase)
+    }
+
     /// The opcode whose two bytes are `value`.
     pub fn from_u16(value: u16) -> Option<Self> {
         Self::ALL.get(usize::from(value)).copied()

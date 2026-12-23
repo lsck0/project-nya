@@ -304,8 +304,7 @@ fn a_stream_reads_back_into_its_one_function() {
     const SEEDS: u64 = 48;
     const MUTANTS: usize = 40;
     const MUTANTS_PER_CODE: usize = 16;
-    let mut modules: Vec<Module> =
-        Opcode::ALL.iter().filter(|opcode| **opcode != Opcode::Asm).map(|opcode| opcode_module(*opcode)).collect();
+    let mut modules: Vec<Module> = Opcode::landed().map(opcode_module).collect();
     modules.push(hello_module());
     modules.extend((0..SEEDS).map(|seed| module_random_blocks(&mut Random::from_seed(Seed(seed)), "generated", 3)));
     let mut random = Random::from_seed(Seed(17));
@@ -324,7 +323,7 @@ fn a_stream_reads_back_into_its_one_function() {
             for _ in 0..MUTANTS {
                 let mut mutant = original.clone();
                 mutate(&mut mutant.functions[0], &mut random);
-                if !mutant.functions[0].instructions.iter().any(|instruction| instruction.opcode == Opcode::Asm)
+                if !mutant.functions[0].instructions.iter().any(|instruction| instruction.opcode.phase().is_some())
                     && module_verify(&mutant).is_ok()
                 {
                     seen.check(&mutant, mutants % MUTANTS_PER_CODE == 0);

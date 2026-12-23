@@ -1325,7 +1325,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.tail_call_write(body, instruction)?;
                 return Ok(None);
             }
-            Opcode::Asm => harness::not_supported("P8"),
+            Opcode::Asm => instruction.opcode.not_supported(),
             Opcode::Field => {
                 let layout = function.layout(instruction.type_word).ok_or_else(|| invalid("a field of no layout"))?;
                 let field = function.field(layout, second).ok_or_else(|| invalid("a field out of its layout"))?;
