@@ -1232,7 +1232,7 @@ fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<
     None
 }
 
-/// The line's first well-formed `temporary(<name>): until P<n>` marker.
+/// The first well-formed marker of a temporary in the line: its name and the phase that removes it.
 fn temporary_marker_parse(line: &str) -> Option<TemporaryMarker<'_>> {
     line.split(TEMPORARY).skip(1).find_map(|rest| {
         let (name, after) = rest.split_once(')')?;
