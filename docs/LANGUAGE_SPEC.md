@@ -253,14 +253,17 @@ pub const step: fn(body: *mut Body, seconds: f32);
       an error naming it, whether or not an import reaches it, R-024, and `nya check` reports the same.
 - [ ] ~~**R-020** A module is a directory.~~ Replaced 2026-12-18 by R-026: a module is a file.
 - [ ] **R-086** A `.ni` file, a nya interface, holds declarations with a type and no value, the declaration form of
-      R-210 and R-256, `const name: Type;`, but for the default of a struct's field, a literal, R-304, and opens with
-      its scope line, R-238. A `.ni` exists only where no `.nl` stands beside it: an interface to foreign code, as `nya
-      bind` writes it, R-227, functions with `@c_import`, structs with `@c_layout`, constants and enums; and the
-      interface of a library shipped as a binary and of the SDK, which `nya` generates. A hand-written `.ni` beside an
-      `.nl` is a compile error: what a file provides is read from the file, R-256. Hand written imports need no `.ni`:
-      they stand in any file, R-057. A `.ni` holds no code, so nothing in it runs at compile time, R-077. An import's
-      path names the stem, R-026, so `scope "vendor/c/physics"` reads the one file of `physics.nl` or `physics.ni`
-      there, unique since a `.ni` never stands beside its `.nl`.
+      R-210 and R-256, `const name: Type;`, but for two literals, the default of a struct's field, R-304, and the value
+      of a constant, `const SDL_INIT_VIDEO: u32 = 32;`, and opens with its scope line, R-238. A `.ni` exists only where
+      no `.nl` stands beside it: an interface to foreign code, as `nya bind` writes it, R-227, functions with
+      `@c_import`, structs with `@c_layout`, constants and enums; and the interface of a library shipped as a binary and
+      of the SDK, which `nya` generates. A hand-written `.ni` beside an `.nl` is a compile error: what a file provides
+      is read from the file, R-256. Hand written imports need no `.ni`: they stand in any file, R-057. Such a constant
+      always states its type: an integer, `-` allowed before it, for an integer type or one of R-304's, a finite float
+      for a float type, `true` or `false`, a string for `*u8`, or `.NAME` of an enum the `.ni` declares. An expression,
+      another constant's name, a call and a `.{ ... }` are errors at the value. A `.ni` holds no code, so nothing in it
+      runs at compile time, R-077. An import's path names the stem, R-026, so `scope "vendor/c/physics"` reads the one
+      file of `physics.nl` or `physics.ni` there, unique since a `.ni` never stands beside its `.nl`.
 
 ### Imports and the prelude
 

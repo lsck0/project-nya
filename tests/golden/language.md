@@ -7558,6 +7558,59 @@ diagnostics:
 - error vendor/github.com/someone/engine/physics.nl:3:16
 ```
 
+### An interface file holds a literal constant
+
+The type is stated and the value is a literal.
+
+<!-- case: s02_ni_literal_constant | requires: R-086 | phase: P8 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const limits := scope "limits";
+
+const main := fn() {
+    let most: u32 = limits.MOST;
+};
+```
+```nya path=limits.ni
+scope limits;
+
+pub const MOST: u32 = 32;
+pub const LEAST: s32 = -1;
+pub const NAME: *u8 = "limits";
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### An interface file holds no expression
+
+Nothing in a `.ni` is evaluated, so a value that is no literal is an error.
+
+<!-- case: s02_ni_constant_expression_error | requires: R-086 | phase: P8 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const limits := scope "limits";
+
+const main := fn() {
+    let most: u32 = limits.MOST;
+};
+```
+```nya path=limits.ni
+scope limits;
+
+pub const MOST: u32 = 16 * 2;
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error limits.ni:3:23
+```
+
 ## Declarations and blocks
 
 ### Every kind of declaration ends in a semicolon
