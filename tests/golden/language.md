@@ -31924,9 +31924,9 @@ diagnostics:
 
 ### A local named tag
 
-`tag` is a prelude scope, so a binding named `tag` is the shadowing error.
+`tag` is a prelude scope, and a local may take a prelude name, so in its block the name means the local.
 
-<!-- case: s10_shadow_prelude_tag_error | requires: R-210, R-258 | phase: P6 | kind: error -->
+<!-- case: s10_local_named_tag_run | requires: R-210, R-258 | phase: P6 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -31941,11 +31941,10 @@ const main := fn() {
 };
 ```
 ```expected
-exit: 1
+exit: 0
 stdout:
+| one
 stderr:
-diagnostics:
-- error main.nl:6:9
 ```
 
 ### A frame counter program
@@ -41888,9 +41887,9 @@ stderr:
 diagnostics:
 ```
 
-### A handle pool's walk may destroy the handle it is on
+### A handle pool's walk may free the handle it is on
 
-The free waits for the walk's next step, so the walk goes on and the surviving handle still reads.
+The free takes effect at once and only the slot's reuse waits, so the walk goes on and the surviving handle still reads.
 
 <!-- case: s12_handle_pool_destroy_during_walk | requires: R-187, R-231, R-209 | phase: P9 | kind: run -->
 ```nya path=main.nl
@@ -41909,7 +41908,7 @@ const main := fn() -> Result(void, error.Error) {
     _ = enemies.insert(.{ health = 0 })!;
     for (id, enemy) in enemies {
         if enemy.health == 0 {
-            enemies.destroy(id);
+            enemies.free(id);
         }
     }
     let mut left: u32 = 0;
@@ -41925,6 +41924,223 @@ stdout:
 | 9 1
 stderr:
 diagnostics:
+```
+
+### A slot freed under a walk left by break is used again
+
+Leaving the `for` ends the walk, which gives the freed slot back, so the next `insert` takes it under a new generation.
+
+<!-- case: s12_handle_pool_free_then_break_reuses_slot | requires: R-187, R-194, R-231, R-209 | phase: P9 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ error, handle, io } := scope "std";
+
+const main := fn() -> Result(void, error.Error) {
+    let mut scores: handle.Pool(u32) = .{};
+    let first := scores.insert(5)!;
+    for (id, score) in scores {
+        if *score == 5 {
+            scores.free(id);
+            break;
+        }
+    }
+    let second := scores.insert(7)!;
+    io.print_line(f"{second.slot == first.slot} {second.generation > first.generation} {scores[second]}");
+};
+```
+```expected
+exit: 0
+stdout:
+| true true 7
+stderr:
+diagnostics:
+```
+
+### A walk's end runs on every exit of its loop
+
+A `for` calls the walk's `end` once after its last entry, `break`, `continue` of an outer loop, `return` and `?`, after
+the body's own defers.
+
+<!-- case: s12_walk_end_runs_on_every_exit | requires: R-194, R-036, R-056, R-230, R-209 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Countdown := struct {
+    from: u32;
+};
+
+const CountdownWalk := struct {
+    left: u32;
+};
+
+const Countdown.walk := fn(countdown: *Countdown) -> CountdownWalk {
+    return .{ left = countdown.from };
+};
+
+const CountdownWalk.next := fn(walk: *mut CountdownWalk) -> ?u32 {
+    if walk.left == 0 {
+        return .none;
+    }
+    walk.left -= 1;
+    return .some(walk.left + 1);
+};
+
+const CountdownWalk.end := fn(walk: *mut CountdownWalk) {
+    io.print_line(f"end at {walk.left}");
+};
+
+const THREE: Countdown = .{ from = 3 };
+
+const first_even := fn() -> u32 {
+    for step in THREE {
+        if step % 2 == 0 {
+            return step;
+        }
+    }
+    return 0;
+};
+
+const taken := fn(found: ?u32) -> ?u32 {
+    for _ in THREE {
+        let value := found?;
+        return .some(value);
+    }
+    return .none;
+};
+
+const main := fn() {
+    for step in THREE {
+        io.print_line(f"step {step}");
+    }
+    for step in THREE {
+        if step == 2 {
+            break;
+        }
+    }
+    for round in 0..2 {
+        for _ in THREE {
+            defer io.print_line("body");
+            continue round;
+        }
+    }
+    let even := first_even();
+    io.print_line(f"even {even}");
+    if let .some(value) := taken(.none) {
+        io.print_line(f"taken {value}");
+    } else {
+        io.print_line("none taken");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| step 3
+| step 2
+| step 1
+| end at 0
+| end at 1
+| body
+| end at 2
+| body
+| end at 2
+| end at 1
+| even 2
+| end at 2
+| none taken
+stderr:
+```
+
+### A tail call inside a for
+
+The walk of a range has no `end`, so the `defer` a `for` writes is not live and a million calls need one frame.
+
+<!-- case: s12_tail_inside_for_run | requires: R-390, R-194, R-059 | phase: P6 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const triangle := fn(count: u64, total: u64) -> u64 {
+    if count == 0 {
+        return total;
+    }
+    for entry in count..(count + 1) {
+        return tail triangle(count - 1, total + entry);
+    }
+    return total;
+};
+
+const main := fn() {
+    io.print_line(f"{triangle(1000000, 0)}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 500000500000
+stderr:
+```
+
+### A tail call inside a for over a walk with an end
+
+The walk's `end` has to run after the call, so the call cannot take over the frame.
+
+<!-- case: s12_tail_inside_for_over_walk_with_end_error | requires: R-390, R-194 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Countdown := struct {
+    from: u32;
+};
+
+const CountdownWalk := struct {
+    left: u32;
+};
+
+const Countdown.walk := fn(countdown: *Countdown) -> CountdownWalk {
+    return .{ left = countdown.from };
+};
+
+const CountdownWalk.next := fn(walk: *mut CountdownWalk) -> ?u32 {
+    if walk.left == 0 {
+        return .none;
+    }
+    walk.left -= 1;
+    return .some(walk.left + 1);
+};
+
+const CountdownWalk.end := fn(walk: *mut CountdownWalk) {
+    io.print_line(f"end at {walk.left}");
+};
+
+const THREE: Countdown = .{ from = 3 };
+
+const total_of := fn(count: u32, total: u32) -> u32 {
+    if count == 0 {
+        return total;
+    }
+    for step in THREE {
+        return tail total_of(count - 1, total + step);
+    }
+    return total;
+};
+
+const main := fn() {
+    io.print_line(f"{total_of(3, 0)}");
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:36:16
 ```
 
 ## Expressions and literals

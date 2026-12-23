@@ -110,6 +110,16 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Next
 
+- Golden cases that the eleven decisions of 2026-12-23 name and that join `tests/golden/language.md` in the change that
+  lands what they show. With the binder, R-304, P8: `s22_r304_bound_struct_fields_default_to_zero` and
+  `s22_r304_bound_union_field_has_no_default_error`. With the shader backend, R-092, P10: `s31_texture_load_on_the_cpu`,
+  `s31_texture_sample_on_the_cpu`, `s31_texture_load_past_the_edge_traps`, `s31_texture_sample_in_vertex_entry_error`,
+  `s31_texture_sample_without_sampler_error`, `s31_texture_sample_integer_texel_error`,
+  `s31_writable_texture_load_of_another_format_error`, `s31_vertex_index_draws_without_a_buffer`,
+  `s31_vertex_index_in_fragment_entry_error` and `s31_instance_index_of_another_type_error`.
+- R-309's mutation suite, P2, decided by the designer on 2026-12-23: a deleted `;` whose statement goes on on the same
+  line passes with one overlapping diagnostic and a `suggested` `;`. The generators behind `fix_certain` in
+  `tests/diagnostics.rs` and for `tests/frontend/diagnostic.rs` still count every `;` as certain.
 - P5's MCP gate test in `tests/cli/queries.rs` leaves `fix` out of `MCP_WORDS`, since its phase was open when the test
   was written. It is settled, `nya fix` at P2, and R-340 has `nya mcp` serve fix: at P5 `"fix"` joins the list, with the
   comment above it and the test's hash.
@@ -705,12 +715,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   `std/` with the `.read_fails` of N0002 honoured. Options: (a) the designer approves `golden_render` placing `std/` and
   honouring `.read_fails`, the gate's body and hash unchanged; (b) retire the P0 runner by a dated decision once P2's
   passes; (c) keep both, the P0 one failing from the first prelude code. Recommended: (a).
-- R-309's mutation suite and a missing `;` before a statement on the same line. `tests/diagnostics.rs` counts a deleted
-  `;` as passing only with a certain fix, while R-141 has that fix suggested where the statement goes on on the same
-  line, so deleting the first `;` of `fn() { f(); g(); }` counts against the 90% budget. Not measured, how many of the
-  corpus's `;` stand so. Options: (a) the suite's `fix_certain` holds for a `;` alone whose next token is on a later
-  line, is `}` or is the file's end, rehashed; (b) the fix is certain everywhere, and `nya fix` may join `a b` into two
-  statements where an operator was missing. Recommended: (a).
 - `N0021`'s golden. The code, a root without `main`, is reported by `nya build` and `nya run` alone, while every runner
   of `tests/diagnostics.rs` runs `nya check`, so the frozen P2 gate `r145_every_code_has_golden` can never see its
   `.expected` rendered. Options: (a) a golden names its command beside it, `<code>.command` holding `build`, read by the
