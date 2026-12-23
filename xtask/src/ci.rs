@@ -8,11 +8,13 @@
 //!
 //! 1. Read what the run rests on: `parent_resolve`, `phase_read`, `gate_budgets_select`, `inputs_read`.
 //! 2. Check what needs no build: `formatting_check`, `cargo xtask lines`, `loosened_rules_check`,
-//!    `not_supported_calls_check`, `markers_check`, `tool_versions_check`, `cargo xtask structure`.
+//!    `not_supported_calls_check`, `markers_check`, `tool_versions_check`, `cargo xtask structure`,
+//!    `cargo xtask archives --pins`.
 //! 3. Wait for one of the machine's few slots: `slot_wait`.
 //! 4. Judge the debug build: `clippy_check`, `nya_build`, `tests_run`, `nvim_plugin_test`.
-//! 5. Under `full`, judge the release build: `nya_build`, `reference_machine_detect`, `tests_run`, `shuttle_tests_run`,
-//!    `simulation_driver_build`, `cargo xtask fuzz-smoke`, `cargo xtask bench`, `mutants_check`.
+//! 5. Under `full`, judge the release build: `nya_build`, `reference_machine_detect`, `cargo xtask archives --check`,
+//!    `tests_run`, `shuttle_tests_run`, `simulation_driver_build`, `cargo xtask fuzz-smoke`, `cargo xtask
+//!    bench`, `mutants_check`.
 //! 6. Judge the change by the listed tests that failed: `failing_tests_judge` with `cargo xtask trace` and `cargo xtask
 //!    parent`, then `loosened_rules_check` once more.
 //! 7. Say how the phase stands and what the run took: `timebox_check`, `part_times_print`, `tests_left_out_print`.
@@ -80,6 +82,8 @@ const SANITIZER_OPTIONS_SUFFIX: &str = "SAN_OPTIONS";
 /// reads.
 const VARIABLES_KEPT: &[&str] = &[
     "NYA_FUZZ_TOOLCHAIN",
+    "NYA_ARCHIVE_CLANG",
+    "NYA_ARCHIVE_HEADERS",
     "NYA_C_LIBRARY_HEADERS",
     "NYA_SDL3",
     "NYA_VULKAN_DRIVER",
@@ -467,6 +471,7 @@ impl Ci {
         self.markers_check(&inputs.temporaries);
         self.tool_versions_check(&inputs.budgets);
         self.xtask_command_run(&["structure"]);
+        self.xtask_command_run(&["archives", "--pins"]);
         self.part_end("checks");
 
         // Held until every step has run.
@@ -483,6 +488,9 @@ impl Ci {
             self.nya_build(true);
             self.part_end("build release");
             self.reference_machine_detect(&inputs.budgets);
+            // Before the tests that link them.
+            self.xtask_command_run(&["archives", "--check"]);
+            self.part_end("archives");
             self.tests_run(&inputs.tier(true), &inputs.plan);
             self.shuttle_tests_run(&inputs);
             self.simulation_driver_build();
@@ -1857,6 +1865,8 @@ mod tests {
             format!("budgets --parent {parent}"),
             format!("hash --check --parent {parent}"),
             "structure".to_owned(),
+            "archives --pins".to_owned(),
+            "archives --check".to_owned(),
             "fuzz-smoke".to_owned(),
             "bench --check".to_owned(),
             "trace --mode full --failing".to_owned(),
@@ -1903,7 +1913,8 @@ mod tests {
         assert!(place("ci: skip said twice") < place("ci: FAIL frozen t rehashed"));
         let xtask = calls(&ci, "xtask");
         let order: Vec<&str> = xtask.iter().filter_map(|call| call.split(' ').next()).collect();
-        assert_eq!(order, ["lines", "budgets", "hash", "structure", "trace", "parent", "budgets", "hash"]);
+        let expected = ["lines", "budgets", "hash", "structure", "archives", "trace", "parent", "budgets", "hash"];
+        assert_eq!(order, expected);
 
         // A finding that stands from the start is one failure, however often it is found.
         let (scratch, mut ci) = stand_in("ci-twice", Mode::Fast, "", "echo \"ci: FAIL $1 x\"; exit 1");

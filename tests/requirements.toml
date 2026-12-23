@@ -2081,6 +2081,16 @@ tests = [
     { test = "tests/editors.rs::r402_text_object_if_is_a_body_in_visual_and_operator_pending_mode", phase = "P4" },
 ]
 
+[R-403]
+tests = [
+    { test = "tests/shipped/main.rs::r403_every_program_of_a_shipped_library_builds_and_prints_what_it_expects", phase = "P8" },
+]
+
+[R-404]
+tests = [
+    { test = "tests/shipped/main.rs::r404_the_notices_of_what_a_program_links_stand_beside_it", phase = "P8" },
+]
+
 [R-406]
 tests = [
     { test = "tests/shaders.rs::r406_a_pipeline_draws_on_a_device_what_its_cpu_run_gives", phase = "P10" },

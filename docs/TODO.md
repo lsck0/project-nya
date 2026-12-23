@@ -1677,18 +1677,20 @@ single file reaching every shipped library first; PROJECT_SPEC, Decisions, 2026-
 Steam's SDK, one for `-record` in a built program and one for a storage texture's load and store, since answered.
 
 2026-12-23: SQLite, LibTomCrypt and LibTomMath ahead of P8 on `wip/p8-archives`: `vendor/sqlcipher/`, `sqlean/` and
-`sqlite_vec/` make one archive, `cargo xtask archives <name>` builds the ones named, and an archive that shares a symbol
-with one it links is refused. Every archive keeps its frame pointers. Open: their bindings. A trigger may write a `vec0`
-table, but a view may not use `match`, for FTS5 neither, since SQLite's own `match` function is not marked harmless. A
-program linked inside the devenv runs with nix's loader, which does not search `/usr/lib`, so SDL finds no
-`libvulkan.so.1` there; linked outside, it does. R-011's stubs and the target's own loader path end that.
+`sqlite_vec/` make one archive, `cargo xtask archives <name>` builds the ones named and those they link, and an archive
+that defines a symbol twice or shares one with an archive it links is refused. Every archive keeps its frame pointers.
+Open: their bindings. A trigger may write a `vec0` table, but a view may not use `match`, for FTS5 neither, since
+SQLite's own `match` function is not marked harmless. A program linked inside the devenv runs with nix's loader, which
+does not search `/usr/lib`, so SDL finds no `libvulkan.so.1` there; linked outside, it does. R-011's stubs and the
+target's own loader path end that.
+
 2026-12-23: SDL ahead of P8 on `wip/p8-archives`: `vendor/sdl/` at R-403's pin with its patch and generated files,
 `cargo xtask archives` with `--save` and `--check`, and the link of a shipped library that `@c_import` names, through
 `system_cc_link`, with the licence notices beside the executable. `tests/shipped/sdl.nl` prints 3005000. Open: the glibc
 floor of R-011, since a program that opens a window now needs glibc 2.43; the musl archive; the named error for two
-libraries that share a symbol; `bindings/sdl.ni`, which `nya bind` writes; the runner of `tests/shipped/`; and
-`cargo xtask archives --check` in `./ci full`. P8's gate test r302 wants every entry of `vendor/` to be a directory,
-which R-404's `vendor/archives.toml` is not.
+libraries that share a symbol; `bindings/sdl.ni`, which `nya bind` writes; and R-403's exact call graph: a function that
+`main` never reaches still links the library it calls, with its notices, since the link reads the lowered functions.
+
 2026-12-23: fixed the review's eleven findings on the lexer, the parser, the formatter and the renderer: `not` before
 any operand, the clauses and the block after a returned function type, a `;` after a block, `N0001`'s two fixes, a `:`
 before a comment, a member's digits after trivia, `with` inside a form, invalid UTF-8 before an underline and deleted
