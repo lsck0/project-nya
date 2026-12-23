@@ -232,6 +232,7 @@ crates/
                             lowering bug, R-042, R-347, R-349
     src/oracle.rs           the oracle of tests/oracle/: each probe against its pinned C twin per seed, R-191
     src/fuzz.rs             in-tree mutator over examples/ and std/
+    src/kept.rs             the program a fuzz target keeps between inputs, and what fails only after others, R-081
     src/port.rs             the port probes' C twins, built from nyangine at their commit until P3's oracle, R-191
     src/reduce.rs           shrinks a failing case into tests/regressions/
     src/oracle.rs           brute-force oracles outside the checker: P6's exhaustiveness enumerator over generated
@@ -8575,3 +8576,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   of `examples/` or `std/` is only one more random seed to them. libFuzzer runs every seed file before it looks at its
   time, `shader` and `bind` manage 2 to 3 a second on a loaded machine, and the 314 files took them past the 100 s
   after which a run is killed. They start from their own corpus alone; every target that reads source keeps the files.
+- 2026-12-23, one loaded `std/` a fuzzing process, decided by the agent under the principles of COMPILER_SPEC, Fuzzing,
+  and R-081: `check`, `query` and `expand` parsed the files of `std/` an input imports for every input, about 3 s of CPU
+  for a median file under the sanitizer, so the 314 seed files alone took 900 s and more against a run of 30 s, and one
+  passed the 10 s an input has. They load `std/` before the first input and exchange the input's file, as the language
+  server does. No limit rises and no check goes. A panic over the kept program runs again over a program loaded for the
+  input alone before it is told: one that panics there replays from its input as before, and one that does not is told
+  as a fault of the incremental database. Each input is written under the target directory's `fuzz/inputs/<target>/`
+  before it runs, the last 4,096 of them until the target's next run, so a hang or an abort names them too, and `cargo
+  xtask fuzz <target> <directory>` runs them in order in one process. A fault that needs an input before those does not
+  replay from them. An answer that is wrong without a panic is `incremental_edit`'s to find.

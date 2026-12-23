@@ -2014,7 +2014,10 @@ those 30 s, and `codegen` makes 20, `implicit_relations` 21, `query` 22 and `ren
 flags, SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached
 only through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1,
 edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most inputs reach deep
-parser states. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s without ASan,
+parser states. `check`, `query` and `expand` keep one loaded `std/` a process and exchange the input's file in it, as
+the language server does: a panic there runs again over a program loaded for that input alone, and one that needs the
+inputs before it is a finding of its own kind, a fault of the incremental database, whose last 4,096 inputs `cargo xtask
+fuzz <target> <directory>` replays in one process. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s without ASan,
 13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each

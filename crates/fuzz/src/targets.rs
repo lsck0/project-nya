@@ -35,6 +35,7 @@ use harness::jobs::ThreadExecutor;
 use harness::sim::{Faults, Platform, Random, Seed};
 
 use crate::checkout::std_reached;
+use crate::kept::kept_run;
 use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, OperatorGroup, precedence_climb};
 
 use crate::evaluate;
@@ -545,10 +546,10 @@ fn integer_bounds_oracle(scalar: Scalar) -> (String, String) {
 
 pub(crate) const CHECK_PATH: &str = "/project/main.nl";
 
-const CHECK_STD_PATH: &str = "/toolchain/std";
+pub(crate) const CHECK_STD_PATH: &str = "/toolchain/std";
 
 /// A module beside the checked file, `parts`, which imports it back: an input that names it checks names across files.
-const CHECK_PARTS: (&str, &str) = (
+pub(crate) const CHECK_PARTS: (&str, &str) = (
     "/project/parts.nl",
     "scope parts;\nconst main := scope \"main\";\npub const Side := struct { width: u32; };\n\
      pub const Side.LIMIT: u32 = 4;\npub const area := fn(side: Side) -> u32 { return side.width + Side.LIMIT; };\n\
@@ -576,7 +577,7 @@ thread_local! {
 /// goes on, and ends the run, so an echo is always a later phase's. libFuzzer's panic hook aborts before a panic
 /// unwinds, so the hook standing at the first call is kept from this function's `NotSupported` ones: caught alone, they
 /// would end the fuzzer at the first input a later phase reads.
-fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
+pub(crate) fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
@@ -637,7 +638,16 @@ pub fn check_reach_from(
     function_input: fn(&Database, Declaration) -> Option<FunctionInput>,
 ) -> CheckReach {
     // An import of what P5 brings, a package or a directory, ends the load.
-    let Some(loaded) = supported_run(|| input_load(bytes)) else { return CheckReach::default() };
+    kept_run("check", bytes, |loaded| {
+        loaded.map_or_else(CheckReach::default, |loaded| loaded_check(loaded, function_input))
+    })
+}
+
+/// `check_reach_from` over the loaded program of the input.
+fn loaded_check(
+    loaded: &loader::Loaded,
+    function_input: fn(&Database, Declaration) -> Option<FunctionInput>,
+) -> CheckReach {
     let database = &loaded.database;
     let found = database.files().iter().copied().find(|&file| database.path(file) == Path::new(CHECK_PATH));
     let file = found.expect("the load holds its root");
@@ -762,11 +772,10 @@ const QUERY_NAMES_MAX: usize = 8;
 /// supported yet; every span lies in its file; a type or a name found at a place holds that place; and a name's use is
 /// among its declaration's references.
 pub fn query(bytes: &[u8]) {
-    supported_run(|| query_run(bytes));
+    kept_run("query", bytes, |loaded| loaded.and_then(|loaded| supported_run(|| query_run(loaded, bytes))));
 }
 
-fn query_run(bytes: &[u8]) {
-    let loaded = input_load(bytes);
+fn query_run(loaded: &loader::Loaded, bytes: &[u8]) {
     let database = &loaded.database;
     let Some(file) = database.file(Path::new(CHECK_PATH)) else { return };
     let within = |location: query::Location| {
@@ -849,12 +858,12 @@ pub fn language_server_edits<Text: AsRef<str>>(texts: &[Text], seed: Seed) {
 /// The expansion of the input as a file beside the checkout's `std/`: no panic but a later phase's not supported yet,
 /// and what `evaluate::expand_compare` holds.
 pub fn expand(bytes: &[u8]) {
-    match std::panic::catch_unwind(|| evaluate::expand_compare(bytes)) {
-        Ok(Ok(_)) => {}
-        Ok(Err(broken)) => panic!("{broken}"),
-        Err(payload) if payload.downcast_ref::<NotSupported>().is_some() => {}
-        Err(payload) => std::panic::resume_unwind(payload),
-    }
+    kept_run("expand", bytes, |loaded| {
+        let compared = loaded.and_then(|loaded| supported_run(|| evaluate::expand_loaded_compare(loaded, bytes)));
+        if let Some(Err(broken)) = compared {
+            panic!("{broken}");
+        }
+    });
 }
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving

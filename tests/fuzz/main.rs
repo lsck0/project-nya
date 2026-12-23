@@ -11,6 +11,7 @@ mod generate_header;
 mod generate_ir;
 mod generate_shader;
 mod grammar;
+mod kept;
 mod model;
 mod oracle;
 mod port;

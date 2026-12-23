@@ -1,6 +1,6 @@
 //! `cargo xtask fuzz-smoke`, COMPILER_SPEC, Fuzzing: every wrapper under `fuzz/fuzz_targets/` fuzzed at once, for a
 //! fixed wall time that is longer at a phase gate. `cargo xtask fuzz <target> [input]` runs one of them by hand, until
-//! it finds an input or over the one given.
+//! it finds an input or over the one given, or over a directory of them in one process.
 //!
 //! `fuzz_smoke_run` runs these steps:
 //!
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use harness::sim::{Environment, RealEnvironment, ci_gate};
+use harness::sim::{Environment, FUZZ_INPUTS_VARIABLE, RealEnvironment, ci_gate};
 
 use syn::visit::Visit;
 
@@ -119,7 +119,7 @@ pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let mut command = match inputs.first() {
         Some(input) => {
             let mut command = cargo_fuzz_command("run", wrapper, &toolchain, &directory);
-            command.arg(input);
+            command.args(replayed_inputs_list(Path::new(input)).map_err(failure)?);
             command
         }
         None => corpus_run_command(wrapper, &toolchain, &directory).map_err(failure)?,
@@ -517,11 +517,18 @@ fn wrapper_build(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> 
 fn corpus_run_command(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<Command, String> {
     let corpus = directory.join("corpus").join(&wrapper.name);
     let artifacts = directory.join("artifacts").join(&wrapper.name);
-    for path in [&corpus, &artifacts] {
+    let inputs = inputs_directory(directory, &wrapper.name);
+    // The inputs of the run before would stand among this one's.
+    match fs::remove_dir_all(&inputs) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(format!("{}: {error}", inputs.display())),
+        _ => {}
+    }
+    for path in [&corpus, &artifacts, &inputs] {
         fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     let mut command = cargo_fuzz_command("run", wrapper, toolchain, directory);
     command
+        .env(FUZZ_INPUTS_VARIABLE, &inputs)
         .arg(&corpus)
         .args(seed_corpus_paths(&wrapper.name).iter().filter(|path| Path::new(path).is_dir()))
         .arg("--")
@@ -535,13 +542,33 @@ fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
     if SEED_READING_TARGETS.contains(&target) { &[] } else { SEED_CORPUS_PATHS }
 }
 
-/// A wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, and the
-/// command that replays one input of it.
+/// Where the last inputs of a target's run stand, in the order they ran; empty for one that keeps nothing between them.
+fn inputs_directory(directory: &Path, target: &str) -> PathBuf {
+    directory.join("inputs").join(target)
+}
+
+/// The files of `input`, by name, when it is a directory of inputs that ran one after the other, else itself.
+fn replayed_inputs_list(input: &Path) -> Result<Vec<PathBuf>, String> {
+    if !input.is_dir() {
+        return Ok(vec![input.to_owned()]);
+    }
+    let entries = fs::read_dir(input).and_then(|entries| entries.map(|entry| Ok(entry?.path())).collect());
+    let mut inputs: Vec<PathBuf> = entries.map_err(|error| format!("{}: {error}", input.display()))?;
+    if inputs.is_empty() {
+        return Err(format!("{} holds no input", input.display()));
+    }
+    inputs.sort();
+    Ok(inputs)
+}
+
+/// A wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, the command
+/// that replays one input of it, and where its last inputs stand.
 struct WrapperRun {
     target: String,
     child: Child,
     log_path: PathBuf,
     replay: String,
+    inputs: PathBuf,
 }
 
 fn wrapper_run_start(
@@ -559,7 +586,8 @@ fn wrapper_run_start(
     let mut command = corpus_run_command(wrapper, toolchain, directory)?;
     command.arg(format!("-max_total_time={seconds}")).stdin(Stdio::null()).stdout(log).stderr(log_copy);
     let child = command.spawn().map_err(|error| format!("cargo fuzz run does not start: {error}"))?;
-    Ok(WrapperRun { target: target.clone(), child, log_path, replay: format!("cargo xtask fuzz {target}") })
+    let replay = format!("cargo xtask fuzz {target}");
+    Ok(WrapperRun { target: target.clone(), child, log_path, replay, inputs: inputs_directory(directory, target) })
 }
 
 // ------------------------------------------------------------------------------------------------------------ outcomes
@@ -579,7 +607,8 @@ fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> BTreeMap<String, R
                 Ok(None) => Err(run_kill(&mut run.child)),
                 Err(error) => Err(format!("cannot be waited for: {error}")),
             };
-            let outcome = run_outcome(&run.log_path, &run.replay, status);
+            let outcome = run_outcome(&run.log_path, &run.replay, status)
+                .map_err(|message| inputs_replay_add(message, &run.replay, &run.inputs));
             finished.insert(run.target, outcome);
         }
         runs = running;
@@ -588,6 +617,14 @@ fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> BTreeMap<String, R
         }
     }
     finished
+}
+
+/// A failure's message with the replay of the inputs that led there, where the target wrote any.
+fn inputs_replay_add(message: String, replay: &str, inputs: &Path) -> String {
+    match replayed_inputs_list(inputs) {
+        Ok(_) => format!("{message}; it and the inputs before it: {replay} {}", inputs.display()),
+        Err(_) => message,
+    }
 }
 
 /// Kills cargo-fuzz and every process under it, the libFuzzer process among them, and reaps cargo-fuzz. The runs stay
@@ -809,6 +846,25 @@ mod tests {
             assert!(seed_corpus_paths(target).is_empty(), "{target}");
         }
         assert_eq!(seed_corpus_paths("check"), SEED_CORPUS_PATHS);
+    }
+
+    #[test]
+    fn a_directory_of_inputs_replays_in_the_order_they_ran() {
+        let directory = std::env::temp_dir().join(format!("nya-fuzz-inputs-{}", std::process::id()));
+        fs::create_dir_all(&directory).expect("the directory is made");
+        let add = |message: &str| inputs_replay_add(message.to_owned(), REPLAY, &directory);
+        assert_eq!(add("fails"), "fails", "a target that writes no input");
+        let names = ["0000000010", "0000000009", "0000000100"];
+        for name in names {
+            fs::write(directory.join(name), name).expect("the input writes");
+        }
+        let one = directory.join(names[0]);
+        assert_eq!(replayed_inputs_list(&one), Ok(vec![one]));
+        let ordered = [names[1], names[0], names[2]].map(|name| directory.join(name));
+        assert_eq!(replayed_inputs_list(&directory), Ok(ordered.to_vec()));
+        let expected = format!("fails; it and the inputs before it: {REPLAY} {}", directory.display());
+        assert_eq!(add("fails"), expected);
+        fs::remove_dir_all(&directory).expect("the directory is removed");
     }
 
     #[test]

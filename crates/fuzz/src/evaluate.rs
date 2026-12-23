@@ -11,6 +11,7 @@ use std::path::Path;
 use frontend::database::{Database, DeclarationSyntax, SourceFile};
 use frontend::diagnostic::{Code, Diagnostic, FileId, Span};
 use frontend::expand::Expanded;
+use frontend::loader::Loaded;
 use frontend::syntax::{self, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 use harness::sim::splitmix64_next;
 
@@ -857,7 +858,11 @@ impl Evaluator<'_> {
 /// of an `else` no path may leave through among them. What only the checker finds wrong runs in the core up to there.
 /// Gives how many uses and runs it covered, or what broke first.
 pub fn expand_compare(source: &[u8]) -> Result<ExpandCounts, String> {
-    let loaded = input_load(source);
+    expand_loaded_compare(&input_load(source), source)
+}
+
+/// `expand_compare` over the loaded program of `source`.
+pub(crate) fn expand_loaded_compare(loaded: &Loaded, source: &[u8]) -> Result<ExpandCounts, String> {
     let database = &loaded.database;
     let file = database.file(Path::new(CHECK_PATH)).ok_or("the input is held")?;
     let constants = integer_constants(database, file);

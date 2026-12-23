@@ -1857,6 +1857,10 @@ pub fn ci_gate(environment: &dyn Environment) -> bool {
     ci_full(environment) && environment.variable("NYA_GATE").as_deref() == Some("1")
 }
 
+/// The directory a fuzz target that keeps a program from one input to the next writes each input to before it runs, one
+/// file each, their names in the order they ran: `cargo xtask fuzz` sets it and replays that directory.
+pub const FUZZ_INPUTS_VARIABLE: &str = "NYA_FUZZ_INPUTS";
+
 /// A fuzz test's input budget: `full`, its fixed budget in either mode, and `GATE_INPUT_FACTOR` times it at a phase
 /// gate.
 pub fn ci_budget(full: u64, environment: &dyn Environment) -> u64 {

@@ -18,6 +18,7 @@ pub mod generate_ir;
 pub mod generate_shader;
 #[cfg(feature = "tree_sitter")]
 pub mod grammar;
+pub mod kept;
 pub mod model;
 pub mod oracle;
 pub mod port;
