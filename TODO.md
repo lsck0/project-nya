@@ -947,13 +947,11 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   as `.none` and COMPILER_SPEC's decision table says `.none is never a zero bit pattern`. Options: (a) reorder R-034's
   listing so `some` comes first, `.none` tag 1; (b) keep the order and drop R-266's and COMPILER_SPEC's wording.
   Recommended: (a), which drops nothing. P3's layout tests assert only that the two tags differ.
-- `c_fn` and variadic C signatures have no written syntax. R-330's `?c_fn` niche and R-303's `c_fn` signatures need
-  the type `c_fn(...)` spelled out, the spec giving only `c_fn(...)`, and R-303's variadic calls need a way to declare
-  a C function variadic, which it gives only for `.ni` files, R-227, P8; whether nya may call a `c_fn` it got from C is
-  unstated too, though COMPILER_SPEC's `call_c` opcode suggests it can. No gate test covers them. Options: (a) the
-  designer writes the `c_fn` type form, `c_fn(parameters) -> result`, and a variadic mark, `...` as the last parameter of
-  an `@c_import` declaration, at P3; (b) these clauses of R-303 and R-330 move to P8 with R-201 and R-227.
-  Recommended: (b), since a `c_fn` value reaches nya only from C, P8's interop.
+- The type of a `c_fn` has no written syntax. R-330's `?c_fn` niche and R-303's `c_fn` signatures need the type
+  `c_fn(...)` spelled out, the spec giving only `c_fn(...)`; whether nya may call a `c_fn` it got from C is unstated
+  too, though COMPILER_SPEC's `call_c` opcode suggests it can. No gate test covers them. Options: (a) the designer
+  writes the type form, `c_fn(parameters) -> result`, at P3; (b) these clauses of R-303 and R-330 move to P8 with R-201
+  and R-227. Recommended: (b), since a `c_fn` value reaches nya only from C, P8's interop.
 - How the oracle builds a C twin with nya's own clang before P5. P3's harness column builds each pinned C commit "with
   nya's own pinned clang", but clang is linked into `nya`, R-013, and no command compiles a C file before `build.nl`,
   P5. `fuzz::oracle::OracleOptions` names the executable and records the clang command line and leaves the mechanism
@@ -1272,6 +1270,9 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 
 ## Last stop
+
+2026-12-23: wrote the designer's twenty and ten decisions of the day into the specs, PROJECT_SPEC, Decisions,
+2026-12-23, with golden cases that wait for their phases; R-433 to R-436 are new. No code.
 
 2026-12-23: a new name in a pattern is written `field as name`, the designer's decision, PROJECT_SPEC, Decisions: `as`
 is reserved, `=` matches what is inside a field, and `PatternNameInvalid` with its fix moves the old form over. `parse`
