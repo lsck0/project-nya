@@ -1,0 +1,193 @@
+================================================================================
+a form's words and operands alternate
+================================================================================
+
+scope main;
+
+const f := fn() {
+    f a b.c;
+    f x! times {}
+    f -x {}
+    for a in b {} else c;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (expression_statement
+          (form
+            (word)
+            (word
+              (identifier))
+            (member_expression
+              (identifier)
+              (identifier))))
+        (form
+          (word)
+          (operator_chain
+            (identifier)
+            (operator)
+            (identifier))
+          (block))
+        (form
+          (word)
+          (operator_chain
+            (operator)
+            (identifier))
+          (block))
+        (expression_statement
+          (form
+            (identifier)
+            (word)
+            (identifier)
+            (block)
+            (word)
+            (identifier)))))))
+
+================================================================================
+a function literal ends a chain
+================================================================================
+
+scope main;
+
+const f := xs |> fn(x) { return x; };
+const g: fn(u8) -> fn(u8) -> u8;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (operator_chain
+      (identifier)
+      (operator)
+      (function_literal
+        (parameters
+          (parameter
+            (identifier)))
+        (block
+          (return_statement
+            (identifier))))))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters
+        (parameter
+          (identifier)))
+      (function_literal
+        (parameters
+          (parameter
+            (identifier)))
+        (identifier)))))
+
+================================================================================
+a quote ends in an assignment
+================================================================================
+
+scope main;
+
+const f := quote { a = b };
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (quote_expression
+      (block
+        (assignment
+          (identifier)
+          (identifier))))))
+
+================================================================================
+clauses after a type
+================================================================================
+
+scope main;
+
+const S := struct(T: type) { a: T; } requires size_of(T) > 0 limit depth 3;
+const D := distinct *mut u8;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (struct_type
+      (parameters
+        (parameter
+          (identifier)
+          (identifier)))
+      (field_declaration
+        (identifier)
+        (identifier))
+      (requires_clause
+        (operator_chain
+          (call_expression
+            (identifier)
+            (arguments
+              (identifier)))
+          (operator)
+          (number)))
+      (limit_clause
+        (limit_entry
+          (identifier)
+          (number)))))
+  (const_declaration
+    (identifier)
+    (distinct_type
+      (operator_chain
+        (operator)
+        (identifier)))))
+
+================================================================================
+a const names no literal
+:error
+================================================================================
+
+scope main;
+
+const 1 := f;
+
+--------------------------------------------------------------------------------
+
+================================================================================
+a postfix operator before a member
+================================================================================
+
+scope main;
+
+const x := a!.b;
+const (_ ..) := f;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (member_expression
+      (postfix_expression
+        (identifier)
+        (operator))
+      (identifier)))
+  (const_declaration
+    (parenthesized_expression
+      (operator_chain
+        (identifier)
+        (operator)))
+    (identifier)))

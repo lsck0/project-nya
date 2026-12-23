@@ -12,14 +12,18 @@ const SYMBOL_BUT_EQUAL = "[+\\-*%<>!?&|^~]";
 /** One more byte of a symbol run: a symbol character, `/` before one, or `$` between two, as in `<$>`. */
 const SYMBOL_PART = `(?:${SYMBOL}|/${SYMBOL}|\\$${SYMBOL})`;
 
-/** A run of symbol characters, one operator token, R-257; a lone `=` is the language's own and never an operator. */
+/**
+ * A run of symbol characters, one operator token, R-257; a lone `=` is the language's own and never an operator. One
+ * after a single `.` names an operator no scope may declare, `(_ .+ _)`, which the checker reports, R-192.
+ */
 const OPERATOR = new RegExp(
   [
     `(?:${SYMBOL_BUT_EQUAL}|/${SYMBOL})${SYMBOL_PART}*`,
     `=${SYMBOL_PART}+`,
     "/",
-    `:${SYMBOL_BUT_EQUAL}${SYMBOL_PART}*`,
+    `:(?:${SYMBOL_BUT_EQUAL}|/${SYMBOL})${SYMBOL_PART}*`,
     `\\.\\.(?:${SYMBOL}|/${SYMBOL}|\\.)*`,
+    `\\.${SYMBOL}${SYMBOL_PART}*`,
   ].join("|"),
 );
 
@@ -54,11 +58,11 @@ const RESERVED_WORDS = [
 /** The marks that follow the scope line they annotate instead of standing before it, R-073, R-238. */
 const SCOPE_MARK_NAMES = ["single", "override_syntax"];
 
-/** The reserved leading words that open a form where a statement or a value starts, R-270. */
-const LEADING_FORM_WORDS = ["if", "for", "while", "unroll", "tail", "with"];
-
 /** The reserved leading words that open a form nested in another, R-270; `switch` and `loop` nest as themselves. */
-const NESTED_FORM_WORDS = ["if", "for", "while", "unroll", "tail"];
+const NESTED_FORM_WORDS = ["if", "for", "while", "tail"];
+
+/** The reserved leading words that open a form where a statement or a value starts, R-270. */
+const LEADING_FORM_WORDS = [...NESTED_FORM_WORDS, "with"];
 
 module.exports = grammar({
   name: "nya",
@@ -73,17 +77,40 @@ module.exports = grammar({
     member: (_) => [],
   },
 
+  inline: ($) => [$._suffixed, $._operand],
+
   conflicts: ($) => [
     [$._form_after_word_closed, $._form_after_word_open],
     [$._form_after_operand_closed, $._form_after_operand_open],
     [$._form_after_block_closed, $._form_after_block_open],
-    [$._operand, $.word],
     [$._annotation, $.marked_block],
+    [$._requirement_chain_after_operand, $.postfix_expression],
+    [$._let_chain_after_operand, $.postfix_expression],
+    [$.limit_clause],
+    [$._form_chain_after_operand],
+    [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain_after_operand],
+    [$._form_chain],
+    [$._operator_chain_after_operand, $._value_chain_after_operand, $._form_chain],
+    [$._form_chain_unnamed],
+    [$._word_name, $._form_value],
+    [$._word_name, $._form_chain, $.postfix_expression],
+    [$._word_reserved, $._operator_chain_after_operand, $._value_chain_after_operand],
+    [$._word_reserved, $._value_chain_after_operand],
+    [$._value_chain_after_operand, $._form_chain],
+    [$._operator_chain_after_operand, $._form_chain],
+    [$._value_chain_after_operator, $._form_chain_after_operator],
+    [$._operator_chain_after_operator, $._form_chain_after_operator],
+    [$._operator_chain_after_operator, $._value_chain_after_operator, $._form_chain_after_operator],
+    [$._user_form_closed, $._user_form_open, $._value],
+    [$.tag, $.postfix_expression],
+    [$._value_chain_after_operand, $._form_chain_after_operand],
+    [$._operator_chain_after_operand, $._form_chain_after_operand],
+    [$._form_after_second_word_closed, $._form_after_second_word_open],
   ],
 
   rules: {
     source_file: ($) =>
-      seq(optional(seq($.scope_line, repeat(alias($._scope_mark, $.mark)))), repeat($.const_declaration)),
+      seq(optional(seq($.scope_line, repeat(alias($._scope_mark, $.mark)))), repeat($._statement)),
 
     comment: (_) => token(prec(1, seq("//", /[^\n]*/))),
     doc_comment: (_) => token(prec(2, seq("///", /[^\n]*/))),
@@ -92,26 +119,33 @@ module.exports = grammar({
     // ------------------------------------------------------------------------------------------------ declarations
 
     scope_line: ($) =>
-      seq("scope", field("name", $.identifier), optional(field("parameters", $.parameters)), repeat($._clause), ";"),
+      seq(
+        "scope",
+        field("name", $.identifier),
+        optional(field("parameters", alias($._parameters_immediate, $.parameters))),
+        optional($.requires_clause),
+        ";",
+      ),
 
     const_declaration: ($) =>
       seq(
         repeat($._annotation),
         optional("pub"),
         "const",
-        field("name", $._operand),
+        field("name", choice($.identifier, $.dollar_identifier, $._name_shared)),
         $._binding,
-        repeat($._clause),
+        optional($.requires_clause),
         ";",
       ),
 
     let_declaration: ($) =>
       seq(
+        repeat($._annotation),
         "let",
         optional("mut"),
-        field("pattern", $._operand),
+        field("pattern", $._name),
         $._binding,
-        repeat($._clause),
+        optional($.requires_clause),
         optional(seq("else", field("else", $.block))),
         ";",
       ),
@@ -120,6 +154,19 @@ module.exports = grammar({
       choice(
         seq(":=", field("value", $._value)),
         seq(":", field("type", $._type), optional(seq("=", field("value", $._value)))),
+      ),
+
+    /** What a `let` names or takes apart: any operand but a type's own expression, R-122. */
+    _name: ($) =>
+      choice(
+        $.identifier,
+        $.dollar_identifier,
+        $.number,
+        $.string,
+        $.prefixed_literal,
+        $.character,
+        $.boolean,
+        $._name_shared,
       ),
 
     _annotation: ($) => choice($.mark, $.tag),
@@ -139,31 +186,44 @@ module.exports = grammar({
     _scope_mark: ($) =>
       seq(
         field("name", alias(choice(...SCOPE_MARK_NAMES.map((name) => `@${name}`)), $.identifier)),
-        optional(field("arguments", alias($._arguments_immediate, $.arguments))),
       ),
 
     tag: ($) => seq("#", field("value", $._operand)),
 
-    _clause: ($) => choice($.requires_clause, $.limit_clause),
+    /** A `limit` stands after the `requires`, R-067. */
+    _clauses: ($) => prec.right(choice($.requires_clause, seq(optional($.requires_clause), $.limit_clause))),
 
     requires_clause: ($) => seq("requires", field("condition", $._requirement_value)),
 
     limit_clause: ($) => seq("limit", $.limit_entry, repeat(seq("and", $.limit_entry))),
 
-    limit_entry: ($) => prec.right(seq(field("kind", $.identifier), optional(field("bound", $._operand)))),
+    limit_entry: ($) => prec.right(
+        seq(
+          field("kind", $.identifier),
+          optional(field("bound", choice($._operand, alias($._let_chain, $.operator_chain)))),
+        ),
+      ),
 
-    type_requirement: ($) => seq(field("type", $._operand), ":", field("shape", $._operand)),
+    type_requirement: ($) =>
+      prec.right(
+        seq(
+          field("type", $._operand),
+          ":",
+          field("shape", choice($._operand, alias($._let_chain, $.operator_chain))),
+        ),
+      ),
 
     // ----------------------------------------------------------------------------------------------------- types
 
     struct_type: ($) =>
-      seq(
+      prec.right(seq(
         "struct",
         optional(field("parameters", alias($._parameters_immediate, $.parameters))),
         "{",
         repeat($.field_declaration),
         "}",
-      ),
+        optional($._clauses),
+      )),
 
     field_declaration: ($) =>
       seq(
@@ -176,32 +236,49 @@ module.exports = grammar({
       ),
 
     union_type: ($) =>
-      seq(
+      prec.right(seq(
         "union",
         optional(field("parameters", alias($._parameters_immediate, $.parameters))),
         optional(field("tag", $.identifier)),
         "{",
         repeat($.variant_declaration),
         "}",
-      ),
+        optional($._clauses),
+      )),
 
     variant_declaration: ($) =>
       seq(repeat($._annotation), field("name", $.identifier), optional(seq(":", field("payload", $._type))), ";"),
 
     enum_type: ($) =>
-      seq("enum", optional("open"), optional(field("backing", $.identifier)), "{", repeat($.enumerator), "}"),
+      prec.right(
+        seq(
+          "enum",
+          optional(choice(field("backing", $.identifier), seq("open", field("backing", $.identifier)))),
+          "{",
+          repeat($.enumerator),
+          "}",
+          optional($._clauses),
+        ),
+      ),
 
     enumerator: ($) =>
       seq(repeat($._annotation), field("name", $.identifier), optional(seq("=", field("value", $._value))), ";"),
 
+    /** A distinct type is no left operand of a symbol, as no type is. */
     distinct_type: ($) =>
-      seq(
-        "distinct",
-        optional(field("parameters", alias($._parameters_immediate, $.parameters))),
-        field("base", $._operand),
+      prec.right(
+        seq(
+          "distinct",
+          optional(field("parameters", alias($._parameters_immediate, $.parameters))),
+          field("base", choice($._operand, alias($._prefix_chain, $.operator_chain))),
+          optional($._clauses),
+        ),
       ),
 
-    scope_literal: ($) => seq("scope", "{", repeat($.const_declaration), "}"),
+    /** Prefix operators and their operand, `*mut u8`, which no infix operator goes on. */
+    _prefix_chain: ($) => prec.right(1, seq(repeat1(seq($.operator, optional("mut"))), $._operand)),
+
+    scope_literal: ($) => seq("scope", "{", repeat($._statement), "}"),
 
     import_expression: ($) => seq("scope", field("path", $.string)),
 
@@ -217,17 +294,45 @@ module.exports = grammar({
           field("parameters", $.parameters),
           optional(
             choice(
-              seq($._function_result, repeat($._clause), optional(field("body", $.block))),
-              seq(repeat1($._clause), optional(field("body", $.block))),
-              field("body", $.block),
-              field("body", $._chain_or_operand),
+              seq($._function_result, optional($._clauses), optional(field("body", $.block))),
+              seq($._clauses, optional(field("body", $.block))),
+              field("body", $._value),
             ),
           ),
         ),
       ),
 
     _function_result: ($) =>
-      seq("->", optional(seq(field("result_name", $.identifier), ":")), field("result", $._chain_or_operand)),
+      seq(
+        "->",
+        optional(seq(field("result_name", $.identifier), ":")),
+        repeat($._annotation),
+        field("result", choice($._chain_or_operand, alias($._function_type, $.function_literal))),
+      ),
+
+    /** A function type as another's result: the clauses and the body after it are the outer function's. */
+    _function_type: ($) =>
+      prec.right(
+        seq(
+          "fn",
+          optional(field("captures", alias($._captures_immediate, $.captures))),
+          field("parameters", $.parameters),
+          optional($._function_result),
+        ),
+      ),
+
+    /** A function type, or a function literal after an operator, its body in braces, R-219. */
+    _function_operand: ($) =>
+      prec.right(
+        seq(
+          "fn",
+          optional(field("captures", alias($._captures_immediate, $.captures))),
+          field("parameters", $.parameters),
+          optional($._function_result),
+          optional($._clauses),
+          optional(field("body", $.block)),
+        ),
+      ),
 
     parameters: ($) => seq("(", optional(commaSeparated($.parameter)), ")"),
 
@@ -236,7 +341,7 @@ module.exports = grammar({
 
     parameter: ($) =>
       seq(
-        repeat($.mark),
+        repeat($._annotation),
         field("pattern", $._chain_or_operand),
         optional(seq(":", field("type", $._type))),
         optional(seq("=", field("default", $._value))),
@@ -278,7 +383,6 @@ module.exports = grammar({
           $.block,
           $.capture_block,
           $.asm_expression,
-          $.quote_expression,
           $.marked_block,
         ),
       ),
@@ -286,10 +390,12 @@ module.exports = grammar({
     expression_statement: ($) =>
       seq(
         choice(
-          $._chain_or_operand,
+          $._operand,
+          alias($._value_chain, $.operator_chain),
           alias($._user_form_open, $.form),
           alias($._reserved_form_open, $.form),
           $.function_literal,
+          $.quote_expression,
         ),
         ";",
       ),
@@ -316,7 +422,7 @@ module.exports = grammar({
       seq(
         "defer",
         optional(field("condition", alias($._arguments_immediate, $.arguments))),
-        field("statement", $._statement),
+        field("statement", choice($.assignment, $.expression_statement, $._block_ended)),
       ),
 
     marked_block: ($) => seq(repeat1($.mark), field("body", $.block)),
@@ -324,18 +430,27 @@ module.exports = grammar({
     // ----------------------------------------------------------------------------------------- core expressions
 
     switch_expression: ($) =>
-      seq("switch", field("value", $._form_value), "{", repeat($.case_arm), "}"),
+      seq("switch", field("value", $._head), "{", repeat($.case_arm), "}"),
 
     case_arm: ($) =>
       seq(
         "case",
-        field("pattern", $._pattern),
-        repeat(seq(",", field("pattern", $._pattern))),
-        optional(seq("if", field("guard", $._form_value))),
+        field("pattern", $._head),
+        repeat(seq(",", field("pattern", $._head))),
+        optional(seq("if", field("guard", $._guard))),
         field("body", $.block),
       ),
 
-    _pattern: ($) => choice($._operand, alias($._form_chain, $.operator_chain)),
+    /** A scrutinee or a pattern: a `{` ends it, and only a reserved word opens a form in it, R-270. */
+    _head: ($) =>
+      choice(
+        $._chain_or_operand,
+        alias($._nested_form_closed, $.form),
+        $.switch_expression,
+        $.loop_expression,
+      ),
+
+    _guard: ($) => choice($._operand, $.let_condition, alias($._guard_chain, $.operator_chain)),
 
     loop_expression: ($) => seq("loop", optional($.label), optional($.limit_clause), field("body", $.block)),
 
@@ -348,7 +463,7 @@ module.exports = grammar({
     asm_expression: ($) =>
       seq(
         "asm",
-        field("arguments", $.arguments),
+        field("arguments", alias($._arguments_immediate, $.arguments)),
         optional(field("operands", $.asm_operands)),
         field("body", $.block),
       ),
@@ -367,7 +482,18 @@ module.exports = grammar({
         field("name", $.identifier),
       ),
 
-    quote_expression: ($) => seq("quote", field("body", $.block)),
+    quote_expression: ($) => seq("quote", field("body", alias($._quote_block, $.block))),
+
+    /** A quote's code may be one assignment, `quote { $target = 1 }`, R-255, which no other block's value is. */
+    _quote_block: ($) =>
+      seq("{", repeat($._statement), optional(choice($._value, alias($._last_assignment, $.assignment))), "}"),
+
+    _last_assignment: ($) =>
+      seq(
+        field("left", $._chain_or_operand),
+        field("operator", choice("=", ...COMPOUND_ASSIGNMENTS)),
+        field("right", $._value),
+      ),
 
     // ------------------------------------------------------------------------------------------------------ forms
 
@@ -375,30 +501,47 @@ module.exports = grammar({
     // and after a block a name continues the form only on the line of the closing `}`, R-270. Inside a form only
     // `if`, `for`, `while`, `unroll` and `tail` open a nested form, and `switch` and `loop` nest as themselves. A form
     // that ends in a block closes its statement, R-027, so each form has a closed and an open variant.
-    _user_form_closed: ($) => prec(-1, seq(field("leading", alias($.identifier, $.word)), $._form_after_word_closed)),
-    _user_form_open: ($) => prec(-1, seq(field("leading", alias($.identifier, $.word)), $._form_after_word_open)),
+    // A chain whose first operand is a name reads as one; only where that fails is the name a word, `f -x { }`.
+    _user_form_closed: ($) =>
+      prec.dynamic(-1000, seq(field("leading", alias($.identifier, $.word)), $._form_after_word_closed)),
+    _user_form_open: ($) =>
+      prec.dynamic(-1000, seq(field("leading", alias($.identifier, $.word)), $._form_after_word_open)),
     _reserved_form_closed: ($) =>
-      seq(field("leading", choice(...LEADING_FORM_WORDS)), optional($.label), $._form_after_word_closed),
+      seq(field("leading", choice(...LEADING_FORM_WORDS, $._unroll)), optional($.label), $._form_after_word_closed),
     _reserved_form_open: ($) =>
-      seq(field("leading", choice(...LEADING_FORM_WORDS)), optional($.label), $._form_after_word_open),
+      seq(field("leading", choice(...LEADING_FORM_WORDS, $._unroll)), optional($.label), $._form_after_word_open),
     _nested_form_closed: ($) =>
-      seq(field("leading", choice(...NESTED_FORM_WORDS)), optional($.label), $._form_after_word_closed),
+      seq(field("leading", choice(...NESTED_FORM_WORDS, $._unroll)), optional($.label), $._form_after_word_closed),
     _nested_form_open: ($) =>
-      seq(field("leading", choice(...NESTED_FORM_WORDS)), optional($.label), $._form_after_word_open),
+      seq(field("leading", choice(...NESTED_FORM_WORDS, $._unroll)), optional($.label), $._form_after_word_open),
+
+    /** `unroll for` opens one skeleton, R-275, never a `for` nested in an `unroll`. */
+    _unroll: (_) => prec.right(1, seq("unroll", optional("for"))),
 
     _form_after_word_closed: ($) =>
       choice(
         prec.dynamic(1, seq(field("operand", $._form_operand), $._form_after_operand_closed)),
-        field("operand", choice(alias($._nested_form_closed, $.form), $.switch_expression, $.loop_expression)),
-        seq($.word, $._form_after_word_closed),
+        field("operand", alias($._nested_form_closed, $.form)),
+        seq(field("operand", choice($.switch_expression, $.loop_expression)), optional($._form_after_block_closed)),
+        seq(alias($._word_name, $.word), $._form_after_second_word_closed),
+        seq(alias($._word_reserved, $.word), $._form_after_word_closed),
         seq($.limit_clause, $._form_after_operand_closed),
-        seq(field("block", $.block), optional($._form_after_block_closed)),
+        seq($._form_block, optional($._form_after_block_closed)),
+      ),
+    // After a word a name is the operand where it can be, `f a b { }`, and so a second word only before an operand that
+    // is no name, `f a 3 { }`, or a reserved word, `for a { } b in c { }`.
+    _form_after_second_word_closed: ($) =>
+      choice(
+        seq(alias($._word_reserved, $.word), $._form_after_word_closed),
+        seq(field("operand", $._form_operand_unnamed), $._form_after_operand_closed),
+        field("operand", alias($._nested_form_closed, $.form)),
+        seq(field("operand", choice($.switch_expression, $.loop_expression)), optional($._form_after_block_closed)),
       ),
     _form_after_operand_closed: ($) =>
       choice(
         seq($.word, $._form_after_word_closed),
         seq($.limit_clause, $._form_after_operand_closed),
-        seq(field("block", $.block), optional($._form_after_block_closed)),
+        seq($._form_block, optional($._form_after_block_closed)),
       ),
     _form_after_block_closed: ($) => seq(alias($._word_after_block, $.word), $._form_after_word_closed),
 
@@ -406,23 +549,51 @@ module.exports = grammar({
       choice(
         prec.dynamic(1, seq(field("operand", $._form_operand), optional($._form_after_operand_open))),
         field("operand", alias($._nested_form_open, $.form)),
-        seq($.word, optional($._form_after_word_open)),
+        seq(field("operand", choice($.switch_expression, $.loop_expression)), $._form_after_block_open),
+        seq(alias($._word_name, $.word), optional($._form_after_second_word_open)),
+        seq(alias($._word_reserved, $.word), optional($._form_after_word_open)),
         seq($.limit_clause, optional($._form_after_operand_open)),
-        seq(field("block", $.block), $._form_after_block_open),
+        seq($._form_block, $._form_after_block_open),
+      ),
+    _form_after_second_word_open: ($) =>
+      choice(
+        seq(alias($._word_reserved, $.word), optional($._form_after_word_open)),
+        seq(field("operand", $._form_operand_unnamed), optional($._form_after_operand_open)),
+        field("operand", alias($._nested_form_open, $.form)),
+        seq(field("operand", choice($.switch_expression, $.loop_expression)), $._form_after_block_open),
       ),
     _form_after_operand_open: ($) =>
       choice(
         seq($.word, optional($._form_after_word_open)),
         seq($.limit_clause, optional($._form_after_operand_open)),
-        seq(field("block", $.block), $._form_after_block_open),
+        seq($._form_block, $._form_after_block_open),
       ),
     _form_after_block_open: ($) => seq(alias($._word_after_block, $.word), optional($._form_after_word_open)),
+
+    /** A form's block, whose captures a `[` after a space opens, `if ready [total] { }`, R-066, R-270. */
+    _form_block: ($) => choice(field("block", $.block), prec.dynamic(-3, field("block", $.capture_block))),
 
     /**
      * A form's operand: an expression whose `{` at depth zero ends it. Only a reserved leading word nests a form, which
      * then takes the rest of the outer one, so `else if` nests.
      */
     _form_operand: ($) => choice($._form_value, alias($._form_assignment, $.assignment)),
+
+    /** A form's operand that starts with no name standing alone. */
+    _form_operand_unnamed: ($) =>
+      choice(
+        $._operand_unnamed,
+        $.let_condition,
+        alias($._form_chain_unnamed, $.operator_chain),
+        alias($._form_assignment_unnamed, $.assignment),
+      ),
+
+    _form_assignment_unnamed: ($) =>
+      seq(
+        field("left", choice($._operand_unnamed, alias($._form_chain_unnamed, $.operator_chain))),
+        field("operator", "="),
+        field("right", choice($._operand, alias($._form_chain, $.operator_chain))),
+      ),
 
     /** `=` inside a form operand, `with context.clock = &mut simulated {`, R-269. */
     _form_assignment: ($) =>
@@ -434,6 +605,8 @@ module.exports = grammar({
 
     /** A form's word: a name, or `else` and `in`, the reserved words `std/core`'s forms use as words, R-270. */
     word: ($) => choice($.identifier, "else", "in"),
+    _word_name: ($) => $.identifier,
+    _word_reserved: (_) => choice("else", "in"),
 
     /** The name after a block, on the closing `}`'s line: its leading spaces are part of the token. */
     _word_after_block: (_) => token.immediate(prec(1, /[ \t]*[A-Za-z_][A-Za-z0-9_]*/)),
@@ -453,7 +626,8 @@ module.exports = grammar({
 
     _value: ($) =>
       choice(
-        $._chain_or_operand,
+        $._operand,
+        alias($._value_chain, $.operator_chain),
         alias($._user_form_closed, $.form),
         alias($._user_form_open, $.form),
         alias($._reserved_form_closed, $.form),
@@ -469,42 +643,48 @@ module.exports = grammar({
         $.marked_block,
       ),
 
-    _type: ($) => choice($._chain_or_operand, $.function_literal),
+    _type: ($) =>
+      choice(
+        $._operand,
+        alias($._value_chain, $.operator_chain),
+        alias($._function_operand, $.function_literal),
+      ),
 
     _chain_or_operand: ($) => choice($._operand, $.operator_chain),
 
     _form_value: ($) => choice($._operand, $.let_condition, alias($._form_chain, $.operator_chain)),
 
-    _requirement_value: ($) => choice($._operand, $.type_requirement, alias($._requirement_chain, $.operator_chain)),
+    _requirement_value: ($) =>
+      prec.right(choice($._operand, $.type_requirement, alias($._requirement_chain, $.operator_chain))),
 
-    ...chainRules("operator_chain", ($) => $._operand, ($) => $._chain_operator),
-    ...chainRules("_form_chain", ($) => choice($._operand, $.let_condition), ($) => $._form_chain_operator),
-    ...chainRules("_let_chain", ($) => $._operand, ($) => $._let_chain_operator),
-    ...chainRules("_requirement_chain", ($) => choice($._operand, $.type_requirement), ($) => $._chain_operator),
-
-    _chain_operator: ($) =>
-      choice($.operator, seq($.operator, "mut"), alias(choice("and", "or", "not", "is", "in"), $.word_operator)),
-    _form_chain_operator: ($) =>
-      choice($.operator, seq($.operator, "mut"), alias(choice("and", "or", "not", "is"), $.word_operator)),
-    _let_chain_operator: ($) => choice($.operator, seq($.operator, "mut"), alias(choice("not", "is"), $.word_operator)),
+    ...chainRules("operator_chain", ($) => $._operand, ["and", "or", "is", "in"]),
+    ...chainRules(
+      "_value_chain",
+      ($) => $._operand,
+      ["and", "or", "is", "in"],
+      ($) => alias($._function_operand, $.function_literal),
+    ),
+    ...chainRules("_form_chain", ($) => choice($._operand, $.let_condition), ["and", "or", "is"]),
+    _form_chain_unnamed: ($) => chainStart($, "_form_chain", choice($._operand_unnamed, $.let_condition)),
+    ...chainRules("_guard_chain", ($) => choice($._operand, $.let_condition), ["and", "or", "is", "in"]),
+    ...chainRules("_let_chain", ($) => $._operand, ["or", "is"]),
+    ...chainRules("_requirement_chain", ($) => choice($._operand, $.type_requirement), ["and", "or", "is", "in"]),
 
     operator: (_) => OPERATOR,
 
     // ------------------------------------------------------------------------------------------------- operands
 
-    _operand: ($) =>
+    _operand: ($) => choice($.identifier, $._operand_unnamed),
+
+    _operand_unnamed: ($) =>
       choice(
-        $.identifier,
         $.dollar_identifier,
         $.number,
         $.string,
         $.prefixed_literal,
         $.character,
         $.boolean,
-        $.implicit_member,
-        $.struct_literal,
-        $.parenthesized_expression,
-        $.tuple_expression,
+        $._name_shared,
         $.struct_type,
         $.union_type,
         $.enum_type,
@@ -512,6 +692,14 @@ module.exports = grammar({
         $.scope_literal,
         $.import_expression,
         $.scope_type,
+      ),
+
+    _name_shared: ($) =>
+      choice(
+        $.implicit_member,
+        $.struct_literal,
+        $.parenthesized_expression,
+        $.tuple_expression,
         $.call_expression,
         $.index_expression,
         $.member_expression,
@@ -519,7 +707,16 @@ module.exports = grammar({
         $.typed_literal,
       ),
 
-    call_expression: ($) => prec(2, seq(field("function", $._operand), field("arguments", $.arguments))),
+    /** What a suffix follows: an operand, or a postfix operator the suffix's `.` touches, `x!.bytes()`, R-257. */
+    _suffixed: ($) => choice($._operand, $.postfix_expression),
+
+    postfix_expression: ($) => prec(0, seq(field("operand", $._operand), field("operator", $.operator))),
+
+    call_expression: ($) =>
+      prec(
+        2,
+        seq(field("function", $._operand), field("arguments", alias($._arguments_immediate, $.arguments))),
+      ),
 
     arguments: ($) => seq("(", optional(commaSeparated($._value)), ")"),
 
@@ -532,37 +729,42 @@ module.exports = grammar({
       prec(
         2,
         seq(
-          field("target", $._operand),
-          token.immediate("."),
+          field("target", $._suffixed),
+          $._touching_dot,
           field("field", choice($._member_name, alias(token.immediate(/[0-9]+/), $.number))),
         ),
       ),
 
     attached_operator: ($) =>
-      prec(2, seq(field("target", $._operand), token.immediate("."), field("operator", $.parenthesized_expression))),
+      prec(2, seq(field("target", $._suffixed), $._touching_dot, field("operator", $.parenthesized_expression))),
 
     typed_literal: ($) =>
       prec(
         2,
-        seq(field("type", $._operand), token.immediate("."), "{", optional(commaSeparated($._literal_item)), "}"),
+        seq(field("type", $._suffixed), $._touching_dot, "{", optional(commaSeparated($._literal_item)), "}"),
       ),
 
-    struct_literal: ($) => seq(".", "{", optional(commaSeparated($._literal_item)), "}"),
+    /** A `.` touching its left operand, never the one that starts an operand, R-257. */
+    _touching_dot: (_) => token.immediate("."),
+
+    // Where a name before a `.`, a `(` or a `"` could be a word, what touches it is its own suffix, `f a b.c`.
+    struct_literal: ($) => prec.dynamic(-3, seq(".", "{", optional(commaSeparated($._literal_item)), "}")),
 
     _literal_item: ($) => choice($.field_initializer, $._value),
 
     field_initializer: ($) =>
       seq(field("name", choice($.identifier, $.implicit_member)), "=", field("value", $._value)),
 
-    implicit_member: ($) => seq(".", field("name", $._member_name)),
+    implicit_member: ($) => prec.dynamic(-3, seq(".", field("name", $._member_name))),
 
     /** A name after `.`, where any word is a field name, keywords included, R-257. */
     _member_name: ($) => reserved("member", $.identifier),
 
-    parenthesized_expression: ($) => seq("(", choice($._value, alias($._inline_assignment, $.assignment)), ")"),
+    parenthesized_expression: ($) =>
+      prec.dynamic(-3, seq("(", choice($._value, alias($._inline_assignment, $.assignment)), ")")),
 
     tuple_expression: ($) =>
-      seq("(", $._tuple_item, ",", optional(seq($._tuple_item, repeat(seq(",", $._tuple_item)), optional(","))), ")"),
+      prec.dynamic(-3, seq("(", $._tuple_item, ",", optional(commaSeparated($._tuple_item)), ")")),
 
     _tuple_item: ($) => choice($._value, $.tuple_field),
 
@@ -580,29 +782,32 @@ module.exports = grammar({
 
     character: (_) => token(seq("'", repeat(choice(/[^'\\\n]/, /\\[^\n]/)), "'")),
 
+    // A text's own tokens outrank the comments', whose `//` it may hold.
     string: ($) =>
-      seq('"', repeat(choice(token.immediate(prec(1, /[^"\\]+/)), $.escape_sequence)), token.immediate('"')),
+      seq('"', repeat(choice(token.immediate(prec(3, /[^"\\]+/)), $.escape_sequence)), token.immediate('"')),
 
     escape_sequence: (_) => token.immediate(choice(/\\u\{[^}"\n]*\}/, /\\[^u]/, /\\u/)),
 
     // R-195: a raw text whose one escape is `\"`, holes `{expr}` and `{{` a literal brace; a hole's own braces nest.
     prefixed_literal: ($) =>
-      seq(
+      prec.dynamic(3, seq(
         field("prefix", $.identifier),
         token.immediate('"'),
         repeat(choice($.literal_text, $.hole)),
         optional(alias($._hole_unclosed, $.hole)),
         token.immediate('"'),
-      ),
+      )),
 
-    literal_text: (_) => token.immediate(prec(1, /(?:[^"\\{]|\\"|\\|\{\{)+/)),
+    /** `{{` is a token of its own: within a longer one a `{` would let a comment's token run on, `f"// {x}"`. */
+    literal_text: (_) =>
+      prec.right(repeat1(choice(token.immediate(prec(3, /(?:[^"\\{]|\\"|\\)+/)), token.immediate(prec(3, "{{"))))),
 
     hole: ($) => seq(token.immediate("{"), repeat($._hole_piece), token.immediate("}")),
 
     /** A hole the literal's closing `"` cuts short, as the lexer's token does; the literal's macro reports it. */
-    _hole_unclosed: ($) => seq(token.immediate("{"), repeat($._hole_piece)),
+    _hole_unclosed: ($) => seq(token.immediate("{"), repeat($._hole_piece), optional($._hole_unclosed)),
 
-    _hole_piece: ($) => choice(token.immediate(/(?:[^{}"\\]|\\"|\\)+/), $._hole_braces),
+    _hole_piece: ($) => choice(token.immediate(prec(3, /(?:[^{}"\\]|\\"|\\)+/)), $._hole_braces),
 
     _hole_braces: ($) => seq(token.immediate("{"), repeat($._hole_piece), token.immediate("}")),
   },
@@ -615,19 +820,50 @@ function commaSeparated(rule) {
 
 /**
  * One flat chain of operands and operators, R-269: no two operands touch, and operators may stand alone, `[..]`.
- * The tail rules recurse to the right, so the chain's node holds every operand and operator as direct children.
+ * `words` are the operators written as words that stand between operands, `not` standing only before one. `last` is
+ * what only an operator may stand before, ending the chain. The tail rules recurse to the right, so the chain's node
+ * holds every operand and operator as direct children.
  */
-function chainRules(name, operand, operator) {
-  const hidden = name.startsWith("_") ? name : `_${name}`;
-  const afterOperand = `${hidden}_after_operand`;
-  const afterOperator = `${hidden}_after_operator`;
+function chainRules(name, operand, words, last) {
+  const [afterOperand, afterOperator] = chainTails(name);
   return {
-    [name]: ($) =>
-      prec.right(choice(seq(operand($), $[afterOperand]), seq(operator($), optional($[afterOperator])))),
-    [afterOperand]: ($) => prec.right(seq(operator($), optional($[afterOperator]))),
-    [afterOperator]: ($) =>
-      prec.right(
-        choice(seq(operator($), optional($[afterOperator])), seq(operand($), optional($[afterOperand]))),
-      ),
+    [name]: ($) => chainStart($, name, operand($)),
+    [afterOperand]: ($) =>
+      name === "_form_chain"
+        ? choice(prec.dynamic(-3, chainOperator($, words)), seq(chainOperator($, words), $[afterOperator]))
+        : prec.right(seq(chainOperator($, words), optional($[afterOperator]))),
+    [afterOperator]: ($) => {
+      const operator = seq(chainOperator($, [...words, "not"]), optional($[afterOperator]));
+      const operands = seq(operand($), optional($[afterOperand]));
+      // A form's chain may end where another goes on, at an `in`, so both are read, `f *x in y { }`.
+      return name === "_form_chain"
+        ? choice(prec.right(operator), operands)
+        : prec.right(choice(operator, operands, ...(last ? [last($)] : [])));
+    },
   };
+}
+
+/** The chain `name`, its first operand `operand`. */
+function chainStart($, name, operand) {
+  const [afterOperand, afterOperator] = chainTails(name);
+  if (name === "_form_chain") {
+    return choice(
+      seq(operand, $[afterOperand]),
+      seq(chainOperator($, ["not"]), $[afterOperator]),
+      prec.dynamic(-6, chainOperator($, ["not"])),
+    );
+  }
+  return prec.right(
+    choice(seq(operand, $[afterOperand]), seq(chainOperator($, ["not"]), optional($[afterOperator]))),
+  );
+}
+
+function chainTails(name) {
+  const hidden = name.startsWith("_") ? name : `_${name}`;
+  return [`${hidden}_after_operand`, `${hidden}_after_operator`];
+}
+
+function chainOperator($, words) {
+  const word = words.length > 1 ? choice(...words) : words[0];
+  return choice($.operator, seq($.operator, "mut"), alias(word, $.word_operator));
 }
