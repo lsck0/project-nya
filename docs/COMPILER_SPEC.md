@@ -1458,14 +1458,12 @@ SPIR-V Instructions" gives a conforming device, R-090, copied here per operation
 | `Tanh`: `math.tanh`                                            | inherited from `Sinh(x) / Cosh(x)`                         |
 | `FAbs`, `Floor`, `Ceil`, `Trunc`, `RoundEven`                  | correctly rounded                                          |
 
-An operation `std/math` writes in nya over these instructions takes the bound they give. Vulkan does not say which
-neighbour of the exact result a correctly rounded one is where a shader requests no rounding mode, R-090. So `+`, `-`
-and `*`, each decorated `NoContraction`, give the CPU run's bits on a device that preserves denormals and rounds to the
-nearest, ties to even, and either neighbour passes on another; `/`, `math.sqrt` and every other row are held to their
-bound on every device. On a device that does not preserve denormals a subnormal operand or result of any row may also
-count as zero. The golden document has no device, so `tests/shaders.rs` holds these comparisons: it first asks the
-device for ties and denormals, `1.0 + 0x1p-24`, `0x1.000002p0 + 0x1p-24` and `0x1p-149 * 1.0`, and reports which rule it
-applied.
+An operation `std/math` writes in nya over these instructions takes the bound they give. Every row is held to its bound,
+`+`, `-` and `*` too, R-090, and none to the CPU's bits. Vulkan does not say which neighbour of the exact result a
+correctly rounded one is where a shader requests no rounding mode, so either passes. It lets a device flush, so a
+subnormal operand or result of any row may count as zero. It also lets a device compute a product and the sum it goes
+into as one, rounding once, since no operation is `NoContraction`; the comparisons take each operation alone. The golden
+document has no device, so `tests/shaders.rs` holds them.
 
 `sample` and `sample_level` are compared under a linear sampler clamped to the edge, the reads the CPU run makes, R-095.
 A device snaps the place between two texels to a step of 2^-`subTexelPrecisionBits` of the way from one to the next, a
@@ -1497,10 +1495,10 @@ may be left, whose merge block tests it.
   bound to. An index the IR widens to `u64` stays the `u32` it was. A layout a buffer holds states at least its first
   field, one repeated by its size being an array. An integer of 8 or 16 bits is computed in 32 and brought back after
   each row that may leave its range; a buffer holds none, SDL enabling no feature for it.
-- Arithmetic. Each float operation is `NoContraction`, so a device fuses none of them, R-090. `divide_wrap` and
-  `remainder_wrap` are what `/`, `%`, `math.div_truncate` and its siblings lower to in the copy of a function an entry
-  reaches, R-095, as `+` lowers to `add_wrap`. A checked row is written as the test the CPU makes, without the test
-  where the operands' types or constants show it holds, so a remainder by a constant is no construct.
+- Arithmetic. No float operation is `NoContraction`, so a device may fuse a product with its sum, R-090. `divide_wrap`
+  and `remainder_wrap` are what `/`, `%`, `math.div_truncate` and its siblings lower to in the copy of a function an
+  entry reaches, R-095, as `+` lowers to `add_wrap`. A checked row is written as the test the CPU makes, without the
+  test where the operands' types or constants show it holds, so a remainder by a constant is no construct.
 - Three lanes, R-092. LLVM's store to a field whose fourth lane's bytes hold another field writes three lanes, which the
   IR's field row tells, and any other zeroes the fourth, R-045. SPIR-V's store never writes a fourth lane, so what lies
   behind an `f32x3` in a buffer a shader writes stays what the program put there.
@@ -1517,9 +1515,10 @@ may be left, whose merge block tests it.
 `tests/backend/codegen_spirv.rs` and its directory hold the backend without the frontend: every module, generated ones
 among them, through `spirv-val --target-env vulkan1.0`, SPIRV-Cross and naga, and generated compute entries dispatched
 through SDL's GPU API on lavapipe with Vulkan's validation layer on, SDL's `offscreen` video driver opening no window,
-each result equal to the same IR through LLVM and each trap reported where that run traps. There too the functions of
-`std/gpu` run against their CPU half, the reads of a texture as said above and the derivatives not at all, and every
-field of a std140 and a std430 struct travels both ways, R-092, R-095.
+each result equal to the same IR through LLVM, since their floats are small whole numbers, which every device computes
+exactly, and each trap reported where that run traps. There too the functions of `std/gpu` run against their CPU half,
+the reads of a texture as said above and the derivatives not at all, and every field of a std140 and a std430 struct
+travels both ways, R-092, R-095.
 
 ## Hot reload (compiler side)
 

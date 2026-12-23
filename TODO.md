@@ -513,12 +513,6 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 
 ## Questions
 
-- 2026-12-23, which arithmetic of a shader is compared bit for bit, R-090. It asks for a device that preserves denormals
-  and rounds to the nearest, ties to even. lavapipe, which every gate runs on, rounds so but gives a subnormal as zero,
-  so there one float of difference passes for each `+`, `-` and `*`, and no gate compares one bit for bit, though all
-  normal results measured were equal. Options: (a) bit for bit wherever the device rounds so, a subnormal operand or
-  result counting as zero too where it does not preserve them, which no conforming device fails; (b) as it stands.
-  Recommended: (a).
 - 2026-12-23, the names of `std/gpu` the designer has not seen, R-091, R-092: `gpu.Texture3D`,
   `gpu.ubyte4_norm_unpack`, `gpu.ubyte4_norm_pack`, `gpu.trap_sites` with `gpu.TrapSite`, and
   `gpu.DISCARDED`. Each stands once in `std/gpu.nl`. Recommended: these.

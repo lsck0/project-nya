@@ -6936,24 +6936,23 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
 
 - [ ] **R-090** A function marked `@shader(.vertex)`, `@shader(.fragment)` or `@shader(.compute)` is an entry point, and
       it and everything it calls compile to SPIR-V through a second backend over the same typed program. A shader
-      requests no float controls, `DenormPreserve` among them, since the device SDL's GPU API creates enables none,
-      R-406. Its GPU run equals its CPU run bitwise for `+`, `-` and `*` on a device that preserves denormals and rounds
-      to the nearest, ties to even, and within a bound stated per operation on every other device and for `/` and
-      `std/math`, `sqrt` among it, which is the GPU's own instruction in a shader, R-095, the bounds of the Vulkan
-      specification's "Precision and Operation of SPIR-V Instructions", which COMPILER_SPEC, The SPIR-V backend, lists
-      per operation, so a conforming device never fails it, the result reported per device. The backend lowers nya IR
-      with the table of regions the lowering keeps from the structured tree, where every `if`, `loop`, labelled block,
-      `switch` and `defer` is a region, never the SSA CFG alone: each region is one SPIR-V construct with its merge
-      block, and a labelled `break` out of several regions, a `?` and an early `return` lower to a flag variable and a
-      chain of conditional breaks. No general structurizer is written. A compute entry states its workgroup size with
-      `@gpu.workgroup(n)` on the line beside `@shader(.compute)`, `@gpu.workgroup(64)`, and takes the global invocation
-      id through a `u32x3` parameter marked `@gpu.invocation`, which its CPU run takes as an argument, R-095. A vertex
-      entry takes the number of the vertex it runs for through a `u32` parameter marked `@gpu.vertex_index` and that of
-      the instance through one marked `@gpu.instance_index`, `fn(@gpu.vertex_index vertex: u32) -> VertexOut`, so three
-      vertices need no buffer; its CPU run takes both as arguments. An indexed draw gives the index read from the index
-      buffer. Either mark on a parameter of another stage, on another type than `u32`, or a second time in one entry is
-      an error at the mark. Vulkan counts both from the draw's first vertex and instance. The builtins are exactly
-      SPIR-V's, and every mark keeps one job, R-073.
+      requests no float controls, since the device SDL's GPU API creates enables none, R-406. Its GPU run is compared
+      with its CPU run: integers are equal, and each float operation, `+`, `-` and `*` among them, gives what the Vulkan
+      specification's "Precision and Operation of SPIR-V Instructions" allows for it, which COMPILER_SPEC, The SPIR-V
+      backend, lists per operation, so a conforming device never fails it. `std/math` is the GPU's own instruction in a
+      shader, `sqrt` among it, R-095. The backend lowers nya IR with the table of regions the lowering keeps from the
+      structured tree, where every `if`, `loop`, labelled block, `switch` and `defer` is a region, never the SSA CFG
+      alone: each region is one SPIR-V construct with its merge block, and a labelled `break` out of several regions, a
+      `?` and an early `return` lower to a flag variable and a chain of conditional breaks. No general structurizer is
+      written. A compute entry states its workgroup size with `@gpu.workgroup(n)` on the line beside
+      `@shader(.compute)`, `@gpu.workgroup(64)`, and takes the global invocation id through a `u32x3` parameter marked
+      `@gpu.invocation`, which its CPU run takes as an argument, R-095. A vertex entry takes the number of the vertex it
+      runs for through a `u32` parameter marked `@gpu.vertex_index` and that of the instance through one marked
+      `@gpu.instance_index`, `fn(@gpu.vertex_index vertex: u32) -> VertexOut`, so three vertices need no buffer; its CPU
+      run takes both as arguments. An indexed draw gives the index read from the index buffer. Either mark on a
+      parameter of another stage, on another type than `u32`, or a second time in one entry is an error at the mark.
+      Vulkan counts both from the draw's first vertex and instance. The builtins are exactly SPIR-V's, and every mark
+      keeps one job, R-073.
 - [ ] **R-091** Code reached from a shader entry uses no recursion, no registry callback, no `@c_import`, no pointer
       except to a bound resource, and no allocation. A violation is an error at the entry naming the call path. A step
       that breaks several of these rules at once, as an allocation that reads `context.temporary` or passes a pointer to
@@ -7115,20 +7114,19 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       apart with `meta.in_shader()`, a `b8` that is true in the code the SPIR-V backend writes and false in every other,
       the CPU run of an entry among them. It is private to `std`, and a call elsewhere is an error at the name: a shader
       that asked would differ from the run that tests it. Shader code is outside R-042, since GPUs may flush denormals
-      and round transcendental functions loosely: its GPU run is compared with its CPU run as R-090 states, bit for bit
-      only for the operations and on the devices it names, and within the stated bound elsewhere. `std/math`'s functions
-      over `f32` compute through `f64` on the CPU, so their results repeat on every machine, and are the GPU's own
-      instruction in a shader, within its bound, or an `f32` body where it has none; each function's source chooses, by
-      an `if` over `meta.in_shader()`, and the branch not taken is dropped before R-091 is checked. There the GPU run
-      differs from the CPU run by that bound, R-090. Shader code is outside R-032 too, since a GPU has no trap: its
-      integer arithmetic wraps, and its division follows WGSL, a signed division by zero or of the minimum by `-1`
-      giving the left operand and the remainder there `0`, so `a + b` on two `s32` in a shader wraps. Its CPU and
-      compile time runs compile the code the entry reaches under these rules, so they equal the GPU run; a function an
-      entry reaches that host code also calls compiles twice, under these rules inside the entry's runs and under R-032
-      and R-042 at the host calls, where `a + b` traps, and a `std/check` check, R-246, flags overflow-sensitive code in
-      `@shader` bodies. `std/check` warns, R-144, at each `+`, `-` or `*` on signed integers in code an entry reaches
-      whose operands are not compile time constants, at the operator, with a `suggested` help writing `+%`, `-%` or
-      `*%`, the explicit form that silences it.
+      and round transcendental functions loosely: its GPU run is compared with its CPU run as R-090 states, integers
+      exactly and each float operation within its bound. `std/math`'s functions over `f32` compute through `f64` on the
+      CPU, so their results repeat on every machine, and are the GPU's own instruction in a shader, within its bound, or
+      an `f32` body where it has none; each function's source chooses, by an `if` over `meta.in_shader()`, and the
+      branch not taken is dropped before R-091 is checked. There the GPU run differs from the CPU run by that bound,
+      R-090. Shader code is outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its division
+      follows WGSL, a signed division by zero or of the minimum by `-1` giving the left operand and the remainder there
+      `0`, so `a + b` on two `s32` in a shader wraps. Its CPU and compile time runs compile the code the entry reaches
+      under these rules, so they equal the GPU run; a function an entry reaches that host code also calls compiles
+      twice, under these rules inside the entry's runs and under R-032 and R-042 at the host calls, where `a + b` traps,
+      and a `std/check` check, R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at
+      each `+`, `-` or `*` on signed integers in code an entry reaches whose operands are not compile time constants, at
+      the operator, with a `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences it.
 - [ ] **R-096** `gpu.shader_info(entry)` returns the entry's resource counts and bindings at compile time, the values
       SDL_GPU's shader create info needs, from nya's own typed program. Its result holds `stage`, `entry_name`,
       `sampler_count`, `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, each count a `u32`,
