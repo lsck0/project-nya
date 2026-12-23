@@ -910,7 +910,7 @@ address comparison, lowering to `compare_eq` on `ptr`, R-110. A new name is a ro
 | `meta` types       | `meta.Code`, `meta.Expression`, `meta.Pattern`, `meta.LoopBody`, `meta.Literal`, `meta.Diagnostic`, `meta.Program`, `meta.Declaration`, `meta.Span`, `meta.Use`, `meta.Any`, `meta.Scope`, `meta.Local`, `meta.Integer`, `meta.Number`, `meta.Edit`, `meta.Node`, `meta.Operator`; `literal.Error` | `std/meta`; `literal.Error` `std/core` | compile time handles, R-160, R-245, R-255, R-268, R-310; the `meta.Expression` of `meta.value_broken` also a text and a span at run time, R-240 |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
-| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091 |
+| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read`, `gpu.sample`, `gpu.sample_level`, `gpu.load` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091; the three reads behind `Texture2D`'s functions, whose CPU run is nya, R-092, R-095 |
 
 An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`, `meta.check`
 and the cycle counter, `cpu.cycles`; `#pure` and R-130 read that flag.
@@ -1323,8 +1323,15 @@ bytes whose layout only the backend, which writes them, and `gpu.trap_read`, whi
 combined image sampler, so the module handed to naga holds each pair as a texture and a sampler; SDL has no WebGPU
 backend, so that module's bindings are bound by no SDL.
 
-A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation
-of SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:
+The reads of R-092 lower so. `sample` is `OpImageSampleImplicitLod` and `sample_level` `OpImageSampleExplicitLod` with
+the `Lod` operand, both on the combined image sampler. `load` is `OpImageFetch` with `Lod`, on a sampled texture after
+`OpImage` takes the image out of the pair, and `OpImageRead` without `Lod` on a read-write one. Each gives four
+components, of which the backend keeps the texel type's lanes. The `bounds` check before a `load` compares `level` with
+`OpImageQueryLevels` and then `at` with `OpImageQuerySizeLod`, or `at` with `OpImageQuerySize` on a read-write texture,
+which needs the `ImageQuery` capability, R-094, declared only then.
+
+A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation of
+SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:
 
 | SPIR-V instruction, and the nya operation lowering to it               | bound                                                    |
 |------------------------------------------------------------------------|----------------------------------------------------------|

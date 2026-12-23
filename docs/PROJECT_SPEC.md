@@ -6542,3 +6542,17 @@ confirmed it. Requirement ids point to where the rule lives now.
   `s22_r304_bound_struct_fields_default_to_zero` and `s22_r304_bound_union_field_has_no_default_error`. Rejected: no
   defaults, `meta.zero(T)` and one assignment per field being the way (most of the length of a program that calls SDL's
   GPU API).
+- 2026-12-23, reading a texture in a shader, decided by the designer: `sample`, `sample_level` and `load`, functions
+  attached to `gpu.Texture2D(T)`. R-092, R-094, R-095, COMPILER_SPEC, The SPIR-V backend and Intrinsics; P10 as before.
+  Reverses nothing: R-092 bound textures and named no read. Taken with it by the agent, under R-094's fixed subset,
+  R-091's traps and R-142's one error per cause: `sample` in fragment entries alone, since its level comes from the
+  neighbouring pixels, and the other two in every stage; the two sampling reads over `f32` lanes alone, which is what
+  WGSL samples; the `bounds` trap of `load`, for which `ImageQuery` joins the subset, since Vulkan leaves a texel
+  outside the image undefined where the CPU run traps; and the texture's form on the CPU. The error of the entry on
+  writable textures for reading one of another format than the three `r32` ones now has its form, a `load`. No golden
+  case changes; new, for the backend's change: `s31_texture_load_on_the_cpu`, `s31_texture_sample_on_the_cpu`,
+  `s31_texture_load_past_the_edge_traps`, `s31_texture_sample_in_vertex_entry_error`,
+  `s31_texture_sample_without_sampler_error`, `s31_texture_sample_integer_texel_error` and
+  `s31_writable_texture_load_of_another_format_error`. Rejected: other names (the engine's shaders use these three
+  already), and by the agent any value for a `load` outside the texture (the GPU run would differ from the CPU run in
+  silence).

@@ -6700,7 +6700,21 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       `COMPUTE_STORAGE_WRITE` usage. One entry may both read and write only `.r32_float`, `.r32_uint` and `.r32_int`,
       the texture created with `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`, which the two integer ones always need;
       reading a writable texture of another format is an error at the read, naming the three. A read-only texture is
-      bound as a sampled image and needs no format, so one stated there is an error at the mark.
+      bound as a sampled image and needs no format, so one stated there is an error at the mark. A texture is read by
+      three functions attached to it, `T` being its texel type. `texture.sample(at: f32x2) -> T` reads through the
+      sampler at `at`, 0 to 1 across from the left and down from the top, at the level the GPU picks from how `at`
+      changes between neighbouring pixels, so only code a fragment entry reaches may call it. `texture.sample_level(at:
+      f32x2, level: f32) -> T` does so at the level the call states, 0 being the largest, in every stage.
+      `texture.load(at: u32x2, level: u32 = 0) -> T` reads the one texel in column `at.x` and row `at.y`, with no
+      sampler and no filter, in every stage. The first two take a `@gpu.sampler(n)` texture whose lanes are `f32`;
+      `load` takes that, a `@gpu.texture(n)` one of any texel type, and a writable one of the three formats above, whose
+      one level leaves `level` out. A `sample` that a vertex or compute entry reaches is an error at the entry's
+      declared name with the call path, as R-091's violations are, its help naming `sample_level`. `sample` or
+      `sample_level` on a texture bound without a sampler is an error at the call, the parameter's mark a secondary
+      span; on a texel of `u32` or `s32` it fails their `requires` at the call, R-143; and a `level` stated for a
+      writable texture is an error at that argument. A `load` past the texture's last column, row or level traps with
+      kind `bounds`, R-091. In a branch that neighbouring pixels may take differently the level `sample` picks is
+      undefined, and a browser refuses the shader, so `sample_level` is the form there.
 - [ ] **R-093** `gpu.spirv(entry)` is a compile time function returning the entry's SPIR-V as `Slice(*u8)`, its 32-bit
       words in little-endian byte order, the order of every v1 target, so the slice starts with the magic number's bytes
       `0x03 0x02 0x23 0x07`, so a program embeds its shaders as constants with no build step.
@@ -6721,25 +6735,30 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       subset chosen to pass SDL's GPU API, naga and SPIRV-Cross: SPIR-V 1.0 as Vulkan 1.0 takes it, the version of the
       device SDL creates, with no extension, the `GLSL450` memory model, the `Shader` capability, with `Int64` and
       `Float64` only under `requires gpu.int64`, logical addressing, no `PhysicalStorageBuffer64`, column-major matrices
-      only; a capability enters it only with a test in `spirv-val`, naga and SPIRV-Cross. `gpu.wgsl` translates a second
-      module of the same entry, which differs only in holding each sampled texture and its sampler apart, since WGSL has
-      no combined one; naga is tested on that module, `spirv-val` on both, and SDL and SPIRV-Cross on `gpu.spirv`'s.
-      `nya` does not ship DXC: `gpu.dxil(entry)` works only where DXC is installed and fails elsewhere with an error at
-      the call naming it, `nya` exiting 3 as for a missing runner, R-337; the simulated platform has no DXC. SDL takes
-      the SPIR-V on Windows through Vulkan, and Direct3D 12 is the program's choice, which then needs DXC on the build
-      host.
+      only; the `ImageQuery` capability only in a shader that calls `load`, R-092; a capability enters it only with a
+      test in `spirv-val`, naga and SPIRV-Cross. `gpu.wgsl` translates a second module of the same entry, which differs
+      only in holding each sampled texture and its sampler apart, since WGSL has no combined one; naga is tested on that
+      module, `spirv-val` on both, and SDL and SPIRV-Cross on `gpu.spirv`'s. `nya` does not ship DXC: `gpu.dxil(entry)`
+      works only where DXC is installed and fails elsewhere with an error at the call naming it, `nya` exiting 3 as for
+      a missing runner, R-337; the simulated platform has no DXC. SDL takes the SPIR-V on Windows through Vulkan, and
+      Direct3D 12 is the program's choice, which then needs DXC on the build host.
 - [ ] **R-095** A shader function also runs on the CPU and at compile time, where GPU builtins come from arguments, so a
-      shader is unit tested deterministically. Shader code is outside R-042, since GPUs may flush denormals and round
-      transcendental functions loosely: its GPU run is compared with its CPU run as R-090 states, bit for bit only where
-      the device preserves denormals, and within the stated bound elsewhere. Shader code is outside R-032 too, since a
-      GPU has no trap: its integer arithmetic wraps, and its division follows WGSL, a signed division by zero or of the
-      minimum by `-1` giving the left operand and the remainder there `0`, so `a + b` on two `s32` in a shader wraps.
-      Its CPU and compile time runs compile the code the entry reaches under these rules, so they equal the GPU run; a
-      function an entry reaches that host code also calls compiles twice, under these rules inside the entry's runs and
-      under R-032 and R-042 at the host calls, where `a + b` traps, and a `std/check` check, R-246, flags
-      overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at each `+`, `-` or `*` on signed integers
-      in code an entry reaches whose operands are not compile time constants, at the operator, with a `suggested` help
-      writing `+%`, `-%` or `*%`, the explicit form that silences it.
+      shader is unit tested deterministically. A texture is an argument too: on the CPU `gpu.Texture2D(T)` is a struct
+      of `texels: Slice(*mut T)`, row by row from the top, `width: u32` and `height: u32`, one level. There `sample` and
+      `sample_level` give the linear mix of the four texels nearest to `at`, clamped to the edge, at that level whatever
+      `level` says, and `load` the texel. A sampler's filter, wrapping and levels are the program's and the device's, so
+      the GPU run is compared with the CPU run, R-090, for `load` and never for the other two. Shader code is outside
+      R-042, since GPUs may flush denormals and round transcendental functions loosely: its GPU run is compared with its
+      CPU run as R-090 states, bit for bit only where the device preserves denormals, and within the stated bound
+      elsewhere. Shader code is outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its
+      division follows WGSL, a signed division by zero or of the minimum by `-1` giving the left operand and the
+      remainder there `0`, so `a + b` on two `s32` in a shader wraps. Its CPU and compile time runs compile the code the
+      entry reaches under these rules, so they equal the GPU run; a function an entry reaches that host code also calls
+      compiles twice, under these rules inside the entry's runs and under R-032 and R-042 at the host calls, where `a +
+      b` traps, and a `std/check` check, R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns,
+      R-144, at each `+`, `-` or `*` on signed integers in code an entry reaches whose operands are not compile time
+      constants, at the operator, with a `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences
+      it.
 - [ ] **R-096** `gpu.shader_info(entry)` returns the entry's resource counts and bindings at compile time, the values
       SDL_GPU's shader create info needs, from nya's own typed program. Its result holds `stage`, `entry_name`,
       `sampler_count`, `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, each count a `u32`,
