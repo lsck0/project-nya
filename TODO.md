@@ -256,6 +256,21 @@ Known wrong or unproven in the library of `std/`, found by reading:
 
 - `std/`: 306 of its 309 files have only been parsed. `nya check` stops at P5, in `std/math/shader.nl` at P1a, before
   their types, so only the trunk's `core.nl`, `io.nl` and `meta.nl` are checked, and most of the library has never run.
+- `std/`, what stops each of the 309 files first, counted on 2026-12-23 with `nya check` over the P5 branches of
+  constants and tags, before enums, optional pointers and function values. The first stop may lie in a file it reaches.
+  Those branches stood on a loader that did not resolve a directory: 679 `N0007` over the runs of 305 files, an import
+  reached from several files counted at each, which hides what is behind them, so this is an order of work and no
+  progress measure. An `enum` 88 files; a `requires` clause of a form the checker does not read 63; a type that starts
+  with an operator, taken for `?*T` and not confirmed file by file, 47; an `@intrinsic` of a later phase 20; other type
+  syntax 17; a constant's path through what is no scope 12, `std/container.nl`, `heap.nl`, `map.nl` and `handle.nl`
+  among them; a parameter's default 10; `distinct` 9; an operator chain in a constant 8; 33 in places that stop five
+  files or fewer each. Among these 33, `core.nl` and `std/math/shader.nl` ended in errors instead, 128 of them for
+  intrinsics those branches did not know, so `core.nl` was not clean there though the trunk checks its own. `io.nl` and
+  `meta.nl` checked clean. The clauses the library writes most, by uses: `T: Float` 46, `T: Integer` 36,
+  `V: Vector and V.Lane: Float` 12, `V: Vector and V.Lane: Numeric` and `I: Integer` 11 each, `F: Applicative` 10,
+  `T: Formattable` 9, `T: Unsigned` and `T: Ordered` 7 each, `T: Serializable`, `T: Bindable` and
+  `meta.kind(F) is .enum` 6 each, `T: Numeric`, `M: Monad`, `T == void`, `meta.kind(P) is .pointer` and
+  `bytes.count > 0` 5 each.
 - `std/core.nl`, `io.nl` and `meta.nl` of the library wait on `wip/std-prelude-2`, the trunk's own in their place, so
   `Slice`, `Result` and many more names of `std/` and `engine/` do not resolve. Each comes over in parts, a part as soon
   as its phase lands. The phases below follow from Plan and what the files use; none was tried.
@@ -270,8 +285,9 @@ Known wrong or unproven in the library of `std/`, found by reading:
   `std/build.nl`, `std/meta.nl`, `std/cli.nl`, `std/text/index.nl`, `std/test/index.nl` and `std/test/tags.nl`, which
   R-021 then refuses as shadowing.
 - `std/core.nl`, `io.nl` and `meta.nl` import `std/text`, `io.nl` also `std/math`, and both are directories, which the
-  loader answers with `not supported yet: P5`. The loader reads the prelude for every program, so a part that brings one
-  of these imports stops all of them until then: before P5 only parts without them come over.
+  loader resolves. The loader reads the prelude for every program, so a part that brings one of these imports makes
+  every program load that directory's files, and what `nya check` does not support in them yet stops every program:
+  a part comes over with such an import once those files check.
 - `std/io.nl`, whole at P9: at P5 `print` and `println` as macros, R-209; at P7 `Writer` and `Reader`, which need
   `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9 `Stream`, whose lock comes from
   `std/thread` and `std/atomic`, R-202, R-250.
