@@ -1,5 +1,18 @@
 //! The project's commands, `cargo xtask <command>`, the gate `ci` and what it calls among them, outside the line
-//! budget. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, and a command with failures exits 1.
+//! budget.
+//!
+//! `main` finds the command in `COMMANDS` and runs it. Every failure is one line, `ci: FAIL <step> <path or test>
+//! <message>`, and a command with failures exits 1.
+//!
+//! These commands live in this file, and the others in a module each:
+//!
+//! - `hash_run` freezes the gate tests. Without a flag it prints each listed test's hash and with `--write` it writes
+//!   them; `--check` compares the frozen ones with the tests, `frozen_check`, and with the parent's,
+//!   `frozen_change_check`.
+//! - `bench_run` measures the rows of `benches/budgets.toml`: `benches_build`, `BenchRun::rows_time` for the wall
+//!   times, `BenchRun::rows_count` for the instructions, `BenchRun::row_judge` for each row against its budget.
+//! - `structure_run` holds every file to the layout: `test_mirror_check`, `disallowed_allow_check`,
+//!   `llvm_names_check`, `manifest_check`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -30,6 +43,11 @@ use counts::{Counts, bench_id, counts_measure};
 const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 const PROJECT_SPEC_PATH: &str = "docs/PROJECT_SPEC.md";
+const TODO_PATH: &str = "TODO.md";
+const PHASES: &[&str] =
+    &["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];
+
+// ------------------------------------------------------------------------------------------------------------ commands
 
 struct XtaskCommand {
     name: &'static str,
@@ -50,11 +68,45 @@ const COMMANDS: &[XtaskCommand] = &[
     XtaskCommand { name: "trace", run: |arguments| succeeded(trace::trace_run(arguments)) },
 ];
 
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let Some((name, rest)) = arguments.split_first() else {
+        return failures_report(Failures::one("xtask", "arguments", usage()));
+    };
+    let Some(command) = COMMANDS.iter().find(|command| command.name == name) else {
+        return failures_report(Failures::one("xtask", name, format!("is no command, {}", usage())));
+    };
+    (command.run)(rest).unwrap_or_else(failures_report)
+}
+
+fn usage() -> String {
+    let names: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
+    format!("usage: cargo xtask {}", names.join("|"))
+}
+
 fn succeeded(result: Result<(), Failures>) -> Result<ExitCode, Failures> {
     result.map(|()| ExitCode::SUCCESS)
 }
 
-// ---------------------------------------------------------------------------------------------------------- failures
+fn failures_report(failures: Failures) -> ExitCode {
+    let text: String = failures.lines.iter().map(|line| format!("{line}\n")).collect();
+    // A closed stdout leaves only the exit code to report with.
+    let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes());
+    ExitCode::FAILURE
+}
+
+/// `commands` prints the name of every command, one a line.
+fn commands_run(arguments: &[String]) -> Result<(), Failures> {
+    if let Some(argument) = arguments.first() {
+        return Err(Failures::one("xtask", "commands", format!("unknown argument {argument}")));
+    }
+    for command in COMMANDS {
+        trace::line_print(command.name);
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------------------ failures
 
 #[derive(Default)]
 struct Failures {
@@ -85,15 +137,7 @@ impl Failures {
     }
 }
 
-// ------------------------------------------------------------------------------------------------------ requirements
-
-/// A test `tests/requirements.toml` lists: `tests/<name>.rs::<function>` or `tests/<dir>/<part>.rs::<function>`.
-struct ListedTest {
-    id: String,
-    path: String,
-    function: String,
-    phase: String,
-}
+// ------------------------------------------------------------------------------------------- files every command reads
 
 fn file_read(path: &str) -> Result<String, Failures> {
     fs::read_to_string(path).map_err(|error| Failures::one("read", path, error))
@@ -101,6 +145,23 @@ fn file_read(path: &str) -> Result<String, Failures> {
 
 fn toml_parse(path: &str, text: &str) -> Result<toml::Table, Failures> {
     text.parse::<toml::Table>().map_err(|error| Failures::one("toml", path, error.to_string().replace('\n', " ")))
+}
+
+/// A `[table]` or `[[array]]` header line of bare dotted keys, so no line of a multi-line array is one.
+fn table_header_is(line: &str) -> bool {
+    let line = line.split_once(" #").map_or(line, |(header, _comment)| header).trim();
+    let array_keys = line.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]"));
+    let table_keys = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']'));
+    let Some(keys) = array_keys.or(table_keys) else { return false };
+    !keys.is_empty() && keys.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+}
+
+/// A test `tests/requirements.toml` lists: `tests/<name>.rs::<function>` or `tests/<dir>/<part>.rs::<function>`.
+struct ListedTest {
+    id: String,
+    path: String,
+    function: String,
+    phase: String,
 }
 
 fn requirements_listed_tests() -> Result<Vec<ListedTest>, Failures> {
@@ -149,54 +210,64 @@ fn listed_test_parse(requirement: &str, entry: &toml::Value) -> Result<ListedTes
     Ok(ListedTest { id: id.to_owned(), path: path.to_owned(), function: function.to_owned(), phase: phase.to_owned() })
 }
 
-// -------------------------------------------------------------------------------------------------------------- hash
-
-/// The xxh3-128 of a function item's tokens: its source text re-lexed, so comments and whitespace drop out and doc
-/// comments stay as attributes. The spans index the text `syn` parsed, past a byte order mark and a shebang line.
-fn item_tokens_hash(text: &str, file: &syn::File, item: &syn::ItemFn) -> Result<String, String> {
-    let source = trace::text_parsed(text, file)
-        .and_then(|parsed| parsed.get(item.span().byte_range()))
-        .ok_or_else(|| "its span does not index the parsed text".to_owned())?;
-    let tokens = source.parse::<proc_macro2::TokenStream>().map_err(|error| error.to_string())?;
-    Ok(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(tokens.to_string().as_bytes())))
+fn todo_phase_read() -> Result<String, Failures> {
+    file_read(TODO_PATH)?
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| line.strip_prefix("phase:").map(|phase| phase.trim().to_owned()))
+        .ok_or_else(|| Failures::one("bench", TODO_PATH, "has no phase in its header"))
 }
 
-/// A test file's text and its syntax.
-struct TestSource {
-    text: String,
-    file: syn::File,
+fn phase_index(phase: &str) -> Option<usize> {
+    PHASES.iter().position(|known| *known == phase)
 }
 
-/// The sources of the listed tests by path, each read and parsed once: the tests are a hundred times the files.
-#[derive(Default)]
-struct TestSources {
-    by_path: BTreeMap<String, TestSource>,
-}
+// ---------------------------------------------------------------------------------------------------------------- hash
 
-impl TestSources {
-    fn hash(&mut self, test: &ListedTest) -> Result<String, Failures> {
-        if !self.by_path.contains_key(&test.path) {
-            let text = file_read(&test.path)?;
-            let file = syn::parse_file(&text).map_err(|error| Failures::one("frozen", &test.id, error))?;
-            self.by_path.insert(test.path.clone(), TestSource { text, file });
+/// The files that freeze a gate test.
+const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, BUDGETS_PATH];
+
+/// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
+/// `benches/budgets.toml` and those across the change, `hash --write` stores them there.
+fn hash_run(arguments: &[String]) -> Result<(), Failures> {
+    let tests = requirements_listed_tests()?;
+    let Some((flag, rest)) = arguments.split_first() else { return hashes_print(&tests) };
+    match flag.as_str() {
+        "--check" => {
+            let (change, rest) = Change::from_arguments("hash", rest, Path::new("."))?;
+            match rest.first() {
+                None => hash_check(tests, &change),
+                Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
+            }
         }
-        test_hash(test, &self.by_path[&test.path])
+        "--write" => hash_write(&tests),
+        other => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
     }
 }
 
-fn test_hash(test: &ListedTest, source: &TestSource) -> Result<String, Failures> {
-    let function = source.file.items.iter().find_map(|item| match item {
-        syn::Item::Fn(function) if function.sig.ident == test.function => Some(function),
-        _ => None,
-    });
-    let Some(function) = function else {
-        return Err(Failures::one("frozen", &test.id, "the listed test function does not exist"));
-    };
-    item_tokens_hash(&source.text, &source.file, function).map_err(|error| Failures::one("frozen", &test.id, error))
+fn hashes_print(tests: &[ListedTest]) -> Result<(), Failures> {
+    let mut sources = TestSources::default();
+    for test in tests {
+        let line = format!("\"{}\" = \"{}\"\n", test.id, sources.hash(test)?);
+        std::io::Write::write_all(&mut std::io::stdout().lock(), line.as_bytes())
+            .map_err(|error| Failures::one("hash", "stdout", error))?;
+    }
+    Ok(())
 }
 
-fn budgets_gate_hash(budgets: &toml::Table, phase: &str, id: &str) -> Option<String> {
-    budgets.get("gate")?.get(phase)?.get("tests")?.get(id)?.as_str().map(str::to_owned)
+fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
+    let now = FrozenGate { tests, budgets: toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)? };
+    let mut sources = TestSources::default();
+    let mut failures = frozen_check(&now, |test| sources.hash(test));
+    let judged = change.check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
+        frozen_change_check(&FrozenGate::parse(before)?, &FrozenGate::parse(after)?, decides).into_result()
+    });
+    match judged {
+        Ok(true) => trace::line_print(NOTHING_LINE),
+        Ok(false) => {}
+        Err(judged) => failures.lines.extend(judged.lines),
+    }
+    failures.into_result()
 }
 
 /// A `requirements.toml`'s tests with the `budgets.toml` freezing them.
@@ -211,9 +282,6 @@ impl FrozenGate {
         Ok(Self { tests: listed_tests_parse(&texts[0])?, budgets: toml_parse(BUDGETS_PATH, &texts[1])? })
     }
 }
-
-/// The files that freeze a gate test.
-const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, BUDGETS_PATH];
 
 /// The frozen gate tests of the working tree against their sources: each listed test has its current hash under its
 /// phase, and no hash stands for a test its phase does not list.
@@ -290,36 +358,72 @@ fn frozen_test_change(
     (hash_after != Some(hash_before)).then(|| "rehashed".to_owned())
 }
 
-fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
-    let now = FrozenGate { tests, budgets: toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)? };
-    let mut sources = TestSources::default();
-    let mut failures = frozen_check(&now, |test| sources.hash(test));
-    let judged = change.check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
-        frozen_change_check(&FrozenGate::parse(before)?, &FrozenGate::parse(after)?, decides).into_result()
-    });
-    match judged {
-        Ok(true) => trace::line_print(NOTHING_LINE),
-        Ok(false) => {}
-        Err(judged) => failures.lines.extend(judged.lines),
+/// A test file's text and its syntax.
+struct TestSource {
+    text: String,
+    file: syn::File,
+}
+
+/// The sources of the listed tests by path, each read and parsed once: the tests are a hundred times the files.
+#[derive(Default)]
+struct TestSources {
+    by_path: BTreeMap<String, TestSource>,
+}
+
+impl TestSources {
+    fn hash(&mut self, test: &ListedTest) -> Result<String, Failures> {
+        if !self.by_path.contains_key(&test.path) {
+            let text = file_read(&test.path)?;
+            let file = syn::parse_file(&text).map_err(|error| Failures::one("frozen", &test.id, error))?;
+            self.by_path.insert(test.path.clone(), TestSource { text, file });
+        }
+        test_hash(test, &self.by_path[&test.path])
     }
-    failures.into_result()
 }
 
-/// A `[table]` or `[[array]]` header line of bare dotted keys, so no line of a multi-line array is one.
-fn table_header_is(line: &str) -> bool {
-    let line = line.split_once(" #").map_or(line, |(header, _comment)| header).trim();
-    let array_keys = line.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]"));
-    let table_keys = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']'));
-    let Some(keys) = array_keys.or(table_keys) else { return false };
-    !keys.is_empty() && keys.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+fn test_hash(test: &ListedTest, source: &TestSource) -> Result<String, Failures> {
+    let function = source.file.items.iter().find_map(|item| match item {
+        syn::Item::Fn(function) if function.sig.ident == test.function => Some(function),
+        _ => None,
+    });
+    let Some(function) = function else {
+        return Err(Failures::one("frozen", &test.id, "the listed test function does not exist"));
+    };
+    item_tokens_hash(&source.text, &source.file, function).map_err(|error| Failures::one("frozen", &test.id, error))
 }
 
-/// The index past the last line of the section whose header is at `header_index`.
-fn section_end(lines: &[String], header_index: usize) -> usize {
-    lines[header_index + 1..]
-        .iter()
-        .position(|line| table_header_is(line))
-        .map_or(lines.len(), |offset| header_index + 1 + offset)
+/// The xxh3-128 of a function item's tokens: its source text re-lexed, so comments and whitespace drop out and doc
+/// comments stay as attributes. The spans index the text `syn` parsed, past a byte order mark and a shebang line.
+fn item_tokens_hash(text: &str, file: &syn::File, item: &syn::ItemFn) -> Result<String, String> {
+    let source = trace::text_parsed(text, file)
+        .and_then(|parsed| parsed.get(item.span().byte_range()))
+        .ok_or_else(|| "its span does not index the parsed text".to_owned())?;
+    let tokens = source.parse::<proc_macro2::TokenStream>().map_err(|error| error.to_string())?;
+    Ok(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(tokens.to_string().as_bytes())))
+}
+
+fn budgets_gate_hash(budgets: &toml::Table, phase: &str, id: &str) -> Option<String> {
+    budgets.get("gate")?.get(phase)?.get("tests")?.get(id)?.as_str().map(str::to_owned)
+}
+
+fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
+    let mut text = if Path::new(BUDGETS_PATH).exists() { file_read(BUDGETS_PATH)? } else { String::new() };
+    let mut sources = TestSources::default();
+    for test in tests {
+        text = budgets_text_hash_set(&text, &test.phase, &test.id, &sources.hash(test)?);
+    }
+    fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("frozen", BUDGETS_PATH, error))
+}
+
+/// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, a new section at the end when there is none.
+fn budgets_text_hash_set(text: &str, phase: &str, id: &str, hash: &str) -> String {
+    let header = format!("[gate.{phase}.tests]");
+    let (key, value) = (format!("\"{id}\""), format!("\"{hash}\""));
+    section_value_set(text, &header, &key, &value).unwrap_or_else(|| {
+        let line_end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
+        let blank = if text.is_empty() || text.ends_with("\n\n") { "" } else { "\n" };
+        format!("{text}{line_end}{blank}{header}\n{key} = {value}\n")
+    })
 }
 
 /// Sets `<key> = <value>` in the section under `header`, a new line at its start when it has none, and leaves every
@@ -339,6 +443,14 @@ fn section_value_set(text: &str, header: &str, key: &str, value: &str) -> Option
     Some(lines.join("\n"))
 }
 
+/// The index past the last line of the section whose header is at `header_index`.
+fn section_end(lines: &[String], header_index: usize) -> usize {
+    lines[header_index + 1..]
+        .iter()
+        .position(|line| table_header_is(line))
+        .map_or(lines.len(), |offset| header_index + 1 + offset)
+}
+
 /// Where the value of a `<key> = <value>` line stands: to its closing quote, or, without quotes, to the first space or
 /// comment.
 fn value_range(line: &str) -> Range<usize> {
@@ -352,59 +464,8 @@ fn value_range(line: &str) -> Range<usize> {
     start..start + length.unwrap_or(value.len())
 }
 
-/// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, a new section at the end when there is none.
-fn budgets_text_hash_set(text: &str, phase: &str, id: &str, hash: &str) -> String {
-    let header = format!("[gate.{phase}.tests]");
-    let (key, value) = (format!("\"{id}\""), format!("\"{hash}\""));
-    section_value_set(text, &header, &key, &value).unwrap_or_else(|| {
-        let line_end = if text.is_empty() || text.ends_with('\n') { "" } else { "\n" };
-        let blank = if text.is_empty() || text.ends_with("\n\n") { "" } else { "\n" };
-        format!("{text}{line_end}{blank}{header}\n{key} = {value}\n")
-    })
-}
+// --------------------------------------------------------------------------------------------------------------- bench
 
-fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
-    let mut text = if Path::new(BUDGETS_PATH).exists() { file_read(BUDGETS_PATH)? } else { String::new() };
-    let mut sources = TestSources::default();
-    for test in tests {
-        text = budgets_text_hash_set(&text, &test.phase, &test.id, &sources.hash(test)?);
-    }
-    fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("frozen", BUDGETS_PATH, error))
-}
-
-/// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
-/// `benches/budgets.toml` and those across the change, `hash --write` stores them there.
-fn hash_run(arguments: &[String]) -> Result<(), Failures> {
-    let tests = requirements_listed_tests()?;
-    let Some((flag, rest)) = arguments.split_first() else { return hashes_print(&tests) };
-    match flag.as_str() {
-        "--check" => {
-            let (change, rest) = Change::from_arguments("hash", rest, Path::new("."))?;
-            match rest.first() {
-                None => hash_check(tests, &change),
-                Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
-            }
-        }
-        "--write" => hash_write(&tests),
-        other => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
-    }
-}
-
-fn hashes_print(tests: &[ListedTest]) -> Result<(), Failures> {
-    let mut sources = TestSources::default();
-    for test in tests {
-        let line = format!("\"{}\" = \"{}\"\n", test.id, sources.hash(test)?);
-        std::io::Write::write_all(&mut std::io::stdout().lock(), line.as_bytes())
-            .map_err(|error| Failures::one("hash", "stdout", error))?;
-    }
-    Ok(())
-}
-
-// ------------------------------------------------------------------------------------------------------------- bench
-
-const TODO_PATH: &str = "TODO.md";
-const PHASES: &[&str] =
-    &["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];
 /// The tables of `benches/budgets.toml` whose rows name a bench: the stages and the benches beside them.
 const BENCH_TABLES: &[&str] = &["stage", "bench"];
 /// The package whose `benches/` hold every bench, the directory of gungraun's summaries.
@@ -413,14 +474,9 @@ const RUNNER: &str = "gungraun-runner";
 /// A count more than this many percent above its budget fails; one more than this many percent below lowers the
 /// budget to the count plus as many percent, COMPILER_SPEC, Benchmarks and budgets.
 const BUDGET_MARGIN_PERCENT: u128 = 10;
-
-/// What `-wall` of a row's `benches/<file>.rs` printed for one input.
-enum WallRun {
-    /// The fastest run's nanoseconds.
-    Timed(u64),
-    /// The input reached `harness::not_supported` of this phase.
-    NotSupported(String),
-}
+/// The row key of the wall-time clause: the parse of one corpus at one thread over the same at 8, COMPILER_SPEC,
+/// Interned ids and arenas; 0 until the reference machine's first run.
+const SPEEDUP_KEY: &str = "speedup_8";
 
 struct BenchOptions {
     check: bool,
@@ -444,24 +500,47 @@ fn bench_options(arguments: &[String]) -> Result<BenchOptions, Failures> {
     Ok(options)
 }
 
-fn target_directory() -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| PathBuf::from("target"), PathBuf::from)
-}
+/// `bench` measures every `[stage]` and `[bench]` row's input and prints `bench <row> instructions <count> wall_ns
+/// <ns>`; `--check` fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over
+/// <budget>`, and, against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget
+/// more than 10% above its count to the count plus 10%. Both take a count an earlier run kept when neither the bench's
+/// executable nor anything else its count depends on changed, and print how many they took. A row's `speedup_8` is
+/// gated by `cargo xtask ci full` on the reference machine alone, and never against `--budgets`, whose callers run
+/// beside other tests; elsewhere it prints `ci: skip`. A row whose input reaches `harness::not_supported` prints
+/// `ci: open bench` until that phase has passed, as a listed gate test does.
+fn bench_run(arguments: &[String]) -> Result<(), Failures> {
+    let options = bench_options(arguments)?;
+    let budgets_path = options.budgets_path.as_deref().unwrap_or(BUDGETS_PATH);
+    let budgets_text = file_read(budgets_path)?;
+    let budgets = toml_parse(budgets_path, &budgets_text)?;
+    let current_index = phase_index(&todo_phase_read()?);
+    let runner = runner_build()?;
+    benches_build(&budgets);
 
-/// Runs cargo to its end and returns its stdout, or a one-line reason naming the command and its first error.
-fn cargo_run(arguments: &[&str]) -> Result<String, String> {
-    let command = format!("cargo {}", arguments.join(" "));
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output =
-        Command::new(cargo).args(arguments).output().map_err(|error| format!("{command} does not start: {error}"))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    let mut run = BenchRun {
+        check: options.check,
+        budgets_are_the_projects: options.budgets_path.is_none(),
+        current_index,
+        platform: Platform::real(),
+        report: String::new(),
+        budgets_next: Vec::new(),
+        failures: Failures::default(),
+    };
+    let rows = run.rows_time(&budgets);
+    let counts = run.rows_count(&rows, &runner);
+    for row in &rows {
+        if let Some(counted) = counts.by_id.get(&bench_id(&row.bench)) {
+            run.row_judge(row, counted);
+        }
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    let error = lines.iter().find(|line| line.contains("panicked at") || line.starts_with("error"));
-    let reason = error.or(lines.last()).copied().unwrap_or("no output");
-    Err(format!("{command} failed: {reason}"))
+
+    std::io::Write::write_all(&mut std::io::stdout().lock(), run.report.as_bytes())
+        .map_err(|error| Failures::one("bench", "stdout", error))?;
+    if !run.budgets_next.is_empty() {
+        let text = run.budgets_next.iter().fold(budgets_text, |text, write| budgets_text_set(&text, write));
+        fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("bench", BUDGETS_PATH, error))?;
+    }
+    run.failures.into_result()
 }
 
 /// Builds `gungraun-runner` at the version `Cargo.lock` pins into the target directory and returns its absolute path.
@@ -509,196 +588,24 @@ fn benches_build(budgets: &toml::Table) {
     let _ = cargo_run(&["bench", "--locked", "--no-run"].into_iter().chain(selected).collect::<Vec<_>>());
 }
 
-/// Runs every input of `benches/<file>.rs` natively once to warm up and a few times timed, through `-wall`: what it
-/// printed for each input, by name.
-fn wall_runs(file: &str) -> Result<BTreeMap<String, WallRun>, String> {
-    let stdout = cargo_run(&["bench", "--locked", "--bench", file, "--", "-wall"])?;
-    let mut runs = BTreeMap::new();
-    for line in stdout.lines() {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        let (input, run) = match words.as_slice() {
-            ["wall", input, nanoseconds] => {
-                let nanoseconds = nanoseconds.parse().map_err(|_| format!("benches/{file}.rs prints {line:?}"))?;
-                (input, WallRun::Timed(nanoseconds))
-            }
-            ["open", input, phase] => (input, WallRun::NotSupported((*phase).to_owned())),
-            _ => continue,
-        };
-        runs.entry((*input).to_owned()).or_insert(run);
+/// Runs cargo to its end and returns its stdout, or a one-line reason naming the command and its first error.
+fn cargo_run(arguments: &[&str]) -> Result<String, String> {
+    let command = format!("cargo {}", arguments.join(" "));
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output =
+        Command::new(cargo).args(arguments).output().map_err(|error| format!("{command} does not start: {error}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    Ok(runs)
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let error = lines.iter().find(|line| line.contains("panicked at") || line.starts_with("error"));
+    let reason = error.or(lines.last()).copied().unwrap_or("no output");
+    Err(format!("{command} failed: {reason}"))
 }
 
-fn phase_current() -> Result<String, Failures> {
-    file_read(TODO_PATH)?
-        .lines()
-        .take_while(|line| !line.is_empty())
-        .find_map(|line| line.strip_prefix("phase:").map(|phase| phase.trim().to_owned()))
-        .ok_or_else(|| Failures::one("bench", TODO_PATH, "has no phase in its header"))
-}
-
-fn phase_index(phase: &str) -> Option<usize> {
-    PHASES.iter().position(|known| *known == phase)
-}
-
-/// A budget `bench --check` writes back: `<key> = <value>` in `[<table>.<row>]`.
-struct BudgetWrite<'a> {
-    table: &'a str,
-    row: &'a str,
-    key: &'static str,
-    value: String,
-}
-
-/// Applies `write`; a text without its row stays as it is.
-fn budgets_text_set(text: &str, write: &BudgetWrite) -> String {
-    section_value_set(text, &format!("[{}.{}]", write.table, write.row), write.key, &write.value)
-        .unwrap_or_else(|| text.to_owned())
-}
-
-/// A row's `instructions`; a row without one as an integer is never gated, so it fails.
-fn row_budget(row: &str, entry: &toml::Value, failures: &mut Failures) -> Option<i64> {
-    let budget = entry.get("instructions").and_then(toml::Value::as_integer);
-    if budget.is_none() {
-        failures.push("bench", row, "has no instructions budget");
-    }
-    budget
-}
-
-/// The budget a count leaves: `None` when it stands, `Some` for the first count of an unmeasured row or the ratchet's
-/// lower one; a count more than the margin above its budget is a failure, and so is a count of 0, which measured nothing
-/// and as a budget would lift the row's gate.
-fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> Option<u64> {
-    let Ok(budget) = u64::try_from(budget) else {
-        failures.push("bench", row, format!("has the negative budget {budget}"));
-        return None;
-    };
-    if count == 0 {
-        failures.push("bench", row, "counted 0 instructions");
-        return None;
-    }
-    if budget == 0 {
-        return Some(count);
-    }
-    // In hundredths, wide enough that no count overflows.
-    let count_scaled = u128::from(count) * 100;
-    let highest_scaled = u128::from(budget) * (100 + BUDGET_MARGIN_PERCENT);
-    let lowest_scaled = u128::from(budget) * (100 - BUDGET_MARGIN_PERCENT);
-    if count_scaled > highest_scaled {
-        failures.push("bench", row, format!("{count} over {budget}"));
-        return None;
-    }
-    if count_scaled >= lowest_scaled {
-        return None;
-    }
-    u64::try_from(u128::from(count) * (100 + BUDGET_MARGIN_PERCENT) / 100).ok()
-}
-
-/// The row key of the wall-time clause: the parse of one corpus at one thread over the same at 8, COMPILER_SPEC,
-/// Interned ids and arenas; 0 until the reference machine's first run.
-const SPEEDUP_KEY: &str = "speedup_8";
-
-/// The ratio of a row's input, from the line `speedup <input> <ns at 1> <ns at 8>` `benches/<file>.rs -speedup` prints.
-fn speedup_parse(stdout: &str, bench: &RowBench) -> Result<f64, String> {
-    let ratio = stdout.lines().find_map(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        match words.as_slice() {
-            ["speedup", input, one, eight] if *input == bench.input => Some(speedup_ratio(one, eight)),
-            _ => None,
-        }
-    });
-    ratio.flatten().ok_or_else(|| format!("{} -speedup times no {}", bench.wall_path(), bench.input))
-}
-
-/// The nanoseconds at one thread over those at eight, `None` when either is no positive number.
-fn speedup_ratio(one: &str, eight: &str) -> Option<f64> {
-    let nanoseconds = |text: &str| text.parse::<u64>().ok().filter(|nanoseconds| *nanoseconds > 0);
-    Some(nanoseconds(one)? as f64 / nanoseconds(eight)? as f64)
-}
-
-/// The floor a measured ratio leaves: `None` when it stands, `Some` for the first run's ratio less the margin, and for
-/// a later one's when that is higher; a ratio under the floor is a failure, the margin being in the floor already.
-fn speedup_next(row: &str, ratio: f64, floor: f64, failures: &mut Failures) -> Option<f64> {
-    if ratio < floor {
-        failures.push("bench", row, format!("{SPEEDUP_KEY} {ratio:.2} under {floor}"));
-        return None;
-    }
-    // Two decimals, rounded down, as the file holds them.
-    let next = (ratio * (100 - BUDGET_MARGIN_PERCENT) as f64).floor() / 100.0;
-    (next > floor).then_some(next)
-}
-
-/// A row's `speedup_8` under `--check`: gated where `runs` says the wall-time clauses run, writing its line to `report`
-/// and returning the floor to write back.
-fn speedup_check(
-    row: &str,
-    budget: &toml::Value,
-    runs: bool,
-    measure: impl FnOnce() -> Result<f64, String>,
-    report: &mut String,
-    failures: &mut Failures,
-) -> Option<f64> {
-    let floor = budget.as_float().or_else(|| budget.as_integer().map(|floor| floor as f64));
-    let Some(floor) = floor.filter(|floor| *floor >= 0.0) else {
-        failures.push("bench", row, format!("has the {SPEEDUP_KEY} {budget}, no ratio"));
-        return None;
-    };
-    if !runs {
-        return None;
-    }
-    let ratio = match measure() {
-        Ok(ratio) => ratio,
-        Err(reason) => {
-            failures.push("bench", row, reason);
-            return None;
-        }
-    };
-    report.push_str(&format!("bench {row} {SPEEDUP_KEY} {ratio:.2}\n"));
-    let next = speedup_next(row, ratio, floor, failures)?;
-    report.push_str(&format!("ci: bench {row} {SPEEDUP_KEY} {floor} set to {next:.2}\n"));
-    Some(next)
-}
-
-/// `bench` measures every `[stage]` and `[bench]` row's input and prints `bench <row> instructions <count> wall_ns
-/// <ns>`; `--check` fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over
-/// <budget>`, and, against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget
-/// more than 10% above its count to the count plus 10%. Both take a count an earlier run kept when neither the bench's
-/// executable nor anything else its count depends on changed, and print how many they took. A row's `speedup_8` is
-/// gated by `cargo xtask ci full` on the reference machine alone, and never against `--budgets`, whose callers run
-/// beside other tests; elsewhere it prints `ci: skip`. A row whose input reaches `harness::not_supported` prints
-/// `ci: open bench` until that phase has passed, as a listed gate test does.
-fn bench_run(arguments: &[String]) -> Result<(), Failures> {
-    let options = bench_options(arguments)?;
-    let budgets_path = options.budgets_path.as_deref().unwrap_or(BUDGETS_PATH);
-    let budgets_text = file_read(budgets_path)?;
-    let budgets = toml_parse(budgets_path, &budgets_text)?;
-    let current_index = phase_index(&phase_current()?);
-    let runner = runner_build()?;
-    benches_build(&budgets);
-
-    let mut run = BenchRun {
-        check: options.check,
-        budgets_are_the_projects: options.budgets_path.is_none(),
-        current_index,
-        platform: Platform::real(),
-        report: String::new(),
-        budgets_next: Vec::new(),
-        failures: Failures::default(),
-    };
-    let rows = run.rows_time(&budgets);
-    let counts = run.rows_count(&rows, &runner);
-    for row in &rows {
-        if let Some(counted) = counts.by_id.get(&bench_id(&row.bench)) {
-            run.row_judge(row, counted);
-        }
-    }
-
-    std::io::Write::write_all(&mut std::io::stdout().lock(), run.report.as_bytes())
-        .map_err(|error| Failures::one("bench", "stdout", error))?;
-    if !run.budgets_next.is_empty() {
-        let text = run.budgets_next.iter().fold(budgets_text, |text, write| budgets_text_set(&text, write));
-        fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("bench", BUDGETS_PATH, error))?;
-    }
-    run.failures.into_result()
+fn target_directory() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| PathBuf::from("target"), PathBuf::from)
 }
 
 /// A row of `benches/budgets.toml` whose input ran natively.
@@ -836,7 +743,148 @@ impl<'a> BenchRun<'a> {
     }
 }
 
-// --------------------------------------------------------------------------------------------------------- structure
+/// What `-wall` of a row's `benches/<file>.rs` printed for one input.
+enum WallRun {
+    /// The fastest run's nanoseconds.
+    Timed(u64),
+    /// The input reached `harness::not_supported` of this phase.
+    NotSupported(String),
+}
+
+/// Runs every input of `benches/<file>.rs` natively once to warm up and a few times timed, through `-wall`: what it
+/// printed for each input, by name.
+fn wall_runs(file: &str) -> Result<BTreeMap<String, WallRun>, String> {
+    let stdout = cargo_run(&["bench", "--locked", "--bench", file, "--", "-wall"])?;
+    let mut runs = BTreeMap::new();
+    for line in stdout.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (input, run) = match words.as_slice() {
+            ["wall", input, nanoseconds] => {
+                let nanoseconds = nanoseconds.parse().map_err(|_| format!("benches/{file}.rs prints {line:?}"))?;
+                (input, WallRun::Timed(nanoseconds))
+            }
+            ["open", input, phase] => (input, WallRun::NotSupported((*phase).to_owned())),
+            _ => continue,
+        };
+        runs.entry((*input).to_owned()).or_insert(run);
+    }
+    Ok(runs)
+}
+
+/// A row's `instructions`; a row without one as an integer is never gated, so it fails.
+fn row_budget(row: &str, entry: &toml::Value, failures: &mut Failures) -> Option<i64> {
+    let budget = entry.get("instructions").and_then(toml::Value::as_integer);
+    if budget.is_none() {
+        failures.push("bench", row, "has no instructions budget");
+    }
+    budget
+}
+
+/// The budget a count leaves: `None` when it stands, `Some` for the first count of an unmeasured row or the ratchet's
+/// lower one; a count more than the margin above its budget is a failure, and so is a count of 0, which measured nothing
+/// and as a budget would lift the row's gate.
+fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> Option<u64> {
+    let Ok(budget) = u64::try_from(budget) else {
+        failures.push("bench", row, format!("has the negative budget {budget}"));
+        return None;
+    };
+    if count == 0 {
+        failures.push("bench", row, "counted 0 instructions");
+        return None;
+    }
+    if budget == 0 {
+        return Some(count);
+    }
+    // In hundredths, wide enough that no count overflows.
+    let count_scaled = u128::from(count) * 100;
+    let highest_scaled = u128::from(budget) * (100 + BUDGET_MARGIN_PERCENT);
+    let lowest_scaled = u128::from(budget) * (100 - BUDGET_MARGIN_PERCENT);
+    if count_scaled > highest_scaled {
+        failures.push("bench", row, format!("{count} over {budget}"));
+        return None;
+    }
+    if count_scaled >= lowest_scaled {
+        return None;
+    }
+    u64::try_from(u128::from(count) * (100 + BUDGET_MARGIN_PERCENT) / 100).ok()
+}
+
+/// A row's `speedup_8` under `--check`: gated where `runs` says the wall-time clauses run, writing its line to `report`
+/// and returning the floor to write back.
+fn speedup_check(
+    row: &str,
+    budget: &toml::Value,
+    runs: bool,
+    measure: impl FnOnce() -> Result<f64, String>,
+    report: &mut String,
+    failures: &mut Failures,
+) -> Option<f64> {
+    let floor = budget.as_float().or_else(|| budget.as_integer().map(|floor| floor as f64));
+    let Some(floor) = floor.filter(|floor| *floor >= 0.0) else {
+        failures.push("bench", row, format!("has the {SPEEDUP_KEY} {budget}, no ratio"));
+        return None;
+    };
+    if !runs {
+        return None;
+    }
+    let ratio = match measure() {
+        Ok(ratio) => ratio,
+        Err(reason) => {
+            failures.push("bench", row, reason);
+            return None;
+        }
+    };
+    report.push_str(&format!("bench {row} {SPEEDUP_KEY} {ratio:.2}\n"));
+    let next = speedup_next(row, ratio, floor, failures)?;
+    report.push_str(&format!("ci: bench {row} {SPEEDUP_KEY} {floor} set to {next:.2}\n"));
+    Some(next)
+}
+
+/// The ratio of a row's input, from the line `speedup <input> <ns at 1> <ns at 8>` `benches/<file>.rs -speedup` prints.
+fn speedup_parse(stdout: &str, bench: &RowBench) -> Result<f64, String> {
+    let ratio = stdout.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["speedup", input, one, eight] if *input == bench.input => Some(speedup_ratio(one, eight)),
+            _ => None,
+        }
+    });
+    ratio.flatten().ok_or_else(|| format!("{} -speedup times no {}", bench.wall_path(), bench.input))
+}
+
+/// The nanoseconds at one thread over those at eight, `None` when either is no positive number.
+fn speedup_ratio(one: &str, eight: &str) -> Option<f64> {
+    let nanoseconds = |text: &str| text.parse::<u64>().ok().filter(|nanoseconds| *nanoseconds > 0);
+    Some(nanoseconds(one)? as f64 / nanoseconds(eight)? as f64)
+}
+
+/// The floor a measured ratio leaves: `None` when it stands, `Some` for the first run's ratio less the margin, and for
+/// a later one's when that is higher; a ratio under the floor is a failure, the margin being in the floor already.
+fn speedup_next(row: &str, ratio: f64, floor: f64, failures: &mut Failures) -> Option<f64> {
+    if ratio < floor {
+        failures.push("bench", row, format!("{SPEEDUP_KEY} {ratio:.2} under {floor}"));
+        return None;
+    }
+    // Two decimals, rounded down, as the file holds them.
+    let next = (ratio * (100 - BUDGET_MARGIN_PERCENT) as f64).floor() / 100.0;
+    (next > floor).then_some(next)
+}
+
+/// A budget `bench --check` writes back: `<key> = <value>` in `[<table>.<row>]`.
+struct BudgetWrite<'a> {
+    table: &'a str,
+    row: &'a str,
+    key: &'static str,
+    value: String,
+}
+
+/// Applies `write`; a text without its row stays as it is.
+fn budgets_text_set(text: &str, write: &BudgetWrite) -> String {
+    section_value_set(text, &format!("[{}.{}]", write.table, write.row), write.key, &write.value)
+        .unwrap_or_else(|| text.to_owned())
+}
+
+// ----------------------------------------------------------------------------------------------------------- structure
 
 /// The files that may lift the disallowed lists, each by one file-level `#![allow]`, beside every `build.rs`: the
 /// harness's three and the gate benches, whose `main!` gungraun expands, COMPILER_SPEC, Deterministic simulation with
@@ -848,9 +896,33 @@ const DISALLOWED_EXEMPT: &[&str] = &[
     "benches/compile_frontend_ir.rs",
     "benches/hot_reload_ir.rs",
 ];
+
 const DISALLOWED_LINT_PREFIX: &str = "disallowed_";
 const SKIPPED_DIRECTORIES: &[&str] = &["target", "out"];
 const DEPENDENCY_TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
+
+/// `structure` fails a source of `crates/` without its `tests/<crate>/<part>.rs`, an `allow` of a disallowed list
+/// outside the exempt files, a source or `Cargo.toml` naming an LLVM crate outside `crates/nya_native`, and a
+/// dependency of any `Cargo.toml` without an exact `=` version.
+fn structure_run(arguments: &[String]) -> Result<(), Failures> {
+    if let Some(argument) = arguments.first() {
+        return Err(Failures::one("xtask", "structure", format!("unknown argument {argument}")));
+    }
+    let mut files = Vec::new();
+    files_collect(Path::new("."), &mut files)?;
+    let mut failures = Failures::default();
+    for file in &files {
+        let path = file.strip_prefix(".").unwrap_or(file).to_string_lossy().replace('\\', "/");
+        if path.ends_with(".rs") {
+            test_mirror_check(&path, &mut failures);
+            disallowed_allow_check(&path, &mut failures);
+            llvm_names_check(&path, &mut failures);
+        } else if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
+            manifest_check(&path, &mut failures);
+        }
+    }
+    failures.into_result()
+}
 
 /// Every file under `directory` but hidden ones and build output, in path order.
 fn files_collect(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failures> {
@@ -881,6 +953,14 @@ struct TestDirectoryOwner {
 const TEST_DIRECTORY_OWNERS: &[TestDirectoryOwner] =
     &[TestDirectoryOwner { crate_name: "nya_native", owner: "backend" }];
 
+fn test_mirror_check(path: &str, failures: &mut Failures) {
+    if let Some(mirror) = test_mirror(path)
+        && !Path::new(&mirror).exists()
+    {
+        failures.push("structure", path, format!("has no {mirror}"));
+    }
+}
+
 /// The test file a source of `crates/<crate>/src/` needs, `tests/<crate>/<part>.rs`; none for a crate root or a file
 /// under `bin/`.
 fn test_mirror(path: &str) -> Option<String> {
@@ -891,44 +971,6 @@ fn test_mirror(path: &str) -> Option<String> {
     let moved = TEST_DIRECTORY_OWNERS.iter().find(|moved| moved.crate_name == crate_name);
     let directory = moved.map_or(crate_name, |moved| moved.owner);
     Some(format!("tests/{directory}/{part}"))
-}
-
-fn test_mirror_check(path: &str, failures: &mut Failures) {
-    if let Some(mirror) = test_mirror(path)
-        && !Path::new(&mirror).exists()
-    {
-        failures.push("structure", path, format!("has no {mirror}"));
-    }
-}
-
-/// The lines of the `allow` and `expect` attributes naming a disallowed list.
-#[derive(Default)]
-struct DisallowedAllows {
-    lines: Vec<usize>,
-}
-
-impl Visit<'_> for DisallowedAllows {
-    fn visit_attribute(&mut self, attribute: &syn::Attribute) {
-        if let syn::Meta::List(list) = &attribute.meta {
-            let lifts = list.path.is_ident("allow") || list.path.is_ident("expect");
-            if lifts && list.tokens.to_string().contains(DISALLOWED_LINT_PREFIX) {
-                self.lines.push(attribute.span().start().line);
-            }
-        }
-        syn::visit::visit_attribute(self, attribute);
-    }
-}
-
-fn disallowed_exempt(path: &str) -> bool {
-    DISALLOWED_EXEMPT.contains(&path) || path.ends_with("/build.rs") || path == "build.rs"
-}
-
-/// The lines of `text` lifting a disallowed list.
-fn disallowed_allow_lines(text: &str) -> Result<Vec<usize>, String> {
-    let file = syn::parse_file(text).map_err(|error| format!("does not parse: {error}"))?;
-    let mut allows = DisallowedAllows::default();
-    allows.visit_file(&file);
-    Ok(allows.lines)
 }
 
 fn disallowed_allow_check(path: &str, failures: &mut Failures) {
@@ -952,12 +994,34 @@ fn disallowed_allow_check(path: &str, failures: &mut Failures) {
     }
 }
 
-/// `=<major>.<minor>.<patch>`, a pre-release or build suffix allowed.
-fn version_is_exact(version: &str) -> bool {
-    let Some(version) = version.strip_prefix('=') else { return false };
-    let core = version.split(['-', '+']).next().unwrap_or_default();
-    let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+fn disallowed_exempt(path: &str) -> bool {
+    DISALLOWED_EXEMPT.contains(&path) || path.ends_with("/build.rs") || path == "build.rs"
+}
+
+/// The lines of `text` lifting a disallowed list.
+fn disallowed_allow_lines(text: &str) -> Result<Vec<usize>, String> {
+    let file = syn::parse_file(text).map_err(|error| format!("does not parse: {error}"))?;
+    let mut allows = DisallowedAllows::default();
+    allows.visit_file(&file);
+    Ok(allows.lines)
+}
+
+/// The lines of the `allow` and `expect` attributes naming a disallowed list.
+#[derive(Default)]
+struct DisallowedAllows {
+    lines: Vec<usize>,
+}
+
+impl Visit<'_> for DisallowedAllows {
+    fn visit_attribute(&mut self, attribute: &syn::Attribute) {
+        if let syn::Meta::List(list) = &attribute.meta {
+            let lifts = list.path.is_ident("allow") || list.path.is_ident("expect");
+            if lifts && list.tokens.to_string().contains(DISALLOWED_LINT_PREFIX) {
+                self.lines.push(attribute.span().start().line);
+            }
+        }
+        syn::visit::visit_attribute(self, attribute);
+    }
 }
 
 /// The one crate that may name LLVM's crates, so an LLVM upgrade edits it alone, COMPILER_SPEC, Source layout.
@@ -966,17 +1030,6 @@ const LLVM_CRATES: &[&str] = &["inkwell", "llvm_sys"];
 
 fn llvm_crate(name: &str) -> bool {
     LLVM_CRATES.contains(&name.replace('-', "_").as_str())
-}
-
-/// The lines of `tokens` naming an LLVM crate, macro bodies included, comments and string literals not.
-fn llvm_lines_collect(tokens: TokenStream, lines: &mut Vec<usize>) {
-    for token in tokens {
-        match token {
-            TokenTree::Ident(name) if llvm_crate(&name.to_string()) => lines.push(name.span().start().line),
-            TokenTree::Group(group) => llvm_lines_collect(group.stream(), lines),
-            _ => {}
-        }
-    }
 }
 
 fn llvm_names_check(path: &str, failures: &mut Failures) {
@@ -997,36 +1050,14 @@ fn llvm_names_check(path: &str, failures: &mut Failures) {
     }
 }
 
-/// The dependencies of `table` on an LLVM crate, by its name or under another through `package`.
-fn llvm_dependencies(table: &toml::Table) -> impl Iterator<Item = &str> {
-    table
-        .iter()
-        .filter(|(name, dependency)| {
-            llvm_crate(name) || dependency.get("package").and_then(toml::Value::as_str).is_some_and(llvm_crate)
-        })
-        .map(|(name, _)| name.as_str())
-}
-
-fn dependency_table_check(path: &str, table: &toml::Table, failures: &mut Failures) {
-    for (name, dependency) in table {
-        if !dependency_is_pinned(dependency) {
-            failures.push("structure", path, format!("pins {name} without an exact =<major>.<minor>.<patch> version"));
+/// The lines of `tokens` naming an LLVM crate, macro bodies included, comments and string literals not.
+fn llvm_lines_collect(tokens: TokenStream, lines: &mut Vec<usize>) {
+    for token in tokens {
+        match token {
+            TokenTree::Ident(name) if llvm_crate(&name.to_string()) => lines.push(name.span().start().line),
+            TokenTree::Group(group) => llvm_lines_collect(group.stream(), lines),
+            _ => {}
         }
-    }
-}
-
-/// Whether a dependency names an exact version, or leaves it to the workspace or to a path.
-fn dependency_is_pinned(dependency: &toml::Value) -> bool {
-    match dependency {
-        toml::Value::String(version) => version_is_exact(version),
-        toml::Value::Table(fields) => match fields.get("version").and_then(toml::Value::as_str) {
-            Some(version) => version_is_exact(version),
-            None => {
-                let is_inherited = fields.get("workspace").and_then(toml::Value::as_bool) == Some(true);
-                is_inherited || fields.contains_key("path")
-            }
-        },
-        _ => false,
     }
 }
 
@@ -1065,63 +1096,45 @@ fn manifest_dependencies_check(path: &str, manifest: &toml::Table, failures: &mu
     }
 }
 
-/// `structure` fails a source of `crates/` without its `tests/<crate>/<part>.rs`, an `allow` of a disallowed list
-/// outside the exempt files, a source or `Cargo.toml` naming an LLVM crate outside `crates/nya_native`, and a
-/// dependency of any `Cargo.toml` without an exact `=` version.
-fn structure_run(arguments: &[String]) -> Result<(), Failures> {
-    if let Some(argument) = arguments.first() {
-        return Err(Failures::one("xtask", "structure", format!("unknown argument {argument}")));
-    }
-    let mut files = Vec::new();
-    files_collect(Path::new("."), &mut files)?;
-    let mut failures = Failures::default();
-    for file in &files {
-        let path = file.strip_prefix(".").unwrap_or(file).to_string_lossy().replace('\\', "/");
-        if path.ends_with(".rs") {
-            test_mirror_check(&path, &mut failures);
-            disallowed_allow_check(&path, &mut failures);
-            llvm_names_check(&path, &mut failures);
-        } else if path == "Cargo.toml" || path.ends_with("/Cargo.toml") {
-            manifest_check(&path, &mut failures);
+/// The dependencies of `table` on an LLVM crate, by its name or under another through `package`.
+fn llvm_dependencies(table: &toml::Table) -> impl Iterator<Item = &str> {
+    table
+        .iter()
+        .filter(|(name, dependency)| {
+            llvm_crate(name) || dependency.get("package").and_then(toml::Value::as_str).is_some_and(llvm_crate)
+        })
+        .map(|(name, _)| name.as_str())
+}
+
+fn dependency_table_check(path: &str, table: &toml::Table, failures: &mut Failures) {
+    for (name, dependency) in table {
+        if !dependency_is_pinned(dependency) {
+            failures.push("structure", path, format!("pins {name} without an exact =<major>.<minor>.<patch> version"));
         }
     }
-    failures.into_result()
 }
 
-// -------------------------------------------------------------------------------------------------------------- main
-
-/// `commands` prints the name of every command, one a line.
-fn commands_run(arguments: &[String]) -> Result<(), Failures> {
-    if let Some(argument) = arguments.first() {
-        return Err(Failures::one("xtask", "commands", format!("unknown argument {argument}")));
+/// Whether a dependency names an exact version, or leaves it to the workspace or to a path.
+fn dependency_is_pinned(dependency: &toml::Value) -> bool {
+    match dependency {
+        toml::Value::String(version) => version_is_exact(version),
+        toml::Value::Table(fields) => match fields.get("version").and_then(toml::Value::as_str) {
+            Some(version) => version_is_exact(version),
+            None => {
+                let is_inherited = fields.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+                is_inherited || fields.contains_key("path")
+            }
+        },
+        _ => false,
     }
-    for command in COMMANDS {
-        trace::line_print(command.name);
-    }
-    Ok(())
 }
 
-fn usage() -> String {
-    let names: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-    format!("usage: cargo xtask {}", names.join("|"))
-}
-
-fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let Some((name, rest)) = arguments.split_first() else {
-        return failures_report(Failures::one("xtask", "arguments", usage()));
-    };
-    let Some(command) = COMMANDS.iter().find(|command| command.name == name) else {
-        return failures_report(Failures::one("xtask", name, format!("is no command, {}", usage())));
-    };
-    (command.run)(rest).unwrap_or_else(failures_report)
-}
-
-fn failures_report(failures: Failures) -> ExitCode {
-    let text: String = failures.lines.iter().map(|line| format!("{line}\n")).collect();
-    // A closed stdout leaves only the exit code to report with.
-    let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), text.as_bytes());
-    ExitCode::FAILURE
+/// `=<major>.<minor>.<patch>`, a pre-release or build suffix allowed.
+fn version_is_exact(version: &str) -> bool {
+    let Some(version) = version.strip_prefix('=') else { return false };
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<&str> = core.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 #[cfg(test)]
