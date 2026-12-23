@@ -3,6 +3,7 @@
 use std::panic::catch_unwind;
 use std::path::Path;
 
+use super::oracle::platform_with_std;
 use fuzz::fuzz::{MutationRun, mutation_run};
 use fuzz::model::first_light_case;
 use fuzz::targets::Plant;
@@ -801,19 +802,21 @@ const PLACE_SOURCES: &[&str] = &[
      line.next.left = copy.first.left;\n    let inner := &mut line.first;\n    *inner = P.{ left = 3, none = .{}, right = 4 };\n    \
      let mut v: U = .line(copy);\n    v = .one(inner.left);\n    v = .empty(.{});\n    v = .none;\n    return line.first.left;\n};\n",
     "scope main;\nconst meta := scope \"std/meta\";\nconst LIMIT: u32 = 3;\nconst P := struct { left: u32; right: u8; };\n\
-     const f := fn(p: *P, w: *mut P) -> u32 {\n    let limit := &LIMIT;\n    let both: **P = &p;\n    let held: *P = *both;\n    \
-     meta.element(w, 1).left = held.left + limit;\n    let read: u32 = *&LIMIT;\n    let right := &mut meta.element(w, 0).right;\n    \
-     *right = 5;\n    let whole: P = meta.element(p, 0);\n    return whole.left + *limit;\n};\n",
-    // Operators without an operand, one mistake a program, so none hides behind another's diagnostic.
+     const f := fn(p: *P, w: *mut P) -> u32 {\n    let bound := &LIMIT;\n    let both: **P = &p;\n    let held: *P = *both;\n    \
+     meta.element(w, 1).left = held.left + bound;\n    let read: u32 = *&LIMIT;\n    let right := &mut meta.element(w, 0).right;\n    \
+     *right = 5;\n    let whole: P = meta.element(p, 0);\n    return whole.left + *bound;\n};\n",
+    // Places reached through a call that never returns, with values the place would have typed.
+    "scope main;\nconst meta := scope \"std/meta\";\nconst P := struct { x: u32; };\n@c_import const stop: fn() -> noreturn;\n\
+     const f := fn() {\n    *stop() = 1;\n};\nconst g := fn() {\n    stop().x = 2;\n};\nconst h := fn() {\n    \
+     meta.element(stop(), 1).x = 3;\n};\nconst i := fn() {\n    stop() = P.{ x = 4 };\n};\n",
+];
+/// Operators without an operand, one mistake a program, so none hides behind another's diagnostic.
+const PLACE_ERROR_SOURCES: &[&str] = &[
     "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a + &;\n};\n",
     "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a;\n    b = *;\n};\n",
     "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a;\n    b = a +;\n};\n",
     "scope main;\nconst f := fn(a: u32) {\n    = a;\n};\n",
     "scope main;\nconst P := struct { x: u32; };\nconst f := fn() {\n    let p: P = .{ x = & };\n};\n",
-    // Places reached through a call that never returns, with values the place would have typed.
-    "scope main;\nconst meta := scope \"std/meta\";\nconst P := struct { x: u32; };\n@c_import const stop: fn() -> noreturn;\n\
-     const f := fn() {\n    *stop() = 1;\n};\nconst g := fn() {\n    stop().x = 2;\n};\nconst h := fn() {\n    \
-     meta.element(stop(), 1).x = 3;\n};\nconst i := fn() {\n    stop() = P.{ x = 4 };\n};\n",
 ];
 const CHECK_MUTATIONS: u64 = 2_000;
 
@@ -850,6 +853,17 @@ fn check_mutations(seed: Seed, sources: &[&str]) {
     assert!(found.is_empty(), "the check target panicked: {found:?}");
 }
 
+/// A source in error reaches neither the checker's own checks nor the lowering, and the target says nothing of it.
+#[test]
+fn check_sources_are_programs_that_check() {
+    for source in [CALL_SOURCES, PLACE_SOURCES].concat() {
+        let platform = platform_with_std(Seed(0));
+        let path = "/project/main.nl";
+        platform.files.write(Path::new(path), source.as_bytes()).expect("the simulated file system writes");
+        assert_eq!(cli::run(&["check", path].map(str::to_owned), &platform), 0, "{source}");
+    }
+}
+
 #[test]
 fn check_target_holds_over_mutated_calls_and_body_functions() {
     check_mutations(Seed(0x6361_6c6c), CALL_SOURCES);
@@ -857,7 +871,7 @@ fn check_target_holds_over_mutated_calls_and_body_functions() {
 
 #[test]
 fn check_target_holds_over_mutated_places() {
-    check_mutations(Seed(0x706c_6163), PLACE_SOURCES);
+    check_mutations(Seed(0x706c_6163), &[PLACE_SOURCES, PLACE_ERROR_SOURCES].concat());
 }
 
 #[test]
