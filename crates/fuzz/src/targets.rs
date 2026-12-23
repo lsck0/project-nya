@@ -653,20 +653,6 @@ pub fn check_reach_from(
         assert!(!lowered, "a file that did not parse lowers no function");
         return CheckReach::default();
     }
-    // The two marks decide what a build never asks, so each must say what its query would have given.
-    for placed in database.declarations_placed(file) {
-        let declaration = placed.declaration;
-        let folds_chains = supported_run(|| !database.expression_fold(declaration).chains.is_empty());
-        if let Some(folds_chains) = folds_chains {
-            let name = database.declaration_key(declaration).name;
-            assert_eq!(placed.has_chains, folds_chains, "`{name}` is marked by whether it holds an operator chain");
-        }
-        if placed.is_bodiless
-            && let Some(body) = supported_run(|| database.body_check(declaration))
-        {
-            assert_eq!(*body, CheckedBody::default(), "a function marked as one without a body checks as one");
-        }
-    }
     let declarations = database.declarations(file);
     let mut reported = !loaded.import_diagnostics.is_empty();
     for file in [Some(file), beside].into_iter().flatten() {
@@ -680,6 +666,21 @@ pub fn check_reach_from(
     }
     if !reported {
         database.bodies_clean_assert();
+    }
+    // The two marks decide what a build never asks, so each must say what its query would have given. Asked
+    // after the file's check, which reports a later phase only when it meets the phase itself and not its echo.
+    for placed in database.declarations_placed(file) {
+        let declaration = placed.declaration;
+        let folds_chains = supported_run(|| !database.expression_fold(declaration).chains.is_empty());
+        if let Some(folds_chains) = folds_chains {
+            let name = database.declaration_key(declaration).name;
+            assert_eq!(placed.has_chains, folds_chains, "`{name}` is marked by whether it holds an operator chain");
+        }
+        if placed.is_bodiless
+            && let Some(body) = supported_run(|| database.body_check(declaration))
+        {
+            assert_eq!(*body, CheckedBody::default(), "a function marked as one without a body checks as one");
+        }
     }
     // What uses a function, a type or an import in error has no input, so where one stands, none is due; a type's own
     // check says whether it has a layout, R-198, R-330.
@@ -707,10 +708,12 @@ pub fn check_reach_from(
             let signature = database.declaration_signature(declaration);
             let is_defined =
                 signature.function().is_some_and(|function| function.implementation == Implementation::Body);
-            // Nothing names a function within a `const _`, and a body in error says what of its constants is.
+            // Nothing names a function within a `const _`, and a body in error says what of its constants is. A chain
+            // that does not fold is the file's error and none of the declaration's.
             let is_due = is_defined
                 && signatures_sound
                 && diagnostics.is_empty()
+                && database.expression_fold(declaration).diagnostics.is_empty()
                 && !waits
                 && declaration.owner(database).is_none()
                 && database.declaration_key(declaration).name != "_";

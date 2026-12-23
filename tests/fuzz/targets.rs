@@ -375,7 +375,8 @@ const CHECK_INPUTS: &[&[u8]] = &[
     // The table of precedence groups waits for a later phase, though no declaration here holds an operator chain.
     b"scope main;\nconst meta := scope \"std/meta\";\nconst GROUPS := meta.precedence_groups(.{ .bridge = .{ lower_than = .{ .bit_and }, higher_than = .{ .add } } });\n",
     b"scope main;\nconst .{ meta } := scope \"std/meta\";\nconst GROUPS := meta.precedence_groups(.{});\n",
-    // An operator chain in every place of a declaration that holds one, and a body's own function with one.
+    // A chain that does not fold, and one in every place of a declaration that holds one, a body's function among them.
+    b"scope main;\nconst f := fn(a: u32) -> u32 { return a*&a; };\n",
     b"scope main;\nconst f := fn(a: u32 = 1 + 2) -> u32 { return a; };\n",
     b"scope main;\nconst f := fn(a: u32)\nrequires a > 0\n{\n};\n",
     b"scope main;\nconst h: fn(a: u32 = 1 + 2) -> u32;\n",
