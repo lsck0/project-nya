@@ -36,7 +36,7 @@ use nya_native::{
     OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
 
-use crate::c_import::{CSignatureTable, ModuleSignatures};
+use crate::c_import::{CSignatureTable, ModuleSignatures, c_abi_error};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
     Class, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
@@ -421,7 +421,7 @@ fn modules_classify(
     let mut classified = Vec::with_capacity(modules.len());
     for module in modules {
         classified.push(module.and_then(|verified| {
-            let c_signatures = answers.next().unwrap_or_else(|| Ok(CSignatureTable::default()));
+            let c_signatures = answers.next().unwrap_or_else(|| Err(c_abi_error("a module left unclassified")));
             let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
             Ok(ClassifiedModule { verified, c_signatures })
         }));

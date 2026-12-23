@@ -150,7 +150,7 @@ impl CSignatureTable {
     }
 }
 
-fn c_abi_error(reason: &str) -> NativeError {
+pub(crate) fn c_abi_error(reason: &str) -> NativeError {
     NativeError { message: reason.to_owned() }
 }
 

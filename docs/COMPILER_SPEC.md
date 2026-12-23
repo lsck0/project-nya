@@ -704,7 +704,8 @@ and the alignment a field was given by itself. An array is a layout of one field
 calls, R-058, carries the C symbol it is called by. `f16` is only moved and converted, R-199: no arithmetic and no
 compare takes it. A row over vectors traps when any lane does, before any lane's result is used. A compare's predicate
 is part of the opcode, and a conversion's source type, signedness included, is its operand's machine class, since two
-operand words leave no room for either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s `InstanceId` hashes as its stable symbol plus
+operand words leave no room for either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s
+`InstanceId` hashes as its stable symbol plus
 canonical arguments and a layout as its canonical type key, the keys of Interned ids and arenas, so one function's IR
 hashes equal in every process. Interned ids are first come, first served, so a hash over them would miss the disk cache
 across processes and could let two different IRs hash equal and serve wrong code. A test builds one program in two
