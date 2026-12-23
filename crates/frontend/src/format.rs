@@ -1,19 +1,33 @@
-//! `nya format`, R-004: the lossless reprint of a tree, and the one fixed style. Formatting changes only the space
-//! between tokens, the trailing commas of lists and the spelling of numbers: four spaces per level, a list on one line
-//! when it fits in 120 columns and else one item per line with a trailing comma, a pipeline broken before each `|>`
-//! once it does not fit, every infix operator spaced on both sides, R-257, a function's `requires` and `limit` on
-//! their own lines between the signature and the body, every other clause after what it constrains, hex digits
-//! uppercase and base prefixes and exponents lowercase, R-262. Every other line break, the blank lines and the
-//! comments stay as written, so formatting is idempotent. A statement holding a syntax error is kept as written and
-//! the rest of its file formatted around it, so no file is refused for its errors; only an output that would not parse
-//! back to the same tree, tokens, comments and diagnostics is, a formatter fault.
+//! `nya format`, R-004: the syntax tree back to text, in the one fixed style.
+//!
+//! `format` parses a file and formats its tree; `tree_format` formats a parsed one, by the steps of `tree_layout`:
+//!
+//! 1. `Layout::brackets_pair` finds each bracket's partner.
+//! 2. `Layout::spacings_from_kinds` gives each token the space its kind asks for, `spacings_from_tree` what its place
+//!    in the tree asks for; the second also collects the lists and pipelines that may break over lines.
+//! 3. `Layout::broken_statements_keep` marks the statements that hold a syntax error, which stay as written.
+//! 4. `Layout::breakables_order` sorts the lists and pipelines by where they start.
+//! 5. `Layout::tokens_write` writes the tokens in one pass, each after its separator, and decides at the start of a
+//!    list or pipeline whether it fits on its line.
+//! 6. `parse` reads the output again, and `trees_differ` refuses it when it is not the same program.
+//!
+//! Formatting changes only the space between tokens, the trailing commas of lists and the spelling of numbers:
+//!
+//! - four spaces per level;
+//! - a list on one line when it fits in 120 columns, else one item per line with a trailing comma;
+//! - a pipeline broken before each `|>` once it does not fit;
+//! - every infix operator spaced on both sides, R-257;
+//! - a function's `requires` and `limit` on lines of their own, every other clause after what it constrains;
+//! - hex digits uppercase, base prefixes and exponents lowercase, R-262.
+//!
+//! Every other line break, the blank lines and the comments stay as written, so formatting twice changes nothing.
 
 use std::fmt;
 use std::ops::Range;
 
 use harness::log::Level;
 
-use crate::diagnostic::{Code, FileId};
+use crate::diagnostic::{Code, Diagnostic, FileId};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, number_fault, parse};
 
 /// The column budget of a line, R-004.
@@ -98,84 +112,125 @@ pub fn tree_format(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u
     formatted
 }
 
+/// The steps behind `tree_format`, without its probe.
 fn tree_layout(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u8>, Refusal> {
-    let output = Layout::new(tree, source).run();
-    let again = parse(&output, FileId(0), stem);
-    if let Some(problem) = trees_differ(tree, source, &again, &output) {
+    let mut layout = Layout::new(tree, source);
+    layout.brackets_pair();
+    layout.spacings_from_kinds();
+    layout.spacings_from_tree();
+    layout.broken_statements_keep();
+    layout.breakables_order();
+    let output = layout.tokens_write();
+    let output_tree = parse(&output, FileId(0), stem);
+    if let Some(problem) = trees_differ(tree, source, &output_tree, &output) {
         return Err(Refusal::Unstable(problem));
     }
     Ok(output)
 }
 
-/// What differs between a tree and the tree of its formatted output: the diagnostics' codes, the nodes, whose kinds,
-/// data words and `extra` hold no token position and so are equal exactly when the structure is, an operator's fixity
-/// among them, a significant token other than a comma, a number by its canonical spelling, or a comment.
-fn trees_differ(tree: &SyntaxTree, source: &[u8], again: &SyntaxTree, output: &[u8]) -> Option<String> {
-    let codes = |tree: &SyntaxTree| tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect::<Vec<Code>>();
-    if codes(tree) != codes(again) {
-        return Some(format!("the diagnostics change from {:?} to {:?}", codes(tree), codes(again)));
+/// A tree and the text it was parsed from.
+#[derive(Clone, Copy)]
+struct ParsedText<'text> {
+    tree: &'text SyntaxTree,
+    text: &'text [u8],
+}
+
+/// What differs between a tree and the tree of its formatted output: the diagnostics' codes, the nodes, a significant
+/// token other than a comma, a number by its canonical spelling, or a comment.
+fn trees_differ(tree: &SyntaxTree, source: &[u8], output_tree: &SyntaxTree, output: &[u8]) -> Option<String> {
+    let before = ParsedText { tree, text: source };
+    let after = ParsedText { tree: output_tree, text: output };
+    let codes_before = diagnostic_codes(before.tree);
+    let codes_after = diagnostic_codes(after.tree);
+    if codes_before != codes_after {
+        return Some(format!("the diagnostics change from {codes_before:?} to {codes_after:?}"));
     }
-    if tree.kinds != again.kinds || tree.data != again.data || tree.extra != again.extra {
-        let at = (0..tree.count().min(again.count())).map(NodeIndex).find(|&node| {
-            tree.kind(node) != again.kind(node)
-                || tree.data(node) != again.data(node)
-                || tree.slots(node).ne(again.slots(node))
-        });
-        return Some(format!(
-            "the nodes differ from node {}",
-            at.map_or(tree.count().min(again.count()), |node| node.0)
-        ));
+    if let Some(difference) = node_difference(before.tree, after.tree) {
+        return Some(difference);
     }
-    let mut after = tokens_compared(again);
-    for before in tokens_compared(tree) {
-        let Some(after) = after.next() else {
+    if let Some(difference) = token_difference(before, after) {
+        return Some(difference);
+    }
+    let comments_equal = comments_trimmed(before).eq(comments_trimmed(after));
+    (!comments_equal).then(|| "the comments differ".to_owned())
+}
+
+fn diagnostic_codes(tree: &SyntaxTree) -> Vec<Code> {
+    tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect()
+}
+
+/// The first node that differs. Kinds, data words and `extra` hold no token position, so they are equal exactly when
+/// the structure is, an operator's fixity among it.
+fn node_difference(before: &SyntaxTree, after: &SyntaxTree) -> Option<String> {
+    if before.kinds == after.kinds && before.data == after.data && before.extra == after.extra {
+        return None;
+    }
+    let shared_count = before.count().min(after.count());
+    let differs = |node: &NodeIndex| {
+        before.kind(*node) != after.kind(*node)
+            || before.data(*node) != after.data(*node)
+            || before.slots(*node).ne(after.slots(*node))
+    };
+    let first = (0..shared_count).map(NodeIndex).find(differs).map_or(shared_count, |node| node.0);
+    Some(format!("the nodes differ from node {first}"))
+}
+
+fn token_difference(before: ParsedText<'_>, after: ParsedText<'_>) -> Option<String> {
+    let mut tokens_after = tokens_compared(after.tree);
+    for token_before in tokens_compared(before.tree) {
+        let Some(token_after) = tokens_after.next() else {
             return Some("the output lacks tokens".to_owned());
         };
-        let (before_text, after_text) = (tree.tokens.text(before, source), again.tokens.text(after, output));
-        let same = match tree.tokens.kind(before) {
-            TokenKind::Number => number_canonical(before_text).eq(number_canonical(after_text)),
-            _ => before_text == after_text,
+        let kind = before.tree.tokens.kind(token_before);
+        let text_before = before.tree.tokens.text(token_before, before.text);
+        let text_after = after.tree.tokens.text(token_after, after.text);
+        let same_text = match kind {
+            TokenKind::Number => number_canonical(text_before).eq(number_canonical(text_after)),
+            _ => text_before == text_after,
         };
-        if !same || tree.tokens.kind(before) != again.tokens.kind(after) {
-            return Some(format!("token {} changes its text", before.0));
+        if !same_text || kind != after.tree.tokens.kind(token_after) {
+            return Some(format!("token {} changes its text", token_before.0));
         }
     }
-    if after.next().is_some() {
-        return Some("the output has tokens the source lacks".to_owned());
-    }
-    if !comments_trimmed(tree, source).eq(comments_trimmed(again, output)) {
-        return Some("the comments differ".to_owned());
-    }
-    None
+    let has_more = tokens_after.next().is_some();
+    has_more.then(|| "the output has tokens the source lacks".to_owned())
 }
 
 /// The file's comments in order, each without the spaces at its end.
-fn comments_trimmed<'tree>(tree: &'tree SyntaxTree, source: &'tree [u8]) -> impl Iterator<Item = &'tree [u8]> + 'tree {
-    (0..tree.tokens.count())
+fn comments_trimmed(file: ParsedText<'_>) -> impl Iterator<Item = &[u8]> {
+    let tokens = &file.tree.tokens;
+    (0..tokens.count())
         .map(TokenIndex)
-        .filter(|&index| is_comment(tree.tokens.kind(index)))
-        .map(|index| comment_trimmed(tree.tokens.text(index, source)))
+        .filter(|&token| is_comment(tokens.kind(token)))
+        .map(move |token| comment_trimmed(tokens.text(token, file.text)))
 }
 
 /// The significant tokens formatting keeps, every one but the commas, whose trailing ones it may drop or add.
 fn tokens_compared(tree: &SyntaxTree) -> impl Iterator<Item = TokenIndex> + '_ {
     (0..tree.tokens.count())
         .map(TokenIndex)
-        .filter(|&index| !tree.tokens.kind(index).is_trivia() && tree.tokens.kind(index) != TokenKind::Comma)
+        .filter(|&token| !tree.tokens.kind(token).is_trivia() && tree.tokens.kind(token) != TokenKind::Comma)
 }
 
 /// A number literal's spelling as `nya format` writes it, R-262: hex digits uppercase, the base prefix and the
 /// exponent letter lowercase, every other byte as written. A token that is no literal of R-262's forms stays as
 /// written, since the parser reports it.
 pub fn number_canonical(text: &[u8]) -> impl Iterator<Item = u8> + '_ {
-    let valid = number_fault(text).is_none();
-    let hexadecimal = valid && matches!(text.get(1), Some(b'x' | b'X'));
-    let exponent = text.iter().position(|&byte| matches!(byte, b'p' | b'P')).filter(|_| hexadecimal);
-    let digits_end = exponent.unwrap_or(text.len());
-    text.iter().enumerate().map(move |(index, &byte)| match () {
-        _ if !valid => byte,
-        _ if hexadecimal && (2..digits_end).contains(&index) => byte.to_ascii_uppercase(),
-        _ => byte.to_ascii_lowercase(),
+    let is_literal = number_fault(text).is_none();
+    let is_hexadecimal = is_literal && matches!(text.get(1), Some(b'x' | b'X'));
+    let exponent = text.iter().position(|&byte| matches!(byte, b'p' | b'P'));
+    let digits = match exponent {
+        Some(exponent) if is_hexadecimal => 2..exponent,
+        _ => 2..text.len(),
+    };
+    text.iter().enumerate().map(move |(position, &byte)| {
+        if !is_literal {
+            byte
+        } else if is_hexadecimal && digits.contains(&position) {
+            byte.to_ascii_uppercase()
+        } else {
+            byte.to_ascii_lowercase()
+        }
     })
 }
 
@@ -229,10 +284,23 @@ enum Glue {
     Space,
 }
 
-/// Where a separator sits in the construct that owns it.
+/// What a token asks of the space on both its sides.
+#[derive(Clone, Copy)]
+struct Sides {
+    left: Glue,
+    right: Glue,
+}
+
+impl Sides {
+    const NEUTRAL: Self = Self { left: Glue::Neutral, right: Glue::Neutral };
+    const SPACED: Self = Self { left: Glue::Space, right: Glue::Space };
+    const TOUCHING: Self = Self { left: Glue::Touch, right: Glue::Touch };
+}
+
+/// Where a separator sits in the breakable that owns it.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[repr(u8)]
-enum Place {
+enum BreakPlace {
     #[default]
     None,
     AfterOpen,
@@ -243,11 +311,11 @@ enum Place {
 }
 
 /// The token starts a statement, member, case, list item or annotation, so a line it starts is not a continuation.
-const UNIT: u8 = 1;
+const STARTS_ITEM: u8 = 1;
 /// A function's `requires`, `limit` or the body after them: on a line of its own at the statement's level.
 const CLAUSE: u8 = 2;
 /// A `requires` outside a function: after what it constrains, on its line.
-const JOIN: u8 = 4;
+const JOINS_LINE: u8 = 4;
 /// Inside an operator's name: the space before it as written.
 const VERBATIM: u8 = 8;
 /// A list's trailing comma, dropped on one line and kept when broken.
@@ -260,40 +328,40 @@ const AS_WRITTEN: u8 = 64;
 /// source has no line break there.
 const AS_WRITTEN_EDGE: u8 = 128;
 
-/// What the layout knows of one token: its glue on each side, its flags, and the construct owning the separator
+/// What the layout knows of one token: its glue on each side, its flags, and the breakable owning the separator
 /// before it.
 #[derive(Clone, Copy, Default, Debug)]
-struct Role {
+struct TokenSpacing {
     left: Glue,
     right: Glue,
     flags: u8,
-    place: Place,
+    place: BreakPlace,
     owner: u32,
 }
 
-const _: () = assert!(size_of::<Role>() == 8);
-const _: () = assert!(size_of::<Construct>() == 20);
+const _: () = assert!(size_of::<TokenSpacing>() == 8);
+const _: () = assert!(size_of::<Breakable>() == 20);
 const _: () = assert!(size_of::<Bracket>() == 16);
-const _: () = assert!(size_of::<Mode>() == 1);
+const _: () = assert!(size_of::<LineBreaks>() == 1);
 
 const NO_OWNER: u32 = u32::MAX;
 
 /// A list or a pipeline, whose line breaks the layout decides.
 #[derive(Clone, Copy, Debug)]
-struct Construct {
+struct Breakable {
     start: u32,
     end: u32,
     /// The first and last token of the last item, a list's.
     last_item_start: u32,
     last_item_end: u32,
-    pipeline: bool,
+    is_pipeline: bool,
     /// The source has the comma after the last item, or the list takes none that its layout would add.
     trailing_comma: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
-enum Mode {
+enum LineBreaks {
     Undecided,
     Flat,
     Broken,
@@ -307,64 +375,67 @@ enum Separator {
     Newline(usize),
 }
 
+/// What stands between two significant tokens in the source.
+struct GapTrivia {
+    newlines: usize,
+    has_comment: bool,
+}
+
 /// An open bracket during the layout: its closer, the level of the line it opened on, and whether its content
 /// started on a line of its own, which makes it a frame its lines indent under.
 struct Bracket {
     closer: u32,
     line_level: usize,
-    frame: bool,
+    is_frame: bool,
     content_started: bool,
 }
 
 struct Layout<'tree> {
     tree: &'tree SyntaxTree,
     source: &'tree [u8],
-    roles: Vec<Role>,
+    spacings: Vec<TokenSpacing>,
     /// The matching bracket of each bracket token.
     partners: Vec<u32>,
-    constructs: Vec<Construct>,
-    modes: Vec<Mode>,
-    /// Construct indices by start token, outer first.
-    order: Vec<u32>,
-    next_construct: usize,
+    breakables: Vec<Breakable>,
+    modes: Vec<LineBreaks>,
+    /// Breakable indices by start token, outer first, and how many of them are decided.
+    breakables_by_start: Vec<u32>,
+    breakables_decided: usize,
     output: Vec<u8>,
     /// The output's length after the blank lines the file starts with, which the content follows.
     content_start: usize,
     column: usize,
     line_level: usize,
     brackets: Vec<Bracket>,
-    /// The broken lists open now, for the trailing comma their last item gets.
-    lists: Vec<u32>,
+    /// The lists open now, for the trailing comma the last item of a broken one gets.
+    open_lists: Vec<u32>,
 }
 
 impl<'tree> Layout<'tree> {
     fn new(tree: &'tree SyntaxTree, source: &'tree [u8]) -> Self {
         let count = tree.tokens.count() as usize;
-        let mut layout = Self {
+        Self {
             tree,
             source,
-            roles: vec![Role { owner: NO_OWNER, ..Role::default() }; count],
+            spacings: vec![TokenSpacing { owner: NO_OWNER, ..TokenSpacing::default() }; count],
             partners: vec![u32::MAX; count],
-            constructs: Vec::new(),
+            breakables: Vec::new(),
             modes: Vec::new(),
-            order: Vec::new(),
-            next_construct: 0,
+            breakables_by_start: Vec::new(),
+            breakables_decided: 0,
             output: Vec::with_capacity(source.len() + source.len() / 8),
             column: 0,
             line_level: 0,
             brackets: Vec::new(),
-            lists: Vec::new(),
+            open_lists: Vec::new(),
             content_start: 0,
-        };
-        layout.partners_find();
-        layout.roles_default();
-        layout.roles_from_tree();
-        layout.as_written_mark();
-        layout.modes = vec![Mode::Undecided; layout.constructs.len()];
-        let mut order: Vec<u32> = (0..layout.constructs.len() as u32).collect();
-        order.sort_by_key(|&index| layout.constructs[index as usize].start);
-        layout.order = order;
-        layout
+        }
+    }
+
+    fn breakables_order(&mut self) {
+        self.modes = vec![LineBreaks::Undecided; self.breakables.len()];
+        self.breakables_by_start = (0..self.breakables.len() as u32).collect();
+        self.breakables_by_start.sort_by_key(|&index| self.breakables[index as usize].start);
     }
 
     fn kind(&self, token: u32) -> TokenKind {
@@ -375,474 +446,510 @@ impl<'tree> Layout<'tree> {
         self.tree.tokens.text(TokenIndex(token), self.source)
     }
 
-    fn partners_find(&mut self) {
-        let mut open: Vec<u32> = Vec::new();
+    fn brackets_pair(&mut self) {
+        let mut open_brackets: Vec<u32> = Vec::new();
         for token in 0..self.tree.tokens.count() {
-            match self.kind(token) {
-                TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen => open.push(token),
-                TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => {
-                    if let Some(opener) = open.pop() {
-                        self.partners[opener as usize] = token;
-                        self.partners[token as usize] = opener;
-                    }
-                }
-                _ => {}
+            let kind = self.kind(token);
+            if is_opener(kind) {
+                open_brackets.push(token);
+            } else if is_closer(kind)
+                && let Some(opener) = open_brackets.pop()
+            {
+                self.partners[opener as usize] = token;
+                self.partners[token as usize] = opener;
             }
         }
     }
 
     /// Glue by token kind alone, before the tree refines it.
-    fn roles_default(&mut self) {
+    fn spacings_from_kinds(&mut self) {
         for token in 0..self.tree.tokens.count() {
-            let (left, right) = match self.kind(token) {
-                TokenKind::ParenOpen | TokenKind::BracketOpen => (Glue::Neutral, Glue::Touch),
-                TokenKind::ParenClose | TokenKind::BracketClose => (Glue::Touch, Glue::Neutral),
-                TokenKind::BraceOpen => (Glue::Space, Glue::Space),
-                TokenKind::BraceClose => (Glue::Space, Glue::Neutral),
-                TokenKind::Comma | TokenKind::Semicolon | TokenKind::Colon => (Glue::Touch, Glue::Space),
-                TokenKind::ColonEqual | TokenKind::Symbol => (Glue::Space, Glue::Space),
-                TokenKind::Dot | TokenKind::At | TokenKind::Hash | TokenKind::Dollar => (Glue::Neutral, Glue::Touch),
-                _ => (Glue::Neutral, Glue::Neutral),
+            let sides = match self.kind(token) {
+                TokenKind::ParenOpen | TokenKind::BracketOpen => Sides { left: Glue::Neutral, right: Glue::Touch },
+                TokenKind::ParenClose | TokenKind::BracketClose => Sides { left: Glue::Touch, right: Glue::Neutral },
+                TokenKind::BraceOpen => Sides::SPACED,
+                TokenKind::BraceClose => Sides { left: Glue::Space, right: Glue::Neutral },
+                TokenKind::Comma | TokenKind::Semicolon | TokenKind::Colon => {
+                    Sides { left: Glue::Touch, right: Glue::Space }
+                }
+                TokenKind::ColonEqual | TokenKind::Symbol => Sides::SPACED,
+                TokenKind::Dot | TokenKind::At | TokenKind::Hash | TokenKind::Dollar => {
+                    Sides { left: Glue::Neutral, right: Glue::Touch }
+                }
+                _ => Sides::NEUTRAL,
             };
-            let role = &mut self.roles[token as usize];
-            role.left = left;
-            role.right = right;
+            self.sides_set(token, sides);
         }
     }
 
-    fn role(&mut self, token: u32) -> &mut Role {
-        let last = self.roles.len() - 1;
-        &mut self.roles[(token as usize).min(last)]
+    fn spacing_mut(&mut self, token: u32) -> &mut TokenSpacing {
+        let last = self.spacings.len() - 1;
+        &mut self.spacings[(token as usize).min(last)]
     }
 
-    fn first(&self, node: NodeIndex) -> u32 {
+    fn sides_set(&mut self, token: u32, sides: Sides) {
+        let spacing = self.spacing_mut(token);
+        spacing.left = sides.left;
+        spacing.right = sides.right;
+    }
+
+    fn flag_set(&mut self, token: u32, flag: u8) {
+        self.spacing_mut(token).flags |= flag;
+    }
+
+    /// Whether the token has one of `flags`.
+    fn is_flagged(&self, token: u32, flags: u8) -> bool {
+        self.spacings[token as usize].flags & flags != 0
+    }
+
+    fn first_token(&self, node: NodeIndex) -> u32 {
         self.tree.main_token(node).0
     }
 
-    fn last(&self, node: NodeIndex) -> u32 {
+    fn last_token(&self, node: NodeIndex) -> u32 {
         self.tree.last_token(node).0
     }
 
     /// The first significant token after `token`.
-    fn after(&self, token: u32) -> u32 {
+    fn token_after(&self, token: u32) -> u32 {
         self.tree.tokens.significant(TokenIndex(token + 1)).0
     }
 
     /// The last significant token before `token`.
-    fn before(&self, token: u32) -> u32 {
+    fn token_before(&self, token: u32) -> u32 {
         (0..token).rev().find(|&index| !self.kind(index).is_trivia()).unwrap_or(0)
     }
 
-    fn label_touch(&mut self, label: Option<NodeIndex>) {
-        if let Some(label) = label {
-            let colon = self.before(self.first(label));
-            self.role(colon).left = Glue::Touch;
-            self.role(colon).right = Glue::Touch;
-        }
-    }
+    // Roles from the tree.
 
-    /// The opener of a list that must touch what stands before it.
-    fn opener_touch(&mut self, list: Option<NodeIndex>) {
-        if let Some(list) = list {
-            let opener = self.first(list);
-            self.role(opener).left = Glue::Touch;
-        }
-    }
-
-    fn roles_from_tree(&mut self) {
+    fn spacings_from_tree(&mut self) {
         let tree = self.tree;
-        let mut stack = vec![SyntaxTree::ROOT];
-        let mut results = Vec::new();
-        while let Some(node) = stack.pop() {
-            let start = stack.len();
-            stack.extend(tree.children(node));
-            stack[start..].reverse();
-            self.node_roles(node);
+        let mut nodes_left = vec![SyntaxTree::ROOT];
+        let mut result_types = Vec::new();
+        while let Some(node) = nodes_left.pop() {
+            let children_start = nodes_left.len();
+            nodes_left.extend(tree.children(node));
+            nodes_left[children_start..].reverse();
+            self.node_spacings_set(node);
             if tree.kind(node) == NodeKind::Function
-                && let (Some(parameters), Some(result)) = (tree.slot(node, 1), tree.slot(node, 2))
+                && let (Some(parameters), Some(result_type)) = (tree.slot(node, 1), tree.slot(node, 2))
                 && tree.children(parameters).next().is_some()
             {
-                results.push(result);
+                result_types.push(result_type);
             }
         }
         // A signature that does not fit breaks at its parameters, so no line ends within its result, `-> f64[N]`.
-        for result in results {
-            for token in self.first(result)..=self.last(result) {
-                self.role(token).flags &= !LIST_OPENER;
+        for result_type in result_types {
+            for token in self.first_token(result_type)..=self.last_token(result_type) {
+                self.spacing_mut(token).flags &= !LIST_OPENER;
             }
         }
     }
 
-    /// Marks each statement holding a syntax error, a child of the file, a block or a struct's members, so it is kept
-    /// as written and its file formatted around it: the innermost one holding an `Error` node, and the innermost ones
-    /// on either side of each diagnostic's position. The scope line's own diagnostics, N0001 and N0006, and a
-    /// malformed number's, N0010, leave the structure whole and mark nothing.
-    fn as_written_mark(&mut self) {
+    fn node_spacings_set(&mut self, node: NodeIndex) {
         let tree = self.tree;
-        let structural = |diagnostic: &&crate::diagnostic::Diagnostic| {
-            !matches!(diagnostic.code, Code::MissingScopeLine | Code::DocCommentAboveScopeLine | Code::LiteralInvalid)
-        };
-        let has_errors = tree.kinds.contains(&NodeKind::Error);
-        if !has_errors && !tree.diagnostics.iter().any(|diagnostic| structural(&diagnostic)) {
-            return;
-        }
-        let count = tree.tokens.count() as usize;
-        let mut statement_of = vec![NO_OWNER; count];
-        // Children are stored before their parents, so the root and then descending indices visit every statement
-        // list before the lists inside it, and the innermost statement holding a token is the last to claim it.
-        for node in std::iter::once(SyntaxTree::ROOT).chain((1..tree.count()).rev().map(NodeIndex)) {
-            if matches!(tree.kind(node), NodeKind::File | NodeKind::Block | NodeKind::Members) {
-                for child in tree.children(node) {
-                    let (first, last) = (self.first(child) as usize, self.last(child) as usize);
-                    statement_of[first..=last.min(count - 1)].fill(child.0);
-                }
-            }
-        }
-        let mut marked: Vec<u32> = (0..tree.count())
-            .map(NodeIndex)
-            .filter(|&node| tree.kind(node) == NodeKind::Error)
-            .map(|node| statement_of[self.first(node) as usize])
-            .collect();
-        for diagnostic in tree.diagnostics.iter().filter(structural) {
-            let Some(label) = diagnostic.labels.iter().find(|label| label.primary) else { continue };
-            let at = tree.tokens.starts.partition_point(|&start| start <= label.span.start).saturating_sub(1);
-            let after = tree.tokens.significant(TokenIndex(at as u32)).0;
-            for token in [self.before(after), after] {
-                marked.push(statement_of[token as usize]);
-            }
-        }
-        marked.sort_unstable();
-        marked.dedup();
-        for statement in marked.into_iter().filter(|&statement| statement != NO_OWNER) {
-            let (first, last) = (self.first(NodeIndex(statement)), self.last(NodeIndex(statement)));
-            for token in first..=last {
-                self.role(token).flags |= AS_WRITTEN;
-            }
-            self.role(first).flags |= AS_WRITTEN_EDGE;
-            let next = self.after(last);
-            if self.kind(next) != TokenKind::Eof {
-                self.role(next).flags |= AS_WRITTEN_EDGE;
-            }
-        }
-    }
-
-    fn node_roles(&mut self, node: NodeIndex) {
-        let tree = self.tree;
-        let kind = tree.kind(node);
-        let first = self.first(node);
-        match kind {
+        match tree.kind(node) {
             NodeKind::File | NodeKind::Block | NodeKind::Members | NodeKind::Annotations => {
-                for child in tree.children(node) {
-                    let token = self.first(child);
-                    self.role(token).flags |= UNIT;
-                }
+                self.items_start_lines(tree.children(node));
             }
-            NodeKind::Switch => {
-                for child in tree.children(node).skip(1) {
-                    let token = self.first(child);
-                    self.role(token).flags |= UNIT;
-                }
-            }
-            NodeKind::Annotated => {
-                if let Some(item) = tree.slot(node, 1) {
-                    let token = self.first(item);
-                    self.role(token).flags |= UNIT;
-                }
-            }
+            // The cases, after the scrutinee.
+            NodeKind::Switch => self.items_start_lines(tree.children(node).skip(1)),
+            NodeKind::Annotated => self.items_start_lines(tree.slot(node, 1)),
             NodeKind::ArgumentList
             | NodeKind::ParameterList
             | NodeKind::CaptureList
             | NodeKind::ItemList
-            | NodeKind::Tuple => self.list_roles(node),
-            NodeKind::Chain => self.pipeline_roles(node),
-            NodeKind::Operator => {
-                let (left, right) = match Fixity::from_word(tree.data(node)[0]) {
-                    Fixity::Infix => (Glue::Space, Glue::Space),
-                    // A word operator stands apart from its operand: in `not!b` the `!` would be infix, R-257.
-                    Fixity::Prefix if self.kind(first) == TokenKind::Not => (Glue::Neutral, Glue::Space),
-                    Fixity::Prefix => (Glue::Neutral, Glue::Touch),
-                    Fixity::Postfix => (Glue::Touch, Glue::Neutral),
-                    Fixity::Nullary => (Glue::Neutral, Glue::Neutral),
-                };
-                let role = self.role(first);
-                role.left = left;
-                role.right = right;
-            }
-            NodeKind::Postfix => {
-                if let Some(operator) = tree.slot(node, 1) {
-                    let token = self.first(operator);
-                    self.role(token).left = Glue::Touch;
-                    self.role(token).right = Glue::Touch;
-                }
-            }
-            NodeKind::Member | NodeKind::MemberOperator | NodeKind::Convert => {
-                if let Some(object) = tree.slot(node, 0) {
-                    let dot = self.after(self.last(object));
-                    self.role(dot).left = Glue::Touch;
-                    let next = self.after(dot);
-                    // `888. 731` touching would lex as the number `888.731`, a number without a `.` taking one, R-262.
-                    let fraction = tree.kind(object) == NodeKind::Number
-                        && !self.text(self.first(object)).contains(&b'.')
-                        && self.text(next).first().is_some_and(u8::is_ascii_digit);
-                    if fraction {
-                        self.role(dot).right = Glue::Neutral;
-                    } else {
-                        self.role(next).left = Glue::Touch;
-                    }
-                }
-            }
-            NodeKind::Literal => {
-                if let Some(object) = tree.slot(node, 0) {
-                    let dot = self.after(self.last(object));
-                    self.role(dot).left = Glue::Touch;
-                }
-            }
+            | NodeKind::Tuple => self.list_spacings_set(node),
+            NodeKind::Chain => self.pipeline_spacings_set(node),
+            NodeKind::Operator => self.operator_spacings_set(node),
+            NodeKind::Postfix => self.postfix_spacings_set(node),
+            NodeKind::Member | NodeKind::MemberOperator | NodeKind::Convert => self.member_spacings_set(node),
+            NodeKind::Literal => self.typed_literal_spacings_set(node),
             NodeKind::EnumLiteral => {
-                let name = self.after(first);
-                self.role(name).left = Glue::Touch;
+                let name = self.token_after(self.first_token(node));
+                self.spacing_mut(name).left = Glue::Touch;
             }
-            NodeKind::Call | NodeKind::Index => self.opener_touch(tree.slot(node, 1)),
-            NodeKind::Defer => self.opener_touch(tree.slot(node, 0)),
-            NodeKind::ScopeImport => self.opener_touch(tree.slot(node, 1)),
-            NodeKind::ScopeLine | NodeKind::Struct | NodeKind::Union | NodeKind::Enum | NodeKind::Distinct => {
-                let parameters = if kind == NodeKind::ScopeLine { 1 } else { 0 };
-                self.opener_touch(tree.slot(node, parameters));
-                if let Some(limit) = tree.children(node).last().filter(|&child| tree.kind(child) == NodeKind::Limit) {
-                    let token = self.first(limit);
-                    self.role(token).flags |= JOIN;
-                }
+            NodeKind::Call | NodeKind::Index | NodeKind::ScopeImport => self.opener_touches_name(tree.slot(node, 1)),
+            NodeKind::Defer => self.opener_touches_name(tree.slot(node, 0)),
+            NodeKind::ScopeLine => self.parameterized_spacings_set(node, tree.slot(node, 1)),
+            NodeKind::Struct | NodeKind::Union | NodeKind::Enum | NodeKind::Distinct => {
+                self.parameterized_spacings_set(node, tree.slot(node, 0));
             }
             NodeKind::Asm => {
-                self.opener_touch(tree.slot(node, 0));
-                self.opener_touch(tree.slot(node, 1));
+                self.opener_touches_name(tree.slot(node, 0));
+                self.opener_touches_name(tree.slot(node, 1));
             }
-            NodeKind::Function => self.function_roles(node),
-            NodeKind::Requires => {
-                self.role(first).flags |= JOIN;
-            }
-            NodeKind::Word | NodeKind::LabeledBlock => self.label_touch(tree.slot(node, 0)),
-            NodeKind::Loop => self.label_touch(tree.slot(node, 0)),
+            NodeKind::Function => self.function_spacings_set(node),
+            NodeKind::Requires => self.flag_set(self.first_token(node), JOINS_LINE),
+            NodeKind::Word | NodeKind::LabeledBlock | NodeKind::Loop => self.label_touches_word(tree.slot(node, 0)),
             NodeKind::OperatorName => {
-                for token in first + 1..=self.last(node) {
-                    self.role(token).flags |= VERBATIM;
+                for token in self.first_token(node) + 1..=self.last_token(node) {
+                    self.flag_set(token, VERBATIM);
                 }
             }
             _ => {}
         }
     }
 
-    fn function_roles(&mut self, node: NodeIndex) {
-        let tree = self.tree;
-        let captures = tree.slot(node, 0);
-        self.opener_touch(captures);
-        if let Some(parameters) = tree.slot(node, 1) {
-            let opener = self.first(parameters);
-            self.role(opener).left = Glue::Touch;
-        }
-        let requires = tree.slot(node, 3);
-        let limit = tree.slot(node, 4);
-        for clause in [requires, limit].into_iter().flatten() {
-            let token = self.first(clause);
-            self.role(token).flags |= CLAUSE;
-        }
-        let body = tree.slot(node, 5).filter(|&body| tree.kind(body) == NodeKind::Block);
-        if let Some(body) = body.filter(|_| requires.is_some() || limit.is_some()) {
-            let token = self.first(body);
-            self.role(token).flags |= CLAUSE;
+    fn items_start_lines(&mut self, nodes: impl IntoIterator<Item = NodeIndex>) {
+        for node in nodes {
+            self.flag_set(self.first_token(node), STARTS_ITEM);
         }
     }
 
-    fn list_roles(&mut self, node: NodeIndex) {
+    /// The opener of a list that must touch what stands before it.
+    fn opener_touches_name(&mut self, list: Option<NodeIndex>) {
+        if let Some(list) = list {
+            self.spacing_mut(self.first_token(list)).left = Glue::Touch;
+        }
+    }
+
+    fn label_touches_word(&mut self, label: Option<NodeIndex>) {
+        if let Some(label) = label {
+            let colon = self.token_before(self.first_token(label));
+            self.sides_set(colon, Sides::TOUCHING);
+        }
+    }
+
+    fn operator_spacings_set(&mut self, operator: NodeIndex) {
+        let token = self.first_token(operator);
+        let sides = match Fixity::from_word(self.tree.data(operator)[0]) {
+            Fixity::Infix => Sides::SPACED,
+            // A word operator stands apart from its operand: in `not!b` the `!` would be infix, R-257.
+            Fixity::Prefix if self.kind(token) == TokenKind::Not => Sides { left: Glue::Neutral, right: Glue::Space },
+            Fixity::Prefix => Sides { left: Glue::Neutral, right: Glue::Touch },
+            Fixity::Postfix => Sides { left: Glue::Touch, right: Glue::Neutral },
+            Fixity::Nullary => Sides::NEUTRAL,
+        };
+        self.sides_set(token, sides);
+    }
+
+    fn postfix_spacings_set(&mut self, postfix: NodeIndex) {
+        if let Some(operator) = self.tree.slot(postfix, 1) {
+            self.sides_set(self.first_token(operator), Sides::TOUCHING);
+        }
+    }
+
+    /// `object.name`, `object.(value)`: the `.` touches both.
+    fn member_spacings_set(&mut self, member: NodeIndex) {
+        let Some(object) = self.tree.slot(member, 0) else { return };
+        let dot = self.token_after(self.last_token(object));
+        let name = self.token_after(dot);
+        self.spacing_mut(dot).left = Glue::Touch;
+        // `888. 731` touching would lex as the number `888.731`, a number without a `.` taking one, R-262.
+        let joins_as_fraction = self.tree.kind(object) == NodeKind::Number
+            && !self.text(self.first_token(object)).contains(&b'.')
+            && self.text(name).first().is_some_and(u8::is_ascii_digit);
+        if joins_as_fraction {
+            self.spacing_mut(dot).right = Glue::Neutral;
+        } else {
+            self.spacing_mut(name).left = Glue::Touch;
+        }
+    }
+
+    /// `Type.{ ... }`: the `.` touches the type.
+    fn typed_literal_spacings_set(&mut self, literal: NodeIndex) {
+        if let Some(literal_type) = self.tree.slot(literal, 0) {
+            let dot = self.token_after(self.last_token(literal_type));
+            self.spacing_mut(dot).left = Glue::Touch;
+        }
+    }
+
+    /// A scope line or a type: its parameters touch its name or keyword, and a `limit` stays on its line.
+    fn parameterized_spacings_set(&mut self, node: NodeIndex, parameters: Option<NodeIndex>) {
         let tree = self.tree;
-        let opener = self.first(node);
-        let closer = self.last(node);
-        let index = self.constructs.len() as u32;
-        let mut count: usize = 0;
+        self.opener_touches_name(parameters);
+        let last_child = tree.children(node).last();
+        if let Some(limit) = last_child.filter(|&child| tree.kind(child) == NodeKind::Limit) {
+            self.flag_set(self.first_token(limit), JOINS_LINE);
+        }
+    }
+
+    fn function_spacings_set(&mut self, function: NodeIndex) {
+        let tree = self.tree;
+        self.opener_touches_name(tree.slot(function, 0));
+        self.opener_touches_name(tree.slot(function, 1));
+        let requires = tree.slot(function, 3);
+        let limit = tree.slot(function, 4);
+        for clause in [requires, limit].into_iter().flatten() {
+            self.flag_set(self.first_token(clause), CLAUSE);
+        }
+        let has_clause = requires.is_some() || limit.is_some();
+        if let Some(body) = tree.slot(function, 5)
+            && has_clause
+            && tree.kind(body) == NodeKind::Block
+        {
+            self.flag_set(self.first_token(body), CLAUSE);
+        }
+    }
+
+    fn list_spacings_set(&mut self, list: NodeIndex) {
+        let tree = self.tree;
+        let opener = self.first_token(list);
+        let closer = self.last_token(list);
+        let owner = self.breakables.len() as u32;
+        let mut item_count: usize = 0;
         let mut last_item = None;
-        for item in tree.children(node) {
-            let token = self.first(item);
-            let role = self.role(token);
-            role.flags |= UNIT;
-            role.owner = index;
-            role.place = if count == 0 { Place::AfterOpen } else { Place::AfterComma };
-            count += 1;
+        for item in tree.children(list) {
+            let spacing = self.spacing_mut(self.first_token(item));
+            spacing.flags |= STARTS_ITEM;
+            spacing.owner = owner;
+            spacing.place = if item_count == 0 { BreakPlace::AfterOpen } else { BreakPlace::AfterComma };
+            item_count += 1;
             last_item = Some(item);
         }
-        let before_close = self.before(closer);
-        let trailing_comma = self.kind(before_close) == TokenKind::Comma && count > 0;
-        let single_tuple = tree.kind(node) == NodeKind::Tuple && count == 1;
-        // An index, stored right after its list, holds one value and no comma, R-270.
-        let parent = NodeIndex(node.0 + 1);
-        let is_index =
-            parent.0 < tree.count() && tree.kind(parent) == NodeKind::Index && tree.slot(parent, 1) == Some(node);
-        let (last_item_start, last_item_end) = match last_item {
-            Some(last) => (self.first(last), self.last(last)),
-            None => (closer, closer),
-        };
-        self.role(opener).flags |= LIST_OPENER;
-        self.constructs.push(Construct {
+        let before_closer = self.token_before(closer);
+        let has_trailing_comma = item_count > 0 && self.kind(before_closer) == TokenKind::Comma;
+        let is_single_tuple = tree.kind(list) == NodeKind::Tuple && item_count == 1;
+        self.breakables.push(Breakable {
             start: opener,
             end: closer,
-            last_item_start,
-            last_item_end,
-            pipeline: false,
-            trailing_comma: trailing_comma || single_tuple || is_index,
+            last_item_start: last_item.map_or(closer, |item| self.first_token(item)),
+            last_item_end: last_item.map_or(closer, |item| self.last_token(item)),
+            is_pipeline: false,
+            trailing_comma: has_trailing_comma || is_single_tuple || self.is_index_list(list),
         });
-        if trailing_comma && !single_tuple {
-            self.role(before_close).flags |= TRAILING_COMMA;
+        self.flag_set(opener, LIST_OPENER);
+        if has_trailing_comma && !is_single_tuple {
+            self.flag_set(before_closer, TRAILING_COMMA);
         }
-        let role = self.role(closer);
-        role.owner = index;
-        role.place = if count == 0 { Place::AfterOpen } else { Place::BeforeClose };
+        let spacing = self.spacing_mut(closer);
+        spacing.owner = owner;
+        spacing.place = if item_count == 0 { BreakPlace::AfterOpen } else { BreakPlace::BeforeClose };
+    }
+
+    /// The list of an index, which is stored right after it: it holds one value and no comma, R-270.
+    fn is_index_list(&self, list: NodeIndex) -> bool {
+        let parent = NodeIndex(list.0 + 1);
+        parent.0 < self.tree.count()
+            && self.tree.kind(parent) == NodeKind::Index
+            && self.tree.slot(parent, 1) == Some(list)
     }
 
     /// A chain holding `|>` breaks before each of them once it does not fit.
-    fn pipeline_roles(&mut self, node: NodeIndex) {
+    fn pipeline_spacings_set(&mut self, chain: NodeIndex) {
         let tree = self.tree;
-        let mut index = None;
-        for child in tree.children(node) {
-            let pipe = self.first(child);
-            let infix =
+        let owner = self.breakables.len() as u32;
+        let mut has_pipe = false;
+        for child in tree.children(chain) {
+            let pipe = self.first_token(child);
+            let is_infix =
                 tree.kind(child) == NodeKind::Operator && Fixity::from_word(tree.data(child)[0]) == Fixity::Infix;
-            if !infix || self.text(pipe) != b"|>" {
+            if !is_infix || self.text(pipe) != b"|>" {
                 continue;
             }
-            let owner = *index.get_or_insert_with(|| {
-                let end = self.last(node);
-                let start = self.first(node);
-                self.constructs.push(Construct {
-                    start,
-                    end,
-                    last_item_start: end,
-                    last_item_end: end,
-                    pipeline: true,
-                    trailing_comma: false,
-                });
-                self.constructs.len() as u32 - 1
+            has_pipe = true;
+            let spacing = self.spacing_mut(pipe);
+            spacing.owner = owner;
+            spacing.place = BreakPlace::BeforePipe;
+            let spacing = self.spacing_mut(self.token_after(pipe));
+            spacing.owner = owner;
+            spacing.place = BreakPlace::AfterPipe;
+        }
+        if has_pipe {
+            let end = self.last_token(chain);
+            self.breakables.push(Breakable {
+                start: self.first_token(chain),
+                end,
+                last_item_start: end,
+                last_item_end: end,
+                is_pipeline: true,
+                trailing_comma: false,
             });
-            let role = self.role(pipe);
-            role.owner = owner;
-            role.place = Place::BeforePipe;
-            let next = self.after(pipe);
-            let role = self.role(next);
-            role.owner = owner;
-            role.place = Place::AfterPipe;
+        }
+    }
+
+    // Statements kept as written.
+
+    /// Marks each statement holding a syntax error, a child of the file, a block or a struct's members, so it is kept
+    /// as written and its file formatted around it: the innermost one holding an `Error` node, and the innermost ones
+    /// on either side of each diagnostic's position.
+    fn broken_statements_keep(&mut self) {
+        let tree = self.tree;
+        if !tree.kinds.contains(&NodeKind::Error) && !tree.diagnostics.iter().any(breaks_structure) {
+            return;
+        }
+        let statement_of_token = self.statement_of_each_token();
+        let mut broken: Vec<u32> = (0..tree.count())
+            .map(NodeIndex)
+            .filter(|&node| tree.kind(node) == NodeKind::Error)
+            .map(|error| statement_of_token[self.first_token(error) as usize])
+            .collect();
+        for diagnostic in tree.diagnostics.iter().filter(|diagnostic| breaks_structure(diagnostic)) {
+            let Some(label) = diagnostic.labels.iter().find(|label| label.primary) else { continue };
+            let reported = tree.tokens.starts.partition_point(|&start| start <= label.span.start).saturating_sub(1);
+            let token = tree.tokens.significant(TokenIndex(reported as u32)).0;
+            broken.push(statement_of_token[self.token_before(token) as usize]);
+            broken.push(statement_of_token[token as usize]);
+        }
+        broken.sort_unstable();
+        broken.dedup();
+        for statement in broken {
+            if statement != NO_OWNER {
+                self.statement_keep_as_written(NodeIndex(statement));
+            }
+        }
+    }
+
+    /// The innermost statement each token stands in, `NO_OWNER` outside any.
+    fn statement_of_each_token(&self) -> Vec<u32> {
+        let tree = self.tree;
+        let count = tree.tokens.count() as usize;
+        let mut statement_of_token = vec![NO_OWNER; count];
+        // Children are stored before their parents, so the root and then descending indices visit every statement
+        // list before the lists inside it, and the innermost statement holding a token is the last to claim it.
+        for node in std::iter::once(SyntaxTree::ROOT).chain((1..tree.count()).rev().map(NodeIndex)) {
+            if !matches!(tree.kind(node), NodeKind::File | NodeKind::Block | NodeKind::Members) {
+                continue;
+            }
+            for statement in tree.children(node) {
+                let first = self.first_token(statement) as usize;
+                let last = (self.last_token(statement) as usize).min(count - 1);
+                statement_of_token[first..=last].fill(statement.0);
+            }
+        }
+        statement_of_token
+    }
+
+    fn statement_keep_as_written(&mut self, statement: NodeIndex) {
+        let first = self.first_token(statement);
+        let last = self.last_token(statement);
+        for token in first..=last {
+            self.flag_set(token, AS_WRITTEN);
+        }
+        self.flag_set(first, AS_WRITTEN_EDGE);
+        let next = self.token_after(last);
+        if self.kind(next) != TokenKind::Eof {
+            self.flag_set(next, AS_WRITTEN_EDGE);
         }
     }
 
     // The separators.
 
-    /// Newlines in the trivia between two tokens, and whether a comment stands there.
-    fn trivia(&self, previous: u32, next: u32) -> (usize, bool) {
-        let mut newlines = 0;
-        let mut comment = false;
+    fn trivia_between(&self, previous: u32, next: u32) -> GapTrivia {
+        let mut trivia = GapTrivia { newlines: 0, has_comment: false };
         for token in previous + 1..next {
-            match self.kind(token) {
-                TokenKind::Whitespace => newlines += self.text(token).iter().filter(|&&byte| byte == b'\n').count(),
-                kind if kind.is_trivia() => comment = true,
-                _ => {}
+            let kind = self.kind(token);
+            if kind == TokenKind::Whitespace {
+                trivia.newlines += newline_count(self.text(token));
+            } else if kind.is_trivia() {
+                trivia.has_comment = true;
             }
         }
-        (newlines, comment)
+        trivia
     }
 
     /// The source between two tokens when it is kept as written: always inside a statement holding a syntax error, and
     /// at such a statement's edges when it holds no line break.
     #[inline]
     fn gap_as_written(&self, previous: u32, next: u32) -> Option<&'tree [u8]> {
-        let flags = self.roles[next as usize].flags;
-        if flags & (AS_WRITTEN | AS_WRITTEN_EDGE) == 0 {
+        if !self.is_flagged(next, AS_WRITTEN | AS_WRITTEN_EDGE) {
             return None;
         }
-        self.gap_as_written_copy(previous, next, flags)
+        self.gap_of_broken_statement(previous, next)
     }
 
     #[cold]
-    fn gap_as_written_copy(&self, previous: u32, next: u32, flags: u8) -> Option<&'tree [u8]> {
-        if self.before(next) != previous {
+    fn gap_of_broken_statement(&self, previous: u32, next: u32) -> Option<&'tree [u8]> {
+        if self.token_before(next) != previous {
             return None;
         }
-        let (end, start) =
-            (self.tree.tokens.range(TokenIndex(previous)).end, self.tree.tokens.range(TokenIndex(next)).start);
-        let gap = self.source.get(end as usize..start as usize)?;
-        let interior = flags & AS_WRITTEN_EDGE == 0;
-        (interior || !gap.contains(&b'\n')).then_some(gap)
+        let gap_start = self.tree.tokens.range(TokenIndex(previous)).end;
+        let gap_end = self.tree.tokens.range(TokenIndex(next)).start;
+        let gap = self.source.get(gap_start as usize..gap_end as usize)?;
+        let is_edge = self.is_flagged(next, AS_WRITTEN_EDGE);
+        if is_edge && gap.contains(&b'\n') {
+            return None;
+        }
+        Some(gap)
     }
 
     /// The separator a pair of tokens with no comment between gets, `newlines` the line breaks in the source.
     fn separator(&self, previous: u32, next: u32, newlines: usize) -> Separator {
-        let role = self.roles[next as usize];
-        if role.flags & (AS_WRITTEN_EDGE | VERBATIM | CLAUSE) != 0 {
-            if role.flags & AS_WRITTEN_EDGE != 0 && newlines > 0 {
+        let spacing = self.spacings[next as usize];
+        if spacing.flags & (AS_WRITTEN_EDGE | VERBATIM | CLAUSE) != 0 {
+            if spacing.flags & AS_WRITTEN_EDGE != 0 && newlines > 0 {
                 return Separator::Newline(newlines);
             }
-            if role.flags & VERBATIM != 0 {
-                return if previous + 1 < next { Separator::Space } else { Separator::None };
+            if spacing.flags & VERBATIM != 0 {
+                let is_spaced = previous + 1 < next;
+                return if is_spaced { Separator::Space } else { Separator::None };
             }
-            if role.flags & CLAUSE != 0 {
+            if spacing.flags & CLAUSE != 0 {
                 return Separator::Newline(newlines.max(1));
             }
         }
-        if role.owner != NO_OWNER {
-            let broken = self.modes[role.owner as usize] == Mode::Broken;
-            return match role.place {
-                Place::AfterOpen | Place::BeforeClose if broken && self.partners[previous as usize] != next => {
-                    Separator::Newline(newlines.max(1))
-                }
-                Place::AfterComma | Place::BeforePipe if broken => Separator::Newline(newlines.max(1)),
-                Place::AfterComma | Place::BeforePipe | Place::AfterPipe => Separator::Space,
-                _ => self.glue(previous, next),
-            };
+        if spacing.owner != NO_OWNER {
+            return self.breakable_separator(previous, next, newlines);
         }
-        if role.flags & JOIN != 0 {
+        if spacing.flags & JOINS_LINE != 0 {
             return Separator::Space;
         }
         if newlines > 0 {
             return Separator::Newline(newlines);
         }
-        self.glue(previous, next)
+        self.glue_separator(previous, next)
     }
 
-    fn glue(&self, previous: u32, next: u32) -> Separator {
+    /// The separator before a token of a list or pipeline, by how that is laid out.
+    fn breakable_separator(&self, previous: u32, next: u32, newlines: usize) -> Separator {
+        let spacing = self.spacings[next as usize];
+        let is_broken = self.modes[spacing.owner as usize] == LineBreaks::Broken;
+        let is_empty_pair = self.partners[previous as usize] == next;
+        match spacing.place {
+            BreakPlace::AfterOpen | BreakPlace::BeforeClose if is_broken && !is_empty_pair => {
+                Separator::Newline(newlines.max(1))
+            }
+            BreakPlace::AfterComma | BreakPlace::BeforePipe if is_broken => Separator::Newline(newlines.max(1)),
+            BreakPlace::AfterComma | BreakPlace::BeforePipe | BreakPlace::AfterPipe => Separator::Space,
+            BreakPlace::None | BreakPlace::AfterOpen | BreakPlace::BeforeClose => self.glue_separator(previous, next),
+        }
+    }
+
+    /// The separator two tokens ask for by their glue alone.
+    fn glue_separator(&self, previous: u32, next: u32) -> Separator {
         if self.partners[previous as usize] == next {
             return Separator::None;
         }
-        let touch = self.roles[previous as usize].right == Glue::Touch || self.roles[next as usize].left == Glue::Touch;
-        if !touch {
+        let touches =
+            self.spacings[previous as usize].right == Glue::Touch || self.spacings[next as usize].left == Glue::Touch;
+        if !touches {
             return Separator::Space;
         }
-        let spaced = previous + 1 < next;
-        let (Some(&last), Some(&first)) = (self.text(previous).last(), self.text(next).first()) else {
-            return Separator::None;
-        };
-        if spaced && texts_join(last, first) { Separator::Space } else { Separator::None }
+        let is_spaced = previous + 1 < next;
+        if is_spaced && texts_join(self.text(previous), self.text(next)) {
+            return Separator::Space;
+        }
+        Separator::None
     }
 
     /// The token is a trailing comma the list's mode drops.
-    fn comma_dropped(&self, token: u32) -> bool {
-        if self.roles[token as usize].flags & (TRAILING_COMMA | AS_WRITTEN) != TRAILING_COMMA {
+    fn is_comma_dropped(&self, token: u32) -> bool {
+        if !self.is_flagged(token, TRAILING_COMMA) || self.is_flagged(token, AS_WRITTEN) {
             return false;
         }
-        let closer = self.after(token);
-        let owner = self.roles[closer as usize].owner;
-        owner == NO_OWNER || self.modes[owner as usize] != Mode::Broken
+        let closer = self.token_after(token);
+        let owner = self.spacings[closer as usize].owner;
+        owner == NO_OWNER || self.modes[owner as usize] != LineBreaks::Broken
     }
 
     // Measuring.
 
     /// The width from `from` to `to` on one line, `None` when a line break is forced between them; past `WIDTH_MAX`
-    /// it stops, so a construct is measured in time bounded by a line's width, not by its length.
-    fn measure(&self, from: u32, to: u32) -> Option<usize> {
+    /// it stops, so a breakable is measured in time bounded by a line's width, not by its length.
+    fn flat_width(&self, from: u32, to: u32) -> Option<usize> {
         let mut width = 0;
         let mut previous: Option<u32> = None;
-        let mut token = from;
-        while token <= to && self.kind(token) != TokenKind::Eof && width <= WIDTH_MAX {
-            if self.kind(token).is_trivia() || (previous.is_some() && self.comma_dropped(token)) {
-                token += 1;
+        for token in from..=to {
+            let kind = self.kind(token);
+            if kind == TokenKind::Eof || width > WIDTH_MAX {
+                break;
+            }
+            if kind.is_trivia() || (previous.is_some() && self.is_comma_dropped(token)) {
                 continue;
             }
             if let Some(previous) = previous {
-                width += self.flat_separator(previous, token)?;
+                width += self.flat_separator_width(previous, token)?;
             }
             let text = self.text(token);
             if text.contains(&b'\n') {
@@ -850,30 +957,27 @@ impl<'tree> Layout<'tree> {
             }
             width += text_width(text);
             previous = Some(token);
-            token += 1;
         }
         Some(width)
     }
 
     /// The width of the separator on one line, `None` where a line break is forced: a comment, a kept line break, a
-    /// clause, or a position of a construct already broken.
-    fn flat_separator(&self, previous: u32, next: u32) -> Option<usize> {
+    /// clause, or a position of a breakable already broken.
+    fn flat_separator_width(&self, previous: u32, next: u32) -> Option<usize> {
         if let Some(gap) = self.gap_as_written(previous, next) {
-            return (!gap.contains(&b'\n')).then(|| text_width(gap));
+            return if gap.contains(&b'\n') { None } else { Some(text_width(gap)) };
         }
-        let (newlines, comment) = self.trivia(previous, next);
-        if comment {
+        let trivia = self.trivia_between(previous, next);
+        if trivia.has_comment {
             return None;
         }
-        let role = self.roles[next as usize];
-        let decided = role.owner != NO_OWNER && self.modes[role.owner as usize] != Mode::Undecided;
-        let separator = if role.owner != NO_OWNER && !decided {
-            match role.place {
-                Place::AfterOpen | Place::BeforeClose => self.glue(previous, next),
-                _ => Separator::Space,
-            }
+        let place = self.spacings[next as usize].place;
+        let separator = if !self.is_in_undecided_breakable(next) {
+            self.separator(previous, next, trivia.newlines)
+        } else if matches!(place, BreakPlace::AfterOpen | BreakPlace::BeforeClose) {
+            self.glue_separator(previous, next)
         } else {
-            self.separator(previous, next, newlines)
+            Separator::Space
         };
         match separator {
             Separator::Newline(_) => None,
@@ -882,302 +986,337 @@ impl<'tree> Layout<'tree> {
         }
     }
 
+    fn is_in_undecided_breakable(&self, token: u32) -> bool {
+        let owner = self.spacings[token as usize].owner;
+        owner != NO_OWNER && self.modes[owner as usize] == LineBreaks::Undecided
+    }
+
     /// The width of what follows `end` on its line, up to the first place a line may break: a forced break, the
     /// opener of a list, or a `|>` of a pipeline not yet laid out; past `WIDTH_MAX` it stops.
     fn suffix_width(&self, end: u32) -> usize {
         let mut width = 0;
         let mut previous = end;
-        let mut token = self.after(end);
+        let mut token = self.token_after(end);
         while self.kind(token) != TokenKind::Eof && width <= WIDTH_MAX {
-            if self.comma_dropped(token) {
-                token = self.after(token);
+            if self.is_comma_dropped(token) {
+                token = self.token_after(token);
                 continue;
             }
-            let role = self.roles[token as usize];
-            let open = role.owner != NO_OWNER && self.modes[role.owner as usize] == Mode::Undecided;
-            if open && role.place == Place::BeforePipe {
+            let is_pipe = self.spacings[token as usize].place == BreakPlace::BeforePipe;
+            if is_pipe && self.is_in_undecided_breakable(token) {
                 break;
             }
-            match self.flat_separator(previous, token) {
-                Some(gap) => width += gap,
-                None => return width + usize::from(self.comma_inserted_before(token)),
-            }
+            let Some(separator_width) = self.flat_separator_width(previous, token) else {
+                return width + usize::from(self.is_comma_inserted_before(token));
+            };
+            width += separator_width;
             let text = self.text(token);
             if let Some(line_end) = text.iter().position(|&byte| byte == b'\n') {
                 return width + text_width(&text[..line_end]);
             }
             width += text_width(text);
-            if role.flags & LIST_OPENER != 0 {
+            if self.is_flagged(token, LIST_OPENER) {
                 break;
             }
             previous = token;
-            token = self.after(token);
+            token = self.token_after(token);
         }
         width
     }
 
     /// A broken list closes at `token` and gets a trailing comma its source lacks, after its last item.
-    fn comma_inserted_before(&self, token: u32) -> bool {
-        let role = self.roles[token as usize];
-        if role.owner == NO_OWNER || role.place != Place::BeforeClose {
+    fn is_comma_inserted_before(&self, token: u32) -> bool {
+        let spacing = self.spacings[token as usize];
+        if spacing.owner == NO_OWNER || spacing.place != BreakPlace::BeforeClose {
             return false;
         }
-        let construct = &self.constructs[role.owner as usize];
-        self.modes[role.owner as usize] == Mode::Broken && !construct.trailing_comma && !construct.pipeline
+        let breakable = &self.breakables[spacing.owner as usize];
+        let is_broken = self.modes[spacing.owner as usize] == LineBreaks::Broken;
+        is_broken && !breakable.trailing_comma && !breakable.is_pipeline
     }
 
     /// A list or pipeline stays on one line when it and the rest of its line fit, and else breaks, R-004; a comment
     /// or blank line between its items breaks it.
-    fn decide(&mut self, index: u32) {
-        let construct = self.constructs[index as usize];
-        let fits = |width: usize| self.column + width + self.suffix_width(construct.end) <= WIDTH_MAX;
-        let flat = self.measure(construct.start, construct.end).is_some_and(fits) && !self.construct_breaks(index);
-        self.modes[index as usize] = if flat { Mode::Flat } else { Mode::Broken };
-        if !construct.pipeline {
-            self.lists.push(index);
+    fn breakable_decide(&mut self, index: u32) {
+        let breakable = self.breakables[index as usize];
+        let fits = match self.flat_width(breakable.start, breakable.end) {
+            Some(width) => self.column + width + self.suffix_width(breakable.end) <= WIDTH_MAX,
+            None => false,
+        };
+        let is_flat = fits && !self.is_broken_by_trivia(index);
+        self.modes[index as usize] = if is_flat { LineBreaks::Flat } else { LineBreaks::Broken };
+        if !breakable.is_pipeline {
+            self.open_lists.push(index);
         }
     }
 
-    /// A comment at one of the construct's own separators or before a list's `,`, or a blank line where a broken
-    /// construct keeps it: after its opener or a `,`, before its closer or a `|>`. After a `|>` and before a `,` the
+    /// A comment at one of the breakable's own separators or before a list's `,`, or a blank line where a broken
+    /// breakable keeps it: after its opener or a `,`, before its closer or a `|>`. After a `|>` and before a `,` the
     /// layout fixes the line, so a blank line there is dropped and breaks nothing.
-    fn construct_breaks(&self, index: u32) -> bool {
-        let construct = self.constructs[index as usize];
-        let mut token = construct.start;
-        while token < construct.end {
-            let next = self.after(token);
-            let role = self.roles[next as usize];
-            if role.owner == index {
-                let (newlines, comment) = self.trivia(token, next);
-                if comment || (newlines > 1 && role.place != Place::AfterPipe) {
+    fn is_broken_by_trivia(&self, index: u32) -> bool {
+        let breakable = self.breakables[index as usize];
+        let mut previous = breakable.start;
+        while previous < breakable.end {
+            let token = self.token_after(previous);
+            let spacing = self.spacings[token as usize];
+            if spacing.owner == index {
+                let trivia = self.trivia_between(previous, token);
+                let keeps_blank_line = trivia.newlines > 1 && spacing.place != BreakPlace::AfterPipe;
+                if trivia.has_comment || keeps_blank_line {
                     return true;
                 }
-                if self.kind(token) == TokenKind::Comma && self.trivia(self.before(token), token).1 {
+                let is_after_comma = self.kind(previous) == TokenKind::Comma;
+                if is_after_comma && self.trivia_between(self.token_before(previous), previous).has_comment {
                     return true;
                 }
             }
-            token = next;
+            previous = token;
         }
         false
     }
 
-    // Emission.
+    // Writing.
 
     /// Lays the file out; the blank lines it starts and ends with stay as written, R-004, and a file with content ends
     /// in a line break.
-    fn run(mut self) -> Vec<u8> {
-        let count = self.tree.tokens.count();
-        let leading = (0..count).take_while(|&token| self.kind(token) == TokenKind::Whitespace);
-        let leading_newlines: usize = leading.map(|token| self.newlines(token)).sum();
-        self.output.resize(leading_newlines, b'\n');
-        self.content_start = self.output.len();
+    fn tokens_write(mut self) -> Vec<u8> {
+        self.leading_newlines_write();
+        let eof = self.tree.tokens.count() - 1;
         let mut previous: Option<u32> = None;
-        let mut trailing_newlines = 0;
-        let mut token = 0;
-        while token < count {
-            let kind = self.kind(token);
-            if kind.is_trivia() {
-                token += 1;
+        for token in 0..eof {
+            if self.kind(token).is_trivia() || (previous.is_some() && self.is_comma_dropped(token)) {
                 continue;
             }
-            if kind == TokenKind::Eof {
-                if let Some(gap) = previous.and_then(|previous| self.end_as_written(previous, token)) {
-                    self.output.extend_from_slice(gap);
-                    return self.output;
-                }
-                trailing_newlines = self.comments_emit(previous, token);
-                break;
-            }
-            if previous.is_some() && self.comma_dropped(token) {
-                token += 1;
-                continue;
-            }
-            self.separator_emit(previous, token);
-            while let Some(&index) = self.order.get(self.next_construct) {
-                if self.constructs[index as usize].start != token {
-                    break;
-                }
-                self.next_construct += 1;
-                if self.roles[token as usize].flags & AS_WRITTEN == 0 {
-                    self.decide(index);
-                }
-            }
-            self.token_emit(token);
+            self.separator_write(previous, token);
+            self.breakables_decide_at(token);
+            self.token_write(token);
             previous = Some(token);
-            token += 1;
         }
-        if !self.content_empty() {
+        if let Some(gap) = previous.and_then(|previous| self.end_as_written(previous, eof)) {
+            self.output.extend_from_slice(gap);
+            return self.output;
+        }
+        let trailing_newlines = self.comments_write(previous, eof);
+        if !self.is_content_empty() {
             let length = self.output.len() + trailing_newlines.max(1);
             self.output.resize(length, b'\n');
         }
         self.output
     }
 
+    fn leading_newlines_write(&mut self) {
+        let leading_newlines = (0..self.tree.tokens.count())
+            .take_while(|&token| self.kind(token) == TokenKind::Whitespace)
+            .map(|token| newline_count(self.text(token)))
+            .sum();
+        self.output.resize(leading_newlines, b'\n');
+        self.content_start = self.output.len();
+    }
+
+    /// Decides the lists and pipelines that start at `token`, outer first, now that its column is known.
+    fn breakables_decide_at(&mut self, token: u32) {
+        while let Some(&index) = self.breakables_by_start.get(self.breakables_decided) {
+            if self.breakables[index as usize].start != token {
+                break;
+            }
+            self.breakables_decided += 1;
+            if !self.is_flagged(token, AS_WRITTEN) {
+                self.breakable_decide(index);
+            }
+        }
+    }
+
     /// The file's end after a statement kept as written, up to `Eof`, when no comment stands there: as written, so a
     /// token running to the end, an unterminated string, gains no line break.
     fn end_as_written(&self, previous: u32, eof: u32) -> Option<&'tree [u8]> {
-        if self.roles[previous as usize].flags & AS_WRITTEN == 0
-            || (previous + 1..eof).any(|token| is_comment(self.kind(token)))
-        {
+        if !self.is_flagged(previous, AS_WRITTEN) || self.trivia_between(previous, eof).has_comment {
             return None;
         }
         self.source.get(self.tree.tokens.range(TokenIndex(previous)).end as usize..)
     }
 
     /// Nothing but the file's leading blank lines is written yet.
-    fn content_empty(&self) -> bool {
+    fn is_content_empty(&self) -> bool {
         self.output.len() == self.content_start
     }
 
-    fn newlines(&self, token: u32) -> usize {
-        self.text(token).iter().filter(|&&byte| byte == b'\n').count()
-    }
-
-    fn token_emit(&mut self, token: u32) {
-        if let Some(top) = self.brackets.last_mut().filter(|top| !top.content_started && top.closer != token) {
-            top.content_started = true;
+    fn token_write(&mut self, token: u32) {
+        if let Some(bracket) = self.brackets.last_mut()
+            && bracket.closer != token
+        {
+            bracket.content_started = true;
         }
         let text = self.text(token);
-        let as_written = self.roles[token as usize].flags & AS_WRITTEN != 0;
-        if self.kind(token) == TokenKind::Number && !as_written {
+        if self.kind(token) == TokenKind::Number && !self.is_flagged(token, AS_WRITTEN) {
             self.output.extend(number_canonical(text));
         } else {
             self.output.extend_from_slice(text);
         }
+        self.column_advance(text);
+        self.brackets_update(token);
+        self.trailing_comma_write(token);
+    }
+
+    /// Moves the column past `text`, which was just written.
+    fn column_advance(&mut self, text: &[u8]) {
         match text.iter().rposition(|&byte| byte == b'\n') {
             Some(line_end) => self.column = text_width(&text[line_end + 1..]),
             None => self.column += text_width(text),
         }
-        match self.kind(token) {
-            TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen => self.brackets.push(Bracket {
+    }
+
+    /// Opens or closes the bracket and the list `token` is the bracket of.
+    fn brackets_update(&mut self, token: u32) {
+        let kind = self.kind(token);
+        if is_opener(kind) {
+            self.brackets.push(Bracket {
                 closer: self.partners[token as usize],
                 line_level: self.line_level,
-                frame: false,
+                is_frame: false,
                 content_started: false,
-            }),
-            TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => {
-                if self.brackets.last().is_some_and(|top| top.closer == token) {
-                    self.brackets.pop();
-                }
-                if self.lists.last().is_some_and(|&list| self.constructs[list as usize].end == token) {
-                    self.lists.pop();
-                }
+            });
+        } else if is_closer(kind) {
+            if self.brackets.last().is_some_and(|bracket| bracket.closer == token) {
+                self.brackets.pop();
             }
-            _ => {}
-        }
-        if let Some(&list) = self.lists.last() {
-            let construct = self.constructs[list as usize];
-            let broken = self.modes[list as usize] == Mode::Broken;
-            if broken
-                && !as_written
-                && !construct.trailing_comma
-                && construct.last_item_end == token
-                && construct.last_item_start != construct.end
-            {
-                self.output.push(b',');
-                self.column += 1;
+            if self.open_lists.last().is_some_and(|&list| self.breakables[list as usize].end == token) {
+                self.open_lists.pop();
             }
         }
     }
 
+    /// The trailing comma a broken list lacks, after its last item's last `token`.
+    fn trailing_comma_write(&mut self, token: u32) {
+        let Some(&list) = self.open_lists.last() else { return };
+        let breakable = self.breakables[list as usize];
+        let has_item = breakable.last_item_start != breakable.end;
+        let ends_last_item = has_item && breakable.last_item_end == token;
+        let is_broken = self.modes[list as usize] == LineBreaks::Broken;
+        if ends_last_item && is_broken && !breakable.trailing_comma && !self.is_flagged(token, AS_WRITTEN) {
+            self.output.push(b',');
+            self.column += 1;
+        }
+    }
+
     /// The comments and line breaks between two tokens, then the separator.
-    fn separator_emit(&mut self, previous: Option<u32>, next: u32) {
-        if let Some(gap) = previous.and_then(|previous| self.gap_as_written(previous, next)) {
+    fn separator_write(&mut self, previous: Option<u32>, next: u32) {
+        let Some(previous) = previous else {
+            let newlines = self.comments_write(None, next);
+            if !self.is_content_empty() {
+                self.newlines_write(newlines.max(1), Some(next));
+            }
+            return;
+        };
+        if let Some(gap) = self.gap_as_written(previous, next) {
             self.output.extend_from_slice(gap);
-            match gap.iter().rposition(|&byte| byte == b'\n') {
-                Some(line_end) => self.column = text_width(&gap[line_end + 1..]),
-                None => self.column += text_width(gap),
-            }
+            self.column_advance(gap);
             return;
         }
-        let from = previous.map_or(0, |token| token + 1);
-        let has_comment = (from..next).any(|token| is_comment(self.kind(token)));
-        if has_comment || previous.is_none() {
-            let newlines = self.comments_emit(previous, next);
-            if previous.is_some() || !self.content_empty() {
-                self.newline_emit(newlines.max(1), Some(next));
-            }
+        let trivia = self.trivia_between(previous, next);
+        if trivia.has_comment {
+            let newlines = self.comments_write(Some(previous), next);
+            self.newlines_write(newlines.max(1), Some(next));
             return;
         }
-        let Some(previous) = previous else { return };
-        let (newlines, _) = self.trivia(previous, next);
-        match self.separator(previous, next, newlines) {
+        match self.separator(previous, next, trivia.newlines) {
             Separator::None => {}
             Separator::Space => {
                 self.output.push(b' ');
                 self.column += 1;
             }
-            Separator::Newline(count) => self.newline_emit(count, Some(next)),
+            Separator::Newline(count) => self.newlines_write(count, Some(next)),
         }
     }
 
     /// Emits the comments between `previous` and `next`, one on the line of `previous` with its spacing as written,
     /// the others on lines of their own with the blank lines between as written; returns the line breaks after the
     /// last comment.
-    fn comments_emit(&mut self, previous: Option<u32>, next: u32) -> usize {
+    fn comments_write(&mut self, previous: Option<u32>, next: u32) -> usize {
         let from = previous.map_or(0, |token| token + 1);
         let mut newlines = 0;
         let mut spaces: &[u8] = &[];
-        let mut seen_any = previous.is_some();
         for token in from..next {
-            let text = self.text(token);
-            if !self.kind(token).is_trivia() {
+            let kind = self.kind(token);
+            if kind == TokenKind::Whitespace {
+                spaces = self.text(token);
+                newlines += newline_count(spaces);
                 continue;
             }
-            if self.kind(token) == TokenKind::Whitespace {
-                newlines += text.iter().filter(|&&byte| byte == b'\n').count();
-                spaces = text;
+            if !kind.is_trivia() {
                 continue;
             }
-            let comment = comment_trimmed(text);
-            if newlines == 0 && seen_any && !self.content_empty() {
-                let gap_start = self.output.len();
-                self.output.extend(spaces.iter().copied().filter(|&byte| byte == b' ' || byte == b'\t'));
-                if self.output.len() == gap_start {
-                    self.output.push(b' ');
+            if !self.is_content_empty() {
+                if newlines == 0 {
+                    self.comment_spaces_write(spaces);
+                } else {
+                    self.newlines_write(newlines, None);
                 }
-                self.column += self.output.len() - gap_start;
-            } else if !self.content_empty() {
-                self.newline_emit(newlines.max(1), None);
             }
+            let comment = comment_trimmed(self.text(token));
             self.output.extend_from_slice(comment);
             self.column += text_width(comment);
             newlines = 0;
             spaces = &[];
-            seen_any = true;
         }
         newlines
     }
 
-    /// Line breaks, then the indentation of the line `token` starts, a comment's when `None`.
-    fn newline_emit(&mut self, count: usize, token: Option<u32>) {
-        if let Some(top) = self.brackets.last_mut().filter(|top| !top.content_started) {
-            top.frame = true;
-            top.content_started = true;
-        }
-        let level = self.level(token);
-        for _ in 0..count {
-            self.output.push(b'\n');
-        }
-        for _ in 0..level * INDENT_WIDTH {
+    /// The spaces before a comment on the line of the token before it, as written, one at least.
+    fn comment_spaces_write(&mut self, spaces: &[u8]) {
+        let start = self.output.len();
+        self.output.extend(spaces.iter().copied().filter(|&byte| byte == b' ' || byte == b'\t'));
+        if self.output.len() == start {
             self.output.push(b' ');
         }
+        self.column += self.output.len() - start;
+    }
+
+    /// Line breaks, then the indentation of the line `token` starts, a comment's when `None`.
+    fn newlines_write(&mut self, count: usize, token: Option<u32>) {
+        if let Some(bracket) = self.brackets.last_mut()
+            && !bracket.content_started
+        {
+            bracket.is_frame = true;
+            bracket.content_started = true;
+        }
+        let level = self.line_level_of(token);
+        self.output.resize(self.output.len() + count, b'\n');
+        self.output.resize(self.output.len() + level * INDENT_WIDTH, b' ');
         self.column = level * INDENT_WIDTH;
         self.line_level = level;
     }
 
     /// A closer at a line's start stands at its opener's line's level; a statement, item, clause or comment at the
     /// level of the innermost frame; any other line continues one level deeper.
-    fn level(&self, token: Option<u32>) -> usize {
-        if let Some(top) = self.brackets.last().filter(|top| token == Some(top.closer)) {
-            return top.line_level;
+    fn line_level_of(&self, token: Option<u32>) -> usize {
+        if let Some(bracket) = self.brackets.last()
+            && token == Some(bracket.closer)
+        {
+            return bracket.line_level;
         }
-        let base = self.brackets.iter().rev().find(|bracket| bracket.frame).map_or(0, |bracket| bracket.line_level + 1);
-        match token {
-            Some(token) if self.roles[token as usize].flags & (UNIT | CLAUSE) == 0 => base + 1,
-            _ => base,
-        }
+        let innermost_frame = self.brackets.iter().rev().find(|bracket| bracket.is_frame);
+        let frame_level = innermost_frame.map_or(0, |frame| frame.line_level + 1);
+        let is_continuation = token.is_some_and(|token| !self.is_flagged(token, STARTS_ITEM | CLAUSE));
+        if is_continuation { frame_level + 1 } else { frame_level }
     }
+}
+
+/// Whether the diagnostic's statement has no whole structure. The scope line's own, N0001 and N0006, and a malformed
+/// number's, N0010, leave it whole.
+fn breaks_structure(diagnostic: &Diagnostic) -> bool {
+    !matches!(diagnostic.code, Code::MissingScopeLine | Code::DocCommentAboveScopeLine | Code::LiteralInvalid)
+}
+
+fn is_opener(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen)
+}
+
+fn is_closer(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose)
+}
+
+fn newline_count(text: &[u8]) -> usize {
+    text.iter().filter(|&&byte| byte == b'\n').count()
 }
 
 fn is_comment(kind: TokenKind) -> bool {
@@ -1192,15 +1331,18 @@ fn text_width(text: &[u8]) -> usize {
     }
 }
 
-/// Two tokens' edge characters that would lex as one token if touching: two name characters, two symbol characters,
-/// `//`, or a name before a `"`.
-fn texts_join(last: u8, first: u8) -> bool {
-    let name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    (name(last) && (name(first) || first == b'"')) || (symbol_edge(last) && symbol_edge(first))
+/// Whether two tokens would lex as one if they touched, by their edge characters: two name characters, two symbol
+/// characters, `//`, or a name before a `"`.
+fn texts_join(left: &[u8], right: &[u8]) -> bool {
+    let (Some(&last), Some(&first)) = (left.last(), right.first()) else { return false };
+    let is_name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let names_join = is_name(last) && (is_name(first) || first == b'"');
+    let symbols_join = is_symbol_edge(last) && is_symbol_edge(first);
+    names_join || symbols_join
 }
 
 /// A byte a symbol run may hold or join: R-257's symbol characters, `.` and `:`.
-fn symbol_edge(byte: u8) -> bool {
+fn is_symbol_edge(byte: u8) -> bool {
     matches!(
         byte,
         b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'=' | b'!' | b'?' | b'&' | b'|' | b'^' | b'~' | b'.' | b':'
