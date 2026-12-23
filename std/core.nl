@@ -510,6 +510,74 @@ pub const (while:_ _ and _ limit _ {_}) := fn(
     };
 };
 
+pub const (while:_ let _ := _ {_}) := fn(
+    $label: meta.Code,
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop:$label limit none {
+            switch $value {
+                case $binding { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while:_ let _ := _ limit _ {_}) := fn(
+    $label: meta.Code,
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop:$label limit $bound {
+            switch $value {
+                case $binding { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while:_ let _ := _ and _ {_}) := fn(
+    $label: meta.Code,
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $guard: meta.Code,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop:$label limit none {
+            switch $value {
+                case $binding if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while:_ let _ := _ and _ limit _ {_}) := fn(
+    $label: meta.Code,
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $guard: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop:$label limit $bound {
+            switch $value {
+                case $binding if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
 // A `for` walks what its operand's `walk` returns, R-059, and answers to its loop variable as to a label, R-230.
 pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta.LoopBody) -> meta.Code {
     return quote {

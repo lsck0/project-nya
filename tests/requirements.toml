@@ -1202,6 +1202,7 @@ tests = [
 tests = [
     { test = "tests/frontend/expand.rs::r230_break_and_continue_name_a_for_by_its_loop_variable", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r230_labelled_for_and_while_are_named_by_their_label", phase = "P1b" },
+    { test = "tests/frontend/expand.rs::r230_a_labelled_while_let_is_named_by_its_label", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r230_a_name_no_enclosing_loop_carries_is_an_error", phase = "P1b" },
     { test = "tests/frontend/expand.rs::r230_a_tuple_binding_labels_nothing", phase = "P6" },
 ]

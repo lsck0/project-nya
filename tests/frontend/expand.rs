@@ -1370,6 +1370,76 @@ fn r230_labelled_for_and_while_are_named_by_their_label() {
     assert_eq!(run, expected, "`for:outer`, `while:retry ... limit` and `while:drain` are left and continued by label");
 }
 
+const LABELLED_WHILE_LET: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const Job := union {
+    number: u32;
+    none;
+};
+
+const job_at := fn(index: u32) -> Job {
+    if index < 6 {
+        return .number(index);
+    }
+    return .none;
+};
+
+const main := fn() {
+    let mut index: u32 = 0;
+    while:jobs let .number(job) := job_at(index) {
+        index = index + 1;
+        let mut attempts: u32 = 0;
+        while attempts < 3 {
+            attempts = attempts + 1;
+            if job == 1 {
+                continue jobs;
+            }
+            if job == 4 {
+                break jobs;
+            }
+        }
+        io.println("job done");
+    }
+    let mut again: u32 = 0;
+    while:guarded let .number(job) := job_at(again) and job < 3 {
+        again = again + 1;
+        loop {
+            if job == 0 {
+                continue guarded;
+            }
+            break;
+        }
+        io.println("guarded");
+    }
+    let mut taken: u32 = 0;
+    while:bounded let .number(job) := job_at(taken) limit iterations 8 {
+        taken = taken + 1;
+        if job == 1 {
+            break bounded;
+        }
+        io.println("bounded");
+    }
+    let mut last: u32 = 0;
+    while:both let .number(job) := job_at(last) and job < 5 limit iterations 8 {
+        last = last + 1;
+        if job < 4 {
+            continue both;
+        }
+        io.println("both");
+    }
+};
+"#;
+
+#[test]
+fn r230_a_labelled_while_let_is_named_by_its_label() {
+    let run = program_run("r230_labelled_while_let", LABELLED_WHILE_LET);
+    let stdout = "job done\njob done\njob done\nguarded\nguarded\nbounded\nboth\n".to_owned();
+    let expected = ProgramRun { code: 0, stdout, stderr: String::new() };
+    assert_eq!(run, expected, "`while:jobs let` is left and continued by its label, from an inner loop too");
+}
+
 #[test]
 fn r230_a_name_no_enclosing_loop_carries_is_an_error() {
     let platform = platform_with_std(Seed(0));

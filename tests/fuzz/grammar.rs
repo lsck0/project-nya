@@ -97,6 +97,7 @@ const ACCEPTED: &[&str] = &[
     "if let .some(x) := y and x > 1 { z }",
     "while x > 0 limit iterations 8 { y; }",
     "while let .some(x) := f() limit none { y; }",
+    "while:jobs let .some(x) := f() and x > 0 limit iterations 8 { continue jobs; }",
     "for x in 0..4 { y; }",
     "for:outer (a, b) in xs |> iter.enumerate() { y; }",
     "unroll for x in y { z; }",
@@ -298,6 +299,7 @@ const ACCEPTED: &[&str] = &[
     "const (while let _ := _ and _ limit _ {_}) := f;",
     "const (for:_ _ in _ {_}) := f;",
     "const (while:_ _ limit _ {_}) := f;",
+    "const (while:_ let _ := _ and _ limit _ {_}) := f;",
     "const (clamp _ to _) := f;",
 ];
 

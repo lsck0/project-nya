@@ -1719,10 +1719,10 @@ impl Forms<'_> {
     }
 
     /// `if`'s and `while`'s condition with the names its `let`s bind: a condition alone, or up to four entries, plain
-    /// ones and `let`s in any order, each reading the names of those before it; the first one plain where `is_plain`.
-    fn opened(&mut self, is_plain: bool) -> Vec<String> {
+    /// ones and `let`s in any order, each reading the names of those before it.
+    fn opened(&mut self) -> Vec<String> {
         let entries: Vec<bool> = (0..=self.random.below(4)).map(|_| self.random.below(2) == 0).collect();
-        if !entries.contains(&true) || (is_plain && entries[0]) {
+        if !entries.contains(&true) {
             let condition = self.condition(2);
             self.out.push_str(&format!("{condition} "));
             return Vec::new();
@@ -1759,11 +1759,11 @@ impl Forms<'_> {
         match choice {
             0 | 1 => {
                 self.out.push_str("if ");
-                let names = self.opened(false);
+                let names = self.opened();
                 self.block(depth - 1, &names, None);
                 if self.random.below(2) == 0 {
                     self.out.push_str("else if ");
-                    let names = self.opened(false);
+                    let names = self.opened();
                     self.block(depth - 1, &names, None);
                 }
                 if self.random.below(2) == 0 {
@@ -1772,11 +1772,10 @@ impl Forms<'_> {
                 }
             }
             2 => {
-                // `std/core` declares no labelled `while let`.
                 let is_labelled = self.random.below(2) == 0;
                 let label = if is_labelled { format!(":x{number}") } else { String::new() };
                 self.out.push_str(&format!("while{label} "));
-                let names = self.opened(is_labelled);
+                let names = self.opened();
                 self.out.push_str("limit iterations 6 ");
                 self.open.push((if is_labelled { number } else { UNNAMED }, true));
                 self.block(depth - 1, &names, None);
@@ -1894,7 +1893,7 @@ impl Forms<'_> {
                 self.out.push_str("or_else ");
                 if self.random.below(2) == 0 {
                     self.out.push_str("if ");
-                    let names = self.opened(false);
+                    let names = self.opened();
                     self.block(depth - 1, &names, None);
                 } else {
                     self.block(depth - 1, &[], None);

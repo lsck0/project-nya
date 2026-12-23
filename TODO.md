@@ -844,16 +844,6 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
     ```
     Alternatives: one `Range(u64)` with an end of `u64.max` read as the count, `values[1..]` as
     `values[1..u64.max]`; or open ranges only inside `[...]`, any other `..` alone a syntax error.
-    - Arrays, slices and loops, R-230: the label of `while let`. Recommended: the label before `let`, as for `while`,
-    the templates `(while:_ let _ := _ {_})` and
-      `(while:_ let _ := _ limit _ {_})` at P6:
-    ```nya
-    while:retry let .some(job) := queue.next() {
-        if job.failed { continue retry; }
-    }
-    ```
-    Alternatives: no label on `while let`, a labelled `loop:retry { ... }` around it instead; or the label after
-    the binding, `while let:retry .some(job) := queue.next() { ... }`.
     - Expressions and literals, R-120: two `OneOf` payloads whose types share a written name. Recommended: the written
       name is the last path segment, so the shared-name error at the `OneOf`, one diagnostic in the named form too:
     ```nya

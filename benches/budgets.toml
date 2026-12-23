@@ -513,6 +513,7 @@ one_mutation_pass_rate = 0.9
 rename_candidate_rate = 0.0
 
 [gate.P1b.tests]
+"tests/frontend/expand.rs::r230_a_labelled_while_let_is_named_by_its_label" = "02d4fecd577f895a4938dc7c47b16b8a"
 "tests/backend/lower.rs::r113_address_of_an_indexed_element_points_into_the_array" = "262a4e1f34987dec811e2019365cdc4f"
 "tests/backend/lower.rs::r277_a_bit_array_packs_one_bit_a_slot_from_bit_0_of_its_first_word" = "a2759277ce58c26450159e8e075af630"
 "tests/backend/lower.rs::r277_a_bit_array_reads_back_what_was_written" = "21f0ec9c035147b921b80429eb8c7d19"

@@ -2378,11 +2378,12 @@ let nodes := root.walk() |> iter.count();
 - [ ] **R-230** `break name;` and `continue name;` name the loop by its loop variable,
       `for row in grid { for cell in row { if cell is .wall { continue row; } } }`; a loop without one is named by a
       label, `for:outer _ in 0..n`. A bare `break` and `continue` act on the innermost loop. A `while` has no loop
-      variable and is named only by a label, `while:retry pending > 0`. The forms are the templates
-      `(for:_ _ in _ {_})`, `(while:_ _ {_})` and `(while:_ _ limit _ {_})` over a labelled `loop`, R-284, R-275; a
-      tuple binding labels nothing. A template names its loop by the label it was given, `loop:$label { ... }`, the
-      operand after the `:` of its pattern, typed `meta.Code`, R-268; a `$` label stands only inside a `quote` and is
-      an error anywhere else.
+      variable and is named only by a label, `while:retry pending > 0`, and so is a `while let`, whose label stands
+      before its `let`, `while:jobs let .some(job) := queue.next()`. The forms are the templates `(for:_ _ in _ {_})`,
+      `(while:_ _ {_})`, `(while:_ _ limit _ {_})`, `(while:_ let _ := _ {_})` and `(while:_ let _ := _ limit _ {_})`
+      over a labelled `loop`, R-284, R-275; a tuple binding labels nothing. A template names its loop by the label it
+      was given, `loop:$label { ... }`, the operand after the `:` of its pattern, typed `meta.Code`, R-268; a `$` label
+      stands only inside a `quote` and is an error anywhere else.
 - [ ] **R-231** Containers offer `retain(fn(entry) -> b8)`, which drops the entries the predicate rejects in one pass,
       and the body of a walk over a handle pool, R-187, may free any value of it, the one the walk is on included: the
       free takes effect at once, and the slot is not reused before the walk moves on or ends. Removing from any other
@@ -7920,8 +7921,6 @@ Everything still undecided. Deciding one moves it into Decisions, in `PROJECT_SP
 - Whether compile time allocation, `meta.arena()`, can fail. Options: never, running out being the memory budget's
   error of R-080; or as at run time, a `Result` compile time code handles.
 
-- Whether `while let` takes a label, R-230. Options: yes, `while:outer let`, as `while` does; or no, a labelled `loop`
-  holding an `if let` instead.
 - The shader builtins beyond the `@gpu` marks of R-092, R-095, and what `build.target` means inside a shader.
   Options: builtins fixed by SPIR-V's builtins, `build.target` the CPU target's; or a GPU target of its own inside a
   shader, naming the stage and the format.
