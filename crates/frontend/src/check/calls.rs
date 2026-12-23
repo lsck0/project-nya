@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::generics::{function_substitute, instance_function, pattern_name, requirement_missed};
 use super::names::{Found, name_find, path_names};
 use super::operators::attached_find;
+use super::places::is_malformed_number;
 use super::{
     BodyChecker, Db, Expression, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey,
     declaration_kind, declaration_span, name_lost, prelude, prelude_broken,
@@ -134,7 +135,7 @@ impl BodyChecker<'_> {
                     None if self.object_failed(callee) => return Callees::Unknown,
                     None => {
                         let receiver = self.receiver_reach(object, false);
-                        if self.receiver_type(receiver).is_error() {
+                        if self.receiver_type(receiver).is_error() || is_malformed_number(name) {
                             return Callees::Unknown;
                         }
                         return Callees::Method(receiver);

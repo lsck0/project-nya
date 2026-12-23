@@ -16,7 +16,7 @@ use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
 const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
 
 /// Whether the name after a `.` is a number that is no literal of R-262, which the parser reported.
-fn is_malformed_number(name: &str) -> bool {
+pub(super) fn is_malformed_number(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_digit()) && number_fault(name.as_bytes()).is_some()
 }
 
