@@ -73,7 +73,7 @@ root package sets `autotests = false` and declares every target, each named for 
 target `<name>`, and `tests/<dir>/main.rs` the target `<dir>`, whose test `<function>` in `tests/<dir>/<part>.rs` is
 `<part>::<function>`; a listed test's id `tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> --
 --exact <part>::<function>`. Cargo manifests, `lib.rs` and `main.rs` crate roots,
-lock files, `.gitignore`, `rustfmt.toml`, `build.rs` and `fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once
+lock files, `.gitignore`, `.rustfmt.toml`, `build.rs` and `fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once
 its body lands, need no row.
 
 ## The toolchain repository
@@ -101,7 +101,7 @@ Cargo.toml                  the workspace of the crates below and xtask, `exclud
 devenv.nix                  the development shell: Rust, LLVM, clang, lld and every tool at the pins of Dependencies
 devenv.yaml                 the nixpkgs, rust-overlay and devenv revisions devenv.nix builds from
 devenv.lock                 the locked inputs of devenv.yaml
-clippy.toml                 the disallowed lists of Deterministic simulation with seeds and faults
+.clippy.toml                the disallowed lists of Deterministic simulation with seeds and faults
 ci                          the gate: `./ci fast` before every commit, `./ci full` at a finished feature and each
                             gate, Development
 .cargo/config.toml          clang driving mold as linker for the compiler's own builds, the xtask alias
@@ -872,8 +872,8 @@ items of a week land in the order listed; no item needs anything of a later week
   `[workspace.lints]` with `rust.unsafe_code = "forbid"`, `nya_native` with its own `[lints]` table, the workspace's
   with `unsafe_code = "allow"`, `clippy::iter_over_hash_type`, `clippy::todo`, `clippy::unimplemented` and
   `clippy::unwrap_used` denied, and the development profile of Source layout; its root the package `nya-tests` owning
-  `tests/` and `benches/`, `autotests = false`. `rustfmt.toml` with `max_width = 120` and `use_small_heuristics =
-  "Max"`; `clippy.toml` with the lists of Deterministic simulation with seeds and faults, unwrap allowed in tests;
+  `tests/` and `benches/`, `autotests = false`. `.rustfmt.toml` with `max_width = 120` and `use_small_heuristics =
+  "Max"`; `.clippy.toml` with the lists of Deterministic simulation with seeds and faults, unwrap allowed in tests;
   `.gitignore` with `target/`, `out/`, `.devenv/` and `editors/nvim/parser/`, where `:Nya parser` writes `nya.so`. Done
   when a planted call of each listed method, type and macro in `crates/frontend` fails clippy.
 - `./ci`, the gate of Development, from the first commit: a step whose files do not exist yet prints `ci: skip <step>`.
@@ -1283,7 +1283,7 @@ phase that brings it. A reviewer fails a change holding a shortcut.
 A temporary the Plan orders is no shortcut: it is a row of the table below, marked at each place in code with
 `// temporary(<name>): until P<n>`, and `./ci` fails a marker that no row names, a row whose phase has passed, and any
 other `TODO`, `FIXME`, `XXX` or `HACK` under `crates/`, `tests/`, `xtask/` or `std/`. `[workspace.lints]` denies
-`clippy::todo`, `clippy::unimplemented` and `clippy::unwrap_used`, `clippy.toml` allowing unwrap in tests, and `./ci`
+`clippy::todo`, `clippy::unimplemented` and `clippy::unwrap_used`, `.clippy.toml` allowing unwrap in tests, and `./ci`
 fails an `#[ignore]` test.
 
 | temporary                 | removed at | by                                                                         |

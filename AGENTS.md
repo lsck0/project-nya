@@ -138,7 +138,7 @@ Each week's command is listed here; week 1's from the start, each later one adde
   revisions in `devenv.yaml` and `devenv.lock`; dependency and tool versions exactly as COMPILER_SPEC, Dependencies,
   pins them. A new dependency or a version change is a spec change.
 - Determinism: time, files, threads and randomness go through the harness traits, so every run replays from its seed.
-  `clippy.toml` holds the disallowed lists; the exempt files and how each is exempt are COMPILER_SPEC, Deterministic
+  `.clippy.toml` holds the disallowed lists; the exempt files and how each is exempt are COMPILER_SPEC, Deterministic
   simulation with seeds and faults, and an exemption is added only there.
 - Tests: deterministic simulation with fault injection, fuzzing, property and golden tests, as COMPILER_SPEC's testing
   sections say. A fix starts with a failing test.

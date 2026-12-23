@@ -1480,7 +1480,7 @@ golden tests stand beside them, and every failure is a seed that replays exactly
 ### Deterministic simulation with seeds and faults
 
 Every source of nondeterminism enters through one trait of `crates/harness`, in `sim.rs`, or `jobs.rs` for threads, and
-`clippy.toml` forbids the direct call anywhere else. Its lists: `disallowed-methods` `std::fs::read`,
+`.clippy.toml` forbids the direct call anywhere else. Its lists: `disallowed-methods` `std::fs::read`,
 `std::fs::read_to_string`, `std::fs::write`, `std::fs::read_dir`, `std::fs::metadata`, `std::fs::symlink_metadata`,
 `std::fs::create_dir`, `std::fs::create_dir_all`, `std::fs::remove_file`, `std::fs::remove_dir`,
 `std::fs::remove_dir_all`, `std::fs::rename`, `std::fs::copy`, `std::fs::canonicalize`, `std::fs::read_link`,
