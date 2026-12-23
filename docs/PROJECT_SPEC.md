@@ -7785,7 +7785,7 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-23, the instruction budget of checking, decided by the designer: `stage.check` rises from 13,161,913 to
   14,233,624 instructions, the count of its bench once structs, pointers, places, patterns, scopes and members and the
   database's repair stand together. 13,161,913 was measured before that merge, on the checker without the language's new
-  forms, so it no longer said what the stage costs. The new budget stays under the 14,832,266 that held before both. No
+  forms, so it no longer said what the stage costs. `stage.check` stays under the 14,832,266 that held before both. No
   other budget changes with it.
 - 2026-12-23, P1a's targets, decided by the agent under the principles of R-012, R-294, R-337, R-348 and R-378: the
   target table is `TARGETS` in `crates/backend/src/codegen_llvm.rs`, one row per pair of R-012 but the three of `none`,
