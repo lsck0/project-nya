@@ -94,7 +94,8 @@ def step_shuttle [current: string, targets: list, shuttle: list, listed: list] {
     let names = $tests | get target | uniq
     let selected = $targets | where {|target| $target.name in $names }
     with-env {RUSTFLAGS: "--cfg shuttle", CARGO_TARGET_DIR: "target/shuttle"} {
-        tests_run shuttle $current [--release] false $selected $tests
+        let others = $listed | where {|test| $test.target in $names and not ($test.test in $shuttle) }
+        tests_run shuttle $current [--release] false $selected $tests --skipped $others
     }
 }
 
@@ -155,10 +156,12 @@ def step_nvim [] {
 
 # Runs the targets, with the workspace's unit tests when `units` is set, passing `--exact --skip` for every listed
 # test, then each listed test of them alone; returns the failure count and the listed tests that failed.
-def tests_run [step: string, current: string, flags: list, units: bool, targets: list, tests: list] {
+# A test in `skipped` stays out of the bulk run without a run of its own: the shuttle step's build of a target holds
+# listed tests the fast and full runs already judge.
+def tests_run [step: string, current: string, flags: list, units: bool, targets: list, tests: list, --skipped: list = []] {
     let names = $targets | get name
     let listed = $tests | where {|test| $test.target in $names }
-    let skips = $tests | each {|test| [--skip $test.name] } | flatten
+    let skips = $tests | append $skipped | each {|test| [--skip $test.name] } | flatten
     let selection = $targets | each {|target| [--test $target.name] } | flatten
         | prepend (if $units { [--workspace --lib --bins] } else { [--package nya-tests] })
     mut failures = 0
