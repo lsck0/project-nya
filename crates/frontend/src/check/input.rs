@@ -466,10 +466,13 @@ pub enum ParameterRole {
     InstanceIndex,
 }
 
-/// The input of an entry that checked, with all it reaches; `None` for any other declaration.
+/// The input of an entry that checked, with all it reaches; `None` for any other declaration and for one with errors.
 pub(crate) fn shader_input_build(db: Db<'_>, entry: Declaration) -> Option<ShaderInput> {
     let signature = queries::declaration_signature(db, entry);
     let (shader, function) = (signature.shader.as_ref()?, signature.function()?);
+    if !signature.diagnostics.is_empty() || !queries::shader_diagnostics(db, entry).is_empty() {
+        return None;
+    }
     let mut reached = vec![Instance::of(db, entry)];
     let mut functions = Vec::new();
     let mut parameters = Vec::new();

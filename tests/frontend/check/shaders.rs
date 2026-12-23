@@ -4,7 +4,7 @@ use std::path::Path;
 
 use harness::sim::{Platform, Seed};
 
-use super::super::check::{STD_PATH, check_run, platform_with_std};
+use super::super::check::{STD_PATH, check_error_text, check_run, platform_with_std};
 
 const HEAD: &str = "scope main;
 
@@ -156,6 +156,26 @@ const VIOLATIONS: &[(&str, &str, &str)] = &[
 const inner := fn(value: u32) -> u32 { let result := outside(1); return value; };",
         "a `@c_import`",
     ),
+    (
+        "recursion between two functions one caller calls",
+        "const one := fn(value: u32) -> u32 { return two(value); };
+const two := fn(value: u32) -> u32 { return one(value); };
+const inner := fn(value: u32) -> u32 { return one(value) + two(value); };",
+        "`entry` reaches recursion",
+    ),
+    ("a u32 widened", "const inner := fn(value: u32) -> u32 { let wide: u64 = value; return value; };", "`u64`"),
+    (
+        "a u32 passed as a u64",
+        "const wide := fn(value: u64) -> u32 { return 1; };
+const inner := fn(value: u32) -> u32 { return wide(value); };",
+        "`u64`",
+    ),
+    (
+        "a u64 in a struct",
+        "const Counted := struct { count: u64; };
+const inner := fn(value: u32) -> u32 { let counted: Counted = .{ count = value }; return value; };",
+        "`u64`",
+    ),
     ("u64", "const inner := fn(value: u32) -> u32 { let wide: u64 = 1; return value; };", "`u64`"),
     ("f64", "const inner := fn(value: u32) -> u32 { let wide: f64 = 1; return value; };", "`f64`"),
     (
@@ -182,4 +202,48 @@ const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{
         assert!(errors[0].contains(error) && errors[0].contains("N0049"), "{name}: {errors:#?}");
         assert!(errors[0].contains("entry | "), "{name}: the entry's name first, then the calls: {errors:#?}");
     }
+}
+
+/// The same of what an entry binds, by a field of the bound struct and the entry's first statements.
+const BOUND_VIOLATIONS: &[(&str, &str, &str)] = &[
+    ("scale: f32;", "    let copy := camera;\n    let pointer := &copy;\n", "a pointer to what no slot binds"),
+    ("scale: f64;", "", "`f64`"),
+];
+
+#[test]
+fn what_a_bound_resource_may_not_be_is_one_error_at_the_entry() {
+    let platform = platform_with_gpu();
+    for (field, statements, error) in BOUND_VIOLATIONS {
+        let program = format!(
+            "const Bound := struct {{ offset: f32x4; {field} }};
+
+@shader(.vertex)
+const entry := fn(@gpu.uniform(0) camera: *Bound) -> @gpu.position f32x4 {{
+{statements}    return camera.offset;
+}};"
+        );
+        let errors = errors_of(&platform, &program);
+        assert_eq!(errors.len(), 1, "{program}: {errors:#?}");
+        assert!(errors[0].contains(error) && errors[0].contains("N0039"), "{program}: {errors:#?}");
+    }
+}
+
+/// An array's index is a `u32` in a shader, R-091, which nothing lowers yet: said once, and no error of the program's.
+#[test]
+fn an_array_index_in_a_shader_waits_for_its_phase() {
+    let platform = platform_with_gpu();
+    let program = format!(
+        "{HEAD}const inner := fn(value: u32) -> u32 {{
+    let list: u32[4] = .{{ 1, 2, 3, 4 }};
+    return list[value % 4];
+}};
+
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{
+    return if inner(vertex) > 2 {{ .{{ 0, 0, 0, 1 }} }} else {{ .{{ 1, 0, 0, 1 }} }};
+}};
+"
+    );
+    let (code, errors) = check_error_text(&platform, program.as_bytes());
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P10\n"));
 }

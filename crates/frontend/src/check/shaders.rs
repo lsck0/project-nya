@@ -10,18 +10,20 @@
 //! Its diagnostics, `shader_diagnostics_build`, over checked functions:
 //!
 //! 1. `EntryCallGraph::collect` lists the functions the entry reaches.
-//! 2. `forbidden_calls_find` and `forbidden_expression_find` look in each for what no shader may hold.
+//! 2. `forbidden_calls_find`, `recursion_find`, `forbidden_expression_find` and `wide_value_find` look in each for what
+//!    no shader may hold.
 //! 3. `violation_diagnostic` writes the error at the entry, with the calls that lead there.
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use super::generics::{Members, instance_function, members_of};
 use super::names::{Found, path_names};
 use super::signatures::{FieldSignature, FunctionSignature, SignatureReader};
 use super::{
-    CheckedBody, Db, Expression, Implementation, Mark, Place, Target, Type, declaration_name_span, layout, mark_read,
-    type_name,
+    CheckedBody, Db, Expression, Implementation, Mark, Place, Target, Type, TypeKey, declaration_name_span, layout,
+    mark_read, type_name,
 };
 use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
@@ -33,6 +35,8 @@ const GPU_FILE: &str = "gpu.nl";
 /// The slots of one kind SDL binds in a stage, R-406.
 const UNIFORM_SLOTS: u32 = 4;
 const SAMPLER_SLOTS: u32 = 16;
+/// How many types `wide_scalar_of` looks at for one function: a type whose pointers lead to ever new instances ends.
+const TYPES_HELD_MAX: usize = 4096;
 
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -165,8 +169,8 @@ pub(super) struct MarkedNode {
     pub(super) mark: Option<PlacedMark>,
 }
 
-/// What is_stage_value from the vertex buffers, between the stages and into the targets, R-092: a field of a stage's struct, or
-/// the one scalar or vector it is.
+/// What travels from the vertex buffers, between the stages and into the targets, R-092: a field of a stage's struct,
+/// or the one scalar or vector it is.
 struct StageField {
     name: String,
     field_type: Type,
@@ -541,7 +545,7 @@ impl SignatureReader<'_> {
         !queries::declaration_signature(self.db, declaration).diagnostics.is_empty()
     }
 
-    /// Whether a type is a scalar or vector of 32-bit lanes, which is_stage_value between the stages.
+    /// Whether a type is a scalar or vector of 32-bit lanes, which travels between the stages.
     fn is_stage_value(&self, written: Type) -> bool {
         let is_32_bit = |scalar: Scalar| matches!(scalar, Scalar::F32 | Scalar::U32 | Scalar::S32);
         if let Some(lanes) = written.as_lanes(self.db) {
@@ -590,9 +594,12 @@ struct CallSite {
 struct ReachedFunction {
     instance: Instance,
     called_at: Option<CallSite>,
+    /// The functions it calls that a shader may, each once, by their indices in `EntryCallGraph::functions`.
+    calls: Vec<usize>,
 }
 
 /// What no shader may hold, R-091, and the construct that is it.
+#[derive(Clone, PartialEq, Eq)]
 struct Violation {
     rule: String,
     construct: String,
@@ -612,20 +619,30 @@ struct EntryCallGraph<'graph> {
 }
 
 /// `shader_diagnostics`' body: what the code an entry reaches does that no shader may, R-091, each an error at the
-/// entry's name with the calls that lead there.
+/// entry's name with the calls that lead there. A construct that several functions hold is one error, at the first.
 pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Diagnostic> {
     let graph = EntryCallGraph::collect(db, entry);
+    let bodies: Vec<Arc<CheckedBody>> =
+        graph.functions.iter().map(|function| queries::body_check(db, function.instance)).collect();
+    // `std` indexes an array by a `u64` and a pointer to it, which a shader's index, a `u32`, is lowered without.
+    if bodies.iter().any(|body| body.expressions.iter().any(is_array_index)) {
+        harness::not_supported("P10");
+    }
+    let mut reported: Vec<Violation> = Vec::new();
     let mut diagnostics = Vec::new();
-    for (index, function) in graph.functions.iter().enumerate() {
-        let body = queries::body_check(db, function.instance);
+    for (index, body) in bodies.iter().enumerate() {
         // A function's own mistakes are reported where they stand.
         if !body.is_clean() {
             continue;
         }
-        let mut violations = graph.forbidden_calls_find(index, &body);
-        violations.extend(forbidden_expression_find(db, &body));
+        let mut violations = graph.forbidden_calls_find(body);
+        violations.extend(graph.recursion_find(index));
+        violations.extend(forbidden_expression_find(body).or_else(|| wide_value_find(db, body)));
         for violation in violations {
-            diagnostics.push(graph.violation_diagnostic(index, &violation));
+            if !reported.contains(&violation) {
+                diagnostics.push(graph.violation_diagnostic(index, &violation));
+                reported.push(violation);
+            }
         }
     }
     diagnostics
@@ -634,7 +651,7 @@ pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Di
 impl<'graph> EntryCallGraph<'graph> {
     /// Follows every call a shader may make, breadth first.
     fn collect(db: Db<'graph>, entry: Declaration) -> Self {
-        let first = ReachedFunction { instance: Instance::of(db, entry), called_at: None };
+        let first = ReachedFunction { instance: Instance::of(db, entry), called_at: None, calls: Vec::new() };
         let mut graph = Self { db, entry, functions: vec![first] };
         let mut caller = 0;
         while caller < graph.functions.len() {
@@ -643,12 +660,19 @@ impl<'graph> EntryCallGraph<'graph> {
             for (row, expression) in expressions.iter().enumerate() {
                 let Expression::Call { callee, .. } = *expression else { continue };
                 let instance = body.callees[callee as usize];
-                let is_known = graph.functions.iter().any(|known| known.instance == instance);
-                if is_known || graph.call_violation(caller, instance).is_some() {
+                if graph.call_violation(instance).is_some() {
                     continue;
                 }
-                let called_at = Some(CallSite { caller, offset: body.sites[row] });
-                graph.functions.push(ReachedFunction { instance, called_at });
+                let known = graph.functions.iter().position(|known| known.instance == instance);
+                let called = known.unwrap_or(graph.functions.len());
+                if known.is_none() {
+                    let called_at = Some(CallSite { caller, offset: body.sites[row] });
+                    graph.functions.push(ReachedFunction { instance, called_at, calls: Vec::new() });
+                }
+                let calls = &mut graph.functions[caller].calls;
+                if !calls.contains(&called) {
+                    calls.push(called);
+                }
             }
             caller += 1;
         }
@@ -656,7 +680,7 @@ impl<'graph> EntryCallGraph<'graph> {
     }
 
     /// The calls of a function that no shader may make, one for each function called.
-    fn forbidden_calls_find(&self, caller: usize, body: &CheckedBody) -> Vec<Violation> {
+    fn forbidden_calls_find(&self, body: &CheckedBody) -> Vec<Violation> {
         let mut seen: Vec<Instance> = Vec::new();
         let mut violations = Vec::new();
         for expression in &body.expressions {
@@ -666,29 +690,50 @@ impl<'graph> EntryCallGraph<'graph> {
                 continue;
             }
             seen.push(instance);
-            violations.extend(self.call_violation(caller, instance));
+            violations.extend(self.call_violation(instance));
         }
         violations
     }
 
-    fn call_violation(&self, caller: usize, callee: Instance) -> Option<Violation> {
-        let name = declaration_name(self.db, callee.declaration(self.db));
-        if self.callers_include(caller, callee) {
-            return Some(Violation::new("recursion", name));
-        }
+    fn call_violation(&self, callee: Instance) -> Option<Violation> {
         let function = instance_function(self.db, callee)?;
         let is_c_import = matches!(function.implementation, Implementation::CImport { .. });
-        is_c_import.then(|| Violation::new("a `@c_import`", name))
+        is_c_import.then(|| Violation::new("a `@c_import`", declaration_name(self.db, callee.declaration(self.db))))
     }
 
-    /// Whether `instance` is the function at `index` or one of the calls that lead to it.
-    fn callers_include(&self, index: usize, instance: Instance) -> bool {
-        let mut function = &self.functions[index];
-        while function.instance != instance {
-            let Some(call) = function.called_at else { return false };
-            function = &self.functions[call.caller];
+    /// The recursion the function at `index` closes, reported at the first function of its cycle that closes one.
+    fn recursion_find(&self, index: usize) -> Option<Violation> {
+        let called_again = self.cycle_closed_by(index)?;
+        let is_earlier_ones = (0..index).any(|earlier| {
+            self.cycle_closed_by(earlier).is_some() && self.reaches(earlier, index) && self.reaches(index, earlier)
+        });
+        let name = self.function_name(&self.functions[called_again]);
+        (!is_earlier_ones).then(|| Violation::new("recursion", name))
+    }
+
+    /// The function the one at `caller` calls that leads back to it and was reached no later than it, as in every cycle
+    /// one is.
+    fn cycle_closed_by(&self, caller: usize) -> Option<usize> {
+        let mut calls = self.functions[caller].calls.iter().copied();
+        calls.find(|&called| called <= caller && self.reaches(called, caller))
+    }
+
+    /// Whether the function at `from` is the one at `to` or leads to it by its calls.
+    fn reaches(&self, from: usize, to: usize) -> bool {
+        let mut found = vec![from];
+        let mut next = 0;
+        while let Some(&function) = found.get(next) {
+            if function == to {
+                return true;
+            }
+            for &called in &self.functions[function].calls {
+                if !found.contains(&called) {
+                    found.push(called);
+                }
+            }
+            next += 1;
         }
-        true
+        false
     }
 
     /// The error of a rule broken in the function at `index`: at the entry's name, the calls secondary, the call path
@@ -721,24 +766,46 @@ impl<'graph> EntryCallGraph<'graph> {
     }
 }
 
-/// The first expression of a function that no shader may hold.
-fn forbidden_expression_find(db: Db<'_>, body: &CheckedBody) -> Option<Violation> {
-    // The checker counts lanes and iterations by a `u64` that is no value of the program's; the lowering narrows it.
-    let limits = body.targets.iter().filter_map(limit_of);
-    let counts: BTreeSet<usize> = body.places.iter().filter_map(lane_index_of).chain(limits).collect();
-    body.expressions.iter().enumerate().find_map(|(row, expression)| match *expression {
+/// Whether an expression indexes an array or a slice, which `std` does through a pointer to its elements.
+fn is_array_index(expression: &Expression) -> bool {
+    matches!(expression, Expression::Element { .. } | Expression::Bit { .. } | Expression::BitSet { .. })
+}
+
+/// The first expression of a function that no shader may hold, whatever its type.
+fn forbidden_expression_find(body: &CheckedBody) -> Option<Violation> {
+    body.expressions.iter().find_map(|expression| match *expression {
         Expression::CallValue { .. } | Expression::Function(_) => {
             Some(Violation::new("a registry callback", "a function value"))
         }
-        Expression::Address(place) if !is_bound(db, body, place) => {
+        Expression::Address(place) if !is_bound(body, place) => {
             Some(Violation::new("a pointer to what no slot binds", "`&`"))
         }
         Expression::Dangling => Some(Violation::new("a pointer to what no slot binds", "a dangling pointer")),
-        _ if counts.contains(&row) && fits_32_bits(body, expression) => None,
-        _ => wide_scalar_of(db, body.types[row]).map(|scalar| {
-            let scalar = format!("`{scalar}`");
-            Violation::new(&scalar, &scalar)
-        }),
+        _ => None,
+    })
+}
+
+/// The first scalar past 32 bits that a function holds: in a local or a parameter, or in a value before or after its
+/// place converts it.
+fn wide_value_find(db: Db<'_>, body: &CheckedBody) -> Option<Violation> {
+    // The checker counts lanes and iterations by a `u64` that is no value of the program's; the lowering narrows it.
+    let limits = body.targets.iter().filter_map(limit_of);
+    let counts: BTreeSet<usize> = body.places.iter().filter_map(lane_index_of).chain(limits).collect();
+    let locals = body.locals.iter().map(|local| local.local_type);
+    let values = body.expressions.iter().enumerate().flat_map(|(row, expression)| {
+        let (own, converted) = (body.types[row], body.converted[row]);
+        if !counts.contains(&row) {
+            [Some(own), Some(converted)]
+        } else if fits_32_bits(body, expression) {
+            [None, None]
+        } else {
+            [Some(own), None]
+        }
+    });
+    let mut looked_at: Vec<Type> = Vec::new();
+    locals.chain(values.flatten()).find_map(|written| wide_scalar_of(db, written, &mut looked_at)).map(|scalar| {
+        let scalar = format!("`{scalar}`");
+        Violation::new(&scalar, &scalar)
     })
 }
 
@@ -761,23 +828,55 @@ fn fits_32_bits(body: &CheckedBody, expression: &Expression) -> bool {
     }
 }
 
-/// The scalar past 32 bits that a type is, or has lanes of.
-fn wide_scalar_of(db: Db<'_>, written: Type) -> Option<Scalar> {
-    let scalar = written.as_scalar().or_else(|| written.as_lanes(db).map(|lanes| lanes.lane))?;
-    (scalar.bits() > 32).then_some(scalar)
+/// The first scalar past 32 bits in a type: the type itself, its lanes, or what it points to or is made of, however
+/// deep. The types in `looked_at` hold none, and the ones looked at now join them.
+fn wide_scalar_of(db: Db<'_>, written: Type, looked_at: &mut Vec<Type>) -> Option<Scalar> {
+    let mut next = looked_at.len();
+    if !looked_at.contains(&written) {
+        looked_at.push(written);
+    }
+    while let Some(&held) = looked_at.get(next) {
+        let scalar = held.as_scalar().or_else(|| held.as_lanes(db).map(|lanes| lanes.lane));
+        if let Some(wide) = scalar.filter(|scalar| scalar.bits() > 32) {
+            return Some(wide);
+        }
+        for part in parts_held(db, held) {
+            if looked_at.len() < TYPES_HELD_MAX && !looked_at.contains(&part) {
+                looked_at.push(part);
+            }
+        }
+        next += 1;
+    }
+    None
 }
 
-/// Whether a place lies in what a pointer reaches, which in a shader only a bound resource gives.
-fn is_bound(db: Db<'_>, body: &CheckedBody, mut place: u32) -> bool {
+/// The types a type is directly made of. A bound texture is none of its fields, R-092.
+fn parts_held(db: Db<'_>, written: Type) -> Vec<Type> {
+    if texture_of(db, written).is_some() {
+        return Vec::new();
+    }
+    match *written.key(db) {
+        TypeKey::Pointer { pointee, .. } => return vec![pointee],
+        TypeKey::Storage { element, .. } => return vec![element],
+        _ => {}
+    }
+    match members_of(db, written) {
+        Members::Fields(fields) => fields.iter().map(|field| field.field_type).collect(),
+        Members::Variants(variants) => variants.iter().filter_map(|variant| variant.payload).collect(),
+        Members::Error | Members::None => Vec::new(),
+    }
+}
+
+/// Whether a place lies in what a pointer reaches, which in a shader only a bound resource gives. A local that holds
+/// such a pointer is itself bound by nothing.
+fn is_bound(body: &CheckedBody, mut place: u32) -> bool {
     loop {
         match body.places[place as usize] {
             Place::Field { place: outer, .. }
             | Place::Lane { place: outer, .. }
             | Place::Swizzle { place: outer, .. } => place = outer,
             Place::Pointee(_) => return true,
-            Place::Local(_) | Place::Value(_) | Place::Constant(_) => {
-                return body.place_types[place as usize].is_pointer(db);
-            }
+            Place::Local(_) | Place::Value(_) | Place::Constant(_) => return false,
         }
     }
 }

@@ -17,8 +17,8 @@ const ROOT_PATH: &str = "/project/main.nl";
 /// The scope whose marks the compiler owns, R-092: a mark needs no declaration of the file.
 const GPU: &str = "scope gpu;\n";
 
-/// The entry `name` of a program that checks, over the checkout's `std/`.
-fn entry_lower(source: &str, name: &str) -> Shader {
+/// A program over the checkout's `std/`.
+fn program_load(source: &str) -> loader::Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let write = |path: &Path, bytes: &[u8]| {
         platform.files.write(path, bytes).expect("the simulated file system writes");
@@ -33,19 +33,29 @@ fn entry_lower(source: &str, name: &str) -> Shader {
     let layout = Layout { std: std.to_owned(), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
     loaded.database.code_hasher_install(function_hash);
-    let database = &loaded.database;
-    let mut entry = None;
+    loaded
+}
+
+/// The shader of the root file's declaration `name`, `None` when it is no entry or has errors.
+fn declaration_lower(program: &loader::Loaded, name: &str) -> Option<Shader> {
+    let database = &program.database;
+    let mut files = database.files().iter().copied();
+    let root = files.find(|&file| database.path(file) == Path::new(ROOT_PATH)).expect("the program has its root file");
+    let mut declarations = database.declarations(root).into_iter();
+    let named = declarations.find(|&declaration| database.declaration_key(declaration).name == name);
+    let named = named.unwrap_or_else(|| panic!("the program declares `{name}`"));
+    shader_lower(program, named, |path| path.to_string_lossy().into_owned(), true)
+}
+
+/// The entry `name` of a program that checks.
+fn entry_lower(source: &str, name: &str) -> Shader {
+    let program = program_load(source);
+    let database = &program.database;
     for &file in database.files() {
         let diagnostics = database.file_check_diagnostics(file);
         assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", database.path(file).display());
-        if database.path(file) == Path::new(ROOT_PATH) {
-            let mut declarations = database.declarations(file).into_iter();
-            entry = declarations.find(|&declaration| database.declaration_key(declaration).name == name);
-        }
     }
-    let entry = entry.unwrap_or_else(|| panic!("the program declares `{name}`"));
-    shader_lower(&loaded, entry, |path| path.to_string_lossy().into_owned(), true)
-        .unwrap_or_else(|| panic!("`{name}` is an entry"))
+    declaration_lower(&program, name).unwrap_or_else(|| panic!("`{name}` is an entry"))
 }
 
 const IMAGE_VERTEX: &str = "scope main;
@@ -192,5 +202,35 @@ fn every_form_of_control_flow_gives_a_module_the_readers_take() {
             assert!(kinds.contains(kind), "{} has a {kind:?}: {:?}", form.name, shader.regions);
         }
         readers_take(form.name, &shader).unwrap_or_else(|error| panic!("{error}\n{:?}", shader.regions));
+    }
+}
+
+/// What the lowering is not given: an entry whose marks have an error, one that reaches what no shader may, R-091, and
+/// a function that is no entry.
+#[test]
+fn an_entry_with_an_error_gives_no_shader() {
+    let programs = [
+        "@shader(.vertex)
+const entry := fn(@gpu.uniform(0) camera: Camera) -> @gpu.position f32x4 {
+    return camera.offset;
+};",
+        "@shader(.vertex)
+const entry := fn(@gpu.uniform(0) camera: *Camera, @gpu.uniform(0) other: *Camera) -> @gpu.position f32x4 {
+    return camera.offset;
+};",
+        "const again := fn(value: u32) -> u32 { return again(value); };
+
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {
+    return if again(vertex) > 0 { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};",
+        "const entry := fn(camera: Camera) -> f32x4 {
+    return camera.offset;
+};",
+    ];
+    for program in programs {
+        let head = "scope main;\n\nconst gpu := scope \"std/gpu\";\n\nconst Camera := struct { offset: f32x4; };\n\n";
+        let loaded = program_load(&format!("{head}{program}\n"));
+        assert!(declaration_lower(&loaded, "entry").is_none(), "{program}");
     }
 }

@@ -373,6 +373,8 @@ waits for that.
     what an entry reaches, and the lowering, take the shader's body; compile time is a host.
   - With those three the image program's fragment entry, `picture.sample(input.uv)`, and its drawing on lavapipe with
     both entries in nya.
+  - The index of an array in a shader, a `u32` by R-091. `std/core.nl` indexes through a pointer to the elements and a
+    `u64`, so an entry that reaches an index says P10 once; the lowering needs an access by a `u32` in its place.
   - Compute entries with `@gpu.storage`, `@gpu.texture`, `@gpu.invocation`, `@gpu.workgroup` and `@gpu.layout`, which
     need slices, R-277.
   - `gpu.spirv(entry)`, which needs constants of slice type, and `gpu.shader_info(entry)`, constants of struct type.
