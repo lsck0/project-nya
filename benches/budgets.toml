@@ -77,7 +77,7 @@ dump = "check"
 sources = ["crates/frontend/src/check/names.rs", "crates/frontend/src/check/scopes.rs"]
 bench = "compile_frontend::names"
 gate = "compile_frontend::names"
-instructions = 56828061
+instructions = 51372588
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "import_scope", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "variant_order"]
@@ -127,7 +127,7 @@ tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::intern_schedules"
 infrastructure = true
 sources = ["crates/harness/src/intern.rs"]
 bench = "compile_frontend::type_intern"
-instructions = 15419152
+instructions = 14967800
 tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::type_pool_schedules"]
 
 [stage.driver]
@@ -283,9 +283,10 @@ instructions = 252675129
 bench = "hot_reload::session"
 instructions = 0
 
-[bench.check_literal]            # One literal of a struct of 4,000 fields, linear in them
+# One literal of a struct of 4,000 fields, linear in them.
+[bench.check_literal]
 bench = "compile_frontend::check_literal"
-instructions = 0
+instructions = 104139976
 
 [speed.compile_cold]
 target_ms = 3000
