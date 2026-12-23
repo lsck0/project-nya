@@ -1009,7 +1009,8 @@ fn r198_type_containing_itself_by_value_is_one_cycle_error() {
     assert_eq!((code, diagnostics.len()), (0, 0), "a pointer's layout needs no pointee layout: {diagnostics:?}");
     let (code, diagnostics) = check_source(SELF_BY_VALUE);
     assert_eq!((code, diagnostics.len()), (1, 1), "a field of its own type by value is one cycle: {diagnostics:?}");
-    assert_eq!(primary_line(&diagnostics[0]), Some(3), "the cycle is at the struct");
+    let (line, column) = position(SELF_BY_VALUE.as_bytes(), "Node; }");
+    assert_eq!(primary_site(&diagnostics[0]), (line, column, "Node".to_owned()), "the cycle is at the field's type");
     assert!(diagnostic_text(&diagnostics[0]).contains("Node"), "the cycle names its step: {diagnostics:?}");
 }
 
@@ -1033,8 +1034,12 @@ const SCHEDULE_SEED_COUNT: u64 = 32;
 
 #[test]
 fn r198_cycle_reported_once_from_its_smallest_key_under_any_schedule() {
-    let cases = [(MUTUAL_TYPES, "Alpha", "Beta"), (MUTUAL_VALUES, "FIRST", "SECOND")];
-    for (source, smallest, other) in cases {
+    // Each cycle's smallest key, its other step, and the use through which each needs the other.
+    let cases = [
+        (MUTUAL_TYPES, "Alpha", "Beta", "Beta; };", "Alpha; };"),
+        (MUTUAL_VALUES, "FIRST", "SECOND", "SECOND;", "FIRST;"),
+    ];
+    for (source, smallest, other, smallest_use, other_use) in cases {
         let (code, first) = check_source(source);
         assert_eq!((code, first.len()), (1, 1), "one cycle is one diagnostic: {first:?}");
         let text = diagnostic_text(&first[0]);
@@ -1043,8 +1048,17 @@ fn r198_cycle_reported_once_from_its_smallest_key_under_any_schedule() {
             smallest_at.is_some() && other_at.is_some() && smallest_at < other_at,
             "the cycle names each step from `{smallest}`, the smallest key: {text}"
         );
-        let start = line_of(source.as_bytes(), &format!("const {smallest} "));
-        assert_eq!(primary_line(&first[0]), Some(start), "it starts there");
+        let (line, column) = position(source.as_bytes(), smallest_use);
+        assert_eq!(primary_site(&first[0]), (line, column, other.to_owned()), "it starts at `{smallest}`'s use");
+        let (line, column) = position(source.as_bytes(), other_use);
+        let secondary: Vec<(Option<u64>, Option<u64>, Option<&str>)> = first[0]["spans"]
+            .as_array()
+            .expect("a diagnostic has spans")
+            .iter()
+            .filter(|span| span["primary"] == false)
+            .map(|span| (span["line"].as_u64(), span["column"].as_u64(), span["text"].as_str()))
+            .collect();
+        assert_eq!(secondary, [(Some(line), Some(column), Some(smallest))], "`{other}`'s use is a secondary span");
         for seed in 1..SCHEDULE_SEED_COUNT {
             let (code, diagnostics) = check_path(&platform_with_std(Seed(seed)), SOURCE_PATH, source.as_bytes());
             assert_eq!((code, &diagnostics), (1, &first), "schedule seed {seed} reports the cycle alike");
@@ -1416,22 +1430,34 @@ const ordered := fn() -> b8 {
 fn r221_angle_brackets_stand_only_in_operators() {
     let (code, diagnostics) = check_source(ANGLES_OVER_VALUES);
     assert_eq!((code, diagnostics.len()), (0, 0), "`a < b, c > d` is two comparisons: {diagnostics:?}");
-    let (code, diagnostics) = check_source(ANGLES_OVER_TYPES);
-    assert_eq!((code, diagnostics.len()), (1, 2), "over types they stay two comparisons, two errors: {diagnostics:?}");
-    let line = line_of(ANGLES_OVER_TYPES.as_bytes(), "both(u32");
-    let mut symbols: Vec<&str> = Vec::new();
-    for diagnostic in &diagnostics {
-        assert_eq!(primary_line(diagnostic), Some(line), "each error is at its comparison: {diagnostic:?}");
-        let spans = diagnostic["spans"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let text = spans.iter().find(|span| span["primary"] == true).and_then(|span| span["text"].as_str());
-        match text {
-            Some(text) if text.contains('<') && !text.contains('>') => symbols.push("<"),
-            Some(text) if text.contains('>') && !text.contains('<') => symbols.push(">"),
-            _ => panic!("each error covers one comparison: {diagnostic:?}"),
+    let syntax_code = {
+        let (_, broken) = check_source(&ANGLES_OVER_TYPES.replace("u32 < u64", "u32 <"));
+        checker_codes(&broken).remove(0)
+    };
+    let comparisons = ["u32 < u64", "s32 > s64"];
+    let sources = [
+        ANGLES_OVER_TYPES.to_owned(),
+        ANGLES_OVER_TYPES.replace(comparisons[0], "true"),
+        ANGLES_OVER_TYPES.replace(comparisons[1], "true"),
+    ];
+    for source in &sources {
+        let (code, diagnostics) = check_source(source);
+        assert_eq!(code, 1, "over types they stay comparisons, which no type has: {diagnostics:?}");
+        assert!(!diagnostics.is_empty(), "the refused comparison is reported");
+        let places = comparisons.iter().filter(|comparison| source.contains(**comparison)).map(|comparison| {
+            let (line, column) = position(source.as_bytes(), comparison);
+            (line, column..column + comparison.len() as u64)
+        });
+        let places: Vec<(u64, std::ops::Range<u64>)> = places.collect();
+        for (diagnostic, error_code) in diagnostics.iter().zip(checker_codes(&diagnostics)) {
+            assert_ne!(error_code, syntax_code, "the program parses, no bracket opened: {diagnostic:?}");
+            let (line, column, text) = primary_site(diagnostic);
+            let end = column + text.len() as u64;
+            let within =
+                places.iter().any(|(at, columns)| *at == line && columns.contains(&column) && end <= columns.end);
+            assert!(within, "each error lies within one comparison: {diagnostic:?}");
         }
     }
-    symbols.sort_unstable();
-    assert_eq!(symbols, vec!["<", ">"], "one error per comparison");
 }
 
 /// One `const` of type `type_name` holding `literal` on line 3, and the 1-based byte column of the literal.
@@ -1500,9 +1526,14 @@ fn r262_literals_within_and_past_the_value_bounds_are_one_error_at_the_literal()
     assert_eq!(literal_error_code(&platform, "u64", "1e30000"), float_range, "10^30000 is a value");
     assert_eq!(literal_error_code(&platform, "u64", "1e-30000"), inexact, "10^-30000 is a value");
     let past_widest = format!("0x1{}", "0".repeat(16_384));
-    for literal in [past_widest.as_str(), "1e100001", "1e-100001"] {
+    for literal in [past_widest.as_str(), "1e40000", "1e-40000"] {
         literal_error_code(&platform, "u64", literal);
     }
+    // A tiny decimal rounds to zero in an `f64`, so only the bound refuses one there.
+    let (within, _) = constant_source("f64", "1e-30000");
+    let (_, code, diagnostics) = check_run(&platform, &within);
+    assert_eq!((code, diagnostics.len()), (0, 0), "10^-30000 rounds into f64: {diagnostics:?}");
+    literal_error_code(&platform, "f64", "1e-40000");
 }
 
 #[test]

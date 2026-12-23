@@ -561,16 +561,12 @@ fn r121_each_check_site_traps_at_its_own_line() {
 }
 
 #[test]
-fn r121_division_and_shift_trap_with_their_kinds() {
-    let cases = [
-        ("divide", "    return left / right;", "/", "7, 0", "division"),
-        ("remainder", "    return left % right;", "%", "7, 0", "division"),
-        ("shift", "    return left << right;", "<<", "1, 32", "shift"),
-    ];
-    for (function, body, operator, arguments, kind) in cases {
-        let source = trapping(function, body, "u32", arguments);
-        let name = format!("r121_{kind}_{function}");
-        assert_traps(&source_run(&name, &source), &source, kind, body.trim(), operator);
+fn r121_division_traps_with_its_kind() {
+    let cases = [("divide", "    return left / right;", "/"), ("remainder", "    return left % right;", "%")];
+    for (function, body, operator) in cases {
+        let source = trapping(function, body, "u32", "7, 0");
+        let name = format!("r121_division_{function}");
+        assert_traps(&source_run(&name, &source), &source, "division", body.trim(), operator);
     }
 }
 

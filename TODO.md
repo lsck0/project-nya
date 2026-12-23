@@ -97,6 +97,13 @@ examples/hello/main.nl`, prints `hello, world`.
 
 ## Next
 
+- P1a's exit, clauses of its row no gate test holds yet, their tests to be written after its features: `first_light`'s
+  output equal to its C twin's `main.c`; `hello` to an object for every target row; the CI check finding `inkwell` and
+  `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
+  `benches/compile_cold` with its fallback counts, the two `cargo build` times and the ORC, lld and IR per line
+  measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
+  fixes of a visibility word before a field, R-028, a `;` after a block statement, R-027, and `0x1.8`, R-262. At P2,
+  with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
@@ -550,9 +557,6 @@ examples/hello/main.nl`, prints `hello, world`.
   Recommended: (a), since R-210 makes the case what a reader tells a type from a value by, which a lint left off
   would not keep; its gate test lands with the answer.
 
-- What R-262's "100,000 in magnitude" bounds: the written decimal exponent or the binary exponent of the exact
-  rational. Options: (a) the written exponent, as a reader sees it; (b) the binary exponent, as the checker stores it.
-  Recommended: (a). No gate test depends on it: P1a's uses 1e30000 within and 1e100001 past either reading.
 - No P1a diagnostic carries a note, so R-140's notes are tested by the renderer's unit tests only, never through `nya
   check`. Options: (a) leave the clause to the unit tests until P2's diagnostics bring the first note; (b) name a P1a
   diagnostic with a note now, the cycle error of R-198 noting each step. Recommended: (b), the cycle's steps being
@@ -566,6 +570,13 @@ examples/hello/main.nl`, prints `hello, world`.
 - Which part of R-267 P1a closes; its row says only "(part)". P1a's gate builds and runs a core program natively,
   labelled `break` out of blocks and labelled loops included, R-284, Decisions, 2026-12-23. Options: (a) name it "the
   core forms but a labelled `loop`"; (b) close R-267 whole. Recommended: (b), the loop label's spelling being settled.
+- P1a's row closes R-121's run time `bounds` check, but P1a has nothing to index: `meta.element` on a pointer has no
+  length, and arrays, slices and indexing are P1b's, R-113, R-221, R-278. Options: (a) `bounds` moves to P1b's row; (b)
+  it stays at P1a with no program that can raise it. Recommended: (a).
+- P1a's exit compiles `hello` to an object for every target row, but R-008 and R-288 build a single file for no `none`
+  target, and `build.nl` is P5's. P1a's R-294 test holds the nine other rows meanwhile. Options: (a) the three `none`
+  rows, their object and their TargetMachine, move to P5's exit; (b) P1a emits a `none` object without linking, R-008
+  refusing the link alone. Recommended: (a).
 - P1a's CPU hours. Development has each later gate's CPU hours written with its gate tests, and no number is stated,
   so `benches/budgets.toml` has `[gate.P1a.tests]` but no `[gate.P1a]` `cpu_hours`. Options: (a) 2, as P0; (b) 4, for
   the 10k-seed model, twin and build differential, the 10k format seeds and the parallel builds; (c) the first green

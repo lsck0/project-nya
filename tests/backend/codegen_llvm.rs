@@ -1754,7 +1754,8 @@ const EMPTY_SOURCE: &[u8] = b"scope main;\n\nconst main := fn() {};\n";
 #[test]
 fn r294_each_o0_target_machine_selects_fastisel_and_never_globalisel() {
     let path = Path::new(PROGRAM_DIRECTORY).join("r294_target_machines").join("main.nl");
-    for target in TARGETS {
+    // A single file builds for every target but `none`, R-008.
+    for target in TARGETS.iter().filter(|target| !target.ends_with("-none")) {
         let fast_isel = !target.starts_with("riscv64-");
         let (platform, console) = platform_real_captured();
         platform.files.write(&path, EMPTY_SOURCE).expect("the program writes");

@@ -759,7 +759,8 @@ tests = [
 tests = [
     { test = "tests/backend/lower.rs::r121_overflow_traps_with_kind_and_site_and_exits_101", phase = "P1a" },
     { test = "tests/backend/lower.rs::r121_each_check_site_traps_at_its_own_line", phase = "P1a" },
-    { test = "tests/backend/lower.rs::r121_division_and_shift_trap_with_their_kinds", phase = "P1a" },
+    { test = "tests/backend/lower.rs::r121_division_traps_with_its_kind", phase = "P1a" },
+    { test = "tests/cli/commands.rs::r116_shifts_discard_and_trap_past_the_width", phase = "P5" },
     { test = "tests/backend/codegen_llvm.rs::r121_checks_off_removes_only_its_listed_kinds_and_only_outside_debug", phase = "P6" },
     { test = "tests/backend/codegen_llvm.rs::r121_checks_on_and_off_give_equal_output_on_inputs_that_pass_every_check", phase = "P6" },
     { test = "tests/backend/codegen_llvm.rs::r121_a_removed_check_is_gone_never_an_assumption", phase = "P6" },

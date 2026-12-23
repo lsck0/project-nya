@@ -301,6 +301,11 @@ const PARALLEL_FUNCTION_COUNT: usize = 100;
 const PARALLEL_OUTPUT: &str = "parallel\n";
 /// The worker count the parallel build runs at, whatever the host's count.
 const PARALLEL_THREADS: &str = "4";
+/// Comment lines ending each generated module, so parsing one takes longer than waking a worker.
+const PARALLEL_COMMENT_COUNT: usize = 4000;
+/// The builds a stage has to show two spans at once in: a busy host may run one build's jobs one after another, and a
+/// compiler that never runs two at once shows none in any.
+const PARALLEL_BUILD_COUNT_MAX: usize = 16;
 
 /// Writes a project of `module_count` files under `target/p1a_gate/<name>`, each a chain of `PARALLEL_FUNCTION_COUNT`
 /// functions, and a `main.nl` importing them all, which prints `PARALLEL_OUTPUT` when every chain sums right; returns
@@ -318,6 +323,7 @@ fn parallel_project_write(platform: &Platform, name: &str, module_count: usize) 
                 "\npub const step_{step:02} := fn(value: u32) -> u32 {{\n    return {operand} + {step};\n}};\n"
             ));
         }
+        text.push_str(&"// A line the parser reads and no later stage sees.\n".repeat(PARALLEL_COMMENT_COUNT));
         let path = format!("{directory}/module_{module:02}.nl");
         platform.files.write(Path::new(&path), text.as_bytes()).expect("the module writes");
         main.push_str(&format!("const module_{module:02} := scope \"module_{module:02}\";\n"));
@@ -404,22 +410,27 @@ fn executable_output(platform: &Platform, path: &str) -> (Option<i32>, Vec<u8>) 
 #[test]
 fn r015_files_parse_and_functions_generate_code_in_parallel() {
     let (platform, _) = platform_real_captured();
-    let (source_path, executable_path) = parallel_project_write(&platform, "r015_parallel", 32);
-    let trace_path = "target/p1a_gate/r015_parallel/out/trace.json";
-    let line = ["build", &source_path, "-compiler_threads", PARALLEL_THREADS, "-compiler_trace", trace_path];
-    assert_eq!(cli::run(&arguments(&line), &platform), 0, "nya build of 32 files");
-    assert_eq!(executable_output(&platform, &executable_path), (Some(0), PARALLEL_OUTPUT.as_bytes().to_vec()));
-    let trace: serde_json::Value =
-        serde_json::from_slice(&platform.files.read(Path::new(trace_path)).expect("the trace is written"))
-            .expect("the trace is JSON");
-    let spans = trace_spans(&trace);
-    for stage in ["parse", "codegen"] {
-        let probes = stage_probes(stage);
-        assert!(
-            spans_overlap_on_two_threads(&spans, &probes),
-            "two spans of the {stage} stage's probes {probes:?} ran at once on two threads"
-        );
+    let mut unseen: Vec<(&str, Vec<String>)> =
+        ["parse", "codegen"].into_iter().map(|stage| (stage, stage_probes(stage))).collect();
+    for build in 0..PARALLEL_BUILD_COUNT_MAX {
+        // A directory of its own, emptied first, so no build reads what another cached.
+        let name = format!("r015_parallel_{build}");
+        files_remove(platform.files.as_ref(), Path::new(&format!("target/p1a_gate/{name}"))).expect("it empties");
+        let (source_path, executable_path) = parallel_project_write(&platform, &name, 32);
+        let trace_path = format!("target/p1a_gate/{name}/out/trace.json");
+        let line = ["build", &source_path, "-compiler_threads", PARALLEL_THREADS, "-compiler_trace", &trace_path];
+        assert_eq!(cli::run(&arguments(&line), &platform), 0, "nya build of 32 files");
+        assert_eq!(executable_output(&platform, &executable_path), (Some(0), PARALLEL_OUTPUT.as_bytes().to_vec()));
+        let trace: serde_json::Value =
+            serde_json::from_slice(&platform.files.read(Path::new(&trace_path)).expect("the trace is written"))
+                .expect("the trace is JSON");
+        let spans = trace_spans(&trace);
+        unseen.retain(|(_, probes)| !spans_overlap_on_two_threads(&spans, probes));
+        if unseen.is_empty() {
+            return;
+        }
     }
+    panic!("no build ran two spans of a stage's probes at once on two threads: {unseen:?}");
 }
 
 #[test]
