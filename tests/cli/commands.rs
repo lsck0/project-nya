@@ -1455,6 +1455,7 @@ const main := fn() {
 
 const LINE_SOURCES: &[&[u8]] =
     &[SOURCE, WRITE_SOURCE, UNKNOWN_NAME_SOURCE, SCOPE_LINE_MISSING_SOURCE, UNFORMATTED_SOURCE, b"scope \xff {{{ (\n"];
+const LINE_SOURCES_BUILDING: &[&[u8]] = &[SOURCE, WRITE_SOURCE];
 /// The words a line is drawn from beside the table's own names: values that fit some flag and values that fit none.
 const LINE_WORDS: &[&str] = &[
     SOURCE_PATH,
@@ -1532,11 +1533,18 @@ fn line_generate(random: &mut Random) -> Vec<String> {
 
 /// Runs the line of `seed` on the simulated platform of that seed, its reads and its writes to standard output failing
 /// at the standard rates and its linker and program scripted: the line, its exit code, what it wrote, and whether the
-/// program ran to its own code.
+/// program ran to its own code. One line of 16 is a `nya run` of a program that builds and links, one of four of them
+/// panicking at a probe and half of their programs exiting with a code of their own, since a drawn line seldom gets
+/// as far, and the less so the more commands the table has.
 fn line_run(seed: Seed) -> (Vec<String>, u8, Arc<SimulatedConsole>, Option<i32>) {
     let mut random = Random::from_seed(seed);
-    let line = line_generate(&mut random);
-    let source = LINE_SOURCES[random.below(LINE_SOURCES.len() as u64) as usize];
+    let (drawn, reaches_program) = (line_generate(&mut random), random.below(16) == 0);
+    let mut line = if reaches_program { arguments(&["run", "-format", "json", SOURCE_PATH]) } else { drawn };
+    if reaches_program && random.below(4) == 0 {
+        line.extend(arguments(&["-compiler_fault", LINE_PROBES[random.below(LINE_PROBES.len() as u64) as usize]]));
+    }
+    let sources = if reaches_program { LINE_SOURCES_BUILDING } else { LINE_SOURCES };
+    let source = sources[random.below(sources.len() as u64) as usize];
     let mut scripted = |code| match random.below(7) {
         0 => Scripted::Refused,
         3 => Scripted::ObjectsRefused,
@@ -1546,6 +1554,11 @@ fn line_run(seed: Seed) -> (Vec<String>, u8, Arc<SimulatedConsole>, Option<i32>)
         _ => Scripted::Exit(0),
     };
     let (linker, program) = (scripted(1), scripted(77));
+    let (linker, program) = match reaches_program {
+        true if random.below(2) == 0 => (Scripted::Exit(0), Scripted::Exit(77)),
+        true => (Scripted::Exit(0), program),
+        false => (linker, program),
+    };
     let console = Arc::new(SimulatedConsole::with_faults(seed.stream(LINE_CONSOLE_STREAM), Faults::STANDARD));
     let with_std = platform_simulated_with_std(console.clone());
     let faulted = Platform {
