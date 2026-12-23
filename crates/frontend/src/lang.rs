@@ -8,6 +8,24 @@ use std::fmt;
 
 use crate::syntax::{number_fault, number_radix};
 
+// ------------------------------------------------------------------------------------------------------------ names
+
+/// The first 8 bytes of a name as one integer, a shorter name's filled up with zeros. Two names whose prefixes differ
+/// stand in the order of their prefixes, so a search compares names only where the prefixes are equal.
+pub(crate) const fn name_prefix(name: &str) -> u64 {
+    let bytes = name.as_bytes();
+    if let Some(first) = bytes.first_chunk::<8>() {
+        return u64::from_be_bytes(*first);
+    }
+    let mut prefix = [0; 8];
+    let mut index = 0;
+    while index < bytes.len() {
+        prefix[index] = bytes[index];
+        index += 1;
+    }
+    u64::from_be_bytes(prefix)
+}
+
 // ---------------------------------------------------------------------------------------------------------- scalars
 
 /// A scalar the checker types, R-030, R-043: `b8`, the integers, and `f32` and `f64`, which float literals take, R-262.

@@ -36,7 +36,7 @@ use crate::expand::{
     TemplateTable,
 };
 use crate::interpret::{self, Bytecode, Evaluation, Functions, Limits};
-use crate::lang::{self, Scalar};
+use crate::lang::{self, Scalar, name_prefix};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::precedence::{self, FilePrecedence, FoldedChains, GROUPS_FUNCTION, PrecedenceTable};
@@ -1862,6 +1862,8 @@ pub struct DeclarationTable {
     pub entries: Vec<NameEntry>,
     /// The entries' indices sorted by name, then source order, for `named`.
     pub order: Vec<u32>,
+    /// The `name_prefix` of the name at each position of `order`.
+    prefixes: Vec<u64>,
     /// The positions in `order` of the types' members, `Counter.doubled`, sorted by the name after the last `.`, then
     /// source order, for `members_named`.
     pub members: Vec<u32>,
@@ -1895,6 +1897,7 @@ impl DeclarationTable {
     }
 
     fn order_set(&mut self, order: Vec<u32>) {
+        self.prefixes = order.iter().map(|&index| name_prefix(self.name_of(index))).collect();
         self.order = order;
         let is_member = |position: &u32| self.name_of(self.order[*position as usize]).contains('.');
         let mut members: Vec<u32> = (0..self.order.len() as u32).filter(is_member).collect();
@@ -1931,7 +1934,11 @@ impl DeclarationTable {
 
     /// The indices into `order` of the declarations named `name`, by binary search, source order within.
     pub fn named(&self, name: &str) -> std::ops::Range<usize> {
-        let start = self.order.partition_point(|&index| self.name_of(index) < name);
+        let prefix = name_prefix(name);
+        let alike_start = self.prefixes.partition_point(|&other| other < prefix);
+        let alike = self.prefixes[alike_start..].partition_point(|&other| other == prefix);
+        let alike_order = &self.order[alike_start..alike_start + alike];
+        let start = alike_start + alike_order.partition_point(|&index| self.name_of(index) < name);
         // A name has few declarations, so its run is walked.
         let count = self.order[start..].iter().take_while(|&&index| self.name_of(index) == name).count();
         start..start + count
@@ -2967,6 +2974,35 @@ mod tests {
 
     fn read(text: &str) -> SourceText {
         SourceText::read(text.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn a_table_finds_names_that_share_their_prefix_or_are_shorter_than_it() {
+        let sorted =
+            ["", "a", "ab", "abcdefg", "abcdefgh", "abcdefgh", "abcdefghi", "abcdefghij", "abcdefgi", "é", "éa"];
+        let mut table = DeclarationTable::default();
+        let database = database();
+        let file = SourceFile::new(&database, PathBuf::from(MAIN), read(""));
+        for (ordinal, name) in sorted.iter().enumerate() {
+            let name_id = name_intern(&database, name);
+            table.entries.push(NameEntry {
+                name: text_push(&mut table.text, name),
+                target: [0, 0],
+                binding: 0,
+                declaration: Declaration::new(&database, file, None, name_id, 0, ordinal as u32),
+                kind: DeclarationKind::Constant,
+                public: true,
+                faulty: false,
+                expands: Expands::No,
+            });
+        }
+        table.order_set((0..sorted.len() as u32).collect());
+        let absent = ["Z", "aa", "abcdefghh", "abcdefghijk", "abcdefh", "z", "ê"];
+        for name in sorted.into_iter().chain(absent) {
+            let start = sorted.partition_point(|&other| other < name);
+            let end = sorted.partition_point(|&other| other <= name);
+            assert_eq!(table.named(name), start..end, "{name}");
+        }
     }
 
     const MAIN: &str = "/project/main.nl";
