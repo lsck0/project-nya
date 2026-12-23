@@ -93355,6 +93355,95 @@ diagnostics:
 - error main.nl:6:37
 ```
 
+### A real time function that reaches an allocation
+
+`device_fill` calls `mix`, which grows an array, so the error stands at `device_fill`.
+
+<!-- case: s30_realtime_reaches_an_allocation_error | requires: R-433, R-277 | phase: P9 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const mix := fn(samples: Slice(*mut f32)) {
+    let mut kept: f32[] = .{};
+    _ = kept.push(samples[0]);
+};
+
+#realtime
+const device_fill := fn(samples: Slice(*mut f32)) {
+    mix(samples);
+};
+
+const main := fn() {
+    let mut samples: f32[4] = .{ 1.0, 2.0, 3.0, 4.0 };
+    device_fill(samples[..]);
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:9:7
+```
+
+### A real time function that computes
+
+Reading and writing the memory it was given stops nothing.
+
+<!-- case: s30_realtime_computes_checks | requires: R-433 | phase: P9 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const mix := fn(samples: Slice(*mut f32)) {
+    for sample in samples {
+        *sample *= 0.5;
+    }
+};
+
+#realtime
+const device_fill := fn(samples: Slice(*mut f32)) {
+    mix(samples);
+};
+
+const main := fn() {
+    let mut samples: f32[4] = .{ 1.0, 2.0, 3.0, 4.0 };
+    device_fill(samples[..]);
+};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### A real time function calls one that is vouched for
+
+The tag of `mix` states the reason, and the check ends there.
+
+<!-- case: s30_realtime_trusted_function_checks | requires: R-433, R-277 | phase: P9 | kind: check -->
+```nya path=main.nl
+scope main;
+
+#realtime(.{ trusted = "pushes once, before the device starts" })
+const mix := fn(samples: Slice(*mut f32)) {
+    let mut kept: f32[] = .{};
+    _ = kept.push(samples[0]);
+};
+
+#realtime
+const device_fill := fn(samples: Slice(*mut f32)) {
+    mix(samples);
+};
+
+const main := fn() {
+    let mut samples: f32[4] = .{ 1.0, 2.0, 3.0, 4.0 };
+    device_fill(samples[..]);
+};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
 ## Shaders
 
 ### A vertex entry runs on the CPU with a translation matrix

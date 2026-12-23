@@ -385,29 +385,29 @@ const main := fn() {
 - [ ] **R-258** Every file sees one fixed prelude without binding it, the scope `std/core`, as Rust's prelude: the
       control forms `if`, `if let`, `while`, `while let`, `for`, `unroll for`, `and`, `or`, `is`, `let ... else`,
       `assert`, `todo` and `with`, R-267, R-275; `not`, R-101, `tail`, R-390, `unreachable` and `unimplemented`, R-216;
-      `void`, `noreturn`, R-060, R-115, `Option`, `Result`,
-      `Branch := union(T: type, R: type) { proceed: T; stop: R; }`, `Order := enum u8 { less; equal; greater; }` with
-      its values, `String`, `char`, R-108, `Array`, `Slice`, `Range`, `RangeInclusive` and `OneOf`, R-120, R-277;
-      `c_int`, `c_long`, `c_ulong` and `c_char`, R-304; `literal`, R-310; the shapes `Equatable`, `Ordered`, `Hashable`,
-      `Fallible`, `Addable`, `Numeric`, `Integer`, `Signed`, `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`,
-      `Vector`, `Enumeration`, `Structure`, `Sized(bytes)`, `Sendable`, `Formattable`, `Parseable`, `Defaultable` and
-      `Plain`, R-223, R-237, R-331, while `Propagating` is `std/error`'s and `Serializable` `std/serde`'s; the
-      shorthands `?T`, `T[N]` and `T[]`, the last naming `std/list`'s `DynamicArray` without an import; `f"..."`, R-281,
-      and `widen`, the one implicit conversion, R-279; the scalar operators and the precedence groups, R-269; the tags
-      `test`, `bench`, `invariant`, `traps` and `pure`, R-391, and the scopes `tag`, `resource` and `program` of
-      `#tag.Key`, `#resource.Release`, R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a
-      constant named `tag` is the shadowing error below, while a local may be named so; the attachments that give `?`,
-      `!`, `..`, `..=`, indexing and `for`, R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires
-      `Equatable`, R-192; and the free `(_ |> _)` macro, R-218. The rest of `std` is imported: `std/list`, `std/bits`,
-      `std/hash`, `std/random`, `std/slice`'s algorithms and the other data structures. The list is `std/core`'s `pub`
-      declarations, the loader knowing only the path, `nya doc` documents it, and no library adds to it. `Self` is no
-      declaration: it names the member type inside a shape's attached declarations, R-223, and nowhere else. A constant
-      that takes a prelude name, in a file scope or in a body, is the shadowing error of R-210, naming both, so a file
-      reaches `std/bench` under another name, `const benchmark := scope "std/bench";`. A local may take one, `let tag :=
-      token.tag;`, R-210, since the prelude grows with the language and holds common words. Any other name a file uses
-      comes from a `const` line in it, R-238; the one exception is the free operators, foreign attachments and
-      `@implicit` conversions a scope declares, which the import of that scope brings into candidate sets, R-192, R-222,
-      R-279, and that import counts as used, R-124.
+      `void`, `noreturn`, R-060, R-115, `Option`, `Result`, `Branch := union(T: type, R: type) { proceed: T; stop: R;
+      }`, `Order := enum u8 { less; equal; greater; }` with its values, `String`, `char`, R-108, `Array`, `Slice`,
+      `Range`, `RangeInclusive` and `OneOf`, R-120, R-277; `c_int`, `c_long`, `c_ulong` and `c_char`, R-304; `literal`,
+      R-310; the shapes `Equatable`, `Ordered`, `Hashable`, `Fallible`, `Addable`, `Numeric`, `Integer`, `Signed`,
+      `Unsigned`, `Float`, `IntegerLiteral`, `FloatLiteral`, `Vector`, `Enumeration`, `Structure`, `Sized(bytes)`,
+      `Sendable`, `Formattable`, `Parseable`, `Defaultable` and `Plain`, R-223, R-237, R-331, while `Propagating` is
+      `std/error`'s and `Serializable` `std/serde`'s; the shorthands `?T`, `T[N]` and `T[]`, the last naming
+      `std/list`'s `DynamicArray` without an import; `f"..."`, R-281, and `widen`, the one implicit conversion, R-279;
+      the scalar operators and the precedence groups, R-269; the tags `test`, `bench`, `invariant`, `traps`, `pure`,
+      R-391, and `realtime`, R-433, and the scopes `tag`, `resource` and `program` of `#tag.Key`, `#resource.Release`,
+      R-318, `#program.Startup` and `#program.Shutdown`, R-206, R-064, R-073, so a constant named `tag` is the shadowing
+      error below, while a local may be named so; the attachments that give `?`, `!`, `..`, `..=`, indexing and `for`,
+      R-036, R-059, R-236, R-278; the free `(_ in _)` over a slice, which requires `Equatable`, R-192; and the free `(_
+      |> _)` macro, R-218. The rest of `std` is imported: `std/list`, `std/bits`, `std/hash`, `std/random`,
+      `std/slice`'s algorithms and the other data structures. The list is `std/core`'s `pub` declarations, the loader
+      knowing only the path, `nya doc` documents it, and no library adds to it. `Self` is no declaration: it names the
+      member type inside a shape's attached declarations, R-223, and nowhere else. A constant that takes a prelude name,
+      in a file scope or in a body, is the shadowing error of R-210, naming both, so a file reaches `std/bench` under
+      another name, `const benchmark := scope "std/bench";`. A local may take one, `let tag := token.tag;`, R-210, since
+      the prelude grows with the language and holds common words. Any other name a file uses comes from a `const` line
+      in it, R-238; the one exception is the free operators, foreign attachments and `@implicit` conversions a scope
+      declares, which the import of that scope brings into candidate sets, R-192, R-222, R-279, and that import counts
+      as used, R-124.
 
 ### Visibility
 
@@ -6258,15 +6258,15 @@ it shows, what it does not, and what it trusts, so a person or an agent reading 
       the interpreter, never proved.
 - [ ] **R-341** Every `nya check`, `nya build` and `nya test` summary, R-336, ends with a trust section, counted by kind
       and listed under `json`: holes, R-216, `limit none`, R-067, clauses turned off, R-240, `#traps` tests, R-207,
-      allowlisted checks, R-138, grants, R-130, `@c_import`ed libraries, R-057, trusted `#pure` declarations, R-391, and
-      bench thresholds, R-167. Under `json` `trust` is an object keyed in snake case, `holes`, `limit_none`,
-      `clauses_off`, `traps_tests`, `allowlisted_checks`, `grants`, `c_imports`, `trusted_pure` and `bench_thresholds`,
-      each a count, with `risen`, the list of the keys whose count rose. `human` prints it on one line when no count
-      changed since the last run in this `out/`, `trust: 2 grants, 1 c_import (unchanged)`, and in full, one line per
-      kind, naming what rose, when one did, so a pass bought by weakening shows. The compiler counts holes,
-      `limit none`, clauses turned off, grants and `@c_import`s; `std/test`, `std/check` and `std/bench` add their own
-      counts as `meta.Diagnostic`s of severity `trust`, R-245, from a `@check`, R-246, so the summary reads no `std`
-      tag.
+      allowlisted checks, R-138, grants, R-130, `@c_import`ed libraries, R-057, trusted `#pure` declarations, R-391,
+      trusted `#realtime` ones, R-433, and bench thresholds, R-167. Under `json` `trust` is an object keyed in snake
+      case, `holes`, `limit_none`, `clauses_off`, `traps_tests`, `allowlisted_checks`, `grants`, `c_imports`,
+      `trusted_pure`, `trusted_realtime` and `bench_thresholds`, each a count, with `risen`, the list of the keys whose
+      count rose. `human` prints it on one line when no count changed since the last run in this `out/`, `trust: 2
+      grants, 1 c_import (unchanged)`, and in full, one line per kind, naming what rose, when one did, so a pass bought
+      by weakening shows. The compiler counts holes, `limit none`, clauses turned off, grants and `@c_import`s;
+      `std/test`, `std/check` and `std/bench` add their own counts as `meta.Diagnostic`s of severity `trust`, R-245,
+      from a `@check`, R-246, so the summary reads no `std` tag.
 
 ## Tests, fuzzing and benchmarks
 
@@ -6651,6 +6651,19 @@ const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
       the prelude counting as an import. A finding is a warning, R-144, at the first byte of the spelling or construct
       it names, carrying a `certain` `nya fix` edit where a canonical form is named; an allowlist entry is the explicit
       form that silences it.
+- [ ] **R-433** A library check, `std/check`, not the language: `#realtime`, a `std/core` tag beside `#pure`, R-391,
+      marks a function that runs where nothing may stop it, a sound device's callback. Nothing it reaches through the
+      call graph, R-053, allocates, locks or waits, what the compiler inserts among it: a span, a `defer`, a closure. So
+      these are violations: a push into an arena or a heap, room left or not, and with it every container that may grow;
+      a lock, a wait, and a thread started or joined; a call of an effect table, R-224; a log record; an entry of
+      `context.live`, R-432; and a C function that nobody vouched for. An atomic operation, R-333, is none, nor is what
+      `test` and `fuzz` route through `context.threads` for it, nor a trap, R-121, which ends the program. A call
+      through a function value counts for every function the program names as a value of its type, R-263. `#realtime(.{
+      trusted = "SDL reuses its chunks" })` vouches for a function the check cannot see into, a `@c_import` or one of
+      the program's own, and says why; the walk ends there, and the trust section of R-341 counts each. A violation is
+      an error at the tagged function's name that names the calls from it to the first step that may stop it. A span in
+      such a function goes into a track the thread was handed beforehand; on a thread without one it is dropped and
+      counted. That it needs nothing more is the acceptance test of R-053 and R-246.
 - [ ] **R-133** Exporting a struct exports its layout as a contract. A struct marked `@opaque` exports its name and not
       its layout, for an API still in flux, and making it transparent later is adding that contract. Outside its
       declaring scope and the scopes nested in it an `@opaque` struct has no reachable fields: a field access, a struct
