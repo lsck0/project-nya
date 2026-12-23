@@ -2081,6 +2081,9 @@ impl<'module> FunctionVerifier<'module> {
             return fail("an atomic is an integer or a ptr, a compare_exchange's type word its tuple with a b1");
         };
         self.place(index, block, instruction.operands[0])?;
+        if !self.holds(index, block, instruction.operands[0], value_type)? {
+            return fail("an atomic at an aggregate's value fits the layout's size and alignment");
+        }
         let record = self.record(index, instruction)?;
         let (values, orderings): (&[u32], Vec<u32>) = match (instruction.opcode, record.as_slice()) {
             (Opcode::AtomicLoad, _) => (&[], vec![instruction.operands[1]]),

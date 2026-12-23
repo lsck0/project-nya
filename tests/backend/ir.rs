@@ -421,6 +421,42 @@ fn verifier_rejects_a_store_or_a_copy_past_the_aggregate_it_touches() {
     assert_eq!(module_verify(&store(Class::U64)), Ok(()));
 }
 
+/// Writes one atomic over a place and a value of a class.
+type AtomicRow = fn(&mut FunctionBuilder, Value, Value, Class, MemoryOrdering);
+
+/// An atomic at an aggregate's value stays within the layout, R-333, as a load and a store do.
+#[test]
+fn verifier_rejects_an_atomic_wider_than_the_aggregate_it_touches() {
+    let wide = Class::U64;
+    let ordering = MemoryOrdering::Sequential;
+    let rows: [AtomicRow; 4] = [
+        |builder, place, _, wide, ordering| {
+            builder.atomic_load(wide, place, ordering);
+        },
+        |builder, place, value, wide, ordering| builder.atomic_store(wide, place, value, ordering),
+        |builder, place, value, wide, ordering| {
+            builder.atomic_rmw(AtomicOperation::Add, wide, place, value, ordering);
+        },
+        |builder, place, value, wide, ordering| {
+            let pair = builder.layout_add(16, 8, &[(0, Type::class(wide)), (8, Type::class(Class::B1))]);
+            builder.compare_exchange(Opcode::CompareExchange, pair, place, [value, value], [ordering, ordering]);
+        },
+    ];
+    for (index, row) in rows.into_iter().enumerate() {
+        let module = |held: Class| {
+            function_module(&[], Type::VOID, |builder, _| {
+                let layout = builder.layout_add(u64::from(held.bytes()), held.bytes(), &[(0, Type::class(held))]);
+                let aggregate = builder.constant(layout, &vec![0; held.bytes() as usize], &[]);
+                let value = builder.integer(Class::U64, 1);
+                row(builder, aggregate, value, wide, ordering);
+                None
+            })
+        };
+        assert!(rule_broken(&module(Class::U32)).contains("size and alignment"), "row {index}");
+        assert_eq!(module_verify(&module(Class::U64)), Ok(()), "row {index}");
+    }
+}
+
 /// A module that loads `class` straight from a constant of a layout holding one `held`.
 fn aggregate_load(held: Class, class: Class) -> Module {
     function_module(&[], Type::VOID, |builder, _| {
