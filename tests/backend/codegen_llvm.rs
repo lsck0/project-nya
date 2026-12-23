@@ -936,6 +936,44 @@ fn target_object(triple: &str, module: Module) -> Result<Object, CodegenError> {
     module_generate(&Arc::new(module), &options_for(triple))
 }
 
+/// The kind of a vector's first failing lane, R-045: a zero divisor traps first only below every lane that overflows, so
+/// both masks are read as integers and the zero lanes kept below the lowest overflowing one, `(overflows - 1) &
+/// !overflows`, before either trap.
+#[test]
+fn a_signed_vector_division_asks_which_lane_fails_first() {
+    let lanes = Type::vector(Class::S32, 4);
+    for (opcode, division) in [(Opcode::Divide, "sdiv <4 x i32>"), (Opcode::Remainder, "srem <4 x i32>")] {
+        let mut symbols = Symbols::default();
+        let symbol = symbols.add(SymbolKind::Function, b"unit.divide");
+        let mut builder = FunctionBuilder::new(symbol, &[lanes, lanes], lanes);
+        let result = builder.binary(opcode, lanes, builder.parameter(0), builder.parameter(1));
+        builder.return_value(Some(result));
+        let module = Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None };
+        let text = generate_one(module).expect("the division generates").text.expect("text was asked");
+        let value = |operation: &str| {
+            let line = text.lines().find(|line| line.split_once(" = ").is_some_and(|(_, right)| right == operation));
+            let line = line.unwrap_or_else(|| panic!("no `{operation}` in\n{text}"));
+            line.trim_start().split(' ').next().unwrap_or_default().to_owned()
+        };
+        let zero_lanes = value("icmp eq <4 x i32> %3, zeroinitializer");
+        let zeros = value(&format!("bitcast <4 x i1> {zero_lanes} to i4"));
+        let left = value("xor <4 x i32> %2, splat (i32 -2147483648)");
+        let right = value("xor <4 x i32> %3, splat (i32 -1)");
+        let difference = value(&format!("or <4 x i32> {left}, {right}"));
+        let overflow_lanes = value(&format!("icmp eq <4 x i32> {difference}, zeroinitializer"));
+        let overflows = value(&format!("bitcast <4 x i1> {overflow_lanes} to i4"));
+        let lower = value(&format!("add i4 {overflows}, -1"));
+        let unset = value(&format!("xor i4 {overflows}, -1"));
+        let below = value(&format!("and i4 {lower}, {unset}"));
+        let zeros_first = value(&format!("and i4 {zeros}, {below}"));
+        let is_zero_first = value(&format!("icmp ne i4 {zeros_first}, 0"));
+        let zero_trap = text.find(&format!("br i1 {is_zero_first}, label %trap")).expect("the division trap");
+        let overflow_trap = text.rfind("br i1 ").expect("the overflow trap");
+        let divided = text.find(division).expect("the division");
+        assert!(zero_trap < overflow_trap && overflow_trap < divided, "{text}");
+    }
+}
+
 /// A function calling C's `write` with each of `results` as the call's result class, over one descriptor, start and
 /// count.
 fn write_calls_module(results: &[Class]) -> Module {
