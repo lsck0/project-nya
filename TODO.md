@@ -335,9 +335,9 @@ Known wrong or unproven in the library of `std/`, found by reading:
 - `std/core.nl`, `io.nl` and `meta.nl` of the library wait on `wip/std-prelude-2`, the trunk's own in their place, so
   `Slice`, `Result` and many more names of `std/` and `engine/` do not resolve. Each comes over in parts, a part as soon
   as its phase lands. The phases below follow from Plan and what the files use; none was tried.
-- `std/meta.nl`, whole at P7, the first of the three: at P5 the intrinsics and types of reflection that name no `?T`, at
-  P6 those that do, R-034, and at P7 the rest, once `std/arena`, `std/error`, `std/list`, `std/slice` and `std/text`,
-  which it imports, check.
+- `std/meta.nl`, whole at P7, the first of the three: at P5 the intrinsics and types of reflection that name no `?T`,
+  and `meta.Code.prefixed` with its `?meta.Literal`, R-281, at P6 the others that name one, R-034, and at P7 the rest,
+  once `std/arena`, `std/error`, `std/list`, `std/slice` and `std/text`, which it imports, check.
 - `std/core.nl`, whole at P9, block by block, each with those of its 19 imports it uses: at P1b `Option`, `Slice`,
   ranges, `and`, `or` and the control forms the parser reads; at P5 `Result`, `!` and `?`, R-035, R-036, the generic
   operators and the templates that splice a label or a bound, `loop:$label` and `limit $bound`, 14 syntax errors today,
@@ -345,7 +345,9 @@ Known wrong or unproven in the library of `std/`, found by reading:
 - `{x:?}`, R-209, is `not supported yet: P5` until reflection lands, and its gate test
   `r209_debug_form_quotes_and_reflects` in `tests/frontend/expand.rs` stays open until then.
 - Calls of macros, R-255, that wait inside P5: one that runs code, one with a default or a named argument, one attached
-  to a type, one declared in a body or in the prelude, and the depth of 64, R-274.
+  to a type, and one declared in a body or in the prelude. Two parts wait with them: the note that shows a macro's
+  expansion in an error, R-272, which `r255_error_in_an_expansion_names_the_call_with_a_note` holds, and the arguments
+  in the notes of an expansion past the depth of 64, R-274, which name the macros alone until one runs code.
 - `std/core.nl`, before it is whole: its names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of
   `std/build.nl`, `std/meta.nl`, `std/cli.nl`, `std/text/index.nl`, `std/test/index.nl` and `std/test/tags.nl`, which
   R-021 then refuses as shadowing.
@@ -354,9 +356,9 @@ Known wrong or unproven in the library of `std/`, found by reading:
   every program load that directory's files, and what `nya check` does not support in them yet stops every program:
   a part comes over with such an import once those files check.
 - `std/io.nl`, whole at P9: at P5 `print` and `println` as macros and `Writer`'s `write`, with the `error.Error` it
-  returns and the `format` of the integers, `b8`, `char` and `String`, R-209; at P7 the streams and `Reader`, which need
-  the rest of `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9 `Stream`, whose lock
-  comes from `std/thread` and `std/atomic`, R-202, R-250.
+  returns and the `format` of the integers, `f32`, `f64`, `b8`, `b1`, `char` and `String`, R-209; at P7 the streams and
+  `Reader`, which need the rest of `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9
+  `Stream`, whose lock comes from `std/thread` and `std/atomic`, R-202, R-250.
 - `std/sim/process.nl`, `Program.run`: a child program that leaves does not close its files, so its locks stay.
 - `std/sim/schedule.nl`, `Schedule.threads_end`: a visitor that lost its host to the power and had no turn yet is told
   `.exited` where a second visitor's exit follows. It needs a value, set once, that says why the visit ended.
