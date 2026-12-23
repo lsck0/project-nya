@@ -7458,11 +7458,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   keeps its registry and builds, and what steers the bench runners, valgrind, the sanitizers, `rg` and git's repository
   too, since a list of cargo's harmful ones missed `CARGO_TERM_QUIET`, which hides the names of the tests that passed.
   What a configuration file can still hide fails instead of reading as nothing measured: a gate bench that counts 0
-  instructions, 0 being the value of an unmeasured row; a test without a named result on the parent fails already. A
-  fuzz target is an open stub only when it reaches `harness::not_supported` behind no branch, loop, short circuit or
-  early exit, and the `check` and `codegen` targets hold code generation to exactly one object per module or per part of
-  a split one. Rejected: clearing the whole environment (the devenv's own variables would go with it), and reading the
-  test names from libtest's JSON (unstable).
+  instructions, 0 being the value of an unmeasured row; a regression candidate without a named result on the parent
+  fails already, while an added test whose name cargo's own configuration hides there still reads as red, so a vacuous
+  one passes unseen. A fuzz target is an open stub only when it reaches `harness::not_supported` behind no branch, loop,
+  short circuit or early exit, and the `check` and `codegen` targets hold code generation to exactly one object per
+  module or per part of a split one. Rejected: clearing the whole environment (the devenv's own variables would go with
+  it), and reading the test names from libtest's JSON (unstable).
 - 2026-12-23, week 3's corpus and parallel speedup, decided by the agent under the principles of R-124, R-021 and R-378.
   The corpus is `fuzz::generate::Corpus`, one file at a time, so ten million lines need the memory of one, and the CLI
   depends on `crates/fuzz` without its `backend` feature. Its units are generated programs of up to about two thousand
