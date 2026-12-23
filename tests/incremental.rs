@@ -571,7 +571,8 @@ fn a_syntax_error_in_one_signature_expands_no_other_declaration() {
         })["expansion"]
     };
     assert_eq!(edit(source("count: ")), 1, "the declaration that breaks alone");
-    assert_eq!(edit(source("count: u32")), 1, "and once it is whole again");
+    // A declaration's key holds its signature, so the whole one is the first again, whose expansion still holds.
+    assert_eq!(edit(source("count: u32")), 0, "none once it is whole again");
 }
 
 /// `names_lost` stands apart from `scope_declarations`, so what an edit breaks in one body is read by no check that

@@ -688,23 +688,25 @@ pub(crate) fn template_needs_build(db: Db<'_>, declaration: Declaration) -> Temp
     TemplateNeeds { needs, patterns, diagnostics: finder.finish().diagnostics, awaits }
 }
 
-/// Whether a template whose quote holds forms expands, and the error of a cycle it starts.
+/// Whether a template whose quote holds forms expands, the phase it waits for and the error of a cycle it starts.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct TemplateCycle {
     /// Its uses stay as written: it needs a template that needs itself, or its own forms are wrong.
     pub stays: bool,
+    /// The phase that brings a form its quote uses, or one a template it needs uses: a use of it waits for that phase.
+    pub awaits: Option<&'static str>,
     pub diagnostic: Option<Diagnostic>,
 }
 
-/// Every template that stays as written, by `declaration_index`.
+/// Every template that stays as written or waits for a phase, by `declaration_index`.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct TemplateCycles {
-    staying: BTreeMap<u32, TemplateCycle>,
+    held: BTreeMap<u32, TemplateCycle>,
 }
 
 impl TemplateCycles {
     pub(crate) fn of(&self, declaration: Declaration) -> TemplateCycle {
-        self.staying.get(&queries::declaration_index(declaration)).cloned().unwrap_or_default()
+        self.held.get(&queries::declaration_index(declaration)).cloned().unwrap_or_default()
     }
 }
 
@@ -724,6 +726,7 @@ pub(crate) fn template_cycles_build(db: Db<'_>) -> TemplateCycles {
     let mut graph = NeedGraph::read(db);
     let mut cycles = TemplateCycles::default();
     let mut stays = vec![false; graph.declarations.len()];
+    let mut awaits: Vec<Option<&'static str>> = graph.needs.iter().map(|needs| needs.awaits).collect();
     for group in graph.groups_find() {
         let is_cycle = group.iter().any(|&member| {
             let targets = graph.targets_of(member);
@@ -735,16 +738,22 @@ pub(crate) fn template_cycles_build(db: Db<'_>) -> TemplateCycles {
                 !graph.needs[member as usize].diagnostics.is_empty()
                     || graph.targets_of(member).iter().any(|&target| stays[target as usize])
             });
-        if !is_kept {
+        let phase = group.iter().find_map(|&member| {
+            let needed = graph.targets_of(member).iter().find_map(|&target| awaits[target as usize]);
+            awaits[member as usize].or(needed)
+        });
+        if !is_kept && phase.is_none() {
             continue;
         }
         let diagnostic = is_cycle.then(|| graph.cycle_error(db, &group));
         for &member in &group {
-            stays[member as usize] = true;
+            stays[member as usize] = is_kept;
+            awaits[member as usize] = phase;
             let declaration = graph.declarations[member as usize];
             let first = diagnostic.as_ref().filter(|(first, _)| *first == member);
-            let cycle = TemplateCycle { stays: true, diagnostic: first.map(|(_, diagnostic)| diagnostic.clone()) };
-            cycles.staying.insert(queries::declaration_index(declaration), cycle);
+            let diagnostic = first.map(|(_, diagnostic)| diagnostic.clone());
+            let cycle = TemplateCycle { stays: is_kept, awaits: phase, diagnostic };
+            cycles.held.insert(queries::declaration_index(declaration), cycle);
         }
     }
     cycles
@@ -1862,9 +1871,16 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                 self.expansion.incomplete = true;
                 return;
             }
-            None if entry.template.holds_uses && queries::template_cycle(self.db, entry.declaration).stays => {
-                self.expansion.incomplete = true;
-                return;
+            None if entry.template.holds_uses => {
+                let cycle = queries::template_cycle(self.db, entry.declaration);
+                if cycle.stays {
+                    self.expansion.incomplete = true;
+                    return;
+                }
+                if let Some(phase) = cycle.awaits {
+                    self.waits(phase);
+                    return;
+                }
             }
             None => {}
         }
@@ -4022,6 +4038,17 @@ mod tests {
         let (diagnostics, unsupported) = database.file_check(file);
         assert!(diagnostics.iter().any(|diagnostic| diagnostic.message.contains("ping")), "{diagnostics:?}");
         assert_eq!(unsupported, Some(NotSupported("P5")));
+        // A use waits for the phase too, of the template itself and of one that needs it.
+        let later = used_once("later _", "$v: meta.Code", "unroll for x in $v { }", "later a;");
+        let through = used_once("through _", "$v: meta.Code", "later $v", "through a;").replacen("main", "last", 1);
+        let (database, file) = project(&format!("{later}{through}"), &[]);
+        for name in ["main", "last"] {
+            let declarations = &database.file_summary(file).declarations;
+            let named = |declaration: &&Declaration| queries::declaration_name(&database, **declaration) == name;
+            let declaration = *declarations.iter().find(named).expect("declared");
+            let checked = harness::crash::not_supported_catch(AssertUnwindSafe(|| database.body_check(declaration)));
+            assert_eq!(checked.err(), Some(NotSupported("P5")), "{name}");
+        }
     }
 
     #[test]

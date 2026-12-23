@@ -316,7 +316,7 @@ const main := fn() {
       := scope "std";`, with the scope pattern of R-212, so a file's imports are one line. Each scope a name of such a
       pattern reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the last
       one, with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's import
-      and no other's.
+      and no other's. A pattern or a path over a name, `const .{ io } := std;`, binds names and imports nothing.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
       names a tag or commit, `scope "gitlab.com/group/sub/engine@v2.1.0"`, and without one the shortest prefix of the

@@ -8345,8 +8345,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   imports) and R-222 (a foreign attachment is seen in the scopes that import its own directly, never further): `const
   .{ io = .{ println } } := scope "std";` imports `std/io` as `scope "std/io"` does, since a directory's scope holds
   only scopes and declares no operator itself, so both spellings of one import show the same forms. A name that a file
-  binds to a scope, its own import made `pub`, imports nothing further. Rejected: importing only the scope the path
-  names, under which `const .{ io } := scope "std";` would lose the operators that `const io := scope "std/io";` gives.
+  binds to a scope, its own import made `pub`, imports nothing further. A pattern or a path over a
+  name, `const .{ io } := std;`, is an alias alone, since the import is the one that `std` names. Rejected: importing
+  only the scope the path names, under which `const .{ io } := scope "std";` would lose the operators that `const io :=
+  scope "std/io";` gives.
 - 2026-12-23, the precedence table on the edit path, decided by the agent under the principles of R-003, R-269, R-380
   and R-381: a body's check folds its chains by `precedence_table(program)`, which asked `file_precedence` of every
   file, so a body edit visited memos in proportion to the program, and every body of `std` with a chain lost the high
