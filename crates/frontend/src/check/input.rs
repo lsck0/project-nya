@@ -26,9 +26,6 @@ pub enum Shape {
     Aggregate(u32),
 }
 const _: () = assert!(size_of::<Shape>() == 8);
-const _: () = assert!(size_of::<AggregateLayout>() == 24);
-const _: () = assert!(size_of::<CalleeInput>() == 20);
-const _: () = assert!(size_of::<Conversion>() == 8);
 
 /// An aggregate's size and alignment and its parts, a range of `FunctionInput::parts`: a struct's fields in
 /// declaration order, or a union's tag and then each variant's payload, all at the payload area's offset, a variant
@@ -39,6 +36,7 @@ pub struct AggregateLayout {
     pub parts: [u32; 2],
     pub size: u64,
 }
+const _: () = assert!(size_of::<AggregateLayout>() == 24);
 
 /// A function a body names: its symbol, a range of `FunctionInput::text`, whether it is a C function, and the shape
 /// of its result.
@@ -48,6 +46,7 @@ pub struct CalleeInput {
     pub c: bool,
     pub result: Shape,
 }
+const _: () = assert!(size_of::<CalleeInput>() == 20);
 
 /// What code turns an expression's value into the one its place wants, `CheckedBody::converted`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,10 +117,13 @@ pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
 }
 
 /// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration, one
-/// of a file that did not parse, whose text a recovery may have guessed, and one that touches the error type among them:
-/// a name an imported file that did not parse may have declared is an error without a diagnostic.
+/// of a file that did not parse, whose text a recovery may have guessed, one bound to `_` or within such a one, which
+/// nothing can name, R-064, and one that touches the error type among them: a name an imported file that did not parse
+/// may have declared is an error without a diagnostic.
 pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Option<FunctionInput> {
-    if file_broken(db, declaration.file(db)) {
+    let mut around = std::iter::successors(Some(declaration), |inner| inner.owner(db));
+    let is_unnameable = around.any(|outer| declaration_name(db, outer) == "_");
+    if file_broken(db, declaration.file(db)) || is_unnameable {
         return None;
     }
     let signature = queries::declaration_signature(db, declaration);

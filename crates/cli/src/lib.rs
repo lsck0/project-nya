@@ -642,8 +642,9 @@ fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
-/// Writes the diagnostics `read` gives of every file, in path order and each file's in position order, R-380, over one view of each
-/// file any of them names, so a file's line index is built once, COMPILER_SPEC, Observability and accessibility.
+/// Writes the diagnostics `read` gives of every file, in path order and each file's in position order, R-380, over one
+/// view of each file any of them names, so a file's line index is built once, COMPILER_SPEC, Observability and
+/// accessibility.
 fn program_report(loaded: &Loaded, read: impl Fn(SourceFile) -> Vec<Diagnostic>, output: &Output<'_>) -> Outcome {
     let database = &loaded.database;
     let mut named: Vec<SourceFile> = Vec::new();

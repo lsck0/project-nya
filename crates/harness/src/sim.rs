@@ -895,8 +895,9 @@ pub enum ReadFailure {
 
 const _: () = assert!(size_of::<ReadFailure>() == 1);
 
-/// A file system whose reads and listings of the named paths always fail, a listing with `EIO`, every other call passing to `inner`: the failing reads
-/// of COMPILER_SPEC's fault table at chosen paths, for a test that needs one path to fail and every other to read.
+/// A file system whose reads and listings of the named paths always fail, a listing with `EIO`, every other call passing
+/// to `inner`: the failing reads of COMPILER_SPEC's fault table at chosen paths, for a test that needs one path to fail
+/// and every other to read.
 pub struct FailingReads {
     pub inner: Arc<dyn FileSystem>,
     pub failing: Vec<(PathBuf, ReadFailure)>,

@@ -11,8 +11,8 @@ use super::names::{
     Named, Scope, first_names, member_name, member_owner, path_names, path_walk, target_walk, type_members,
 };
 use super::{
-    Db, Implementation, NEEDS_MAX, Type, View, binding_spans, declaration_kind, declaration_name_span,
-    declaration_table, file_at, file_broken, function_symbol, layout, prelude, program_files, scope_path,
+    Db, FunctionSignature, Implementation, NEEDS_MAX, Type, View, binding_spans, declaration_kind,
+    declaration_name_span, declaration_table, file_at, file_broken, layout, prelude, program_files, scope_path,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, NameEntry,
@@ -211,8 +211,11 @@ pub(super) fn names_diagnostics(
         let Some((owner, (_, name))) = owner.zip(name.rsplit_once('.')) else { continue };
         let members =
             type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias))).unwrap_or_default();
-        if members.contains(&position) && members[0] != position {
-            diagnostics.extend(twice_error(db, names.ordered(members[0] as usize), entry));
+        match members.iter().position(|&member| member == position) {
+            // Each member is one name of the type's, whichever of its aliases a declaration writes.
+            Some(0) => overloads_unique_check(db, members.iter().map(|&member| names.ordered(member as usize))),
+            Some(_) => diagnostics.extend(twice_error(db, names.ordered(members[0] as usize), entry)),
+            None => {}
         }
     }
     diagnostics
@@ -237,18 +240,25 @@ fn overloads_unique_check<'names>(db: Db<'_>, entries: impl Iterator<Item = &'na
     if functions.len() < 2 {
         return;
     }
-    let mut overloads: Vec<(Vec<Type>, Type)> = Vec::new();
+    let mut overloads: Vec<Option<(Vec<Type>, Type)>> = Vec::new();
     for declaration in functions {
-        let signature = queries::declaration_signature(db, declaration);
-        let Some(function) = signature.function().filter(|_| signature.diagnostics.is_empty()) else { continue };
-        let overload = (function.parameters.clone(), function.result);
-        // A type of a file that did not parse is in error without a word here, R-380, and equals no other.
-        let is_error = overload.1.is_error() || overload.0.contains(&Type::ERROR);
-        if !is_error && overloads.contains(&overload) {
+        let Some(overload @ Some(_)) = signature_told(db, declaration) else { continue };
+        if overloads.contains(&overload) {
             harness::not_supported("P2");
         }
         overloads.push(overload);
     }
+}
+
+/// What tells a declaration from another of its name, by overload, R-186, and by symbol, R-025: a function's parameters
+/// and result, and nothing any other declaration has. `None` where the signature or one of those types is in error,
+/// a type of a file that did not parse without a word here, R-380, which equals no other.
+fn signature_told(db: Db<'_>, declaration: Declaration) -> Option<Option<(Vec<Type>, Type)>> {
+    let signature = queries::declaration_signature(db, declaration);
+    let told = signature.function().map(|function| (function.parameters.clone(), function.result));
+    let is_error =
+        told.as_ref().is_some_and(|(parameters, result)| result.is_error() || parameters.contains(&Type::ERROR));
+    (signature.diagnostics.is_empty() && !is_error).then_some(told)
 }
 
 /// `scope_diagnostics`'s body.
@@ -632,15 +642,6 @@ pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Dia
     Some(error)
 }
 
-/// The symbol a declaration has under its scope's path; `None` for a function of C, whose symbol is C's, R-057, and for
-/// a declaration whose signature is in error.
-fn member_symbol(db: Db<'_>, declaration: Declaration) -> Option<String> {
-    let signature = queries::declaration_signature(db, declaration);
-    let is_c =
-        signature.function().is_some_and(|function| matches!(function.implementation, Implementation::CImport { .. }));
-    (!is_c && signature.diagnostics.is_empty()).then(|| function_symbol(db, declaration))
-}
-
 /// The errors of a file's type members, `const shape.area := ...`, that have the symbol of a declaration of the file
 /// `shape.nl` in the directory of the file's own name, R-025, position-free. A function's holds its signature, so one
 /// of another signature is no second one of it.
@@ -650,9 +651,15 @@ fn member_diagnostics(db: Db<'_>, file: SourceFile, names: &DeclarationTable) ->
         let (owner, member) = name.rsplit_once('.')?;
         let path = format!("{}.{owner}", scope_path(db, file));
         let other = *queries::scope_paths(db).get(&path)?;
-        let symbol = member_symbol(db, declaration)?;
+        // A function of C has C's symbol, R-057.
+        let told = |declaration: Declaration| {
+            let signature = queries::declaration_signature(db, declaration);
+            let is_c = |function: &FunctionSignature| matches!(function.implementation, Implementation::CImport { .. });
+            signature_told(db, declaration).filter(|_| !signature.function().is_some_and(is_c))
+        };
+        let own = told(declaration)?;
         let named = Named::find(db, other, member, false)?;
-        let same = named.entries().find(|entry| member_symbol(db, entry.declaration).as_ref() == Some(&symbol))?;
+        let same = named.entries().find(|entry| told(entry.declaration).as_ref() == Some(&own))?;
         let message = format!("`{name}` has the symbol of `{member}` in `{path}`");
         let error = Diagnostic::error(Code::SymbolTaken, message)
             .with_primary(declaration_name_span(db, declaration)?, "declared here");

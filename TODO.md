@@ -167,7 +167,7 @@ nothing before the first `cargo xtask ci full` writes its count. Indexed element
   added to a file whose one function 1000 functions of another file call executes 1002 `body_check`s and 2
   `declaration_signature`s, 6.6 ms, with 10 callers 12 and 2; a line moved in it none, a private constant's value
   changed 1 and 1. To land: a public table of its own that other files read.
-- P6, with R-064: a `const _` without a tag is an error; until then it is accepted and binds nothing.
+- P6, with R-064: a `const _` without a tag is an error; until then it is accepted, checked and never lowered.
 
 ## Spec gaps decided by the agent
 

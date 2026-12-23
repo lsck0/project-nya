@@ -647,8 +647,20 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// The error of a `let mut` from an untyped value that states no type, R-210, its help naming the first type the
-    /// value fits. A value that fits none is its own error alone.
+    /// value fits, or `s32` for operators over untyped values, whose fold is P2's, R-261: the type is missing whatever it
+    /// gives. A value that fits none is its own error alone.
     fn untyped_mut_check(&mut self, name: NodeIndex, value: NodeIndex) -> u32 {
+        let text = self.view.token_text(name);
+        let unstated = |view: &View<'_>, scalar: Scalar| {
+            let message = format!("`let mut {text}` starts from an untyped value and states no type");
+            Diagnostic::error(Code::TypeUnstated, message)
+                .with_primary(view.token_span(name), "of which type?")
+                .with_help(format!("state it, `let mut {text}: {scalar} = ...`"))
+        };
+        if !self.is_literal(value) {
+            self.body.diagnostics.push(unstated(&self.view, Scalar::S32));
+            return self.error_expression();
+        }
         let reported = self.body.diagnostics.len();
         for scalar in [Scalar::S32, Scalar::S64, Scalar::U64, Scalar::S128, Scalar::U128] {
             let checked = self.expression_check(value, Some(Type::scalar(scalar)));
@@ -656,12 +668,7 @@ impl<'checker> BodyChecker<'checker> {
                 self.body.diagnostics.truncate(reported);
                 continue;
             }
-            let text = self.view.token_text(name);
-            let message = format!("`let mut {text}` starts from an untyped value and states no type");
-            let error = Diagnostic::error(Code::TypeUnstated, message)
-                .with_primary(self.view.token_span(name), "of which type?")
-                .with_help(format!("state it, `let mut {text}: {scalar} = ...`"));
-            self.body.diagnostics.push(error);
+            self.body.diagnostics.push(unstated(&self.view, scalar));
             return checked;
         }
         self.expression_check(value, None)

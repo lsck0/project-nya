@@ -28,7 +28,9 @@ pub const side := fn(length: u32) -> u32 {
 
 const main := fn() {};
 ";
-const LIMITS: &str = "scope limits;\n\npub const LIMIT := 1;\n";
+const LIMITS: &str = "scope limits;\n\npub const LIMIT := 1;\n\nconst _ := fn() {};\n\nconst _ := fn() {};\n\n\
+    const _ := fn() { const h := fn() -> s32 { return 3; }; };\n\n\
+    const _ := fn() { const h := fn() -> s32 { return 3; }; };\n";
 
 #[test]
 fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module() {
@@ -50,7 +52,7 @@ fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module(
     let mut entries = Vec::new();
     for module in &modules {
         assert_eq!(module_verify(module), Ok(()), "{}", module.name);
-        assert_ne!(module.name, "limits", "a file of constants lowers to nothing");
+        assert_ne!(module.name, "limits", "constants and functions nothing can name lower to nothing");
         let entry = module.entry.map(|entry| module.symbols.text(module.functions[entry as usize].symbol));
         entries.extend(entry.map(|symbol| (module.name.clone(), symbol)));
     }

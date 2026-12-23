@@ -234,9 +234,9 @@ type Importer = (SourceFile, Import, String, PathBuf);
 /// Loads the program of `root` and the prelude, `std/core.nl`, R-258: the fixpoint of COMPILER_SPEC, Packages and the
 /// loader. A prelude that does not exist loads nothing, nor one that vanishes before its read, and a name it would
 /// declare is the checker's to miss. An import whose file's read finds nothing names the directory that stands there,
-/// whose files the next round reads, and without one is a diagnostic, `N0007`; any other failed read is the file's own diagnostic, carrying its OS error,
-/// R-380. A job that crashed ends the load once its round's other jobs finished, through the crash funnel, which keeps
-/// the job's own panic.
+/// whose files the next round reads, and without one is a diagnostic, `N0007`; any other failed read is the file's own
+/// diagnostic, carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished,
+/// through the crash funnel, which keeps the job's own panic.
 pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: &Path) -> Loaded {
     let _span = harness::probe!("load");
     let prelude = layout.std.join(crate::check::PRELUDE_FILE);
