@@ -38057,6 +38057,67 @@ stdout:
 stderr:
 ```
 
+### A list literal binds an array parameter's count
+
+`String[$count]` takes its count from the list, whose elements may be run time values.
+
+<!-- case: s11_list_literal_binds_array_count | requires: R-051, R-277, R-280, R-209 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const count_of := fn(parts: String[$count]) -> u64 {
+    return count;
+};
+
+const first_of := fn(values: Array($T, $count)) -> T
+requires count > 0
+{
+    return values[0];
+};
+
+const main := fn() {
+    let mut name := "rain";
+    name = "wind";
+    let level: u8 = 7;
+    io.println(f"{count_of(.{ name, "snow", name })} {first_of(.{ level, 9 })}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 3 7
+stderr:
+diagnostics:
+```
+
+### An empty list literal binds the count 0
+
+`.{}` has no elements, so `$count` is 0 where the element type is written.
+
+<!-- case: s11_empty_list_literal_binds_count_zero | requires: R-051, R-277, R-280, R-209 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const count_of := fn(parts: String[$count]) -> u64 {
+    return count;
+};
+
+const main := fn() {
+    io.println(f"{count_of(.{})}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 0
+stderr:
+diagnostics:
+```
+
 ## Arrays, slices and loops
 
 ### Array count is the type parameter
@@ -66490,6 +66551,48 @@ exit: 0
 stdout:
 | tag 0 1 3
 | length 4 4 0
+stderr:
+diagnostics:
+```
+
+### A pointer to a type that is not bound yet
+
+A generic function's signature keeps its variables, and `meta.pointer` tells the outermost form.
+
+<!-- case: s17_pointer_of_an_unbound_parameter | requires: R-160, R-051, R-209 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const by_address := fn(values: *Array($T, $count)) -> u64 {
+    return values.count;
+};
+
+const by_value := fn(value: $T) -> T {
+    return value;
+};
+
+const takes_pointer := fn(declarations: Slice(*meta.Declaration)) -> b8 {
+    for declared in declarations {
+        if let .function(found) := *declared and meta.pointer(found.signature.parameters[0].type) is .some(_) {
+            return true;
+        }
+    }
+    return false;
+};
+
+const ADDRESS := takes_pointer(meta.declaration(by_address));
+const VALUE := takes_pointer(meta.declaration(by_value));
+
+const main := fn() {
+    io.println(f"{ADDRESS} {VALUE}");
+};
+```
+```expected
+exit: 0
+stdout:
+| true false
 stderr:
 diagnostics:
 ```

@@ -1929,13 +1929,19 @@ requires stack.count < capacity
       function does, and the type is generic over them. `const Stack := struct(T: type, capacity: u64) { ... };` and
       `const Shape := union(T: type) { ... };` declare generic types, and `Stack(u32, 16)` and `Shape(f32)` are
       instances. A parameter of a type is known at compile time. A function parameter prefixed `$` is known at compile
-      time, `$count: u64` or `$label: String`, and `$T` inside a parameter's type, `Slice(*$T)` or
-      `*mut Stack($T, $capacity)`, binds `T` from the argument's type, so a call never names it. The bound type's shape
-      is a `requires` entry, `requires T: Ordered`, R-084. A `$` parameter the arguments leave free binds from the type
-      expected where the call stands, R-120, so `.none` and a `from_residual` take theirs from the return type. Each
-      distinct set of compile time arguments instantiates the declaration once. A function parameter of type `type` or
-      `scope` is known at compile time without `$`, since such values exist only then, R-071, R-238. So `fn(T: type)` is
-      the one spelling, and `$T: type` is an error whose fix drops the `$`.
+      time, `$count: u64` or `$label: String`, and `$T` inside a parameter's type, `Slice(*$T)` or `*mut Stack($T,
+      $capacity)`, binds `T` from the argument's type, so a call never names it. A list literal, R-280, has no type yet:
+      given for a parameter `Array($T, $count)`, also written `String[$count]`, it binds `$count` to its number of
+      elements, as `T[_]` does, R-277, and `$T`, where that is free too, to the one type of its elements, an untyped
+      literal last, R-261. The empty `.{}` binds `$count` to 0 and no `$T`, which is then bound as any other `$` is that
+      no argument binds, or is an error at the call. A literal that names fields is no list and binds neither. This
+      holds for an `Array` taken by value; for a `Slice` parameter R-280 stands, so a list holding a run time value
+      stays an error there. The bound type's shape is a `requires` entry, `requires T: Ordered`, R-084. A `$` parameter
+      the arguments leave free binds from the type expected where the call stands, R-120, so `.none` and a
+      `from_residual` take theirs from the return type. Each distinct set of compile time arguments instantiates the
+      declaration once. A function parameter of type `type` or `scope` is known at compile time without `$`, since such
+      values exist only then, R-071, R-238. So `fn(T: type)` is the one spelling, and `$T: type` is an error whose fix
+      drops the `$`.
 - [ ] **R-052** A generic type's `requires` clause trails its body, R-240,
       `struct(T: type, n: u64) { ... } requires T: Ordered and n > 0;`, lists what the parameters must be, R-084, and a
       use whose arguments fail it is an error naming the entry. A `distinct(...)` predicate may read its parameters and
@@ -4242,21 +4248,24 @@ const debugging_tour := fn() {
       R-025, as `meta.type_info(T).name` gives it, R-225. R-160 extends it to every entity.
 - [ ] **R-160** Everything the language has is a first class value at compile time: `meta.Scope`, `meta.Function`,
       `meta.Struct`, `meta.Union`, `meta.Enum`, `meta.Constant` and `meta.Local`. Each carries its name, type, marks,
-      tags, documentation and source location, and a function also its signature, frame size, callers and callees.
-      The frame size is nya IR's own estimate from the frontend, `meta.Function.frame_size_estimate`, the same in
-      `nya build`, `nya lsp` and every other tool, never the backend's frame.
-      `meta.function()` names the enclosing function: its `name` is the path as written, `Settings.clamp` for an
-      attached function, and a generic instance's base name, `largest`, its arguments only in the symbol, R-025, so a
-      trace line `{module}.{function}` reads `main.Settings.clamp`. It returns a `meta.Function`, never an option, so a
-      call outside any function is a compile error at the call. A `meta.Function`'s fields are `name`, `type`, `marks`,
-      `tags`, `span`, `signature`, `frame_size_estimate: u64`, in bytes, and `callers` and `callees`, each a
-      `Slice(*meta.Function)`, and its documentation is `meta.documentation(f)`. `meta.declaration("name")` returns a
-      `Slice(*meta.Declaration)`, each a union over the kinds, `.union(u)`, `.enum(e)`, `.constant(c)`, `.function(f)`,
-      `.struct(s)` and `.scope(s)`, matched with `if let` or one `switch`. `meta.module()` names the scope of the
-      enclosing file, a module, R-026, and `meta.scope()` the innermost scope around the call, the file's outside any
-      `scope { ... }`; a `scope { ... }` declared in place is named after the constant that binds it, as a function
-      literal is, R-065, and as a file's scope is the name of the `const job := scope { ... };` it reads as, R-238, so
-      inside `const geometry := scope { ... };` `meta.scope().name` is `geometry`; both are `meta.Scope` values.
+      tags, documentation and source location, and a function also its signature, frame size, callers and callees. The
+      signature of a generic function holds its parameters' types with their variables still unbound, `*Array($T,
+      $count)`, and `meta.pointer(T)` answers for such a type by its outermost form: that one is a pointer, whose
+      `target` is `Array($T, $count)` with the variables in it, and `$T` alone is `.none`, since nothing says yet what
+      it will be. The frame size is nya IR's own estimate from the frontend, `meta.Function.frame_size_estimate`, the
+      same in `nya build`, `nya lsp` and every other tool, never the backend's frame. `meta.function()` names the
+      enclosing function: its `name` is the path as written, `Settings.clamp` for an attached function, and a generic
+      instance's base name, `largest`, its arguments only in the symbol, R-025, so a trace line `{module}.{function}`
+      reads `main.Settings.clamp`. It returns a `meta.Function`, never an option, so a call outside any function is a
+      compile error at the call. A `meta.Function`'s fields are `name`, `type`, `marks`, `tags`, `span`, `signature`,
+      `frame_size_estimate: u64`, in bytes, and `callers` and `callees`, each a `Slice(*meta.Function)`, and its
+      documentation is `meta.documentation(f)`. `meta.declaration("name")` returns a `Slice(*meta.Declaration)`, each a
+      union over the kinds, `.union(u)`, `.enum(e)`, `.constant(c)`, `.function(f)`, `.struct(s)` and `.scope(s)`,
+      matched with `if let` or one `switch`. `meta.module()` names the scope of the enclosing file, a module, R-026, and
+      `meta.scope()` the innermost scope around the call, the file's outside any `scope { ... }`; a `scope { ... }`
+      declared in place is named after the constant that binds it, as a function literal is, R-065, and as a file's
+      scope is the name of the `const job := scope { ... };` it reads as, R-238, so inside `const geometry := scope {
+      ... };` `meta.scope().name` is `geometry`; both are `meta.Scope` values.
 - [ ] **R-161** At run time `meta.locals()` is a value holding every parameter and local visible at that point, with its
       name, type and current value, built by the compiler without allocating. `debug.print(value)`, `std/debug`'s,
       prints any value through reflection as one line to standard error in R-209's debug form: fields by name, `Type.{

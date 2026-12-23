@@ -7012,3 +7012,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   the agent, under the principles of R-377, a derivation that refuses names the field: `fold_derive` refuses a slice
   whose items hold nodes. No golden case changes. Rejected: a `Layer` that the derivation adds to the type unseen (a
   name without a declaration).
+- 2026-12-23, a list literal binds the length of an array parameter, decided by the agent, under the principles of R-277
+  and R-280. R-051, in P5 with the rest of it and with R-280's hooks. `T[_]` takes its length from its literal already,
+  and `text.join_array(.{ first, second }, ", ")` over `parts: String[$count]` needs the same of a parameter, since a
+  list of run time values is no slice. An empty literal has 0 elements, so 0 is its count; it says nothing of an element
+  type. New golden cases: `s11_list_literal_binds_array_count`, `s11_empty_list_literal_binds_count_zero`. Rejected: an
+  empty literal as an error (a call would have to change when its last element goes), and a list of run time values as a
+  slice of a hidden local array (R-280 keeps the place of such an array visible).
+- 2026-12-23, `meta.pointer` over a type with unbound variables, decided by the agent, under the principles of R-160, by
+  which a function carries its signature, a generic one too. The outermost form decides, and `target` keeps the
+  variables. `std/iter` asks it whether a container's `walk` takes the container by its address, before any instance
+  exists. It lands with the signature, P10. New golden case: `s17_pointer_of_an_unbound_parameter`. Rejected: an error
+  for such a type (the check would have to instantiate `walk` first), and an answer for `$T` alone (it may become a
+  pointer or not).
