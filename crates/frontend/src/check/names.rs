@@ -24,6 +24,8 @@ use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Scope {
     pub(super) file: SourceFile,
+    /// The file of `std/core`, whose public names every scope sees, asked for once rather than for each name.
+    prelude: Option<SourceFile>,
     /// The function and the block of its body, by its index in the function's `BodyTable`.
     pub(super) block: Option<(Declaration, u32)>,
     /// The entry in that `BodyTable` of the constant whose own type, signature or value looks the name up: a local
@@ -48,6 +50,7 @@ impl Scope {
         });
         Self {
             file: declaration.file(db),
+            prelude: prelude(db),
             block: place.map(|(owner, block, _)| (owner, block)),
             constant: place.map(|(.., entry)| entry),
         }
@@ -236,8 +239,7 @@ fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
     if name == "_" {
         return Found::Nothing { silent: false };
     }
-    let file = scope.file;
-    let core = prelude(db);
+    let Scope { file, prelude: core, .. } = scope;
     let outer = || {
         let core = core.filter(|&core| core != file);
         let public = core.and_then(|core| Named::find(db, core, name, true)).map(Found::Declarations);
@@ -493,7 +495,7 @@ fn macro_found(found: &Found) -> Option<Declaration> {
 /// `macro_at`'s body.
 pub(crate) fn macro_at_build(db: Db<'_>, file: SourceFile, path: &str) -> Option<Declaration> {
     let names: Vec<&str> = path.split('.').collect();
-    let scope = Scope { file, block: None, constant: None };
+    let scope = Scope { file, prelude: prelude(db), block: None, constant: None };
     macro_found(&path_walk(db, scope, &names).found)
 }
 
