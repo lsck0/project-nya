@@ -2654,32 +2654,34 @@ let line := text.join(memory, parts);
       string kept past the frame or request is copied, `log.push(f"...".copy(allocator)!)`, and `arena.print` is the one
       call that formats into memory the caller names. `io.print_fields(label, .{ ... })` prints one logfmt line, R-102:
       the label, then ` key=value` per field in written order, each value in its form with no options, a `String` quoted
-      with R-106's escapes only when it holds a space, `=` or `"`, so `io.print_fields("label", .{ small, rounded })`
-      prints `label small=1 rounded=true`. Any value prints through reflection: `{x}` uses the attached `format` where
-      there is one, `{x:?}` always reflection, and a value tagged `#secret` prints `<redacted>` before either, R-208; a
-      type changes how it prints with one attached function, the shape `Formattable`'s `format: fn(value: *Self, out:
-      *mut io.Writer, options: text.Options) -> Result(void, error.Error)`, R-237, whose failure is the writer's. A
-      `format` writes its parts with `io.Writer.write(writer: *mut Self, part: String) -> Result(void, error.Error)`,
-      overloaded for a `char` and a `Slice(*u8)` as `text.Buffer.write` takes a `String` or a `char`, so it calls
-      `out.write(...)!` for each part. A variadic parameter, `..$Values`, keeps its values' own types as a compile time
-      tuple that `unroll for` walks, R-275, and passes on whole as `..values`. That the library needs nothing more is
-      the acceptance test of R-072 and R-245. With no options a hole prints an integer in decimal, a float as the
-      shortest decimal that reads back to the same bits, always positional and never with an exponent, with `.0` when
-      integral, so `1e300` prints its 301 digits and `.0` and `1e-300` its leading zeros, `-0.0` with its sign, and
-      `inf`, `-inf` and `nan`, a `b8` or `b1` as `true` or `false`, a `char` as itself and a `String` as its bytes. Type
-      `x` writes an integer in hexadecimal with no prefix and lowercase digits, as Rust's `std::fmt`, whose option
-      grammar this is, writes them, so `{x:0>8x}` pads the digits alone and `f"{m:x}"` with `m = 255` prints `ff`. The
-      fill is a space unless given; a number with no align is right-aligned and every other value left-aligned; `^` puts
-      the smaller half of the padding on the left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]` and `f"[{s:^6}]"` with
-      `s = "rat"` prints `[ rat  ]`. `.precision` rounds the value's exact binary value to that many digits after the
-      point, a tie to even, as a decimal float rounds into a binary type, R-262, and `convert.round_nearest` rounds,
-      R-031. `{x:?}` quotes a `String` and a `char` with R-106's escapes, writes an enum value as `.name` and a struct
-      as `Type.{ field = value, ... }`, `Type` the declared name with its arguments in source syntax and no scope,
-      `Box.{ side = 3 }` and `Bag(u32).{ only = 5 }`, a distinct struct as a struct under its own name, `Enemy.{ health
-      = 3 }`, and any other distinct value as its conversion, `Money.(7)`, R-033, where `{x}` prints a distinct value as
-      its base does; `{x}` of an enum value with no attached `format` writes `.name` too, so it reads back as the
-      literal; every other value, a part of a struct included, prints in the debug form as a hole with no options prints
-      it, so a `b8` field reads `true`. `std/text`'s golden tests hold every form.
+      with R-106's escapes only when it holds a space, `=`, `"` or a character that prints as nothing, a control
+      character among them, and any other value quoted only for such a character, so that no value ends its line or
+      steers the terminal, so `io.print_fields("label", .{ small, rounded })` prints `label small=1 rounded=true`. Any
+      value prints through reflection: `{x}` uses the attached `format` where there is one, `{x:?}` always reflection,
+      and a value tagged `#secret` prints `<redacted>` before either, R-208; a type changes how it prints with one
+      attached function, the shape `Formattable`'s `format: fn(value: *Self, out: *mut io.Writer, options: text.Options)
+      -> Result(void, error.Error)`, R-237, whose failure is the writer's. A `format` writes its parts with
+      `io.Writer.write(writer: *mut Self, part: String) -> Result(void, error.Error)`, overloaded for a `char` and a
+      `Slice(*u8)` as `text.Buffer.write` takes a `String` or a `char`, so it calls `out.write(...)!` for each part. A
+      variadic parameter, `..$Values`, keeps its values' own types as a compile time tuple that `unroll for` walks,
+      R-275, and passes on whole as `..values`. That the library needs nothing more is the acceptance test of R-072 and
+      R-245. With no options a hole prints an integer in decimal, a float as the shortest decimal that reads back to the
+      same bits, always positional and never with an exponent, with `.0` when integral, so `1e300` prints its 301 digits
+      and `.0` and `1e-300` its leading zeros, `-0.0` with its sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as
+      `true` or `false`, a `char` as itself and a `String` as its bytes. Type `x` writes an integer in hexadecimal with
+      no prefix and lowercase digits, as Rust's `std::fmt`, whose option grammar this is, writes them, so `{x:0>8x}`
+      pads the digits alone and `f"{m:x}"` with `m = 255` prints `ff`. The fill is a space unless given; a number with
+      no align is right-aligned and every other value left-aligned; `^` puts the smaller half of the padding on the
+      left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]` and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`.
+      `.precision` rounds the value's exact binary value to that many digits after the point, a tie to even, as a
+      decimal float rounds into a binary type, R-262, and `convert.round_nearest` rounds, R-031. `{x:?}` quotes a
+      `String` and a `char` with R-106's escapes, writes an enum value as `.name` and a struct as `Type.{ field = value,
+      ... }`, `Type` the declared name with its arguments in source syntax and no scope, `Box.{ side = 3 }` and
+      `Bag(u32).{ only = 5 }`, a distinct struct as a struct under its own name, `Enemy.{ health = 3 }`, and any other
+      distinct value as its conversion, `Money.(7)`, R-033, where `{x}` prints a distinct value as its base does; `{x}`
+      of an enum value with no attached `format` writes `.name` too, so it reads back as the literal; every other value,
+      a part of a struct included, prints in the debug form as a hole with no options prints it, so a `b8` field reads
+      `true`. `std/text`'s golden tests hold every form.
 - [ ] **R-281** Any identifier touching `"` is one prefixed literal token, handed raw to the macro of that name, as
       `f"…"`, `sql"…"` and `html"…"`. `f"..."` is a compile time literal from `std/core`, a macro over `meta.Literal`,
       R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` for a brace; a hole ends at
