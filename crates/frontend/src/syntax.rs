@@ -776,6 +776,25 @@ fn pattern_name_check(
     }))
 }
 
+/// Takes the names `patterns` bind, emptying it: a name, a new name, and the names of what is inside a field.
+pub fn names_bound<'source>(
+    tree: &SyntaxTree,
+    source: &'source [u8],
+    patterns: &mut Vec<NodeIndex>,
+    mut take: impl FnMut(&'source [u8]),
+) {
+    while let Some(name) = patterns.pop() {
+        match tree.kind(name) {
+            NodeKind::Identifier => take(tree.tokens.text(tree.main_token(name), source)),
+            NodeKind::CompileTime => patterns.extend(tree.slot(name, 0)),
+            NodeKind::Rename | NodeKind::Literal => patterns.extend(tree.slot(name, 1)),
+            NodeKind::Chain => patterns.extend(tree.child_last(name)),
+            NodeKind::ItemList | NodeKind::Tuple | NodeKind::Paren => patterns.extend(tree.children(name)),
+            _ => {}
+        }
+    }
+}
+
 /// Every name a `const` of the file, its scope line's parameters, a compile time parameter or an `unroll for` gives,
 /// with the scope that sees it.
 fn constants_find<'source>(tree: &SyntaxTree, source: &'source [u8]) -> ConstantScopes<'source> {
@@ -824,20 +843,7 @@ fn constants_find<'source>(tree: &SyntaxTree, source: &'source [u8]) -> Constant
             }
             _ => {}
         }
-        // What the pattern binds: a name, a new name, and the names of what is inside a field.
-        while let Some(name) = names.pop() {
-            match tree.kind(name) {
-                NodeKind::Identifier => {
-                    let text = tree.tokens.text(tree.main_token(name), source);
-                    constants.entry(text).or_default().push((seen.clone(), kind));
-                }
-                NodeKind::CompileTime => names.extend(tree.slot(name, 0)),
-                NodeKind::Rename | NodeKind::Literal => names.extend(tree.slot(name, 1)),
-                NodeKind::Chain => names.extend(tree.child_last(name)),
-                NodeKind::ItemList | NodeKind::Tuple | NodeKind::Paren => names.extend(tree.children(name)),
-                _ => {}
-            }
-        }
+        names_bound(tree, source, &mut names, |text| constants.entry(text).or_default().push((seen.clone(), kind)));
         open.extend(tree.children(node).map(|child| (child, scope, holder)));
     }
     constants

@@ -19,7 +19,7 @@ use backend::codegen_llvm::{CodegenError, CodegenOptions, Object, modules_genera
 use backend::link::{LinkError, executable_link};
 use backend::lower;
 
-use frontend::database::{self, SourceFile, SourceText};
+use frontend::database::{self, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -29,7 +29,7 @@ use frontend::loader::{self, Layout, Loaded};
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use fuzz::generate::Corpus;
-use harness::crash::{self, Crash, CrashContext};
+use harness::crash::{self, Crash, CrashContext, NotSupported};
 use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, ProcessStream, Seed, StreamEnd};
@@ -463,7 +463,7 @@ fn target_find(invocation: &Invocation, platform: &Platform, current: &Path) -> 
         Some(path) if !platform.files.exists(path) => Target::Missing,
         Some(path) if platform.files.read_dir(path).is_ok() => Target::Directory,
         Some(path) => {
-            let (project, root) = loader::project_root(path, current);
+            let (project, root) = loader::project_root(platform.files.as_ref(), path, current);
             Target::File { project, root }
         }
     }
@@ -539,7 +539,18 @@ fn check(
         Some("fold") => fold_dump(&loaded, output),
         _ => {}
     }
-    let mut exit_code = program_report(&loaded, |file| loaded.checked_diagnostics(file), output);
+    let unsupported: Cell<Option<NotSupported>> = Cell::new(None);
+    let checked = |file| {
+        let (diagnostics, form) = loaded.file_check(file);
+        unsupported.set(unsupported.get().or(form));
+        diagnostics
+    };
+    let mut exit_code = program_report(&loaded, checked, output);
+    // A form of a later phase is refused only once no file has an error, R-142, but before `N0021` and `N0026`: the
+    // entry and the lowering are asked of a program that checked whole.
+    if let Some(NotSupported(phase)) = unsupported.get().filter(|_| exit_code == EXIT_SUCCESS) {
+        harness::not_supported(phase);
+    }
     let declarations = loaded.database.check_count();
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
     if exit_code == EXIT_SUCCESS {
@@ -576,15 +587,15 @@ fn check(
     (exit_code, Some((loaded, root)))
 }
 
-/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature,
-/// a type's layout and its body's rows.
+/// `-compiler_dump check`: one event per declaration of every file, in load order, with its signature, a type's layout
+/// and its body's rows, but for a declaration that holds a form of a later phase.
 fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let path = database.path(file).to_string_lossy().into_owned();
         for declaration in database.declarations(file) {
-            let (mut fields, line) = database.declaration_item(declaration);
+            let Ok((mut fields, line)) = supported(|| database.declaration_item(declaration)) else { continue };
             fields.insert("path".to_owned(), path.clone().into());
             output.event(&dump_event("check", fields, &format!("{path} {line}")));
         }

@@ -15,10 +15,12 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use harness::NotSupported;
 use harness::intern::{NameId, NameInterner, TypePool};
 use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
@@ -27,13 +29,13 @@ use crate::check::{
     self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, Type, TypeKey,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
-use crate::lang::Scalar;
+use crate::lang::{self, Scalar};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
 use crate::query::{self, DeclarationNames};
 use crate::syntax::{
-    NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse, pattern_names_check,
+    NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, names_bound, parse, pattern_names_check,
 };
 
 // ----------------------------------------------------------------------------------------------------------- inputs
@@ -62,7 +64,8 @@ impl SourceText {
 
 /// A source file, the input whose id is the table's `FileId`, keyed by its path, COMPILER_SPEC, Interned ids. salsa
 /// 0.29's input takes no `id =`, so it holds salsa's 8-byte id, its generation always 0, since inputs are never
-/// deleted.
+/// deleted. The path is of `HIGH` durability whatever the text's, since it is never written again and `std`'s queries
+/// read every path of the program to find `std`'s files.
 #[salsa::input(debug)]
 pub struct SourceFile {
     #[returns(ref)]
@@ -93,7 +96,8 @@ const _: () = assert!(size_of::<SourceDirectory>() == 8);
 const _: () = assert!(size_of::<ScopeTarget>() == 12);
 
 /// The program's file set and the directories its imports read, each sorted by path, the one input whole-program
-/// queries read, and the layout its imports resolve under, set once.
+/// queries read, and the layout its imports resolve under, set once. All of it is of `HIGH` durability: every lookup in
+/// the prelude reads it, and an edit of a file's text never writes it.
 #[salsa::input(singleton, debug)]
 pub struct Program {
     #[returns(ref)]
@@ -242,6 +246,9 @@ pub(crate) fn file_summary(db: &dyn salsa::Database, file: SourceFile) -> Arc<Fi
     let _span = harness::probe!("file_summary");
     let parsed = file_parse(db, file);
     let mut summary = summary_build(&parsed.tree, file.text(db).bytes());
+    if let SourceText::Failed(_) = file.text(db) {
+        summary.names_lost = Arc::new(NamesLost { every: true, ..NamesLost::default() });
+    }
     summary.declarations_intern(db, file, None);
     Arc::new(summary)
 }
@@ -289,7 +296,8 @@ pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declarat
     let summary = file_summary(db, file);
     let entry = summary.declared(db, declaration)?;
     let parsed = file_parse(db, file);
-    Some(Arc::new(subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None)))
+    let copy = subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None);
+    Some(Arc::new(DeclarationSyntax { fault: entry.fault, ..copy }))
 }
 
 #[salsa::tracked(returns(clone))]
@@ -304,9 +312,7 @@ pub(crate) fn signature_syntax(db: &dyn salsa::Database, declaration: Declaratio
 #[salsa::tracked(returns(clone))]
 pub(crate) fn scope_declarations(db: &dyn salsa::Database, file: SourceFile) -> Arc<DeclarationTable> {
     let _span = harness::probe!("scope_declarations");
-    let summary = file_summary(db, file);
-    let broken = !file_diagnostics(db, file).is_empty();
-    Arc::new(DeclarationTable::new(&summary, broken))
+    Arc::new(DeclarationTable::new(&file_summary(db, file)))
 }
 
 /// What an alias names once every alias on the way is followed, R-198; the error's silent nothing for one on a cycle or
@@ -375,6 +381,15 @@ pub(crate) fn scope_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> A
     Arc::new(check::scope_diagnostics_build(db, file))
 }
 
+/// The names the file's syntax errors could have lost, R-380, and those its patterns bind, which wait for a later phase.
+/// It stands apart from `scope_declarations` and is read only by a lookup that found nothing, so what an edit breaks in
+/// one declaration re-checks no body that finds its names.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn names_lost(db: &dyn salsa::Database, file: SourceFile) -> Arc<NamesLost> {
+    let _span = harness::probe!("names_lost");
+    file_summary(db, file).names_lost.clone()
+}
+
 /// The prelude, `std/core.nl`, when the program holds it, R-258, found once per file set.
 #[salsa::tracked(returns(copy))]
 pub(crate) fn prelude(db: &dyn salsa::Database) -> Option<SourceFile> {
@@ -426,19 +441,13 @@ pub(crate) fn variant_order(db: &dyn salsa::Database, declaration: Declaration) 
     check::variant_order_build(db, declaration)
 }
 
-/// Every operator declaration of the program and its index, for the choice of operators and conversions.
-#[salsa::tracked(returns(clone))]
-pub(crate) fn operators(db: &dyn salsa::Database) -> Arc<Operators> {
-    let _span = harness::probe!("operators");
-    Arc::new(check::operators_build(db, Program::get(db).files(db)))
-}
-
-/// The operator declarations of one file and their index, for its duplicates, R-186, so they ask no signature of
-/// another file.
+/// The operator declarations of one file and their index: a use reads those of `std/core` and of the scopes declaring
+/// its operands' types, never the program's, so the edit path asks no whole-program query, COMPILER_SPEC, Incremental
+/// model and queries.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn file_operators(db: &dyn salsa::Database, file: SourceFile) -> Arc<Operators> {
     let _span = harness::probe!("file_operators");
-    Arc::new(check::operators_build(db, &[file]))
+    Arc::new(check::operators_build(db, file))
 }
 
 /// The groups and operator heads a file declares, from its declarations' copies: the firewall that keeps an edit
@@ -641,13 +650,26 @@ pub fn panic_is_echo(payload: &(dyn std::any::Any + Send)) -> bool {
     matches!(payload.downcast_ref::<salsa::Cancelled>(), Some(salsa::Cancelled::PropagatedPanic))
 }
 
+/// Runs `work` to its end or to the form of a later phase it holds, `None` for the echo of one an earlier asker met;
+/// any other panic goes on.
+pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, Option<NotSupported>> {
+    catch_unwind(AssertUnwindSafe(work)).map_err(|payload| match payload.downcast::<NotSupported>() {
+        Ok(form) => Some(*form),
+        Err(payload) if panic_is_echo(payload.as_ref()) => None,
+        Err(payload) => resume_unwind(payload),
+    })
+}
+
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize) -> Self {
-        let mut database =
-            Self { storage: salsa::Storage::new(Some(Box::new(query_event))), cache_hits: Arc::default() };
-        let _program =
-            Program::builder(Vec::new(), Vec::new(), layout).layout_durability(Durability::HIGH).new(&database);
+        Self::with_events(layout, threads, Box::new(query_event))
+    }
+
+    /// `new` over `events` as salsa's event hook.
+    fn with_events(layout: Layout, threads: usize, events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Self {
+        let mut database = Self { storage: salsa::Storage::new(Some(events)), cache_hits: Arc::default() };
+        let _program = Program::builder(Vec::new(), Vec::new(), layout).durability(Durability::HIGH).new(&database);
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
@@ -801,6 +823,12 @@ impl Database {
         signature.diagnostics.iter().chain(&body.diagnostics).map(moved).collect()
     }
 
+    /// The error of an import declaration's path literal that does not decode, R-106, a pattern's import among them.
+    pub fn import_error(&self, declaration: Declaration) -> Option<Diagnostic> {
+        let error = check::import_literal_error(self, declaration)?;
+        Some(self.diagnostic_moved(&error, self.declaration_start(declaration)?))
+    }
+
     /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
     pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
@@ -831,23 +859,36 @@ impl Database {
         diagnostic
     }
 
-    /// The checker's diagnostics of a file, in position order; none for a file that did not read or parse, whose own
-    /// diagnostics are its one report, R-380.
+    /// The checker's diagnostics of a file, in position order, R-142: a declaration with a syntax error gives none for
+    /// the part it stands in, whose one report is the file's own, and every other declaration gives its own.
     pub fn file_check_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
-        if check::file_broken(self, file) {
-            return Vec::new();
+        match self.file_check(file) {
+            (diagnostics, None) => diagnostics,
+            (_, Some(NotSupported(phase))) => harness::not_supported(phase),
         }
-        let mut diagnostics: Vec<Diagnostic> = self
-            .declarations(file)
-            .into_iter()
-            .flat_map(|declaration| self.declaration_diagnostics(declaration))
-            .collect();
-        let named_twice = self.asked(|database| scope_diagnostics(database, file));
-        diagnostics.extend(named_twice.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
-        let named = self.declarations(file);
-        diagnostics.extend(named.into_iter().filter_map(|declaration| self.duplicate_diagnostic(declaration)));
-        diagnostics.extend(check::directory_diagnostics(self, file));
-        diagnostics.extend(check::scope_path_diagnostics(self, file));
+    }
+
+    /// `file_check_diagnostics` past the forms a later phase brings: a signature or body holding one gives no
+    /// diagnostics, every other one gives its own, and the first form met comes beside them.
+    pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        let mut unsupported = None;
+        let mut part_check = |start: u32, part: &dyn Fn() -> Vec<Diagnostic>| match supported(part) {
+            Ok(found) => diagnostics.extend(found.iter().map(|found| self.diagnostic_moved(found, start))),
+            Err(form) => unsupported = unsupported.or(form),
+        };
+        let declarations = self.declarations(file);
+        for &declaration in &declarations {
+            let Some(start) = self.declaration_start(declaration) else { continue };
+            part_check(start, &|| self.declaration_signature(declaration).diagnostics.clone());
+            part_check(start, &|| self.body_check(declaration).diagnostics.clone());
+        }
+        part_check(0, &|| self.asked(|database| scope_diagnostics(database, file)).to_vec());
+        for &declaration in &declarations {
+            part_check(0, &|| self.duplicate_diagnostic(declaration).into_iter().collect());
+        }
+        part_check(0, &|| check::directory_diagnostics(self, file));
+        part_check(0, &|| check::scope_path_diagnostics(self, file).into_iter().collect());
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         // Each name a scope pattern binds reads the statement's own parts, whose one mistake is one error, R-142.
         let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
@@ -859,7 +900,7 @@ impl Database {
                 distinct.push(diagnostic);
             }
         }
-        distinct
+        (distinct, unsupported)
     }
 
     /// The file's declarations in source order, each followed by the constants of its body.
@@ -955,11 +996,12 @@ impl Database {
         let mut directories = self.directories().to_vec();
         for (path, held) in listed {
             if let Err(at) = directories.binary_search_by(|directory| directory.path(self).cmp(&path)) {
-                directories.insert(at, SourceDirectory::new(self, path, held));
+                let directory = SourceDirectory::builder(path, held).durability(Durability::HIGH).new(self);
+                directories.insert(at, directory);
             }
         }
         if directories.len() > self.directories().len() {
-            Program::get(self).set_directories(self).with_durability(Durability::LOW).to(directories);
+            Program::get(self).set_directories(self).with_durability(Durability::HIGH).to(directories);
         }
     }
 
@@ -1038,8 +1080,9 @@ impl Database {
 
     /// The one write path, for the driver, the language server and hot reload alike: sets each path's text, adding
     /// the paths the program does not hold, the last text winning for a path given twice. A text equal to the held
-    /// one writes nothing. Durability is high for the toolchain's `std/`, medium for `vendor/` and low for the
-    /// project, so a query over `std` alone verifies in O(1) after a project edit.
+    /// one writes nothing. A text's durability is high for the toolchain's `std/`, medium for `vendor/` and low for
+    /// the project, every path's and the file set's high, so a query over `std` alone verifies in O(1) after a
+    /// project edit.
     pub fn apply_edit(&mut self, paths: &[PathBuf], texts: Vec<SourceText>) -> Edit {
         let _span = harness::probe!("apply_edit", paths.len() as u64);
         assert_eq!(paths.len(), texts.len(), "apply_edit takes one text per path");
@@ -1064,14 +1107,17 @@ impl Database {
             .into_iter()
             .map(|(path, text)| {
                 let durability = self.durability(path);
-                SourceFile::builder(path.clone(), text).text_durability(durability).new(self)
+                SourceFile::builder(path.clone(), text)
+                    .path_durability(Durability::HIGH)
+                    .text_durability(durability)
+                    .new(self)
             })
             .collect();
         if !added.is_empty() {
             let mut files = self.files().to_vec();
             files.extend_from_slice(&added);
             files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
-            Program::get(self).set_files(self).with_durability(Durability::LOW).to(files);
+            Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
         }
         let mut changed = Vec::new();
         for (file, _, before) in changed_files {
@@ -1162,6 +1208,37 @@ impl DeclarationKind {
     }
 }
 
+/// Where a syntax error stands in a declaration, the first of two parts: an error in the body alone leaves the
+/// signature read, so its uses check against it.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum SyntaxFault {
+    #[default]
+    None,
+    Body,
+    Signature,
+}
+
+/// The names a file's syntax errors could have lost: every name when the file did not read or a declaration's own name
+/// is missing, else each name a statement with an error could have declared, `_` for an operator's.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct NamesLost {
+    pub every: bool,
+    /// The names in source order, a zero byte after each: collected with every parse and searched only by a lookup that
+    /// found nothing, so neither sorted nor each held once.
+    names: Vec<u8>,
+}
+
+impl NamesLost {
+    pub fn is_empty(&self) -> bool {
+        !self.every && self.names.is_empty()
+    }
+
+    pub fn holds(&self, name: &str) -> bool {
+        self.every || self.names.split(|&byte| byte == 0).any(|lost| lost == name.as_bytes() && !lost.is_empty())
+    }
+}
+
 /// A declaration of a file's or a body's summary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeclarationEntry {
@@ -1183,8 +1260,10 @@ pub struct DeclarationEntry {
     pub kind: DeclarationKind,
     /// Whether it is `pub`, which an import's member names need, R-021.
     pub public: bool,
-    /// Whether it is a function whose body declares constants, which `body_summary` then holds.
+    /// Whether it is a function whose body declares constants, which `body_summary` then holds, and holds no syntax
+    /// error, which skips the body with them.
     pub has_constants: bool,
+    pub fault: SyntaxFault,
 }
 
 /// A declaration of a scope's `DeclarationTable`.
@@ -1193,17 +1272,19 @@ pub struct NameEntry {
     /// Its name in `DeclarationTable::text`.
     pub name: [u32; 2],
     /// An alias's path in `DeclarationTable::text`, its names joined by `.`, `geometry.area`, or after an import's
-    /// path in its quotes, `"std".io.println`; else empty.
+    /// path in quotes, its literal's text after its escapes, `"std".io.println`; else empty.
     pub target: [u32; 2],
     /// Its place among the names of its scope pattern, 0 outside one.
     pub binding: u32,
     pub declaration: Declaration,
     pub kind: DeclarationKind,
     pub public: bool,
+    /// Whether a syntax error stands outside its body, so `kind` may not be the one meant.
+    pub faulty: bool,
 }
 
 /// A file scope's declarations in source order with their names, kinds and visibility, sorted by name so an overload
-/// set is a range, and whether the file did not read or parse: the summary without positions.
+/// set is a range: the summary without positions.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct DeclarationTable {
     pub entries: Vec<NameEntry>,
@@ -1213,12 +1294,11 @@ pub struct DeclarationTable {
     /// source order, for `members_named`.
     pub members: Vec<u32>,
     pub text: String,
-    pub broken: bool,
 }
 
 impl DeclarationTable {
-    fn new(summary: &FileSummary, broken: bool) -> Self {
-        let mut names = Self { broken, ..Self::default() };
+    fn new(summary: &FileSummary) -> Self {
+        let mut names = Self::default();
         for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
             let name = text_push(&mut names.text, summary.text_of(entry.name));
             let target = text_push(&mut names.text, summary.text_of(entry.target));
@@ -1229,6 +1309,7 @@ impl DeclarationTable {
                 declaration,
                 kind: entry.kind,
                 public: entry.public,
+                faulty: entry.fault == SyntaxFault::Signature,
             });
         }
         // The summary's order goes by name first, so only each name's own run is left to sort.
@@ -1343,7 +1424,7 @@ pub struct BodyTable {
 
 impl BodyTable {
     fn new(summary: &BodySummary) -> Self {
-        let mut names = DeclarationTable::new(&summary.names, false);
+        let mut names = DeclarationTable::new(&summary.names);
         let mut order = std::mem::take(&mut names.order);
         order.sort_by(|&left, &right| {
             let key = |index: u32| (names.name_of(index), summary.entry_blocks[index as usize], index);
@@ -1386,13 +1467,13 @@ pub struct DirectoryEntry {
     pub target: ScopeTarget,
 }
 
-/// A directory's scopes sorted by name, then files before directories in path order, and whether a file of it did not
-/// read or parse, whose stated name may be missing.
+/// A directory's scopes sorted by name, then files before directories in path order, and whether a file of it states no
+/// name, one that did not read or whose scope line is in error.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct DirectoryTable {
     pub entries: Vec<DirectoryEntry>,
     pub text: String,
-    pub broken: bool,
+    pub name_lost: bool,
 }
 
 impl DirectoryTable {
@@ -1424,7 +1505,7 @@ impl DirectoryTable {
 /// A `scope "path"` of a file, anywhere in it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Import {
-    /// The path in `FileSummary::text`, without its quotes.
+    /// The path in `FileSummary::text`, its literal's text after its escapes, R-106.
     pub path: [u32; 2],
     /// The bytes of the path literal in its file, quotes included, where a diagnostic of a path that does not load
     /// points, R-143.
@@ -1437,6 +1518,7 @@ const _: () = assert!(size_of::<DirectoryEntry>() == 20);
 const _: () = assert!(size_of::<ConstantBlock>() == 8);
 const _: () = assert!(size_of::<Import>() == 16);
 const _: () = assert!(size_of::<DeclarationKind>() == 1);
+const _: () = assert!(size_of::<SyntaxFault>() == 1);
 
 /// A file's summary, COMPILER_SPEC, Pipeline: its scope line's name, its top level declarations in source order with
 /// their names, kinds and signature hashes, its imports in source order, names and paths in one text, and its parse
@@ -1456,6 +1538,7 @@ pub struct FileSummary {
     pub imports: Vec<Import>,
     pub text: String,
     pub diagnostics: Arc<Vec<Diagnostic>>,
+    pub names_lost: Arc<NamesLost>,
 }
 
 impl FileSummary {
@@ -1633,7 +1716,9 @@ fn aliases_of(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex) -> Vec<A
     }
     let import = || {
         let path = tree.slot(value, 0).filter(|_| tree.kind(value) == NodeKind::ScopeImport)?;
-        tree.slot(value, 1).is_none().then(|| text(tree.main_token(path)))
+        // One that does not decode names no scope, and its error is the declaration's.
+        let decoded = || lang::string_text(tree.tokens.text(tree.main_token(path), source)).unwrap_or_default();
+        tree.slot(value, 1).is_none().then(|| format!("\"{}\"", decoded()))
     };
     let Some(base) = path.or_else(import) else { return Vec::new() };
     let bindings = pattern_bindings(tree, source, name).unwrap_or_default();
@@ -1689,17 +1774,22 @@ fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
 /// when it is valid UTF-8, so no declaration allocates its name here.
 type Ordinals<'source> = BTreeMap<(Cow<'source, str>, u128), u32>;
 
-/// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order.
+/// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order; `faults`
+/// are the tree's `fault_tokens`.
 fn entry_push<'source>(
     summary: &mut FileSummary,
     ordinals: &mut Ordinals<'source>,
     tree: &SyntaxTree,
     source: &'source [u8],
+    faults: &[u32],
     statement: NodeIndex,
 ) {
     let Some(declaration) = declaration_node(tree, statement) else { return };
     let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
     let start = tree.byte_range(statement).start;
+    let (kind, body) = declaration_shape(tree, declaration);
+    let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
+    let fault = fault_within(faults, first, last, body_tokens(tree, body));
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
     let mut push =
         |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, has_constants| {
@@ -1717,6 +1807,7 @@ fn entry_push<'source>(
                 kind,
                 public,
                 has_constants,
+                fault,
             });
             *ordinal += 1;
         };
@@ -1727,7 +1818,6 @@ fn entry_push<'source>(
     if !aliases.is_empty() {
         return;
     }
-    let (kind, body) = declaration_shape(tree, declaration);
     // A type's member, `Counter.doubled`, is a name of the type's scope that no identifier equals.
     let name = tree.slot(declaration, 0).and_then(|name| path_tokens(tree, name)).map(|names| match names.as_slice() {
         [name] => String::from_utf8_lossy(tree.tokens.text(*name, source)),
@@ -1737,7 +1827,7 @@ fn entry_push<'source>(
         }
     });
     let signature = if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
-    let has_constants = body.is_some_and(|body| constants_within(tree, body));
+    let has_constants = fault == SyntaxFault::None && body.is_some_and(|body| constants_within(tree, body));
     push(name.unwrap_or_default(), ("", 0), kind, signature, has_constants);
 }
 
@@ -1780,7 +1870,8 @@ fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
     for (node, block) in constants {
         let first = summary.names.entries.len() as u32;
-        entry_push(&mut summary.names, &mut ordinals, tree, source, node);
+        // A body is read only when it holds no syntax error.
+        entry_push(&mut summary.names, &mut ordinals, tree, source, &[], node);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
         let entries = [first, summary.names.entries.len() as u32];
         let Some(constant) = declaration_node(tree, node) else { continue };
@@ -1910,10 +2001,151 @@ fn constant_paths(tree: &SyntaxTree, constant: NodeIndex) -> Vec<(NodeIndex, boo
     paths
 }
 
+/// The tokens where a tree's syntax errors stand, in source order, none when nothing was lost: each `Error` node, each
+/// token the lexer refused, and for a token that was not the expected one the token before it, since the statement
+/// that ends too early holds the mistake, unless an `Error` node starts there after a statement that ended whole. A
+/// scope line's error and a missing `;`, whose fix inserts it, leave every declaration whole, unless its statement went
+/// on: the skipped rest is an `Error` node, and the statement before it is in doubt too.
+fn fault_tokens(tree: &SyntaxTree) -> Vec<u32> {
+    let mut faults: Vec<u32> = Vec::new();
+    if tree.diagnostics.is_empty() {
+        return faults;
+    }
+    let errors = tree.kinds.iter().zip(&tree.main_token).filter(|&(&kind, _)| kind == NodeKind::Error);
+    faults.extend(errors.map(|(_, &token)| token));
+    faults.sort_unstable();
+    // The last tokens of the top level statements that ended whole, a declaration at its `;` alone, a scope
+    // line at its marks too.
+    let whole: Vec<u32> = tree
+        .children(SyntaxTree::ROOT)
+        .filter(|&statement| match tree.tokens.kind(tree.last_token(statement)) {
+            TokenKind::Semicolon => true,
+            TokenKind::BraceClose => declaration_node(tree, statement).is_none(),
+            _ => tree.kind(statement) == NodeKind::ScopeLine,
+        })
+        .map(|statement| tree.last_token(statement).0)
+        .collect();
+    let mut reported: Vec<u32> = Vec::new();
+    for diagnostic in &tree.diagnostics {
+        let Some(at) = diagnostic.primary().map(|label| label.span.start) else { continue };
+        let token = tree.tokens.starts.partition_point(|&start| start <= at).saturating_sub(1) as u32;
+        let semicolon = matches!(diagnostic.edits.as_slice(), [edit] if edit.text == ";");
+        match diagnostic.code {
+            Code::MissingScopeLine | Code::DocCommentAboveScopeLine => {}
+            Code::InvalidToken => reported.push(token),
+            _ => {
+                // A missing `;` is reported right after its statement, before the trivia the next token follows.
+                let token = tree.tokens.significant(TokenIndex(token)).0;
+                let before = (0..token).rev().find(|&index| !tree.tokens.kind(TokenIndex(index)).is_trivia());
+                let before = before.unwrap_or(token);
+                let skipped = faults.binary_search(&token).is_ok();
+                // Nothing before the token is in doubt after a missing `;` with nothing skipped, nor where the skipped
+                // tokens follow a whole statement.
+                let doubted = if semicolon { skipped } else { !skipped || whole.binary_search(&before).is_err() };
+                if doubted {
+                    reported.push(before);
+                }
+            }
+        }
+    }
+    // Two ascending runs, which the stable sort merges.
+    faults.append(&mut reported);
+    faults.sort();
+    faults
+}
+
+/// The tokens of a function's body, when it has one.
+fn body_tokens(tree: &SyntaxTree, body: Option<NodeIndex>) -> Option<Range<u32>> {
+    body.map(|body| tree.main_token(body).0..tree.last_token(body).0 + 1)
+}
+
+/// The part of the tokens `first..=last` a fault stands in, `body` the declaration's body in them.
+fn fault_within(faults: &[u32], first: u32, last: u32, body: Option<Range<u32>>) -> SyntaxFault {
+    let start = faults.partition_point(|&token| token < first);
+    let within = faults[start..].iter().take_while(|&&token| token <= last);
+    within
+        .map(|token| match &body {
+            Some(body) if body.contains(token) => SyntaxFault::Body,
+            _ => SyntaxFault::Signature,
+        })
+        .max()
+        .unwrap_or_default()
+}
+
+/// The names the top level statements holding a fault could have declared: every name one with a fault outside its
+/// body spells, `_` too when it names an operator, whose hole may be what is missing, any name at all when its own is
+/// missing, and of one with a fault in its body alone, whose own name was read and whose body may have run past
+/// its end and swallowed the declarations below it, each name in the body between a `const` and its type or value. A
+/// pattern's names over a value are among them without a fault too: P6 binds them, R-212, and the checker refuses the
+/// pattern.
+fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLost {
+    let mut names = Vec::new();
+    for statement in tree.children(SyntaxTree::ROOT) {
+        let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
+        let declaration = declaration_node(tree, statement);
+        let name = declaration.and_then(|declaration| tree.slot(declaration, 0));
+        let pattern = name.filter(|&name| matches!(tree.kind(name), NodeKind::Literal | NodeKind::Tuple));
+        let unbound = |declaration: NodeIndex| aliases_of(tree, source, declaration).is_empty();
+        if let Some(pattern) = pattern.filter(|_| declaration.is_some_and(unbound)) {
+            names_bound(tree, source, &mut vec![pattern], |name| {
+                // `_` binds nothing, and is a lost operator's name here.
+                if name != b"_" {
+                    names.extend_from_slice(name);
+                    names.push(0);
+                }
+            });
+        }
+        if faults.is_empty() {
+            continue;
+        }
+        let body = body_tokens(tree, declaration.and_then(|declaration| declaration_shape(tree, declaration).1));
+        let doubtful = match (fault_within(faults, first, last, body.clone()), body) {
+            (SyntaxFault::None, _) => continue,
+            (SyntaxFault::Body, Some(body)) => body,
+            _ => first..last + 1,
+        };
+        let whole = doubtful.start == first;
+        if whole && declaration.is_some() {
+            match name.map(|name| tree.kind(name)) {
+                // A pattern's names are the ones it spells.
+                Some(NodeKind::Identifier | NodeKind::Literal) => {}
+                Some(NodeKind::Tuple) if name.is_some_and(|name| tree.children(name).next().is_some()) => {}
+                Some(
+                    NodeKind::OperatorName
+                    | NodeKind::MemberOperator
+                    | NodeKind::Convert
+                    | NodeKind::Member
+                    | NodeKind::Call
+                    | NodeKind::Index
+                    | NodeKind::Chain
+                    | NodeKind::Postfix,
+                ) => names.extend_from_slice(b"_\0"),
+                _ => return NamesLost { every: true, names: Vec::new() },
+            }
+        }
+        let mut declared = false;
+        let kinds = tree.tokens.kinds.get(doubtful.start as usize..doubtful.end as usize).unwrap_or_default();
+        for (token, kind) in (doubtful.start..).map(TokenIndex).zip(kinds) {
+            match kind {
+                TokenKind::Const => declared = true,
+                TokenKind::Colon | TokenKind::ColonEqual => declared = false,
+                TokenKind::Symbol if declared => declared = tree.tokens.text(token, source) != b"=",
+                TokenKind::Identifier if declared || whole => {
+                    names.extend_from_slice(tree.tokens.text(token, source));
+                    names.push(0);
+                }
+                _ => {}
+            }
+        }
+    }
+    NamesLost { every: false, names }
+}
+
 /// The summary of a file's tree, its declarations not yet interned.
 fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
     let mut summary = FileSummary::default();
     let mut ordinals = Ordinals::new();
+    let faults = fault_tokens(tree);
     for statement in tree.children(SyntaxTree::ROOT) {
         if tree.kind(statement) == NodeKind::ScopeLine {
             if let Some(name) = tree.slot(statement, 0) {
@@ -1924,7 +2156,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
             }
             continue;
         }
-        entry_push(&mut summary, &mut ordinals, tree, source, statement);
+        entry_push(&mut summary, &mut ordinals, tree, source, &faults, statement);
     }
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
@@ -1938,22 +2170,18 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
         if tree.tokens.kind(token) != TokenKind::String {
             continue;
         }
-        let quoted = tree.tokens.text(token, source);
-        let unquoted = quoted.get(1..quoted.len().saturating_sub(1)).unwrap_or_default();
-        let bytes = tree.tokens.range(token);
-        imports.push((
-            bytes.start,
-            Import {
-                path: text_push(&mut summary.text, &String::from_utf8_lossy(unquoted)),
-                span: [bytes.start, bytes.end],
-            },
-        ));
+        // A literal that does not decode names no path; its one error is the checker's, at the import's declaration.
+        let Ok(text) = lang::string_text(tree.tokens.text(token, source)) else { continue };
+        let bytes = tree.byte_range(path);
+        let import = Import { path: text_push(&mut summary.text, &text), span: [bytes.start, bytes.end] };
+        imports.push((bytes.start, import));
     }
     imports.sort_by_key(|(start, _)| *start);
     summary.imports = imports.into_iter().map(|(_, import)| import).collect();
     let mut diagnostics = tree.diagnostics.clone();
     diagnostics.extend(pattern_names_check(tree, source, FileId(0)));
     summary.diagnostics = Arc::new(diagnostics);
+    summary.names_lost = Arc::new(names_lost_build(tree, source, &faults));
     summary
 }
 
@@ -1967,6 +2195,8 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
 pub struct DeclarationSyntax {
     pub source: Vec<u8>,
     pub tree: SyntaxTree,
+    /// Where a syntax error stands in it, whose diagnostic is the file's and which the checker reads no further.
+    pub fault: SyntaxFault,
 }
 
 /// The subtree at `root` without the subtree at `removed`, its tokens and bytes, as a tree of its own: the root at
@@ -1983,12 +2213,18 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
             tokens: Tokens { kinds: Vec::with_capacity(kept_tokens + 1), starts: Vec::with_capacity(kept_tokens + 1) },
             ..SyntaxTree::default()
         },
+        fault: SyntaxFault::None,
     };
-    for index in (first..=last).filter(|index| !skipped.contains(index)) {
-        let range = tree.tokens.range(TokenIndex(index));
-        copy.tree.tokens.kinds.push(tree.tokens.kind(TokenIndex(index)));
-        copy.tree.tokens.starts.push(copy.source.len() as u32);
-        copy.source.extend_from_slice(source.get(range.start as usize..range.end as usize).unwrap_or_default());
+    // The kept tokens are one run, or the two around the removed ones, and a run's tokens tile its bytes.
+    let runs = if skipped.is_empty() { [first..last + 1, 0..0] } else { [first..skipped.start, skipped.end..last + 1] };
+    for run in runs.into_iter().filter(|run| !run.is_empty()) {
+        let bytes = tree.tokens.range(TokenIndex(run.start)).start..tree.tokens.range(TokenIndex(run.end - 1)).end;
+        let tokens = run.start as usize..run.end as usize;
+        let moved = copy.source.len() as u32;
+        copy.tree.tokens.kinds.extend_from_slice(tree.tokens.kinds.get(tokens.clone()).unwrap_or_default());
+        let starts = tree.tokens.starts.get(tokens).unwrap_or_default();
+        copy.tree.tokens.starts.extend(starts.iter().map(|start| start - bytes.start + moved));
+        copy.source.extend_from_slice(source.get(bytes.start as usize..bytes.end as usize).unwrap_or_default());
     }
     copy.tree.tokens.kinds.push(TokenKind::Eof);
     copy.tree.tokens.starts.push(copy.source.len() as u32);
@@ -2016,6 +2252,10 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
         }
     };
     let eof = copy.tree.tokens.count() - 1;
+    copy.tree.kinds.reserve_exact(nodes.len() + 1);
+    copy.tree.main_token.reserve_exact(nodes.len() + 1);
+    copy.tree.last_token.reserve_exact(nodes.len() + 1);
+    copy.tree.data.reserve_exact(nodes.len() + 1);
     for old in std::iter::once(root.0).chain(nodes.iter().copied()) {
         let node = NodeIndex(old);
         let kind = tree.kind(node);
@@ -2042,8 +2282,9 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
 fn signature_of(syntax: &DeclarationSyntax) -> DeclarationSyntax {
     let tree = &syntax.tree;
     let body = declaration_node(tree, SyntaxTree::ROOT).and_then(|declaration| declaration_shape(tree, declaration).1);
+    let fault = if syntax.fault == SyntaxFault::Body { SyntaxFault::None } else { syntax.fault };
     match body {
-        Some(_) => subtree_copy(tree, &syntax.source, SyntaxTree::ROOT, body),
+        Some(_) => DeclarationSyntax { fault, ..subtree_copy(tree, &syntax.source, SyntaxTree::ROOT, body) },
         None => syntax.clone(),
     }
 }
@@ -2211,5 +2452,85 @@ mod tests {
         assert_eq!(database.durability(Path::new("/std/io.nl")), Durability::HIGH);
         assert_eq!(database.durability(Path::new("/project/vendor/x.org/y/z.nl")), Durability::MEDIUM);
         assert_eq!(database.durability(Path::new("/project/a.nl")), Durability::LOW);
+    }
+
+    /// `std` with an operator, a conversion and a function, each query's own work in a project edit.
+    const OPERATORS_CORE: &str = "scope core;\n\n@lang(.void)\npub const void := struct {};\n\n\
+        @intrinsic(\"u8.add\") pub const u8.(_ + _): fn(left: u8, right: u8) -> u8;\n\n\
+        pub const twice := fn(value: u8) -> u8 {\n    return value + value;\n};\n";
+
+    /// The memos salsa verified or executed, as `query(id)`, while `after` ran, once `before` had run over `files` and
+    /// `edited` had replaced `main.nl`.
+    fn memos_visited(
+        files: &[(&str, &str)],
+        edited: &str,
+        before: impl Fn(&Database),
+        after: impl Fn(&Database),
+    ) -> Vec<String> {
+        let visited: Arc<std::sync::Mutex<Vec<salsa::DatabaseKeyIndex>>> = Arc::default();
+        let log = visited.clone();
+        let layout = Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") };
+        let events = move |event: salsa::Event| {
+            if let salsa::EventKind::DidValidateMemoizedValue { database_key }
+            | salsa::EventKind::WillExecute { database_key } = event.kind
+            {
+                log.lock().expect("no test thread panicked").push(database_key);
+            }
+        };
+        let mut database = Database::with_events(layout, 8, Box::new(events));
+        let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
+            files.iter().map(|(path, text)| (PathBuf::from(path), read(text))).unzip();
+        database.apply_edit(&paths, texts);
+        before(&database);
+        database.apply_edit(&[PathBuf::from(MAIN)], vec![read(edited)]);
+        visited.lock().expect("no test thread panicked").clear();
+        after(&database);
+        let keys = visited.lock().expect("no test thread panicked").clone();
+        salsa::Database::attach(&database, |_| keys.iter().map(|key| format!("{key:?}")).collect())
+    }
+
+    /// Asks one file's diagnostics, the checker's among them.
+    fn file_ask(database: &Database, path: &str) {
+        let file = database.file(Path::new(path)).expect("the file is loaded");
+        database.file_diagnostics(file);
+        assert_eq!(database.file_check_diagnostics(file), [], "{path} checks clean");
+    }
+
+    const USER: &str = "scope main;\n\nconst tripled := fn(value: u8) -> u8 {\n    return twice(value) + value;\n};\n";
+
+    #[test]
+    fn a_project_edit_verifies_a_std_memo_without_its_inputs() {
+        let edited = USER.replacen("twice(value) + value", "value + twice(value)", 1);
+        let files = [(MAIN, USER), ("/std/core.nl", OPERATORS_CORE)];
+        let ask = |database: &Database| {
+            file_ask(database, "/std/core.nl");
+            file_ask(database, MAIN);
+        };
+        let visited = memos_visited(&files, &edited, ask, ask);
+        let count = |query: &str| visited.iter().filter(|key| key.starts_with(&format!("{query}("))).count();
+        assert_eq!(count("file_parse"), 0, "apply_edit parsed main.nl, and nothing reads a std tree: {visited:?}");
+        assert_eq!(count("language_items"), 1, "verified once, by itself: {visited:?}");
+        assert_eq!(count("prelude"), 1, "verified once, by itself: {visited:?}");
+        // A std signature or body verified by its inputs visits its syntax: main.nl's one signature is alone here.
+        assert_eq!(count("signature_syntax"), 1, "no std signature's input is visited: {visited:?}");
+        assert_eq!(count("declaration_syntax"), 0, "nor a std body's: {visited:?}");
+    }
+
+    #[test]
+    fn a_body_edit_visits_no_memo_of_a_file_the_body_does_not_reach() {
+        let edited = USER.replacen("twice(value) + value", "value + twice(value)", 1);
+        let other =
+            |name: &str| format!("scope {name};\n\nconst same := fn(value: u8) -> u8 {{\n    return value;\n}};\n");
+        let visits = |others: usize| {
+            let texts: Vec<(String, String)> = (0..others)
+                .map(|index| (format!("/project/part_{index}.nl"), other(&format!("part_{index}"))))
+                .collect();
+            let mut files = vec![(MAIN, USER), ("/std/core.nl", OPERATORS_CORE)];
+            files.extend(texts.iter().map(|(path, text)| (path.as_str(), text.as_str())));
+            let before = |database: &Database| files.iter().for_each(|(path, _)| file_ask(database, path));
+            memos_visited(&files, &edited, before, |database| file_ask(database, MAIN))
+        };
+        let (few, many) = (visits(1), visits(20));
+        assert_eq!(few.len(), many.len(), "the edit's work grows with the program: {many:?}");
     }
 }

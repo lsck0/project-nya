@@ -478,3 +478,87 @@ fn a_line_above_a_declaration_a_diagnostic_names_moves_its_span_and_checks_nothi
     }
     assert_eq!((before.len(), after.len()), (2, 2), "the mismatch and the second item: {before:?}");
 }
+
+/// A conversion `Metre.(_)` in the scope of its target, R-044, and a body in `main.nl` that converts.
+const CONVERSION_MAIN: &str = "scope main;
+
+const shapes := scope \"shapes\";
+
+const metres := fn(count: u32) -> shapes.Metre {
+    return shapes.Metre.(count);
+};
+";
+const CONVERSION_SHAPES: &str = "scope shapes;
+
+pub const Metre := struct { count: u32; };
+
+pub const Metre.(_): fn(count: u32) -> Metre;
+";
+
+/// Loads `main.nl` with `shapes.nl` and `lone.nl`, which nothing `main.nl` names reaches.
+fn conversion_database(shapes: &str, lone: &str) -> Database {
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    let files = [(MAIN_PATH, CONVERSION_MAIN), (SHAPES_PATH, shapes), (LONE_PATH, lone)];
+    let paths = files.map(|(path, _)| PathBuf::from(path));
+    let texts = files.map(|(_, text)| SourceText::read(text.as_bytes().to_vec()));
+    database.apply_edit(&paths, texts.to_vec());
+    database
+}
+
+const LONE_PATH: &str = "/project/lone.nl";
+const LONE: &str = "scope lone;
+
+const Second := struct { count: u32; };
+";
+
+#[test]
+fn an_operator_of_a_file_a_body_does_not_reach_executes_no_body_check() {
+    let mut database = conversion_database(CONVERSION_SHAPES, LONE);
+    every_check_ask(&database);
+    let executions = |database: &mut Database, path: &str, text: String| {
+        database_executions_of(&["body_check"], || {
+            database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.into_bytes())]);
+            let main = database.file(Path::new(MAIN_PATH)).expect("main.nl is loaded");
+            for &declaration in &database.file_summary(main).declarations {
+                database.body_check(declaration);
+            }
+        })["body_check"]
+    };
+    let lone = format!("{LONE}\nconst Second.(_): fn(count: u32) -> Second;\n");
+    assert_eq!(executions(&mut database, LONE_PATH, lone), 0, "main.nl converts into no type of lone.nl");
+    let shapes = format!("{CONVERSION_SHAPES}\npub const Metre.(_): fn(count: u16) -> Metre;\n");
+    assert_eq!(
+        executions(&mut database, SHAPES_PATH, shapes),
+        1,
+        "a further conversion of Metre's scope is chosen from"
+    );
+}
+
+/// `names_lost` stands apart from `scope_declarations`, so what an edit breaks in one body is read by no check that
+/// found its names, in the file or in an importer.
+#[test]
+fn a_syntax_error_in_one_body_executes_no_other_check() {
+    let mut loaded = program_load();
+    every_check_ask(&loaded.database);
+    const FROM: &str = "return length;";
+    let mut edit = |to: &str| {
+        let text = DATABASE_SHAPES.replacen(FROM, to, 1);
+        let mut summaries_differ = false;
+        let counts = database_executions_of(CHECK_QUERIES, || {
+            let database = &mut loaded.database;
+            let shapes = database.file(Path::new(SHAPES_PATH)).expect("shapes.nl is loaded");
+            let before = database.file_summary(shapes).names_lost.clone();
+            database.apply_edit(&[PathBuf::from(SHAPES_PATH)], vec![SourceText::read(text.into_bytes())]);
+            summaries_differ = database.file_summary(shapes).names_lost != before;
+            every_check_ask(database);
+        });
+        (summaries_differ, counts)
+    };
+    let expected = BTreeMap::from([("scope_declarations", 1), ("declaration_signature", 0), ("body_check", 1)]);
+    let broken = edit("const LOST := (length; return length;");
+    assert_eq!(broken, (true, expected.clone()), "a body that breaks is checked again alone");
+    let further = edit("const FURTHER := (length +; return length;");
+    assert_eq!(further, (true, expected.clone()), "and one that breaks otherwise");
+    assert_eq!(edit(FROM), (true, expected), "and one that is whole again");
+}

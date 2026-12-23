@@ -42,6 +42,25 @@ fn check_dump_shows_layouts_and_a_body_s_rows() {
     assert!(f["waits_for"].is_null());
 }
 
+/// A form of a later phase in a program with an error ends no dump: its declaration alone has no event.
+#[test]
+fn a_dump_passes_over_a_form_of_a_later_phase_beside_an_error() {
+    let source = b"scope main;\n\nconst g := fn() -> u32 {\n    return 1 + 2 * 3;\n};\n\n\
+                   const f := fn() -> u32 {\n    return missing;\n};\n";
+    for stage in ["check", "names"] {
+        let platform = platform_with_std(Seed(0));
+        let (_, code, events) = check_events(&platform, source, &["-compiler_dump", stage]);
+        assert_eq!(code, 1, "{stage}: {events:?}");
+        let dumped = |name: &str| {
+            events.iter().any(|event| {
+                event["path"] == SOURCE_PATH
+                    && (event["name"] == name || event["text"].as_str() == Some(&format!("main.{name}() -> u32")))
+            })
+        };
+        assert_eq!((dumped("g"), dumped("f")), (false, true), "{stage}: {events:?}");
+    }
+}
+
 /// A body holding a value a later phase brings is dumped with that phase before the program is refused.
 #[test]
 fn check_dump_names_the_phase_a_body_waits_for() {

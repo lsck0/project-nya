@@ -12,12 +12,13 @@ use super::names::{
     Named, Scope, first_names, member_name, member_owner, path_names, path_walk, target_walk, type_members,
 };
 use super::{
-    Db, FunctionSignature, Implementation, NEEDS_MAX, Type, View, binding_spans, declaration_kind,
-    declaration_name_span, declaration_table, file_at, file_broken, layout, prelude, program_files, scope_path,
+    Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, View, binding_spans, declaration_kind,
+    declaration_name_span, declaration_table, file_at, layout, prelude, program_files, scope_path,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, NameEntry,
-    Program, ScopeTarget, SourceDirectory, SourceFile, declaration_file_id, declaration_index, declaration_name,
+    Program, ScopeTarget, SourceDirectory, SourceFile, SyntaxFault, declaration_file_id, declaration_index,
+    declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
@@ -58,9 +59,10 @@ fn directory_scope(db: Db<'_>, path: &Path) -> Option<ScopeTarget> {
 pub(crate) fn directory_scopes_build(db: Db<'_>, directory: SourceDirectory) -> DirectoryTable {
     let mut table = DirectoryTable::default();
     for file in directory.held(db).iter().filter_map(|path| file_at(db, path)) {
-        table.broken |= file_broken(db, file);
         let summary = queries::file_summary(db, file);
-        if !summary.scope_name().is_empty() {
+        if summary.scope_name().is_empty() {
+            table.name_lost = true;
+        } else {
             table.push(summary.scope_name(), ScopeTarget::File(file));
         }
     }
@@ -147,7 +149,9 @@ pub(super) fn shadow_error(db: Db<'_>, scope: Scope, name: &str, span: Span) -> 
 /// file's, or one of the language's own types; `None` for a name that is free, the prelude's among them.
 pub(super) fn local_shadow_error(db: Db<'_>, scope: Scope, name: &str, span: Span) -> Option<Diagnostic> {
     let around = scope.constants_find(db, name).map(|named| (named.first(), "a constant of the function around it"));
-    let own = || Named::find(db, scope.file, name, false).map(|named| (named.first(), "a constant of this file"));
+    let whole = |named: &Named| !named.first_entry().faulty;
+    let own = || Named::find(db, scope.file, name, false).filter(whole);
+    let own = || own().map(|named| (named.first(), "a constant of this file"));
     match around.or_else(own) {
         Some((declaration, what)) => Some(shadowing(db, format!("`{name}` shadows {what}"), span, declaration)),
         None => scalar_error(name, span),
@@ -161,7 +165,7 @@ fn outer_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<D
 
 fn prelude_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<Diagnostic> {
     let core = prelude(db).filter(|&core| core != file)?;
-    let first = Named::find(db, core, name, true)?.first();
+    let first = Named::find(db, core, name, true).filter(|named| !named.first_entry().faulty)?.first();
     Some(shadowing(db, format!("`{name}` shadows a name of the prelude"), span, first))
 }
 
@@ -182,7 +186,7 @@ fn shadowing(db: Db<'_>, message: String, span: Span, declaration: Declaration) 
 
 /// The errors of one scope's names: each declaration after the first of its name, but for the overloads of a function,
 /// and for each name what `shadowed` refuses. `named` gives a name's positions in the scope, none for one of another
-/// block.
+/// block. What a syntax error left of a declaration is not compared, R-380.
 pub(super) fn names_diagnostics(
     db: Db<'_>,
     names: &DeclarationTable,
@@ -196,24 +200,30 @@ pub(super) fn names_diagnostics(
         position = names.named(name).end;
         let run = named(name);
         // An operator's declaration has no name of the scope's, a member's its type's, and `const _`, R-064, binds none.
-        if matches!(name, "" | "_") || name.contains('.') || run.is_empty() {
+        if matches!(name, "" | "_") || name.contains('.') {
             continue;
         }
-        let first = names.ordered(run.start);
+        let mut entries = run.map(|position| names.ordered(position)).filter(|entry| !entry.faulty);
+        let Some(first) = entries.next() else { continue };
         let Some(first_span) = declaration_name_span(db, first.declaration) else { continue };
-        diagnostics.extend(run.skip(1).filter_map(|position| twice_error(db, first, names.ordered(position))));
+        diagnostics.extend(entries.filter_map(|entry| twice_error(db, first, entry)));
         diagnostics.extend(shadowed(name, first_span));
     }
     for &position in &names.members {
         let entry = names.ordered(position as usize);
+        if entry.faulty {
+            continue;
+        }
         let name = names.text_of(entry.name);
         let owner = member_owner(db, entry.declaration).filter(|_| named(name).contains(&(position as usize)));
         let Some((owner, (_, name))) = owner.zip(name.rsplit_once('.')) else { continue };
         let members =
             type_members(db, owner, name, &|alias| Some(queries::alias_target(db, alias))).unwrap_or_default();
         // Each member is one name of the type's, whichever of its aliases a declaration writes.
-        if members.contains(&position) && members[0] != position {
-            diagnostics.extend(twice_error(db, names.ordered(members[0] as usize), entry));
+        let first = members.iter().map(|&member| names.ordered(member as usize)).find(|member| !member.faulty);
+        if let Some(first) = first.filter(|first| members.contains(&position) && first.declaration != entry.declaration)
+        {
+            diagnostics.extend(twice_error(db, first, entry));
         }
     }
     diagnostics
@@ -231,12 +241,13 @@ fn twice_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagn
 
 /// What tells a declaration from another of its name, by overload, R-186, and by symbol, R-025: a function's parameters
 /// and result, and nothing any other declaration has. `None` where the signature or one of those types is in error,
-/// a type of a file that did not parse without a word here, R-380, which equals no other.
+/// what a syntax error stands in without a word here, R-380, which equals no other.
 pub(super) fn signature_told(db: Db<'_>, declaration: Declaration) -> Option<Option<(Vec<Type>, Type)>> {
     let signature = queries::declaration_signature(db, declaration);
     let told = signature.function().map(|function| (function.parameters.clone(), function.result));
     let is_error =
         told.as_ref().is_some_and(|(parameters, result)| result.is_error() || parameters.contains(&Type::ERROR));
+    let is_error = is_error || signature.kind == SignatureKind::Error;
     (signature.diagnostics.is_empty() && !is_error).then_some(told)
 }
 
@@ -258,7 +269,8 @@ type Use = (Declaration, Span);
 /// path or of a constant's value, and the types a struct's fields or a union's variants hold by value, R-198. A pointer
 /// and a function type need no layout of what they name.
 fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
-    let Some(syntax) = queries::signature_syntax(db, declaration) else { return Vec::new() };
+    let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None);
+    let Some(syntax) = syntax else { return Vec::new() };
     let view = View::new(&syntax);
     let scope = Scope::of(db, declaration);
     let names = declaration_table(db, declaration);

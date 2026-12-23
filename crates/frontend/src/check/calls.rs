@@ -4,17 +4,19 @@
 use super::names::Found;
 use super::{
     BodyChecker, Db, Expression, FunctionSignature, Implementation, Place, SignatureKind, Type, declaration_span,
+    name_lost,
 };
-use crate::database::{self as queries, Declaration, DeclarationKind};
+use crate::database::{self as queries, Declaration, DeclarationKind, declaration_name};
 use crate::diagnostic::{Code, Label, Span};
 use crate::lang::{Primitive, Scalar};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
-/// What a callee names: functions to choose among, or nothing to say.
+/// What a callee names: functions to choose among, a function no declaration tells of, or, once reported, what is none.
 pub(super) enum Callees {
     Functions(Vec<Declaration>),
-    Silent,
+    Unknown,
+    NoFunction,
 }
 
 /// The `index`th parameter of another declaration's function, its name and its type.
@@ -34,13 +36,14 @@ impl BodyChecker<'_> {
         let found = self.type_of(checked);
         if found.as_function(self.db).is_some() {
             self.value_waits("P3");
-            return Callees::Silent;
+            return Callees::Unknown;
         }
         if !found.is_error() {
             let message = format!("a value of type `{}` is no function", self.name(found));
             self.error(Code::KindWrong, message, self.view.span(callee), "called here");
+            return Callees::NoFunction;
         }
-        Callees::Silent
+        Callees::Unknown
     }
 
     /// The functions a callee names: `name` or `scope.name`.
@@ -59,17 +62,18 @@ impl BodyChecker<'_> {
                 let (name, span) = self.member_name(callee);
                 match self.member_named(callee) {
                     Some(found) => (found, name, span),
+                    None if self.object_failed(callee) => return Callees::Unknown,
                     None => harness::not_supported("P5"),
                 }
             }
             NodeKind::Paren => match self.view.slot(callee, 0) {
                 Some(inner) => return self.callees_find(inner),
-                None => return Callees::Silent,
+                None => return Callees::Unknown,
             },
             _ if self.is_literal(callee) => {
                 let span = self.view.span(callee);
                 self.error(Code::KindWrong, "a literal is no function".to_owned(), span, "called here");
-                return Callees::Silent;
+                return Callees::NoFunction;
             }
             _ => return self.callee_value_check(callee),
         };
@@ -80,24 +84,27 @@ impl BodyChecker<'_> {
                     .filter(|entry| entry.kind == DeclarationKind::Function)
                     .map(|entry| entry.declaration)
                     .collect();
+                if functions.is_empty() && named.entries().any(|entry| entry.faulty) {
+                    return Callees::Unknown;
+                }
                 if functions.is_empty() {
                     self.error(Code::KindWrong, format!("`{name}` is no function"), span, "called here");
-                    return Callees::Silent;
+                    return Callees::NoFunction;
                 }
                 Callees::Functions(functions)
             }
             Found::Scalar(_) => {
                 let message = format!("`{name}` is a type; a conversion is written `{name}.(value)`");
                 self.error(Code::KindWrong, message, span, "called here");
-                Callees::Silent
+                Callees::NoFunction
             }
             Found::Scope(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no function"), span, "called here");
-                Callees::Silent
+                Callees::NoFunction
             }
             missing @ (Found::Private(_) | Found::Nothing { .. }) => {
                 self.body.diagnostics.extend(missing.missing(self.db, "function", name, span));
-                Callees::Silent
+                Callees::Unknown
             }
         }
     }
@@ -107,7 +114,8 @@ impl BodyChecker<'_> {
         let arguments = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
         let candidates = match self.callees_find(callee) {
             Callees::Functions(functions) => functions,
-            Callees::Silent => return self.arguments_alone(&arguments),
+            Callees::Unknown => return self.arguments_alone(&arguments, true),
+            Callees::NoFunction => return self.arguments_alone(&arguments, false),
         };
         if let [declaration] = candidates.as_slice()
             && let SignatureKind::Primitive(primitive) = queries::declaration_signature(self.db, *declaration).kind
@@ -117,7 +125,7 @@ impl BodyChecker<'_> {
         let mut signatures: Vec<(Declaration, FunctionSignature)> = Vec::with_capacity(candidates.len());
         for declaration in candidates {
             let signature = queries::declaration_signature(self.db, declaration);
-            let Some(function) = signature.function() else { return self.arguments_alone(&arguments) };
+            let Some(function) = signature.function() else { return self.arguments_alone(&arguments, true) };
             // No call tells a duplicate from the first, R-186, whose one error is the duplicate's own.
             let is_duplicate = signatures
                 .iter()
@@ -132,36 +140,48 @@ impl BodyChecker<'_> {
         if let [(declaration, function)] = signatures.as_slice() {
             self.seen.uses(span, Target::Declaration(*declaration));
             if function.parameters.len() != arguments.len() {
+                if self.overload_lost(callee, *declaration) {
+                    return self.arguments_alone(&arguments, true);
+                }
                 let message =
                     format!("this function takes {} arguments, given {}", function.parameters.len(), arguments.len());
                 self.error(Code::ArgumentsInvalid, message, span, "called here");
-                return self.arguments_alone(&arguments);
+                return self.arguments_alone(&arguments, false);
             }
-            let checked: Vec<u32> = arguments
-                .iter()
-                .zip(&function.parameters)
-                .enumerate()
-                .map(|(index, (&argument, &parameter))| {
-                    let reported = self.body.diagnostics.len();
-                    let value = self.expression_check(argument, Some(parameter));
-                    self.parameter_label(reported, argument, *declaration, index);
-                    value
-                })
-                .collect();
+            let mut checked: Vec<u32> = Vec::with_capacity(arguments.len());
+            for (index, (&argument, &parameter)) in arguments.iter().zip(&function.parameters).enumerate() {
+                if self.is_literal(argument)
+                    && !self.literal_argument_fits(argument, parameter)
+                    && self.overload_lost(callee, *declaration)
+                {
+                    return self.arguments_alone(&arguments[index..], true);
+                }
+                let reported = self.body.diagnostics.len();
+                let value = self.expression_check(argument, Some(parameter));
+                let mismatch = self.mismatch_find(reported, argument);
+                if !self.value_argument_fits(argument, value, parameter) && self.overload_lost(callee, *declaration) {
+                    mismatch.map(|mismatch| self.body.diagnostics.remove(mismatch));
+                    return self.arguments_alone(&arguments[index + 1..], true);
+                }
+                if let Some(mismatch) = mismatch {
+                    self.parameter_label(mismatch, *declaration, index);
+                }
+                checked.push(value);
+            }
             return self.call_push(*declaration, function, checked, self.view.start(node));
         }
-        let called = self.overload_call(&signatures, &arguments, span, self.view.start(node));
+        let called = self.overload_call(&signatures, &arguments, callee, self.view.start(node));
         // With no overload chosen, one of `noreturn` may have been meant.
         self.path_ended |=
             self.type_of(called).is_error() && signatures.iter().any(|(_, function)| function.result.is_never(self.db));
         called
     }
 
-    /// Names the parameter in the mismatch its argument was reported with, past the first `reported` diagnostics: the
-    /// one at the argument itself, not one inside it, which is about another place.
-    fn parameter_label(&mut self, reported: usize, argument: NodeIndex, declaration: Declaration, index: usize) {
+    /// The mismatch an argument was reported with, past the first `reported` diagnostics: the one at the argument
+    /// itself, not one inside it, which is about another place.
+    fn mismatch_find(&self, reported: usize, argument: NodeIndex) -> Option<usize> {
         if self.body.diagnostics.len() == reported {
-            return;
+            return None;
         }
         let mut value = argument;
         while let (NodeKind::Paren, Some(inner)) = (self.view.kind(value), self.view.slot(value, 0)) {
@@ -172,16 +192,48 @@ impl BodyChecker<'_> {
             diagnostic.code == Code::TypeMismatch
                 && diagnostic.primary().is_some_and(|primary| spans.contains(&primary.span))
         });
-        let Some(mismatch) = mismatch else { return };
+        mismatch.map(|mismatch| reported + mismatch)
+    }
+
+    /// Names in an argument's mismatch the parameter it is passed to.
+    fn parameter_label(&mut self, mismatch: usize, declaration: Declaration, index: usize) {
         let Some(span) = parameter_span(self.db, declaration, index) else { return };
         let label = Label { span, text: "the parameter it is passed to".to_owned(), primary: false };
-        self.body.diagnostics[reported + mismatch].labels.push(label);
+        self.body.diagnostics[mismatch].labels.push(label);
+    }
+
+    /// Whether an argument, checked as `value`, is of `parameter`'s type without a conversion or in error by itself:
+    /// what only converts may have meant another overload. A literal's fit is `literal_argument_fits`'.
+    fn value_argument_fits(&self, argument: NodeIndex, value: u32, parameter: Type) -> bool {
+        let written = self.type_of(value);
+        parameter.is_error() || written.is_error() || written == parameter || self.is_literal(argument)
+    }
+
+    /// Whether a literal argument takes `parameter`'s type or is in error by itself: an integer literal into a float
+    /// may have meant another overload.
+    fn literal_argument_fits(&self, argument: NodeIndex, parameter: Type) -> bool {
+        parameter.is_error()
+            || !Self::literal_reads(&self.view, argument)
+            || !parameter.is_float() && self.literal_fits(argument, parameter)
+    }
+
+    /// Whether a syntax error could have lost an overload of the functions a callee found, `found` one of them: in
+    /// their file, or in the body's own, whose declarations stand before the prelude's. The call that fits none of the
+    /// others is then no error, R-380. Read only by such a call, so a call that fits depends on no lost name.
+    fn overload_lost(&self, callee: NodeIndex, found: Declaration) -> bool {
+        let name = declaration_name(self.db, found);
+        // A type's member, `Counter.doubled`, is lost by its own name.
+        let name = name.rsplit_once('.').map_or(name, |(_, member)| member);
+        let (declaring, own) = (found.file(self.db), self.scope.file);
+        let is_bare = self.view.kind(callee) == NodeKind::Identifier;
+        name_lost(self.db, declaring, name) || is_bare && declaring != own && name_lost(self.db, own, name)
     }
 
     /// The arguments of a call that chose no function, each checked alone so its own mistakes are reported once: a
     /// value by itself, a literal only when its text is malformed, since its type was the call's to give, a `.{ ... }`'s
-    /// and a `.name`'s with it.
-    pub(super) fn arguments_alone(&mut self, arguments: &[NodeIndex]) -> u32 {
+    /// and a `.name`'s with it. `ends` says whether the function meant may return `noreturn`, so the path's missing
+    /// `return` is no second mistake, R-380.
+    pub(super) fn arguments_alone(&mut self, arguments: &[NodeIndex], ends: bool) -> u32 {
         for &argument in arguments {
             if !self.is_literal(argument) {
                 self.expression_check(argument, Some(Type::ERROR));
@@ -189,6 +241,7 @@ impl BodyChecker<'_> {
                 self.literal_check(argument, Some(Type::ERROR));
             }
         }
+        self.path_ended |= ends;
         self.error_expression()
     }
 
@@ -199,7 +252,7 @@ impl BodyChecker<'_> {
         &mut self,
         signatures: &[(Declaration, FunctionSignature)],
         arguments: &[NodeIndex],
-        span: Span,
+        callee: NodeIndex,
         site: u32,
     ) -> u32 {
         let values: Vec<Option<u32>> = arguments
@@ -230,7 +283,7 @@ impl BodyChecker<'_> {
         let (chosen, more) = (fitting.next(), fitting.count());
         match (chosen, more) {
             (Some((declaration, function)), 0) => {
-                self.seen.uses(span, Target::Declaration(*declaration));
+                self.seen.uses(self.callee_span(callee), Target::Declaration(*declaration));
                 let checked: Vec<u32> = arguments
                     .iter()
                     .zip(&values)
@@ -241,6 +294,10 @@ impl BodyChecker<'_> {
                     })
                     .collect();
                 self.call_push(*declaration, function, checked, site)
+            }
+            (None, _) if signatures.first().is_some_and(|(found, _)| self.overload_lost(callee, *found)) => {
+                self.path_ended = true;
+                self.error_expression()
             }
             // A candidate that takes the arguments once a value converts into its parameter is R-282's choice, P2's.
             (None, _)
@@ -262,6 +319,7 @@ impl BodyChecker<'_> {
                     .map(|value| value.map_or("a literal".to_owned(), |value| self.name(self.type_of(value))))
                     .collect();
                 let message = format!("no overload of this function takes ({})", given.join(", "));
+                let span = self.callee_span(callee);
                 self.error(Code::ArgumentsInvalid, message, span, "called here");
                 self.error_expression()
             }
@@ -278,7 +336,7 @@ impl BodyChecker<'_> {
         let &[pointer_node, index] = arguments else {
             let message = format!("this function takes 2 arguments, given {}", arguments.len());
             self.error(Code::ArgumentsInvalid, message, span, "called here");
-            return self.arguments_alone(arguments);
+            return self.arguments_alone(arguments, false);
         };
         let pointer = self.expression_check(pointer_node, None);
         let index = self.expression_check(index, Some(Type::scalar(Scalar::U64)));

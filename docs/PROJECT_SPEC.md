@@ -7695,3 +7695,38 @@ confirmed it. Requirement ids point to where the rule lives now.
   write `?` stay at P5: the `?` of a `Result` and of a `?T` is an operator as `!` is, and a constant's initializer is
   evaluated from P5 on. Rejected: the three tests at P6 too (P5 would check the errors of `!`, a constant's failure and
   the backend's hot path, and never a failure that a running program reads).
+- 2026-12-23, syntax errors, durability and operators in the checker, decided by the agent under the principles of
+  R-142, R-380, R-143, R-106 and COMPILER_SPEC, Incremental model and queries: the checker skips what a syntax error
+  stands in, not its file. An error in a function's body skips the body, the constants it declares with it, its
+  signature read; one outside the body gives the declaration the error signature; every other declaration of the file is
+  checked. An unexpected token belongs to the statement before it, which ended too early, unless an `Error` node starts
+  there after a statement that ended whole, a declaration at its `;`. A missing or misplaced scope line, a `///` above
+  it and a missing `;` at a line's end, whose fix inserts it, lose nothing, so they skip nothing. A form of a later
+  phase, in a signature or a body, is refused only once no file has an error, yet before the missing entry, `N0021`, and
+  a frame too large, `N0026`, which are asked of a program that checked whole; the part that holds the form gives no
+  error, its declaration is missing from a `check` or `names` dump, and in a file that parsed it still stops `nya fix`.
+  A lookup that finds nothing is silent only for a name a pattern over a value binds, until P6 binds it, or a statement
+  in error could have declared, `_` for an operator, for any name of a file that did not read or holds a declaration
+  whose own name is missing: each name spelled by a statement whose error stands outside a body, and by one whose error
+  stands in its body, whose own name was read and which may have swallowed the declarations below it, each name in the
+  body between a `const` and its type or value. A call that fits no overload left is silent when its name is one of
+  these: `names_lost(file)`, a query of its own that only a lookup or a call that failed reads, so breaking one body
+  re-checks no other. A name a directory's scope does not hold is silent once a file of it states no name. Every path,
+  the program's file set and its directories are inputs of `HIGH` durability beside the texts', since salsa takes the
+  least durability a query reads and `std`'s queries read both. The program's one `operators` index becomes
+  `file_operators(file)`, read for `std/core` and for the scope declaring each operand's type, the scopes R-044 lets
+  declare a conversion; a scope's foreign operators, R-222, join at P2 as one more file. An import's path is its
+  literal's text after its escapes, decoded by one helper for the loader and the checker; a literal that does not decode
+  is `N0010`, once, at the escape, however many names a pattern takes from the import, and a path holding a zero byte is
+  `N0007`. The error of a path that does not load stands at the literal, R-143. The directory of `std/`, a relative
+  `NYA_STD` among them, and a project root are joined onto the current directory and lose their `.` and `..` by one
+  helper, so a `std` file given as the root is the file an import of it names. A `..` takes back the name before it, but
+  after a symbolic link it is the parent of the directory the link leads to, the file the operating system opens; a link
+  passed through stays as written, so diagnostics name the path the user knows, and one file reached both through a link
+  and past it loads twice. A prelude that vanishes before its read is read again when a file imports it, so its import
+  reports it, and as the root it is the root's failed read, `N0002`. Reverses, in week 4's entry above, the checker
+  skipping a file that did not parse and the one index of `operators`, and in the loader's entry an import's path as its
+  literal's raw bytes. Rejected: a `..` removed from the text alone (after a link it names another file), `canonicalize`
+  for every path (each diagnostic would name the link's target), `scope_declarations` carrying the lost names (every
+  keystroke inside a broken body would re-check the file and its importers), and silence for every name of a file with a
+  syntax error (an unknown name in another function is an independent error), as for every name a faulty body uses.

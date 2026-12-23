@@ -16999,3 +16999,326 @@ pub fn check_error_text(platform: &Platform, source: &[u8]) -> (u8, String) {
     let code = cli::run(&["check", SOURCE_PATH].map(str::to_owned), &platform);
     (code, String::from_utf8_lossy(&console.error()).into_owned())
 }
+
+/// Checks `main` beside `doc.nl`, and gives each diagnostic's code and line.
+fn check_beside(doc: &str, main: &str) -> Vec<(String, u64)> {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new("/project/doc.nl"), doc.as_bytes()).expect("the simulated file system writes");
+    let (_, code, diagnostics) = check_run(&platform, main.as_bytes());
+    assert_eq!(code, 1, "{diagnostics:?}");
+    codes_and_lines(&diagnostics)
+}
+
+/// The codes and lines of `source` checked alone.
+fn check_alone(source: &str) -> Vec<(String, u64)> {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(code, 1, "{diagnostics:?}");
+    codes_and_lines(&diagnostics)
+}
+
+fn expected(errors: &[(&str, u64)]) -> Vec<(String, u64)> {
+    errors.iter().map(|&(code, line)| (code.to_owned(), line)).collect()
+}
+
+const MISTYPED: &str = "const add := fn(count: u32) -> u32 {\n    return \"text\";\n};\n";
+
+#[test]
+fn a_scope_line_error_hides_no_error_below_it() {
+    let above = check_alone(&format!("/// about\nscope main;\n\n{MISTYPED}"));
+    assert_eq!(above, expected(&[("N0006", 1), ("N0009", 5)]), "a `///` above the scope line loses no declaration");
+    let missing = check_alone(MISTYPED);
+    assert_eq!(missing, expected(&[("N0001", 1), ("N0009", 2)]), "nor does a missing scope line");
+    let main = "scope main;\n\nconst doc := scope \"doc\";\n\nconst main := fn() {\n    doc.nothing(2);\n};\n";
+    let imported = check_beside("/// about\nscope doc;\n\npub const LIMIT := 2;\n", main);
+    assert_eq!(imported, expected(&[("N0006", 1), ("N0008", 6)]), "an unknown member of such a file is reported");
+}
+
+#[test]
+fn a_syntax_error_in_one_declaration_leaves_the_others_checked() {
+    let faulty = "scope main;\n\nconst a := fn() -> u32 {\n    return 1 +;\n};\n\n";
+    let both = check_alone(&format!("{faulty}{MISTYPED}"));
+    assert_eq!(both, expected(&[("N0003", 4), ("N0009", 8)]), "each function's error is its own, R-142");
+    let called = check_alone(&format!("{faulty}const b := fn() -> u32 {{\n    return a() + gone;\n}};\n"));
+    assert_eq!(called, expected(&[("N0003", 4), ("N0008", 8)]), "a's signature read, and `gone` stands nowhere");
+    let semicolon = "scope main;\n\nconst a := fn() -> u32 {\n    let b := \"text\"\n    return b;\n};\n";
+    assert_eq!(check_alone(semicolon), expected(&[("N0003", 4), ("N0009", 5)]), "a missing `;` loses no token");
+    let comment = check_alone(&format!("scope main;\n\n// a \0 byte\n{MISTYPED}"));
+    assert_eq!(comment, expected(&[("N0005", 3), ("N0009", 5)]), "a comment's bad byte loses no declaration");
+}
+
+/// What a declaration with a syntax error would have given is missed in silence, R-380: each of these is one mistake.
+#[test]
+fn a_name_a_syntax_error_lost_is_not_missed_aloud() {
+    let cases = [
+        ("cosnt LIMIT := 2;", "LIMIT"),
+        ("const LIMIT := ;", "LIMIT"),
+        ("const Pair := strct { a: u32; };", "sized(2)"),
+        ("const sized := fn(a: u32 -> u32 {\n    return a;\n};", "sized(2)"),
+        ("const doc := scope \"doc;", "doc.area(2)"),
+        ("const outer := fn() {\n    let a := (1;\n\nconst sized := fn(a: u32) -> u32 { return a; };", "sized(2)"),
+    ];
+    for (declaration, used) in cases {
+        let source = format!("scope main;\n\nconst b := fn() -> u32 {{\n    return {used};\n}};\n\n{declaration}\n");
+        let found = check_alone(&source);
+        let below = found.iter().filter(|(_, line)| *line > 5).count();
+        let expected_above = usize::from(declaration.contains("strct"));
+        assert_eq!(found.len() - below, expected_above, "{declaration:?} cascades: {found:?}");
+        assert!(below >= 1, "{declaration:?} is reported: {found:?}");
+    }
+    let typed = check_alone("scope main;\n\nconst Pair := strct { a: u32; };\n\nconst b := fn(pair: Pair) {};\n");
+    assert_eq!(typed.iter().filter(|(_, line)| *line == 5).count(), 0, "a faulty type is missed as one: {typed:?}");
+}
+
+#[test]
+fn a_conversion_is_found_from_the_scope_of_either_type() {
+    let doc = "scope doc;\n\npub const Meters := struct { count: u32; };\n\n\
+        pub const u32.(_) := fn(length: Meters) -> u32 {\n    return length.count;\n};\n";
+    let main = "scope main;\n\nconst doc := scope \"doc\";\n\nconst count := fn(length: doc.Meters) -> u32 {\n    \
+        return u32.(length);\n};\n\nconst wrong := fn(length: doc.Meters) -> u8 {\n    return u8.(length);\n};\n";
+    assert_eq!(check_beside(doc, main), expected(&[("N0011", 10)]), "Meters' scope declares the one into u32");
+    let lost = doc.replacen(
+        "return length.count;\n};",
+        "return length.count;\n};\n\npub const u8.(_) := fn(length: Meters -> u8 {\n    return 1;\n};",
+        1,
+    );
+    let found = check_beside(&lost, main);
+    assert!(found.iter().all(|(code, _)| code == "N0003"), "a conversion a syntax error lost is silent: {found:?}");
+}
+
+#[test]
+fn an_import_path_literal_reads_as_any_string_literal() {
+    let doc = "scope doc;\n\npub const LIMIT := 2;\n";
+    let main = |path: &str, member: &str| {
+        format!(
+            "scope main;\n\nconst doc := scope \"{path}\";\n\nconst b := fn() -> u32 {{\n    return doc.{member};\n}};\n"
+        )
+    };
+    assert_eq!(check_beside(doc, &main("d\\u{6f}c", "GONE")), expected(&[("N0008", 6)]), "the escape names doc.nl");
+    assert_eq!(check_beside(doc, &main("d\\qoc", "LIMIT")), expected(&[("N0010", 3)]), "a bad escape is one error");
+    assert_eq!(check_beside(doc, &main("d\\0oc", "LIMIT")), expected(&[("N0007", 3)]), "a zero byte names no file");
+    for (escape, shown) in [("\\n", "\\n"), ("\\u{1b}", "\\u{1b}"), ("\\0", "\\0")] {
+        let source = main(&format!("a{escape}b"), "LIMIT");
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), expected(&[("N0007", 3)]));
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(!message.contains(char::is_control), "{message:?} writes a control character raw");
+        assert!(message.contains(&format!("a{shown}b")), "{message:?} shows the path");
+    }
+}
+
+/// The errors of `used`, a function of a file whose `declarations` one syntax error broke, are not its own.
+fn check_with_use(declarations: &str, used: &str) -> Vec<(String, u64)> {
+    let source = format!("scope main;\n\nconst b := {used};\n\n{declarations}\n");
+    check_alone(&source).into_iter().filter(|(_, line)| *line == 3).collect()
+}
+
+#[test]
+fn an_overload_a_syntax_error_lost_is_not_missed_aloud() {
+    let first = "const f := fn(a: u32) -> u32 { return a; };\n";
+    let second = "const f := fn(a: u32, c: u32) -> u32 { return a + c; };\n";
+    let used = "fn(x: b8) -> u32 { return f(x); }";
+    let unaided = check_with_use(&format!("{first}const g := 1 +;"), used);
+    assert_eq!(unaided, expected(&[("N0009", 3)]), "no syntax error names `f`, so its one overload is meant");
+    let lost = [
+        "cosnt f := fn(a: b8) -> u32 { return 1; };",
+        "const f := fm(a: b8) -> u32 { return 1; };",
+        "const f := fn(a: b8 -> u32 { return 1; };",
+    ];
+    for lost in lost {
+        for kept in [first.to_owned(), format!("{first}{second}")] {
+            let declarations = format!("{kept}{lost}");
+            assert_eq!(check_with_use(&declarations, used), [], "{declarations:?} lost the overload called");
+            let two = "fn(x: b8) -> u32 { return f(x, x, x); }";
+            assert_eq!(check_with_use(&declarations, two), [], "{declarations:?} may take any count");
+            let gone = "fn(x: b8) -> u32 { return f(x, gone); }";
+            assert_eq!(check_with_use(&declarations, gone), expected(&[("N0008", 3)]), "`gone` is its own mistake");
+        }
+        let literal = "fn() -> u32 { return f(\"text\"); }";
+        assert_eq!(check_with_use(&format!("{first}{lost}"), literal), [], "a literal fits none that is left");
+        let doc = format!("scope doc;\n\npub {first}pub {lost}\n");
+        let main =
+            "scope main;\n\nconst doc := scope \"doc\";\n\nconst b := fn(x: b8) -> u32 {\n    return doc.f(x);\n};\n";
+        let found = check_beside(&doc, main);
+        assert!(found.iter().all(|&(_, line)| line == 4), "{lost:?} is silent through an import: {found:?}");
+    }
+}
+
+/// The one overload left takes the argument only through a conversion or a literal's class, so the lost one could be
+/// the call's choice.
+#[test]
+fn a_call_that_only_converts_yields_to_a_lost_overload() {
+    let uses = [
+        ("u64", "fn(p: *u8) -> u32 { return f(p); }"),
+        ("u64", "fn(x: u8) -> u32 { return f(x); }"),
+        ("u8", "fn(p: *u8) -> u32 { return f(p); }"),
+        ("f32", "fn() -> u32 { return f(1); }"),
+    ];
+    for (kept, used) in uses {
+        let declarations =
+            format!("const f := fn(a: {kept}) -> u8 {{ return 1; }};\nconst f := fm(a: b8) -> u32 {{ return 1; }};");
+        assert_eq!(check_with_use(&declarations, used), [], "{used:?} beside `f({kept})`");
+    }
+}
+
+/// A call in error may have been of a function that never returns, so the missing `return` after it is not its own
+/// mistake; one of a function that returns leaves the path open, R-142.
+#[test]
+fn a_failed_call_ends_the_path_only_when_it_may_not_return() {
+    let program = |declaration: &str, call: &str| {
+        check_with_use(&format!("{declaration}\n"), &format!("fn(x: b8) -> u32 {{ {call}; }}"))
+    };
+    assert_eq!(program("const die := fn(code: s32 -> noreturn { die(code); };", "die(1)"), [], "a faulty signature");
+    assert_eq!(program("cosnt die := fn(code: s32) -> noreturn { die(code); };", "die(1)"), [], "a lost declaration");
+    let die = "const die := fn(code: u32) -> noreturn { die(code); };\nconst g := 1 +;";
+    let mistakes = [("die(x)", "N0009"), ("die(gone)", "N0008"), ("die(1, 2)", "N0012")];
+    for (call, code) in mistakes {
+        assert_eq!(program(die, call), expected(&[(code, 3)]), "{call:?} is one mistake");
+    }
+    let gives = die.replacen("noreturn { die(code); }", "u32 { return code; }", 1);
+    for (call, code) in mistakes {
+        let mut found = program(&gives, call);
+        found.sort();
+        let mut both = expected(&[(code, 3), ("N0016", 3)]);
+        both.sort();
+        assert_eq!(found, both, "{call:?} returns, so the missing `return` is a mistake of its own");
+    }
+    for call in ["u32(1)", "LIMIT(1)"] {
+        let found = program("const LIMIT := 2;\nconst g := 1 +;", call);
+        assert_eq!(found, expected(&[("N0017", 3), ("N0016", 3)]), "{call:?} calls no function");
+    }
+}
+
+/// A function whose body alone holds the syntax error has its signature read, so each wrong use of it is its own error
+/// beside the body's, R-142.
+#[test]
+fn a_function_with_a_faulty_body_is_checked_where_it_is_used() {
+    let faulty = "const f := fn(a: u32) -> u32 {\n    return a +;\n};";
+    let cases = [
+        ("fn(x: b8) -> u32 { return f(x); }", "N0009"),
+        ("fn() -> u32 { return f(\"text\"); }", "N0009"),
+        ("fn() -> u32 { return f(1, 2); }", "N0012"),
+    ];
+    for (used, code) in cases {
+        assert_eq!(check_with_use(faulty, used), expected(&[(code, 3)]), "{used:?} beside `f`");
+        let member = used.replace("f(", "doc.f(");
+        let main = format!("scope main;\n\nconst doc := scope \"doc\";\n\nconst b := {member};\n");
+        let public = check_beside(&format!("scope doc;\n\npub {faulty}\n"), &main);
+        assert_eq!(public, expected(&[("N0003", 4), (code, 5)]), "{member:?} through an import");
+        let private = check_beside(&format!("scope doc;\n\n{faulty}\n"), &main);
+        assert_eq!(private, expected(&[("N0003", 4), ("N0008", 5)]), "{member:?} on a private `f`");
+    }
+    let conversion = "const Meters := struct { count: u32; };\n\n\
+        const Meters.(_) := fn(count: u32) -> Meters {\n    return count +;\n};";
+    let converted = check_with_use(conversion, "fn(x: b8) -> Meters { return Meters.(x); }");
+    assert_eq!(converted, expected(&[("N0011", 3)]), "a conversion's own `_` is not lost");
+    let swallowed = "const f := fn(a: u32) -> u32 {\n    let b := (a;\n\nconst f := fn(a: b8) -> u32 { return 1; };";
+    assert_eq!(check_with_use(swallowed, "fn(x: b8) -> u32 { return f(x); }"), [], "its swallowed overload is");
+}
+
+/// A body with a syntax error loses the declarations it swallowed, and no name it only uses, R-142.
+#[test]
+fn a_name_a_faulty_body_uses_is_still_missed_in_another() {
+    let used = "fn() -> u32 { return gone; }";
+    let faulty = "const a := fn() -> u32 {\n    let total := gone;\n    return gone +;\n};";
+    assert_eq!(check_with_use(faulty, used), expected(&[("N0008", 3)]), "`gone` is declared nowhere");
+    let constant = "const a := fn() -> u32 {\n    const step = gone;\n    return step +;\n};";
+    assert_eq!(check_with_use(constant, used), expected(&[("N0008", 3)]), "nor by the value of a constant in it");
+    let swallowed = "const Size := struct { count: u32; };\nconst outer := fn() {\n    let a := (1;\n\n\
+        const u8.(_) := fn(size: Size) -> u8 { return 1; };";
+    let converted = check_with_use(swallowed, "fn(size: Size) -> u8 { return u8.(size); }");
+    assert_eq!(converted, [], "a conversion is swallowed too");
+}
+
+#[test]
+fn a_form_of_a_later_phase_hides_no_error() {
+    let syntax = "const a := fn() -> u32 {\n    return 1 +;\n};\n\n";
+    let later = "const b := fn() -> u32 {\n    return 1 + 2 * 3;\n};\n\n";
+    let platform = platform_with_std(Seed(0));
+    let main = format!("scope main;\n\nconst zed := scope \"zed\";\n\n{syntax}{later}{MISTYPED}");
+    let zed = format!("scope zed;\n\npub const LIMIT := ;\n\n{MISTYPED}");
+    platform.files.write(Path::new("/project/zed.nl"), zed.as_bytes()).expect("the simulated file system writes");
+    let (_, code, diagnostics) = check_run(&platform, main.as_bytes());
+    assert_eq!(code, 1, "mixed operators are P1b's and wait for a program without an error: {diagnostics:?}");
+    let all = expected(&[("N0003", 6), ("N0009", 14), ("N0003", 3), ("N0009", 6)]);
+    assert_eq!(codes_and_lines(&diagnostics), all, "every other error of both files is reported");
+}
+
+/// A pattern waits for a later phase and binds nothing yet, so a use of its names is no error beside that.
+#[test]
+fn a_name_a_pattern_binds_is_not_missed() {
+    let platform = platform_with_std(Seed(0));
+    let using = |pattern: &str, name: &str| {
+        format!(
+            "scope main;\n\nconst {pattern} := scope \"std/io\";\n\nconst main := fn() {{\n    {name}(\"x\");\n}};\n"
+        )
+    };
+    let main = |pattern: &str| using(pattern, "say");
+    let (_, code, diagnostics) = check_run(&platform, main(".{ println as say }").as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (2, Vec::new()), "the pattern is refused, not its use");
+    let (_, code, diagnostics) = check_run(&platform, main(".{ println = say }").as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected(&[("N0032", 3)])), "one mistake is one error");
+    let renamed = using(".{ println as say }", "println");
+    let (_, code, diagnostics) = check_run(&platform, renamed.as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected(&[("N0008", 6)])), "the field's name is not bound");
+    let own = "const println := fn(value: u32) -> u32 {\n    return value;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, format!("{renamed}\n{own}").as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected(&[("N0009", 6)])), "nor lost to an own function");
+    let hole = "scope main;\n\nconst P := struct { x: u32; };\n\nconst (low, _) := bounds();\n\n\
+                const main := fn(p: P) {\n    p + p;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, hole.as_bytes());
+    assert_eq!((code, diagnostics.len()), (1, 1), "a `_` binds no operator: {diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics)[0].1, 8, "{diagnostics:?}");
+}
+
+/// A statement that ends without its value and an unexpected token that takes the rest of its line are one mistake.
+#[test]
+fn a_declaration_an_unexpected_token_cut_short_is_not_missed_aloud() {
+    let constants = ["const LIMIT := , 2;", "const LIMIT := ) 2;", "const LIMIT := : u32 = 2;", "const LIMIT := := 2;"];
+    for declaration in constants {
+        let found = check_alone(&format!("scope main;\n\n{declaration}\n"));
+        assert_eq!(found, expected(&[("N0003", 3)]), "{declaration:?} is one mistake");
+        let used = check_with_use(declaration, "fn() -> u32 { return LIMIT; }");
+        assert_eq!(used, [], "{declaration:?} is not missed where it is used");
+    }
+    for unended in ["const LIMIT := 2 3;", "const LIMIT := 2) 3;", "const LIMIT := 2\n) 3;"] {
+        let used = check_with_use(unended, "fn() -> b8 { return LIMIT; }");
+        assert_eq!(used, [], "{unended:?} goes on past its value");
+    }
+    let function = "const f := := fn(a: u32) -> u32 { return a; };";
+    assert_eq!(check_with_use(function, "fn() -> u32 { return f(1); }"), [], "{function:?}");
+    for whole in ["const LIMIT: u32 = 2;\n) 3;", "const LIMIT: u32 = 2;\n, 3;", "const LIMIT: u32 = 2;;"] {
+        let used = check_with_use(whole, "fn() -> b8 { return LIMIT; }");
+        assert_eq!(used, expected(&[("N0009", 3)]), "{whole:?} leaves `LIMIT` whole");
+    }
+    let marked = check_alone("scope main;\n@single\n) 2;\n\nconst b := fn() -> u32 { return single; };\n");
+    let errors = expected(&[("N0003", 3), ("N0003", 3), ("N0008", 5)]);
+    assert_eq!(marked, errors, "a scope line's mark ends it whole");
+}
+
+/// A declaration whose name is missing could have declared any name, and one whose operator name lacks its hole `_`.
+#[test]
+fn a_declaration_without_its_name_is_not_missed_aloud() {
+    let used = "fn() -> u32 { return LIMIT; }";
+    for declaration in ["const := 2;", "const : u32 = 2;", "pub := 2;", "const 7 := 2;", "@inline const := 2;"] {
+        assert_eq!(check_with_use(declaration, used), [], "{declaration:?} may have declared `LIMIT`");
+    }
+    for declaration in ["const enum { a; };", "const scope \"doc\";", "const $ := 2;", "const (2);", "const () := 2;"] {
+        assert_eq!(check_with_use(declaration, used), [], "{declaration:?} names nothing");
+    }
+    for declaration in ["const := struct { count: u32; };", "const struct { count: u32; };", "const distinct u32;"] {
+        let used = check_with_use(declaration, "fn(size: Size) -> u32 { return size.count; }");
+        assert_eq!(used, [], "{declaration:?} is a type whose name is missing");
+    }
+    let main = "scope main;\n\nconst doc := scope \"doc\";\n\nconst b := fn() -> u32 { return doc.LIMIT; };\n";
+    assert_eq!(check_beside("scope doc;\n\npub const := 2;\n", main), expected(&[("N0003", 3)]), "nor by an importer");
+    let pair = "const Pair := struct { count: u32; };\n\n";
+    let converts = "fn(count: u32) -> Pair { return Pair.(count); }";
+    let conversion = format!("{pair}const Pair.() := fn(count: u32) -> Pair {{ return gone; }};");
+    assert_eq!(check_with_use(&conversion, converts), [], "`Pair.()` meant `Pair.(_)`");
+    let gone = check_with_use(&conversion, "fn() -> u32 { return absent; }");
+    assert_eq!(gone, expected(&[("N0008", 3)]), "and no other name");
+    for pattern in [".{ a }", "(a, b)"] {
+        let found = check_with_use(&format!("{pair}const {pattern} := 2 +;"), converts);
+        assert_eq!(found, expected(&[("N0011", 3)]), "{pattern} declares no operator");
+    }
+}

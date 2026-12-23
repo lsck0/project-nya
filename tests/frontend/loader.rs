@@ -13,6 +13,7 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use frontend::database::SourceText;
@@ -2035,15 +2036,95 @@ fn std_is_the_variable_then_beside_the_executable_then_the_checkout() {
     let platform = simulated(vec![(STD_VARIABLE.to_owned(), "/tests/std".to_owned())]);
     platform.files.write(Path::new("/nya/std/core.nl"), b"scope core;\n").expect("the simulated file system writes");
     assert_eq!(std_directory(&platform, checkout), Path::new("/tests/std"));
+    let relative = simulated(vec![(STD_VARIABLE.to_owned(), "tests/std".to_owned())]);
+    let current = relative.environment.current_directory().expect("the simulated current directory");
+    let (project, root) = project_root(relative.files.as_ref(), Path::new("tests/std/core.nl"), &current);
+    let std = std_directory(&relative, checkout);
+    assert_eq!(std, project, "a relative NYA_STD joins onto the current directory, as a project root does");
+    relative.files.write(&root, b"scope core;\n").expect("the simulated file system writes");
+    let loaded = load(&relative, &SimulatedExecutor::new(Seed(9)), Layout { std, project }, &root);
+    assert_eq!(loaded.files.len(), 1, "the prelude given as the root loads once");
 }
 
 #[test]
 fn a_single_file_is_its_own_directory_project() {
-    let root = |file: &str, current: &str| project_root(Path::new(file), Path::new(current));
+    let files = platform(&[]).files;
+    let root = |file: &str, current: &str| project_root(files.as_ref(), Path::new(file), Path::new(current));
     assert_eq!(root("/project/main.nl", "/elsewhere"), (PathBuf::from("/project"), PathBuf::from("/project/main.nl")));
     assert_eq!(root("main.nl", "/current"), (PathBuf::from("/current"), PathBuf::from("/current/main.nl")));
     let nested = (PathBuf::from("/current/game"), PathBuf::from("/current/game/main.nl"));
     assert_eq!(root("game/main.nl", "/current"), nested, "a relative directory joins onto the current one");
+    for around in ["./game/main.nl", "../current/game/main.nl", "game/./deep/../main.nl", "/../current/game/main.nl"] {
+        assert_eq!(root(around, "/current"), nested, "{around} is the same file by one path");
+    }
+}
+
+#[test]
+fn a_std_file_reached_through_dots_loads_once() {
+    let checkout = Path::new("/checkout/crates/../std");
+    let cases = [("../std3", "../std3/core.nl"), ("../project", "core.nl"), ("", "../checkout/./std/core.nl")];
+    for (variable, named) in cases {
+        let variables = vec![(STD_VARIABLE.to_owned(), variable.to_owned())];
+        let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1));
+        let platform = Platform { environment, ..platform(&[]) };
+        let current = platform.environment.current_directory().expect("the simulated current directory");
+        let (project, root) = project_root(platform.files.as_ref(), Path::new(named), &current);
+        platform.files.write(&root, b"scope core;\n").expect("the simulated file system writes");
+        let std = std_directory(&platform, checkout);
+        assert_eq!(std, project, "NYA_STD={variable:?} and {named} name one directory");
+        let loaded = load(&platform, &SimulatedExecutor::new(Seed(12)), Layout { std, project }, &root);
+        assert_eq!(loaded.files.len(), 1, "{named} under NYA_STD={variable:?} loads once");
+    }
+}
+
+/// A file system where `/current/link` leads to `/real/directory` and `/current/dangling` to nothing.
+struct Linked(Arc<dyn FileSystem>);
+
+impl FileSystem for Linked {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.0.read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.0.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.0.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.0.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.0.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        match path.to_str() {
+            Some("/current/link") => Ok(PathBuf::from("/real/directory")),
+            _ => Err(io::Error::from(io::ErrorKind::NotFound)),
+        }
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        [Path::new("/current/link"), Path::new("/current/dangling")].contains(&path)
+    }
+}
+
+/// `..` after a symbolic link is the parent of the directory the link leads to, as the operating system reads it.
+#[test]
+fn a_parent_of_a_linked_directory_is_its_target_s() {
+    let files = Linked(platform(&[]).files);
+    let root = |file: &str| project_root(&files, Path::new(file), Path::new("/current")).1;
+    assert_eq!(root("link/../main.nl"), Path::new("/real/main.nl"));
+    assert_eq!(root("link/deep/../main.nl"), Path::new("/current/link/main.nl"), "a link passed through stays");
+    assert_eq!(root("dangling/../main.nl"), Path::new("/current/main.nl"), "a link to nothing has no other parent");
 }
 
 #[test]
@@ -2052,7 +2133,7 @@ fn a_bare_root_named_back_by_an_import_loads_once() {
         ("/current/main.nl", "const a := scope \"a\";\n"),
         ("/current/a.nl", "scope a;\nconst main := scope \"main\";\n"),
     ]);
-    let (project, root) = project_root(Path::new("main.nl"), Path::new("/current"));
+    let (project, root) = project_root(platform.files.as_ref(), Path::new("main.nl"), Path::new("/current"));
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project };
     let loaded = load(&platform, &SimulatedExecutor::new(Seed(4)), layout, &root);
     assert_eq!(loaded.files.len(), 2, "the cycle back to the root names the root's own path");
@@ -2215,6 +2296,77 @@ const b := scope \"b\";
     let main = loaded.files[0].file;
     let codes: Vec<Code> = loaded.diagnostics(main).iter().map(|diagnostic| diagnostic.code).collect();
     assert_eq!(codes, [Code::ImportUnresolved], "a missing file is its import's diagnostic");
+}
+
+/// A file system whose first read of one path finds nothing, though `exists` said yes: the file vanished between.
+struct Vanishing {
+    files: Arc<dyn FileSystem>,
+    path: PathBuf,
+    vanished: AtomicUsize,
+    times: usize,
+}
+
+impl FileSystem for Vanishing {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if path == self.path && self.vanished.fetch_add(1, Ordering::Relaxed) < self.times {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        self.files.read(path)
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.files.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.files.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.files.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.files.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.files.rename(from, to)
+    }
+}
+
+#[test]
+fn a_prelude_that_vanished_is_missed_where_it_is_imported() {
+    const CORE: &str = "/toolchain/std/core.nl";
+    let main = "scope main;\nconst core := scope \"std/core\";\nconst LIMIT := 2;\n";
+    let load_after = |times: usize| {
+        let simulated = platform(&[("/project/main.nl", main), (CORE, "scope core;\n")]);
+        let path = PathBuf::from(CORE);
+        let files = Vanishing { files: simulated.files.clone(), path, vanished: AtomicUsize::new(0), times };
+        let platform = Platform { files: Arc::new(files), ..simulated };
+        load(&platform, &SimulatedExecutor::new(Seed(10)), layout(), Path::new("/project/main.nl"))
+    };
+    let gone = load_after(2);
+    let diagnostics = gone.diagnostics(gone.files[0].file);
+    let codes: Vec<Code> = diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::ImportUnresolved], "the import that names the vanished prelude is its one report, R-380");
+    let back = load_after(1);
+    assert_eq!(back.files.len(), 2, "a prelude back by the import's read loads");
+    assert!(back.import_diagnostics.is_empty());
+}
+
+#[test]
+fn a_prelude_that_vanished_as_the_root_is_a_failed_read() {
+    const CORE: &str = "/toolchain/std/core.nl";
+    let simulated = platform(&[(CORE, "scope core;\n")]);
+    let path = PathBuf::from(CORE);
+    let files = Vanishing { files: simulated.files.clone(), path, vanished: AtomicUsize::new(0), times: 1 };
+    let platform = Platform { files: Arc::new(files), ..simulated };
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/toolchain/std") };
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(11)), layout, Path::new(CORE));
+    assert_eq!(loaded.files.len(), 1, "the root stays in the program");
+    let codes: Vec<Code> = loaded.diagnostics(loaded.files[0].file).iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::ReadFailed], "one diagnostic, R-380");
 }
 
 #[test]

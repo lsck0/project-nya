@@ -4,11 +4,12 @@
 //! `body_check` reads its body copy and the signatures it names and gives a `CheckedBody`, flat arrays of typed
 //! expressions and statements that the lowering reads and nothing else. Both are plain functions here, called by the
 //! queries of `database.rs`, and their diagnostics are positioned in the declaration's copy, which
-//! `Database::declaration_diagnostics` moves to the file.
+//! `Database::file_check` moves to the file.
 //!
-//! A file that did not read or parse is not checked, and a name that finds nothing where such a file could have
-//! declared it gives the error type without a diagnostic, so every mistake is one diagnostic, R-380. What a later
-//! phase brings ends the run as not supported yet, at the phase that brings it.
+//! A declaration with a syntax error is not checked past it, its body alone when the error stands there, and a name
+//! that finds nothing where a file that did not read, or a statement with a syntax error, could have declared it gives
+//! the error type without a diagnostic, so every mistake is one diagnostic, R-380, and every independent one is
+//! reported, R-142. What a later phase brings ends the run as not supported yet, at the phase that brings it.
 //!
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
 //! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs` and `operators.rs` below the bodies,
@@ -22,7 +23,7 @@ use std::sync::Arc;
 use self::names::Scope;
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, Program,
-    SourceFile, declaration_name,
+    SourceFile, SyntaxFault, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::{self, Intrinsic, Scalar};
@@ -55,10 +56,10 @@ pub(crate) use scopes::{
     Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build, import_scope,
     needs_ahead_build, needs_too_long_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
 };
-pub(crate) use signatures::signature_build;
 pub use signatures::{
     FieldSignature, FunctionSignature, Implementation, OperatorSignature, Signature, SignatureKind, VariantSignature,
 };
+pub(crate) use signatures::{import_literal_error, signature_build};
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 
 /// The database a query body reads.
@@ -104,15 +105,22 @@ pub(crate) fn prelude_find(db: Db<'_>) -> Option<SourceFile> {
     file_at(db, &layout(db).std.join(PRELUDE_FILE))
 }
 
-/// Whether a file did not read or parse: it is not checked, and what it would declare is not missed aloud.
+/// Whether a file did not read or parse whole: no function of it is lowered and no chain of it folded, whose text a
+/// recovery may have guessed.
 pub fn file_broken(db: Db<'_>, file: SourceFile) -> bool {
-    queries::scope_declarations(db, file).broken
+    !queries::file_diagnostics(db, file).is_empty()
 }
 
-/// Whether the prelude is loaded and did not read or parse: what it declares, its operators and language items, is
-/// not missed aloud.
+/// Whether a syntax error or a failed read could have lost a declaration of `name` in the file, `_` for an operator, or
+/// a pattern that waits for a later phase binds it: it is not missed aloud.
+fn name_lost(db: Db<'_>, file: SourceFile, name: &str) -> bool {
+    queries::names_lost(db, file).holds(name)
+}
+
+/// Whether the prelude is loaded and lost anything to a syntax error, a failed read or a pattern: a language item is not
+/// missed aloud, since a mark names it and no name does.
 fn prelude_broken(db: Db<'_>) -> bool {
-    prelude(db).is_some_and(|core| file_broken(db, core))
+    prelude(db).is_some_and(|core| !queries::names_lost(db, core).is_empty())
 }
 
 /// The file's scope path, R-025.
@@ -220,14 +228,16 @@ pub(crate) fn language_items_build(db: Db<'_>) -> LanguageItems {
 // ------------------------------------------------------------------------------------------------- syntax helpers
 
 /// A declaration's copy, read through its tree.
+#[derive(Clone, Copy)]
 struct View<'syntax> {
     tree: &'syntax SyntaxTree,
     source: &'syntax [u8],
+    fault: SyntaxFault,
 }
 
 impl<'syntax> View<'syntax> {
     fn new(syntax: &'syntax DeclarationSyntax) -> Self {
-        Self { tree: &syntax.tree, source: &syntax.source }
+        Self { tree: &syntax.tree, source: &syntax.source, fault: syntax.fault }
     }
 
     fn kind(&self, node: NodeIndex) -> NodeKind {
@@ -309,18 +319,6 @@ impl<'syntax> View<'syntax> {
     /// Whether a node of a chain is an operator between two operands.
     fn is_infix(&self, node: NodeIndex) -> bool {
         self.kind(node) == NodeKind::Operator && self.fixity(node) == Fixity::Infix
-    }
-
-    /// Whether the subtree holds a node the parser could not read; its diagnostic is the file's.
-    fn has_error_node(&self, node: NodeIndex) -> bool {
-        let mut stack = vec![node];
-        while let Some(node) = stack.pop() {
-            if self.kind(node) == NodeKind::Error {
-                return true;
-            }
-            stack.extend(self.tree.children(node));
-        }
-        false
     }
 
     /// The declaration node under the copy's root, `Annotated` unwrapped.
@@ -686,6 +684,7 @@ struct BodyChecker<'checker> {
     /// The loops and labelled blocks around the statement being checked, innermost last.
     open_targets: Vec<control::OpenTarget<'checker>>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
+    /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
     /// The checked expressions no row uses: an operand before them never returns, or a constant's place stands for the
     /// value its name gave.
@@ -759,6 +758,9 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     }
     let Some(syntax) = queries::declaration_syntax(db, declaration) else { return CheckedBody::refused(Vec::new()) };
     let view = View::new(&syntax);
+    if view.fault != SyntaxFault::None {
+        return CheckedBody::refused(Vec::new());
+    }
     let Some(literal) = view.declaration().and_then(|node| view.slot(node, 2)) else {
         return CheckedBody::refused(Vec::new());
     };
@@ -767,9 +769,6 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
         let missing = Diagnostic::error(Code::BodyMissing, message).with_primary(view.token_span(literal), "no body");
         return CheckedBody::refused(vec![missing]);
     };
-    if view.has_error_node(block) {
-        return CheckedBody::refused(Vec::new());
-    }
     // A body of one expression is R-219's literal.
     if view.kind(block) != NodeKind::Block {
         harness::not_supported("P6");
@@ -871,8 +870,8 @@ impl BodyChecker<'_> {
 
     /// A type written in the body, its diagnostics the body's.
     fn type_read(&mut self, node: NodeIndex) -> Type {
-        let view = View { tree: self.view.tree, source: self.view.source };
-        let (written, mut diagnostics) = signatures::type_read(self.db, self.scope, view, &self.names, node, self.seen);
+        let (written, mut diagnostics) =
+            signatures::type_read(self.db, self.scope, self.view, &self.names, node, self.seen);
         self.body.diagnostics.append(&mut diagnostics);
         written
     }

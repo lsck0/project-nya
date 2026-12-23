@@ -9,10 +9,10 @@
 //! A place in a file that did not read or parse has no answer, the file's own diagnostics saying why.
 //!
 //! An answer stops short of `nya check`: only the declarations a question reaches are checked, and one of those that
-//! the checker does not support yet ends the run as there. It leaves out `check::names_unique_check`, that a scope
-//! binds a name once but for overloads, and the error of a duplicated function, R-186, so a program refused there still
-//! answers, a use meaning the first of the declarations it cannot tell apart; and it leaves out the lowering, with the
-//! size of a function's frame. A checker's error is no part of an answer.
+//! the checker does not support yet ends the run as there. It leaves out the errors of a name a scope binds twice,
+//! R-210, and of a duplicated function, R-186, so a program refused there still answers, a use meaning the first of the
+//! declarations it cannot tell apart; and it leaves out the lowering, with the size of a function's frame. A checker's
+//! error is no part of an answer.
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::check::{self, SignatureKind, Type};
 use crate::database::{
     Database, Declaration, DeclarationKind, FileSummary, SourceFile, alias_target, body_summary, declaration_name,
-    name_text,
+    name_text, supported,
 };
 use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_json};
 use crate::loader::{Loaded, SOURCE_EXTENSION};
@@ -627,7 +627,8 @@ pub fn symbols_answer(database: &Database, pattern: &str) -> Answer {
     Answer { value: json!({ "pattern": pattern, "symbols": found }), lines }
 }
 
-/// `-compiler_dump names`: each name and each type of every declaration, in load order, as fields and one line.
+/// `-compiler_dump names`: each name and each type of every declaration, in load order, as fields and one line, but for
+/// a declaration that holds a form of a later phase.
 pub fn names_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
     let database = &loaded.database;
     let mut items = Vec::new();
@@ -635,7 +636,7 @@ pub fn names_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
         let file = loaded_file.file;
         let path = database.path(file).to_string_lossy();
         for Placed { declaration, start, .. } in declarations(database, file) {
-            let names = database.declaration_names(declaration);
+            let Ok(names) = supported(|| database.declaration_names(declaration)) else { continue };
             let mut push = |what: &str, from: u32, to: u32, text: String| {
                 let (from, to) = (from + start, to + start);
                 let line = format!("{path} {from}..{to} {what} {text}");
@@ -663,6 +664,16 @@ pub fn names_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
 /// The diagnostics that keep a file from answering: that it did not read or parse; none for a file that did.
 pub fn unanswered(database: &Database, file: SourceFile) -> Arc<Vec<Diagnostic>> {
     if check::file_broken(database, file) { database.file_diagnostics(file) } else { Arc::default() }
+}
+
+/// The errors of a file's imports whose path literal does not decode: it names no file to load, R-106, so the load
+/// reports none.
+pub fn import_errors(database: &Database, file: SourceFile) -> Vec<Diagnostic> {
+    let errors = database.declarations(file).into_iter().filter_map(|declaration| database.import_error(declaration));
+    let mut errors: Vec<Diagnostic> = errors.collect();
+    // Each name a scope pattern binds reads the one import.
+    errors.dedup();
+    errors
 }
 
 /// The path, line and column of `file.nl:line:column`, read from the right, since a path may hold a `:`.

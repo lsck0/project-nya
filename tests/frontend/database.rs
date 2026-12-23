@@ -178,6 +178,17 @@ fn summary_names_kinds_imports_and_overloads() {
 }
 
 #[test]
+fn an_import_path_is_its_literal_s_text_after_its_escapes() {
+    let source = "scope main;\nconst a := scope \"sh\\u{61}pes\";\nconst b := scope \"a\\qb\";\n";
+    let (database, file) = loaded(source);
+    let summary = database.file_summary(file);
+    let paths: Vec<&str> = summary.imports.iter().map(|import| summary.import_path(import)).collect();
+    assert_eq!(paths, ["shapes"], "a literal that does not decode names no path");
+    let codes: Vec<Code> = database.file_check_diagnostics(file).iter().map(|diagnostic| diagnostic.code).collect();
+    assert_eq!(codes, [Code::LiteralInvalid], "and is one error, the checker's");
+}
+
+#[test]
 fn equal_keys_take_ordinals_in_source_order() {
     let (database, file) = loaded("scope main;\nconst x := 1;\nconst x := 2;\n");
     let summary = database.file_summary(file);

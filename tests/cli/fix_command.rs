@@ -75,6 +75,16 @@ fn fix_reports_what_it_cannot_fix_over_the_fixed_text() {
     assert_eq!((&counts["errors"], &counts["changed"], &counts["edits"]), (&1.into(), &1.into(), &1.into()));
 }
 
+/// The checker reads past a syntax error, so what it cannot check yet there does not end the run before the report.
+#[test]
+fn fix_reports_a_syntax_error_beside_a_form_of_a_later_phase() {
+    let source = "scope main;\n\nconst a := ;\n\nconst b := fn() -> u32 {\n    return 1 + 2 * 3;\n};\n";
+    let platform = project(&[("main.nl", source)]);
+    let run = nya(&platform, &["fix", "/project/main.nl"]);
+    assert_eq!((run.code, run.stderr.as_str()), (1, ""), "{}", run.stdout);
+    assert!(run.stdout.contains("N0003"), "{}", run.stdout);
+}
+
 #[test]
 fn fix_edits_neither_the_toolchain_nor_a_vendored_package() {
     let vendored = "const one := 1;\n";

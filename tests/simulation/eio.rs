@@ -141,6 +141,8 @@ fn r380_failed_reads_are_one_diagnostic_per_path_with_the_os_error() {
 }
 
 const EIO_PER_MILLE: u16 = 300;
+/// The rate of reads that find nothing where `exists` found the file, the prelude's among them.
+const MISSING_PER_MILLE: u16 = 50;
 const EXIT_SUCCESS: u64 = 0;
 const EXIT_PROGRAM: u64 = 1;
 
@@ -178,10 +180,11 @@ fn project_closure(read: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     loaded
 }
 
-/// Checks one seed and returns how many reads failed.
-fn eio_case(seed: Seed) -> Result<usize, String> {
+/// Checks one seed and returns how many reads failed and how many imports found no file.
+fn eio_case(seed: Seed) -> Result<[usize; 2], String> {
     let console = Arc::new(SimulatedConsole::new());
-    let faults = Faults { read_error_per_mille: EIO_PER_MILLE, ..Faults::NONE };
+    let faults =
+        Faults { read_error_per_mille: EIO_PER_MILLE, file_missing_per_mille: MISSING_PER_MILLE, ..Faults::NONE };
     let platform = std_write(Platform { console: console.clone(), ..Platform::simulated(seed, faults) });
     project_write(&platform);
     let arguments = ["check", ROOT_PATH, "-compiler_dump", "load", "-format", "json"].map(str::to_owned);
@@ -201,8 +204,23 @@ fn eio_case(seed: Seed) -> Result<usize, String> {
         dumps.iter().filter(|dump| dump["status"] == "read").map(|dump| path_of(dump)).collect();
     let failed: Vec<PathBuf> =
         dumps.iter().filter(|dump| dump["status"] == "failed").map(|dump| path_of(dump)).collect();
-    if loaded != closure(&read) {
-        return Err(format!("loaded {loaded:?}, and the files that read import {:?}", closure(&read)));
+    // A file whose read found nothing never loads, and its first import says so; the prelude nothing here imports.
+    let imported = closure(&read);
+    if !loaded.is_subset(&imported) {
+        return Err(format!("loaded {loaded:?}, and the files that read import {imported:?}"));
+    }
+    let core = Path::new(STD_PATH).join("core.nl");
+    let missing: Vec<&PathBuf> = imported.difference(&loaded).filter(|&path| *path != core).collect();
+    for path in &missing {
+        let path_text = path.to_string_lossy();
+        let named = |diagnostic: &&&serde_json::Value| {
+            diagnostic["code"] == "N0007"
+                && diagnostic["message"].as_str().is_some_and(|message| message.contains(&*path_text))
+        };
+        let count = diagnostics.iter().filter(named).count();
+        if count != 1 {
+            return Err(format!("{path_text} was found by no read and has {count} N0007: {diagnostics:?}"));
+        }
     }
     let os_error = std::io::Error::from_raw_os_error(READ_ERROR_CODE).to_string();
     for path in &failed {
@@ -211,30 +229,38 @@ fn eio_case(seed: Seed) -> Result<usize, String> {
             .iter()
             .filter(|diagnostic| diagnostic["message"].as_str().is_some_and(|message| message.contains(&*path_text)))
             .collect();
-        let one = naming.len() == 1
-            && naming[0]["code"] == "N0002"
-            && naming[0]["message"].as_str().is_some_and(|message| message.contains(&os_error));
+        // The root is no import, so a read that finds nothing there is its own failed read, with that error's text.
+        let not_found = format!("{path_text}: no such file or directory");
+        let error_named =
+            |message: &str| message.contains(&os_error) || path == Path::new(ROOT_PATH) && message.contains(&not_found);
+        let one =
+            naming.len() == 1 && naming[0]["code"] == "N0002" && naming[0]["message"].as_str().is_some_and(error_named);
         if !one {
             return Err(format!("{path_text} failed to read and has not one N0002 with `{os_error}`: {naming:?}"));
         }
     }
-    if diagnostics.len() != failed.len() {
-        return Err(format!("{} diagnostics for {} failed reads: {diagnostics:?}", diagnostics.len(), failed.len()));
+    // Without a prelude, what `std/core` would declare is missed where it is named, the checker's errors.
+    let lost = failed.len() + missing.len();
+    if diagnostics.len() != lost && loaded.contains(&core) {
+        return Err(format!("{} diagnostics for {lost} files that gave no text: {diagnostics:?}", diagnostics.len()));
     }
-    let expected = if failed.is_empty() { EXIT_SUCCESS } else { EXIT_PROGRAM };
+    let expected = if diagnostics.is_empty() { EXIT_SUCCESS } else { EXIT_PROGRAM };
     if exit_code != Some(expected) {
         return Err(format!("exit code {exit_code:?} with {} failed reads, {expected} expected", failed.len()));
     }
-    Ok(failed.len())
+    Ok([failed.len(), missing.len()])
 }
 
 #[test]
 fn eio_reads_are_one_diagnostic_each() {
     let test = SeededTest { target: "simulation", name: "eio_reads_are_one_diagnostic_each", seeds_full: 200 };
-    let failures = AtomicUsize::new(0);
+    let totals = [AtomicUsize::new(0), AtomicUsize::new(0)];
     seeded_run(&test, |seed| {
-        failures.fetch_add(eio_case(seed)?, Ordering::Relaxed);
+        for (total, count) in totals.iter().zip(eio_case(seed)?) {
+            total.fetch_add(count, Ordering::Relaxed);
+        }
         Ok(())
     });
-    assert!(failures.load(Ordering::Relaxed) > 0, "no read failed: the fault rate did not reach the loader");
+    let [failed, missing] = totals.map(AtomicUsize::into_inner);
+    assert!(failed > 0 && missing > 0, "no fault reached the loader: {failed} reads failed, {missing} found nothing");
 }

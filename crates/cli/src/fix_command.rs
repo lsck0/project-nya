@@ -81,7 +81,7 @@ pub(crate) fn fix(
         }
         harness::not_supported(phase);
     }
-    program_report(&round.loaded, |file| round.loaded.checked_diagnostics(file), output)
+    program_report(&round.loaded, |file| round.loaded.file_check(file).0, output)
 }
 
 /// What a round asks of the program.
@@ -221,9 +221,17 @@ impl Round {
             }
             Depth::Program => loader::load(platform, executor, layout.clone(), root),
         };
+        let file_check = |file| {
+            let (diagnostics, form) = loaded.file_check(file);
+            // A form of a later phase in a file that did not parse waits for the fix of its syntax.
+            match form.filter(|_| loaded.database.file_diagnostics(file).is_empty()) {
+                Some(NotSupported(phase)) => harness::not_supported(phase),
+                None => diagnostics,
+            }
+        };
         let diagnostics = |&file| match depth {
             Depth::File => loaded.database.file_diagnostics(file).to_vec(),
-            Depth::Program => loaded.checked_diagnostics(file),
+            Depth::Program => file_check(file),
         };
         let diagnostics = loaded.database.files().iter().map(diagnostics).collect();
         Self { loaded, diagnostics }

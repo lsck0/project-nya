@@ -23,6 +23,7 @@ use crate::database::{
     SourceFile,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
+use crate::lang;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 /// The import and the name that make a call a group literal, `meta.precedence_groups(.{ ... })`.
@@ -448,9 +449,9 @@ pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecede
     for (entry, _, syntax, node) in copies(&[DeclarationKind::Import], false) {
         let view = View::new(&syntax);
         let path = view.tree.slot(node, 2).and_then(|import| view.tree.slot(import, 0));
-        let path = path.map_or("", |path| view.first(path).trim_matches('"'));
+        let path = path.map(|path| lang::string_text(view.first(path).as_bytes()).unwrap_or_default());
         let name = text_push(&mut read.text, summary.text_of(entry.name));
-        let path = text_push(&mut read.text, path);
+        let path = text_push(&mut read.text, &path.unwrap_or_default());
         read.imports.push(ImportBinding { name, path });
     }
     for (entry, _, syntax, node) in copies(&[DeclarationKind::Alias], false) {

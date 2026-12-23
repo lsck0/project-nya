@@ -225,13 +225,14 @@ fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<(PathBuf, Ve
     Ok((current, sources))
 }
 
-/// Reports each file that did not read or parse and each of `import_diagnostics`, in path order, and returns the exit
-/// code they give.
+/// Reports each file that did not read or parse, each import in error and each of `import_diagnostics`, in path order,
+/// and returns the exit code they give.
 fn files_report(loaded: &Loaded, output: &Output<'_>) -> u8 {
     let read = |file| {
         let mut diagnostics = query::unanswered(&loaded.database, file).to_vec();
         let imports = loaded.import_diagnostics.iter().filter(|(importer, _)| *importer == file);
         diagnostics.extend(imports.map(|(_, diagnostic)| diagnostic.clone()));
+        diagnostics.extend(query::import_errors(&loaded.database, file));
         diagnostics
     };
     program_report(loaded, read, output)

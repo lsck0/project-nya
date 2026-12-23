@@ -9,10 +9,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use harness::crash::{PanicRecord, panic_resume};
+use harness::crash::{NotSupported, PanicRecord, panic_resume};
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
@@ -35,41 +35,55 @@ pub struct Layout {
     pub project: PathBuf,
 }
 
-/// The toolchain's `std/`, PROJECT_SPEC, Week 4: `NYA_STD` when set, else `<directory of the nya executable>/../std`
-/// when present, else the `std/` of the checkout the executable was built from, `checkout`.
-pub fn std_directory(platform: &Platform, checkout: &Path) -> PathBuf {
-    if let Some(path) = platform.environment.variable(STD_VARIABLE).filter(|path| !path.is_empty()) {
-        return PathBuf::from(path);
+/// `path` joined onto `current` without `.` and `..`, so two spellings of one file are one path. A `..` takes back the
+/// name before it, but after a symbolic link it is the parent of the directory the link leads to, the file the operating
+/// system opens; any other link stays as written, so an error names the path the user knows.
+fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in current.join(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if files.is_symlink(&normal)
+                    && let Ok(target) = files.canonicalize(&normal)
+                {
+                    normal = target;
+                }
+                normal.pop();
+            }
+            _ => normal.push(component),
+        }
     }
-    let beside = platform
-        .environment
-        .executable_path()
-        .ok()
-        .and_then(|executable| Some(executable.parent()?.parent()?.join(STD_DIRECTORY)));
-    match beside {
-        Some(beside) if platform.files.exists(&beside) => beside,
-        _ => checkout.to_path_buf(),
-    }
+    normal
 }
 
-/// A single file's project root, its directory joined onto `current`, so it is absolute whenever `current` is, and the
-/// file's path from that root, the one form an import naming the file resolves to, so a cycle back to it loads it once.
-pub fn project_root(file: &Path, current: &Path) -> (PathBuf, PathBuf) {
-    let project = match file.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => current.join(parent),
-        _ => current.to_path_buf(),
+/// The toolchain's `std/`, PROJECT_SPEC, Week 4: `NYA_STD` when set, else `<directory of the nya executable>/../std`
+/// when present, else the `std/` of the checkout the executable was built from, `checkout`. It is normalized onto the
+/// current directory as `project_root` is, so a `std` file given as the root is the one file an import of it names.
+pub fn std_directory(platform: &Platform, checkout: &Path) -> PathBuf {
+    let environment = &platform.environment;
+    let beside = || {
+        let beside = environment.executable_path().ok()?.parent()?.parent()?.join(STD_DIRECTORY);
+        platform.files.exists(&beside).then_some(beside)
     };
-    let root = match file.file_name() {
-        Some(name) => project.join(name),
-        None => current.join(file),
-    };
-    (project, root)
+    let named = environment.variable(STD_VARIABLE).filter(|path| !path.is_empty()).map(PathBuf::from);
+    let directory = named.or_else(beside).unwrap_or_else(|| checkout.to_path_buf());
+    let current = environment.current_directory().unwrap_or_default();
+    path_normalize(platform.files.as_ref(), &current, &directory)
+}
+
+/// A single file's project root, its directory normalized onto `current`, so it is absolute whenever `current` is, and
+/// the file's path from that root, the one form an import naming the file resolves to, so a cycle back to it loads it
+/// once.
+pub fn project_root(files: &dyn FileSystem, file: &Path, current: &Path) -> (PathBuf, PathBuf) {
+    let root = path_normalize(files, current, file);
+    (root.parent().unwrap_or(&root).to_path_buf(), root)
 }
 
 /// Why an import names no file.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ImportProblem {
-    /// A path with an empty, `.` or `..` segment or of one dotted name, which names nothing from the project root.
+    /// A path with an empty, `.` or `..` segment, a zero byte or of one dotted name, which names nothing from the project root.
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
@@ -84,13 +98,13 @@ pub struct ImportPath {
     pub directory: PathBuf,
 }
 
-/// What an import's path names, from its text alone: under `std/` for a first segment `std`, else from the project
+/// What an import's path names, from its literal's text alone: under `std/` for a first segment `std`, else from the project
 /// root, a file by its last segment with `.nl`; `std` alone is the toolchain's directory by its `index.nl`. Whether
 /// either exists is its read's to say, so a read that fails for another reason carries its OS error, R-380. A git
 /// path, whose first segment holds a dot, R-286, is P5's.
 pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportProblem> {
     let segments: Vec<&str> = text.split('/').collect();
-    if segments.iter().any(|segment| segment.is_empty() || *segment == "." || *segment == "..") {
+    if segments.iter().any(|segment| matches!(*segment, "" | "." | "..") || segment.contains('\0')) {
         return Err(ImportProblem::NotAPath);
     }
     let (root, rest) = match segments[0] {
@@ -172,7 +186,7 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Di
         ImportProblem::NotAPath => {
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` is no path from the project root or `std/`"))
                 .with_primary(span, "imported here")
-                .with_note("a path's segments are names, none empty, `.` or `..`, and a file's has no extension")
+                .with_note("a path's segments are names, none empty, `.` or `..`, none holds a zero byte, and a file's has no extension")
         }
         ImportProblem::Unreadable(path, error) => {
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` names a directory that does not read"))
@@ -218,12 +232,14 @@ impl Loaded {
         diagnostics
     }
 
-    /// A file's diagnostics of the load and the checker's, in position order.
-    pub fn checked_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+    /// A file's diagnostics of the load and the checker's, in position order, beside the first form of a later phase it
+    /// holds.
+    pub fn file_check(&self, file: SourceFile) -> (Vec<Diagnostic>, Option<NotSupported>) {
         let mut diagnostics = self.diagnostics(file);
-        diagnostics.extend(self.database.file_check_diagnostics(file));
+        let (checked, form) = self.database.file_check(file);
+        diagnostics.extend(checked);
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        diagnostics
+        (diagnostics, form)
     }
 
     /// The files that imports reach from a file directly in the project root, that file among them: a program whose
@@ -302,10 +318,11 @@ pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: 
 
 /// Loads the program of `roots`, which no import names, and the prelude, `std/core.nl`, R-258: the fixpoint of
 /// COMPILER_SPEC, Packages and the loader. A prelude that does not exist loads nothing, nor one that vanishes before
-/// its read, and a name it would declare is the checker's to miss. An imported file whose read finds nothing is the
-/// import's diagnostic, `N0007`, unless a directory stands there, P5's; any other failed read is the file's own
-/// diagnostic, carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished,
-/// through the crash funnel, which keeps the job's own panic.
+/// its read, unless a file imports it, which reads it again as any import, or it is a root, whose failed read is its
+/// own; a name it would declare is the checker's to miss. An imported file whose read finds nothing is the import's
+/// diagnostic, `N0007`, unless a directory stands there, P5's; any other failed read is the file's own diagnostic,
+/// carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished, through the
+/// crash funnel, which keeps the job's own panic.
 pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, roots: &[PathBuf]) -> Loaded {
     let _span = harness::probe!("load");
     let prelude = layout.std.join(crate::check::PRELUDE_FILE);
@@ -328,8 +345,11 @@ pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, 
         let mut listed = DirectoryFiles::default();
         for ((path, importer), read) in pending.into_iter().zip(reads) {
             match (read, importer) {
-                (Err(error), None) if path == prelude && error.kind() == io::ErrorKind::NotFound => {
+                (Err(error), None)
+                    if path == prelude && !roots.contains(&path) && error.kind() == io::ErrorKind::NotFound =>
+                {
                     harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
+                    known.remove(&path);
                 }
                 (Err(error), Some((file, import, text, directory))) if is_absent(&error) => {
                     let problem = match directory_list(platform.files.as_ref(), &directory) {
@@ -471,7 +491,7 @@ mod tests {
         assert_eq!(named("game/world"), paths("/project/game/world.nl", "/project/game/world"));
         assert_eq!(named("a/b.c"), paths("/project/a/b.c.nl", "/project/a/b.c"));
         assert_eq!(named("std"), paths("/toolchain/std/index.nl", "/toolchain/std"), "std is a directory's scope");
-        for text in ["", "geometry.nl", "/etc/passwd", "../outside", "a//b", "a/./b", "std/"] {
+        for text in ["", "geometry.nl", "/etc/passwd", "../outside", "a//b", "a/./b", "std/", "a\0b"] {
             assert_eq!(import_resolve(&layout(), text), Err(ImportProblem::NotAPath), "{text:?}");
         }
         assert_eq!(not_supported("github.com/a/b"), Some(harness::NotSupported("P5")), "a git path is P5's");

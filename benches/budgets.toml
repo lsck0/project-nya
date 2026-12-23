@@ -28,7 +28,7 @@ dump = "tokens"
 sources = ["crates/frontend/src/loader.rs", "crates/frontend/src/database.rs"]
 bench = "compile_frontend::load"
 gate = "compile_frontend::load"
-instructions = 16523166
+instructions = 15828333
 fuzz = "incremental_edit"
 tests = { unit = "crates/frontend/src/database.rs", property = "tests/properties.rs::load_declarations_position_free", simulation = "tests/simulation/main.rs::load_schedules" }
 probes = ["load", "load.round", "load.read", "apply_edit", "file_parse", "file_summary", "file_diagnostics", "declaration_syntax", "signature_syntax"]
@@ -59,7 +59,7 @@ sources = [
 ]
 bench = "compile_frontend::check"
 gate = "compile_frontend::check"
-instructions = 14832266
+instructions = 13161913
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["scope_declarations", "prelude", "language_items", "declaration_signature", "declaration_layout", "body_check", "function_code", "functions_lower", "lower", "lower.module"]
@@ -83,7 +83,7 @@ dump = "check"
 sources = ["crates/frontend/src/query.rs"]
 bench = "compile_frontend::query"
 gate = "compile_frontend::query"
-instructions = 18822185
+instructions = 18414664
 fuzz = "query"
 tests = { unit = "crates/frontend/src/query.rs", property = "tests/properties.rs::query_references_are_the_calls_a_program_was_written_with", simulation = "tests/simulation/main.rs::query_schedules" }
 probes = ["declaration_names", "query.target", "query.type", "query.definition", "query.references", "query.symbols", "query.symbol_find"]
@@ -230,7 +230,7 @@ dump = "codegen"
 # The groups and operator heads of `std/core`, beside the `fold` row, whose bench has them read.
 [bench.precedence_table]
 bench = "compile_frontend::precedence_table"
-instructions = 591691
+instructions = 491086
 
 [bench.hot_reload]
 bench = "hot_reload::session"

@@ -477,8 +477,8 @@ impl Diagnostic {
 
     /// N0002, R-380: the one diagnostic of a file that exists and did not read, at its start, carrying the OS error.
     pub fn read_failed(file: FileId, path: &str, error: &dyn fmt::Display) -> Self {
-        Self::error(Code::ReadFailed, format!("`{path}` did not read: {error}"))
-            .with_primary(Span::new(file, 0, 0), "the read failed here")
+        let message = format!("`{path}` did not read: {error}");
+        Self::error(Code::ReadFailed, message).with_primary(Span::new(file, 0, 0), "the read failed here")
     }
 
     /// N0021, R-337: the one diagnostic of a program built or run whose root file declares no `main := fn()`, at the

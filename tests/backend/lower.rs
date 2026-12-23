@@ -4428,7 +4428,7 @@ fn a_function_over_the_silent_error_type_does_not_lower() {
         const holds := fn(holder: Holder) {};\n\nconst calls := fn() {\n    takes(1);\n};\n\n\
         const sound := fn() {};\n";
     let mut database = database_with(source);
-    let broken = SourceText::read(b"scope other;\n\nconst broken := ;\n".to_vec());
+    let broken = SourceText::read(b"scope other;\n\npub const Missing := ;\n".to_vec());
     database.apply_edit(&[PathBuf::from("/project/other.nl")], vec![broken]);
     let root = database.file(Path::new(ROOT_PATH)).expect("the root is loaded");
     assert_eq!(database.file_diagnostics(root).as_ref(), &Vec::new());

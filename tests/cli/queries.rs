@@ -975,6 +975,23 @@ fn query_of_the_program_reports_an_import_that_names_no_file() {
     assert_eq!(code, EXIT_SUCCESS, "a file's own directory resolves its imports: {events:?}");
 }
 
+/// An import whose path literal does not decode names no file for the load to miss, so the query reports its error.
+#[test]
+fn query_of_the_program_reports_an_import_whose_path_does_not_decode() {
+    let pattern = "scope main;\n\nconst .{ one as two } := scope \"hel\\qper\";\n\nconst main := fn() {};\n";
+    let platform = platform_with(&[("/project/src/main.nl", pattern)]);
+    let (code, events) = run_json(&platform, &["query", "definition", "-at", "/project/src/main.nl:5:7"]);
+    assert_eq!(code, EXIT_PROGRAM, "{events:?}");
+    assert!(events.iter().any(|event| event["code"] == "N0010"), "a pattern's import too: {events:?}");
+    let main = "scope main;\n\nconst helper := scope \"hel\\qper\";\n\nconst main := fn() {};\n";
+    let platform = platform_with(&[("/project/src/main.nl", main)]);
+    let (code, events) = run_json(&platform, &["query", "symbols", "main"]);
+    assert_eq!(code, EXIT_PROGRAM, "{events:?}");
+    let codes: Vec<_> =
+        events.iter().filter(|event| event["event"] == "diagnostic").map(|event| &event["code"]).collect();
+    assert_eq!(codes, ["N0010"], "{events:?}");
+}
+
 /// An import that names one file from its importer's directory, where `nya check` of that file looks, and another from
 /// the current one means two things, so an answer that took the second is no clean one.
 #[test]

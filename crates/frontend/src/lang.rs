@@ -310,6 +310,11 @@ pub fn string_decode(token: &[u8]) -> Result<Vec<u8>, StringProblem> {
     Ok(bytes)
 }
 
+/// A `"..."` token's text, `string_decode`'s bytes: what a name or a path written as a literal says.
+pub fn string_text(token: &[u8]) -> Result<String, StringProblem> {
+    string_decode(token).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The bytes a UTF-8 sequence starting with `first` takes, 1 for a byte no sequence starts with.
 fn utf8_width(first: u8) -> u32 {
     match first {

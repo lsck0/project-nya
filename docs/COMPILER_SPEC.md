@@ -399,8 +399,9 @@ for the compiler's own builds is untested.
 ## Incremental model and queries
 
 Salsa inputs are `SourceFile { path, text }`, `EmbeddedFile { path, bytes }` for R-105, `BuildOptions` and the `Program`
-file set. Durability is high for `std`, medium for `vendor/` and low for project files, so a query whose inputs are all
-`std` is verified in O(1) after a project edit; a query over the whole program still visits each `std` memo once.
+file set. A text's durability is high for `std`, medium for `vendor/` and low for project files, and high for every path
+and for the file set, which an edit of a text never writes and a lookup in `std` reads, so a query whose texts are all
+`std`'s is verified in O(1) after a project edit; a query over the whole program still visits each `std` memo once.
 rust-analyzer paid 300 ms per edit before it had durability.
 
 There are no textual includes: each file, `.ni` included, parses once. Signatures are explicit and inference stays
@@ -436,7 +437,9 @@ per line, a 2.2 GB peak to about 1.7 GB.
       left every IR hash equal; one signature part and one body part in a single query cannot backdate apart, since
       salsa compares a whole result.
 
-Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query. The
+Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query: a
+body's operators and conversions are looked up in `file_operators(file)` of `std/core` and of the scopes declaring its
+operands' types, never in an index of the program. The
 scheduler asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the
 dependants of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off
 the edit path. The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads

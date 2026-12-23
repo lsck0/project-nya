@@ -1,9 +1,9 @@
-//! The program's operator and conversion declarations, R-044, R-269, indexed for the choice of an operator use.
+//! A file's operator and conversion declarations, R-044, R-269, indexed for the choice of an operator use.
 
 use std::hash::{Hash as _, Hasher as _};
 
 use super::{Db, SignatureKind, Type, View};
-use crate::database::{self as queries, Declaration, DeclarationKind, SourceFile, name_text};
+use crate::database::{self as queries, Declaration, DeclarationKind, NameEntry, SourceFile, name_text};
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// How a precedence group's chain of one operator folds, R-269: from the left by default, from the right, or not at
@@ -25,7 +25,7 @@ pub enum SymbolGroup {
     Grouped(Associativity),
 }
 
-/// An operator declaration of the program, `T.(_ + _)` or `T.(_)`, for the checker's overload choice: its symbol and
+/// An operator declaration of a file, `T.(_ + _)` or `T.(_)`, for the checker's overload choice: its symbol and
 /// parameter types as ranges of `Operators::text` and `Operators::types`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OperatorEntry {
@@ -37,7 +37,7 @@ pub struct OperatorEntry {
 }
 const _: () = assert!(size_of::<OperatorEntry>() == 28);
 
-/// Every operator declaration of the program or of one file, in file and source order, and two indexes: by key, a binary
+/// Every operator declaration of one file, in source order, and two indexes: by key, a binary
 /// operator's symbol and operand types, a conversion's target and source, so the checker finds an operator use's
 /// candidates by binary search, and by symbol, its group's associativity.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -47,14 +47,14 @@ pub struct Operators {
     text: String,
     /// The parameter types, one list after another.
     types: Vec<Type>,
-    /// Each entry's key hash and index, sorted, so the entries of one key come in file and source order.
+    /// Each entry's key hash and index, sorted, so the entries of one key come in source order.
     keys: Vec<(u64, u32)>,
     /// Each symbol once, a range of `text`, with its group, sorted by symbol.
     symbols: Vec<([u32; 2], SymbolGroup)>,
 }
 
-/// The operators of a key: the first in file and source order and how many there are.
-#[derive(Clone, Copy, Debug)]
+/// The operators of a key: the first found and how many there are.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct OperatorMatches {
     pub first: Option<OperatorEntry>,
     pub count: usize,
@@ -89,7 +89,7 @@ impl Operators {
         operand_types(entry.owner, self.parameters(entry))
     }
 
-    /// The operators of `symbol` over the types `operand_types` gives, in file and source order.
+    /// The operators of `symbol` over the types `operand_types` gives, in source order.
     fn of_key(&self, symbol: &str, operands: (Type, Type)) -> impl Iterator<Item = &OperatorEntry> {
         let key = operator_key(symbol, operands.0, operands.1);
         let start = self.keys.partition_point(|&(hash, _)| hash < key);
@@ -98,8 +98,8 @@ impl Operators {
             .filter(move |entry| self.symbol(entry) == symbol && self.key(entry) == operands)
     }
 
-    /// The operators and conversions no use tells from one declared with the symbol, the owner and the types given,
-    /// itself among them, R-186, in file and source order.
+    /// The operators and conversions of the file no use tells from one declared there with the symbol, the owner and
+    /// the types given, itself among them, R-186, in source order.
     pub fn alike(
         &self,
         symbol: &str,
@@ -113,15 +113,11 @@ impl Operators {
 
     /// The operators `symbol` over `left` and `right`, or with an empty symbol the conversions into `left` from
     /// `right`; a duplicate counts with the first, since its own error is the only one, R-186.
-    pub fn find(&self, db: Db<'_>, symbol: &str, left: Type, right: Type) -> OperatorMatches {
+    pub fn find(&self, symbol: &str, left: Type, right: Type) -> OperatorMatches {
         let mut matches = OperatorMatches { first: None, count: 0 };
         for entry in self.of_key(symbol, (left, right)) {
-            let file = entry.declaration.file(db);
             let mut alike = self.alike(symbol, entry.owner, self.parameters(entry), entry.result);
-            if alike
-                .find(|other| other.declaration.file(db) == file)
-                .is_some_and(|first| first.declaration != entry.declaration)
-            {
+            if alike.next().is_some_and(|first| first.declaration != entry.declaration) {
                 continue;
             }
             matches.count += 1;
@@ -186,49 +182,46 @@ fn literal_pairs(view: &View<'_>, literal: NodeIndex) -> Vec<(NodeIndex, NodeInd
         .collect()
 }
 
-/// Every operator declaration of the files, in file and source order, with each symbol's group.
-pub(crate) fn operators_build(db: Db<'_>, files: &[SourceFile]) -> Operators {
-    let groups = precedence_groups(db);
+/// Every operator declaration of a file, in source order, with each symbol's group.
+pub(crate) fn operators_build(db: Db<'_>, file: SourceFile) -> Operators {
     let mut operators = Operators::default();
     let mut symbol_groups: Vec<(String, SymbolGroup)> = Vec::new();
-    for &file in files {
-        let names = queries::scope_declarations(db, file);
-        for entry in &names.entries {
-            if entry.kind != DeclarationKind::Function || entry.name[0] != entry.name[1] {
-                continue;
-            }
-            let signature = queries::declaration_signature(db, entry.declaration);
-            let SignatureKind::Operator(operator) = &signature.kind else { continue };
-            let symbol = name_text(db, operator.operator);
-            let symbol_start = operators.text.len() as u32;
-            operators.text.push_str(symbol);
-            let parameters_start = operators.types.len() as u32;
-            operators.types.extend_from_slice(&operator.function.parameters);
-            operators.entries.push(OperatorEntry {
-                declaration: entry.declaration,
-                owner: operator.owner,
-                result: operator.function.result,
-                symbol: [symbol_start, operators.text.len() as u32],
-                parameters: [parameters_start, operators.types.len() as u32],
-            });
-            if symbol.is_empty() {
-                continue;
-            }
-            let associativity = operator
-                .group
-                .map(|group| name_text(db, group))
-                .and_then(|group| groups.iter().find(|(name, _)| name == group))
-                .map(|&(_, associativity)| associativity);
-            let group = associativity.map_or(SymbolGroup::Ungrouped, SymbolGroup::Grouped);
-            match symbol_groups.iter_mut().find(|(known, _)| known == symbol) {
-                // A further overload keeps the symbol's group, R-269, and a symbol in a second group is P1b's error.
-                Some((_, known)) => {
-                    if *known == SymbolGroup::Ungrouped {
-                        *known = group;
-                    }
+    let names = queries::scope_declarations(db, file);
+    // A function without a name is an operator, whose name is its pattern.
+    let unnamed = |entry: &&NameEntry| entry.kind == DeclarationKind::Function && entry.name[0] == entry.name[1];
+    let declared: Vec<&NameEntry> = names.entries.iter().filter(unnamed).collect();
+    let groups = if declared.is_empty() { Vec::new() } else { precedence_groups(db) };
+    for entry in declared {
+        let signature = queries::declaration_signature(db, entry.declaration);
+        let SignatureKind::Operator(operator) = &signature.kind else { continue };
+        let symbol = name_text(db, operator.operator);
+        let symbol_start = operators.text.len() as u32;
+        operators.text.push_str(symbol);
+        let parameters_start = operators.types.len() as u32;
+        operators.types.extend_from_slice(&operator.function.parameters);
+        operators.entries.push(OperatorEntry {
+            declaration: entry.declaration,
+            owner: operator.owner,
+            result: operator.function.result,
+            symbol: [symbol_start, operators.text.len() as u32],
+            parameters: [parameters_start, operators.types.len() as u32],
+        });
+        if symbol.is_empty() {
+            continue;
+        }
+        let associativity = operator
+            .group
+            .and_then(|group| groups.iter().find(|(name, _)| name == name_text(db, group)))
+            .map(|&(_, associativity)| associativity);
+        let group = associativity.map_or(SymbolGroup::Ungrouped, SymbolGroup::Grouped);
+        match symbol_groups.iter_mut().find(|(known, _)| known == symbol) {
+            // A further overload keeps the symbol's group, R-269, and a symbol in a second group is P1b's error.
+            Some((_, known)) => {
+                if *known == SymbolGroup::Ungrouped {
+                    *known = group;
                 }
-                None => symbol_groups.push((symbol.to_owned(), group)),
             }
+            None => symbol_groups.push((symbol.to_owned(), group)),
         }
     }
     let mut keys: Vec<(u64, u32)> = operators

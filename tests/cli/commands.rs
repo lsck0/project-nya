@@ -1341,15 +1341,15 @@ fn a_refused_link_of_files_the_linker_names_alike_exits_1() {
     assert_eq!((code, codes), (EXIT_PROGRAM, vec!["N0029"]), "{events:?}");
 }
 
-/// A command that stops before its end keeps what it counted in its summary, R-336: at a later file's phase not
-/// supported after the first file's error, and at a panic behind a check that found nothing.
+/// A command keeps what it counted in its summary, R-336: the first file's error beside a later file's phase not
+/// supported, which ends no run with an error, and nothing at a panic behind a check that found nothing.
 #[test]
 fn a_command_that_stops_keeps_its_counts() {
     let first = "scope a_first;\n\nconst last := scope \"z_last\";\n\nconst main := fn() {\n    zork();\n};\n";
     let last = "scope z_last;\n\nconst f := fn(flag: b1) {};\n";
     let hello = std::str::from_utf8(WRITE_SOURCE).expect("the source is UTF-8");
     for (words, files, expected, errors) in [
-        (&["check", "/project/a_first.nl"][..], &[("a_first", first), ("z_last", last)][..], EXIT_USAGE, 1),
+        (&["check", "/project/a_first.nl"][..], &[("a_first", first), ("z_last", last)][..], EXIT_PROGRAM, 1),
         (&["build", "/project/hello.nl", "-compiler_fault", "link"], &[("hello", hello)], EXIT_INTERNAL, 0),
     ] {
         let console = Arc::new(SimulatedConsole::new());

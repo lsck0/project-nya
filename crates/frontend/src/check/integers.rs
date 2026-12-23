@@ -2,8 +2,11 @@
 //! P1a is this file's.
 
 use super::names::Found;
-use super::{Associativity, BodyChecker, Expression, SignatureKind, SymbolGroup, Type, View, prelude_broken};
-use crate::database as queries;
+use super::{
+    Associativity, BodyChecker, Expression, OperatorMatches, SignatureKind, SymbolGroup, Type, View, name_lost,
+    prelude, prelude_broken,
+};
+use crate::database::{self as queries, SourceFile};
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
 use crate::query::Target;
@@ -296,14 +299,14 @@ impl BodyChecker<'_> {
         if target.is_error() || source.is_error() {
             return self.error_expression();
         }
-        let operators = queries::operators(self.db);
-        let mut found = operators.find(self.db, "", target, source);
+        let (mut found, lost) = self.operators_find("", target, source);
         if found.count == 0
+            && !lost
             && let Some(read) =
-                self.operand_reads(source).find(|&read| operators.find(self.db, "", target, read).count > 0)
+                self.operand_reads(source).find(|&read| self.operators_find("", target, read).0.count > 0)
         {
             self.body.converted[checked as usize] = read;
-            found = operators.find(self.db, "", target, read);
+            (found, _) = self.operators_find("", target, read);
         }
         let span = self.view.token_span(node);
         match (found.first, found.count) {
@@ -312,7 +315,7 @@ impl BodyChecker<'_> {
                 self.seen.uses(form, Target::Declaration(entry.declaration));
                 self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node))
             }
-            (None, _) if prelude_broken(self.db) => self.error_expression(),
+            (None, _) if lost => self.error_expression(),
             // `noreturn` is every type's, so the target alone chooses, R-282's; the conversions into a float are P3's.
             (None, _) if source.is_never(self.db) => harness::not_supported("P2"),
             (None, _)
@@ -369,12 +372,16 @@ impl BodyChecker<'_> {
         if operators.iter().any(|&operator| view.token_text(operator) != symbol) {
             harness::not_supported("P1b");
         }
-        let associativity = match queries::operators(self.db).group(symbol) {
-            _ if operators.len() == 1 => Associativity::Left,
-            SymbolGroup::Grouped(associativity) => associativity,
-            // The first operator already has no declaration, its one error whichever way the chain folds.
-            SymbolGroup::Undeclared => Associativity::Left,
-            SymbolGroup::Ungrouped => harness::not_supported("P1b"),
+        // `std/core` alone declares binary operators until P2, so its group is the symbol's.
+        let group = || prelude(self.db).map(|core| queries::file_operators(self.db, core).group(symbol));
+        let associativity = match operators.len() {
+            1 => Associativity::Left,
+            _ => match group().unwrap_or(SymbolGroup::Undeclared) {
+                SymbolGroup::Grouped(associativity) => associativity,
+                // The first operator already has no declaration, its one error whichever way the chain folds.
+                SymbolGroup::Undeclared => Associativity::Left,
+                SymbolGroup::Ungrouped => harness::not_supported("P1b"),
+            },
         };
         let folded = match associativity {
             Associativity::Left => {
@@ -445,6 +452,30 @@ impl BodyChecker<'_> {
         }
     }
 
+    /// The operators of a key in the files that may declare it, and whether a syntax error could have lost one there:
+    /// `std/core` for the scalars and the scope of each declared type, R-044, a pointer's its pointee's; a foreign
+    /// scope's operators are P2's, R-192, R-222.
+    fn operators_find(&self, symbol: &str, left: Type, right: Type) -> (OperatorMatches, bool) {
+        let declaring = |mut operand: Type| {
+            while let Some((pointee, _)) = operand.pointee(self.db) {
+                operand = pointee;
+            }
+            operand.as_named(self.db).map(|declaration| declaration.file(self.db))
+        };
+        let mut found = OperatorMatches::default();
+        let mut files: Vec<SourceFile> = Vec::with_capacity(3);
+        for file in [prelude(self.db), declaring(left), declaring(right)].into_iter().flatten() {
+            if files.contains(&file) {
+                continue;
+            }
+            files.push(file);
+            let matches = queries::file_operators(self.db, file).find(symbol, left, right);
+            found = OperatorMatches { first: found.first.or(matches.first), count: found.count + matches.count };
+        }
+        let lost = found.count == 0 && files.iter().any(|&file| name_lost(self.db, file, "_"));
+        (found, lost)
+    }
+
     /// `left op right` through the one operator declaration over the operands' types, a literal taking the other
     /// operand's type, R-261.
     pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
@@ -471,10 +502,9 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         let symbol = self.view.token_text(operator);
-        let operators = queries::operators(self.db);
-        let mut found = operators.find(self.db, symbol, left_type, right_type);
+        let (mut found, lost) = self.operators_find(symbol, left_type, right_type);
         let reads = match found.count {
-            0 => self.operands_read(symbol, left_type, right_type),
+            0 if !lost => self.operands_read(symbol, left_type, right_type),
             _ => Vec::new(),
         };
         // The choice among several is R-282's.
@@ -485,7 +515,7 @@ impl BodyChecker<'_> {
             self.body.converted[left as usize] = left_read;
             self.body.converted[right as usize] = right_read;
             (left_type, right_type) = (left_read, right_read);
-            found = operators.find(self.db, symbol, left_type, right_type);
+            (found, _) = self.operators_find(symbol, left_type, right_type);
         }
         let span = self.view.token_span(operator);
         match (found.first, found.count) {
@@ -493,7 +523,7 @@ impl BodyChecker<'_> {
                 self.seen.uses(span, Target::Declaration(entry.declaration));
                 self.operator_call(entry.declaration, vec![left, right], self.view.start(operator))
             }
-            (None, _) if prelude_broken(self.db) => self.error_expression(),
+            (None, _) if lost => self.error_expression(),
             // An operand of `noreturn` leaves the choice to the other, R-282's, and the floats' operators are P3's.
             (None, _) if left_type.is_never(self.db) || right_type.is_never(self.db) => harness::not_supported("P2"),
             (None, _)
@@ -543,9 +573,8 @@ impl BodyChecker<'_> {
     /// The types an operator takes two operands as once a pointer among them is read or passes as a reading one,
     /// R-283.
     fn operands_read(&self, symbol: &str, left: Type, right: Type) -> Vec<(Type, Type)> {
-        let operators = queries::operators(self.db);
         let mut pairs = self.operand_pairs(left, right);
-        pairs.retain(|&(left, right)| operators.find(self.db, symbol, left, right).count > 0);
+        pairs.retain(|&(left, right)| self.operators_find(symbol, left, right).0.count > 0);
         pairs
     }
 

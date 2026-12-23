@@ -287,7 +287,7 @@ impl BodyChecker<'_> {
     ) -> u32 {
         // The fix that writes the type, `T.name`, is R-102's at P3.
         let Some(written) = expected else {
-            self.arguments_alone(arguments.unwrap_or_default());
+            self.arguments_alone(arguments.unwrap_or_default(), false);
             return self.value_waits("P3");
         };
         let (name, span) = self.member_name(name_node);
@@ -324,7 +324,7 @@ impl BodyChecker<'_> {
                     };
                     self.error(Code::ArgumentsInvalid, message, span, "this variant");
                 }
-                self.arguments_alone(arguments.unwrap_or_default())
+                self.arguments_alone(arguments.unwrap_or_default(), false)
             }
         }
     }

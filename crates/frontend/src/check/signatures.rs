@@ -14,12 +14,12 @@ use super::{
     file_is_std, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, ScopeTarget, declaration_name, name_intern, name_text,
+    self as queries, Declaration, DeclarationKind, ScopeTarget, SyntaxFault, declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Primitive, Scalar};
 use crate::query::{Seen, Target};
-use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
+use crate::syntax::{NodeIndex, NodeKind};
 use harness::intern::NameId;
 
 /// How a function's calls run: its body, a C function, R-057, or a scalar intrinsic, R-247.
@@ -374,12 +374,14 @@ impl SignatureReader<'_> {
                 Type::ERROR
             }
             Found::Declarations(named) => {
-                let declaration = named.first();
-                self.seen.uses(span, Target::Declaration(declaration));
-                if declaration_kind(self.db, declaration) == Some(DeclarationKind::Type) {
-                    let written = Type::named(self.db, declaration);
+                let entry = named.first_entry();
+                self.seen.uses(span, Target::Declaration(entry.declaration));
+                if entry.kind == DeclarationKind::Type {
+                    let written = Type::named(self.db, entry.declaration);
                     self.seen.typed(|| whole, written);
                     written
+                } else if entry.faulty {
+                    Type::ERROR
                 } else {
                     self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
                     Type::ERROR
@@ -400,6 +402,7 @@ impl SignatureReader<'_> {
         let (name, span) = names[walk.steps.len() - 1];
         match walk.found.missing(self.db, "scope", name, span) {
             Some(error) => self.diagnostics.push(error),
+            None if walk.found.is_faulty() => return None,
             None if what == "constant" => harness::not_supported("P3"),
             None => {
                 // A scope literal is a constant until its phase, which its own signature names.
@@ -425,6 +428,11 @@ impl SignatureReader<'_> {
         let Some((entry, spans)) = entry.zip(binding_spans(self.db, &self.view, node, declaration)) else {
             return SignatureKind::Error;
         };
+        let import = self.view.slot(node, 2).filter(|&value| self.view.kind(value) == NodeKind::ScopeImport);
+        if let Some(error) = import.and_then(|import| import_path_error(&self.view, import)) {
+            self.diagnostics.push(error);
+            return SignatureKind::Error;
+        }
         let target = names.text_of(entry.target);
         let walk = target_walk(self.db, self.scope, target);
         self.alias_seen(node, &spans.path, &walk);
@@ -671,10 +679,27 @@ fn mark_items(view: &View<'_>, argument: NodeIndex) -> Option<Vec<(String, NodeI
 
 /// A string literal's decoded text, `None` when it is no string or does not decode.
 fn string_value(view: &View<'_>, node: NodeIndex) -> Option<String> {
-    if view.kind(node) != NodeKind::String {
+    (view.kind(node) == NodeKind::String).then(|| lang::string_text(view.token_bytes(node)).ok()).flatten()
+}
+
+/// The error of an import's path literal that does not decode, R-106, at the escape.
+fn import_path_error(view: &View<'_>, import: NodeIndex) -> Option<Diagnostic> {
+    let path = view.slot(import, 0).filter(|&path| view.kind(path) == NodeKind::String)?;
+    let problem = lang::string_text(view.token_bytes(path)).err()?;
+    let (at, message) = string_problem_text(&problem, view.token_span(path));
+    Some(Diagnostic::error(Code::LiteralInvalid, message.to_owned()).with_primary(at, "here"))
+}
+
+/// `import_path_error` of a whole declaration, read from syntax alone, so an import that waits for a later phase has it
+/// too.
+pub(crate) fn import_literal_error(db: Db<'_>, declaration: Declaration) -> Option<Diagnostic> {
+    if !matches!(declaration_kind(db, declaration), Some(DeclarationKind::Import | DeclarationKind::Alias)) {
         return None;
     }
-    lang::string_decode(view.token_bytes(node)).ok().and_then(|bytes| String::from_utf8(bytes).ok())
+    let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None)?;
+    let view = View::new(&syntax);
+    let import = view.slot(view.declaration()?, 2).filter(|&import| view.kind(import) == NodeKind::ScopeImport)?;
+    import_path_error(&view, import)
 }
 
 impl SignatureReader<'_> {
@@ -823,7 +848,7 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
     let file = declaration.file(db);
     let view = View::new(&syntax);
     let Some(node) = view.declaration() else { return Signature::error() };
-    if view.has_error_node(SyntaxTree::ROOT) {
+    if view.fault == SyntaxFault::Signature {
         return Signature::error();
     }
     let scope = Scope::of(db, declaration);
@@ -937,7 +962,13 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
             if reader.view.slot(import, 1).is_some() {
                 harness::not_supported("P5");
             }
-            SignatureKind::Import(reader.import_read(import))
+            match import_path_error(&reader.view, import) {
+                Some(error) => {
+                    reader.diagnostics.push(error);
+                    SignatureKind::Error
+                }
+                None => SignatureKind::Import(reader.import_read(import)),
+            }
         }
         (_, Some((value, _))) if let Some((negative, number)) = number_literal(&reader.view, value) => {
             let declared = declared_type.map(|node| reader.type_read(node));
@@ -1053,7 +1084,7 @@ impl SignatureReader<'_> {
                 self.seen.uses(span, Target::Declaration(named));
                 kind
             }
-            None if found == (Found::Nothing { silent: true }) => SignatureKind::Error,
+            _ if found.is_faulty() || found == (Found::Nothing { silent: true }) => SignatureKind::Error,
             None if matches!(found, Found::Scalar(_)) => harness::not_supported("P1b"),
             _ => {
                 self.error(Code::KindWrong, format!("`{owner}` is no type"), span, "a type goes here");

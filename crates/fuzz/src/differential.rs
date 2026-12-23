@@ -14,6 +14,7 @@ use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_r
 #[cfg(feature = "backend")]
 use frontend::loader::{self, Layout};
 #[cfg(feature = "backend")]
+use harness::NotSupported;
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, ProcessCommand};
 
@@ -72,17 +73,20 @@ fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Objec
     let current = platform.environment.current_directory();
     let current = current.map_err(|error| format!("the current directory cannot be read: {error}"))?;
     let executor = SimulatedExecutor::new(platform.seed);
-    let (project, root) = loader::project_root(source_path, &current);
+    let (project, root) = loader::project_root(platform.files.as_ref(), source_path, &current);
     let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
     let mut loaded = loader::load(platform, &executor, layout, &root);
     loaded.database.code_hasher_install(function_hash);
     let mut errors = String::new();
+    let mut unsupported: Option<NotSupported> = None;
     for &file in loaded.database.files() {
         let path = loaded.database.path(file).to_string_lossy();
         let source = loaded.database.text(file).bytes();
         let lines = LineIndex::new(source);
         let views = [SourceView { path: &path, source, lines: &lines }];
-        for diagnostic in loaded.checked_diagnostics(file) {
+        let (diagnostics, form) = loaded.file_check(file);
+        unsupported = unsupported.or(form);
+        for diagnostic in diagnostics {
             if diagnostic.severity == Severity::Error {
                 errors.push_str(&diagnostic_render(&diagnostic, &views, Format::Short, false));
             }
@@ -91,7 +95,7 @@ fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Objec
     if !errors.is_empty() {
         return Err(errors);
     }
-    if let Some(phase) = loaded.database.phase_awaited() {
+    if let Some(phase) = unsupported.map(|form| form.0).or_else(|| loaded.database.phase_awaited()) {
         return Err(format!("{} is not supported yet: {phase}", root.display()));
     }
     let modules = program_lower(&loaded, &root);

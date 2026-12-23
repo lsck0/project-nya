@@ -86,14 +86,14 @@ singleton `Program`, `file_parse`, `file_summary`, `file_diagnostics`, `declarat
 declaration's name is a `NameId` of the database's interner.
 
 Week 4's checker and first executable landed on 2026-12-23 from `wip/chain-check`: `check.rs` and `lang.rs`, the
-`[stage.check]` row, with `prelude`, `language_items`, `scope_declarations`, `declaration_signature`, `operators`,
-`body_check` and `function_code` in `database.rs`; the loader adding the prelude, `std/core.nl`; `lower.rs` from checked
-bodies to nya IR, an aggregate result through codegen's hidden result address; `nya check` lowering every function of a
-program that checks and dumping `check` and `codegen`; `nya build` and `nya run` with `examples/hello`; the
-`language_item` and `check` fuzz targets with their wrappers; `FileSystem::rename` for the link; `tests/examples.rs`
-over the new CLI. The checker's codes follow master's `N0007`: `N0008` to `N0020`, `N0021` for a root without `main`,
-`N0022` for a second operator of a `.none` group. The week's command, `cargo run --package nya --bin nya -- run
-examples/hello/main.nl`, prints `hello, world`.
+`[stage.check]` row, with `prelude`, `language_items`, `scope_declarations`, `names_lost`, `declaration_signature`,
+`file_operators`, `body_check` and `function_code` in `database.rs`; the loader adding the prelude, `std/core.nl`;
+`lower.rs` from checked bodies to nya IR, an aggregate result through codegen's hidden result address; `nya check`
+lowering every function of a program that checks and dumping `check` and `codegen`; `nya build` and `nya run` with
+`examples/hello`; the `language_item` and `check` fuzz targets with their wrappers; `FileSystem::rename` for the link;
+`tests/examples.rs` over the new CLI. The checker's codes follow master's `N0007`: `N0008` to `N0020`, `N0021` for a
+root without `main`, `N0022` for a second operator of a `.none` group. The week's command, `cargo run --package nya
+--bin nya -- run examples/hello/main.nl`, prints `hello, world`.
 
 P1a's shared ground for the checker track landed ahead on 2026-12-23: types as ids of a lock-free pool with pointers and
 function types, `layout.rs`, the rows of a checked body for every P1a core form with places, blocks, targets and trap
@@ -446,14 +446,13 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   per-file `FileId(0)`, the declaration key, the LRU of one tree per thread enforced per batch of jobs, the root's path
   from the project root, the name a `NameId` of one interner per database, the fuzz target `incremental_edit`;
   PROJECT_SPEC, Decisions.
-- 2026-12-22, week 4's checker, lowering and first executable: the prelude loaded beside the root when it exists, a
-  broken file left unchecked, codes `N0008` to `N0020`, later phases'
-  forms reported as not supported, `FunctionInput` and the installed hasher of `function_code`, `nya check` lowering
-  every function of a program that checks, an aggregate result through codegen's hidden result address, the `out/`
-  paths of `nya build` and `nya run`, the link to a path of its own renamed onto the executable through the new
-  `FileSystem::rename`, the lock over the link alone, `N0021` for a root without `main`, an untyped integer constant
-  taking its place's type as a literal does, a chain folded as its `precedence` group associates and `N0022` for a
-  second operator of a `.none` group; PROJECT_SPEC, Decisions.
+- 2026-12-22, week 4's checker, lowering and first executable: the prelude loaded beside the root when it exists, codes
+  `N0008` to `N0020`, later phases' forms reported as not supported, `FunctionInput` and the installed hasher of
+  `function_code`, `nya check` lowering every function of a program that checks, an aggregate result through codegen's
+  hidden result address, the `out/` paths of `nya build` and `nya run`, the link to a path of its own renamed onto the
+  executable through the new `FileSystem::rename`, the lock over the link alone, `N0021` for a root without `main`, an
+  untyped integer constant taking its place's type as a literal does, a chain folded as its `precedence` group
+  associates and `N0022` for a second operator of a `.none` group; PROJECT_SPEC, Decisions.
 - 2026-12-23, `nya format` as a command: which files its paths reach, the replacing write, a difference under `+check`
   as a `difference` event with no code, the exit codes and the counts; R-336, PROJECT_SPEC, Decisions.
 - 2026-12-23, a function's largest stack, 2^31 - 1 bytes and `N0026`; R-330, PROJECT_SPEC, Decisions.
@@ -489,6 +488,10 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   several lines, a help past the edits, secondary spans of cached results named by declaration or file, and the `render`
   fuzz target; underlines measured in terminal cells by the new dependency `unicode-width`, and a span over several
   lines marked on its first and its last; COMPILER_SPEC, Observability and accessibility, PROJECT_SPEC, Decisions.
+- 2026-12-23, syntax errors, durability and operators in the checker: a syntax error skips the body or declaration it
+  stands in and silences only the names its statement could have declared, overloads among them, a later phase's form
+  refused only once no file has an error, paths and the file set at `HIGH` durability, operators looked up per file,
+  an import's path decoded and its error at the literal; PROJECT_SPEC, Decisions.
 
 ## Questions
 
