@@ -4264,30 +4264,31 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
       a trace that later errors overwrote before it printed says how many sites it lost. The stack walk is the
       toolchain's: a trap prints the stack of the failing thread, every frame with its function, file, line and column,
       an inlined frame marked as inlined, an expansion's code at the lines of R-273, and a C frame symbolized from the
-      platform's debug info; a release build keeps the line tables for this, R-134, and moves only the locals of R-162
-      to its separate debug file, R-208. A job or thread continues its trace with the stack that submitted or started
-      it, recorded at submission, so a trap on a worker shows who queued the work. Error traces, stack traces, compile
-      time call stacks, failed tests and failed `requires` entries print one frame a line, `path:line:column function`,
-      innermost first, which editors and the terminal open as links. `result.context(f"...")` writes a note into the
-      ring and keeps the error type, or, on an error that carries no trace handle, a `const`-bound union, R-213,
-      converts it to `error.Error` there, the wrap site that starts its trace, and returns `Result(T, error.Error)`, so
-      no wrapper union exists, and `error.Located` renders a span as compiler diagnostics do, graphical on a colour
-      terminal and plain otherwise. A `main` returning an error prints its chain with its notes to standard error, never
-      a debug dump: the default handler flushes standard output, then writes to standard error, after any log lines
-      there, R-265, first the chain's head, `error: <variant name> at path:line:column`, the site where the error was
-      created, the innermost frame outside `std` as a trap's site is, R-121, so `.error(.missing)` names its `.` and a
-      `std` call its callee, then one `note: <text>` line per `result.context` note, innermost last, then the frames,
-      one per `!` the error passed, in the frame form above; only the head line is fixed. It exits with the error's
-      `exit_code`, R-253: 64 usage, 65 data, 66 no input, 74 I/O, 78 config, else 1. `exit_code` is a constant `u8`
-      attached to a variant's payload type and read from the failing variant's payload, 1 where it has no payload or the
-      payload attaches none, so `usage: cli.Usage` exits 64, and 70 or 101 is a compile error at the attachment, since a
-      trap in the crash handler and a trap exit with them, R-121. `main` is `fn()`, `fn() -> noreturn`, `fn() ->
-      Result(void, E)` or `fn() -> Result(process.Exit, E)`; a return exits 0, the `Exit` value or the error's
-      `exit_code`, and any other `main` type, outside `build.nl`, R-008, is a compile error at `main`. `std/process`
-      declares `pub const Exit := pub distinct u8;`, so `main` returns `process.Exit.(1)`, a chosen code leaving through
-      the normal return and its defers; a bare `u8` is not a `main` result. Outside `release` the trace prints with it;
-      a `release` build prints one hint line naming the innermost site, `path:line:column`, and prints the whole trace
-      only with `NYA_TRACE=1`. That the ring needs nothing more is the acceptance test of R-036 and R-063.
+      platform's debug info; a release build keeps the line tables and frame pointers for this, R-134, and moves only
+      the locals of R-162 to its separate debug file, R-208. A job or thread continues its trace with the stack that
+      submitted or started it, recorded at submission, so a trap on a worker shows who queued the work. Error traces,
+      stack traces, compile time call stacks, failed tests and failed `requires` entries print one frame a line,
+      `path:line:column function`, innermost first, which editors and the terminal open as links.
+      `result.context(f"...")` writes a note into the ring and keeps the error type, or, on an error that carries no
+      trace handle, a `const`-bound union, R-213, converts it to `error.Error` there, the wrap site that starts its
+      trace, and returns `Result(T, error.Error)`, so no wrapper union exists, and `error.Located` renders a span as
+      compiler diagnostics do, graphical on a colour terminal and plain otherwise. A `main` returning an error prints
+      its chain with its notes to standard error, never a debug dump: the default handler flushes standard output, then
+      writes to standard error, after any log lines there, R-265, first the chain's head, `error: <variant name> at
+      path:line:column`, the site where the error was created, the innermost frame outside `std` as a trap's site is,
+      R-121, so `.error(.missing)` names its `.` and a `std` call its callee, then one `note: <text>` line per
+      `result.context` note, innermost last, then the frames, one per `!` the error passed, in the frame form above;
+      only the head line is fixed. It exits with the error's `exit_code`, R-253: 64 usage, 65 data, 66 no input, 74 I/O,
+      78 config, else 1. `exit_code` is a constant `u8` attached to a variant's payload type and read from the failing
+      variant's payload, 1 where it has no payload or the payload attaches none, so `usage: cli.Usage` exits 64, and 70
+      or 101 is a compile error at the attachment, since a trap in the crash handler and a trap exit with them, R-121.
+      `main` is `fn()`, `fn() -> noreturn`, `fn() -> Result(void, E)` or `fn() -> Result(process.Exit, E)`; a return
+      exits 0, the `Exit` value or the error's `exit_code`, and any other `main` type, outside `build.nl`, R-008, is a
+      compile error at `main`. `std/process` declares `pub const Exit := pub distinct u8;`, so `main` returns
+      `process.Exit.(1)`, a chosen code leaving through the normal return and its defers; a bare `u8` is not a `main`
+      result. Outside `release` the trace prints with it; a `release` build prints one hint line naming the innermost
+      site, `path:line:column`, and prints the whole trace only with `NYA_TRACE=1`. That the ring needs nothing more is
+      the acceptance test of R-036 and R-063.
 - [ ] **R-163** `nya debug` serves the Debug Adapter Protocol through the hot reload agent, R-018, on every target
       that patches, through QEMU's gdb stub on `none` and through the browser's debugging protocol on `wasm64-web`,
       R-287. Through the agent a breakpoint is the function rebuilt with a stop at that line and patched in, and on
@@ -5166,7 +5167,7 @@ R-197; only what the compiler adds around it changes.
 | :--------- | :----------------------- | :---- | :------------------------------------------------------------------ |
 | `debug`    | LLVM `-O0`, per file     | yes   | measuring, hot reload, AddressSanitizer                             |
 | `dev`      | LLVM `-O1`, per file     | yes   | measuring, hot reload                                               |
-| `release`  | LLVM `-O2`, ThinLTO      | no    | names and line tables for stack traces                              |
+| `release`  | LLVM `-O2`, ThinLTO      | no    | names, line tables and frame pointers for stack traces              |
 | `bench`    | LLVM `-O2`, ThinLTO      | no    | as `release`                                                        |
 | `profile`  | LLVM `-O2`, ThinLTO      | yes   | measuring                                                           |
 | `test`     | LLVM `-O1`               | yes   | measuring, race detector, AddressSanitizer                          |
@@ -5202,14 +5203,14 @@ const distance_total := fn(positions: Slice(*f32x2)) -> f32 {
       `profile` writes its Perfetto trace and flame graph as `out/profile/<executable>.perfetto-trace` and
       `out/profile/<executable>.svg`, R-259. A command given no `-mode` builds in `debug` for `build`, `run`, `watch`
       and `debug`, the lazy ORC path of R-002 and R-014 under `nya run`, and in its own mode for `test`, `fuzz` and
-      `bench`. `fuzz` adds edge counters and comparison operands, `coverage` line counters. Function names and line
-      tables stay in release builds for the stack traces of R-242. Each mode fixes its backend and optimization, R-069.
-      Every mode's CPU code is LLVM, and shaders are SPIR-V in every mode, R-090. `debug` is `-O0` with fast instruction
-      selection and `dev` `-O1`, both one module per file ahead of time and one per function through ORC under `nya
-      run`, R-069. `release` is `-O2` with ThinLTO, `bench` the same, and `profile` the same with spans. `test` and
-      `fuzz` are `-O1`, `fuzz` with its counters, and `coverage` `-O0` with line counters, all three over codegen units
-      with no ThinLTO. The measuring builds of R-259, which hand every allocation its call site, are `debug`, `dev`,
-      `test` and `profile`.
+      `bench`. `fuzz` adds edge counters and comparison operands, `coverage` line counters. Function names, line tables
+      and frame pointers stay in release builds for the stack traces of R-242. Each mode fixes its backend and
+      optimization, R-069. Every mode's CPU code is LLVM, and shaders are SPIR-V in every mode, R-090. `debug` is `-O0`
+      with fast instruction selection and `dev` `-O1`, both one module per file ahead of time and one per function
+      through ORC under `nya run`, R-069. `release` is `-O2` with ThinLTO, `bench` the same, and `profile` the same with
+      spans. `test` and `fuzz` are `-O1`, `fuzz` with its counters, and `coverage` `-O0` with line counters, all three
+      over codegen units with no ThinLTO. The measuring builds of R-259, which hand every allocation its call site, are
+      `debug`, `dev`, `test` and `profile`.
 
 ### Targets and linking
 
@@ -5284,8 +5285,9 @@ const cycles_read := fn() -> u64 {
       with nothing installed, as far as it needs no C library on the last two. The C libraries of R-403 come prebuilt,
       so no program names their sources. A single-file program has no C sources, so its `@c_import`s are limited to
       what the platform layer links and to the shipped libraries, R-403. The embedded clang compiles every C source with
-      `-ffp-contract=off` and never `-ffast-math`, so C floats follow R-042 as nya's do, and the C libraries,
-      compiler-rt's builtins among them, R-305, record their upstream version and licence, R-302.
+      `-ffp-contract=off` and never `-ffast-math`, so C floats follow R-042 as nya's do, and with
+      `-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`, so a stack trace walks through C, R-242, and the C
+      libraries, compiler-rt's builtins among them, R-305, record their upstream version and licence, R-302.
 - [ ] **R-285** `-target wasm64-web` builds a WebAssembly module with 64-bit memory, so a pointer, a `.count` and an
       index stay `u64` as R-012 says, linked by lld's wasm linker. The browser is its platform: the module imports
       JavaScript functions, which `std/os/web` reaches, and `nya` writes the HTML page and the JavaScript glue beside
@@ -5371,7 +5373,8 @@ const cycles_read := fn() -> u64 {
       beside its reason, the archives and system libraries it links after it, in order, and each option that differs
       from upstream's default with its reason. One build, `cargo xtask archives`, compiles every archive from these
       lists with the clang `nya` links, on any host, with no `cmake`, `configure` or `make`: what those would generate
-      is generated once and checked in beside the lists. Options favour the general user: a feature is off only where it
+      is generated once and checked in beside the lists. Every archive is compiled with the frame pointer flags of
+      R-013, so a stack trace walks through it, R-242. Options favour the general user: a feature is off only where it
       needs a library that is not shipped, its licence is copyleft, or it would break the target's baseline CPU or
       import what R-011 does not allow. `nya` writes the licence texts of what an executable links to
       `out/bin/<name>.licenses.txt`, since most of these licences ask for their notice beside a binary. The archives are

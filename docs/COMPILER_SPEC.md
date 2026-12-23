@@ -1106,23 +1106,23 @@ build, lists.
       over those modules. The interpreter and every mode lower the same layouts, calls and traps, and the differential
       tests under Fuzzing, in Compiler architecture, hold them to the same output. `benches/runtime_release` measures
       the release result against the same programs written in C and built with `clang -O2`, and reports the ratio per
-      program, with no fixed budget. `nya` pins one exact LLVM point release, LLVM 23.1.7, through `inkwell` 0.11.0 with
-      its `llvm23-1` features, Dependencies, over `llvm-sys` 231.0.6, and upgrades it at most once a year on a dated
-      decision, never to follow LLVM's cadence. LLVM, clang and lld are built once per host triple in a separate pinned
-      job, cached by version and patch hash, with only the LLVM targets R-012 needs, X86, AArch64, RISCV and
-      WebAssembly, and `nya` links that archive, so nobody rebuilds LLVM to build `nya`; the `nya` binary's size has a
-      budget in `benches/budgets.toml`, first 200 MB, set from the first build. `crates/backend` calls LLVM and clang
-      only through the safe facade of `crates/nya_native`, whose header is the one file an upgrade edits, which wraps
-      `inkwell`'s `unsafe` calls, `llvm_sys::orc2` for the LLJIT, and C++ shims for what neither offers: ORC's
-      out-of-process executor control, the `SimpleRemoteEPC` session, `MemoryAccess` writes and calls into the executor,
-      and `lldMain`; inkwell's DIBuilder and `llvm_sys::orc2`'s objects, resource trackers, lookups and absolute symbols
-      cover the rest. LLVM stays the only CPU backend through v1, and SPIR-V is the shader backend, R-090; if the debug
-      gate of R-014 is missed, `debug` moves to TPDE over the same LLVM IR, R-294. ORC runs with one `TargetMachine` per
-      worker thread, the small PIC code model, so FastISel never falls back for the code model, and a reserved address
-      range for JIT code and the call table; LLJIT is built with no compile threads of its own, so every thread the
-      compiler runs is the `Executor`'s. ThinLTO on ELF and COFF goes through `fatlto-pre-link<O2;thinlto;emit-summary>`
-      and lld's `--fat-lto-objects`, C API only; `wasm64` release links its units without ThinLTO until a measured need,
-      since the embedded-bitcode pass refuses wasm.
+      program, with no fixed budget, and beside it what frame pointers cost the C twin. `nya` pins one exact LLVM point
+      release, LLVM 23.1.7, through `inkwell` 0.11.0 with its `llvm23-1` features, Dependencies, over `llvm-sys`
+      231.0.6, and upgrades it at most once a year on a dated decision, never to follow LLVM's cadence. LLVM, clang and
+      lld are built once per host triple in a separate pinned job, cached by version and patch hash, with only the LLVM
+      targets R-012 needs, X86, AArch64, RISCV and WebAssembly, and `nya` links that archive, so nobody rebuilds LLVM to
+      build `nya`; the `nya` binary's size has a budget in `benches/budgets.toml`, first 200 MB, set from the first
+      build. `crates/backend` calls LLVM and clang only through the safe facade of `crates/nya_native`, whose header is
+      the one file an upgrade edits, which wraps `inkwell`'s `unsafe` calls, `llvm_sys::orc2` for the LLJIT, and C++
+      shims for what neither offers: ORC's out-of-process executor control, the `SimpleRemoteEPC` session,
+      `MemoryAccess` writes and calls into the executor, and `lldMain`; inkwell's DIBuilder and `llvm_sys::orc2`'s
+      objects, resource trackers, lookups and absolute symbols cover the rest. LLVM stays the only CPU backend through
+      v1, and SPIR-V is the shader backend, R-090; if the debug gate of R-014 is missed, `debug` moves to TPDE over the
+      same LLVM IR, R-294. ORC runs with one `TargetMachine` per worker thread, the small PIC code model, so FastISel
+      never falls back for the code model, and a reserved address range for JIT code and the call table; LLJIT is built
+      with no compile threads of its own, so every thread the compiler runs is the `Executor`'s. ThinLTO on ELF and COFF
+      goes through `fatlto-pre-link<O2;thinlto;emit-summary>` and lld's `--fat-lto-objects`, C API only; `wasm64`
+      release links its units without ThinLTO until a measured need, since the embedded-bitcode pass refuses wasm.
 
 LLVM is linked statically into the shipped binary, `inkwell`'s `llvm23-1-force-static` over the pinned archive;
 development against a shared LLVM uses `llvm23-1-prefer-dynamic`. The archive's 709 static constructors run at every
@@ -1177,6 +1177,15 @@ Parallel codegen units joined by ThinLTO are decided, R-069, as rustc's codegen 
 partitioner, and the gain is release builds that scale with cores. `release` exists from P3 as `-O2` over the per-file
 modules, with no ThinLTO, so P3's and P9's gates measure an optimized build; P10 adds the units and ThinLTO, Plan.
 
+Every mode keeps frame pointers, `release` too: each nya function carries LLVM's `"frame-pointer"="all"`, leaf functions
+among them, which states no fact LLVM could exploit, R-348, and the C sources of a program, R-013, and the shipped
+archives, R-404, are compiled with `-fno-omit-frame-pointer` and `-mno-omit-leaf-frame-pointer`, without which clang
+drops a leaf's frame on `aarch64`. So the stack walk of R-242, and the one `nya crash` makes over the stacks of a
+capture, R-208, follow one chain of frames in every build, through C too, with no unwind table. On `windows` the walk
+reads the unwind tables, which the platform requires, and on `wasm64-web` the report holds the engine's stack, R-208.
+The cost is a register and a few instructions per call, and it is measured: from P3 on `benches/runtime_release` builds
+each program's C twin a second time with both flags and reports the ratio of the two twins beside nya's own.
+
 - [ ] **R-294** The LLVM lowering emits only what fast instruction selection handles: register-sized scalars and
       pointers as values, aggregates through memory, booleans as `i8` in memory and `i1` only in branches, and no
       intrinsic outside a list FastISel supports. `debug` and the ORC path select FastISel and never GlobalISel, on
@@ -1227,17 +1236,18 @@ on a nya function, and the P10 differential compares `-O2` with the metadata aga
 
 - [ ] **R-348** The backend adds no illegal behaviour of its own. It emits only the LLVM attributes and metadata whose
       violation is already on the language's closed list of illegal behaviour, R-325: `nonnull` on `*T`, R-254,
-      alignment, and R-087's scoped alias metadata. It emits no `noundef` and no `range` on a load, a load of a `b8`,
-      enum or tag from C, `meta.cast` or disk included, no `!nonnull` on a load from C memory, and no `nsw`, `nuw`,
-      `exact` or `inbounds` unless a nya check of that fact precedes it in the same block, so `-O2` has no poison to
-      exploit that `-O0` hides. A check `checks = .off` removes, R-121, is gone, never an assumption: no `llvm.assume`
-      and no `unreachable` on its failure path. A backend test scans every module the backend hands to LLVM's pass
-      manager, at every optimization level, before any pass runs, for each of these, `inbounds` and `nuw` on GEPs
-      included, as it scans for `noalias`, skipping intrinsic declarations, since `llvm.memcpy` carries `noalias` by
-      LLVM's contract; flags LLVM's passes derive are out of scope, as `default<O2>` soundly infers `inbounds`, `nuw`
-      and `noundef`. A nya `copy` never overlaps except the exact self-copy LangRef allows. It passes from P6. The
-      facade never calls inkwell's `build_struct_gep` or `build_in_bounds_gep`, which emit `getelementptr inbounds nuw`;
-      it lowers field addresses with `build_gep` and constant indices.
+      alignment, and R-087's scoped alias metadata; `"frame-pointer"`, Backends, linking and targets, states no fact and
+      is none of them. It emits no `noundef` and no `range` on a load, a load of a `b8`, enum or tag from C, `meta.cast`
+      or disk included, no `!nonnull` on a load from C memory, and no `nsw`, `nuw`, `exact` or `inbounds` unless a nya
+      check of that fact precedes it in the same block, so `-O2` has no poison to exploit that `-O0` hides. A check
+      `checks = .off` removes, R-121, is gone, never an assumption: no `llvm.assume` and no `unreachable` on its failure
+      path. A backend test scans every module the backend hands to LLVM's pass manager, at every optimization level,
+      before any pass runs, for each of these, `inbounds` and `nuw` on GEPs included, as it scans for `noalias`,
+      skipping intrinsic declarations, since `llvm.memcpy` carries `noalias` by LLVM's contract; flags LLVM's passes
+      derive are out of scope, as `default<O2>` soundly infers `inbounds`, `nuw` and `noundef`. A nya `copy` never
+      overlaps except the exact self-copy LangRef allows. It passes from P6. The facade never calls inkwell's
+      `build_struct_gep` or `build_in_bounds_gep`, which emit `getelementptr inbounds nuw`; it lowers field addresses
+      with `build_gep` and constant indices.
 
 A `tail` call, and a self call R-390 makes one without the word, lowers to an LLVM `musttail` call followed by `ret`;
 `body_check` records which self calls qualify, so the decision is the function's own and needs no call graph. Every
@@ -1416,7 +1426,7 @@ parameters is the context, R-200, so what survives a reload is exactly what the 
    address inside a caller's old code, the revision is not applied and `main` reruns with the context kept, R-029,
    the event naming the caller.
 6. Old code is freed once a frame-pointer walk of every thread at a later safe point finds no return address inside it,
-   R-019. Debug and dev builds keep frame pointers for this.
+   R-019. Every build keeps frame pointers, Backends, linking and targets.
 7. A changed layout used by live data reruns `main` with the context kept, carrying `context.state` over field by field,
    R-029: a field is carried only when its type's layout fingerprint, and that of every type it reaches by pointer,
    slice or `std` container, is unchanged; otherwise its `migrate` hook rebuilds it or the reload fails. Changed
