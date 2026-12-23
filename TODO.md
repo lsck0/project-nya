@@ -483,6 +483,10 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   microsecond precision, `rebuild_ms` on `pending`, `caller`, and `threads` on `held` by index in start order, a held
   event written once the patch waited 1000 ms; R-336, COMPILER_SPEC, Hot reload (compiler side), PROJECT_SPEC,
   Decisions.
+  - ORC, at P4, and lld, at P8, bring their shims into `crates/nya_native`, whose budget of 3,500 lines was meant to
+    hold them, the `SimpleRemoteEPC` session and the `MemoryAccess` calls too. The crate is within 50 lines of it
+    without any of them, the two clang facades being about 1,800 lines, so before either lands the designer raises the
+    budget or gives the clang facades a row of their own in `benches/budgets.toml`.
 - 2026-12-22, the parser's edges (recovery to the line's end; a nesting level per operand that holds others and per
   suffix; `N0003` to `N0005`; touching form operands, empty list items and a `requires` after a `limit` as `N0003`;
   R-238's `///` rule as `N0006`, the stem rule left to `std/check` at P5; R-257's list as written with the file's ends

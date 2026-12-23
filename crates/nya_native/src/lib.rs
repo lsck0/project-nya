@@ -222,58 +222,54 @@ mod llvm {
         Xor,
     }
 
-    /// The arithmetic `llvm.*.with.overflow` intrinsics check, each on FastISel's list, R-294.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum OverflowOperation {
-        AddUnsigned,
-        AddSigned,
-        SubtractUnsigned,
-        SubtractSigned,
-        MultiplyUnsigned,
-        MultiplySigned,
+    /// An enum of the facade with LLVM's own value beside each variant, which its `llvm` gives.
+    macro_rules! llvm_values {
+        (
+            $(#[$enum_doc:meta])*
+            pub enum $name:ident => $llvm_type:ty {
+                $($(#[$variant_doc:meta])* $variant:ident => $llvm_value:expr,)*
+            }
+        ) => {
+            $(#[$enum_doc])*
+            #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+            pub enum $name {
+                $($(#[$variant_doc])* $variant,)*
+            }
+
+            impl $name {
+                fn llvm(self) -> $llvm_type {
+                    match self {
+                        $(Self::$variant => $llvm_value,)*
+                    }
+                }
+            }
+        };
     }
 
-    impl OverflowOperation {
-        fn intrinsic_name(self) -> &'static str {
-            match self {
-                Self::AddUnsigned => "llvm.uadd.with.overflow",
-                Self::AddSigned => "llvm.sadd.with.overflow",
-                Self::SubtractUnsigned => "llvm.usub.with.overflow",
-                Self::SubtractSigned => "llvm.ssub.with.overflow",
-                Self::MultiplyUnsigned => "llvm.umul.with.overflow",
-                Self::MultiplySigned => "llvm.smul.with.overflow",
-            }
+    llvm_values! {
+        /// The arithmetic `llvm.*.with.overflow` intrinsics check, each on FastISel's list, R-294.
+        pub enum OverflowOperation => &'static str {
+            AddUnsigned => "llvm.uadd.with.overflow",
+            AddSigned => "llvm.sadd.with.overflow",
+            SubtractUnsigned => "llvm.usub.with.overflow",
+            SubtractSigned => "llvm.ssub.with.overflow",
+            MultiplyUnsigned => "llvm.umul.with.overflow",
+            MultiplySigned => "llvm.smul.with.overflow",
         }
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Predicate {
-        Equal,
-        NotEqual,
-        LessUnsigned,
-        LessOrEqualUnsigned,
-        GreaterUnsigned,
-        GreaterOrEqualUnsigned,
-        LessSigned,
-        LessOrEqualSigned,
-        GreaterSigned,
-        GreaterOrEqualSigned,
-    }
-
-    impl Predicate {
-        fn llvm(self) -> IntPredicate {
-            match self {
-                Self::Equal => IntPredicate::EQ,
-                Self::NotEqual => IntPredicate::NE,
-                Self::LessUnsigned => IntPredicate::ULT,
-                Self::LessOrEqualUnsigned => IntPredicate::ULE,
-                Self::GreaterUnsigned => IntPredicate::UGT,
-                Self::GreaterOrEqualUnsigned => IntPredicate::UGE,
-                Self::LessSigned => IntPredicate::SLT,
-                Self::LessOrEqualSigned => IntPredicate::SLE,
-                Self::GreaterSigned => IntPredicate::SGT,
-                Self::GreaterOrEqualSigned => IntPredicate::SGE,
-            }
+    llvm_values! {
+        pub enum Predicate => IntPredicate {
+            Equal => IntPredicate::EQ,
+            NotEqual => IntPredicate::NE,
+            LessUnsigned => IntPredicate::ULT,
+            LessOrEqualUnsigned => IntPredicate::ULE,
+            GreaterUnsigned => IntPredicate::UGT,
+            GreaterOrEqualUnsigned => IntPredicate::UGE,
+            LessSigned => IntPredicate::SLT,
+            LessOrEqualSigned => IntPredicate::SLE,
+            GreaterSigned => IntPredicate::SGT,
+            GreaterOrEqualSigned => IntPredicate::SGE,
         }
     }
 
@@ -286,76 +282,40 @@ mod llvm {
         Divide,
     }
 
-    /// A float compare, false when either side is NaN but for `NotEqual`, which is then true.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum FloatCompare {
-        Equal,
-        NotEqual,
-        /// Different and neither NaN.
-        OrderedNotEqual,
-        Less,
-        LessOrEqual,
-        Greater,
-        GreaterOrEqual,
-    }
-
-    impl FloatCompare {
-        fn llvm(self) -> FloatPredicate {
-            match self {
-                Self::Equal => FloatPredicate::OEQ,
-                Self::NotEqual => FloatPredicate::UNE,
-                Self::OrderedNotEqual => FloatPredicate::ONE,
-                Self::Less => FloatPredicate::OLT,
-                Self::LessOrEqual => FloatPredicate::OLE,
-                Self::Greater => FloatPredicate::OGT,
-                Self::GreaterOrEqual => FloatPredicate::OGE,
-            }
+    llvm_values! {
+        /// A float compare, false when either side is NaN but for `NotEqual`, which is then true.
+        pub enum FloatCompare => FloatPredicate {
+            Equal => FloatPredicate::OEQ,
+            NotEqual => FloatPredicate::UNE,
+            /// Different and neither NaN.
+            OrderedNotEqual => FloatPredicate::ONE,
+            Less => FloatPredicate::OLT,
+            LessOrEqual => FloatPredicate::OLE,
+            Greater => FloatPredicate::OGT,
+            GreaterOrEqual => FloatPredicate::OGE,
         }
     }
 
-    /// C++20's orderings without consume, R-333.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum Ordering {
-        Relaxed,
-        Acquire,
-        Release,
-        AcquireRelease,
-        Sequential,
-    }
-
-    impl Ordering {
-        fn llvm(self) -> AtomicOrdering {
-            match self {
-                Self::Relaxed => AtomicOrdering::Monotonic,
-                Self::Acquire => AtomicOrdering::Acquire,
-                Self::Release => AtomicOrdering::Release,
-                Self::AcquireRelease => AtomicOrdering::AcquireRelease,
-                Self::Sequential => AtomicOrdering::SequentiallyConsistent,
-            }
+    llvm_values! {
+        /// C++20's orderings without consume, R-333.
+        pub enum Ordering => AtomicOrdering {
+            Relaxed => AtomicOrdering::Monotonic,
+            Acquire => AtomicOrdering::Acquire,
+            Release => AtomicOrdering::Release,
+            AcquireRelease => AtomicOrdering::AcquireRelease,
+            Sequential => AtomicOrdering::SequentiallyConsistent,
         }
     }
 
-    /// What an atomic read-modify-write stores.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum AtomicUpdate {
-        Exchange,
-        Add,
-        Subtract,
-        And,
-        Or,
-        Xor,
-    }
-
-    impl AtomicUpdate {
-        fn llvm(self) -> LLVMAtomicRMWBinOp {
-            match self {
-                Self::Exchange => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXchg,
-                Self::Add => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAdd,
-                Self::Subtract => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpSub,
-                Self::And => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAnd,
-                Self::Or => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpOr,
-                Self::Xor => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXor,
-            }
+    llvm_values! {
+        /// What an atomic read-modify-write stores.
+        pub enum AtomicUpdate => LLVMAtomicRMWBinOp {
+            Exchange => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXchg,
+            Add => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAdd,
+            Subtract => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpSub,
+            And => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAnd,
+            Or => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpOr,
+            Xor => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXor,
         }
     }
 
@@ -809,25 +769,14 @@ mod llvm {
         functions
     }
 
-    /// `$body` over two integer operands, both scalars or both vectors, which `inkwell` builds alike but types apart.
-    macro_rules! integer_values {
-        ($left:expr, $right:expr, |$l:ident, $r:ident| $body:expr) => {
+    /// `$body` over two operands, both scalars, `IntValue` or `FloatValue`, or both vectors, which `inkwell` builds alike
+    /// but types apart.
+    macro_rules! operand_values {
+        ($scalar:ident, $left:expr, $right:expr, |$l:ident, $r:ident| $body:expr) => {
             match ($left, $right) {
-                (BasicValueEnum::IntValue($l), BasicValueEnum::IntValue($r)) => $body.map(BasicValueEnum::from),
+                (BasicValueEnum::$scalar($l), BasicValueEnum::$scalar($r)) => $body.map(BasicValueEnum::from),
                 (BasicValueEnum::VectorValue($l), BasicValueEnum::VectorValue($r)) => $body.map(BasicValueEnum::from),
-                _ => return Err(NativeError::new("integer operands of two kinds")),
-            }
-            .map_err(builder_error)
-        };
-    }
-
-    /// `$body` over two float operands, both scalars or both vectors.
-    macro_rules! float_values {
-        ($left:expr, $right:expr, |$l:ident, $r:ident| $body:expr) => {
-            match ($left, $right) {
-                (BasicValueEnum::FloatValue($l), BasicValueEnum::FloatValue($r)) => $body.map(BasicValueEnum::from),
-                (BasicValueEnum::VectorValue($l), BasicValueEnum::VectorValue($r)) => $body.map(BasicValueEnum::from),
-                _ => return Err(NativeError::new("float operands of two kinds")),
+                _ => return Err(NativeError::new("number operands of two kinds")),
             }
             .map_err(builder_error)
         };
@@ -1312,7 +1261,7 @@ mod llvm {
             }
             let (left, right) = (self.value(left)?, self.value(right)?);
             let builder = &self.builder;
-            let result = integer_values!(left, right, |left, right| match operation {
+            let result = operand_values!(IntValue, left, right, |left, right| match operation {
                 IntegerOperation::Add => builder.build_int_add(left, right, ""),
                 IntegerOperation::Subtract => builder.build_int_sub(left, right, ""),
                 IntegerOperation::Multiply => builder.build_int_mul(left, right, ""),
@@ -1338,7 +1287,7 @@ mod llvm {
         ) -> Result<ValueId, NativeError> {
             let (left, right) = (self.value(left)?, self.value(right)?);
             let builder = &self.builder;
-            let result = float_values!(left, right, |left, right| match operation {
+            let result = operand_values!(FloatValue, left, right, |left, right| match operation {
                 FloatOperation::Add => builder.build_float_add(left, right, ""),
                 FloatOperation::Subtract => builder.build_float_sub(left, right, ""),
                 FloatOperation::Multiply => builder.build_float_mul(left, right, ""),
@@ -1351,7 +1300,7 @@ mod llvm {
         pub fn float_negate(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
             let value = self.value(value)?;
             let builder = &self.builder;
-            let result = float_values!(value, value, |value, _same| builder.build_float_neg(value, ""))?;
+            let result = operand_values!(FloatValue, value, value, |value, _same| builder.build_float_neg(value, ""))?;
             Ok(self.value_push(result))
         }
 
@@ -1403,8 +1352,7 @@ mod llvm {
             right: ValueId,
         ) -> Result<(ValueId, ValueId), NativeError> {
             let operand_type = self.value(left)?.get_type();
-            let pair =
-                self.intrinsic_call(operation.intrinsic_name(), operand_type, &[left, right])?.into_struct_value();
+            let pair = self.intrinsic_call(operation.llvm(), operand_type, &[left, right])?.into_struct_value();
             let wrapped = self.builder.build_extract_value(pair, 0, "").map_err(builder_error)?;
             let overflowed = self.builder.build_extract_value(pair, 1, "").map_err(builder_error)?;
             Ok((self.value_push(wrapped), self.value_push(overflowed)))
@@ -1418,7 +1366,7 @@ mod llvm {
                 (BasicValueEnum::PointerValue(left), BasicValueEnum::PointerValue(right)) => {
                     self.builder.build_int_compare(predicate, left, right, "").map_err(builder_error)?.into()
                 }
-                _ => integer_values!(left, right, |left, right| self
+                _ => operand_values!(IntValue, left, right, |left, right| self
                     .builder
                     .build_int_compare(predicate, left, right, ""))?,
             };
@@ -1433,7 +1381,7 @@ mod llvm {
             right: ValueId,
         ) -> Result<ValueId, NativeError> {
             let (left, right) = (self.value(left)?, self.value(right)?);
-            let result = float_values!(left, right, |left, right| self.builder.build_float_compare(
+            let result = operand_values!(FloatValue, left, right, |left, right| self.builder.build_float_compare(
                 predicate.llvm(),
                 left,
                 right,

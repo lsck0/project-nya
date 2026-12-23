@@ -324,7 +324,8 @@ impl Slice {
         if self.count == 0 {
             return Vec::new();
         }
-        // SAFETY: `start` is a `std::vector`'s data of `count` rows by the caller's promise, aligned for its row.
+        // SAFETY: `start` is a `std::vector`'s or a `std::string`'s data of `count` rows by the caller's promise,
+        // aligned for its row.
         unsafe { std::slice::from_raw_parts(self.start.cast::<Row>(), self.count) }.to_vec()
     }
 }
