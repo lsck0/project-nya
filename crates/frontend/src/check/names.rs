@@ -924,7 +924,10 @@ impl<'checker> BodyChecker<'checker> {
                 self.body.diagnostics.truncate(reported);
                 continue;
             }
-            self.body.diagnostics.push(unstated(&self.view, Some(scalar)));
+            // A malformed literal has the parser's error alone, R-380.
+            if !self.type_of(checked).is_error() {
+                self.body.diagnostics.push(unstated(&self.view, Some(scalar)));
+            }
             return checked;
         }
         self.expression_check(value, None)

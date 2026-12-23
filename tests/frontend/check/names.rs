@@ -291,16 +291,25 @@ fn a_mutable_local_s_help_names_a_type_its_value_fits() {
         ("9223372036854775808", "u64"),
         ("-9223372036854775809", "s128"),
         ("170141183460469231731687303715884105728", "u128"),
+        // A float literal is an `f64`, though an integer type would hold `1e9` and `1.0`, R-261.
+        ("1.5", "f64"),
+        ("1e9", "f64"),
+        ("1.0", "f64"),
+        ("(1.5)", "f64"),
+        ("-1.5", "f64"),
+        ("RATIO", "f64"),
     ];
     for (value, wanted) in values {
-        let source = format!("scope main;\nconst f := fn() {{ let mut c := {value}; }};\n");
+        let source = format!("scope main;\nconst f := fn() {{ let mut c := {value}; }};\nconst RATIO := 1.5;\n");
         let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!(codes_and_lines(&diagnostics), [("N0042".to_owned(), 2)], "{value}: {diagnostics:?}");
         let help = diagnostics[0]["notes"].to_string();
         assert!(help.contains(&format!("`let mut c: {wanted} = ...`")), "{value}: {help}");
     }
-    let too_wide = "scope main;\nconst f := fn() { let mut c := 999999999999999999999999999999999999999999; };\n";
-    assert_eq!(errors(too_wide), [("N0010".to_owned(), 2)]);
+    for wrong in ["999999999999999999999999999999999999999999", "1e999", "0755"] {
+        let source = format!("scope main;\nconst f := fn() {{ let mut c := {wrong}; }};\n");
+        assert_eq!(errors(&source), [("N0010".to_owned(), 2)], "{wrong}");
+    }
 }
 
 /// Operators over untyped values name the type of what they give: a truth's, the first that holds an integer, or none
