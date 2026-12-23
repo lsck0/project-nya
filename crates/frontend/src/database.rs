@@ -2612,19 +2612,22 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
     let last = tree.last_token(root).0;
     let skipped: Range<u32> = removed.map_or(0..0, |node| tree.main_token(node).0..tree.last_token(node).0 + 1);
     let kept_tokens = (last + 1 - first) as usize - skipped.len();
-    let bytes = tree.tokens.range(TokenIndex(first)).start..tree.tokens.range(TokenIndex(last)).end;
+    let bytes_of = |run: &Range<u32>| {
+        tree.tokens.range(TokenIndex(run.start)).start..tree.tokens.range(TokenIndex(run.end - 1)).end
+    };
+    // The kept tokens are one run, or the two around the removed ones, and a run's tokens tile its bytes.
+    let runs = if skipped.is_empty() { [first..last + 1, 0..0] } else { [first..skipped.start, skipped.end..last + 1] };
+    let runs = || runs.iter().filter(|run| !run.is_empty());
     let mut copy = DeclarationSyntax {
-        source: Vec::with_capacity(bytes.len()),
+        source: Vec::with_capacity(runs().map(|run| bytes_of(run).len()).sum()),
         tree: SyntaxTree {
             tokens: Tokens { kinds: Vec::with_capacity(kept_tokens + 1), starts: Vec::with_capacity(kept_tokens + 1) },
             ..SyntaxTree::default()
         },
         fault: SyntaxFault::None,
     };
-    // The kept tokens are one run, or the two around the removed ones, and a run's tokens tile its bytes.
-    let runs = if skipped.is_empty() { [first..last + 1, 0..0] } else { [first..skipped.start, skipped.end..last + 1] };
-    for run in runs.into_iter().filter(|run| !run.is_empty()) {
-        let bytes = tree.tokens.range(TokenIndex(run.start)).start..tree.tokens.range(TokenIndex(run.end - 1)).end;
+    for run in runs() {
+        let bytes = bytes_of(run);
         let tokens = run.start as usize..run.end as usize;
         let moved = copy.source.len() as u32;
         copy.tree.tokens.kinds.extend_from_slice(tree.tokens.kinds.get(tokens.clone()).unwrap_or_default());
