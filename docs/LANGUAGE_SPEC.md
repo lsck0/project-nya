@@ -5330,19 +5330,22 @@ const distance_total := fn(positions: Slice(*f32x2)) -> f32 {
       `context.profiler.now()`, a `u64` of the CPU's cycle or tick count, distinct from the monotonic
       `context.clock.elapsed()`, and bytes allocated, R-259. `context.profiler.spans()` walks the spans so far, each a
       `profile.Span` of `name: String`, `calls: u64`, `own_ns: u64` and `total_ns: u64`. `@trace("name") { ... }` makes
-      a block its own span and `@trace(false)` leaves a function out. A function's span is named by its stable symbol,
-      R-025, `main.square(u64) -> u64`, unique across overloads, and an `@trace("sum")` block's by its string.
-      `profile` writes its Perfetto trace and flame graph as `out/profile/<executable>.perfetto-trace` and
-      `out/profile/<executable>.svg`, R-259. A command given no `-mode` builds in `debug` for `build`, `run`, `watch`
-      and `debug`, the lazy ORC path of R-002 and R-014 under `nya run`, and in its own mode for `test`, `fuzz` and
-      `bench`. `fuzz` adds edge counters and comparison operands, `coverage` line counters. Function names, line tables
-      and frame pointers stay in release builds for the stack traces of R-242. Each mode fixes its backend and
-      optimization, R-069. Every mode's CPU code is LLVM, and shaders are SPIR-V in every mode, R-090. `debug` is `-O0`
-      with fast instruction selection and `dev` `-O1`, both one module per file ahead of time and one per function
-      through ORC under `nya run`, R-069. `release` is `-O2` with ThinLTO, `bench` the same, and `profile` the same with
-      spans. `test` and `fuzz` are `-O1`, `fuzz` with its counters, and `coverage` `-O0` with line counters, all three
-      over codegen units with no ThinLTO. The measuring builds of R-259, which hand every allocation its call site, are
-      `debug`, `dev`, `test` and `profile`.
+      a block its own span and `@trace(false)` leaves a function out. `@trace("serde.read", .{ bytes = source.count })`,
+      before a block or a function, gives the span fields, of the form and number of a log record's, R-265, evaluated
+      once on entry and only where the build records spans, so an effect in one is an error, as in a clause, R-240;
+      before a function they read its parameters. The trace holds them with the span, a `#secret` one as `<redacted>`. A
+      function's span is named by its stable symbol, R-025, `main.square(u64) -> u64`, unique across overloads, and an
+      `@trace("sum")` block's by its string. `profile` writes its Perfetto trace and flame graph as
+      `out/profile/<executable>.perfetto-trace` and `out/profile/<executable>.svg`, R-259. A command given no `-mode`
+      builds in `debug` for `build`, `run`, `watch` and `debug`, the lazy ORC path of R-002 and R-014 under `nya run`,
+      and in its own mode for `test`, `fuzz` and `bench`. `fuzz` adds edge counters and comparison operands, `coverage`
+      line counters. Function names, line tables and frame pointers stay in release builds for the stack traces of
+      R-242. Each mode fixes its backend and optimization, R-069. Every mode's CPU code is LLVM, and shaders are SPIR-V
+      in every mode, R-090. `debug` is `-O0` with fast instruction selection and `dev` `-O1`, both one module per file
+      ahead of time and one per function through ORC under `nya run`, R-069. `release` is `-O2` with ThinLTO, `bench`
+      the same, and `profile` the same with spans. `test` and `fuzz` are `-O1`, `fuzz` with its counters, and `coverage`
+      `-O0` with line counters, all three over codegen units with no ThinLTO. The measuring builds of R-259, which hand
+      every allocation its call site, are `debug`, `dev`, `test` and `profile`.
 
 ### Targets and linking
 

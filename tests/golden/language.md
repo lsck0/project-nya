@@ -65215,6 +65215,33 @@ stderr:
 diagnostics:
 ```
 
+### A traced block carries fields
+
+The fields are read on entry and change nothing the block computes.
+
+<!-- case: s17_trace_block_with_fields | requires: R-134, R-073, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let source := "nya";
+    let mut total: u64 = 0;
+    @trace("serde.read", .{ bytes = source.count }) {
+        total += source.count;
+    }
+    io.println(f"{total}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 3
+stderr:
+diagnostics:
+```
+
 ## Reflection and debugging
 
 ### Field names walked in declaration order

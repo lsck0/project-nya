@@ -7245,3 +7245,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-265 and R-208: the fields stand between the message and the site; a dropped record evaluates none; 16 at most, so
   that a record has a fixed size; text writes ` name=value` and JSON keeps the types; and a secret stays one. New golden
   cases: `s28_log_fields_follow_the_message`, `s28_log_too_many_fields_error`.
+- 2026-12-23, fields on a span, decided by the designer: "`@trace("serde.read", .{ bytes = source.count })` carries
+  fields." R-134, R-073, P7 as before. Taken with it by the agent, under the principles of R-134 and R-265: the same
+  literal and bound as a log record's; evaluated on entry, since a span may end by a `return` or a trap; and never where
+  no span is recorded, for which they must have no effect. What is known only at the end belongs in a log record or a
+  counter. New golden case: `s17_trace_block_with_fields`.
