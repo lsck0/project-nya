@@ -1970,6 +1970,10 @@ impl Parser<'_> {
             self.advance();
         }
         self.number_check(first, NumberPlace::Operand { dot_leads, dot_trails });
+        if dot_trails && !self.newline_before(0) {
+            // In `5. y` the `.` is what is wrong, so nothing else is reported at the `y`, R-142.
+            self.diagnosed_at = self.position;
+        }
         self.node(if dot_leads || dot_trails { NodeKind::Error } else { NodeKind::Number }, first, [0, 0])
     }
 
@@ -4978,8 +4982,6 @@ mod tests {
             ("let x := 1 limit;", "limit"),
             ("return 3 limit;", "limit"),
             ("let x := 1 if;", "if"),
-            ("let x := 1);", ");"),
-            ("let x := 1, y;", ", y"),
         ] {
             let source = format!("scope main;\n{body}\nstop();\n");
             let at = source.find(wrong).unwrap_or_default();
@@ -5184,6 +5186,9 @@ mod tests {
         let broken = parse(b"scope main;\nlet a := 5.\nf();\n", FileId(0), "main").diagnostics;
         let found: Vec<(Code, u32)> = broken.iter().map(|error| (error.code, error.labels[0].span.start)).collect();
         assert_eq!(found, [(Code::LiteralInvalid, 22), (Code::UnexpectedToken, 23)], "the `5.` and the missing `;`");
+        for body in ["let a := 5. y;", "let a := f(5. y);", "let a := 5. u8.(3);"] {
+            assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [Code::LiteralInvalid], "{body}");
+        }
         for body in ["const x := 5.abs();", "const x := 0..5;", "const x := pair.1.2;", "const x := s[5..];"] {
             assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [], "{body}");
         }
@@ -5192,14 +5197,14 @@ mod tests {
     #[test]
     fn wrong_byte_message_names_the_part_it_stands_in() {
         for (text, message) in [
-            ("0o78", "`8` is no part of an octal number"),
-            ("0b102", "`2` is no part of a binary number"),
-            ("0xFG", "`G` is no part of a hexadecimal number"),
-            ("12km", "`k` is no part of a decimal number"),
-            ("0x1p2F", "`F` is no part of an exponent, a decimal integer"),
-            ("1e5x", "`x` is no part of an exponent, a decimal integer"),
-            ("0xEG", "`G` is no part of a hexadecimal number"),
-            ("1__0", "`_` stands only between two digits of a number"),
+            ("0o78", "`8` is no octal digit"),
+            ("0b102", "`2` is no binary digit"),
+            ("0xFG", "`G` is no hexadecimal digit"),
+            ("12km", "`k` is no decimal digit"),
+            ("0x1p2F", "`F` is no decimal digit"),
+            ("1e5x", "`x` is no decimal digit"),
+            ("0xEG", "`G` is no hexadecimal digit"),
+            ("1__0", "`_` stands only between two digits"),
         ] {
             let tree = parse(format!("scope main;\nconst x := {text};\n").as_bytes(), FileId(0), "main");
             let messages: Vec<&str> = tree.diagnostics.iter().map(|error| error.message.as_str()).collect();

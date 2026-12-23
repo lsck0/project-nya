@@ -503,6 +503,18 @@ fn only_the_open_questions_inputs_are_skipped() {
     assert_eq!(agreement("if a { b }\nc = 1;"), Agreement::Accepted, "the next line is another statement");
 }
 
+/// The hand parser alone judges a number, R-262: the trees around a malformed one are compared, and a `.` that misses
+/// its digit, which the grammar reads as a member's, is the one skip.
+#[test]
+fn a_malformed_number_is_compared_and_a_bare_dot_skipped() {
+    for number in ["0755", "12km", "0x1.8", "0b12", "1__0"] {
+        assert_eq!(agreement(&format!("let x := {number};")), Agreement::Accepted, "{number}");
+    }
+    assert_eq!(agreement("let x := 5. y;"), Agreement::SkippedNumberDot);
+    // Another error beside the number refuses the source.
+    assert_eq!(agreement("let x := 0755 );"), Agreement::Refused);
+}
+
 #[test]
 fn summary_starts_words_and_marks_at_their_first_letter() {
     let source = "scope main;\n@gpu.layout(.a)\nconst f := fn() { if a { b } else { c } };\n";
