@@ -218,8 +218,9 @@ ranges of one argument array, and every operand comes before its user. Storage i
 pointee, a field of a place, a value held while a part of it is read, or a constant's bytes, which `&CONSTANT` names,
 R-113, and which lower to a `const` of a layout holding the value alone, a read-only global. `Read`, `Address` and
 `Assign` name a place; rows naming one place by the same index evaluate its operands once, at the first of them, which
-is how a compound assignment evaluates its place once, R-116. The first of them runs before the others on every path, so
-each use of an operand's name in a quote has field rows of its own. A block is a range of statements and an optional
+is how a compound assignment evaluates its place once, R-116. The first of them runs before the others on every path. A
+template's eager operand, R-268, is therefore held in one way: a local holds its value, or the pointer that leads to its
+place, and each use of its name has rows of its own over that local. A block is a range of statements and an optional
 value; a `break` or `continue` names its target by index. A local records whether it is mutable and whether its address
 is taken, so the lowering gives only those a `local`. An expression whose operand ended the path, R-060, is not lowered.
 An operation that can trap records its R-121 token as an offset in the declaration's copy; the driver turns it into a

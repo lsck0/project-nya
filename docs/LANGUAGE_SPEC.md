@@ -3426,12 +3426,17 @@ let ready := (count > 0 and open) or forced;
       `meta.LoopBody` is lazy code the template's own loop owns, R-271, and `meta.Limit` a `limit` bound, R-067; an
       operand of a plain type is eager, evaluated once into a hygienic temporary, and a place stays a place, so `for`
       over a local array walks the array, not a copy. In a template's `quote`, `$name` of an eager operand splices that
-      temporary or place, as `$condition` in `if` does, so the operand still runs once. A block operand splices and is
-      never a closure, so `return`, `?` and `!` in it leave the enclosing function, and a `defer` in it is scoped to its
-      arm. An operator whose body is one `quote` is a template: a use copies the tree, R-271, and runs no code, and any
-      other macro runs code, R-255, R-274. Prelude operators state what their operands need with `requires`, so a `for`
-      over a type with no `walk` is an error at the `for`, R-272. A scope declares templates of its own from P1b, seen
-      as R-192 says; any other macro, and a `requires` on a template, comes with P5.
+      temporary or place, as `$condition` in `if` does, so the operand still runs once. What of it runs, runs before the
+      quote, in the type its parameter declares: a value, or the pointer that leads to a place, `*next()` or
+      `node.next.count`, so the place stays the one that pointer led to. Every `$name` then means what that value or
+      place means written there by hand, on every path, in a loop and as the operand of another template: it reads the
+      place as it stands, writes it where the place is one that may be written, and `&$name` points to it, to the
+      temporary of a value and to the bytes of a constant, R-113. A block operand splices and is never a closure, so
+      `return`, `?` and `!` in it leave the enclosing function, and a `defer` in it is scoped to its arm. An operator
+      whose body is one `quote` is a template: a use copies the tree, R-271, and runs no code, and any other macro runs
+      code, R-255, R-274. Prelude operators state what their operands need with `requires`, so a `for` over a type with
+      no `walk` is an error at the `for`, R-272. A scope declares templates of its own from P1b, seen as R-192 says; any
+      other macro, and a `requires` on a template, comes with P5.
 - [ ] **R-270** A family is the names one scope declares under one symbol skeleton, `(_[_])`, `(_[_][_])` and so on.
       Within a family the longest name whose signature fits wins, judged by signature, never by body or `requires`, and
       otherwise the parts apply: `grid[row][column]` on an array of arrays is one call, and `grid[1..][0]` falls back to

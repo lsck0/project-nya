@@ -8366,3 +8366,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   holding it at the first edit of a loaded file (the write then ends the durability of every checked body of `std` once,
   at the first key pressed), and the joined table as the input (a second place to join it, whose imports would be
   compared by hand).
+- 2026-12-23, how a template's eager operand is held, decided by the agent under the principles of R-268, R-113 and
+  R-326. R-268 said that an operand runs once and that a place stays a place, and not what of a place runs, when, or
+  what a second use of the name reads. A local now holds what runs, the value or the pointer that leads to the place,
+  and each `$name` is checked as rows of its own over that local, the way the same use written by hand is. This replaces
+  rows that the uses shared, which failed in the lowering where two uses stood on paths that do not meet, and in the
+  count of evaluations where one template handed its operand to another. An operand spliced in place, the only one and
+  run first, is that same code without the local, and one the quote points to with `&` takes the local, since a value
+  has a place only there. A constant's name stays the constant, so `&$name` is `&CONSTANT`. The table test
+  `an_operand_means_what_it_means_written_by_hand` compares every kind of operand in every kind of use with the code
+  written by hand. Rejected: an address computed once before the quote for every place (a field that the quote never
+  reads would cost its address, and a local would need a slot).

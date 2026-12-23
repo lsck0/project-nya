@@ -729,6 +729,8 @@ struct BodyChecker<'checker> {
     body: CheckedBody,
     /// The names in scope, innermost last, with their locals.
     names: Vec<names::Bound<'checker>>,
+    /// The operands of the templates expanded so far, which their names in the quotes stand for.
+    operands: Vec<names::HeldOperand>,
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
     result: Type,
@@ -861,6 +863,7 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
         path_ended: false,
         unreached: Vec::new(),
         places_named: 0,
+        operands: Vec::new(),
         seen,
         callee_indices: BTreeMap::new(),
     };

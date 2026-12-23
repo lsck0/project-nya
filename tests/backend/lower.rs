@@ -30,6 +30,7 @@
 
 mod calls;
 mod control;
+mod operands;
 mod places;
 mod program;
 mod scalars;

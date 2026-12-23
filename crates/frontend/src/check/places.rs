@@ -148,22 +148,26 @@ impl BodyChecker<'_> {
         self.body.places[place as usize]
     }
 
+    /// Whether an expression is written as a name, in parentheses or not.
+    pub(super) fn is_name(&self, mut written: Option<NodeIndex>) -> bool {
+        while let Some(node) = written.filter(|&node| self.view.kind(node) == NodeKind::Paren) {
+            written = self.view.slot(node, 0);
+        }
+        written.is_some_and(|node| matches!(self.view.kind(node), NodeKind::Identifier | NodeKind::Member))
+    }
+
     /// The place `checked`, written as the node `named` or as an operator's result at `span`, names, R-113: a local, a
     /// pointee, a field of either, or a constant's bytes. `None` for a `noreturn` value, which ends the path before any
     /// place is wanted, and after the error of what is none of them.
-    fn place_named(&mut self, checked: u32, mut named: Option<NodeIndex>, span: Span) -> Option<u32> {
+    fn place_named(&mut self, checked: u32, named: Option<NodeIndex>, span: Span) -> Option<u32> {
         let written = self.type_of(checked);
         if written.is_error() || written.is_never(self.db) {
             return None;
         }
-        while let Some(node) = named.filter(|&node| self.view.kind(node) == NodeKind::Paren) {
-            named = self.view.slot(node, 0);
-        }
-        let is_name = named.is_some_and(|node| matches!(self.view.kind(node), NodeKind::Identifier | NodeKind::Member));
         match self.body.expressions[checked as usize] {
             Expression::Read(place) if !matches!(self.place_root(place), Place::Value(_)) => Some(place),
             // An integer a name gives is a constant's.
-            Expression::Integer(integer) if is_name => {
+            Expression::Integer(integer) if self.is_name(named) => {
                 self.unreached.push(checked);
                 Some(self.place_push(Place::Constant(integer), written))
             }

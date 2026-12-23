@@ -588,8 +588,25 @@ pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Opti
 #[derive(Clone, Copy)]
 pub(super) enum Binding {
     Local(u32),
-    /// The place of a template's eager operand, which its `$name` is and no copy of its value, R-268.
-    Place(u32),
+    /// A template's eager operand, by its index in `BodyChecker::operands`.
+    Operand(u32),
+}
+
+/// What the name of a template's eager operand stands for, R-268: its place, which begins at a root and goes on through
+/// fields, each with its type. An operand that is a value is a local of its own.
+#[derive(Clone)]
+pub(super) struct HeldOperand {
+    root: OperandRoot,
+    fields: Vec<(u32, Type)>,
+}
+
+#[derive(Clone, Copy)]
+enum OperandRoot {
+    Local(u32),
+    /// What the pointer held in a local points to.
+    Pointee(u32),
+    /// An integer constant its name gave, by its index in `CheckedBody::integers`, and its type.
+    Constant(u32, Type),
 }
 
 /// A name bound in a body: its text and the expansion that wrote it, which make its identity, R-271, what it stands for
@@ -781,17 +798,8 @@ impl<'checker> BodyChecker<'checker> {
         };
         let is_operand =
             self.view.expanded.is_some_and(|expanded| expanded.temporaries.binary_search(&statement).is_ok());
-        let checked = if is_operand { self.converted_read(checked) } else { checked };
-        // The place an operand's name stands for has the type its parameter declares. One of another type was reported,
-        // and the name is then a local of the declared type, so its uses are not errors too.
-        let is_as_declared = declared.is_none_or(|declared| declared == self.type_of(checked));
-        if let (true, Expression::Read(place)) = (is_operand && is_as_declared, self.body.expressions[checked as usize])
-            && let Some((place, pointer)) = self.place_held(place)
-        {
-            self.name_bind(name, Binding::Place(place));
-            self.unreached.push(checked);
-            self.places_named += usize::from(pointer.is_none());
-            return pointer;
+        if is_operand {
+            return self.operand_hold(name, self.view.slot(statement, 2), checked, declared);
         }
         let local_type = declared.unwrap_or(self.type_of(checked));
         let local = self.local_push(local_type, mutable);
@@ -866,43 +874,87 @@ impl<'checker> BodyChecker<'checker> {
         (self.body.locals.len() - 1) as u32
     }
 
-    /// The place as each use of an operand's name reads it, and the statement that holds the pointer it lies behind, so
-    /// that one is evaluated once; `None` for a value without storage.
-    fn place_held(&mut self, place: u32) -> Option<(u32, Option<Statement>)> {
-        let written = self.body.place_types[place as usize];
-        match self.body.places[place as usize] {
-            Place::Local(_) | Place::Constant(_) => Some((place, None)),
-            Place::Value(_) => None,
-            Place::Pointee(pointer) => {
-                let pointer_type = self.type_of(pointer);
-                let local = self.local_push(pointer_type, false);
-                let held = self.place_push(Place::Local(local), pointer_type);
-                let read = self.push(Expression::Read(held), pointer_type);
-                // A quote may never use the name.
-                self.unreached.push(read);
-                let pointee = self.place_push(Place::Pointee(read), written);
-                Some((pointee, Some(Statement::Let { local, value: pointer })))
+    /// Binds the name of a template's eager operand, written as the node `written`, R-268. What of the operand runs
+    /// does so here, once, in the statement this gives, which holds it in a local: the pointer that leads to its place,
+    /// or its value. A place without a pointer and a constant run nothing.
+    fn operand_hold(
+        &mut self,
+        name: NodeIndex,
+        written: Option<NodeIndex>,
+        checked: u32,
+        declared: Option<Type>,
+    ) -> Option<Statement> {
+        let checked = self.converted_read(checked);
+        let found = self.type_of(checked);
+        // An operand of another type was reported. Its uses read a local of the declared type and are not errors too.
+        let is_as_declared = declared.is_none_or(|declared| declared == found);
+        let storage = if is_as_declared { self.operand_storage(written, checked) } else { None };
+        let (root, fields, run) = match storage {
+            Some((Place::Local(local), fields)) => (OperandRoot::Local(local), fields, None),
+            Some((Place::Constant(integer), fields)) => (OperandRoot::Constant(integer, found), fields, None),
+            Some((Place::Pointee(pointer), fields)) => {
+                let local = self.local_push(self.type_of(pointer), false);
+                (OperandRoot::Pointee(local), fields, Some(Statement::Let { local, value: pointer }))
             }
-            Place::Field { place: outer, index } => {
-                let (outer, pointer) = self.place_held(outer)?;
-                Some((self.place_push(Place::Field { place: outer, index }, written), pointer))
+            _ => {
+                let local = self.local_push(declared.unwrap_or(found), false);
+                (OperandRoot::Local(local), Vec::new(), Some(Statement::Let { local, value: checked }))
             }
+        };
+        // No statement evaluates the read of a place; each use has its own.
+        if !matches!(run, Some(Statement::Let { value, .. }) if value == checked) {
+            self.unreached.push(checked);
         }
+        self.places_named += usize::from(run.is_none());
+        self.operands.push(HeldOperand { root, fields });
+        self.name_bind(name, Binding::Operand(self.operands.len() as u32 - 1));
+        run
     }
 
-    /// The place an operand's name stands for, for one more use of it. The lowering computes a place's address once, at
-    /// the first row that names it, and a quote may use the name on paths that do not meet, so each use has rows of its
-    /// own for what is computed there. A local and the held pointer stand before every use.
-    fn place_again(&mut self, place: u32) -> u32 {
-        let written = self.body.place_types[place as usize];
-        match self.body.places[place as usize] {
-            Place::Field { place: outer, index } => {
-                let outer = self.place_again(outer);
-                self.place_push(Place::Field { place: outer, index }, written)
+    /// The local, pointee or constant an operand is or is a part of, and the fields that lead from there to it, each
+    /// with its type; `None` for a value.
+    fn operand_storage(&self, written: Option<NodeIndex>, checked: u32) -> Option<(Place, Vec<(u32, Type)>)> {
+        let mut place = match self.body.expressions[checked as usize] {
+            Expression::Integer(integer) if self.is_name(written) => {
+                return Some((Place::Constant(integer), Vec::new()));
             }
-            constant @ Place::Constant(_) => self.place_push(constant, written),
-            Place::Local(_) | Place::Pointee(_) | Place::Value(_) => place,
+            Expression::Read(place) => place,
+            _ => return None,
+        };
+        let mut fields = Vec::new();
+        while let Place::Field { place: object, index } = self.body.places[place as usize] {
+            fields.push((index, self.body.place_types[place as usize]));
+            place = object;
         }
+        fields.reverse();
+        let root = self.body.places[place as usize];
+        (!matches!(root, Place::Value(_))).then_some((root, fields))
+    }
+
+    /// One use of an operand's name: rows of its own over what `operand_hold` holds, as if the use were written by hand
+    /// there. The lowering computes a place at the first row that names it, so no two uses share one: a quote may use
+    /// the name on paths that do not meet.
+    fn operand_read(&mut self, operand: u32) -> u32 {
+        let HeldOperand { root, fields } = self.operands[operand as usize].clone();
+        let mut place = match root {
+            OperandRoot::Constant(integer, written) => return self.push(Expression::Integer(integer), written),
+            OperandRoot::Local(local) => self.local_place(local),
+            OperandRoot::Pointee(local) => {
+                let held = self.local_place(local);
+                let pointer_type = self.body.locals[local as usize].local_type;
+                let pointer = self.push(Expression::Read(held), pointer_type);
+                let (pointee, _) = pointer_type.pointee(self.db).expect("the pointer of a place has a pointee");
+                self.place_push(Place::Pointee(pointer), pointee)
+            }
+        };
+        for (index, field_type) in fields {
+            place = self.place_push(Place::Field { place, index }, field_type);
+        }
+        self.push(Expression::Read(place), self.body.place_types[place as usize])
+    }
+
+    fn local_place(&mut self, local: u32) -> u32 {
+        self.place_push(Place::Local(local), self.body.locals[local as usize].local_type)
     }
 
     /// What the name the node starts with is bound to, innermost first; `None` when no local or operand has it.
@@ -914,15 +966,14 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn identifier_check(&mut self, node: NodeIndex) -> u32 {
         let name = self.view.token_text(node);
         if let Some(binding) = self.local_find(node) {
-            let place = match binding {
-                Binding::Local(local) => {
-                    let local_type = self.body.locals[local as usize].local_type;
-                    self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
-                    self.place_push(Place::Local(local), local_type)
-                }
-                Binding::Place(place) => self.place_again(place),
+            let local = match binding {
+                Binding::Local(local) => local,
+                Binding::Operand(operand) => return self.operand_read(operand),
             };
-            return self.push(Expression::Read(place), self.body.place_types[place as usize]);
+            let local_type = self.body.locals[local as usize].local_type;
+            self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
+            let place = self.local_place(local);
+            return self.push(Expression::Read(place), local_type);
         }
         let found = self.name_resolve(node);
         self.declaration_value(found, name, node)

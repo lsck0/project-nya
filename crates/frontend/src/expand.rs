@@ -500,7 +500,8 @@ impl Template {
     /// Whether the one eager operand is spliced once, where the quote always evaluates it and before anything else,
     /// so that splicing it in place runs it once and keeps a place a place, R-268, with no temporary. Only what is
     /// known to run nothing may stand before it: the blocks, statements and scrutinees around it, names, literals and
-    /// patterns. A kind of node not named here takes a temporary.
+    /// patterns. A kind of node not named here takes a temporary, and so does an operand the quote points to with `&`,
+    /// since one that is a value has a place only there.
     fn eager_operand_runs_first(&self) -> bool {
         let tree = &self.syntax.tree;
         let eager: Vec<u32> = (0..self.parameters.len() as u32)
@@ -514,6 +515,9 @@ impl Template {
         let mut runs = Runs::default();
         runs.parents_find(tree);
         let parent = |node: NodeIndex| NodeIndex(runs.parents[node.0 as usize]);
+        if is_pointed_to(&self.syntax, parent, splice.node) {
+            return false;
+        }
         // Anywhere else a pattern reads the names it binds, which the operand may write.
         let is_pattern = |node: NodeIndex| {
             let found = self.splices.binary_search_by_key(&node, |other| other.node);
@@ -559,6 +563,24 @@ impl Template {
             _ => false,
         })
     }
+}
+
+/// Whether `&` stands before the node or before a part of it, as in `&$value` and `&mut ($value).field`.
+fn is_pointed_to(syntax: &DeclarationSyntax, parent: impl Fn(NodeIndex) -> NodeIndex, node: NodeIndex) -> bool {
+    let tree = &syntax.tree;
+    let mut part = node;
+    let mut around = parent(part);
+    while matches!(tree.kind(around), NodeKind::Member | NodeKind::Paren | NodeKind::Mut) {
+        part = around;
+        around = parent(part);
+    }
+    if tree.kind(around) != NodeKind::Chain {
+        return false;
+    }
+    let before = tree.children(around).take_while(|&child| child != part).last();
+    before.is_some_and(|operator| {
+        tree.kind(operator) == NodeKind::Operator && token_text(syntax, tree.main_token(operator)).ends_with(b"&")
+    })
 }
 
 /// An error at a token of a declaration's copy.
