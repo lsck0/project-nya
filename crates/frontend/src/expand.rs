@@ -2657,6 +2657,14 @@ enum Step {
 
 const _: () = assert!(size_of::<Step>() == 20);
 
+/// Tokens `from..to` side by side in the tree of the declaration, or of the template of `expansion`.
+#[derive(Clone, Copy, Default)]
+struct TokenRun {
+    expansion: u32,
+    from: u32,
+    to: u32,
+}
+
 /// Writes one pass of the core tree. Its steps name an expansion by its position in the pass from 1, 0 being the tree
 /// the pass reads; `mark` gives the id in the output.
 struct Writer<'syntax> {
@@ -2666,6 +2674,10 @@ struct Writer<'syntax> {
     expansion: &'syntax Expansion,
     copies: &'syntax [Arc<TemplateCopy>],
     output: Expanded,
+    /// Tokens still to copy to the end of the output: what is copied next most often follows them in their source.
+    pending: TokenRun,
+    /// The tokens written, the pending ones among them.
+    token_count: u32,
     scratch: Scratch,
     /// How many expansions are open, so a region is an outermost one.
     open: u32,
@@ -2732,6 +2744,7 @@ fn expanded_write(
         before
     });
     output.expansions.reserve(expansion.uses.len());
+    output.placed.reserve(expansion.operands.len());
     for (found, copy) in expansion.uses.iter().zip(copies) {
         let place = |token: TokenIndex| match before {
             Some(before) => {
@@ -2786,7 +2799,19 @@ fn expanded_write(
     for found in &expansion.uses {
         runs.split_at(found.piece.node);
     }
-    let mut writer = Writer { syntax, before, expansion, copies, output, scratch, open: 0, tokens_max, tokens_left };
+    let mut writer = Writer {
+        syntax,
+        before,
+        expansion,
+        copies,
+        output,
+        pending: TokenRun::default(),
+        token_count: 0,
+        scratch,
+        open: 0,
+        tokens_max,
+        tokens_left,
+    };
     writer.reserve();
     // Node 0 is the root, which closes last.
     writer.node_push(NodeKind::Error, 0, [0, 0]);
@@ -2830,9 +2855,24 @@ impl<'syntax> Writer<'syntax> {
         self.output.origins.reserve_exact(tokens);
     }
 
-    /// Copies tokens `from..to` side by side.
+    /// Copies tokens `from..to`, in one block with the pending ones where they follow them.
     fn tokens_copy(&mut self, expansion: u32, from: u32, to: u32) {
         if from >= to {
+            return;
+        }
+        self.token_count += to - from;
+        if self.pending.expansion == expansion && self.pending.to == from {
+            self.pending.to = to;
+            return;
+        }
+        self.pending_write();
+        self.pending = TokenRun { expansion, from, to };
+    }
+
+    /// Writes the pending tokens to the output.
+    fn pending_write(&mut self) {
+        let TokenRun { expansion, from, to } = std::mem::take(&mut self.pending);
+        if from == to {
             return;
         }
         let source = self.source(expansion);
@@ -2887,7 +2927,7 @@ impl<'syntax> Writer<'syntax> {
     fn run_copy(&mut self, expansion: u32, first: u32, node: NodeIndex) {
         let tree = &self.source(expansion).tree;
         let from = tree.main_token(node).0;
-        let token_shift = self.output.syntax.tree.tokens.count().wrapping_sub(from);
+        let token_shift = self.token_count.wrapping_sub(from);
         self.tokens_copy(expansion, from, tree.last_token(node).0 + 1);
         let output = &mut self.output.syntax.tree;
         let node_shift = output.count().wrapping_sub(first);
@@ -2929,12 +2969,14 @@ impl<'syntax> Writer<'syntax> {
         let index = tree.count();
         tree.kinds.push(kind);
         tree.main_token.push(first);
-        tree.last_token.push(tree.tokens.count().saturating_sub(1).max(first));
+        tree.last_token.push(self.token_count.saturating_sub(1).max(first));
         tree.data.push(data);
         index
     }
 
     fn token_push(&mut self, kind: TokenKind, text: &[u8], origin: TokenOrigin) {
+        self.pending_write();
+        self.token_count += 1;
         let output = &mut self.output;
         output.syntax.tree.tokens.kinds.push(kind);
         output.syntax.tree.tokens.starts.push(output.syntax.source.len() as u32);
@@ -2953,7 +2995,7 @@ impl<'syntax> Writer<'syntax> {
 
     fn step(&mut self, step: Step) {
         match step {
-            Step::Node { expansion, node, .. } if self.output.syntax.tree.tokens.count() > self.tokens_left => {
+            Step::Node { expansion, node, .. } if self.token_count > self.tokens_left => {
                 let first = self.source(expansion).tree.main_token(node).0;
                 self.size_error(expansion, first);
             }
@@ -2994,7 +3036,7 @@ impl<'syntax> Writer<'syntax> {
                 let start = template.syntax.tree.tokens.range(TokenIndex(at)).start;
                 let temporary = template.temporaries.iter().find(|temporary| temporary.parameter == parameter);
                 let name = temporary.map_or(&[][..], |temporary| &temporary.name);
-                let first = self.output.syntax.tree.tokens.count();
+                let first = self.token_count;
                 let origin = TokenOrigin { start, expansion: self.mark(expansion) };
                 self.token_push(TokenKind::Identifier, name, origin);
                 let node = self.node_push(NodeKind::Identifier, first, [0, 0]);
@@ -3019,7 +3061,7 @@ impl<'syntax> Writer<'syntax> {
             Step::Region { first } => {
                 self.open -= 1;
                 if self.open == 0 && self.before.is_none() {
-                    self.output.regions.push([first, self.output.syntax.tree.tokens.count()]);
+                    self.output.regions.push([first, self.token_count]);
                 }
             }
         }
@@ -3092,7 +3134,7 @@ impl<'syntax> Writer<'syntax> {
     }
 
     fn close_step(&self, kind: NodeKind, leaf: [u32; 2]) -> Step {
-        let first = self.output.syntax.tree.tokens.count();
+        let first = self.token_count;
         Step::Close { kind, first, mark: self.scratch.results.len() as u32, leaf }
     }
 
@@ -3196,7 +3238,7 @@ impl<'syntax> Writer<'syntax> {
         let Some(used) = tree.slot(node, 0) else { return false };
         let Some(expansion) = self.expansion.find(piece_of(tree, used)) else { return false };
         let copy = &self.copies[expansion as usize - 1];
-        let first = self.output.syntax.tree.tokens.count();
+        let first = self.token_count;
         let quote = &copy.template.syntax.tree;
         match copy.root {
             Root::Statement(statement) => {
@@ -3253,7 +3295,7 @@ impl<'syntax> Writer<'syntax> {
                 _ => copy.template.quote,
             };
             self.open += 1;
-            let first = self.output.syntax.tree.tokens.count();
+            let first = self.token_count;
             if tree.kind(piece.node) == NodeKind::Call && self.binds_looser(copy, root, piece.node) {
                 let at = copy.template.syntax.tree.main_token(root).0;
                 let added = |kind| Step::Added { expansion, kind, at };
