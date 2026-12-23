@@ -3811,9 +3811,13 @@ pub const version_get := fn() -> Version {
       printable ASCII, starts with `.`, the assembler's labels and sections, or with `llvm.`, or is `main`, the C `main`
       around the program's own, is an error at the symbol, or at the mark that states none. The library is one
       `build.nl` links, R-013, one `nya` ships, R-403, or the platform's C library in a single file. A call uses the C
-      calling convention (glyphs prototype: `src/codegen.rs#program_emit`). A C pointer that may be null is `?*T`,
-      R-254, and a string literal passes as `*u8` as it is, R-106. Every `@c_import` is an effect a grant names,
-      `std/crypto`'s excepted, R-130: a module that reaches one is granted its library as `"c/<library>"`, so a
+      calling convention (glyphs prototype: `src/codegen.rs#program_emit`). A C function that takes further arguments
+      states `variadic = true`, `@c_import(.{ library = "sdl", variadic = true }) const SDL_Log: fn(format: *u8);`, its
+      type holding the fixed parameters alone. A call then takes any number of arguments behind them, each of a type C
+      can pass, promoted as R-303 says, an untyped literal taking R-261's default. Such a function is only called by its
+      name: as a value, or in a `c_fn`, it is an error, since that type could not say it. A C pointer that may be null
+      is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. Every `@c_import` is an effect a grant
+      names, `std/crypto`'s excepted, R-130: a module that reaches one is granted its library as `"c/<library>"`, so a
       simulation lists every C call and swaps or fixes it.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
@@ -3839,14 +3843,13 @@ pub const version_get := fn() -> Version {
       stack of R-316, and destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
-      `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend,
-      indirect, expand or coerced to a type, into the LLVM call, so a struct by value, a `u128` and a vector cross
-      exactly as clang passes them on each target. Once LLVM's own ABI library covers every target of R-012 in the
-      pinned release, the
-      lowering moves to it, R-069. A variadic C call is allowed only to a function its `.ni` declares variadic, its
-      arguments promoted as C promotes, `f32` to `f64` and integers narrower than `c_int` to `c_int`; nya has no
-      variadic functions of its own. A program's own C sources are data in the options `build.add_executable` takes, `.{
-      name, root, c_sources = .{ "src/helpers.c" } }`, R-288. `f32x4` crosses as clang lowers `float
+      `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend, indirect,
+      expand or coerced to a type, into the LLVM call, so a struct by value, a `u128` and a vector cross exactly as
+      clang passes them on each target. Once LLVM's own ABI library covers every target of R-012 in the pinned release,
+      the lowering moves to it, R-069. A variadic C call is allowed only to a function declared `variadic = true`,
+      R-057, its arguments promoted as C promotes, `f32` to `f64` and integers narrower than `c_int` to `c_int`; nya has
+      no variadic functions of its own. A program's own C sources are data in the options `build.add_executable` takes,
+      `.{ name, root, c_sources = .{ "src/helpers.c" } }`, R-288. `f32x4` crosses as clang lowers `float
       __attribute__((vector_size(16)))`; `f16` crosses as `_Float16` only on targets where clang defines it, and
       elsewhere is an error, R-199; a struct aligned over 16 bytes passed by value is an error, since Win64 and SysV
       both pass it by reference but differ in who copies; a `@c_export` function may return a struct, declared in the
@@ -3861,15 +3864,17 @@ pub const version_get := fn() -> Version {
       `std/core`, beside `c_fn`, R-201, whose width and signedness are the target's: `c_long` is 32-bit on Windows,
       `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. An enum's names
       stay whole, `.SDL_GPU_FILLMODE_FILL`, never cut by a common prefix, so C's documentation and a search find them;
-      one that is a word of nya's gets a trailing `_`, and one that is then taken gets another. An object-like macro
-      binds as a constant when clang evaluates it; a function-like macro is not bound, and the binder reports each one
-      it skipped as a `warning` diagnostic on standard error, R-336. Each field of a struct it writes has its zero as
-      its default, so `.{ target_unit_meters = 1.0 }` builds a struct of sixty fields as C's designated initializers do,
-      and `.{}` is C's `= {0}`, R-117. The default is a literal: `0` for an integer or a bit-field, `0.0`, `false`,
-      `.none` for an optional pointer, the name an enum gives zero, and `.{}` for a struct and for an array of any
-      length, R-280. A field whose zero has no such literal has no default, so a literal names it, R-049: a `@c_union`,
-      an enum that names no zero, and a struct or an array that holds one of these; `meta.zero(T)` gives such a struct
-      whole, R-117. The fields of a `@c_union` have no defaults.
+      one that is a word of nya's gets a trailing `_`, and one that is then taken gets another. A variadic function
+      binds with `variadic = true`, R-057; one that takes a `va_list`, and a parameter or a field that points to a
+      variadic function, is skipped with the `warning` below. An object-like macro binds as a constant when clang
+      evaluates it; a function-like macro is not bound, and the binder reports each one it skipped as a `warning`
+      diagnostic on standard error, R-336. Each field of a struct it writes has its zero as its default, so `.{
+      target_unit_meters = 1.0 }` builds a struct of sixty fields as C's designated initializers do, and `.{}` is C's `=
+      {0}`, R-117. The default is a literal: `0` for an integer or a bit-field, `0.0`, `false`, `.none` for an optional
+      pointer, the name an enum gives zero, and `.{}` for a struct and for an array of any length, R-280. A field whose
+      zero has no such literal has no default, so a literal names it, R-049: a `@c_union`, an enum that names no zero,
+      and a struct or an array that holds one of these; `meta.zero(T)` gives such a struct whole, R-117. The fields of a
+      `@c_union` have no defaults.
 
 ### Library configuration and privacy
 

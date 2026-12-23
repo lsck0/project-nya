@@ -7259,3 +7259,7 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-23, the names of a bound C enum, decided by the designer: "C enum names stay whole in bindings:
   `.SDL_GPU_FILLMODE_FILL`." R-304, P8. Taken with it by the agent, under the principles of R-304 and R-122: a reserved
   word gets a trailing `_`, and a taken name one more. New golden case: `s22_r304_bound_enum_names_stay_whole`.
+- 2026-12-23, variadic C functions, decided by the designer: "Variadic C functions: `@c_import(.{ library = "sdl",
+  variadic = true })`." R-057, R-303, R-304, P8. Taken with it by the agent, under the principles of R-303: the type
+  holds the fixed parameters, C's promotions apply in a `.nl` as in a `.ni`, and what no nya type can say, a `va_list`
+  and a pointer to such a function, is skipped and reported. New golden case: `s16_variadic_c_function`.

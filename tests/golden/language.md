@@ -61696,6 +61696,35 @@ artifacts:
 | out/bin/libtour.so
 ```
 
+### A variadic C function
+
+The arguments behind the fixed ones are promoted as C promotes them.
+
+<!-- case: s16_variadic_c_function | requires: R-057, R-303, R-209 | phase: P8 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+@c_import(.{ library = "c", variadic = true })
+const snprintf: fn(buffer: *mut u8, size: u64, format: *u8) -> c_int;
+
+const main := fn() {
+    let mut buffer: u8[8] = .{ 0, 0, 0, 0, 0, 0, 0, 0 };
+    let share: f32 = 0.5;
+    let level: u8 = 7;
+    _ = snprintf(&mut buffer[0], 8, "%.1f %d", share, level);
+    io.println(f"{buffer[0]} {buffer[4]}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 48 55
+stderr:
+diagnostics:
+```
+
 ## Compile time
 
 ### A constant table built by a compile time function
