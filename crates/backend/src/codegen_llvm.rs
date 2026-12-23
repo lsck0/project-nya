@@ -227,6 +227,8 @@ pub struct PassedFunction {
     pub after: Option<String>,
 }
 
+const _: () = assert!(size_of::<PassedFunction>() == 72);
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CodegenError {
     /// The IR verifier rejected the module, an internal error, Failure modes 32.
