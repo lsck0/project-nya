@@ -3853,12 +3853,20 @@ pub const version_get := fn() -> Version {
       one named as another field, are an error at the later mark. A struct literal and `meta.fields` know the marked
       field alone. A C callback binds its context where it is registered: `c.callback(function, context)` makes a `c_fn`
       trampoline that installs that context, from a slot the trampoline owns or C's user data pointer, before the nya
-      body runs, so an audio callback registered inside a simulated block stays simulated. A `@c_export` function called
-      on a thread that has a context, R-315, runs with it. On a thread with none, one C started, it gets the program's
-      foreign-thread template, which `main` or a `#program.Startup` function sets and a simulation replaces, carrying
-      the effect tables, the `hash_key`, R-226, and `live`, R-432, of the context that set it and no other `with`
-      replacement, R-200; the context is built once per thread, with the guard page and signal stack of R-316, and
-      destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
+      body runs, so an audio callback registered inside a simulated block stays simulated. It runs with that context as
+      it is only on the thread that owns it, and nothing is copied there, so what it draws, logs or changes stays. On
+      any other thread, one that C started or another one of the program's, each call gets a fresh context, built from
+      the registered one as `context.for_thread` builds it, R-200, with the same effect tables and registries, and with
+      a `temporary`, an `allocator`, random numbers and log lines of its own, whose memory ends with the call; the
+      thread keeps only the emptied arenas for its next call, so a call every few milliseconds asks the system for
+      nothing. So C may run one callback on several threads at once. `meta.callback` does so at each entry: it compares
+      the calling thread with the owner the registered context names, installs that context or a fresh one, and on every
+      way out puts back what the thread's slot, R-315, held before. A `@c_export` function called on a thread that has a
+      context, R-315, runs with it. On a thread with none, one C started, it gets the program's foreign-thread template,
+      which `main` or a `#program.Startup` function sets and a simulation replaces, carrying the effect tables, the
+      `hash_key`, R-226, and `live`, R-432, of the context that set it and no other `with` replacement, R-200; the
+      context is built once per thread, with the guard page and signal stack of R-316, and destroyed by a thread-exit
+      destructor. C's calls are roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
       `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend, indirect,

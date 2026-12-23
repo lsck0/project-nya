@@ -7334,3 +7334,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   `Set` of the same day, whose default stays. Taken with it by the agent, under the principles of R-226: `hash.of`'s
   hash, so there is no third one; and the choice belongs to the table, not to the type, so a map of either kind passes
   as the same type. New golden case: `s26_map_with_the_fast_hash`.
+- 2026-12-23, a callback on a thread that does not own its context, decided by the agent, under the principles of R-200
+  and R-250. R-227, R-200, R-315, P8 with callbacks. C may run one callback on several threads at once, and two threads
+  in one context would share its `temporary`, its random numbers and its scratch arenas without a lock; so a call
+  elsewhere than on the owning thread gets a fresh context. A context names the thread that owns it, `main`'s and each
+  started thread's from their first instruction. The random numbers of such a call are split from the registered
+  context's by a count of these calls, so they differ; they follow no seed where C chooses the threads, which no
+  simulation schedules. The test, at P8: a C fixture calls one callback from its own thread and from two others at once,
+  and each call finds an empty `temporary` and leaves the registered context as it was. Rejected: a lock around the
+  callback (a sound thread would wait), and one context for each thread kept as the last call left it (a value of one
+  call would show in the next).
