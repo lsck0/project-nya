@@ -49,8 +49,8 @@ mod types;
 
 pub(crate) use dump::declaration_item;
 pub use input::{
-    AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, function_input_of,
-    function_symbol,
+    AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, declaration_path_within,
+    function_input_of, function_symbol,
 };
 pub(crate) use input::{c_imports_clashing, function_input_build, name_last, written_as};
 pub(crate) use names::{
@@ -170,10 +170,15 @@ fn scope_name(db: Db<'_>, file: SourceFile) -> String {
 /// A declaration's own path, R-025: its scope path and name or, for a constant of a body, the symbol of the function
 /// that holds it and its name, with its place among the body's of that name when it is not the first, R-065.
 fn path_named(db: Db<'_>, declaration: Declaration, name: &str) -> String {
+    path_within(db, &scope_path(db, declaration.file(db)), declaration, name)
+}
+
+/// `path_named` with the scope path of the declaration's file at hand.
+fn path_within(db: Db<'_>, scope: &str, declaration: Declaration, name: &str) -> String {
     let member = names::member_name(db, declaration).filter(|_| name == declaration_name(db, declaration));
     let name = member.as_deref().unwrap_or(name);
     let Some(owner) = declaration.owner(db) else {
-        return format!("{}.{name}", scope_path(db, declaration.file(db)));
+        return format!("{scope}.{name}");
     };
     let path = format!("{}.{name}", function_symbol(db, owner));
     let names = queries::body_declarations(db, owner).names.clone();

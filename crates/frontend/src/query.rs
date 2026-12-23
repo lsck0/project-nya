@@ -431,8 +431,17 @@ fn declaration_uses(database: &Database, declaration: Declaration, target: Targe
     found.extend(uses.map(|name| Location::moved(file, start, name.start, name.end)));
 }
 
+/// Whether `source` holds `written`, compared only where its first byte stands.
 fn holds(source: &[u8], written: &str) -> bool {
-    written.is_empty() || source.windows(written.len()).any(|window| window == written.as_bytes())
+    let Some((first, rest)) = written.as_bytes().split_first() else { return true };
+    let mut unread = source;
+    while let Some(place) = unread.iter().position(|byte| byte == first) {
+        unread = &unread[place + 1..];
+        if unread.starts_with(rest) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The declarations whose scope path and name, `main.pick`, hold `pattern`, by file and source order, R-340; an
@@ -442,8 +451,12 @@ pub fn symbols(database: &Database, pattern: &str) -> Vec<Declaration> {
     let _span = harness::probe!("query.symbols");
     let mut found = Vec::new();
     for &file in database.files().iter().filter(|&&file| !check::file_broken(database, file)) {
+        let scope = database.scope_path(file);
+        let is_named = |declaration: &Declaration| {
+            check::declaration_path_within(database, &scope, *declaration).contains(pattern)
+        };
         let named = declarations(database, file).into_iter().map(|placed| placed.declaration);
-        found.extend(named.filter(|&declaration| check::declaration_path(database, declaration).contains(pattern)));
+        found.extend(named.filter(is_named));
     }
     harness::log!(Level::Debug, "query.symbols", found.len() as u64, 0);
     found
@@ -697,6 +710,14 @@ mod tests {
         for text in ["main.nl", "main.nl:3", "main.nl:0:1", "main.nl:1:0", "main.nl:a:1", "main.c:1:1", ":1:1", ""] {
             assert_eq!(location_parse(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_source_holds_a_name_wherever_it_starts() {
+        for (written, held) in [("", true), ("aab", true), ("ab", true), ("bc", true), ("c", true), ("ca", false)] {
+            assert_eq!(holds(b"aaabc", written), held, "{written:?}");
+        }
+        assert!(!holds(b"", "a"));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, path_named, type_symbol};
+use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, path_within, scope_path, type_symbol};
 use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, declarations_held, type_layout};
@@ -108,9 +108,14 @@ pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
 /// A declaration's symbol up to its parameter types, `<scope path>.<name>`, an operator's signature alone read for the
 /// type its name holds.
 pub fn declaration_path(db: Db<'_>, declaration: Declaration) -> String {
+    declaration_path_within(db, &scope_path(db, declaration.file(db)), declaration)
+}
+
+/// `declaration_path` with the scope path of the declaration's file at hand, for a caller that asks a whole file's.
+pub fn declaration_path_within(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
     let name = declaration_name(db, declaration);
     if !name.is_empty() {
-        return path_named(db, declaration, name);
+        return path_within(db, scope, declaration, name);
     }
     match &queries::declaration_signature(db, declaration).kind {
         SignatureKind::Operator(operator) => {
@@ -119,9 +124,9 @@ pub fn declaration_path(db: Db<'_>, declaration: Declaration) -> String {
                 "" => format!("{owner}.(_)"),
                 symbol => format!("{owner}.(_ {symbol} _)"),
             };
-            path_named(db, declaration, &name)
+            path_within(db, scope, declaration, &name)
         }
-        _ => path_named(db, declaration, name),
+        _ => path_within(db, scope, declaration, name),
     }
 }
 
