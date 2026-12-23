@@ -1,7 +1,7 @@
 //! `crates/backend/src/ir.rs`: the builder, the verifier's rules, the hash that reads no id value and the dump.
 
 mod opcode;
-mod rows;
+pub(crate) mod rows;
 
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{

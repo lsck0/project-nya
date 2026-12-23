@@ -13,6 +13,8 @@
 //! R-348; one call's overlapping writable arguments, their alias scopes and no unaliased-pointer attribute, R-087; and
 //! the kinds `checks = .off` removes, never as an assumption, R-121.
 
+mod number;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -379,14 +381,6 @@ fn wide_atomic_module() -> Module {
     let loaded = builder.atomic_load(Class::U128, builder.parameter(0), MemoryOrdering::Sequential);
     builder.return_value(Some(loaded));
     Module { name: "wide".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
-}
-
-/// A target without a fused multiply-add gets the module's own, since LLVM would call the host's libm, R-042.
-#[test]
-fn multiply_add_never_calls_a_libm() {
-    let object = generate_one(opcode_module(Opcode::FloatMultiplyAdd)).expect("it generates");
-    let named = |name: &[u8]| object.bytes.windows(name.len()).any(|window| window == name);
-    assert!(!named(b"\0fma\0") && !named(b"\0fmaf\0"), "the object names libm's `fma`");
 }
 
 #[test]

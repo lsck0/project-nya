@@ -30,24 +30,24 @@ type Build = Box<dyn Fn(&mut FunctionBuilder, &[Value], u32) -> Value>;
 type Evaluate = Box<dyn Fn(&[u128]) -> Option<u128>>;
 
 /// One row at its classes: how it is built, its exact result, `None` for a trap, and its cases.
-struct Row {
-    name: String,
-    operands: Vec<Class>,
-    result: Class,
-    build: Build,
-    evaluate: Evaluate,
-    cases: Vec<Vec<u128>>,
+pub(crate) struct Row {
+    pub(crate) name: String,
+    pub(crate) operands: Vec<Class>,
+    pub(crate) result: Class,
+    pub(crate) build: Build,
+    pub(crate) evaluate: Evaluate,
+    pub(crate) cases: Vec<Vec<u128>>,
     /// The result's NaN is one bit pattern, not any.
-    exact_nan: bool,
+    pub(crate) exact_nan: bool,
     /// Takes vectors, lane by lane.
-    lanes: bool,
+    pub(crate) lanes: bool,
 }
 
-fn typed(class: Class, lanes: u32) -> Type {
+pub(crate) fn typed(class: Class, lanes: u32) -> Type {
     if lanes == 1 { Type::class(class) } else { Type::vector(class, lanes) }
 }
 
-fn mask(class: Class) -> u128 {
+pub(crate) fn mask(class: Class) -> u128 {
     u128::MAX >> (128 - class.bits())
 }
 
@@ -57,13 +57,13 @@ fn sign_extend(class: Class, bits: u128) -> i128 {
 }
 
 /// An integer's value as its sign and magnitude, so every class compares in one domain.
-fn integer(class: Class, bits: u128) -> (bool, u128) {
+pub(crate) fn integer(class: Class, bits: u128) -> (bool, u128) {
     let value = sign_extend(class, bits);
     if class.is_signed() && value < 0 { (true, value.unsigned_abs()) } else { (false, bits) }
 }
 
 /// The bits of a signed magnitude as `class`, `None` when it does not hold it.
-fn integer_bits(class: Class, (negative, magnitude): (bool, u128)) -> Option<u128> {
+pub(crate) fn integer_bits(class: Class, (negative, magnitude): (bool, u128)) -> Option<u128> {
     let greatest = if class.is_signed() { mask(class) >> 1 } else { mask(class) };
     if !negative || magnitude == 0 {
         return (magnitude <= greatest).then_some(magnitude);
@@ -142,7 +142,7 @@ fn integer_binary(class: Class, opcode: Opcode, left: u128, right: u128) -> Opti
     result.map(|bits| bits & mask(class))
 }
 
-fn compared(opcode: Opcode, order: Option<std::cmp::Ordering>) -> u128 {
+pub(crate) fn compared(opcode: Opcode, order: Option<std::cmp::Ordering>) -> u128 {
     u128::from(match opcode {
         Opcode::Equal => order.is_some_and(std::cmp::Ordering::is_eq),
         Opcode::NotEqual => !order.is_some_and(std::cmp::Ordering::is_eq),
@@ -154,7 +154,7 @@ fn compared(opcode: Opcode, order: Option<std::cmp::Ordering>) -> u128 {
 }
 
 /// A float's value, exact in an `f64` for each class.
-fn float(class: Class, bits: u128) -> f64 {
+pub(crate) fn float(class: Class, bits: u128) -> f64 {
     match class {
         Class::F16 => {
             let bits = bits as u16;
@@ -173,7 +173,7 @@ fn float(class: Class, bits: u128) -> f64 {
 }
 
 /// The bits of `value` rounded once to `class`.
-fn float_bits(class: Class, value: f64) -> u128 {
+pub(crate) fn float_bits(class: Class, value: f64) -> u128 {
     match class {
         Class::F16 => {
             let sign = if value.is_sign_negative() { 0x8000 } else { 0 };
@@ -194,7 +194,7 @@ fn float_bits(class: Class, value: f64) -> u128 {
 
 /// An integer rounded once to a float class; an `f16` through an `f64` rounded to odd is not needed, since every
 /// integer past 2^53 is an infinity to it.
-fn integer_float_bits(source: Class, bits: u128, target: Class) -> u128 {
+pub(crate) fn integer_float_bits(source: Class, bits: u128, target: Class) -> u128 {
     with_integer!(source, T => {
         let value = bits as T;
         match target {
@@ -205,59 +205,8 @@ fn integer_float_bits(source: Class, bits: u128, target: Class) -> u128 {
 }
 
 /// An integral float as a signed magnitude.
-fn float_integer(value: f64) -> Option<(bool, u128)> {
+pub(crate) fn float_integer(value: f64) -> Option<(bool, u128)> {
     (value.abs() < 2f64.powi(128) && value.trunc() == value).then_some((value < 0.0, value.abs() as u128))
-}
-
-/// The exact result of a conversion row, `None` for its trap.
-fn converted(opcode: Opcode, source: Class, target: Class, bits: u128) -> Option<u128> {
-    match (source.is_float(), target.is_float()) {
-        (false, false) => {
-            let value = if source.is_integer() { integer(source, bits) } else { (false, bits) };
-            match opcode {
-                Opcode::ConvertWrap => Some(bits & mask(target)),
-                Opcode::ConvertSaturate => Some(integer_bits(target, value).unwrap_or(match (value.0, target) {
-                    (true, target) if !target.is_signed() => 0,
-                    (true, target) => 1 << (target.bits() - 1),
-                    (false, target) => mask(target) >> u32::from(target.is_signed()),
-                })),
-                _ if target.is_boolean() => (value.1 <= 1 && !value.0).then_some(value.1),
-                _ => integer_bits(target, value),
-            }
-        }
-        (false, true) => {
-            let result = integer_float_bits(source, bits, target);
-            let exact = float_integer(float(target, result)) == Some(integer(source, bits));
-            (opcode == Opcode::ConvertRound || exact).then_some(result)
-        }
-        (true, true) => {
-            let value = float(source, bits);
-            let result = float_bits(target, value);
-            let exact = value.is_nan() || float(target, result) == value;
-            (opcode == Opcode::ConvertRound || exact).then_some(result)
-        }
-        (true, false) => {
-            let value = float(source, bits);
-            let integral = match opcode {
-                Opcode::ConvertRound => value.round_ties_even(),
-                Opcode::Convert => value,
-                _ => value.trunc(),
-            };
-            let exact = float_integer(integral).and_then(|value| integer_bits(target, value));
-            if opcode != Opcode::ConvertSaturate || exact.is_some() {
-                return exact;
-            }
-            let greatest = mask(target) >> u32::from(target.is_signed());
-            let least = if target.is_signed() { 1 << (target.bits() - 1) } else { 0 };
-            Some(if value.is_nan() {
-                0
-            } else if value > 0.0 {
-                greatest
-            } else {
-                least
-            })
-        }
-    }
 }
 
 fn integer_edges(class: Class) -> Vec<u128> {
@@ -310,7 +259,7 @@ fn edges(class: Class) -> Vec<u128> {
 }
 
 /// Few enough of a class's edges that every pair and triple of them is a case.
-fn edges_few(class: Class) -> Vec<u128> {
+pub(crate) fn edges_few(class: Class) -> Vec<u128> {
     if !class.is_float() {
         return edges(class);
     }
@@ -322,12 +271,12 @@ fn edges_few(class: Class) -> Vec<u128> {
     few
 }
 
-fn pairs(left: &[u128], right: &[u128]) -> Vec<Vec<u128>> {
+pub(crate) fn pairs(left: &[u128], right: &[u128]) -> Vec<Vec<u128>> {
     left.iter().flat_map(|left| right.iter().map(|right| vec![*left, *right])).collect()
 }
 
 /// A row whose every operand and result is one class, over every pair of its edges.
-fn pair_row(opcode: Opcode, class: Class, result: Class, evaluate: Evaluate) -> Row {
+pub(crate) fn pair_row(opcode: Opcode, class: Class, result: Class, evaluate: Evaluate) -> Row {
     Row {
         name: format!("{}_{}", opcode.name(), class.name()),
         operands: vec![class; 2],
@@ -343,7 +292,7 @@ fn pair_row(opcode: Opcode, class: Class, result: Class, evaluate: Evaluate) -> 
     }
 }
 
-const COMPARES: [Opcode; 6] = [
+pub(crate) const COMPARES: [Opcode; 6] = [
     Opcode::Equal,
     Opcode::NotEqual,
     Opcode::CompareLess,
@@ -440,7 +389,7 @@ fn tuple_layout(builder: &mut FunctionBuilder, class: Class) -> Type {
     builder.layout_add(u64::from(size * 2), size, &fields)
 }
 
-fn unary_row(opcode: Opcode, source: Class, target: Class, evaluate: Evaluate) -> Row {
+pub(crate) fn unary_row(opcode: Opcode, source: Class, target: Class, evaluate: Evaluate) -> Row {
     Row {
         name: format!("{}_{}_{}", opcode.name(), source.name(), target.name()),
         operands: vec![source],
@@ -482,149 +431,6 @@ fn boolean_rows() -> Vec<Row> {
         operands[0]
     });
     rows.push(check);
-    rows
-}
-
-fn float_rows() -> Vec<Row> {
-    let mut rows = Vec::new();
-    for class in [Class::F32, Class::F64] {
-        for opcode in [Opcode::FloatAdd, Opcode::FloatSubtract, Opcode::FloatMultiply, Opcode::FloatDivide] {
-            let evaluate = move |operands: &[u128]| {
-                macro_rules! compute {
-                    ($type:ident, $bits:ident) => {{
-                        let (left, right) =
-                            ($type::from_bits(operands[0] as $bits), $type::from_bits(operands[1] as $bits));
-                        u128::from(
-                            match opcode {
-                                Opcode::FloatAdd => left + right,
-                                Opcode::FloatSubtract => left - right,
-                                Opcode::FloatMultiply => left * right,
-                                _ => left / right,
-                            }
-                            .to_bits(),
-                        )
-                    }};
-                }
-                Some(if class == Class::F32 { compute!(f32, u32) } else { compute!(f64, u64) })
-            };
-            rows.push(pair_row(opcode, class, class, Box::new(evaluate)));
-        }
-        for opcode in COMPARES {
-            let evaluate = move |operands: &[u128]| {
-                Some(compared(opcode, float(class, operands[0]).partial_cmp(&float(class, operands[1]))))
-            };
-            rows.push(pair_row(opcode, class, Class::B1, Box::new(evaluate)));
-        }
-        let sign = 1u128 << (class.bits() - 1);
-        let mut negate =
-            unary_row(Opcode::FloatNegate, class, class, Box::new(move |operands| Some(operands[0] ^ sign)));
-        negate.exact_nan = true;
-        rows.push(negate);
-        rows.push(multiply_add_row(class));
-    }
-    rows
-}
-
-/// `float_multiply_add` over every triple of its edges and over random ones whose product and addend are near each
-/// other, where cancellation and ties are, and near the least and greatest exponents.
-fn multiply_add_row(class: Class) -> Row {
-    let few = edges_few(class);
-    let mut cases: Vec<Vec<u128>> = Vec::new();
-    for pair in pairs(&few, &few) {
-        cases.extend(few.iter().map(|addend| [pair.as_slice(), &[*addend]].concat()));
-    }
-    let (fraction, bias) = if class == Class::F32 { (23, 127) } else { (52, 1023) };
-    let mut state = 0x9e37_79b9_7f4a_7c15u64;
-    let mut next = move || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        state
-    };
-    for round in 0..3000u32 {
-        let mut value = |exponent: i64| {
-            // Few significant bits make ties, and all of them the general case.
-            let keep = [0, fraction / 2, fraction - 1, fraction][next() as usize % 4];
-            let significand = u128::from(next()) & ((1 << fraction) - 1) & !((1u128 << (fraction - keep)) - 1);
-            let exponent = exponent.clamp(0, 2 * bias) as u128;
-            u128::from(next() & 1) << (class.bits() - 1) | exponent << fraction | significand
-        };
-        let spread = i64::from(round % 7) - 3;
-        let center = [bias, bias / 2, bias / 2 + spread, 3 * bias / 2 + spread][round as usize % 4];
-        let far = [0, 1, -1, fraction, -fraction, 2 * fraction + spread, -2 * fraction + spread][round as usize % 7];
-        cases.push(vec![value(center), value(center + spread), value(2 * center - bias + far)]);
-    }
-    Row {
-        name: format!("float_multiply_add_{}", class.name()),
-        operands: vec![class; 3],
-        result: class,
-        build: Box::new(move |builder, operands, lanes| {
-            builder.float_multiply_add(typed(class, lanes), operands[0], operands[1], operands[2])
-        }),
-        evaluate: Box::new(move |operands| {
-            Some(if class == Class::F32 {
-                let [left, right, addend] = [0, 1, 2].map(|index| f32::from_bits(operands[index] as u32));
-                u128::from(left.mul_add(right, addend).to_bits())
-            } else {
-                let [left, right, addend] = [0, 1, 2].map(|index| f64::from_bits(operands[index] as u64));
-                u128::from(left.mul_add(right, addend).to_bits())
-            })
-        }),
-        cases,
-        exact_nan: false,
-        lanes: true,
-    }
-}
-
-fn conversion_rows() -> Vec<Row> {
-    let numbers: Vec<Class> = Class::INTEGERS.iter().chain(Class::FLOATS).copied().collect();
-    let mut rows = Vec::new();
-    for source in numbers.iter().copied() {
-        for target in numbers.iter().copied() {
-            let mut opcodes = vec![Opcode::Convert];
-            match (source.is_float(), target.is_float()) {
-                (false, false) if target.bits() < source.bits() => {
-                    opcodes.extend([Opcode::ConvertWrap, Opcode::ConvertSaturate]);
-                }
-                (false, false) => opcodes.push(Opcode::ConvertSaturate),
-                (_, true) => opcodes.push(Opcode::ConvertRound),
-                (true, false) => {
-                    opcodes.extend([Opcode::ConvertRound, Opcode::ConvertTruncate, Opcode::ConvertSaturate]);
-                }
-            }
-            for opcode in opcodes {
-                let evaluate = move |operands: &[u128]| converted(opcode, source, target, operands[0]);
-                rows.push(unary_row(opcode, source, target, Box::new(evaluate)));
-            }
-        }
-    }
-    for (source, target) in [
-        (Class::B1, Class::B8),
-        (Class::B8, Class::B1),
-        (Class::B8, Class::U64),
-        (Class::U8, Class::B8),
-        (Class::S32, Class::B8),
-        (Class::U16, Class::B1),
-    ] {
-        let evaluate = move |operands: &[u128]| converted(Opcode::Convert, source, target, operands[0]);
-        rows.push(unary_row(Opcode::Convert, source, target, Box::new(evaluate)));
-    }
-    let same_bits = [
-        (Class::F16, Class::U16),
-        (Class::U16, Class::F16),
-        (Class::F32, Class::S32),
-        (Class::U32, Class::F32),
-        (Class::F64, Class::U64),
-        (Class::S64, Class::F64),
-        (Class::U128, Class::S128),
-        (Class::Pointer, Class::U64),
-        (Class::U64, Class::Pointer),
-    ];
-    for (source, target) in same_bits {
-        let mut row = unary_row(Opcode::Bitcast, source, target, Box::new(|operands| Some(operands[0])));
-        row.exact_nan = true;
-        rows.push(row);
-    }
     rows
 }
 
@@ -997,7 +803,7 @@ fn levels() -> [(&'static str, CodegenOptions); 2] {
 }
 
 /// Builds `rows` at every lane count they take, runs them at both levels and compares each case.
-fn rows_run(name: &str, rows: fn() -> Vec<Row>) {
+pub(crate) fn rows_run(name: &str, rows: fn() -> Vec<Row>) {
     let functions: Vec<RowFunction> = [1, 3, VECTOR_BYTES_MAX]
         .iter()
         .enumerate()
@@ -1043,16 +849,6 @@ fn integer_rows_give_the_exact_result() {
 #[test]
 fn boolean_rows_give_the_exact_result() {
     rows_run("row_boolean", boolean_rows);
-}
-
-#[test]
-fn float_rows_give_the_exact_result() {
-    rows_run("row_float", float_rows);
-}
-
-#[test]
-fn conversion_rows_give_the_exact_result() {
-    rows_run("row_conversion", conversion_rows);
 }
 
 #[test]
