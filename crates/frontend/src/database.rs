@@ -356,7 +356,7 @@ pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declarat
 #[salsa::tracked(returns(clone))]
 pub(crate) fn signature_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
     let _span = harness::probe!("signature_syntax");
-    declaration_syntax(db, declaration).map(|syntax| Arc::new(signature_of(&syntax)))
+    declaration_syntax(db, declaration).map(|syntax| signature_of(&syntax))
 }
 
 /// The declaration table of a file's scope, a file being a scope, R-026: its declarations by name, position-free,
@@ -2820,19 +2820,32 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
             token - first
         }
     };
-    let mut nodes: Vec<u32> = Vec::new();
-    let mut stack = vec![root];
+    let kept_children = |node: NodeIndex| tree.children(node).filter(|&child| Some(child) != removed);
+    let mut nodes: Vec<u32> = Vec::with_capacity(kept_tokens);
+    let mut stack: Vec<NodeIndex> = kept_children(root).collect();
     while let Some(node) = stack.pop() {
         nodes.push(node.0);
-        stack.extend(tree.children(node).filter(|&child| Some(child) != removed));
+        stack.extend(kept_children(node));
     }
-    nodes.sort_unstable();
-    nodes.retain(|&node| node != root.0);
-    let node_map = |node: u32| -> u32 {
-        match nodes.binary_search(&node) {
-            Ok(index) => index as u32 + 1,
-            Err(_) => 0,
+    // A subtree's nodes stand close together, so a table from the lowest to the highest puts them in their stored
+    // order and gives each its place in the copy, 0 for a node that is not kept.
+    let lowest = nodes.iter().copied().min().unwrap_or_default();
+    let highest = nodes.iter().copied().max().unwrap_or_default();
+    let mut places = vec![0_u32; (highest - lowest) as usize + 1];
+    for node in nodes.drain(..) {
+        if let Some(place) = places.get_mut((node - lowest) as usize) {
+            *place = 1;
         }
+    }
+    for (node, place) in (lowest..).zip(&mut places) {
+        if *place != 0 {
+            nodes.push(node);
+            *place = nodes.len() as u32;
+        }
+    }
+    let node_map = |node: u32| -> u32 {
+        let position = node.checked_sub(lowest).and_then(|position| places.get(position as usize));
+        position.copied().unwrap_or_default()
     };
     let eof = copy.tree.tokens.count() - 1;
     copy.tree.kinds.reserve_exact(nodes.len() + 1);
@@ -2861,14 +2874,15 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
     copy
 }
 
-/// A declaration's copy with its function body removed: the one input of `declaration_signature`, R-381.
-fn signature_of(syntax: &DeclarationSyntax) -> DeclarationSyntax {
+/// A declaration's copy with its function body removed, the copy itself where it has none: the one input of
+/// `declaration_signature`, R-381.
+fn signature_of(syntax: &Arc<DeclarationSyntax>) -> Arc<DeclarationSyntax> {
     let tree = &syntax.tree;
     let body = declaration_node(tree, SyntaxTree::ROOT).and_then(|declaration| declaration_shape(tree, declaration).1);
     let fault = if syntax.fault == SyntaxFault::Body { SyntaxFault::None } else { syntax.fault };
     match body {
-        Some(_) => DeclarationSyntax { fault, ..subtree_copy(tree, &syntax.source, SyntaxTree::ROOT, body) },
-        None => syntax.clone(),
+        Some(_) => Arc::new(DeclarationSyntax { fault, ..subtree_copy(tree, &syntax.source, SyntaxTree::ROOT, body) }),
+        None => Arc::clone(syntax),
     }
 }
 
