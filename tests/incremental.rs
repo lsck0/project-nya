@@ -178,15 +178,16 @@ fn program_load() -> Loaded {
     files_load(&[(MAIN_PATH, DATABASE_MAIN), (SHAPES_PATH, DATABASE_SHAPES)])
 }
 
-/// Loads the program of `files` from `MAIN_PATH`, which reaches every one of them.
+/// Loads the program of `files` from `MAIN_PATH`, which reaches every one of them, held for edits.
 fn files_load(files: &[(&str, &str)]) -> Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     }
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
-    let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
+    let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
     assert_eq!(loaded.files.len(), files.len(), "every file loads");
+    loaded.database.precedence_hold();
     loaded
 }
 
@@ -503,6 +504,7 @@ fn conversion_database(shapes: &str, lone: &str) -> Database {
     let paths = files.map(|(path, _)| PathBuf::from(path));
     let texts = files.map(|(_, text)| SourceText::read(text.as_bytes().to_vec()));
     database.apply_edit(&paths, texts.to_vec());
+    database.precedence_hold();
     database
 }
 

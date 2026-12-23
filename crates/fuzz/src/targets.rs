@@ -213,6 +213,7 @@ pub fn incremental_edit(bytes: &[u8]) {
     let Some((&split, rest)) = bytes.split_first() else { return };
     let (before, after) = rest.split_at(usize::from(split) * rest.len() / usize::from(u8::MAX));
     let (mut edited, file) = database_fresh(before);
+    edited.precedence_hold();
     let old = declarations_seen(&edited, file);
     body_constants_seen(&edited, file);
     let edit = edited.apply_edit(&[PathBuf::from(INCREMENTAL_PATH)], vec![SourceText::read(after.to_vec())]);
@@ -223,6 +224,11 @@ pub fn incremental_edit(bytes: &[u8]) {
     let constants = body_constants_seen(&fresh, fresh_file);
     assert_eq!(body_constants_seen(&edited, file), constants, "the constants of bodies are the fresh ones");
     assert_eq!(edited.file_diagnostics(file), fresh.file_diagnostics(fresh_file), "the diagnostics are the fresh ones");
+    let folds = |database: &Database, file| {
+        let folded = harness::crash::not_supported_catch(|| database.file_fold_diagnostics(file));
+        folded.map_err(|harness::crash::NotSupported(phase)| phase)
+    };
+    assert_eq!(folds(&edited, file), folds(&fresh, fresh_file), "the chains fold by the groups a fresh table holds");
     let summary_of = |database: &Database, file| {
         let summary = database.file_summary(file);
         (summary.scope_name().to_owned(), summary.entries.clone(), summary.imports.clone(), summary.text.clone())

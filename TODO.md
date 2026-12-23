@@ -161,6 +161,9 @@ operator whose declaration has a body, and for nothing the grammar already colou
 
 ## Next
 
+- The first program that stays open for edits, `nya lsp` or `nya watch`, calls `Database::precedence_hold` between its
+  load and its first check, COMPILER_SPEC, Incremental model and queries. Without it each body edit asks every file's
+  `file_precedence`: right answers, in time that grows with the program.
 - From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
   wait in `tests/golden/language.md` for their phases. In `editors/tree-sitter-nya/`, `escape_sequence` takes a `\`
   before a line end, with a corpus case. In the frontend, `N0003` for `..value` in a struct literal goes, and with it

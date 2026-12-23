@@ -135,14 +135,17 @@ const _: () = assert!(size_of::<Problem>() == 72);
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FilePrecedence {
     /// The file did not read, or a syntax error in it could have lost a declaration; it declares nothing here and what
-    /// it would declare is not missed aloud, R-380. An error inside a function's body that swallowed no declaration
-    /// leaves the file whole here, so writing a body never takes its operators from the program.
+    /// it would declare is not missed aloud, R-380. An error inside a function's body leaves the file whole here,
+    /// unless the body spells a `const`, which may be one it swallowed, or a pattern over a value binds names.
     broken: bool,
     /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
     partial: bool,
     /// A declaration binds the names of a pattern over a value, which P6 reads, so one declared nowhere else may be one
     /// of them.
     patterns: bool,
+    /// A group literal is called through a name such a pattern binds or may bind: the table waits for P6. It is held
+    /// here and ends the run where the table is built, since an edit reads the file before anything asks for the table.
+    literal_awaited: bool,
     /// The names scope patterns bind, R-142, whose scopes the table follows at P6 with every other pattern's.
     pattern_names: Vec<TextRange>,
     /// The import whose `precedence_groups` a literal calls that is not `std/meta`'s, by its index: where the program
@@ -309,12 +312,10 @@ impl FilePrecedence {
         })
     }
 
-    /// Ends the run at a name that a pattern binds, or may bind where nothing else declares it.
-    fn pattern_unsupported(&self, name: &str, is_declared: bool) {
+    /// Whether a pattern binds the name, or may bind it where nothing else declares it, which P6 decides.
+    fn pattern_may_bind(&self, name: &str, is_declared: bool) -> bool {
         let is_bound = self.pattern_names.iter().any(|&bound| self.range_text(bound) == name);
-        if is_bound || (self.patterns && !is_declared) {
-            harness::not_supported("P6");
-        }
+        is_bound || (self.patterns && !is_declared)
     }
 
     /// Reads the operator a declaration defines, if its name is one's.
@@ -379,7 +380,7 @@ impl FilePrecedence {
         let Some(import) = imported_by else {
             let name = view.first_text(callee);
             let is_declared = declares(name);
-            self.pattern_unsupported(name, is_declared);
+            self.literal_awaited |= self.pattern_may_bind(name, is_declared);
             self.partial |= !is_declared;
             return;
         };
@@ -931,7 +932,9 @@ impl<'files> TableBuilder<'files> {
     fn imported_group(&self, file: usize, qualifier: &str, name: &str) -> Result<usize, Unresolved> {
         let read = &self.files[file];
         let Some(import) = read.imports.iter().position(|import| read.range_text(import.name) == qualifier) else {
-            read.pattern_unsupported(qualifier, false);
+            if read.pattern_may_bind(qualifier, false) {
+                harness::not_supported("P6");
+            }
             return Err(Unresolved::Error(format!("no scope named `{qualifier}` is imported here")));
         };
         let undeclared = || Unresolved::Error(format!("`{qualifier}` declares no precedence group `{name}`"));
@@ -1310,6 +1313,9 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     let (core, others): (Vec<_>, Vec<_>) =
         program.files(db).iter().copied().zip(reads).partition(|&(file, _)| Some(file) == prelude);
     let (order, files): (Vec<SourceFile>, Vec<Arc<FilePrecedence>>) = core.into_iter().chain(others).unzip();
+    if files.iter().any(|read| read.literal_awaited) {
+        harness::not_supported("P6");
+    }
     let positions: BTreeMap<_, usize> =
         order.iter().enumerate().map(|(position, &file)| (file.path(db).as_path(), position)).collect();
     let import_find = |path: &str| match check::import_scope(db, path)? {
@@ -2240,9 +2246,31 @@ mod tests {
 
     /// The phase that brings what building the table of `files` reaches; `None` where it is built.
     fn not_supported(files: &[(&str, &str)]) -> Option<&'static str> {
-        let database = program(&core(), files);
+        phase_reached(&program(&core(), files))
+    }
+
+    fn phase_reached(database: &Database) -> Option<&'static str> {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| database.precedence_table()));
         ran.err().map(|payload| payload.downcast_ref::<harness::crash::NotSupported>().expect("not supported yet").0)
+    }
+
+    #[test]
+    fn a_held_program_is_edited_past_a_literal_that_waits_for_its_phase() {
+        let core = core();
+        let waiting = "scope main;\n\nconst .{ meta } := value;\nconst GROUPS := meta.precedence_groups(.{});\n";
+        let operators = format!("scope operators;\n\n@precedence(.add) {INFIX}");
+        let mut database = program_faulty(&core, &[(MAIN, waiting)]);
+        database.precedence_hold();
+        let mut write = |path: &str, text: &str| {
+            database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.as_bytes().to_vec())]);
+            phase_reached(&database)
+        };
+        assert_eq!(write("/project/operators.nl", &operators), Some("P6"));
+        assert_eq!(write(MAIN, &function("a + b <+> c")), None);
+        assert_eq!(write(MAIN, waiting), Some("P6"));
+        assert_eq!(write(MAIN, &function("a + b <+> c")), None);
+        assert_eq!(tree(&database, "value").as_deref(), Some("((a + b) <+> c)"));
+        assert_eq!(problems(&database, MAIN), []);
     }
 
     #[test]
@@ -2505,10 +2533,14 @@ mod tests {
                        .merge = .{ higher_than = .{ .add } },\n});\n";
         let declared = grouped("merge") + literal;
         let literal_faulty = declared.replace("});", "");
-        for faulty in [&body_faulty, &head_faulty, &literal_faulty] {
+        // A string left open takes the operator with it, to the file's end or to the next string's opening quote.
+        let string_open = added.replacen("\n\n", "\n\nconst early := fn() {\n    let text := \"abc;\n};\n\n", 1);
+        let string_shifted = format!("{string_open}\nconst late := fn() {{\n    let text := \"done\";\n}};\n");
+        for faulty in [&body_faulty, &head_faulty, &literal_faulty, &string_open, &string_shifted] {
             let database = program_faulty(&core, &[(MAIN, &main), (OPERATORS, faulty)]);
             let file = database.file(std::path::Path::new(OPERATORS)).expect("the file is held");
             assert!(!database.file_diagnostics(file).is_empty(), "a syntax error stands in {faulty}");
+            assert_eq!(problems(&database, MAIN), [], "nothing is said of an operator lost in {faulty}");
         }
         let read = |database: &Database, paths: &[&str]| {
             let messages = |path: &&str| -> Vec<String> {
@@ -2521,7 +2553,18 @@ mod tests {
         assert_eq!(read(&database, &[MAIN]), read(&program(&core, &[(MAIN, &main)]), &[MAIN]));
         // The first adds the file; each text then follows each other one, so every group and head appears and vanishes.
         let none = "scope operators;\n".to_owned();
-        let texts = [&none, &added, &body_faulty, &head_faulty, &declared, &literal_faulty, &grouped("multiply")];
+        let multiplied = grouped("multiply");
+        let texts = [
+            &none,
+            &added,
+            &body_faulty,
+            &head_faulty,
+            &declared,
+            &literal_faulty,
+            &string_open,
+            &string_shifted,
+            &multiplied,
+        ];
         for from in texts {
             for to in texts {
                 for text in [from, to] {

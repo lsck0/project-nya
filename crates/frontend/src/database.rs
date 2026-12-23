@@ -2539,13 +2539,16 @@ fn fault_within(faults: &[u32], first: u32, last: u32, body: Option<Range<u32>>)
         .unwrap_or_default()
 }
 
-/// The names the top level statements holding a fault could have declared: every name one with a fault outside its
-/// body spells, `_` too when it names an operator, whose hole may be what is missing, any name at all when its own is
-/// missing, and of one with a fault in its body alone, whose own name was read and whose body may have run past
-/// its end and swallowed the declarations below it, each name in the body between a `const` and its type or value. A
-/// pattern's names over a value are among them without a fault too: P6 binds them, R-212, and the checker refuses the
-/// pattern.
+/// The names the top level statements holding a fault could have declared: every name one with a fault outside its body
+/// spells, `_` too when it names an operator, whose hole may be what is missing, any name at all when its own is
+/// missing, and of one with a fault in its body alone, whose own name was read and whose body may have run past its end
+/// and swallowed the declarations below it, each name in the body between a `const` and its type or value. Every name
+/// when a string left open may hold a declaration, `string_swallowed`. A pattern's names over a value are among them
+/// without a fault too: P6 binds them, R-212, and the checker refuses the pattern.
 fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLost {
+    if !faults.is_empty() && string_swallowed(tree, source) {
+        return NamesLost { every: true, names: Vec::new() };
+    }
     let mut names = Vec::new();
     for statement in tree.children(SyntaxTree::ROOT) {
         let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
@@ -2606,6 +2609,20 @@ fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLo
         }
     }
     NamesLost { every: false, names }
+}
+
+/// Whether the file ends in a string left open and a string of it spells `const`: the open quote takes the text up to
+/// the next string's, whose own then opens one, and so on to the file's end, so any of them may hold a declaration.
+fn string_swallowed(tree: &SyntaxTree, source: &[u8]) -> bool {
+    let kinds = &tree.tokens.kinds;
+    let open = |kind: &TokenKind| matches!(kind, TokenKind::StringUnterminated | TokenKind::PrefixedStringUnterminated);
+    let string = |kind: &TokenKind| open(kind) || matches!(kind, TokenKind::String | TokenKind::PrefixedString);
+    let holds_const = |token: usize| {
+        tree.tokens.text(TokenIndex(token as u32), source).windows(b"const".len()).any(|word| word == b"const")
+    };
+    // An open string runs to the end, so nothing but the end's own token follows it.
+    kinds.iter().rev().take(2).any(open)
+        && kinds.iter().enumerate().any(|(token, kind)| string(kind) && holds_const(token))
 }
 
 /// The summary of a file's tree, its declarations not yet interned.

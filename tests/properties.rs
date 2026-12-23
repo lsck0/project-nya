@@ -989,6 +989,7 @@ fn check_reports_each_cycle_of_constants_once() {
         let typed: Vec<bool> = (0..count).map(|_| random.below(2) == 0).collect();
         let types = random.below(2) == 0;
         let mut database = database_new();
+        database.precedence_hold();
         for round in 0..2 {
             let texts = texts_write(&uses, &typed, types);
             database.apply_edit(&paths, sources(&texts));
@@ -1082,6 +1083,7 @@ fn check_reports_the_cycles_that_share_types() {
         };
         let mut held: Vec<Vec<usize>> = (0..count).map(|_| others()).collect();
         let mut database = database_of(&text_write(&held));
+        database.precedence_hold();
         for _ in 0..2 {
             let text = text_write(&held);
             database.apply_edit(&path, vec![SourceText::read(text.clone().into_bytes())]);
