@@ -67,7 +67,18 @@ impl Scalar {
     pub const INTEGERS: &[Scalar] =
         &[Self::U8, Self::U16, Self::U32, Self::U64, Self::U128, Self::S8, Self::S16, Self::S32, Self::S64, Self::S128];
 
-    pub fn name(self) -> &'static str {
+    /// The `name_prefix` of each scalar's name, in the order of `ALL`.
+    const PREFIXES: [u64; Self::ALL.len()] = {
+        let mut prefixes = [0; Self::ALL.len()];
+        let mut index = 0;
+        while index < prefixes.len() {
+            prefixes[index] = name_prefix(Self::ALL[index].name());
+            index += 1;
+        }
+        prefixes
+    };
+
+    pub const fn name(self) -> &'static str {
         match self {
             Self::B8 => "b8",
             Self::U8 => "u8",
@@ -86,7 +97,10 @@ impl Scalar {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|scalar| scalar.name() == name)
+        let prefix = name_prefix(name);
+        let index = Self::PREFIXES.iter().position(|&other| other == prefix)?;
+        let scalar = Self::ALL[index];
+        (scalar.name() == name).then_some(scalar)
     }
 
     /// The width in bits.
@@ -667,6 +681,16 @@ impl Primitive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scalar_is_found_by_its_whole_name_only() {
+        for &scalar in Scalar::ALL {
+            assert_eq!(Scalar::from_name(scalar.name()), Some(scalar));
+        }
+        for name in ["", "u", "u8\0", "u80", "u128_max", "U8", "s128 "] {
+            assert_eq!(Scalar::from_name(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn literals_fit_their_scalars_only() {
