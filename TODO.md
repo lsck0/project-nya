@@ -174,8 +174,16 @@ operator whose declaration has a body, and for nothing the grammar already colou
   waits for `wip/p3-values` on `master`. `c_import_types_check` in `check/signatures.rs` still refuses them. Missing:
   `FunctionInput` carrying a union's mark, a field's own alignment and an array's element, where `LayoutKind::Storage`
   gives none today, for `FunctionBuilder::layout_add_c`; the errors of R-303 at the call, a record aligned over 16 bytes
-  by value and an `f16` where C has none, which code generation alone states; and `@c_export` and `@c_layout` in the
-  checker, for which the gate test `tests/c_abi/aggregate.rs` waits.
+  by value and an `f16` where C has none, which code generation alone states; `variadic` on
+  `Implementation::CImport`, with the arguments' promotion before `call_c_variadic`, whose verifier refuses an argument
+  not promoted, and with it the error of R-057 in `function_push`; and `@c_export` and `@c_layout` in the checker, for
+  which the gate test `tests/c_abi/aggregate.rs` waits.
+- The `tag` trap of R-329 for a closed enum that comes from C and holds none of its values, P6, once `wip/p6-enums` and
+  the entry above are on `master`. An enum is its backing scalar in the layout and in the IR. The checker's
+  `EnumSignature` in `check/enums.rs` has each value's bits and says whether the enum is `open`, which needs no check. A
+  C function's result and a field in memory C wrote are read by a `validated` load, `FunctionBuilder::load_validated`,
+  over the ranges of the values' bits; a scalar result, which `call_c` gives as a value and no place, needs a compare
+  and a `check` of the kind `tag`.
 - Golden cases that the eleven decisions of 2026-12-23 name and that join `tests/golden/language.md` in the change that
   lands what they show. With the binder, R-304, P8: `s22_r304_bound_struct_fields_default_to_zero` and
   `s22_r304_bound_union_field_has_no_default_error`. With the shader backend, R-092, P10: `s31_texture_load_on_the_cpu`,
