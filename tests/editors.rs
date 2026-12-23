@@ -3,8 +3,9 @@
 //! language server and every diagnostics publish it receives; each case's Lua body returns its findings as JSON.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
+use harness::jobs::{ThreadExecutor, map};
 use harness::sim::{Platform, ProcessCommand, ProcessOutput, files_remove};
 
 const NEOVIM_VERSION: &str = "0.13.0";
@@ -17,6 +18,8 @@ const GRAMMAR_QUERY_DIRECTORY: &str = "editors/tree-sitter-nya/queries";
 const GRAMMAR_SOURCE_DIRECTORY: &str = "editors/tree-sitter-nya/src";
 const HIGHLIGHTS_FROM_GRAMMAR: &str = "../nvim/queries/nya/highlights.scm";
 const CASE_DIRECTORY: &str = "target/editors";
+/// The most runs of `nya check` at once: each holds some hundred megabytes, and the gate's `fence` has 16 GB.
+const CHECKS_MAX: usize = 16;
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const NYA_EXTENSIONS: &[&str] = &["nl", "ni", "nc"];
 /// The four queries of the plugin, sorted; `textobjects` is the name the plugin's text objects read.
@@ -660,6 +663,21 @@ fn command_diagnostics(platform: &Platform, command: &str, path: &Path) -> Vec<s
         .collect()
 }
 
+/// The diagnostic events of `nya check` over each file, in the files' order, `CHECKS_MAX` runs at once at most.
+fn files_check(platform: &Platform, paths: &[PathBuf]) -> Vec<Vec<serde_json::Value>> {
+    let executor = ThreadExecutor::new(platform.environment.thread_count().min(CHECKS_MAX));
+    let platform = platform.clone();
+    let check = move |path: PathBuf| command_diagnostics(&platform, "check", &path);
+    let checked = map(&executor, paths.to_vec(), Arc::new(check));
+    checked
+        .into_iter()
+        .zip(paths)
+        .map(|(diagnostics, path)| {
+            diagnostics.unwrap_or_else(|panic| panic!("nya check {}: {}", path.display(), panic.message))
+        })
+        .collect()
+}
+
 /// A diagnostic event's primary span.
 fn primary_span(diagnostic: &serde_json::Value) -> &serde_json::Value {
     let spans = diagnostic["spans"].as_array().expect("a diagnostic has spans");
@@ -1003,8 +1021,7 @@ fn r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check()
     assert!(paths.iter().any(|path| path.ends_with(HELLO_PATH)), "the walk reaches {HELLO_PATH}: {paths:?}");
     let mut expected = serde_json::Map::new();
     let mut checked = Vec::new();
-    for path in &paths {
-        let diagnostics = command_diagnostics(&platform, "check", path);
+    for (path, diagnostics) in paths.iter().zip(files_check(&platform, &paths)) {
         expected.insert(path.display().to_string(), serde_json::Value::from(diagnostics.len()));
         checked.push((path.display().to_string(), diagnostics));
     }

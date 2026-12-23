@@ -8087,3 +8087,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   of its own. Only the schedule of the frozen test changed: every seed and comparison stays, so it is rehashed. At most
   16 cases run at once, and no more than the process has cores, since the gate's `fence` holds 16 GB. Rejected: fewer
   seeds; one program for many seeds, whose failure names none.
+- 2026-12-23, the editor tests check the files of `examples/` and `std/` side by side, decided by the agent under the
+  principle that a gate runs before every commit: `editors/nvim/test/run.lua` starts its runs of `nya check` with
+  `vim.system`, and `r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check` starts its own through
+  `jobs::map`. Both compare the files in the same order as before. Only the schedule of the frozen test changed: every
+  file and comparison stays, so it is rehashed. At most 16 checks run at once, and no more than the process has cores,
+  since one holds up to some 350 MB and the gate's `fence` 16 GB. Rejected: a sample of the files.

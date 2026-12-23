@@ -58,7 +58,20 @@ local function write_file(path, text, mode)
   end
 end
 
---- Runs a plugin call that ends in `on_done(list_id)` and returns the list's items as comparable rows.
+--- The items of the quickfix list `list_id` as comparable rows.
+local function list_rows(list_id)
+  return vim.tbl_map(function(item)
+    return {
+      file = item.bufnr > 0 and vim.fn.fnamemodify(vim.api.nvim_buf_get_name(item.bufnr), ':p') or '',
+      lnum = item.lnum,
+      col = item.col,
+      type = item.type,
+      text = item.text,
+    }
+  end, vim.fn.getqflist({ id = list_id, items = 0 }).items)
+end
+
+--- Runs a plugin call that ends in `on_done(list_id)` and returns the list's rows.
 local function quickfix_rows(name, start)
   local list_id
   start(function(id)
@@ -69,15 +82,7 @@ local function quickfix_rows(name, start)
   end) then
     return {}
   end
-  return vim.tbl_map(function(item)
-    return {
-      file = item.bufnr > 0 and vim.fn.fnamemodify(vim.api.nvim_buf_get_name(item.bufnr), ':p') or '',
-      lnum = item.lnum,
-      col = item.col,
-      type = item.type,
-      text = item.text,
-    }
-  end, vim.fn.getqflist({ id = list_id, items = 0 }).items)
+  return list_rows(list_id)
 end
 
 -- The filetype.
@@ -280,10 +285,9 @@ then
 end
 
 -- Every file under examples/ and std/: no error node, and the plugin's diagnostics are `nya check -format json`'s.
-local function check_expected(path)
-  local result = vim.system({ real_binary, 'check', path, '-format', 'json' }, { text = true }):wait()
+local function event_rows(events)
   local rows = {}
-  for _, line in ipairs(vim.split(result.stdout, '\n', { trimempty = true })) do
+  for _, line in ipairs(vim.split(events, '\n', { trimempty = true })) do
     local event = vim.json.decode(line, { luanil = { object = true, array = true } })
     if event.event == 'diagnostic' then
       local span = vim.iter(event.spans):find(function(candidate)
@@ -314,6 +318,39 @@ if not real_binary then
   corpus = {}
 end
 vim.env.NYA_BIN = real_binary
+
+-- Each file is checked twice, by the plugin and by a run of `nya` beside it. The runs start in the corpus' order, as
+-- many at once as the process has cores, and at most `runs_max`, since each holds some hundred megabytes. Their rows
+-- are compared in the corpus' order below.
+local runs_max = 16
+local plugin_rows, expected_rows = {}, {}
+local runs_waiting = {}
+local function run_next()
+  local run = table.remove(runs_waiting, 1)
+  if run then
+    run()
+  end
+end
+for _, path in ipairs(corpus) do
+  table.insert(runs_waiting, function()
+    nya.command_run('check', { path }, function(list_id)
+      run_next()
+      -- Read at once: Neovim keeps the last ten lists alone.
+      plugin_rows[path] = list_rows(list_id)
+    end)
+  end)
+  table.insert(runs_waiting, function()
+    local line = { real_binary, 'check', path, '-format', 'json' }
+    vim.system(line, { text = true }, vim.schedule_wrap(function(result)
+      run_next()
+      expected_rows[path] = event_rows(result.stdout)
+    end))
+  end)
+end
+for _ = 1, math.min(vim.uv.available_parallelism(), runs_max) do
+  run_next()
+end
+
 for _, name in ipairs({ 'injections', 'folds', 'textobjects' }) do
   local ok, problem = pcall(vim.treesitter.query.get, 'nya', name)
   check('query ' .. name, ok, problem)
@@ -334,13 +371,11 @@ for _, path in ipairs(corpus) do
       error_node and ('at line %d'):format(error_node:range() + 1) or 'missing node'
     )
   end
-  check_equal(
-    'diagnostics ' .. path,
-    quickfix_rows('diagnostics ' .. path, function(on_done)
-      nya.command_run('check', { path }, on_done)
-    end),
-    check_expected(path)
-  )
+  if wait('diagnostics ' .. path, function()
+    return plugin_rows[path] ~= nil and expected_rows[path] ~= nil
+  end, 60000) then
+    check_equal('diagnostics ' .. path, plugin_rows[path], expected_rows[path])
+  end
 end
 
 -- Each prefixed literal is its own injected document, its pieces around a hole joined: the Lua parser stands in for
