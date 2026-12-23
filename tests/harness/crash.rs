@@ -93,6 +93,10 @@ impl Console for Unreached {
     fn output_is_terminal(&self) -> bool {
         panic!("the crash funnel asks no terminal")
     }
+
+    fn output_error(&self) -> Option<String> {
+        panic!("the crash funnel asks no output error")
+    }
 }
 
 impl Entropy for Unreached {

@@ -67,15 +67,15 @@ The layout is fixed from the first commit, decided 2026-12-19: a new file needs 
 `AGENTS.md` points to this map. Every file has one place and one job, no file is named `util`, `misc` or `common`, and
 tests mirror the source tree, each `crates/<crate>/src/<part>.rs` but a crate root, `lib.rs`, `main.rs` or a file under
 `bin/`, tested by `tests/<crate>/<part>.rs` beside the cross-cutting suites listed; a crate root's items are tested
-through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `crates/nya_native` through
-`tests/backend/`, since only `crates/backend` calls it. Unit tests of private items stay in a `#[cfg(test)] mod tests`
-beside the code; each `tests/<crate>/` is one integration target, `tests/<crate>/main.rs` holding `mod <part>;`, and the
-root package sets `autotests = false` and declares every target, each named for its path: `tests/<name>.rs` is the
-target `<name>`, and `tests/<dir>/main.rs` the target `<dir>`, whose test `<function>` in `tests/<dir>/<part>.rs` is
-`<part>::<function>`; a listed test's id `tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> --
---exact <part>::<function>`. Cargo manifests, `lib.rs` and `main.rs` crate roots,
-lock files, `.gitignore`, `.rustfmt.toml`, `build.rs` and `fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once
-its body lands, need no row.
+through the parts that call them, `cli::run` in `tests/cli/commands.rs`, and `crates/nya_native` through its callers:
+the LLVM facade through `tests/backend/`, the signal handler through `tests/cli/executable.rs` and the grammar's parser
+through `tests/fuzz/grammar.rs`. Unit tests of private items stay in a `#[cfg(test)] mod tests` beside the code; each
+`tests/<crate>/` is one integration target, `tests/<crate>/main.rs` holding `mod <part>;`, and the root package sets
+`autotests = false` and declares every target, each named for its path: `tests/<name>.rs` is the target `<name>`, and
+`tests/<dir>/main.rs` the target `<dir>`, whose test `<function>` in `tests/<dir>/<part>.rs` is `<part>::<function>`; a
+listed test's id `tests/<dir>/<part>.rs::<function>` runs as `cargo test --test <dir> -- --exact <part>::<function>`.
+Cargo manifests, `lib.rs` and `main.rs` crate roots, lock files, `.gitignore`, `.rustfmt.toml`, `build.rs` and
+`fuzz/fuzz_targets/<target>.rs`, one per row of Fuzzing once its body lands, need no row.
 
 ## The toolchain repository
 
@@ -216,6 +216,8 @@ crates/
   nya_native/               the one crate allowing unsafe code: the safe LLVM facade, C++ shims, clang, signal handler,
                             the tree-sitter grammar's loader behind `tree_sitter`, R-007, OrcTargetProcess mapping and
                             relocating for std/hot until P10, marked temporary
+    src/signal.c            behind `signal`, the crash funnel's signal handler, COMPILER_SPEC, Failure modes 9, which
+                            hands a fatal signal to the thread that reports it
 std/                        the standard library, in nya (see below); no engine module is in it
 bindings/                   raw bindings of the shipped C libraries, one each, sdl.ni and a sdl.<arch>-<os>.ni for each
                             target that differs, R-304, written by nya bind and imported by name alone,
@@ -5768,20 +5770,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   every such path named and nothing written; a `.ni` or `.nc` file is one too until its phase, P5 and P8. Each file is
   one job that reads, parses, formats and, when the text differs, writes. The write is `FileSystem::replace`, a hidden
   file beside the target renamed onto it, so a failed write leaves the file as it was; the real one keeps the file's
-  mode, follows a link to its file and refuses a read-only file. A failed read is `N0002`, exit 1, a failed write exit
-  3, a formatter fault exit 4. `+check` writes nothing and names each file that differs in one `difference` event of
-  R-336 on standard output, `file`, `line` and `column` of the first differing byte, its `short` and `human` line
-  `<file>:<line>:<column>: not formatted`, exit 1: a difference is no diagnostic, so it takes no code. Not decided here,
-  a file with a syntax error: COMPILER_SPEC, Failure modes 4, has it left unchanged and named, exit 1, while the P1a
-  text of Phases, "`nya format` never refuses a file", and the formatter's entry of 2026-12-22, which rejects refusing
-  such a file, have the rest of it formatted; the command follows Failure modes 4 until the designer answers the
-  question in `TODO.md`. The summary counts `errors`, `warnings` and `changed`, the files written or, under `+check`, to
-  be written. `-` writes the formatted text alone to standard output, an `output` event in `json`, and only diagnostics
-  for a source with errors; messages name it `<stdin>`, and output that does not write is exit 3, a pipe its reader
-  closed excepted. `std/core.nl`'s precedence literal is laid out as R-004 breaks a list, one item per line. Rejected:
-  writing in place through `write` (a full disk leaves half a file), a new code for a difference (a code names what is
-  wrong with a program), and a difference as a plain line on standard error (a `json` reader would learn how many files
-  differ, never which).
+  mode, follows a link to its file and refuses a read-only file. A failed read is `N0002`, exit 1, a failed write
+  `N0028`, exit 3, a formatter fault exit 4. `+check` writes nothing and names each file that differs in one
+  `difference` event of R-336 on standard output, `file`, `line` and `column` of the first differing byte, its `short`
+  and `human` line `<file>:<line>:<column>: not formatted`, exit 1: a difference is no diagnostic, so it takes no code.
+  Not decided here, a file with a syntax error: COMPILER_SPEC, Failure modes 4, has it left unchanged and named, exit 1,
+  while the P1a text of Phases, "`nya format` never refuses a file", and the formatter's entry of 2026-12-22, which
+  rejects refusing such a file, have the rest of it formatted; the command follows Failure modes 4 until the designer
+  answers the question in `TODO.md`. The summary counts `errors`, `warnings` and `changed`, the files written or, under
+  `+check`, to be written. `-` writes the formatted text alone to standard output, an `output` event in `json`, and only
+  diagnostics for a source with errors; messages name it `<stdin>`, and output that does not write is exit 3, a pipe its
+  reader closed excepted. `std/core.nl`'s precedence literal is laid out as R-004 breaks a list, one item per line.
+  Rejected: writing in place through `write` (a full disk leaves half a file), a new code for a difference (a code names
+  what is wrong with a program), and a difference as a plain line on standard error (a `json` reader would learn how
+  many files differ, never which).
 
 - 2026-12-23, seven P1a gate tests that contradicted a text or could pass or fail for a wrong reason, decided by the
   agent, under the principles of Development, a gate checking exactly the clauses its phase closes, each rehashed:
@@ -6450,12 +6452,12 @@ confirmed it. Requirement ids point to where the rule lives now.
     A named file that is no `.nl` is exit 2 and left alone, a `.ni` or `.nc` naming its phase, as `nya format`'s is.
   - Everything is written or nothing: each new text and each old one stands beside its file before the first rename, and
     a failed rename is undone by renames. Each file is compared with the text the run read right before its rename, and
-    one that changed on disk since stops the write and stays. Each is exit 3, naming the file. A file is given its old
-    text back only when it reads and holds what the run wrote. One that does not read then, that someone saved after its
-    rename or whose rename back fails is named with the path of its old text, which stays beside it, so no failed read,
-    write or rename loses a text. A rename that reports an error may have taken effect, so what stands at its path
-    decides whether it is undone. Nothing is synced to the disk, so a power loss may lose what the system had not
-    written yet.
+    one that changed on disk since stops the write and stays. Each is one error, `N0028` at the file, exit 3, R-337. A
+    file is given its old text back only when it reads and holds what the run wrote. One that does not read then, that
+    someone saved after its rename or whose rename back fails is named with the path of its old text, which stays beside
+    it, so no failed read, write or rename loses a text. A rename that reports an error may have taken effect, so what
+    stands at its path decides whether it is undone. Nothing is synced to the disk, so a power loss may lose what the
+    system had not written yet.
   - The diagnostics left are reported over the fixed text, exit 1 with an error among them, else 0, the summary
     counting `changed` files and the `edits` that changed them.
   Rejected: applying the first of two overlapping edits and dropping the other (the second may still be needed),
@@ -6684,3 +6686,54 @@ confirmed it. Requirement ids point to where the rule lives now.
   the agent, under R-297's race detector and R-121: pools and servers follow the same rule and refuse one named
   `allocator` for several workers. No golden case and no frozen hash changes. Rejected: a lock in every arena (each push
   of every program would pay for it), and no allocator until the call names one (every start would write the same line).
+
+- 2026-12-23, every command's output and exit code, decided by the agent under the principles of R-336, R-337, R-001,
+  R-140 and COMPILER_SPEC's Failure modes: `-help` is a `help` event carrying its `text` and ends in the summary as
+  every line does, and R-336 names the `version` and `dump` events beside it. A build that fails past the program's
+  checks is one error diagnostic at the root file's start, counted in the summary, its reason on one line: `N0028`, exit
+  3, when the environment failed, a linker that did not start, died or could not write, a file that was not written, an
+  executable that did not start; `N0029`, exit 1, when the linker refused the objects, which an imported symbol no
+  library defines or one that is no function causes; `N0027`, exit 1, when a signal ended the program under `nya run`,
+  so a reader of the JSON lines tells it from a program that exited 1. `cc` exits 1 whether its `ld` refused the
+  objects, died or could not write, and what it prints holds the program's own symbols and paths, so the exit codes
+  alone tell the cases apart: a link that exited 1 runs once more, since objects are refused every time and a signal
+  comes once, and then a control link follows, the same linker writing the same path from the same files, each copied as
+  data, with `main` defined on the command line and a name defined twice allowed, since the linker names each file's
+  data by its path with every byte but letters and digits as `_`. If the link exits 1 again and the control succeeds,
+  the objects were at fault, and every other failure is the environment's. gcc's `cc` gives no code of its own for an
+  `ld` that a signal ends every time over these objects and never over the control, so that one reads as a refusal, its
+  message quoting what `cc` said, until the lld of P8 is linked in. Rejected: the words `cc` prints for a signal (a
+  symbol or a directory of those words made a refused program the environment's fault), a repeated link that succeeds
+  taken as the build's (it would hide a linker that dies now and then), a second link under `--warn-unresolved-symbols`,
+  which knows one refusal of many, and a control over a small object, which fits a disk the program does not. A
+  `@c_import` symbol that is empty, holds a control character or a parenthesis, starts with `.` or with `llvm.`, or is
+  `main` is `N0013` at the mark, R-057, from every command that checks: codegen cannot declare it beside the assembler's
+  labels and sections, LLVM's intrinsics, the emitted C `main` and the stable symbols of R-025, and no C library defines
+  it. A module LLVM fails on, one the IR verifier refuses, a panicked codegen job and two modules of one name go through
+  the crash funnel, exit 4 with the report and the replay line: a verified module is written and emitted in memory, so
+  no failure of it is the machine's, and an error LLVM only reports to its context while it emits the object fails the
+  module too, since the object it returns is wrong. This amends COMPILER_SPEC, Failure modes 9, which called a signal in
+  lld an internal error: until P8 the linker is a process of its own, whose death is mode 33, and 9 keeps the lld linked
+  into `nya`; modes 33 to 35 are the three codes. A signal in the compiler stops its thread for good and a thread
+  waiting since `main` writes the report and the summary and exits 4, so mode 9's other jobs finish after a panic alone.
+  An argument that is not UTF-8 is a usage error with its summary, in the form the other arguments ask for. A failure
+  with no file to point at, the worker threads, the current directory, `-compiler_trace`'s file or standard output,
+  stays a message on standard error, exit 3, since a diagnostic's primary span names a source file, R-140, and none of
+  them has one. `nya run`'s summary keeps the check's counts beside the program's exit code, and a command that stops,
+  at a phase not supported, a panic or a signal, keeps what it counted until then; `short` and `human` write the
+  program's bytes untouched, each on the stream the program wrote, so a redirect of either separates them; nya's next
+  line on a stream the program left inside a line starts a new one, since a reader of `short` takes each line for one
+  event. A write to standard output that fails is kept by `Console::output_error`, a fault of `Faults` the seed draws,
+  and a command that would have exited 0 exits 3, which the summary names when it is still written; a reader that closed
+  the pipe asked for no more, so the outcome's code stands. A module's name, its object's file name, is its path with
+  every byte but letters, digits and `_` escaped, `a/b.nl` as `a--b` and `a-b.nl` as `a-2db`, so no two files share one.
+  `-target` takes R-012's pairs, any other a usage error naming them before `-target` lands at P8; `nya debug` takes
+  `-mode` and `-target`; `nya explain`'s code and `+list` are one choice, and its `+instances`, which R-085 gives to
+  `nya query`, leaves the table. A seeded property of `tests/cli/commands.rs` draws argument vectors, sources, read
+  faults and scripted processes and holds every line to the schema, its one summary and the exit code its events tell.
+  Rejected: exit 3 for every failed link (a misspelt import is the program's), exit 1 for every link the linker process
+  exited from (a full disk is not the program's), telling an undefined symbol from other refusals by the linker's words
+  (each linker words it its own way), the error's text only on standard error (a reader of the JSON lines would see an
+  exit code and no reason), a `json` form for usage errors (the line that would ask for it did not parse), and jumping
+  out of the signal handler back into the job (it would skip the destructors of the Rust frames that build the module,
+  which Rust leaves undefined, and the memory a faulting LLVM leaves behind is not to be trusted by the jobs after it).

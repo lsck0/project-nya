@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use harness::sim::{Platform, ProcessCommand, files_remove};
+use harness::sim::{Platform, ProcessCommand, ProcessOutput, files_remove};
 
 const NYA_BIN: &str = "NYA_BIN";
 const PROGRAM_DIRECTORY: &str = "target/cli/programs";
@@ -38,17 +38,22 @@ fn nya_path(platform: &Platform) -> String {
 }
 
 /// Writes `source` as `target/cli/programs/<name>/main.nl` and runs it with `$NYA_BIN run -format json`.
-fn program_run(name: &str, source: &str) -> ProgramRun {
-    assert_write_counts(source);
+fn nya_run(name: &str, source: &str) -> ProcessOutput {
     let platform = Platform::real();
     let nya = nya_path(&platform);
     let path = Path::new(PROGRAM_DIRECTORY).join(name).join("main.nl");
     platform.files.write(&path, source.as_bytes()).expect("the program writes");
     let arguments = ["run", &path.to_string_lossy(), "-format", "json"].map(str::to_owned).to_vec();
-    let output = platform
+    platform
         .processes
         .run(&ProcessCommand { program: nya.into(), arguments, directory: None, environment: Vec::new() })
-        .expect("nya runs");
+        .expect("nya runs")
+}
+
+/// `nya_run`'s output as events.
+fn program_run(name: &str, source: &str) -> ProgramRun {
+    assert_write_counts(source);
+    let output = nya_run(name, source);
     let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(|line| serde_json::from_str(line).unwrap_or_else(|_| panic!("every line is one JSON event: {line}")))
@@ -364,6 +369,85 @@ const main := fn() {
 const CORE_OUTPUT: &str =
     "total 60\nfirst over 15 at 1\nnone over 99\npointer 42\nsensor 9\npairs 4\nmissing\ncounted 25\npointed 7\n";
 
+/// The `nya` executable exits 3 and says so when standard output is full, and keeps its outcome when the reader closed
+/// the pipe, R-337.
+#[test]
+fn a_full_standard_output_exits_3_and_a_closed_one_keeps_the_outcome() {
+    let platform = Platform::real();
+    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable ./ci builds");
+    let shell = |script: &str| {
+        let arguments = ["-c", script, "sh", &nya].map(str::to_owned).to_vec();
+        platform
+            .processes
+            .run(&ProcessCommand { program: "bash".into(), arguments, directory: None, environment: Vec::new() })
+            .expect("the shell runs")
+    };
+    let full = shell("\"$1\" version > /dev/full");
+    let error = String::from_utf8_lossy(&full.stderr).into_owned();
+    assert!(full.code == Some(3) && error.contains("the output was not written"), "{:?}: {error}", full.code);
+    // `$!` is the reader, whose exit closes the pipe's last reading end before `nya` starts.
+    let closed = shell("exec 3> >(exec true); wait $!; \"$1\" version >&3; echo $? >&2");
+    assert_eq!(String::from_utf8_lossy(&closed.stderr), "0\n", "a closed pipe is no failure");
+}
+
+/// An argument that is not UTF-8 is a usage error like any other: the summary is on standard output in the form the
+/// other arguments ask for, R-336.
+#[test]
+fn an_argument_that_is_not_utf8_ends_in_one_summary() {
+    let platform = Platform::real();
+    let nya = platform.environment.variable(NYA_BIN).expect("NYA_BIN names the nya executable ./ci builds");
+    for (line, position, command) in [
+        ("check $'\\xff' -format json", 2, serde_json::json!("check")),
+        ("run ok.nl -format json -- $'a\\xffb'", 6, serde_json::json!("run")),
+        ("$'\\xff' -format json", 1, serde_json::Value::Null),
+    ] {
+        let arguments = ["-c".to_owned(), format!("\"$1\" {line}"), "sh".to_owned(), nya.clone()].to_vec();
+        let output = platform
+            .processes
+            .run(&ProcessCommand { program: "bash".into(), arguments, directory: None, environment: Vec::new() })
+            .expect("the shell runs");
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.code, Some(2), "nya {line}: {error}");
+        assert!(error.starts_with(&format!("nya: argument {position} is not UTF-8: ")), "nya {line}: {error}");
+        let summary: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON line");
+        assert_eq!(summary["event"], "summary", "nya {line}");
+        assert_eq!((&summary["command"], &summary["exit_code"]), (&command, &serde_json::json!(2)), "nya {line}");
+    }
+}
+
+/// A signal that stops the compiler, as a fault in LLVM does, is an internal error: exit 4, the summary, and the report
+/// with the replay line, Failure modes 9, R-337. The program under `nya run` sends it to its parent, `nya`, and sleeps on,
+/// so the signal stops one thread of `nya` while its main thread is held inside the crash funnel, as by a stopped job.
+#[test]
+fn a_signal_in_the_compiler_exits_4_with_its_report() {
+    let platform = Platform::real();
+    for (name, number) in [("SIGSEGV", 11), ("SIGABRT", 6)] {
+        let source = format!(
+            "scope main;\n\n@c_import const getppid: fn() -> s32;\n\
+             @c_import const kill: fn(process: s32, signal: s32) -> s32;\n\
+             @c_import const sleep: fn(seconds: u32) -> u32;\n\n\
+             const main := fn() {{\n    kill(getppid(), {number});\n    sleep(10);\n}};\n"
+        );
+        let output = nya_run(&format!("signal_{number}"), &source);
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.code, Some(4), "{name}: {error}");
+        let summary: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the summary alone");
+        assert_eq!(summary["event"], "summary", "{name}");
+        assert_eq!((&summary["command"], &summary["exit_code"]), (&"run".into(), &4.into()), "{name}");
+        assert_eq!(summary["counts"], serde_json::json!({ "errors": 0, "warnings": 0 }), "{name}: the check's counts");
+        let message = format!("the compiler was stopped by {name}");
+        assert!(error.starts_with(&format!("nya run: internal error: {message}\n")), "{name}: {error}");
+        assert!(error.contains("\nreplay: nya run "), "{name}: {error}");
+        let report = error.lines().find_map(|line| line.strip_prefix("the crash report: ")).expect("a report's path");
+        assert!(report.contains(&format!("{PROGRAM_DIRECTORY}/signal_{number}/out/crash/compiler/")), "{report}");
+        let bytes = platform.files.read(Path::new(report)).expect("the report is written");
+        let report: serde_json::Value = serde_json::from_slice(&bytes).expect("the report is JSON");
+        assert_eq!(report["message"], message);
+        assert!(report["events"].as_array().is_some_and(|events| !events.is_empty()), "the run's events: {report}");
+        assert_eq!(report["stacks"][0]["probes"], serde_json::json!(["build", "run"]), "{report}");
+    }
+}
+
 #[test]
 fn r267_core_program_compiles_to_a_native_executable() {
     let run = program_run("r267_core", CORE);
@@ -409,5 +493,5 @@ fn format_of_standard_input_to_a_full_device_fails() {
     let output = platform.processes.run(&command).expect("the shell starts");
     let error = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.code, Some(3), "{error}");
-    assert!(error.contains("nya format: standard output was not written: "), "{error}");
+    assert!(error.contains("nya: the output was not written: "), "{error}");
 }

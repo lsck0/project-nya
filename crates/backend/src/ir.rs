@@ -28,6 +28,7 @@ pub mod opcode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use frontend::lang;
 use frontend::layout::FRAME_BYTES_MAX;
 use nya_native::POINTER_BYTES;
 use opcode::{Opcode, TrapKind};
@@ -920,10 +921,10 @@ impl fmt::Display for VerifyError {
 
 impl std::error::Error for VerifyError {}
 
-/// The symbol the C `main` takes, which no nya function of a module with an entry may take.
-pub const C_MAIN_SYMBOL: &[u8] = b"main";
+/// The symbol the C `main` takes, which no function of a module with an entry may take; the checker refuses it first.
+pub const C_MAIN_SYMBOL: &[u8] = lang::C_MAIN_SYMBOL.as_bytes();
 /// The prefix of LLVM's intrinsics, whose declarations codegen makes itself, so no symbol takes it.
-pub const LLVM_RESERVED_PREFIX: &[u8] = b"llvm.";
+pub const LLVM_RESERVED_PREFIX: &[u8] = lang::LLVM_RESERVED_PREFIX.as_bytes();
 
 /// A type as it crosses a call: a scalar class, or an aggregate by its layout's contents, so two functions' layouts
 /// agree when their contents do, whatever their indices.

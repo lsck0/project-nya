@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
 use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type};
-use backend::link::{LINKER, LinkError, executable_link};
+use backend::link::{CONTROL_MAIN, LINKER, LinkError, executable_link};
 use editor::{
     MAIN_PATH, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session, platform_with,
     span_count,
@@ -1096,17 +1096,24 @@ impl FileSystem for WriteFaultedFiles {
     }
 }
 
-/// What the scripted linker does when it is run.
+/// What the scripted linker does when it is run: `Refused` does not start, `ObjectsRefused` exits 1 over the program's
+/// objects and links its control.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LinkerOutcome {
     Refused,
+    ObjectsRefused,
     Exit(i32),
     Signal,
 }
 
 /// Every outcome, each met by every seed.
-const LINKER_OUTCOMES: [LinkerOutcome; 4] =
-    [LinkerOutcome::Refused, LinkerOutcome::Exit(1), LinkerOutcome::Signal, LinkerOutcome::Exit(0)];
+const LINKER_OUTCOMES: [LinkerOutcome; 5] = [
+    LinkerOutcome::Refused,
+    LinkerOutcome::ObjectsRefused,
+    LinkerOutcome::Exit(1),
+    LinkerOutcome::Signal,
+    LinkerOutcome::Exit(0),
+];
 
 const LINKER_STDERR: &str = "ld: scripted failure";
 /// What `CODEGEN_EXECUTABLE_PATH` holds before each link.
@@ -1123,7 +1130,10 @@ impl Processes for ScriptedProcesses {
     fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
         let failed =
             |code| ProcessOutput { code, stdout: Vec::new(), stderr: format!("{LINKER_STDERR}\n").into_bytes() };
+        let control = command.arguments.iter().any(|argument| argument == CONTROL_MAIN);
         match self.outcome {
+            LinkerOutcome::ObjectsRefused if control => Ok(failed(Some(0))),
+            LinkerOutcome::ObjectsRefused => Ok(failed(Some(1))),
             LinkerOutcome::Refused => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{}: no such file or directory", command.program.display()),
@@ -1170,6 +1180,8 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
         (None, LinkerOutcome::Refused) => {
             matches!(&linked, Err(LinkError::Spawn { tool, message }) if tool == LINKER && message.contains(LINKER))
         }
+        (None, LinkerOutcome::ObjectsRefused) => matches!(&linked, Err(LinkError::Refused { tool, stderr })
+            if tool == LINKER && stderr.contains(LINKER_STDERR)),
         (None, LinkerOutcome::Exit(0)) => linked.is_ok(),
         (None, LinkerOutcome::Exit(code)) => {
             matches!(&linked, Err(LinkError::Failed { tool, code: Some(given), stderr })

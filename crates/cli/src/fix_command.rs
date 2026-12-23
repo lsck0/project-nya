@@ -13,17 +13,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use frontend::diagnostic::{Applicability, Diagnostic, Edit, Severity};
+use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, LineIndex, Severity, SourceView, Span};
 use frontend::loader::{self, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY};
 use harness::jobs::Executor;
 use harness::log::Level;
-use harness::sim::{FileSystem, Platform, Replacement, files_replace};
+use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replace};
 
 use crate::commands::Invocation;
 use crate::format_command::{FileKind, file_kind};
 use crate::{
-    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Outcome, Output, STD_CHECKOUT, Target, file_report, outcomes_join,
-    program_diagnostics,
+    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, STD_CHECKOUT, Target, file_report, program_diagnostics,
 };
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
@@ -36,14 +35,14 @@ pub(crate) fn fix(
     platform: &Platform,
     executor: &dyn Executor,
     output: &Output<'_>,
-) -> Outcome {
+) -> u8 {
     let _span = harness::probe!("fix");
     let (project, root) = match target {
         Target::Nothing | Target::Directory => harness::not_supported("P5"),
         Target::Missing => {
             let path = invocation.positionals.first().map_or("", String::as_str);
             output.error(&format!("nya fix: `{path}` does not exist"));
-            return Outcome::exit(EXIT_USAGE);
+            return EXIT_USAGE;
         }
         Target::File { project, root } => (project, root),
     };
@@ -51,13 +50,14 @@ pub(crate) fn fix(
         FileKind::Source => {}
         FileKind::Later(phase) => {
             output.error(&format!("nya fix: `{}`: not supported yet: {phase}", root.display()));
-            return Outcome::exit(EXIT_USAGE);
+            return EXIT_USAGE;
         }
         FileKind::Other => {
             output.error(&format!("nya fix: `{}` is no `.{SOURCE_EXTENSION}` file", root.display()));
-            return Outcome::exit(EXIT_USAGE);
+            return EXIT_USAGE;
         }
     }
+    output.counts.name(&["errors", "warnings", "changed", "edits"]);
     let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project: project.clone() };
     let held = Arc::new(HeldFiles { files: platform.files.clone(), texts: Mutex::default() });
     let checked = Platform { files: held.clone(), ..platform.clone() };
@@ -99,21 +99,18 @@ pub(crate) fn fix(
     harness::counter!("fix.rounds", rounds as u64);
     let (replacements, edits) = replacements_find(originals, &held);
     harness::counter!("fix.edits", edits);
-    if let Err(message) = replacements_write(platform.files.as_ref(), &replacements) {
-        output.error(&format!("nya fix: {message}"));
-        return Outcome {
-            counts: vec![("errors", 1), ("warnings", 0), ("changed", 0), ("edits", 0)],
-            ..Outcome::exit(EXIT_ENVIRONMENT)
-        };
+    if let Err(failed) = files_replace(platform.files.as_ref(), &replacements) {
+        write_failure_report(&failed, &replacements, output);
+        return EXIT_ENVIRONMENT;
     }
-    let mut outcome = Outcome { counts: vec![("errors", 0), ("warnings", 0)], ..Outcome::exit(EXIT_SUCCESS) };
-    for (index, diagnostics) in round.diagnostics.iter().enumerate().filter(|(_, diagnostics)| !diagnostics.is_empty())
-    {
-        let database = &round.loaded.database;
-        outcome = outcomes_join(outcome, file_report(database, database.files()[index], diagnostics, output));
+    let database = &round.loaded.database;
+    let mut exit_code = EXIT_SUCCESS;
+    for (&file, diagnostics) in database.files().iter().zip(&round.diagnostics) {
+        exit_code = exit_code.max(file_report(database, file, diagnostics, output));
     }
-    outcome.counts.extend([("changed", replacements.len() as u64), ("edits", edits)]);
-    outcome
+    output.counts.add("changed", replacements.len() as u64);
+    output.counts.add("edits", edits);
+    exit_code
 }
 
 /// An edited file's text before the run and the edits applied to it.
@@ -136,19 +133,25 @@ fn replacements_find(originals: BTreeMap<PathBuf, Original>, held: &HeldFiles) -
     (replacements, edits)
 }
 
-/// Writes every file or none, or says what failed and where the old text of a file stands that could not get it back.
-fn replacements_write(files: &dyn FileSystem, replacements: &[Replacement]) -> Result<(), String> {
-    files_replace(files, replacements).map_err(|failed| {
-        let mut message = format!("`{}` was not written: {}", failed.path.display(), failed.error);
-        if failed.unrestored.is_empty() {
-            message.push_str("; no file was written");
-        }
+/// Reports the write that kept every file from being written as the one error of the run, at its file, and says where
+/// the old text of a file stands that could not get it back.
+fn write_failure_report(failed: &ReplaceError, replacements: &[Replacement], output: &Output<'_>) {
+    let path = failed.path.to_string_lossy();
+    let diagnostic = if failed.unrestored.is_empty() {
+        Diagnostic::write_failed(FileId(0), &path, &format!("{}; no file was written", failed.error))
+    } else {
+        let mut message = format!("`{path}` was not written: {}", failed.error);
         for old in &failed.unrestored {
             let (path, beside) = (old.path.display(), old.beside.display());
             message.push_str(&format!("; `{path}` could not be put back, and its old text is in `{beside}`"));
         }
-        message
-    })
+        Diagnostic::error(Code::EnvironmentFailed, message)
+            .with_primary(Span::new(FileId(0), 0, 0), "the write that failed")
+    };
+    let replacement = replacements.iter().find(|replacement| replacement.path == failed.path);
+    let source = replacement.map_or(&[][..], |replacement| &replacement.before);
+    let lines = LineIndex::new(source);
+    output.diagnostic(&diagnostic, &[SourceView { path: &path, source, lines: &lines }]);
 }
 
 /// The program as one round checked it: each file's diagnostics, in the database's file order.
@@ -358,8 +361,6 @@ impl FileSystem for HeldFiles {
 
 #[cfg(test)]
 mod tests {
-    use frontend::diagnostic::{Code, FileId, Span};
-
     use super::*;
 
     fn diagnostic(edits: &[(Applicability, u32, u32, &str)]) -> Diagnostic {

@@ -109,6 +109,10 @@ impl Console for TerminalConsole {
     fn output_is_terminal(&self) -> bool {
         true
     }
+
+    fn output_error(&self) -> Option<String> {
+        self.0.output_error()
+    }
 }
 
 /// `text` without its ANSI escape sequences, each `ESC [` up to its final byte in `@` to `~`.

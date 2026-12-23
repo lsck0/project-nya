@@ -1,9 +1,11 @@
 //! The one crate where `unsafe` is allowed, COMPILER_SPEC, Source layout, each part behind a feature of its own: the
-//! safe LLVM facade, `llvm`, and the grammar's compiled parser, `tree_sitter`, so a fuzz build that reaches no backend
-//! builds without LLVM.
+//! safe LLVM facade, `llvm`, the crash funnel's signal handler, `signal`, and the grammar's compiled parser,
+//! `tree_sitter`, so a fuzz build that reaches no backend builds without LLVM.
 
 #[cfg(feature = "llvm")]
 pub use llvm::*;
+#[cfg(feature = "signal")]
+pub use signal::*;
 
 /// The tree-sitter grammar of R-007, generated and compiled by `build.rs`, as a language a `tree_sitter::Parser` takes.
 #[cfg(feature = "tree_sitter")]
@@ -17,6 +19,59 @@ pub fn tree_sitter_language() -> tree_sitter::Language {
     tree_sitter::Language::new(language)
 }
 
+/// The signal handler of the crash funnel, COMPILER_SPEC, The crash funnel, its C half in `signal.c`.
+#[cfg(feature = "signal")]
+mod signal {
+    use std::ffi::{CStr, c_char, c_int};
+    use std::io;
+
+    // `signal.c`, built by `build.rs`. Every one is safe to call: none takes a pointer or asks anything of its caller.
+    unsafe extern "C" {
+        safe fn nya_signals_watch() -> c_int;
+        safe fn nya_signals_release();
+        safe fn nya_signal_wait() -> c_int;
+        safe fn nya_signal_name(number: c_int) -> *const c_char;
+        safe fn nya_process_exit(code: c_int) -> !;
+    }
+
+    /// While it lives, a signal that would end the process, from LLVM, lld or an overflowed stack, stops its thread for
+    /// good and wakes `signal_wait`, COMPILER_SPEC, The crash funnel. Dropped, it puts the handlers of before back.
+    pub struct SignalWatch {
+        _installed: (),
+    }
+
+    impl SignalWatch {
+        pub fn install() -> io::Result<Self> {
+            match nya_signals_watch() {
+                0 => Ok(Self { _installed: () }),
+                error => Err(io::Error::from_raw_os_error(error)),
+            }
+        }
+    }
+
+    impl Drop for SignalWatch {
+        fn drop(&mut self) {
+            nya_signals_release();
+        }
+    }
+
+    /// Blocks the calling thread, one of its own, until a signal stops another under a `SignalWatch`, and returns the
+    /// signal's name; `None` when the wait itself fails.
+    pub fn signal_wait() -> Option<&'static str> {
+        let name = nya_signal_name(nya_signal_wait());
+        if name.is_null() {
+            return None;
+        }
+        // SAFETY: `nya_signal_name` returns null or a string literal, NUL-terminated and live for the process.
+        unsafe { CStr::from_ptr(name) }.to_str().ok()
+    }
+
+    /// Ends the process with `code` and runs no exit handler, since a stopped thread may be inside what one tears down.
+    pub fn process_exit(code: u8) -> ! {
+        nya_process_exit(c_int::from(code))
+    }
+}
+
 #[cfg(feature = "llvm")]
 mod llvm {
     //! The safe LLVM facade, COMPILER_SPEC, Source layout: the only place that names an LLVM type. Callers see handles,
@@ -27,6 +82,8 @@ mod llvm {
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
 
+    use std::cell::RefCell;
+    use std::ffi::{CStr, c_void};
     use std::fmt;
     use std::num::NonZeroU32;
     use std::sync::Once;
@@ -48,6 +105,12 @@ mod llvm {
         PhiValue, PointerValue, UnnamedAddress,
     };
     use inkwell::{AddressSpace, IntPredicate, OptimizationLevel};
+
+    use llvm_sys::LLVMDiagnosticSeverity;
+    use llvm_sys::core::{
+        LLVMContextSetDiagnosticHandler, LLVMDisposeMessage, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity,
+    };
+    use llvm_sys::prelude::LLVMDiagnosticInfoRef;
 
     /// The widest integer a value may have, R-347's `u128` and `s128`.
     pub const INTEGER_BITS_MAX: u32 = 128;
@@ -336,7 +399,10 @@ mod llvm {
         Write: FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>,
     {
         let (machine, architecture) = target_machine_create(target)?;
+        // Declared before the context, which holds its address, so it is dropped after it.
+        let errors = ErrorsReported::default();
         let context = Context::create();
+        errors.watch(&context);
         let module = context.create_module(name);
         module.set_source_file_name(name);
         module.set_triple(&machine.get_triple());
@@ -367,7 +433,44 @@ mod llvm {
         let buffer = machine
             .write_to_memory_buffer(&writer.module, FileType::Object)
             .map_err(|error| NativeError::new(format!("LLVM code generation: {}", error.to_string_lossy())))?;
+        if let Some(message) = errors.0.borrow().first() {
+            return Err(NativeError::new(format!("LLVM code generation: {message}")));
+        }
         Ok(Emitted { object: buffer.as_slice().to_vec(), text })
+    }
+
+    /// The errors LLVM reports to its context and not to its caller: the emission of an object goes on past one, prints
+    /// it by default, and returns an object that is wrong.
+    #[derive(Default)]
+    struct ErrorsReported(RefCell<Vec<String>>);
+
+    impl ErrorsReported {
+        /// Has `context` report here from now on; `self` must outlive it.
+        fn watch(&self, context: &Context) {
+            // SAFETY: `raw` is the live context's, and `error_keep` reads `self` back as what it is given here.
+            unsafe {
+                LLVMContextSetDiagnosticHandler(
+                    context.raw(),
+                    Some(error_keep),
+                    std::ptr::from_ref(self).cast_mut().cast::<c_void>(),
+                );
+            }
+        }
+    }
+
+    /// LLVM's diagnostic handler of `ErrorsReported::watch`; a warning or a remark is no failure and is dropped.
+    extern "C" fn error_keep(diagnostic: LLVMDiagnosticInfoRef, errors: *mut c_void) {
+        // SAFETY: LLVM gives the live diagnostic it reports, its description a C string `LLVMDisposeMessage` frees,
+        // and `errors` is the `ErrorsReported` given to `watch`, which outlives the context, on its one thread.
+        unsafe {
+            if LLVMGetDiagInfoSeverity(diagnostic) != LLVMDiagnosticSeverity::LLVMDSError {
+                return;
+            }
+            let description = LLVMGetDiagInfoDescription(diagnostic);
+            let message = CStr::from_ptr(description).to_string_lossy().into_owned();
+            LLVMDisposeMessage(description);
+            (*errors.cast::<ErrorsReported>()).0.borrow_mut().push(message);
+        }
     }
 
     /// The function a body is being written into.

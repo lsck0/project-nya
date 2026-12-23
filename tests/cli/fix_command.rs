@@ -291,9 +291,9 @@ fn fix_keeps_and_names_the_old_text_it_cannot_put_back() {
     let plain = project(&[("main.nl", BROKEN), ("helper.nl", HELPER_BROKEN)]);
     let script = Script { renames_failing: 5..usize::MAX, ..Script::default() };
     let run = nya(&ScriptedFiles::platform(&plain, &[], script), &["fix", "/project/main.nl"]);
-    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert_eq!(run.code, 3, "{}", run.stdout);
     assert_eq!(text_of(&plain, "main.nl"), BROKEN);
-    let kept = old_text_named(&run.stderr, "/project/helper.nl");
+    let kept = old_text_named(&run.stdout, "/project/helper.nl");
     assert_eq!(plain.files.read(&kept).expect("the old text stands"), HELPER_BROKEN.as_bytes());
     assert_eq!(listing(&plain).len(), 3, "nothing else is left: {:?}", listing(&plain));
 }
@@ -306,8 +306,8 @@ fn fix_never_writes_over_a_save_made_during_the_run() {
     let plain = project(&[("main.nl", BROKEN), ("helper.nl", HELPER_BROKEN)]);
     let script = Script { saves: vec![(2, "/project/main.nl", saved)], ..Script::default() };
     let run = nya(&ScriptedFiles::platform(&plain, &[], script), &["fix", "/project/main.nl"]);
-    assert_eq!(run.code, 3, "{}", run.stderr);
-    assert!(run.stderr.contains("`/project/main.nl`") && run.stderr.contains("changed"), "{}", run.stderr);
+    assert_eq!(run.code, 3, "{}", run.stdout);
+    assert!(run.stdout.contains("`/project/main.nl`") && run.stdout.contains("changed"), "{}", run.stdout);
     assert_eq!((text_of(&plain, "main.nl").as_str(), text_of(&plain, "helper.nl").as_str()), (saved, HELPER_BROKEN));
     assert_eq!(listing(&plain), ["helper.nl", "main.nl"]);
 
@@ -315,8 +315,8 @@ fn fix_never_writes_over_a_save_made_during_the_run() {
     let script =
         Script { renames_failing: 5..usize::MAX, saves: vec![(5, "/project/helper.nl", saved)], ..Script::default() };
     let run = nya(&ScriptedFiles::platform(&plain, &[], script), &["fix", "/project/main.nl"]);
-    assert_eq!((run.code, text_of(&plain, "helper.nl").as_str()), (3, saved), "{}", run.stderr);
-    let kept = old_text_named(&run.stderr, "/project/helper.nl");
+    assert_eq!((run.code, text_of(&plain, "helper.nl").as_str()), (3, saved), "{}", run.stdout);
+    let kept = old_text_named(&run.stdout, "/project/helper.nl");
     assert_eq!(plain.files.read(&kept).expect("the old text stands"), HELPER_BROKEN.as_bytes());
 }
 
@@ -331,8 +331,8 @@ fn fix_undoes_no_file_it_cannot_read() {
         let reads_failing = vec![(6, "/project/helper.nl")];
         let script = Script { renames_failing: 5..6, saves, reads_failing, ..Script::default() };
         let run = nya(&ScriptedFiles::platform(&plain, &[], script), &["fix", "/project/main.nl"]);
-        assert_eq!((run.code, text_of(&plain, "helper.nl").as_str()), (3, stands), "{}", run.stderr);
-        let kept = old_text_named(&run.stderr, "/project/helper.nl");
+        assert_eq!((run.code, text_of(&plain, "helper.nl").as_str()), (3, stands), "{}", run.stdout);
+        let kept = old_text_named(&run.stdout, "/project/helper.nl");
         assert_eq!(plain.files.read(&kept).expect("the old text stands"), HELPER_BROKEN.as_bytes());
         assert_eq!(text_of(&plain, "main.nl"), BROKEN);
     }
@@ -346,18 +346,18 @@ fn fix_undoes_a_rename_that_took_effect_and_reported_an_error() {
         let plain = project(&[("main.nl", BROKEN), ("helper.nl", HELPER_BROKEN)]);
         let script = Script { renames_misreported, ..Script::default() };
         let run = nya(&ScriptedFiles::platform(&plain, &[], script), &["fix", "/project/main.nl"]);
-        assert_eq!(run.code, 3, "{}", run.stderr);
-        assert_eq!(text_of(&plain, "main.nl"), BROKEN, "{}", run.stderr);
+        assert_eq!(run.code, 3, "{}", run.stdout);
+        assert_eq!(text_of(&plain, "main.nl"), BROKEN, "{}", run.stdout);
         assert_eq!(text_of(&plain, "helper.nl"), HELPER_BROKEN);
-        assert!(run.stderr.contains("no file was written"), "{}", run.stderr);
+        assert!(run.stdout.contains("no file was written"), "{}", run.stdout);
         assert_eq!(listing(&plain), ["helper.nl", "main.nl"]);
     }
     let plain = project(&[("main.nl", BROKEN), ("helper.nl", HELPER_BROKEN)]);
     let reads_failing = vec![(6, "/project/main.nl"), (6, "/project/main.nl")];
     let script = Script { renames_misreported: 5..6, reads_failing, ..Script::default() };
     let run = nya(&ScriptedFiles::platform(&plain, &[], script), &["fix", "/project/main.nl"]);
-    assert_eq!((run.code, text_of(&plain, "main.nl").as_str()), (3, FIXED), "{}", run.stderr);
-    let kept = old_text_named(&run.stderr, "/project/main.nl");
+    assert_eq!((run.code, text_of(&plain, "main.nl").as_str()), (3, FIXED), "{}", run.stdout);
+    let kept = old_text_named(&run.stdout, "/project/main.nl");
     assert_eq!(plain.files.read(&kept).expect("the old text stands"), BROKEN.as_bytes());
     assert_eq!(text_of(&plain, "helper.nl"), HELPER_BROKEN);
 }

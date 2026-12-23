@@ -134,9 +134,7 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
-  Open around it: the diagnostic code a `LinkError` becomes when `nya build` reports it,
-  COMPILER_SPEC's failed spawn naming the tool, `nya build` printing it as an error line meanwhile; FastISel fallbacks
-  counted, R-294; the trap kind reaching the crash handler, R-158.
+  Open around it: FastISel fallbacks counted, R-294; the trap kind reaching the crash handler, R-158.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.
@@ -310,6 +308,10 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   name, a load held to its layout, `b1` an `i8` outside branches, nya prototypes at `i32` for narrow classes,
   `aarch64`'s narrow arithmetic at `i32`, C functions declared by their first call and widened as clang does per target,
   a failed link removing the executable whatever failed; PROJECT_SPEC, Decisions.
+- 2026-12-23, every command's output and exit code: the `help` event, `N0028` for a failed environment, exit 3, `N0029`
+  for a program the linker refused and `N0027` for one a signal ended, exit 1, compiler faults of a build through the
+  crash funnel, exit 3 for an output that did not write, R-012's pairs as `-target`'s only values; PROJECT_SPEC,
+  Decisions.
 
 ## Questions
 
@@ -401,6 +403,23 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   file, and the library formats around the error for the language server and the dump; (b) the command formats around
   the error, writes the file, reports its diagnostics and exits 1. Recommended: (a), what the command does until this is
   answered, the stricter text, since an edit beside an error can move what the error's recovery read.
+- The goldens of codes `nya check` never gives, R-145. P2's gate runners, `r145_every_code_has_golden` and
+  `r145_every_golden_renders_its_expected_with_std`, want one golden per code and render each through `nya check`, but
+  `N0021`, a root without `main`, `N0028`, a failed environment, `N0029`, a refused link, and `N0027`, a program a
+  signal ended, come only from `nya build` and `nya run`, the last three only from a process that fails. Options: (a) a
+  golden may carry a `<code>.command` beside it naming its command and its processes' outcomes, as `<code>.read_fails`
+  names its failing reads, and the runners, both frozen, are rehashed to honour it; (b) `N0021` moves into `nya check`
+  of a root and the three others render through a table of their own in the test. Recommended: (a).
+- Two files of one scope path, R-025. The scope path turns `/` into `.`, so `a/b.nl` and `a.b.nl`, which `scope "q/a.b"`
+  may import, both give symbols `a.b.<name>`; two equal signatures then stop the link with `multiple definition`, which
+  reads as `N0029`, exit 1, for a valid program. Options: (a) a file name or directory holding a `.` is a compile error
+  at the import, outside a package's host segment; (b) a stable symbol escapes a `.` inside a segment. Recommended: (a),
+  since symbols stay as R-025 writes them.
+- Where the `command_line` fuzz target calls the CLI, COMPILER_SPEC, Fuzzing. Its body belongs in
+  `crates/fuzz/src/targets.rs`, but `nya develop corpus` makes `crates/cli` depend on `crates/fuzz`, so `crates/fuzz`
+  cannot call `cli::run`; a seeded property in `tests/cli/commands.rs` covers the row meanwhile. Options: (a) the target
+  takes the runner as an argument, `command_line(input, run)`, which the `fuzz/` package's wrapper and the test pass
+  `cli::run`; (b) the parser of `commands.rs` moves to a crate both read. Recommended: (a).
 - The f-string hole's injection, R-402 and R-195. The grammar keeps a hole's content as raw text, and the only
   language to inject is `nya`, whose root takes a scope line and `const` declarations, so `f"hi {name + 1}"` would
   parse as `(source_file (ERROR ...))`; `editors/nvim/queries/nya/injections.scm` has no hole injection for now.
@@ -1494,3 +1513,19 @@ reviews of it found: the count of blocks hashed, a test for the relocation count
 wrote, every opcode named in the FastISel rows. The `codegen` bench, over the same input with the new lowering, counts
 187348230 instructions against its budget of 183924500, inside the 10% margin. What FastISel still refuses is under
 Questions, R-294.
+
+2026-12-23: built P1a's output and exit codes of every command on `wip/p1a-cli-output`, R-336 but the trust section and
+R-337: PROJECT_SPEC, Decisions, of the day. `r337_failed_linker_spawn_exits_3` passes with the six P1a tests of the two
+requirements that already did; `r336_every_command_...` waits for `nya develop corpus`, on a branch of its own, as
+`r001_develop_corpus_...` does; `r336_short_writes_secondary_spans_as_note_lines` waits for directory scopes, R-021, and
+R-140's spans in another file. R-001, R-336 and R-337 stay unticked. After review: a failed `cc` is the program's fault
+only when the same link fails again alike and a control link of the same files as data succeeds, LLVM failing on a
+module is an internal error, the program's standard error stays on standard error under `short` and `human`, the summary
+names the code of a lost output, a seeded write fault of `SimulatedConsole` drives the property over every line, and
+module names tell `a/b.nl` from `a-b.nl`. After the second review: a signal in the compiler is reported by
+`crates/nya_native`'s handler, exit 4, an argument that is not UTF-8 ends in a summary, `-/format` requests no form, and
+nya's line after a program's unfinished one starts anew. After the third: a `@c_import` symbol no C library can define
+is `N0013` at its mark, R-057, and a link refused over a symbol that is no function, `errno`, exits 1. After the fourth:
+a failed link is told by exit codes alone, never by the words the program puts into the linker's, a symbol starting with
+`.` is `N0013` too, an error LLVM reports while it emits an object fails the module, and the summary keeps what a
+stopped command counted.

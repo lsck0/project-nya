@@ -30,8 +30,7 @@ const CORE_PATH: &str = "/toolchain/std/core.nl";
 const TALLY: &[u8] =
     b"scope tally;\n\npub const add := fn(left: u32, right: u32) -> u32 {\n    return left + right;\n};\n";
 /// The fault rates of the suite: 30% of reads give `EIO`, 10% of the rest read short, nothing else is injected.
-const FAULTS: Faults =
-    Faults { read_slow_per_mille: 0, read_error_per_mille: 300, read_short_per_mille: 100, file_missing_per_mille: 0 };
+const FAULTS: Faults = Faults { read_error_per_mille: 300, read_short_per_mille: 100, ..Faults::NONE };
 
 /// The simulated file system of a run, recording the outcome of every read: `None` for a read that gave the file,
 /// the error's text for one that failed.

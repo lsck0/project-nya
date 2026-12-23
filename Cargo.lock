@@ -294,6 +294,7 @@ dependencies = [
  "harness",
  "lsp-server",
  "mimalloc",
+ "nya_native",
  "serde_json",
 ]
 

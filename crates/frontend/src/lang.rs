@@ -340,6 +340,37 @@ fn source_offset(inner: &[u8], decoded: usize) -> u32 {
     index as u32
 }
 
+// ------------------------------------------------------------------------------------------------------- C symbols
+
+/// The symbol of the C `main` the compiler emits around a program's own.
+pub const C_MAIN_SYMBOL: &str = "main";
+/// The prefix LLVM keeps for its intrinsics.
+pub const LLVM_RESERVED_PREFIX: &str = "llvm.";
+
+/// How a name the assembler keeps opens: a private label, `.L`, or a section, `.text`.
+pub const ASSEMBLER_RESERVED_PREFIX: char = '.';
+
+/// Why no `@c_import` can call `symbol`, R-057, `None` for one a C library can define; codegen relies on it.
+pub fn c_symbol_problem(symbol: &str) -> Option<&'static str> {
+    if symbol.is_empty() {
+        return Some("a symbol is not empty");
+    }
+    if symbol.chars().any(char::is_control) {
+        return Some("a symbol holds no control character");
+    }
+    if symbol.starts_with(ASSEMBLER_RESERVED_PREFIX) {
+        return Some("the assembler keeps a leading `.` for its own labels and sections");
+    }
+    if symbol.starts_with(LLVM_RESERVED_PREFIX) {
+        return Some("LLVM keeps the prefix `llvm.` for its intrinsics");
+    }
+    if symbol == C_MAIN_SYMBOL {
+        return Some("it is the C `main` the compiler writes around the program's own");
+    }
+    // `<scope path>.<name>(<parameter types>) -> <result type>`, R-025.
+    symbol.contains(['(', ')']).then_some("a parenthesis stands in the stable symbols of nya functions alone, R-025")
+}
+
 // -------------------------------------------------------------------------------------------------- the item table
 
 /// What kind of declaration a row takes.

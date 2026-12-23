@@ -17,6 +17,8 @@ pub enum FlagValue {
     Text(&'static str),
     /// One of the listed words.
     Choice(&'static [&'static str]),
+    /// One of the listed words, too many to list on a usage line, shown in help as `<placeholder>`.
+    Named(&'static str, &'static [&'static str]),
     /// A whole number of at least 1, shown as `<placeholder>`.
     Count(&'static str),
     /// A `u64`, decimal or `0x` hexadecimal, shown as `<placeholder>`.
@@ -81,6 +83,21 @@ pub const LOG_LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 /// The stages whose data `-compiler_dump` prints, R-378.
 pub const DUMP_STAGES: &[&str] = &["tokens", "syntax", "format", "load", "fold", "check", "names", "codegen"];
 pub const MODES: &[&str] = &["debug", "dev", "release", "profile"];
+/// Every target pair, R-012, the target table's rows.
+pub const TARGETS: &[&str] = &[
+    "x86_64-linux",
+    "aarch64-linux",
+    "riscv64-linux",
+    "x86_64-none",
+    "aarch64-none",
+    "riscv64-none",
+    "aarch64-android",
+    "x86_64-android",
+    "riscv64-android",
+    "x86_64-windows",
+    "aarch64-windows",
+    "wasm64-web",
+];
 pub const LOG_VARIABLE: &str = "NYA_COMPILER_LOG";
 
 /// The flags every command takes, R-001 and Deterministic simulation in COMPILER_SPEC.
@@ -105,8 +122,10 @@ pub const COMMON_FLAGS: &[Flag] = &[
 ];
 
 const MODE: Flag = Flag { phase: Some("P3"), ..flag("mode", FlagValue::Choice(MODES), "the build mode") };
-const TARGET: Flag =
-    Flag { phase: Some("P8"), ..flag("target", FlagValue::Text("target"), "the target pair, the host's by default") };
+const TARGET: Flag = Flag {
+    phase: Some("P8"),
+    ..flag("target", FlagValue::Named("target", TARGETS), "the target pair, the host's by default")
+};
 const ONLY: Flag = flag("only", FlagValue::Text("symbol"), "the one stable symbol to run");
 const MATCH: Flag = flag("match", FlagValue::Text("text"), "run those whose symbol contains the text");
 const PATH: Positional = positional("path", false, false);
@@ -272,7 +291,7 @@ pub const COMMANDS: &[Command] = &[
         name: "debug",
         summary: "debug adapter, breakpoints, probes and replay",
         positionals: &[PATH],
-        flags: &[flag("replay", FlagValue::Text("file"), "replay a recorded run")],
+        flags: &[MODE, TARGET, flag("replay", FlagValue::Text("file"), "replay a recorded run")],
         choices: &[],
         program_arguments: false,
         hidden: false,
@@ -595,8 +614,10 @@ fn value_check(flag: &Flag, text: &str) -> Result<Value, String> {
             _ => Err(format!("-{name} is true or false, and `{text}` is neither; +{name} sets it")),
         },
         FlagValue::Text(_) => Ok(Value::Text(text.to_owned())),
-        FlagValue::Choice(choices) if choices.contains(&text) => Ok(Value::Text(text.to_owned())),
-        FlagValue::Choice(choices) => Err(format!(
+        FlagValue::Choice(choices) | FlagValue::Named(_, choices) if choices.contains(&text) => {
+            Ok(Value::Text(text.to_owned()))
+        }
+        FlagValue::Choice(choices) | FlagValue::Named(_, choices) => Err(format!(
             "-{name} is one of {}, and `{text}` is none{}",
             choices.join(", "),
             suggestion(text, choices.iter().copied())
@@ -621,9 +642,10 @@ fn value_check(flag: &Flag, text: &str) -> Result<Value, String> {
 fn value_shown(value: FlagValue) -> String {
     match value {
         FlagValue::Boolean => "true|false".to_owned(),
-        FlagValue::Text(placeholder) | FlagValue::Count(placeholder) | FlagValue::Number(placeholder) => {
-            format!("<{placeholder}>")
-        }
+        FlagValue::Text(placeholder)
+        | FlagValue::Named(placeholder, _)
+        | FlagValue::Count(placeholder)
+        | FlagValue::Number(placeholder) => format!("<{placeholder}>"),
         FlagValue::Choice(choices) => choices.join("|"),
     }
 }
@@ -820,7 +842,19 @@ mod tests {
         assert!(parsed("check x -- y").is_err(), "check passes nothing to a program");
         assert!(parsed("eval 1").err().expect("required").0.contains("-in"));
         assert!(parsed("crash").err().expect("required").0.contains("<report>"));
-        assert!(parsed("test -only a -match b").err().expect("exclusive").0.contains("at most one"));
+        assert!(
+            parsed("test -only a -match b")
+                .err()
+                .expect("exclusive")
+                .0
+                .contains("at most one of -only <symbol> and -match")
+        );
+        assert!(parsed("explain N0001 +list").err().expect("exclusive").0.contains("at most one of <code> and +list"));
+        assert!(parsed("explain N0001").is_ok() && parsed("explain +list").is_ok());
+        assert!(parsed("explain N0001 -list false").is_ok(), "a flag set to false chooses nothing");
+        assert!(parsed("run x -target x86_64-nowhere").err().expect("no pair").0.contains("-target is one of"));
+        assert!(parsed("run x -target x86_64-lunix").err().expect("no pair").0.contains("mean `x86_64-linux`"));
+        assert_eq!(parsed("debug x -target aarch64-linux").expect("a pair").text("target"), Some("aarch64-linux"));
         assert!(parsed("check x -compiler_threads 0").is_err());
         assert!(parsed(&format!("check x -compiler_threads {THREAD_COUNT_MAX}")).is_ok());
         assert!(parsed("check x -compiler_threads 256").err().expect("too many").0.contains("at most 255"));

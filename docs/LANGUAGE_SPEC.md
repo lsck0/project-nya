@@ -3751,12 +3751,13 @@ pub const version_get := fn() -> Version {
 
 - [ ] **R-057** A C function is declared where it is used, as Jai's `#foreign` does: a typed constant with no value,
       marked `@c_import`, `@c_import(.{ library = "c" }) const getenv: fn(name: *u8) -> ?*u8;`. The symbol is the
-      constant's name unless `symbol` names another, and the library is one `build.nl` links, R-013, one `nya` ships,
-      R-403, or the platform's C library in a single file. A call uses the C calling convention (glyphs prototype:
-      `src/codegen.rs#program_emit`).
-      A C pointer that may be null is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. Every
-      `@c_import` is an effect a grant names, `std/crypto`'s excepted, R-130: a module that reaches one is granted its
-      library as `"c/<library>"`, so a simulation lists every C call and swaps or fixes it.
+      constant's name unless `symbol` names another; one that is empty, holds a control character or a parenthesis,
+      starts with `.`, the assembler's labels and sections, or with `llvm.`, or is `main`, the C `main` around the
+      program's own, is an error at the mark. The library is one `build.nl` links, R-013, one `nya` ships, R-403, or the
+      platform's C library in a single file. A call uses the C calling convention (glyphs prototype:
+      `src/codegen.rs#program_emit`). A C pointer that may be null is `?*T`, R-254, and a string literal passes as `*u8`
+      as it is, R-106. Every `@c_import` is an effect a grant names, `std/crypto`'s excepted, R-130: a module that
+      reaches one is granted its library as `"c/<library>"`, so a simulation lists every C call and swaps or fixes it.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no
@@ -5066,30 +5067,36 @@ const main := fn() {
 - [ ] **R-336** Every command writes its output in one of three forms, `-format human|short|json`: `human` on a
       terminal, `short` when stdout is not one, `json` on request. `json` is JSON lines on stdout, every object one
       event under one versioned envelope, `{"nya":1,"event":"test",...}`: `diagnostic`, R-140, `test`, `bench`, `fuzz`,
-      `watch`, R-018, `output`, `difference`, `hole`, R-216, `stack`, R-054, `instances`, R-085, and `query`, R-340, and
-      last exactly one `summary` naming the command, its exit code, its counts, its time and the trust section of R-341.
-      A `difference` event names a file `nya format +check` finds unformatted, R-004, and the first place that would
-      change, `file`, `line` and `column`, `<file>:<line>:<column>: not formatted` in `short` and `human`. A `query`
-      event carries one answer of `nya query`, its `kind` and its `answer`, a kind without an event of its own; a
-      `callees` answer of an `@naked` function is an empty list, R-180. A finding of a test, a race or a leak, R-297, a
-      deadlock, R-333, or no progress, R-314, is a `finding` object on the failing `test` event, `{kind, message,
-      stacks, seed}`, `stacks` holding each thread's frames, so each outcome stays one event; `short` writes each
-      finding to stderr as one line `file:line:column: error[<kind>]: <message>` with each frame an indented `note:`
-      line, and `human` as `<test symbol>: <kind>` followed by the frames indented in R-242's frame form. A `diagnostic`
-      event carries `severity`, `code`, `message`, `spans`, each `{file, byte_start, byte_end, line, column, end_line,
-      end_column, text, label, primary}`, `notes`, `edits`, each `{applicability, span, text}`, R-141, and `source`; a
-      `watch` event carries `kind`, one of `pending`, `applied`, `rejected`, `rerun` and `held`, `revision`, `symbols`,
-      each `{symbol, file, line}`, in source order, those the revision patches or would patch, `time_ms`, in
-      milliseconds with microsecond precision, from the save to the patch pending on `pending` and waited since on every
-      later event of the revision, `rebuild_ms` on `pending`, from the debounced change to the ORC hand-off, `caller`
-      where R-018 names one, and `threads` on `held`, each thread that has not reached a safe point by its index in
-      start order, the main thread 0, `null` where a field does not apply, its `short` and `human` lines naming each
-      symbol beside its `file:line`, R-352; the `summary` carries `command`, `exit_code`, `counts`, `time_ms` and
-      `trust`. Under `nya test`, `nya fuzz` and `nya bench`, `counts` holds `passed` and `failed`, the tests, inputs or
-      benches that passed and failed, beside any key a command adds. The program's own output under `run`, `watch` and
-      `test` is an `output` event with its stream and test, never interleaved raw. `short` is one line per event,
-      `file:line:column: severity[code]: message`, the frame form of R-242, with secondary spans as indented `note:`
-      lines, `    file:line:column: note: label`. Events from parallel tests are written as each finishes, and the
+      `watch`, R-018, `output`, `difference`, `hole`, R-216, `stack`, R-054, `instances`, R-085, `query`, R-340,
+      `version`, R-010, `dump`, one item of a stage's data, R-378, and `help`, `-help`'s text, and last exactly one
+      `summary` naming the command, `null` when the line names none, its exit code, its counts, its time and the trust
+      section of R-341. A usage error, `not supported yet`, an internal error and a failure of the command's own run
+      that no source file can carry, its worker threads, its current directory, the `-compiler_trace` file or standard
+      output itself, are text on stderr, the `summary` their event. A `difference` event names a file `nya format
+      +check` finds unformatted, R-004, and the first place that would change, `file`, `line` and `column`,
+      `<file>:<line>:<column>: not formatted` in `short` and `human`. A `query` event carries one answer of `nya query`,
+      its `kind` and its `answer`, a kind without an event of its own; a `callees` answer of an `@naked` function is an
+      empty list, R-180. A finding of a test, a race or a leak, R-297, a deadlock, R-333, or no progress, R-314, is a
+      `finding` object on the failing `test` event, `{kind, message, stacks, seed}`, `stacks` holding each thread's
+      frames, so each outcome stays one event; `short` writes each finding to stderr as one line `file:line:column:
+      error[<kind>]: <message>` with each frame an indented `note:` line, and `human` as `<test symbol>: <kind>`
+      followed by the frames indented in R-242's frame form. A `diagnostic` event carries `severity`, `code`, `message`,
+      `spans`, each `{file, byte_start, byte_end, line, column, end_line, end_column, text, label, primary}`, `notes`,
+      `edits`, each `{applicability, span, text}`, R-141, and `source`; a `watch` event carries `kind`, one of
+      `pending`, `applied`, `rejected`, `rerun` and `held`, `revision`, `symbols`, each `{symbol, file, line}`, in
+      source order, those the revision patches or would patch, `time_ms`, in milliseconds with microsecond precision,
+      from the save to the patch pending on `pending` and waited since on every later event of the revision,
+      `rebuild_ms` on `pending`, from the debounced change to the ORC hand-off, `caller` where R-018 names one, and
+      `threads` on `held`, each thread that has not reached a safe point by its index in start order, the main thread 0,
+      `null` where a field does not apply, its `short` and `human` lines naming each symbol beside its `file:line`,
+      R-352; the `summary` carries `command`, `exit_code`, `counts`, `time_ms` and `trust`. Under `nya test`, `nya fuzz`
+      and `nya bench`, `counts` holds `passed` and `failed`, the tests, inputs or benches that passed and failed, beside
+      any key a command adds. The program's own output under `run`, `watch` and `test` is an `output` event with its
+      stream and test, never interleaved raw. `short` is one line per event, `file:line:column: severity[code]:
+      message`, the frame form of R-242, with secondary spans as indented `note:` lines, ` file:line:column: note:
+      label`; an `output` event is the program's bytes as it wrote them, on the stream it wrote them to, under `short`
+      and `human`, where nya's next line on a stream the program left inside a line starts a new one, and under `json`
+      its text, a byte that is not UTF-8 as U+FFFD. Events from parallel tests are written as each finishes, and the
       summary lists failures sorted by symbol, so two runs compare. One module renders the three forms from one schema,
       and a CLI test checks every event kind against it.
 - [ ] **R-337** Every command exits with one of five codes: 0 on success; 1 when the program is wrong, an error
@@ -5097,13 +5104,15 @@ const main := fn() {
       regression, a fuzz finding or a format difference; 2 on a usage error, an unknown flag, a bad path, a target pair
       that does not exist or a `nya fuzz` without a limit off a terminal, two flags of one choice, R-001, a single-file
       program asking for what only `build.nl` states, R-288, or a `-only` naming no test, R-009; 3 when the environment
-      fails, a missing runner or tool, DXC among them, R-094, an unreachable host or a refused credential; and 4 on an
-      internal error, a compiler crash, with its report under `out/crash/compiler/`. A
-      missing runner is one error diagnostic naming the target and the runner it needs, and exits 3, while `nya build`
-      for that target, which needs no runner, still writes `out/bin/`, R-287. A declared command that has not
-      landed exits 2 with `not supported yet`, Failure modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya
-      run` and `nya watch` exit with the program's own code, which for a `std/cli` program is one of R-242's, so a usage
-      error is 2 from `nya` and 64 from a program.
+      fails, a missing runner or tool, DXC among them, R-094, a tool that dies, a file or an output that does not write,
+      an unreachable host or a refused credential; and 4 on an internal error, a compiler crash, with its report under
+      `out/crash/compiler/`. A missing runner is one error diagnostic naming the target and the runner it needs, and
+      exits 3, while `nya build` for that target, which needs no runner, still writes `out/bin/`, R-287. A linker that
+      refused the program's objects, a `@c_import` no library defines, is the program's error and exits 1, and one that
+      failed over anything else exits 3. A program under `nya run` that a signal ended has no code of its own: it is one
+      error diagnostic and exits 1. A declared command that has not landed exits 2 with `not supported yet`, Failure
+      modes in `COMPILER_SPEC.md`. These are `nya`'s own outcomes: `nya run` and `nya watch` exit with the program's own
+      code, which for a `std/cli` program is one of R-242's, so a usage error is 2 from `nya` and 64 from a program.
 - [ ] **R-340** `nya query <kind>` answers from the queries the language server uses, warm when a server or `nya watch`
       runs, R-351, in the forms of R-336, every symbol written as its stable symbol, R-025: `type -at
       <file:line:column>`, the checked type, its span and the overload chosen; `definition -at <location>`, through

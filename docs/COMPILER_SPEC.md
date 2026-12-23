@@ -1635,7 +1635,7 @@ Faults are injected at probe points: every query entry and exit, every file read
 | failing read          | `EIO` or a short read           | one diagnostic per path with the OS error, R-380, no crash |
 | cancelled LSP request | a cancel at a seeded probe      | `ContentModified`; the next answer equals fresh |
 | edit racing a build   | a `FileSystem` write mid-build  | output equals a fresh build of one revision     |
-| worker crash          | a panic in a seeded job         | an internal error diagnostic; other jobs finish |
+| worker crash          | a panic in a seeded job         | an internal error, Failure modes 9; other jobs finish |
 | out of memory         | the `Budget` ceiling hit        | a budget diagnostic with the call stack         |
 | agent loss            | socket closed mid-patch         | program keeps old code, `nya watch` reconnects  |
 | unreachable host      | `GitRemote` refuses to connect  | a diagnostic at the import naming the host      |
@@ -1645,7 +1645,8 @@ Faults are injected at probe points: every query entry and exit, every file read
 | hostile tree          | a hook, symlink or CR path      | checkout refused with a diagnostic, nothing run |
 | corrupt cache file    | a flipped byte in a mapped `out/cache/` file | an xxh3 mismatch, a rebuild, output equal to a cold build |
 | macro host death      | the host process killed at a seeded step | a diagnostic at the use, the host restarted, R-081 |
-| failed spawn          | `Processes` refuses `cc`, a runner or the executor | a diagnostic naming the tool, Failure modes 22 |
+| failed spawn          | `Processes` refuses `cc`, a runner or the executor | a diagnostic naming the tool, Failure modes 22 and 33 |
+| failed output write   | `ENOSPC` at a seeded write to stdout, its bytes lost, later ones written | exit 3 unless the command failed already, said on stderr; a summary written names the process's exit code, R-337 |
 
 A failure prints its seed. `nya-sim -replay <seed>` reruns it exactly, and the trace from the virtual clock is
 deterministic too, so two traces diff. A seeded test reads `NYA_SEED=<n>`, else runs its fixed seed budget in either
@@ -1858,15 +1859,20 @@ property in `cargo xtask ci fast` and `cargo xtask ci full`, a simulation in `ca
 
 ### The crash funnel
 
-One panic hook, installed in `main`, and `catch_unwind` around every job and request lead to
-`crates/harness/src/crash.rs`. It writes `out/crash/compiler/<hash>.json`: compiler version, command, seed, the
-per-thread query stack the probe macro keeps, input file hashes and the last 4096 trace events. The input hashes are the
-xxh3 of the bytes of each file the run read, by path. The hook records a panic on the thread it happens on, and a job's
-catch hands that record, its message, location and stacks, to the thread that waits for the job, which resumes it as
-the payload, so the report names the job's own panic at any thread count and under any schedule. The hook waits for the
-lock of each thread's stack, so jobs that panic together lose none. Of a map's crashed jobs the first in item order is
-reported. The user sees one internal error diagnostic with the replay command. Signals from LLVM or lld are caught by a
-handler on an alternate stack in `crates/nya_native`, which writes the same report.
+One panic hook, which `cli::process_run`, `main`'s one call, installs before anything else, and `catch_unwind` around
+every job and request lead to `crates/harness/src/crash.rs`. It writes `out/crash/compiler/<hash>.json`: compiler
+version, command, seed, the per-thread query stack the probe macro keeps, input file hashes and the last 4096 trace
+events. The input hashes are the xxh3 of the bytes of each file the run read, by path. The hook records a panic on the
+thread it happens on, and a job's catch hands that record, its message, location and stacks, to the thread that waits
+for the job, which resumes it as the payload, so the report names the job's own panic at any thread count and under any
+schedule. The hook waits for the lock of each thread's stack, so jobs that panic together lose none. Of a map's crashed
+jobs the first in item order is reported. The user sees one internal error on stderr with the replay command, Failure
+modes 9, and the summary with what the command counted until then. A signal that would end the process, from LLVM, lld
+or an overflowed stack, is caught by a handler on an alternate stack in `crates/nya_native`, its C half `signal.c`. The
+handler hands the signal's number to a thread that has waited since `main`, and stops its own thread for good, since
+nothing the signal interrupted can be trusted to unwind. The waiting thread writes the same report, with the events and
+open spans of the run, the replay command and the summary, and ends the process with exit 4 and no exit handler. A
+report that takes 30 seconds, one waiting on a lock the stopped thread holds, is ended by `SIGALRM`.
 
 ### Data-oriented layout
 
@@ -2034,8 +2040,10 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
 6. Compile time code reaches what cannot run there: an error at the call naming the path, R-077.
 7. A message loop handler reports an error: the build fails before the executable is written, R-260.
 8. A file read fails: a diagnostic naming the file, no crash.
-9. An internal panic or a signal in LLVM or lld: one internal error diagnostic, a crash report under
-   `out/crash/compiler/` with the replay command; other jobs finish.
+9. An internal panic, a module LLVM fails on, or a signal in LLVM or, from P8, in the lld linked into `nya`: an internal
+   error on stderr with a crash report under `out/crash/compiler/` and the replay command, the summary its only event,
+   exit 4, R-336, R-337. After a panic the other jobs finish; after a signal they run on until the report is written,
+   which ends the process.
 10. The hot reload agent's socket drops mid-patch: the program keeps its old code and `nya watch` reconnects.
 11. A layout change hits live data under hot reload: `main` reruns with the context kept, printing each field carried
     over, added or dropped, R-029.
@@ -2078,6 +2086,17 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
     closed and logged, and the program runs on, R-353.
 32. Lowering emits IR the verifier rejects, in the compiler's debug or fuzz build: an internal error naming the
     function, the opcode and the broken rule, R-347.
+33. A build's environment fails, a linker process that does not start, dies or cannot write, an object or executable
+    that is not written, or an executable that does not start: `N0028` at the root file naming the tool or the path,
+    exit 3, no crash report, no executable left, R-337.
+34. The linker refuses the objects, an imported symbol no library defines or one that is no function, as `errno`:
+    `N0029` at the root file with the linker's words, exit 1, R-337. `cc` exits 1 for this and for mode 33 alike, and
+    its words hold the program's symbols and paths, so its exit codes alone decide: a link that exited 1 runs once more
+    and is followed by a control, the same linker writing the same path from the same files copied as data, and it is a
+    refusal only when it exits 1 again and the control succeeds. Until P8 an `ld` that a signal ends each time over
+    these objects and never over the control, under gcc's `cc`, reads as a refusal. A symbol codegen cannot declare,
+    R-057, never gets this far: it is `N0013` at its `@c_import`.
+35. A signal ends the program under `nya run`: `N0027` at the root file after what the program wrote, exit 1, R-337.
 
 ### Observability and accessibility
 
@@ -2165,7 +2184,7 @@ so the tree holds one copy, whose names live in the never-moving chunks of Inter
 `mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in `crates/cli`, system malloc in tests;
 `notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
 cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 as a
-build-dependency of `crates/nya_native`, for its C++ shims and, behind its `tree_sitter` feature,
+build-dependency of `crates/nya_native`, for its C and C++ shims and, behind its `tree_sitter` feature,
 `editors/tree-sitter-nya/src/parser.c`; `getrandom` 0.4.4 for the `Entropy` trait, used only in
 `sim.rs`; `object` 0.41.1, `read` and `write`, for C archives and the small objects the backend writes without LLVM;
 `rspirv` `0.13.0+sdk-1.4.341.0` for the shader backend; `naga` 31.0.1 with `wgsl-in`, `wgsl-out`, `spv-in` and `spv-out`

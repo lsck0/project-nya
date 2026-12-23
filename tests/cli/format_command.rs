@@ -130,8 +130,8 @@ struct FullConsole(SimulatedConsole);
 impl Console for FullConsole {
     fn output_write(&self, _bytes: &[u8]) {}
 
-    fn output_write_checked(&self, _bytes: &[u8]) -> io::Result<()> {
-        Err(io::ErrorKind::StorageFull.into())
+    fn output_error(&self) -> Option<String> {
+        Some(io::Error::from(io::ErrorKind::StorageFull).to_string())
     }
 
     fn error_write(&self, bytes: &[u8]) {
@@ -155,7 +155,7 @@ fn format_of_standard_input_fails_when_its_output_does_not_write() {
         let code = cli::run(&["format", "-", "-format", form].map(str::to_owned), &platform);
         let error = String::from_utf8(console.0.error()).expect("the messages are UTF-8");
         assert_eq!(code, 3, "{form}: {error}");
-        assert!(error.starts_with("nya format: standard output was not written: "), "{form}: {error}");
+        assert!(error.starts_with("nya: the output was not written: "), "{form}: {error}");
     }
 }
 
@@ -234,7 +234,8 @@ fn format_keeps_modes_and_links_on_the_real_file_system() {
 
     let locked = nya(&platform, &["format", &at("locked.nl")], "");
     assert_eq!((locked.code, read("locked.nl").as_str()), (3, UNFORMATTED));
-    assert!(locked.stderr.contains("locked.nl` was not written"), "{}", locked.stderr);
+    let named = format!("{0}:1:1: error[N0028]: `{0}` was not written: ", at("locked.nl"));
+    assert!(locked.stdout.starts_with(&named) && locked.stderr.is_empty(), "{}{}", locked.stdout, locked.stderr);
 
     let left = harness::sim::directory_files(platform.files.as_ref(), Path::new(&at("elsewhere"))).expect("it lists");
     assert_eq!(left.len(), 1, "nothing stays beside the formatted file: {left:?}");

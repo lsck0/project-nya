@@ -1,7 +1,7 @@
-//! The backend's tests, one part per source file of `crates/backend`, and `crates/nya_native` through them, since only
-//! `crates/backend` calls it. Hello's IR and the IR generator are `fuzz::generate_ir`'s, shared with the bench; a test
-//! that builds and runs a nya program drives `cli::run` on the real platform, as a single file or as a project with its
-//! `build.nl`.
+//! The backend's tests, one part per source file of `crates/backend`, and the LLVM facade of `crates/nya_native` through
+//! them; its signal handler is tested in `tests/cli/executable.rs`. Hello's IR and the IR generator are
+//! `fuzz::generate_ir`'s, shared with the bench; a test that builds and runs a nya program drives `cli::run` on the real
+//! platform, as a single file or as a project with its `build.nl`.
 
 mod c_import;
 mod codegen_llvm;

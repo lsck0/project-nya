@@ -5,6 +5,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, IsTerminal, Read, Write};
 use std::ops::Bound;
 use std::path::{Component, Path, PathBuf};
@@ -95,11 +97,17 @@ pub struct Faults {
     pub read_error_per_mille: u16,
     pub read_short_per_mille: u16,
     pub file_missing_per_mille: u16,
+    pub output_error_per_mille: u16,
 }
 
 impl Faults {
-    pub const NONE: Self =
-        Self { read_slow_per_mille: 0, read_error_per_mille: 0, read_short_per_mille: 0, file_missing_per_mille: 0 };
+    pub const NONE: Self = Self {
+        read_slow_per_mille: 0,
+        read_error_per_mille: 0,
+        read_short_per_mille: 0,
+        file_missing_per_mille: 0,
+        output_error_per_mille: 0,
+    };
 
     /// The rates the simulation suites run under.
     pub const STANDARD: Self = Self {
@@ -107,6 +115,7 @@ impl Faults {
         read_error_per_mille: 20,
         read_short_per_mille: 20,
         file_missing_per_mille: 10,
+        output_error_per_mille: 10,
     };
 }
 
@@ -115,6 +124,8 @@ pub const READ_SLOW_NS_MAX: u64 = 500_000_000;
 
 /// The OS error a failing simulated read gives, `EIO`.
 pub const READ_ERROR_CODE: i32 = 5;
+/// The OS error a failing simulated write to standard output gives, `ENOSPC`.
+pub const OUTPUT_ERROR_CODE: i32 = 28;
 
 fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -366,9 +377,26 @@ pub trait Clock: Send + Sync {
     fn advance(&self, _nanoseconds: u64) {}
 }
 
+/// Why a process's arguments are not all text: what the `InvalidData` error of `Environment::arguments` carries.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ArgumentsNotUtf8 {
+    /// The first argument that is not UTF-8, counted from 1.
+    pub position: usize,
+    /// Every argument, a byte that is not UTF-8 as U+FFFD: only for reading how to report the error.
+    pub lossy: Vec<String>,
+}
+
+impl fmt::Display for ArgumentsNotUtf8 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "argument {} is not UTF-8: {}", self.position, self.lossy[self.position - 1])
+    }
+}
+
+impl std::error::Error for ArgumentsNotUtf8 {}
+
 pub trait Environment: Send + Sync {
     /// The process arguments without the program name; an argument that is not UTF-8 is an `InvalidData` error naming
-    /// its position, never a silently changed path.
+    /// its position, never a silently changed path, and carries `ArgumentsNotUtf8`.
     fn arguments(&self) -> io::Result<Vec<String>>;
     fn variable(&self, name: &str) -> Option<String>;
     fn thread_count(&self) -> usize;
@@ -378,16 +406,16 @@ pub trait Environment: Send + Sync {
 }
 
 pub trait Console: Send + Sync {
-    /// Writes to standard output, dropping a failure.
+    /// Writes to standard output, a failure kept for `output_error`.
     fn output_write(&self, bytes: &[u8]);
-    /// Writes to standard output and reports a failure, for output that is the command's result, as `nya format -`'s
-    /// is. A pipe its reader closed is no failure: the reader has what it wanted.
-    fn output_write_checked(&self, bytes: &[u8]) -> io::Result<()> {
-        self.output_write(bytes);
-        Ok(())
-    }
     fn error_write(&self, bytes: &[u8]);
     fn output_is_terminal(&self) -> bool;
+    /// The first write to standard output that failed, `None` while every write went through or the reader closed the
+    /// stream, whose bytes nobody waits for: a command that lost its output never exits 0, R-337.
+    fn output_error(&self) -> Option<String>;
+    /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a console without fault points has
+    /// nothing to reseed.
+    fn fault_points_reseed(&self, _seed: Seed) {}
     /// Reads standard input into `buffer`, `Ok(0)` at its end: what `nya format -` formats and `nya lsp` reads its
     /// client's messages from.
     fn input_read(&self, _buffer: &mut [u8]) -> io::Result<usize> {
@@ -628,18 +656,15 @@ impl RealEnvironment {
 
 impl Environment for RealEnvironment {
     fn arguments(&self) -> io::Result<Vec<String>> {
-        std::env::args_os()
-            .skip(1)
-            .enumerate()
-            .map(|(index, argument)| {
-                argument.into_string().map_err(|argument| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("argument {} is not UTF-8: {}", index + 1, argument.to_string_lossy()),
-                    )
-                })
-            })
-            .collect()
+        let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let lossy = arguments.iter().map(|argument| argument.to_string_lossy().into_owned()).collect();
+        match arguments.iter().position(|argument| argument.to_str().is_none()) {
+            None => Ok(lossy),
+            Some(index) => {
+                let error = ArgumentsNotUtf8 { position: index + 1, lossy };
+                Err(io::Error::new(io::ErrorKind::InvalidData, error))
+            }
+        }
     }
 
     fn variable(&self, name: &str) -> Option<String> {
@@ -663,26 +688,26 @@ impl Environment for RealEnvironment {
     }
 }
 
-/// The process's standard streams; bytes written to a closed stream are dropped.
+/// The process's standard streams; bytes written to a closed stream are dropped, and any other failed write to standard
+/// output is kept for `output_error`.
 #[derive(Default)]
-pub struct RealConsole {}
+pub struct RealConsole {
+    output_error: Mutex<Option<String>>,
+}
 
 impl RealConsole {
     pub fn new() -> Self {
-        Self {}
+        Self::default()
     }
 }
 
 impl Console for RealConsole {
     fn output_write(&self, bytes: &[u8]) {
-        let _written = self.output_write_checked(bytes);
-    }
-
-    fn output_write_checked(&self, bytes: &[u8]) -> io::Result<()> {
         let mut output = std::io::stdout().lock();
-        match output.write_all(bytes).and_then(|()| output.flush()) {
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-            result => result,
+        if let Err(error) = output.write_all(bytes).and_then(|()| output.flush())
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            lock(&self.output_error).get_or_insert(error.to_string());
         }
     }
 
@@ -696,6 +721,10 @@ impl Console for RealConsole {
 
     fn input_read(&self, buffer: &mut [u8]) -> io::Result<usize> {
         std::io::stdin().lock().read(buffer)
+    }
+
+    fn output_error(&self) -> Option<String> {
+        lock(&self.output_error).clone()
     }
 }
 
@@ -1078,19 +1107,29 @@ impl FileSystem for FailingReads {
     }
 }
 
-#[derive(Default)]
-struct ConsoleBuffers {
+struct ConsoleState {
     output: Vec<u8>,
     error: Vec<u8>,
     input: Vec<u8>,
     /// How much of `input` has been read.
     input_position: usize,
+    /// The first failed write to standard output.
+    output_error: Option<String>,
+    random: Random,
 }
 
-/// Captured standard output and error, compared by the test, and the standard input it gives, empty by default.
-#[derive(Default)]
+/// Captured standard output and error, compared by the test, and the standard input it gives, empty by default. Each
+/// write to standard output fails with `ENOSPC` at its faults' rate, drawn from the seed: its bytes are lost, and a
+/// later write may go through.
 pub struct SimulatedConsole {
-    buffers: Mutex<ConsoleBuffers>,
+    state: Mutex<ConsoleState>,
+    output_error_per_mille: u16,
+}
+
+impl Default for SimulatedConsole {
+    fn default() -> Self {
+        Self::with_faults(Seed(0), Faults::NONE)
+    }
 }
 
 impl SimulatedConsole {
@@ -1098,28 +1137,47 @@ impl SimulatedConsole {
         Self::default()
     }
 
+    pub fn with_faults(seed: Seed, faults: Faults) -> Self {
+        let state = ConsoleState {
+            output: Vec::new(),
+            error: Vec::new(),
+            input: Vec::new(),
+            input_position: 0,
+            output_error: None,
+            random: Random::from_seed(seed),
+        };
+        Self { state: Mutex::new(state), output_error_per_mille: faults.output_error_per_mille }
+    }
+
     /// A console whose standard input holds `input`, which a command reading its input, `nya lsp`'s session or `nya
     /// format -`, reads to its end.
     pub fn with_input(input: Vec<u8>) -> Self {
-        Self { buffers: Mutex::new(ConsoleBuffers { input, ..ConsoleBuffers::default() }) }
+        let console = Self::new();
+        lock(&console.state).input = input;
+        console
     }
 
     pub fn output(&self) -> Vec<u8> {
-        lock(&self.buffers).output.clone()
+        lock(&self.state).output.clone()
     }
 
     pub fn error(&self) -> Vec<u8> {
-        lock(&self.buffers).error.clone()
+        lock(&self.state).error.clone()
     }
 }
 
 impl Console for SimulatedConsole {
     fn output_write(&self, bytes: &[u8]) {
-        lock(&self.buffers).output.extend_from_slice(bytes);
+        let mut state = lock(&self.state);
+        if state.random.happens(self.output_error_per_mille) {
+            state.output_error.get_or_insert_with(|| io::Error::from_raw_os_error(OUTPUT_ERROR_CODE).to_string());
+            return;
+        }
+        state.output.extend_from_slice(bytes);
     }
 
     fn error_write(&self, bytes: &[u8]) {
-        lock(&self.buffers).error.extend_from_slice(bytes);
+        lock(&self.state).error.extend_from_slice(bytes);
     }
 
     fn output_is_terminal(&self) -> bool {
@@ -1127,12 +1185,20 @@ impl Console for SimulatedConsole {
     }
 
     fn input_read(&self, buffer: &mut [u8]) -> io::Result<usize> {
-        let mut buffers = lock(&self.buffers);
-        let rest = &buffers.input[buffers.input_position..];
+        let mut state = lock(&self.state);
+        let rest = &state.input[state.input_position..];
         let count = rest.len().min(buffer.len());
         buffer[..count].copy_from_slice(&rest[..count]);
-        buffers.input_position += count;
+        state.input_position += count;
         Ok(count)
+    }
+
+    fn output_error(&self) -> Option<String> {
+        lock(&self.state).output_error.clone()
+    }
+
+    fn fault_points_reseed(&self, seed: Seed) {
+        lock(&self.state).random = Random::from_seed(seed);
     }
 }
 
@@ -1438,6 +1504,7 @@ fn unreachable_error(url: &str) -> io::Error {
 
 const STREAM_FILES: u64 = 1;
 const STREAM_ENTROPY: u64 = 2;
+const STREAM_CONSOLE: u64 = 3;
 
 /// One `Arc` per trait and the seed; a job and the database each hold a clone. The executor is no field: `cli::run`
 /// builds it after parsing its flags.
@@ -1483,11 +1550,12 @@ impl Platform {
     /// over this platform's files, COMPILER_SPEC, Deterministic simulation with seeds and faults.
     pub fn fault_points_reseed(&self, seed: Seed) {
         self.files.fault_points_reseed(seed.stream(STREAM_FILES));
+        self.console.fault_points_reseed(seed.stream(STREAM_CONSOLE));
     }
 
     /// The seeded implementations: files in memory with `faults`, virtual time, a fixed environment of one thread and
-    /// no variables, a captured console, entropy drawn from the seed, processes that refuse to spawn, sockets
-    /// in memory, a program of no steps and a network that no host answers on.
+    /// no variables, a captured console with `faults`, entropy drawn from the seed, processes that refuse to spawn,
+    /// sockets in memory, a program of no steps and a network that no host answers on.
     pub fn simulated(seed: Seed, faults: Faults) -> Self {
         let files = SimulatedFileSystem::new(seed.stream(STREAM_FILES), faults);
         let clock = files.clock();
@@ -1497,7 +1565,7 @@ impl Platform {
             files: Arc::new(files),
             clock,
             environment: Arc::new(SimulatedEnvironment::new(Vec::new(), Vec::new(), 1)),
-            console: Arc::new(SimulatedConsole::new()),
+            console: Arc::new(SimulatedConsole::with_faults(seed.stream(STREAM_CONSOLE), faults)),
             entropy: Arc::new(SimulatedEntropy::new(seed.stream(STREAM_ENTROPY))),
             processes: Arc::new(SimulatedProcesses::new()),
             sockets: Arc::new(SimulatedLocalSocket::new()),

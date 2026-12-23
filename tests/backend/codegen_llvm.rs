@@ -35,8 +35,8 @@ use fuzz::differential::clang_version_check;
 use fuzz::generate_ir::{hello_module, module_random, module_random_blocks, string_constant, string_layout};
 
 use crate::{
-    BUILD_DIRECTORY, PROGRAM_DIRECTORY, arguments, console_events, executable_run, llc_run, llvm_dump, llvm_dump_of,
-    module_run, platform_real_captured, program_build, program_run, program_write,
+    BUILD_DIRECTORY, PROGRAM_DIRECTORY, arguments, console_events, executable_run, exit_module, llc_run, llvm_dump,
+    llvm_dump_of, module_run, platform_real_captured, program_build, program_run, program_write,
 };
 
 const GENERATED_SEED: Seed = Seed(0x0063_6f64_6567_656e);
@@ -4870,5 +4870,24 @@ fn r121_a_removed_check_is_gone_never_an_assumption() {
             let modules = modules_of_project(&format!("unwritten_{mode}_{checks:?}"), &source, mode, checks);
             assert!(storage_read_frozen(&modules), "{case}: the read of `slots` in `unwritten` freezes, R-277");
         }
+    }
+}
+
+/// LLVM reports an undefined label of the assembler to its context alone and returns an object that calls nothing, so
+/// what it reported fails the module.
+#[test]
+fn an_error_llvm_reports_while_it_emits_fails_the_module() {
+    let module = exit_module("label", |builder, symbols| {
+        let callee = symbols.add(SymbolKind::CFunction, b".LC0");
+        let address = builder.address(callee);
+        builder.call_c(address, Type::class(Class::S32), &[])
+    });
+    let result = module_generate(&Arc::new(module), &CodegenOptions::host());
+    match result {
+        Err(CodegenError::Native { module, error }) => {
+            assert_eq!(module, "label");
+            assert!(error.message.contains("Undefined temporary symbol .LC0"), "{error}");
+        }
+        other => panic!("a call of `.LC0` gave {other:?}"),
     }
 }

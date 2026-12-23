@@ -1,6 +1,7 @@
 //! Every thread the compiler runs, COMPILER_SPEC, Parallelism: one `Executor` trait, `ThreadExecutor` on a persistent
 //! work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue; and
-//! `watched_run`, a watchdog over a run of calls on a thread of its own, which the fuzz mutator's hang check needs.
+//! `watched_run`, a watchdog over a run of calls on a thread of its own, which the fuzz mutator's hang check needs; and
+//! `watcher_start`, the thread that waits for a crash signal.
 //!
 //! A job carries the context of the thread that spawned it: its `JobContext`, the trace session and whether a
 //! `crash::catch` reports its panics, entered on the thread that runs the job, and every context of a hook
@@ -600,6 +601,12 @@ where
     }
     watched.panics = std::mem::take(&mut *lock(&shared.panics));
     Ok(watched)
+}
+
+/// Starts `work` on a thread of its own that nothing joins, for work that waits as long as the process lives: the crash
+/// funnel's wait for a signal. It runs no job and carries no `JobContext`.
+pub fn watcher_start(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    std::thread::Builder::new().name(name.to_owned()).spawn(work).map(drop)
 }
 
 fn watched_runner<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: usize, end: usize) {

@@ -1,14 +1,16 @@
 //! The crash funnel, COMPILER_SPEC, The crash funnel: one panic hook and a catch around every command and job lead
 //! here, and a report lands in `out/crash/compiler/<hash>.json` with the command, seed, query stack, input hashes and
-//! last 4096 events. `not_supported` is the one allowed panic, reported as `not supported yet: P<n>`, exit 2, no
-//! report.
+//! last 4096 events. A signal that stops a thread reaches `signal_report` from the thread that watches for it,
+//! `crates/nya_native`'s handler, and writes the same report. `not_supported` is the one allowed panic, reported as
+//! `not supported yet: P<n>`, exit 2, no report.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::{Mutex, Once};
 
+use crate::jobs::{JobContext, lock};
 use crate::sim::{Platform, Seed, panic_message};
 use crate::trace::{self, ThreadStack};
 
@@ -25,6 +27,7 @@ pub fn not_supported(phase: &'static str) -> ! {
 }
 
 /// What a crash report records about the run.
+#[derive(Clone)]
 pub struct CrashContext {
     /// The compiler's version, R-010's commit and dirty flag.
     pub compiler_version: String,
@@ -84,6 +87,10 @@ thread_local! {
 }
 
 static HOOK: Once = Once::new();
+
+/// The context and the trace session of the last `catch` entered and still running, which `signal_report` reads from
+/// another thread than the one that crashed.
+static RUNNING: Mutex<Option<(CrashContext, JobContext)>> = Mutex::new(None);
 
 pub(crate) fn payload_message(payload: &(dyn Any + Send)) -> String {
     match payload.downcast_ref::<NotSupported>() {
@@ -162,19 +169,30 @@ where
     Work: FnOnce() -> Output + std::panic::UnwindSafe,
 {
     let reported = reported_enter(true);
+    *lock(&RUNNING) = Some((context.clone(), JobContext::capture()));
     let result = panic_catch(work);
+    lock(&RUNNING).take();
     drop(reported);
     let record = match result {
         Ok(output) => return Ok(output),
         Err(Caught::NotSupported(NotSupported(phase))) => return Err(Crash::NotSupported(phase)),
         Err(Caught::Panic(record)) => record,
     };
-    let (report, written) = report_write(context, platform, &record);
-    let message = match written {
-        Ok(()) => record.message,
-        Err(error) => format!("{} (the crash report {} was not written: {error})", record.message, report.display()),
-    };
+    let (message, report) = report_write(context, platform, record);
     Err(Crash::Internal { message, report })
+}
+
+/// Writes the report of a thread `signal` stopped, from the thread that watches for it, and returns the message and
+/// the report's path. The running `catch` gives the report its context and events, `outside` when none runs.
+pub fn signal_report(signal: &str, outside: CrashContext, platform: &Platform) -> (String, PathBuf) {
+    let running = lock(&RUNNING).take();
+    let entered = running.as_ref().map(|(_, session)| session.enter());
+    let message = format!("the compiler was stopped by {signal}");
+    let record = PanicRecord { message, location: None, stacks: trace::stacks_snapshot() };
+    let context = running.as_ref().map_or(&outside, |(context, _)| context);
+    let reported = report_write(context, platform, record);
+    drop(entered);
+    reported
 }
 
 /// The report's JSON: compiler version, command, seed, message, location, every thread's open probes, each file
@@ -206,13 +224,17 @@ fn report_json(context: &CrashContext, record: &PanicRecord) -> String {
     format!("{report:#}")
 }
 
-/// Writes the report to `out/crash/compiler/<xxh3 of its bytes>.json` under the context's root.
-fn report_write(context: &CrashContext, platform: &Platform, record: &PanicRecord) -> (PathBuf, std::io::Result<()>) {
-    let json = report_json(context, record);
+/// Writes the report to `out/crash/compiler/<xxh3 of its bytes>.json` under the context's root, and returns the
+/// record's message, saying so when the report was not written, with that path.
+fn report_write(context: &CrashContext, platform: &Platform, record: PanicRecord) -> (String, PathBuf) {
+    let json = report_json(context, &record);
     let hash = xxhash_rust::xxh3::xxh3_64(json.as_bytes());
     let path = context.root.join(Path::new(CRASH_DIRECTORY)).join(format!("{hash:016x}.json"));
-    let written = platform.files.write(&path, json.as_bytes());
-    (path, written)
+    let message = match platform.files.write(&path, json.as_bytes()) {
+        Ok(()) => record.message,
+        Err(error) => format!("{} (the crash report {} was not written: {error})", record.message, path.display()),
+    };
+    (message, path)
 }
 
 #[cfg(test)]

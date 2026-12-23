@@ -7,28 +7,32 @@ mod fix_command;
 mod format_command;
 pub mod queries;
 
+use std::cell::Cell;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
+use backend::codegen_llvm::{CodegenError, CodegenOptions, Object, modules_generate};
 use backend::ir::Module;
-use backend::link::executable_link;
+use backend::link::{LinkError, executable_link};
 use backend::lower;
 
 use frontend::database::{Database, SourceFile, SourceText};
-use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json};
+use frontend::diagnostic::{
+    Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json,
+};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
 use frontend::loader::{self, Layout, Loaded};
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
 use harness::crash::{self, Crash, CrashContext};
-use harness::jobs::{Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
+use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::log::Level;
-use harness::sim::{Console, Platform, ProcessCommand, Seed};
+use harness::sim::{ArgumentsNotUtf8, Console, Platform, ProcessCommand, Seed};
 use harness::trace::{self, SessionOptions};
+use nya_native::SignalWatch;
 use serde_json::{Map, Value, json};
 
 use crate::commands::{Invocation, Parsed, Usage};
@@ -69,32 +73,127 @@ pub fn version_line() -> String {
     format!("nya commit {} dirty {} built {} mode {}", BUILD.commit, BUILD.dirty, BUILD.built, BUILD.mode)
 }
 
-/// Runs one command line, without the program name, and returns its exit code, R-337.
-pub fn run(arguments: &[String], platform: &Platform) -> u8 {
+/// The `nya` process, which `main.rs` runs: reads the command line through `Environment` and runs it, while a signal
+/// that stops the compiler, in LLVM or anywhere else, ends the process with its report and exit 4, COMPILER_SPEC, The
+/// crash funnel. A line `run` cannot take still ends in its one summary.
+pub fn process_run(platform: &Platform) -> u8 {
     crash::hook_install();
     let started_ns = platform.clock.now_ns();
-    let invocation = match commands::parse(arguments, platform.environment.as_ref()) {
-        Ok(Parsed::Help(text)) => {
-            platform.console.output_write(text.as_bytes());
-            return EXIT_SUCCESS;
-        }
-        Ok(Parsed::Run(invocation)) => invocation,
-        Err(Usage(message)) => {
-            let format = format_requested(arguments).unwrap_or(format_default(platform.console.as_ref()));
-            let output = Output { format, console: platform.console.as_ref() };
-            output.error(&message);
-            let command = arguments.first().and_then(|name| commands::command_find(name)).map(|command| command.name);
-            let time_ms = platform.clock.now_ns().saturating_sub(started_ns) / 1_000_000;
-            output.event(&summary_event(command, &Outcome::exit(EXIT_USAGE), time_ms));
-            return EXIT_USAGE;
+    let arguments = match platform.environment.arguments() {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            let not_utf8 = error.get_ref().and_then(|error| error.downcast_ref::<ArgumentsNotUtf8>());
+            let lossy = not_utf8.map_or(&[][..], |error| &error.lossy);
+            return line_refuse(lossy, platform, started_ns, &format!("nya: {error}"), EXIT_USAGE);
         }
     };
-    let format = invocation.text("format").and_then(Format::parse).unwrap_or(format_default(platform.console.as_ref()));
-    let output = Output { format, console: platform.console.as_ref() };
-    let outcome = invocation_run(&invocation, arguments, platform, &output);
+    let counts = Counts::default();
+    let watch = match signal_watch(&arguments, platform, started_ns, &counts) {
+        Ok(watch) => watch,
+        Err(error) => {
+            let message = format!("nya: the crash handler cannot be installed: {error}");
+            return line_refuse(&arguments, platform, started_ns, &message, EXIT_ENVIRONMENT);
+        }
+    };
+    let exit_code = line_run(&arguments, platform, started_ns, counts);
+    drop(watch);
+    exit_code
+}
+
+/// Ends a line before it runs with `message` on standard error, its summary and `exit_code`.
+fn line_refuse(arguments: &[String], platform: &Platform, started_ns: u64, message: &str, exit_code: u8) -> u8 {
+    let output = Output::new(format_requested(arguments), platform.console.as_ref(), Counts::default());
+    output.error(message);
+    line_end(arguments, platform, started_ns, &output, exit_code)
+}
+
+/// Installs the signal handler and starts the thread that reports what it catches, beside what the line counted.
+fn signal_watch(
+    arguments: &[String],
+    platform: &Platform,
+    started_ns: u64,
+    counts: &Counts,
+) -> io::Result<SignalWatch> {
+    let watch = SignalWatch::install()?;
+    let (arguments, platform, counts) = (arguments.to_vec(), platform.clone(), counts.clone());
+    jobs::watcher_start("nya-signals", move || {
+        if let Some(signal) = nya_native::signal_wait() {
+            nya_native::process_exit(signal_end(signal, &arguments, &platform, started_ns, counts));
+        }
+    })?;
+    Ok(watch)
+}
+
+/// Ends the line whose thread `signal` stopped as an internal error, Failure modes 9: the report, the replay line, the
+/// summary and exit 4. The stopped thread never runs on, so nothing else ends the line.
+fn signal_end(signal: &str, arguments: &[String], platform: &Platform, started_ns: u64, counts: Counts) -> u8 {
+    let parsed = commands::parse(arguments, platform.environment.as_ref());
+    let output = Output::new(format_of(&parsed, arguments), platform.console.as_ref(), counts);
+    let seed_given = match &parsed {
+        Ok(Parsed::Run(invocation)) => invocation.number("compiler_seed").map(Seed),
+        Ok(Parsed::Help(_)) | Err(_) => None,
+    };
+    let seed = seed_given.unwrap_or(platform.seed);
+    // A signal outside the crash funnel's `catch` has no project yet: its report goes under the current directory.
+    let root = platform.environment.current_directory().unwrap_or_default();
+    let outside = CrashContext { compiler_version: version_line(), command: arguments.to_vec(), seed, root };
+    let (message, report) = crash::signal_report(signal, outside, platform);
+    let name = command_name(arguments).map_or("nya".to_owned(), |name| format!("nya {name}"));
+    output.internal_error(&name, &message, &report, &replay_line(arguments, seed_given.is_none().then_some(seed)));
+    line_end(arguments, platform, started_ns, &output, EXIT_INTERNAL)
+}
+
+/// Runs one command line, without the program name, and returns its exit code, R-337. Whatever the line, a usage error
+/// and `-help` among them, the last event is its one summary, R-336.
+pub fn run(arguments: &[String], platform: &Platform) -> u8 {
+    crash::hook_install();
+    line_run(arguments, platform, platform.clock.now_ns(), Counts::default())
+}
+
+/// Runs one command line that began at `started_ns`, adding what it counts to `counts`.
+fn line_run(arguments: &[String], platform: &Platform, started_ns: u64, counts: Counts) -> u8 {
+    let parsed = commands::parse(arguments, platform.environment.as_ref());
+    let output = Output::new(format_of(&parsed, arguments), platform.console.as_ref(), counts);
+    let exit_code = match parsed {
+        Ok(Parsed::Run(invocation)) => invocation_run(&invocation, arguments, platform, &output),
+        Ok(Parsed::Help(text)) => {
+            output.event(&help_event(text));
+            EXIT_SUCCESS
+        }
+        Err(Usage(message)) => {
+            output.error(&message);
+            EXIT_USAGE
+        }
+    };
+    line_end(arguments, platform, started_ns, &output, exit_code)
+}
+
+/// The command a line names, `None` for none or one the table lacks.
+fn command_name(arguments: &[String]) -> Option<&'static str> {
+    arguments.first().and_then(|name| commands::command_find(name)).map(|command| command.name)
+}
+
+/// Writes the line's one summary and returns the process's exit code.
+fn line_end(arguments: &[String], platform: &Platform, started_ns: u64, output: &Output<'_>, mut exit_code: u8) -> u8 {
     let time_ms = platform.clock.now_ns().saturating_sub(started_ns) / 1_000_000;
-    output.event(&summary_event(Some(invocation.command.name), &outcome, time_ms));
-    outcome.exit_code
+    // Asked before the summary, whose exit code is the process's, and again after it, for the summary's own write.
+    let lost_before = output_lost(output, &mut exit_code);
+    output.event(&summary_event(command_name(arguments), exit_code, &output.counts.all(), time_ms));
+    if !lost_before {
+        output_lost(output, &mut exit_code);
+    }
+    exit_code
+}
+
+/// Whether a write to standard output failed so far, said on standard error: a command that lost its output never exits
+/// 0, R-337.
+fn output_lost(output: &Output<'_>, exit_code: &mut u8) -> bool {
+    let Some(error) = output.console.output_error() else { return false };
+    output.error(&format!("nya: the output was not written: {error}"));
+    if *exit_code == EXIT_SUCCESS {
+        *exit_code = EXIT_ENVIRONMENT;
+    }
+    true
 }
 
 /// `nya lsp`'s server, R-005, over `connection` on `platform`, returning its exit code, R-337, once the client sends
@@ -146,23 +245,55 @@ pub struct OptimizedModule {
     pub text: String,
 }
 
-/// What a command ended with: its exit code, the counts its summary names and, for a command that answers from a
-/// database, whether that was a server's, `attached`, or its own, `cold`, R-351.
+/// What a line counted so far, for its summary. It is kept beside the command and not returned by it, so a command that
+/// stops before its end, at a panic, at a phase not supported or, on another thread, at a signal, loses none.
+#[derive(Clone, Default)]
+struct Counts(Arc<Mutex<Counted>>);
+
+/// The counts of a line by name in the order first counted and, for a command that answers from a database, whether
+/// that was a server's, `attached`, or its own, `cold`, R-351.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub struct Outcome {
-    pub exit_code: u8,
+pub struct Counted {
     pub counts: Vec<(&'static str, u64)>,
     pub database: Option<&'static str>,
 }
 
-impl Outcome {
-    pub fn exit(exit_code: u8) -> Self {
-        Self { exit_code, ..Self::default() }
+impl Counts {
+    fn lock(&self) -> MutexGuard<'_, Counted> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Adds `count` to `name`'s, 0 to name what a command counts before it finds any.
+    fn add(&self, name: &'static str, count: u64) {
+        let mut counted = self.lock();
+        match counted.counts.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, total)) => *total += count,
+            None => counted.counts.push((name, count)),
+        }
+    }
+
+    /// Names the counts of a command in its summary's order.
+    fn name(&self, names: &[&'static str]) {
+        for name in names {
+            self.add(name, 0);
+        }
+    }
+
+    fn of(&self, name: &str) -> u64 {
+        self.lock().counts.iter().find(|(known, _)| *known == name).map_or(0, |(_, count)| *count)
+    }
+
+    fn database_set(&self, database: &'static str) {
+        self.lock().database = Some(database);
+    }
+
+    fn all(&self) -> Counted {
+        self.lock().clone()
     }
 }
 
 /// Builds the executor and runs the command inside a trace session and the crash funnel, then writes the trace.
-fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Platform, output: &Output<'_>) -> Outcome {
+fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Platform, output: &Output<'_>) -> u8 {
     let name = invocation.command.name;
     let seed_given = invocation.number("compiler_seed").map(Seed);
     if let Some(seed) = seed_given {
@@ -173,14 +304,14 @@ fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Plat
         Ok(executor) => executor,
         Err(error) => {
             output.error(&format!("nya {name}: the executor's worker threads cannot start: {error}"));
-            return Outcome::exit(EXIT_ENVIRONMENT);
+            return EXIT_ENVIRONMENT;
         }
     };
     let current = match platform.environment.current_directory() {
         Ok(current) => current,
         Err(error) => {
             output.error(&format!("nya {name}: the current directory cannot be read: {error}"));
-            return Outcome::exit(EXIT_ENVIRONMENT);
+            return EXIT_ENVIRONMENT;
         }
     };
     let target = target_find(invocation, platform, &current);
@@ -200,30 +331,27 @@ fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Plat
         AssertUnwindSafe(|| command_run(invocation, &target, platform, executor.as_ref(), output)),
     );
     let trace = session.end();
-    let mut outcome = match result {
-        Ok(outcome) => outcome,
+    let mut exit_code = match result {
+        Ok(exit_code) => exit_code,
         Err(Crash::NotSupported(phase)) => {
             output.error(&format!("nya {name}: not supported yet: {phase}"));
-            Outcome::exit(EXIT_USAGE)
+            EXIT_USAGE
         }
         Err(Crash::Internal { message, report }) => {
             let replay = replay_line(arguments, seed_given.is_none().then_some(seed));
-            output.error(&format!(
-                "nya {name}: internal error: {message}\nthe crash report: {}\nreplay: nya {replay}",
-                report.display()
-            ));
-            Outcome::exit(EXIT_INTERNAL)
+            output.internal_error(&format!("nya {name}"), &message, &report, &replay);
+            EXIT_INTERNAL
         }
     };
     if let Some(path) = invocation.text("compiler_trace")
         && let Err(error) = platform.files.write(Path::new(path), trace.chrome_json().as_bytes())
     {
         output.error(&format!("nya {name}: the trace {path} was not written: {error}"));
-        if outcome.exit_code == EXIT_SUCCESS {
-            outcome.exit_code = EXIT_ENVIRONMENT;
+        if exit_code == EXIT_SUCCESS {
+            exit_code = EXIT_ENVIRONMENT;
         }
     }
-    outcome
+    exit_code
 }
 
 /// The `SimulatedExecutor` from `-compiler_seed`, else from the platform's seed on a simulated platform, else a
@@ -303,7 +431,7 @@ fn command_run(
     platform: &Platform,
     executor: &dyn Executor,
     output: &Output<'_>,
-) -> Outcome {
+) -> u8 {
     let name = invocation.command.name;
     harness::log!(Level::Info, "cli.command", text = name);
     if let Some(phase) = invocation.phase_needed() {
@@ -313,7 +441,7 @@ fn command_run(
         && !dump_stages(name).contains(&stage)
     {
         output.error(&format!("nya {name}: runs no stage `{stage}` to dump"));
-        return Outcome::exit(EXIT_USAGE);
+        return EXIT_USAGE;
     }
     match name {
         "check" => check(invocation, target, platform, executor, output).0,
@@ -325,7 +453,7 @@ fn command_run(
         "version" => {
             let _span = harness::probe!("version");
             output.event(&version_event());
-            Outcome::exit(EXIT_SUCCESS)
+            EXIT_SUCCESS
         }
         _ => panic!("nya {name} has landed in the command table and has no body in `command_run`"),
     }
@@ -335,14 +463,14 @@ fn command_run(
 /// file's diagnostics in path order, its own, its imports' and the checker's, R-380, and lowers every function of a
 /// program that checked. `-compiler_dump format` also lays
 /// each file out as `nya format` would, writing nothing; `check` dumps each declaration's signature, and `codegen`
-/// each lowered function's instructions. The load is returned beside the outcome for `build`.
+/// each lowered function's instructions. The load is returned beside the exit code for `build`.
 fn check(
     invocation: &Invocation,
     target: &Target,
     platform: &Platform,
     executor: &dyn Executor,
     output: &Output<'_>,
-) -> (Outcome, Option<(Loaded, PathBuf)>) {
+) -> (u8, Option<(Loaded, PathBuf)>) {
     let _span = harness::probe!("check");
     let name = invocation.command.name;
     let (project, root) = match target {
@@ -350,10 +478,11 @@ fn check(
         Target::Missing => {
             let path_text = invocation.positionals.first().map_or("", String::as_str);
             output.error(&format!("nya {name}: `{path_text}` does not exist"));
-            return (Outcome::exit(EXIT_USAGE), None);
+            return (EXIT_USAGE, None);
         }
         Target::File { project, root } => (project.clone(), root),
     };
+    output.counts.name(&["errors", "warnings"]);
     let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
     let mut loaded = loader::load(platform, executor, layout, root);
     loaded.database.code_hasher_install(lower::function_hash);
@@ -363,22 +492,18 @@ fn check(
         Some("fold") => fold_dump(&loaded, output),
         _ => {}
     }
-    let mut outcome = Outcome { counts: vec![("errors", 0), ("warnings", 0)], ..Outcome::exit(EXIT_SUCCESS) };
+    let mut exit_code = EXIT_SUCCESS;
     for &file in loaded.database.files() {
         let diagnostics = program_diagnostics(&loaded, file);
-        if !diagnostics.is_empty() {
-            outcome = outcomes_join(outcome, file_report(&loaded.database, file, &diagnostics, output));
-        }
+        exit_code = exit_code.max(file_report(&loaded.database, file, &diagnostics, output));
     }
     let declarations = loaded.database.check_count();
-    harness::log!(Level::Debug, "check.program", declarations, outcome.counts[0].1);
-    if outcome.exit_code == EXIT_SUCCESS {
+    harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
+    if exit_code == EXIT_SUCCESS {
         loaded.database.functions_lower();
         for &file in loaded.database.files() {
             let diagnostics = loaded.database.file_code_diagnostics(file);
-            if !diagnostics.is_empty() {
-                outcome = outcomes_join(outcome, file_report(&loaded.database, file, &diagnostics, output));
-            }
+            exit_code = exit_code.max(file_report(&loaded.database, file, &diagnostics, output));
         }
     }
     match invocation.text("compiler_dump") {
@@ -388,7 +513,7 @@ fn check(
                 output.event(&dump_event(stage, fields, &line));
             }
         }
-        Some("codegen") if outcome.exit_code == EXIT_SUCCESS => {
+        Some("codegen") if exit_code == EXIT_SUCCESS => {
             for module in modules_lower(&loaded, root) {
                 for item in module.items() {
                     output.event(&dump_event("codegen", item.fields(), &item.line()));
@@ -398,7 +523,7 @@ fn check(
         _ => {}
     }
     let root = root.clone();
-    (outcome, Some((loaded, root)))
+    (exit_code, Some((loaded, root)))
 }
 
 /// Every diagnostic of a loaded file, its own, its imports' and the checker's, in position order.
@@ -409,8 +534,11 @@ fn program_diagnostics(loaded: &Loaded, file: SourceFile) -> Vec<Diagnostic> {
     diagnostics
 }
 
-/// Reports diagnostics of one file of the program.
-fn file_report(database: &Database, file: SourceFile, diagnostics: &[Diagnostic], output: &Output<'_>) -> Outcome {
+/// Writes the diagnostics of one file of the program and returns the exit code they give.
+fn file_report(database: &Database, file: SourceFile, diagnostics: &[Diagnostic], output: &Output<'_>) -> u8 {
+    if diagnostics.is_empty() {
+        return EXIT_SUCCESS;
+    }
     let path = database.path(file).to_string_lossy();
     let source = database.text(file).bytes();
     let lines = LineIndex::new(source);
@@ -463,7 +591,7 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
         if inputs.is_empty() {
             continue;
         }
-        let name = database.scope_path(file).replace('.', "-");
+        let name = module_name(database.layout(), database.path(file));
         let mut module = lower::module_lower(&name, &inputs, entry);
         let lines = LineIndex::new(database.text(file).bytes());
         lower::module_sites_place(&mut module, &database.path(file).to_string_lossy(), |function, offset| {
@@ -473,6 +601,30 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
         modules.push(Arc::new(module));
     }
     modules
+}
+
+/// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
+/// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
+/// other byte; a file of the toolchain's `std/` opens with `std-_`, and one not ending in `.nl` ends in `-_`. No two
+/// paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`.
+fn module_name(layout: &Layout, path: &Path) -> String {
+    let (mut name, relative) = match path.strip_prefix(&layout.std) {
+        Ok(relative) => (format!("{}-_", loader::STD_DIRECTORY), relative),
+        Err(_) => (String::new(), path.strip_prefix(&layout.project).unwrap_or(path)),
+    };
+    let bytes = relative.as_os_str().as_encoded_bytes();
+    let stem = bytes.strip_suffix(b".nl");
+    for &byte in stem.unwrap_or(bytes) {
+        match byte {
+            b'/' => name.push_str("--"),
+            b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => name.push(char::from(byte)),
+            _ => name.push_str(&format!("-{byte:02x}")),
+        }
+    }
+    if stem.is_none() {
+        name.push_str("-_");
+    }
+    name
 }
 
 /// Held by each `build` and `run` of this process while it links, so one thread never rewrites an object in
@@ -496,34 +648,17 @@ fn build(
     executor: &dyn Executor,
     output: &Output<'_>,
     run: bool,
-) -> Outcome {
+) -> u8 {
     let _span = harness::probe!("build");
-    let name = invocation.command.name;
-    let (outcome, loaded) = check(invocation, target, platform, executor, output);
-    let Some((loaded, root)) = loaded.filter(|_| outcome.exit_code == EXIT_SUCCESS) else { return outcome };
+    let (exit_code, loaded) = check(invocation, target, platform, executor, output);
+    let Some((loaded, root)) = loaded.filter(|_| exit_code == EXIT_SUCCESS) else { return exit_code };
     let modules = modules_lower(&loaded, &root);
     if !modules.iter().any(|module| module.entry.is_some()) {
-        return entry_missing_report(&loaded, &root, outcome, output);
+        let missing = Diagnostic::entry_missing(FileId(0), &root.to_string_lossy());
+        root_report(&loaded, &root, &missing, output);
+        return EXIT_PROGRAM;
     }
-    let mut objects = Vec::with_capacity(modules.len());
-    for result in modules_generate(executor, modules, &CodegenOptions::host()) {
-        match result {
-            Ok(object) => objects.push(object),
-            // A job that panicked is a crash of the compiler, exit 4 with its report and replay line, R-337.
-            Err(CodegenError::Crashed(record)) => crash::panic_resume(record),
-            // LLVM failing on the module is the environment's, exit 3; a module the verifier refuses is the compiler's
-            // own fault, exit 4, R-337.
-            Err(error) => {
-                output.error(&format!("nya {name}: {error}"));
-                let failed = Outcome { counts: vec![("errors", 1), ("warnings", 0)], ..Outcome::default() };
-                let exit_code = match error {
-                    CodegenError::Native { .. } => EXIT_ENVIRONMENT,
-                    CodegenError::Invalid(_) | CodegenError::Crashed(_) => EXIT_INTERNAL,
-                };
-                return outcomes_join(outcome, Outcome { exit_code, ..failed });
-            }
-        }
-    }
+    let objects = objects_or_crash(modules_generate(executor, modules, &CodegenOptions::host()));
     let project = &loaded.database.layout().project;
     let stem = root.file_stem().map_or("main".into(), |stem| stem.to_string_lossy().into_owned());
     let executable = project.join(EXECUTABLE_DIRECTORY).join(stem);
@@ -532,36 +667,64 @@ fn build(
         executable_link(platform, &objects, &project.join(OBJECT_DIRECTORY), &executable)
     };
     if let Err(error) = linked {
-        output.error(&format!("nya {name}: {error}"));
-        let failed = Outcome { counts: vec![("errors", 1), ("warnings", 0)], ..Outcome::exit(EXIT_ENVIRONMENT) };
-        return outcomes_join(outcome, failed);
+        let (code, exit_code) = link_failure(&error);
+        let failed = Diagnostic::build_failed(code, FileId(0), &error);
+        root_report(&loaded, &root, &failed, output);
+        return exit_code;
     }
-    if run { program_run(invocation, &executable, platform, output) } else { outcome }
+    if !run {
+        return exit_code;
+    }
+    let (reason, code, exit_code) = match program_run(invocation, &executable, platform, output) {
+        Ok(Some(exit_code)) => return exit_code,
+        Ok(None) => ("was ended by a signal".to_owned(), Code::ProgramSignalled, EXIT_PROGRAM),
+        Err(error) => (format!("did not start: {error}"), Code::EnvironmentFailed, EXIT_ENVIRONMENT),
+    };
+    let failed = Diagnostic::build_failed(code, FileId(0), &format!("`{}` {reason}", executable.display()));
+    root_report(&loaded, &root, &failed, output);
+    exit_code
 }
 
-/// A root file without `main`: its one N0021 error, written and counted into `outcome`, R-337, R-380.
-fn entry_missing_report(loaded: &Loaded, root: &Path, outcome: Outcome, output: &Output<'_>) -> Outcome {
+/// The objects of a build's modules. A job that panicked raises its panic here with its own record. A module that gives
+/// none is the compiler's own fault, whether the IR verifier refused it, LLVM failed on it or its job panicked: the
+/// crash funnel writes its report and the replay line, exit 4, Failure modes 9 and 32.
+fn objects_or_crash(results: Vec<Result<Object, CodegenError>>) -> Vec<Object> {
+    let object = |result| match result {
+        Ok(object) => object,
+        Err(CodegenError::Crashed(record)) => crash::panic_resume(record),
+        Err(error) => panic!("{error}"),
+    };
+    results.into_iter().map(object).collect()
+}
+
+/// Whose fault a failed link is, R-337: a linker that refused the objects says what the program got wrong, an imported
+/// symbol no library defines; one that did not start, died or failed over anything else, or a file that was not
+/// written, is the environment's. Two modules of one name are the compiler's own fault, for the crash funnel.
+fn link_failure(error: &LinkError) -> (Code, u8) {
+    match error {
+        LinkError::Refused { .. } => (Code::LinkRefused, EXIT_PROGRAM),
+        LinkError::Failed { .. } | LinkError::Spawn { .. } | LinkError::Write { .. } => {
+            (Code::EnvironmentFailed, EXIT_ENVIRONMENT)
+        }
+        LinkError::DuplicateObject { .. } => panic!("{error}"),
+    }
+}
+
+/// Writes the one error of a build that failed past the program's checks, at the root file's start, R-380.
+fn root_report(loaded: &Loaded, root: &Path, diagnostic: &Diagnostic, output: &Output<'_>) {
     let file = loaded.database.file(root).expect("the root file that checked is loaded");
-    let path = root.to_string_lossy();
-    let source = loaded.database.text(file).bytes();
-    let lines = LineIndex::new(source);
-    let views = [SourceView { path: &path, source, lines: &lines }];
-    let reported = diagnostics_report(&[Diagnostic::entry_missing(FileId(0), &path)], &views, output);
-    outcomes_join(outcome, reported)
-}
-
-/// One outcome of two: the higher exit code and each count summed.
-fn outcomes_join(mut outcome: Outcome, other: Outcome) -> Outcome {
-    outcome.exit_code = outcome.exit_code.max(other.exit_code);
-    for (total, (_, count)) in outcome.counts.iter_mut().zip(other.counts) {
-        total.1 += count;
-    }
-    outcome
+    file_report(&loaded.database, file, std::slice::from_ref(diagnostic), output);
 }
 
 /// `nya run`'s second half: runs the executable with the program's arguments, writes its standard output and error
-/// as one `output` event each, R-336, and exits with its exit code, R-337.
-fn program_run(invocation: &Invocation, executable: &Path, platform: &Platform, output: &Output<'_>) -> Outcome {
+/// as one `output` event each, R-336, and returns its exit code, R-337, `None` for a program a signal ended, or why it
+/// did not start.
+fn program_run(
+    invocation: &Invocation,
+    executable: &Path,
+    platform: &Platform,
+    output: &Output<'_>,
+) -> io::Result<Option<u8>> {
     let _span = harness::probe!("run");
     let command = ProcessCommand {
         program: executable.to_path_buf(),
@@ -569,34 +732,37 @@ fn program_run(invocation: &Invocation, executable: &Path, platform: &Platform, 
         directory: None,
         environment: Vec::new(),
     };
-    let ran = match platform.processes.run(&command) {
-        Ok(ran) => ran,
-        Err(error) => {
-            output.error(&format!("nya run: `{}` did not start: {error}", executable.display()));
-            return Outcome::exit(EXIT_ENVIRONMENT);
-        }
-    };
-    for (stream, bytes) in [("stdout", &ran.stdout), ("stderr", &ran.stderr)] {
+    let ran = platform.processes.run(&command)?;
+    for (stream, bytes) in [(ProgramStream::Output, &ran.stdout), (ProgramStream::Error, &ran.stderr)] {
         if !bytes.is_empty() {
-            output.event(&output_event(stream, bytes));
+            output.program(stream, bytes);
         }
     }
-    match ran.code {
-        Some(code) => Outcome::exit(u8::try_from(code).unwrap_or(EXIT_PROGRAM)),
-        None => {
-            output.error(&format!("nya run: `{}` was ended by a signal", executable.display()));
-            Outcome::exit(EXIT_PROGRAM)
-        }
-    }
+    Ok(ran.code.map(|code| u8::try_from(code).unwrap_or(EXIT_PROGRAM)))
 }
 
-/// What a program wrote to one stream, R-336: under `short` and `human` its bytes as written.
+/// A stream the program under `nya run` writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ProgramStream {
+    Output,
+    Error,
+}
+
+/// What a program wrote to one stream, R-336, a byte that is not UTF-8 as U+FFFD, since JSON holds only text;
+/// `Output::program` writes the bytes themselves under `short` and `human`.
 pub fn output_event(stream: &str, bytes: &[u8]) -> Event {
     let text = String::from_utf8_lossy(bytes).into_owned();
     let mut fields = Map::new();
     fields.insert("stream".to_owned(), stream.into());
     fields.insert("text".to_owned(), text.clone().into());
     Event { kind: "output", fields, short: text.clone(), human: text }
+}
+
+/// `-help`'s text, R-001, as written under `short` and `human`.
+pub fn help_event(text: String) -> Event {
+    let mut fields = Map::new();
+    fields.insert("text".to_owned(), text.clone().into());
+    Event { kind: "help", fields, short: text.clone(), human: text }
 }
 
 /// `-compiler_dump tokens`, `syntax` or `format`: every loaded file's tokens, nodes or formatted lines, in load order,
@@ -721,16 +887,13 @@ fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
-/// Writes every diagnostic and returns the outcome they give: exit 1 on an error, R-337.
-fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> Outcome {
+/// Writes every diagnostic and returns the exit code they give: 1 on an error, R-337.
+fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> u8 {
     for diagnostic in diagnostics {
         output.diagnostic(diagnostic, files);
     }
-    let count = |severity: Severity| diagnostics.iter().filter(|diagnostic| diagnostic.severity == severity).count();
-    let errors = count(Severity::Error) as u64;
-    let warnings = count(Severity::Warning) as u64;
-    let exit_code = if errors > 0 { EXIT_PROGRAM } else { EXIT_SUCCESS };
-    Outcome { counts: vec![("errors", errors), ("warnings", warnings)], ..Outcome::exit(exit_code) }
+    let failed = diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error);
+    if failed { EXIT_PROGRAM } else { EXIT_SUCCESS }
 }
 
 // ----------------------------------------------------------------------------------------------------------- output
@@ -740,10 +903,28 @@ fn format_default(console: &dyn Console) -> Format {
     if console.output_is_terminal() { Format::Human } else { Format::Short }
 }
 
-/// The form a line that did not parse asks for: the value after its first `-format`, before any `--`.
+/// The form a line asks for.
+fn format_of(parsed: &Result<Parsed, Usage>, arguments: &[String]) -> Option<Format> {
+    match parsed {
+        Ok(Parsed::Run(invocation)) => invocation.text("format").and_then(Format::parse),
+        Ok(Parsed::Help(_)) | Err(_) => format_requested(arguments),
+    }
+}
+
+/// The form a line that is not run asks for: the value after its first `-format`, before any `--`. `-/format` comments
+/// its value out, R-178, so the pair is passed over.
 fn format_requested(arguments: &[String]) -> Option<Format> {
-    let words: Vec<&str> = arguments.iter().map(String::as_str).take_while(|word| *word != "--").collect();
-    words.windows(2).find(|pair| matches!(pair[0], "-format" | "-/format")).and_then(|pair| Format::parse(pair[1]))
+    let mut words = arguments.iter().map(String::as_str).take_while(|word| *word != "--");
+    while let Some(word) = words.next() {
+        match word {
+            "-format" => return words.next().and_then(Format::parse),
+            "-/format" => {
+                words.next();
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One item of a stage's data, R-378.
@@ -763,20 +944,20 @@ pub fn version_event() -> Event {
 }
 
 /// The last event of every run: its command, `null` for a line naming none, exit code, counts, time and the trust
-/// section of R-341, empty until P5 brings the kinds it counts, and `database` where the outcome has one. Its line lists
-/// the counts that are not zero.
-pub fn summary_event(command: Option<&str>, outcome: &Outcome, time_ms: u64) -> Event {
+/// section of R-341, empty until P5 brings the kinds it counts, and `database` where the command answers from one. Its
+/// line lists the counts that are not zero.
+pub fn summary_event(command: Option<&str>, exit_code: u8, counted: &Counted, time_ms: u64) -> Event {
     let counts: Map<String, Value> =
-        outcome.counts.iter().map(|(name, count)| ((*name).to_owned(), (*count).into())).collect();
+        counted.counts.iter().map(|(name, count)| ((*name).to_owned(), (*count).into())).collect();
     let mut fields = Map::new();
     fields.insert("command".to_owned(), command.into());
-    fields.insert("exit_code".to_owned(), outcome.exit_code.into());
+    fields.insert("exit_code".to_owned(), exit_code.into());
     fields.insert("counts".to_owned(), Value::Object(counts));
     fields.insert("time_ms".to_owned(), time_ms.into());
     fields.insert("trust".to_owned(), json!({}));
     let mut shown: Vec<String> =
-        outcome.counts.iter().filter(|(_, count)| *count > 0).map(|(name, count)| format!("{name} {count}")).collect();
-    if let Some(database) = outcome.database {
+        counted.counts.iter().filter(|(_, count)| *count > 0).map(|(name, count)| format!("{name} {count}")).collect();
+    if let Some(database) = counted.database {
         fields.insert("database".to_owned(), database.into());
         shown.push(database.to_owned());
     }
@@ -938,23 +1119,76 @@ impl WatchSession {
 }
 
 /// Where a run writes: events, diagnostics among them, to standard output, usage errors and other messages to
-/// standard error.
+/// standard error. What the program under `nya run` wrote may end inside a line; `nya`'s next own bytes on that stream
+/// then start a new one, R-336.
 struct Output<'console> {
     format: Format,
     console: &'console dyn Console,
+    counts: Counts,
+    /// Whether the program's last bytes on standard output, and on standard error, ended no line.
+    output_line_open: Cell<bool>,
+    error_line_open: Cell<bool>,
 }
 
-impl Output<'_> {
-    fn event(&self, event: &Event) {
-        self.console.output_write(event.render(self.format).as_bytes());
+impl<'console> Output<'console> {
+    /// The output in the form asked for, else the one R-336 gives `console`, adding what is counted to `counts`.
+    fn new(format: Option<Format>, console: &'console dyn Console, counts: Counts) -> Self {
+        Self {
+            format: format.unwrap_or_else(|| format_default(console)),
+            console,
+            counts,
+            output_line_open: Cell::new(false),
+            error_line_open: Cell::new(false),
+        }
     }
 
+    fn event(&self, event: &Event) {
+        let mut text = event.render(self.format);
+        if text.is_empty() {
+            return;
+        }
+        if self.output_line_open.take() {
+            text.insert(0, '\n');
+        }
+        self.console.output_write(text.as_bytes());
+    }
+
+    /// Writes a diagnostic and counts it.
     fn diagnostic(&self, diagnostic: &Diagnostic, files: &[SourceView<'_>]) {
+        match diagnostic.severity {
+            Severity::Error => self.counts.add("errors", 1),
+            Severity::Warning => self.counts.add("warnings", 1),
+        }
         self.event(&diagnostic_event(diagnostic, files));
     }
 
+    /// What the program under `nya run` wrote to `stream`: an `output` event under `json`, else its bytes untouched on
+    /// the same stream of `nya`'s own.
+    fn program(&self, stream: ProgramStream, bytes: &[u8]) {
+        let line_open = bytes.last().is_some_and(|byte| *byte != b'\n');
+        match (self.format, stream) {
+            (Format::Json, ProgramStream::Output) => self.event(&output_event("stdout", bytes)),
+            (Format::Json, ProgramStream::Error) => self.event(&output_event("stderr", bytes)),
+            (Format::Short | Format::Human, ProgramStream::Output) => {
+                self.console.output_write(bytes);
+                self.output_line_open.set(line_open);
+            }
+            (Format::Short | Format::Human, ProgramStream::Error) => {
+                self.console.error_write(bytes);
+                self.error_line_open.set(line_open);
+            }
+        }
+    }
+
     fn error(&self, message: &str) {
-        self.console.error_write(format!("{message}\n").as_bytes());
+        let line_start = if self.error_line_open.take() { "\n" } else { "" };
+        self.console.error_write(format!("{line_start}{message}\n").as_bytes());
+    }
+
+    /// The compiler's own fault, Failure modes 9: what failed, its report and the line that replays it.
+    fn internal_error(&self, name: &str, message: &str, report: &Path, replay: &str) {
+        let report = report.display();
+        self.error(&format!("{name}: internal error: {message}\nthe crash report: {report}\nreplay: nya {replay}"));
     }
 }
 
@@ -962,13 +1196,10 @@ impl Output<'_> {
 mod tests {
     use super::*;
 
-    fn outcome() -> Outcome {
-        Outcome { counts: vec![("errors", 1), ("warnings", 0)], ..Outcome::exit(EXIT_PROGRAM) }
-    }
-
     #[test]
     fn summary_renders_three_forms_from_one_schema() {
-        let summary = summary_event(Some("check"), &outcome(), 7);
+        let counted = Counted { counts: vec![("errors", 1), ("warnings", 0)], database: None };
+        let summary = summary_event(Some("check"), EXIT_PROGRAM, &counted, 7);
         let json: Value = serde_json::from_str(&summary.render(Format::Json)).expect("one JSON line");
         assert_eq!(json["nya"], 1);
         assert_eq!(json["event"], "summary");
@@ -979,7 +1210,7 @@ mod tests {
         assert!(json["trust"].is_object());
         assert_eq!(summary.render(Format::Short), "check: errors 1\n");
         assert_eq!(summary.render(Format::Human), "check: errors 1\n");
-        assert_eq!(summary_event(Some("version"), &Outcome::exit(EXIT_SUCCESS), 0).render(Format::Human), "");
+        assert_eq!(summary_event(Some("version"), EXIT_SUCCESS, &Counted::default(), 0).render(Format::Human), "");
     }
 
     #[test]
@@ -1006,7 +1237,7 @@ mod tests {
     #[test]
     fn summary_of_a_line_without_command_names_null() {
         let json: Value =
-            serde_json::from_str(&summary_event(None, &Outcome::exit(EXIT_USAGE), 0).render(Format::Json))
+            serde_json::from_str(&summary_event(None, EXIT_USAGE, &Counted::default(), 0).render(Format::Json))
                 .expect("one JSON line");
         assert!(json["command"].is_null());
         assert_eq!(json["exit_code"], 2);
@@ -1016,7 +1247,8 @@ mod tests {
     fn format_requested_reads_the_line_before_its_program_arguments() {
         let line = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<String>>();
         assert_eq!(format_requested(&line(&["check", "-frobnicate", "1", "-format", "json"])), Some(Format::Json));
-        assert_eq!(format_requested(&line(&["check", "-/format", "short"])), Some(Format::Short));
+        assert_eq!(format_requested(&line(&["check", "-/format", "short"])), None);
+        assert_eq!(format_requested(&line(&["check", "-/format", "short", "-format", "json"])), Some(Format::Json));
         assert_eq!(format_requested(&line(&["run", "--", "-format", "json"])), None);
         assert_eq!(format_requested(&line(&["check", "-format", "pretty"])), None);
     }
@@ -1039,6 +1271,48 @@ mod tests {
             assert!(commands::FORMATS.contains(&text));
         }
         assert_eq!(Format::parse("pretty"), None);
+    }
+
+    #[test]
+    fn module_names_are_valid_and_tell_every_path_apart() {
+        let layout = Layout { std: "/toolchain/std".into(), project: "/project".into() };
+        let name = |path: &str| module_name(&layout, Path::new(path));
+        assert_eq!(name("/project/main.nl"), "main");
+        assert_eq!(name("/project/a/b.nl"), "a--b");
+        assert_eq!(name("/project/a-b.nl"), "a-2db");
+        assert_eq!(name("/toolchain/std/io.nl"), "std-_io");
+        let paths = [
+            "/project/a/b.nl",
+            "/project/a-b.nl",
+            "/project/a.b.nl",
+            "/project/a--b.nl",
+            "/project/a-2db.nl",
+            "/project/a_b.nl",
+            "/project/a b.nl",
+            "/project/\u{e9}.nl",
+            "/project/main",
+            "/project/main.nl",
+            "/project/std/io.nl",
+            "/project/std-_io.nl",
+            "/toolchain/std/io.nl",
+            "/elsewhere/io.nl",
+        ];
+        let names: std::collections::BTreeSet<String> = paths.iter().map(|path| name(path)).collect();
+        assert_eq!(names.len(), paths.len(), "{names:?}");
+        let valid = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+        assert!(names.iter().all(|name| name.bytes().all(valid)), "{names:?}");
+    }
+
+    #[test]
+    #[should_panic(expected = "code generation of module `main`: ")]
+    fn a_module_llvm_fails_on_is_the_compilers_own_crash() {
+        let mut options = CodegenOptions::host();
+        options.target.triple = "no-such-target".to_owned();
+        let module =
+            Module { name: "main".to_owned(), symbols: Default::default(), functions: Vec::new(), entry: None };
+        let results = modules_generate(&ThreadExecutor::new(1), vec![Arc::new(module)], &options);
+        assert!(matches!(results.as_slice(), [Err(CodegenError::Native { .. })]), "{results:?}");
+        objects_or_crash(results);
     }
 
     #[test]

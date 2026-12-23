@@ -1,8 +1,10 @@
 //! `crates/backend/src/link.rs` on the real platform: IR generated, linked by the system `cc` and run through
-//! `Processes`, its output and exit code checked; a trap ends the run by a signal; a failing link names `cc` and leaves
-//! no executable. On the simulated platform: objects of one name and a path that is not UTF-8 are refused, and an
-//! error before the linker runs removes the last build's executable too.
+//! `Processes`, its output and exit code checked; a trap ends the run by a signal; a failing link names `cc`, leaves no
+//! executable and tells objects the linker refuses from an `ld` that cannot write. On the simulated platform: objects
+//! of one name and a path that is not UTF-8 are refused, and an error before the linker runs removes the last build's
+//! executable too.
 
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,7 +12,7 @@ use backend::codegen_llvm::{CodegenOptions, Object, module_generate};
 use backend::ir::opcode::{Opcode, TrapKind};
 use backend::ir::{Class, FunctionBuilder, Module, SymbolIndex, SymbolKind, Symbols, Type, Value};
 use backend::link::{LINKER, LinkError, executable_link};
-use harness::sim::{Faults, Platform, ProcessOutput, Seed};
+use harness::sim::{Faults, Platform, ProcessCommand, ProcessOutput, Processes, Seed};
 
 use fuzz::generate_ir::{hello_module, string_constant, string_layout};
 
@@ -494,29 +496,102 @@ fn a_link_that_fails_before_the_linker_runs_removes_the_last_executable() {
     }
 }
 
-#[test]
-fn failed_link_names_cc_and_removes_the_output() {
-    let module = exit_module("undefined", |builder, symbols| {
-        let missing = symbols.add(SymbolKind::CFunction, b"nya_link_test_undefined_symbol");
-        let missing_address = builder.address(missing);
-        builder.call_c(missing_address, Type::class(Class::S32), &[])
+/// The object of a module `name` that calls C's `symbol` for its exit code.
+fn calling_object(name: &str, symbol: &[u8]) -> Object {
+    let module = exit_module(name, |builder, symbols| {
+        let callee = symbols.add(SymbolKind::CFunction, symbol);
+        let address = builder.address(callee);
+        builder.call_c(address, Type::class(Class::S32), &[])
     });
-    let object = module_generate(&Arc::new(module), &CodegenOptions::host()).expect("the module generates");
+    module_generate(&Arc::new(module), &CodegenOptions::host()).expect("the module generates")
+}
+
+/// Whatever the linker refuses the objects over is a refusal: a symbol nothing defines, and one that is no function,
+/// libc's thread-local `errno`.
+#[test]
+fn refused_objects_name_cc_and_the_symbol_and_remove_the_output() {
     let platform = Platform::real();
-    let directory = Path::new(BUILD_DIRECTORY).join("undefined");
-    let executable = directory.join("undefined");
-    let result = executable_link(&platform, &[object], &directory.join("objects"), &executable);
-    match &result {
-        Err(LinkError::Failed { tool, code: Some(_), stderr }) => {
-            assert_eq!(tool, LINKER);
-            assert!(stderr.contains("nya_link_test_undefined_symbol"), "{stderr}");
+    for (name, symbol) in [
+        ("undefined", "nya_link_test_undefined_symbol"),
+        ("thread_local", "errno"),
+        ("words_of_a_kill", "terminated with signal"),
+    ] {
+        let object = calling_object(name, symbol.as_bytes());
+        let directory = Path::new(BUILD_DIRECTORY).join(name);
+        let executable = directory.join(name);
+        let result = executable_link(&platform, &[object], &directory.join("objects"), &executable);
+        match &result {
+            Err(LinkError::Refused { tool, stderr }) => {
+                assert_eq!(tool, LINKER);
+                assert!(stderr.contains(symbol), "{stderr}");
+            }
+            other => panic!("a link of `{symbol}` gave {other:?}"),
         }
-        other => panic!("a link of an undefined symbol gave {other:?}"),
+        let error = result.expect_err("the link fails");
+        assert_eq!(error.tool(), Some(LINKER));
+        assert!(error.to_string().contains("`cc`"), "{error}");
+        let mut left = platform.files.read_dir(&directory.join("objects")).expect("the objects' directory reads");
+        left.retain(|path| path.extension().is_some_and(|extension| extension == "link"));
+        assert!(left.is_empty(), "a failed link left {left:?}");
+        assert!(!platform.files.exists(&executable), "a failed link left {}", executable.display());
     }
-    let error = result.expect_err("the link fails");
-    assert_eq!(error.tool(), Some(LINKER));
-    assert!(error.to_string().contains("`cc`"), "{error}");
-    assert!(!platform.files.exists(&executable), "a failed link left {}", executable.display());
+}
+
+/// `cc` exits 1 when its `ld` cannot write, as it does for objects it refuses, and that is no refusal: neither when
+/// nothing fits, nor when only an executable without the program's bytes would, nor when the write ends `ld` by a signal.
+#[test]
+fn a_linker_that_cannot_write_refuses_no_object() {
+    const LITERAL_BYTES: usize = 1 << 20;
+    let small = exit_module("unwritable", |builder, _| builder.integer(Class::S32, 0));
+    let padded = exit_module("unwritable_large", |builder, symbols| {
+        let text = symbols.add(SymbolKind::Text, &vec![b'x'; LITERAL_BYTES]);
+        let strlen = symbols.add(SymbolKind::CFunction, b"strlen");
+        let start = builder.address(text);
+        let address = builder.address(strlen);
+        let length = builder.call_c(address, Type::class(Class::U64), &[start]);
+        builder.unary(Opcode::ConvertWrap, Type::class(Class::S32), length)
+    });
+    let platform = Platform::real();
+    let killed = Module { name: "killed".to_owned(), ..small.clone() };
+    for (module, blocks, signal) in
+        [(small, 1, "trap '' XFSZ"), (padded, LITERAL_BYTES / 1024 / 2, "trap '' XFSZ"), (killed, 1, "trap - XFSZ")]
+    {
+        let name = module.name.clone();
+        let object = module_generate(&Arc::new(module), &CodegenOptions::host()).expect("the module generates");
+        let processes = Arc::new(FileSizeLimited { processes: platform.processes.clone(), blocks, signal });
+        let limited = Platform { processes, ..platform.clone() };
+        let directory = Path::new(BUILD_DIRECTORY).join(&name);
+        let result = executable_link(&limited, &[object], &directory.join("objects"), &directory.join(&name));
+        match result {
+            Err(LinkError::Failed { tool, code: Some(1), stderr }) => {
+                assert_eq!(tool, LINKER);
+                assert!(!stderr.is_empty(), "`cc` says what failed");
+            }
+            other => panic!("`{name}`: a link whose `ld` cannot write its output gave {other:?}"),
+        }
+    }
+}
+
+/// Runs each program under a shell's limit of `blocks`, each 1024 bytes, on the files it writes, so `cc` starts and its
+/// `ld` meets a failed write, as on a full disk, or the limit's signal, as `signal` traps it.
+struct FileSizeLimited {
+    processes: Arc<dyn Processes>,
+    blocks: usize,
+    signal: &'static str,
+}
+
+impl Processes for FileSizeLimited {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        let script = format!("{}; ulimit -f {}; exec \"$0\" \"$@\"", self.signal, self.blocks);
+        let program = command.program.display().to_string();
+        let arguments = ["-c".to_owned(), script, program].into_iter().chain(command.arguments.iter().cloned());
+        self.processes.run(&ProcessCommand {
+            program: "bash".into(),
+            arguments: arguments.collect(),
+            directory: command.directory.clone(),
+            environment: command.environment.clone(),
+        })
+    }
 }
 
 /// `nya build -mode release` of `source` as `BUILD_DIRECTORY/<case>/main.nl` through `cli::run`; the executable.

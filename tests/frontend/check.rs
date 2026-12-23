@@ -16965,6 +16965,35 @@ pub fn codes_and_lines(diagnostics: &[serde_json::Value]) -> Vec<(String, u64)> 
         .collect()
 }
 
+#[test]
+fn c_import_symbol_is_one_a_c_library_can_define() {
+    let platform = platform_with_std(Seed(0));
+    let refused = [
+        "@c_import(.{ symbol = \"\" }) const f: fn();",
+        "@c_import(.{ symbol = \"ab\\0c\" }) const f: fn();",
+        "@c_import(.{ symbol = \"\\u{1}\" }) const f: fn();",
+        "@c_import(.{ symbol = \"llvm.trap\" }) const f: fn();",
+        "@c_import(.{ symbol = \"gone)\" }) const f: fn();",
+        "@c_import(.{ symbol = \"gone(\" }) const f: fn();",
+        "@c_import(.{ symbol = \".LC0\" }) const f: fn() -> s32;",
+        "@c_import(.{ symbol = \".L\" }) const f: fn() -> s32;",
+        "@c_import(.{ symbol = \".text\" }) const f: fn() -> s32;",
+        "@c_import(.{ symbol = \"main\" }) const f: fn() -> s32;",
+        "@c_import const main: fn() -> s32;",
+        "@c_import(.{ symbol = \"main.f() -> std.core.void\" }) const g: fn();",
+    ];
+    for declaration in refused {
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{declaration}\n").as_bytes());
+        assert_eq!(code, 1, "{declaration}: {diagnostics:?}");
+        assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "{declaration}");
+    }
+    for symbol in ["main_loop", "_main", "llvm", "llvm_trap", "f.part", "write@GLIBC_2.2.5"] {
+        let source = format!("scope main;\n\n@c_import(.{{ symbol = \"{symbol}\" }}) const f: fn();\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "`{symbol}`: {diagnostics:?}");
+    }
+}
+
 /// `nya check` over `source`: the exit code and what it wrote on standard error.
 pub fn check_error_text(platform: &Platform, source: &[u8]) -> (u8, String) {
     let console = Arc::new(SimulatedConsole::new());

@@ -18,9 +18,7 @@ use serde_json::Map;
 
 use crate::commands::Invocation;
 use crate::format_command::{Sources, sources_walk};
-use crate::{
-    EXIT_ENVIRONMENT, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, Outcome, Output, STD_CHECKOUT, Target, file_report,
-};
+use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, STD_CHECKOUT, Target, file_report};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -119,11 +117,11 @@ pub(crate) fn query(
     platform: &Platform,
     executor: &dyn Executor,
     output: &Output<'_>,
-) -> Outcome {
+) -> u8 {
     let _span = harness::probe!("query");
     let usage = |message: String| {
         output.error(&format!("nya query: {message}"));
-        Outcome::exit(EXIT_USAGE)
+        EXIT_USAGE
     };
     let kind = invocation.positionals.first().map_or("", String::as_str);
     let arguments = invocation.positionals.get(1..).unwrap_or_default();
@@ -160,7 +158,7 @@ pub(crate) fn query(
         (Ask::Program(ask), None, [argument]) => {
             let (project, roots) = match sources_find(platform, output) {
                 Ok(found) => found,
-                Err(exit_code) => return Outcome::exit(exit_code),
+                Err(exit_code) => return exit_code,
             };
             let mut loaded = program_load(platform, executor, project, &roots);
             let ambiguous = loaded.imports_ambiguous(platform.files.as_ref());
@@ -169,22 +167,29 @@ pub(crate) fn query(
             match answer.transpose() {
                 Ok(answer) => (loaded, answer),
                 // The missing symbol may stand in a broken file or behind an import, whose diagnostics then say so.
-                Err(_) if files_report(&loaded, output).1 > 0 => {
-                    return Outcome { database: Some("cold"), ..Outcome::exit(EXIT_PROGRAM) };
+                Err(message) => {
+                    let exit_code = files_report(&loaded, output);
+                    if exit_code == EXIT_SUCCESS {
+                        return usage(message);
+                    }
+                    output.counts.database_set("cold");
+                    return exit_code;
                 }
-                Err(message) => return usage(message),
             }
         }
         _ => return usage(format!("usage: nya query {kind} {}", row.arguments)),
     };
-    let (exit_code, errors) = files_report(&loaded, output);
+    output.counts.name(&["errors", "answers"]);
+    output.counts.database_set("cold");
+    let exit_code = files_report(&loaded, output);
     let mut answers = 0;
     if let Some(answer) = answer {
         answers = answer.lines.len() as u64;
         output.event(&query_event(kind, answer));
     }
-    harness::log!(Level::Debug, "query.answered", answers, errors);
-    Outcome { exit_code, counts: vec![("errors", errors), ("answers", answers)], database: Some("cold") }
+    output.counts.add("answers", answers);
+    harness::log!(Level::Debug, "query.answered", answers, output.counts.of("errors"));
+    exit_code
 }
 
 /// The program of `roots`, on a database of its own: no server publishes one before R-351's sockets.
@@ -220,23 +225,19 @@ fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<(PathBuf, Ve
     Ok((current, sources))
 }
 
-/// Reports each file that did not read or parse and each of `import_diagnostics`, in path order: the exit code
-/// they give and their errors.
-fn files_report(loaded: &Loaded, output: &Output<'_>) -> (u8, u64) {
+/// Reports each file that did not read or parse and each of `import_diagnostics`, in path order, and returns the exit
+/// code they give.
+fn files_report(loaded: &Loaded, output: &Output<'_>) -> u8 {
     let database = &loaded.database;
-    let mut reported = (EXIT_SUCCESS, 0);
+    let mut exit_code = EXIT_SUCCESS;
     for &file in database.files() {
         let mut diagnostics = query::unanswered(database, file).to_vec();
         let imports = loaded.import_diagnostics.iter().filter(|(importer, _)| *importer == file);
         diagnostics.extend(imports.map(|(_, diagnostic)| diagnostic.clone()));
-        if diagnostics.is_empty() {
-            continue;
-        }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        let outcome = file_report(database, file, &diagnostics, output);
-        reported = (reported.0.max(outcome.exit_code), reported.1 + outcome.counts[0].1);
+        exit_code = exit_code.max(file_report(database, file, &diagnostics, output));
     }
-    reported
+    exit_code
 }
 
 /// The `query` event of R-336: its `kind` and its `answer`, one located line for each place under `short` and `human`.

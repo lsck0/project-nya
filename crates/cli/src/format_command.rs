@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use frontend::diagnostic::{Diagnostic, Event, FileId, Format, LineIndex, Position, SourceView};
+use frontend::diagnostic::{Diagnostic, Event, FileId, LineIndex, Position, SourceView};
 use frontend::format::{Refusal, tree_format};
 use frontend::loader::{SOURCE_EXTENSION, VENDOR_DIRECTORY};
 use frontend::syntax::parse;
@@ -21,8 +21,8 @@ use serde_json::Map;
 
 use crate::commands::Invocation;
 use crate::{
-    EXIT_ENVIRONMENT, EXIT_INTERNAL, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, Outcome, Output, diagnostics_report,
-    file_stem, output_event, tree_dump,
+    EXIT_ENVIRONMENT, EXIT_INTERNAL, EXIT_PROGRAM, EXIT_SUCCESS, EXIT_USAGE, Output, ProgramStream, diagnostics_report,
+    file_stem, tree_dump,
 };
 
 /// The path that stands for standard input.
@@ -33,6 +33,8 @@ const INPUT_STEM: &str = "main";
 const INPUT_CHUNK_BYTES: usize = 64 * 1024;
 /// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
 const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
+/// The count of the files that were formatted, or under `+check` would be.
+const CHANGED: &str = "changed";
 /// The file kinds of LANGUAGE_SPEC, The nya command, that a later phase brings, R-086, R-410 and R-408.
 const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8"), ("ns", "P8")];
 
@@ -61,12 +63,11 @@ pub(crate) fn file_kind(path: &Path) -> FileKind {
 enum Formatted {
     /// Formatted already, or, without `+check`, now; `Some` where the source first differs from its formatted form.
     Done(Option<Position>),
-    /// Left as it is: it did not read or parse, its diagnostics saying why.
-    Erroneous { source: Vec<u8>, diagnostics: Vec<Diagnostic> },
+    /// Left as it is: it did not read, parse or, formatted, write, its diagnostics saying why, with the exit code of
+    /// whose fault that is.
+    Erroneous { source: Vec<u8>, diagnostics: Vec<Diagnostic>, exit_code: u8 },
     /// Left as it is: a formatter fault.
     Refused(Refusal),
-    /// Left as it is: its formatted form did not write.
-    Unwritten(io::Error),
 }
 
 /// A job's result with the source it read, kept only for `-compiler_dump`.
@@ -75,28 +76,24 @@ struct FileReport {
     source: Option<Vec<u8>>,
 }
 
-pub(crate) fn format(
-    invocation: &Invocation,
-    platform: &Platform,
-    executor: &dyn Executor,
-    output: &Output<'_>,
-) -> Outcome {
+pub(crate) fn format(invocation: &Invocation, platform: &Platform, executor: &dyn Executor, output: &Output<'_>) -> u8 {
     let _span = harness::probe!("format.command");
     let check = invocation.boolean("check");
     let dump = invocation.text("compiler_dump");
-    let mut totals = Totals::default();
+    let mut exit_code = EXIT_SUCCESS;
     if invocation.positionals.iter().any(|path| path == INPUT_PATH) {
         if invocation.positionals.len() > 1 {
             output.error(&format!("nya format: `{INPUT_PATH}`, standard input, stands alone"));
-            return Outcome::exit(EXIT_USAGE);
+            return EXIT_USAGE;
         }
-        input_format(platform.console.as_ref(), check, dump, output, &mut totals);
-        return totals.outcome();
+        output.counts.name(&["errors", "warnings", CHANGED]);
+        return input_format(platform.console.as_ref(), check, dump, output);
     }
     let sources = match sources_find(platform, &invocation.positionals, output) {
         Ok(sources) => sources,
-        Err(exit_code) => return Outcome::exit(exit_code),
+        Err(exit_code) => return exit_code,
     };
+    output.counts.name(&["errors", "warnings", CHANGED]);
     harness::counter!("format.files", sources.len() as u64);
     let (paths, shown): (Vec<PathBuf>, Vec<PathBuf>) = sources.into_iter().unzip();
     let files = platform.files.clone();
@@ -111,10 +108,9 @@ pub(crate) fn format(
             let stem = file_stem(shown);
             tree_dump(&parse(source, FileId(0), &stem), source, &stem, stage, output);
         }
-        totals.add(&report.formatted, &shown.to_string_lossy(), check, output);
+        exit_code = exit_code.max(file_report(&report.formatted, &shown.to_string_lossy(), check, output));
     }
-    harness::counter!("format.changed", totals.changed);
-    totals.outcome()
+    exit_code
 }
 
 /// The files `paths` name, or an exit code after its message: 2 for a path that does not exist, is no source file or is
@@ -212,7 +208,8 @@ fn file_format(files: &dyn FileSystem, path: &Path, shown: &Path, check: bool, k
         Ok(source) => source,
         Err(error) => {
             let diagnostics = vec![Diagnostic::read_failed(FileId(0), &shown.to_string_lossy(), &error)];
-            return FileReport { formatted: Formatted::Erroneous { source: Vec::new(), diagnostics }, source: None };
+            let formatted = Formatted::Erroneous { source: Vec::new(), diagnostics, exit_code: EXIT_PROGRAM };
+            return FileReport { formatted, source: None };
         }
     };
     let kept = keep.then(|| source.clone());
@@ -222,7 +219,10 @@ fn file_format(files: &dyn FileSystem, path: &Path, shown: &Path, check: bool, k
             match difference {
                 Some(_) if !check => match files.replace(path, &text) {
                     Ok(()) => Formatted::Done(difference),
-                    Err(error) => Formatted::Unwritten(error),
+                    Err(error) => {
+                        let diagnostics = vec![Diagnostic::write_failed(FileId(0), &shown.to_string_lossy(), &error)];
+                        Formatted::Erroneous { source, diagnostics, exit_code: EXIT_ENVIRONMENT }
+                    }
                 },
                 _ => Formatted::Done(difference),
             }
@@ -236,7 +236,7 @@ fn file_format(files: &dyn FileSystem, path: &Path, shown: &Path, check: bool, k
 fn source_format(source: Vec<u8>, stem: &str) -> Result<(Vec<u8>, Vec<u8>), Formatted> {
     let tree = parse(&source, FileId(0), stem);
     if tree.has_errors() {
-        return Err(Formatted::Erroneous { source, diagnostics: tree.diagnostics });
+        return Err(Formatted::Erroneous { source, diagnostics: tree.diagnostics, exit_code: EXIT_PROGRAM });
     }
     let text = tree_format(&tree, &source, stem).map_err(Formatted::Refused)?;
     Ok((source, text))
@@ -261,13 +261,12 @@ fn difference_event(shown: &str, place: Position) -> Event {
 }
 
 /// Formats standard input to standard output; no source is written there under `+check` or for one left as it is.
-fn input_format(console: &dyn Console, check: bool, dump: Option<&str>, output: &Output<'_>, totals: &mut Totals) {
+fn input_format(console: &dyn Console, check: bool, dump: Option<&str>, output: &Output<'_>) -> u8 {
     let source = match input_read(console) {
         Ok(source) => source,
         Err(error) => {
             output.error(&format!("nya format: standard input did not read: {error}"));
-            totals.exit_code = EXIT_ENVIRONMENT;
-            return;
+            return EXIT_ENVIRONMENT;
         }
     };
     if let Some(stage) = dump {
@@ -275,20 +274,14 @@ fn input_format(console: &dyn Console, check: bool, dump: Option<&str>, output: 
     }
     match source_format(source, INPUT_STEM) {
         Ok((source, text)) if check => {
-            totals.add(&Formatted::Done(difference_find(&source, &text)), INPUT_SHOWN, check, output);
+            file_report(&Formatted::Done(difference_find(&source, &text)), INPUT_SHOWN, check, output)
         }
         Ok((_, text)) => {
             // The bytes as they are outside `json`: a string or a comment that is not UTF-8 is the checker's to report.
-            let written = match output.format {
-                Format::Json => output_event("stdout", &text).render(Format::Json).into_bytes(),
-                Format::Short | Format::Human => text,
-            };
-            if let Err(error) = console.output_write_checked(&written) {
-                output.error(&format!("nya format: standard output was not written: {error}"));
-                totals.exit_code = EXIT_ENVIRONMENT;
-            }
+            output.program(ProgramStream::Output, &text);
+            EXIT_SUCCESS
         }
-        Err(formatted) => totals.add(&formatted, INPUT_SHOWN, check, output),
+        Err(formatted) => file_report(&formatted, INPUT_SHOWN, check, output),
     }
 }
 
@@ -306,61 +299,32 @@ fn input_read(console: &dyn Console) -> io::Result<Vec<u8>> {
     }
 }
 
-/// The run's exit code and the counts of its summary.
-#[derive(Default)]
-struct Totals {
-    exit_code: u8,
-    errors: u64,
-    warnings: u64,
-    /// The files that were formatted, or under `+check` would be.
-    changed: u64,
-}
-
-impl Totals {
-    /// Reports one file: its diagnostics and, under `+check`, its difference as events, and on standard error a
-    /// formatter fault and a failed write.
-    fn add(&mut self, formatted: &Formatted, shown: &str, check: bool, output: &Output<'_>) {
-        let exit_code = match formatted {
-            Formatted::Done(None) => EXIT_SUCCESS,
-            Formatted::Done(Some(place)) => {
-                self.changed += 1;
-                if check {
-                    output.event(&difference_event(shown, *place));
-                    EXIT_PROGRAM
-                } else {
-                    harness::log!(Level::Info, "format.replaced", text = shown);
-                    EXIT_SUCCESS
-                }
+/// Reports one file and returns the exit code it gives: its diagnostics and, under `+check`, its difference as events,
+/// and on standard error a formatter fault.
+fn file_report(formatted: &Formatted, shown: &str, check: bool, output: &Output<'_>) -> u8 {
+    match formatted {
+        Formatted::Done(None) => EXIT_SUCCESS,
+        Formatted::Done(Some(place)) => {
+            output.counts.add(CHANGED, 1);
+            harness::counter!("format.changed", 1);
+            if check {
+                output.event(&difference_event(shown, *place));
+                EXIT_PROGRAM
+            } else {
+                harness::log!(Level::Info, "format.replaced", text = shown);
+                EXIT_SUCCESS
             }
-            Formatted::Erroneous { source, diagnostics } => {
-                let lines = LineIndex::new(source);
-                let views = [SourceView { path: shown, source, lines: &lines }];
-                let reported = diagnostics_report(diagnostics, &views, output);
-                let count =
-                    |name| reported.counts.iter().find(|(known, _)| *known == name).map_or(0, |(_, count)| *count);
-                self.errors += count("errors");
-                self.warnings += count("warnings");
-                reported.exit_code
-            }
-            Formatted::Refused(refusal) => {
-                self.errors += 1;
-                output.error(&format!("nya format: `{shown}` is left as it is: {refusal}"));
-                EXIT_INTERNAL
-            }
-            Formatted::Unwritten(error) => {
-                self.errors += 1;
-                output.error(&format!("nya format: `{shown}` was not written: {error}"));
-                EXIT_ENVIRONMENT
-            }
-        };
-        self.exit_code = self.exit_code.max(exit_code);
-    }
-
-    fn outcome(self) -> Outcome {
-        Outcome {
-            exit_code: self.exit_code,
-            counts: vec![("errors", self.errors), ("warnings", self.warnings), ("changed", self.changed)],
-            database: None,
+        }
+        Formatted::Erroneous { source, diagnostics, exit_code } => {
+            let lines = LineIndex::new(source);
+            let views = [SourceView { path: shown, source, lines: &lines }];
+            diagnostics_report(diagnostics, &views, output);
+            *exit_code
+        }
+        Formatted::Refused(refusal) => {
+            output.counts.add("errors", 1);
+            output.error(&format!("nya format: `{shown}` is left as it is: {refusal}"));
+            EXIT_INTERNAL
         }
     }
 }
@@ -380,7 +344,7 @@ mod tests {
     fn a_source_with_errors_is_left_as_it_is() {
         let source = b"scope main;\nconst a:=1;\nconst b := (;\n".to_vec();
         match source_format(source.clone(), "main") {
-            Err(Formatted::Erroneous { source: kept, diagnostics }) => {
+            Err(Formatted::Erroneous { source: kept, diagnostics, .. }) => {
                 assert_eq!(kept, source);
                 assert!(!diagnostics.is_empty());
             }

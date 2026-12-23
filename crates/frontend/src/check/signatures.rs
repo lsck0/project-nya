@@ -549,8 +549,13 @@ impl SignatureReader<'_> {
                         self.error(Code::MarkInvalid, message, span, "another library");
                         continue;
                     }
-                    let name = self.declared_name();
-                    read.c_import = Some((symbol.unwrap_or(name), library));
+                    let symbol = symbol.unwrap_or_else(|| self.declared_name());
+                    if let Some(reason) = lang::c_symbol_problem(&symbol) {
+                        let message = format!("`@c_import` cannot call `{}`: {reason}", symbol.escape_debug());
+                        self.error(Code::MarkInvalid, message, span, "no C function's symbol");
+                        continue;
+                    }
+                    read.c_import = Some((symbol, library));
                 }
                 other => {
                     let message = format!("no mark is named `@{other}`");

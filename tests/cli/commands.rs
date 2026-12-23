@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use harness::jobs::{Executor, SIMULATED_JOB_NS, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::sim::{
     Clock, Console, Environment, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput,
-    Processes, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed,
-    SimulatedConsole, SimulatedEnvironment, directory_copy, files_remove,
+    Processes, Random, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed,
+    SeededTest, SimulatedConsole, SimulatedEnvironment, directory_copy, files_remove, seeds_pick,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -160,6 +160,7 @@ fn json_output_ends_in_exactly_one_summary() {
         &["check", SOURCE_PATH, "-compiler_fault", "lex", "-format", "json"],
         &["check", SOURCE_PATH, "-format", "json", "-frobnicate", "1"],
         &["check", SOURCE_PATH, "-frobnicate", "1", "-format", "json"],
+        &["check", "-help", "-format", "json"],
     ];
     for line in lines {
         let (platform, console) = platform_simulated();
@@ -192,6 +193,7 @@ fn json_usage_error_of_an_unknown_command_names_no_command() {
 fn every_event_kind_matches_the_schema() {
     let lines: &[&[&str]] = &[
         &["version", "-format", "json"],
+        &["-help", "-format", "json"],
         &["check", SOURCE_PATH, "-compiler_dump", "tokens", "-format", "json"],
         &["check", "/project/other.nl", "-format", "json"],
         &["format", "+check", "/project/unformatted.nl", "-format", "json"],
@@ -658,6 +660,10 @@ impl Console for TerminalConsole {
 
     fn output_is_terminal(&self) -> bool {
         true
+    }
+
+    fn output_error(&self) -> Option<String> {
+        None
     }
 }
 
@@ -1128,6 +1134,496 @@ fn r337_run_exits_with_the_programs_own_code() {
     let events = json_run_check(&line, code, &console);
     assert_eq!(code, 7, "nya run exits with the program's code");
     assert_eq!(output_text(&events, "stdout"), "leaving\n");
+}
+
+// ----------------------------------------------------------------------------------- the output and exit of every line
+
+/// What a scripted process does when it is run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Scripted {
+    Refused,
+    /// A linker that refuses the program's objects: it exits 1 unless it links its control.
+    ObjectsRefused,
+    /// The same, its words those of `SCRIPTED_KILL`, as a symbol of the program can make them.
+    ObjectsRefusedAsKill,
+    /// A linker whose `ld` a signal ends the first time it runs, `cc` exiting 1 for it.
+    KilledOnce,
+    Exit(i32),
+    Signal,
+}
+
+const SCRIPTED_STDOUT: &[u8] = b"half a line\xff";
+const SCRIPTED_STDERR: &[u8] = b"ld: main.o: in `main`:\n  undefined reference to `gone`\n";
+const SCRIPTED_KILL: &[u8] = b"collect2: fatal error: ld terminated with signal 9 [Killed]\ncompilation terminated.\n";
+
+/// A machine whose linker gives `linker`, writing an executable when it succeeds, and whose every other program gives
+/// `program`; each that runs writes `SCRIPTED_STDOUT` and `SCRIPTED_STDERR`.
+struct ScriptedProcesses {
+    linker: Scripted,
+    program: Scripted,
+    files: Arc<dyn FileSystem>,
+    ran: AtomicBool,
+}
+
+impl Processes for ScriptedProcesses {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        let links = command.program == Path::new(backend::link::LINKER);
+        let control = command.arguments.iter().any(|argument| argument == backend::link::CONTROL_MAIN);
+        let scripted = if links { self.linker } else { self.program };
+        let code = match scripted {
+            Scripted::ObjectsRefused | Scripted::ObjectsRefusedAsKill => Some(i32::from(!control)),
+            Scripted::KilledOnce => Some(i32::from(!self.ran.swap(true, Ordering::Relaxed))),
+            Scripted::Refused => {
+                return Err(io::Error::new(ErrorKind::NotFound, format!("{}: not found", command.program.display())));
+            }
+            Scripted::Exit(code) => Some(code),
+            Scripted::Signal => None,
+        };
+        if links && code == Some(0) {
+            let output = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1);
+            self.files.write(Path::new(output.expect("the linker is given its `-o` path")), b"")?;
+        }
+        let stderr = match scripted {
+            Scripted::ObjectsRefusedAsKill | Scripted::KilledOnce => SCRIPTED_KILL,
+            _ => SCRIPTED_STDERR,
+        };
+        Ok(ProcessOutput { code, stdout: SCRIPTED_STDOUT.to_vec(), stderr: stderr.to_vec() })
+    }
+}
+
+/// `platform` with its processes scripted.
+fn platform_scripted(platform: Platform, linker: Scripted, program: Scripted) -> Platform {
+    let processes =
+        Arc::new(ScriptedProcesses { linker, program, files: platform.files.clone(), ran: AtomicBool::new(false) });
+    Platform { processes, ..platform }
+}
+
+/// The error diagnostics among `events`.
+fn errors_of(events: &[serde_json::Value]) -> Vec<&serde_json::Value> {
+    events.iter().filter(|event| event["event"] == "diagnostic" && event["severity"] == "error").collect()
+}
+
+/// Whose fault a build that fails past the check is, R-337: the environment's, exit 3, for a tool that does not start
+/// or dies, `cc` exiting 1 for its `ld` among them, the program's, exit 1, for objects the linker refuses and for a
+/// program a signal ended, each one coded error at the root file counted in the summary and one line under `short`; any
+/// other program that runs, its own code. Under `short` what it writes stays on the stream it wrote it to.
+#[test]
+fn a_failed_link_or_start_is_one_error_and_exits_by_whose_fault_it_is() {
+    let started = Scripted::Exit(0);
+    let cases: &[(Scripted, Scripted, u8, Option<&str>)] = &[
+        (Scripted::Refused, started, EXIT_ENVIRONMENT, Some("N0028")),
+        (Scripted::Signal, started, EXIT_ENVIRONMENT, Some("N0028")),
+        (Scripted::Exit(1), started, EXIT_ENVIRONMENT, Some("N0028")),
+        (Scripted::KilledOnce, started, EXIT_ENVIRONMENT, Some("N0028")),
+        (Scripted::ObjectsRefused, started, EXIT_PROGRAM, Some("N0029")),
+        (Scripted::ObjectsRefusedAsKill, started, EXIT_PROGRAM, Some("N0029")),
+        (started, Scripted::Refused, EXIT_ENVIRONMENT, Some("N0028")),
+        (started, Scripted::Signal, EXIT_PROGRAM, Some("N0027")),
+        (started, Scripted::Exit(64), 64, None),
+        (started, started, EXIT_SUCCESS, None),
+    ];
+    for &(linker, program, expected, expected_error) in cases {
+        let run = |format: &str| {
+            let console = Arc::new(SimulatedConsole::new());
+            let platform = platform_scripted(platform_simulated_with_std(console.clone()), linker, program);
+            platform.files.write(Path::new(SOURCE_PATH), WRITE_SOURCE).expect("the simulated file system writes");
+            (cli::run(&arguments(&["run", SOURCE_PATH, "-format", format]), &platform), console)
+        };
+        let (code, console) = run("json");
+        let events = json_run_check(&["run"], code, &console);
+        let errors = errors_of(&events);
+        let codes: Vec<&str> = errors.iter().filter_map(|error| error["code"].as_str()).collect();
+        assert_eq!((code, codes), (expected, expected_error.into_iter().collect()), "{linker:?} {program:?}");
+        assert_eq!(events.last().expect("a summary")["counts"]["errors"], errors.len(), "{linker:?} {program:?}");
+        for error in errors {
+            assert_eq!(error["spans"][0]["file"], SOURCE_PATH, "{error}");
+        }
+        let (code, console) = run("short");
+        assert_eq!(code, expected);
+        let ran = linker == started && program != Scripted::Refused;
+        let (stdout, stderr) = if ran { (SCRIPTED_STDOUT, SCRIPTED_STDERR) } else { (&b""[..], &b""[..]) };
+        assert_eq!(console.error(), stderr, "the program's standard error is nya's");
+        let output = console.output();
+        let own = output.strip_prefix(stdout).expect("the program's bytes are written as they are");
+        let mut own = std::str::from_utf8(own).expect("nya's own lines are UTF-8");
+        if ran && expected_error.is_some() {
+            own = own.strip_prefix('\n').expect("nya's first line starts after the line the program left open");
+        }
+        assert_eq!(own.lines().count(), if expected_error.is_some() { 2 } else { 0 }, "the error, the summary: {own}");
+        assert!(own.is_empty() || own.starts_with(SOURCE_PATH), "the error's line opens with its file: {own}");
+    }
+}
+
+/// The program's fault whatever words the program puts into what the linker prints, by a symbol or by its directory.
+#[test]
+fn an_imported_symbol_no_library_defines_exits_1_naming_it() {
+    for (directory, symbol) in [
+        ("undefined_symbol", "nya_no_such_symbol"),
+        ("undefined_symbol", "terminated with signal"),
+        ("undefined_symbol", "collect2: fatal error: ld terminated with signal 9 [Killed]"),
+        ("undefined_symbol", "clang: error: unable to execute command: Killed"),
+        ("terminated with signal", "nya_no_such_symbol"),
+    ] {
+        let source = format!(
+            "scope main;\n\n@c_import(.{{ symbol = \"{symbol}\" }}) const gone: fn(status: s32);\n\n\
+             const main := fn() {{\n    gone(7);\n}};\n"
+        );
+        let (source_path, executable_path) = project_real(directory, source.as_bytes());
+        let (platform, console) = platform_real_captured();
+        let line = ["build", source_path.as_str(), "-format", "json"];
+        let code = cli::run(&arguments(&line), &platform);
+        let events = json_run_check(&line, code, &console);
+        let errors = errors_of(&events);
+        assert_eq!((code, errors.len()), (EXIT_PROGRAM, 1), "`{symbol}` in {directory}: {events:?}");
+        assert_eq!(errors[0]["code"], "N0029", "`{symbol}` in {directory}");
+        assert!(errors[0]["message"].as_str().is_some_and(|message| message.contains(symbol)), "{errors:?}");
+        assert!(!platform.files.exists(Path::new(&executable_path)), "no executable is left");
+    }
+}
+
+/// The control link of a refused program succeeds over two files whose objects' paths differ only in bytes the linker
+/// writes alike, `a--b.o` and `a__b.o`.
+#[test]
+fn a_refused_link_of_files_the_linker_names_alike_exits_1() {
+    let source = b"scope main;\n\nconst nested := scope \"a/b\";\nconst flat := scope \"a__b\";\n\n\
+        @c_import const nya_gone: fn(status: s32);\n\nconst main := fn() {\n    \
+        nya_gone(nested.status() + flat.status());\n};\n";
+    let (source_path, _) = project_real("control_names", source);
+    let (platform, console) = platform_real_captured();
+    let directory = Path::new(&source_path).parent().expect("the project has a directory");
+    for (path, scope) in [("a/b.nl", "b"), ("a__b.nl", "a__b")] {
+        let source = format!("scope {scope};\n\npub const status := fn() -> s32 {{\n    return 3;\n}};\n");
+        platform.files.write(&directory.join(path), source.as_bytes()).expect("the module writes");
+    }
+    let line = ["build", source_path.as_str(), "-format", "json"];
+    let code = cli::run(&arguments(&line), &platform);
+    let events = json_run_check(&line, code, &console);
+    let codes: Vec<&str> = errors_of(&events).iter().filter_map(|error| error["code"].as_str()).collect();
+    assert_eq!((code, codes), (EXIT_PROGRAM, vec!["N0029"]), "{events:?}");
+}
+
+/// A command that stops before its end keeps what it counted in its summary, R-336: at a later file's phase not
+/// supported after the first file's error, and at a panic behind a check that found nothing.
+#[test]
+fn a_command_that_stops_keeps_its_counts() {
+    let first = "scope a_first;\n\nconst last := scope \"z_last\";\n\nconst main := fn() {\n    zork();\n};\n";
+    let last = "scope z_last;\n\nconst a: u32 = \"x\";\n";
+    let hello = std::str::from_utf8(WRITE_SOURCE).expect("the source is UTF-8");
+    for (words, files, expected, errors) in [
+        (&["check", "/project/a_first.nl"][..], &[("a_first", first), ("z_last", last)][..], EXIT_USAGE, 1),
+        (&["build", "/project/hello.nl", "-compiler_fault", "link"], &[("hello", hello)], EXIT_INTERNAL, 0),
+    ] {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        for (stem, source) in files {
+            let path = format!("/project/{stem}.nl");
+            platform.files.write(Path::new(&path), source.as_bytes()).expect("the simulated file system writes");
+        }
+        let line = [words, &["-format", "json"]].concat();
+        let code = cli::run(&arguments(&line), &platform);
+        let events = json_run_check(&line, code, &console);
+        assert_eq!(code, expected, "nya {}: {events:?}", line.join(" "));
+        assert_eq!(errors_of(&events).len() as u64, errors, "nya {}", line.join(" "));
+        let counts = &events.last().expect("a summary")["counts"];
+        assert_eq!(counts, &serde_json::json!({ "errors": errors, "warnings": 0 }), "nya {}", line.join(" "));
+    }
+}
+
+/// A `@c_import` symbol the compiler cannot call as C's is the program's error at its mark, R-337, from every command
+/// that checks, never a crash of the build behind the check.
+#[test]
+fn an_import_of_a_symbol_c_cannot_define_exits_1_from_check_build_and_run() {
+    for symbol in ["main", "", "llvm.trap", ".LC0", ".text"] {
+        let source = format!(
+            "scope main;\n\n@c_import(.{{ symbol = \"{symbol}\" }}) const entry: fn() -> s32;\n\nconst main := fn() \
+             {{\n    let status := entry();\n}};\n"
+        );
+        for command in ["check", "build", "run"] {
+            let console = Arc::new(SimulatedConsole::new());
+            let platform = platform_simulated_with_std(console.clone());
+            platform.files.write(Path::new(SOURCE_PATH), source.as_bytes()).expect("the simulated file system writes");
+            let line = [command, SOURCE_PATH, "-format", "json"];
+            let code = cli::run(&arguments(&line), &platform);
+            let events = json_run_check(&line, code, &console);
+            let errors = errors_of(&events);
+            assert_eq!((code, errors.len()), (EXIT_PROGRAM, 1), "nya {command}, `{symbol}`: {events:?}");
+            assert_eq!(errors[0]["code"], "N0013", "nya {command}, `{symbol}`");
+            assert_eq!(errors[0]["spans"][0]["line"], 3, "nya {command}, `{symbol}`: at the mark");
+        }
+    }
+}
+
+/// Runs `line` over `SOURCE_PATH` holding `source` on a console whose writes to standard output fail at
+/// `per_mille`, drawn from `seed`.
+fn run_with_output_faults(line: &[&str], source: &[u8], seed: u64, per_mille: u16) -> (u8, Arc<SimulatedConsole>) {
+    let faults = Faults { output_error_per_mille: per_mille, ..Faults::NONE };
+    let console = Arc::new(SimulatedConsole::with_faults(Seed(seed), faults));
+    let platform = platform_simulated_with_std(console.clone());
+    platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    (cli::run(&arguments(line), &platform), console)
+}
+
+/// `-/format` comments its value out, R-178, on `-help` and on a line that is refused as on any other.
+#[test]
+fn a_commented_out_format_is_no_request() {
+    for (line, expected) in [("version -/format json -help", EXIT_SUCCESS), ("version -/format json -frob", EXIT_USAGE)]
+    {
+        let (platform, console) = platform_simulated();
+        let words: Vec<&str> = line.split(' ').collect();
+        assert_eq!(cli::run(&arguments(&words), &platform), expected, "nya {line}");
+        assert!(!console.output().starts_with(b"{"), "nya {line} writes no JSON");
+    }
+}
+
+/// A line whose output was lost never exits 0, R-337, and a failure keeps its own code.
+#[test]
+fn output_that_was_not_written_exits_3() {
+    let lines: &[(&[&str], u8)] = &[
+        (&["version", "-format", "json"], EXIT_ENVIRONMENT),
+        (&["-help"], EXIT_ENVIRONMENT),
+        (&["check", SOURCE_PATH, "-format", "json"], EXIT_ENVIRONMENT),
+        (&["check", "/project/missing.nl", "-format", "json"], EXIT_USAGE),
+    ];
+    for (line, expected) in lines {
+        let (code, console) = run_with_output_faults(line, SOURCE, 1, 1000);
+        assert_eq!((code, console.output()), (*expected, Vec::new()), "nya {}", line.join(" "));
+        let error = String::from_utf8(console.error()).expect("the error is UTF-8");
+        assert_eq!(error.matches("nya: the output was not written: ").count(), 1, "said once: {error}");
+    }
+}
+
+/// A standard output that loses an event and then writes again: the summary that reaches it names the exit code the
+/// process gives, R-336.
+#[test]
+fn a_summary_after_a_lost_event_names_the_process_exit_code() {
+    let line = ["check", SOURCE_PATH, "-compiler_dump", "tokens", "-format", "json"];
+    let mut recovered = 0;
+    for seed in 0..32 {
+        let (code, console) = run_with_output_faults(&line, SOURCE, seed, 100);
+        let events = json_events(&console);
+        let summary = events.last().filter(|event| event["event"] == "summary");
+        if let Some(summary) = summary {
+            assert_eq!(summary["exit_code"], code, "seed {seed}");
+            recovered += u32::from(console.output_error().is_some());
+        }
+        let expected = if console.output_error().is_some() { EXIT_ENVIRONMENT } else { EXIT_SUCCESS };
+        assert_eq!(code, expected, "seed {seed}");
+    }
+    assert!(recovered > 0, "some seed loses an event and writes its summary");
+}
+
+/// Two files whose paths differ only in `/` and `-` are two modules of one program, R-025.
+#[test]
+fn files_named_alike_but_for_a_separator_build_together() {
+    let (source_path, executable_path) = project_real("separators", SEPARATORS_SOURCE);
+    let (platform, console) = platform_real_captured();
+    let directory = Path::new(&source_path).parent().expect("the project has a directory");
+    for (path, scope, result) in [("a/b.nl", "b", 3), ("a-b.nl", "a_b", 4)] {
+        let source = format!("scope {scope};\n\npub const status := fn() -> s32 {{\n    return {result};\n}};\n");
+        platform.files.write(&directory.join(path), source.as_bytes()).expect("the module writes");
+    }
+    let line = ["build", source_path.as_str(), "-format", "json"];
+    let code = cli::run(&arguments(&line), &platform);
+    let events = json_run_check(&line, code, &console);
+    assert_eq!(code, EXIT_SUCCESS, "{events:?}: {}", String::from_utf8_lossy(&console.error()));
+    assert_eq!(executable_run(&platform, &executable_path).code, Some(7), "both modules are linked");
+}
+
+const SEPARATORS_SOURCE: &[u8] = b"scope main;
+
+const nested := scope \"a/b\";
+const flat := scope \"a-b\";
+
+@c_import const exit: fn(status: s32);
+
+const main := fn() {
+    exit(nested.status() + flat.status());
+};
+";
+
+const LINE_SOURCES: &[&[u8]] =
+    &[SOURCE, WRITE_SOURCE, UNKNOWN_NAME_SOURCE, SCOPE_LINE_MISSING_SOURCE, UNFORMATTED_SOURCE, b"scope \xff {{{ (\n"];
+/// The words a line is drawn from beside the table's own names: values that fit some flag and values that fit none.
+const LINE_WORDS: &[&str] = &[
+    SOURCE_PATH,
+    SOURCE_PATH,
+    "/project/missing.nl",
+    "/project",
+    "/project/out/trace.json",
+    "N0001",
+    "main",
+    "debug",
+    "json",
+    "short",
+    "human",
+    "trace",
+    "true",
+    "tokens",
+    "codegen",
+    "x86_64-linux",
+    "lex",
+    "check",
+    "link",
+    "1",
+    "0x10",
+    "0",
+    "-1",
+    "18446744073709551616",
+    "",
+    "-",
+    "+",
+    "-/",
+    "--",
+    "-help",
+    "\u{e9}\n\"'\\",
+];
+
+/// The stream of a line's seed its console's faults draw from.
+const LINE_CONSOLE_STREAM: u64 = 16;
+/// The probes a line of the seed panics at, in one line of 16.
+const LINE_PROBES: &[&str] = &["version", "lex", "check", "build", "link", "run"];
+
+/// A line of the seed: a command, mostly one of the table's, `-format json`, then up to six words, each a flag of the
+/// table in one of R-178's forms or a word of `LINE_WORDS`.
+fn line_generate(random: &mut Random) -> Vec<String> {
+    let commands = cli::commands::COMMANDS;
+    let landed: Vec<&str> =
+        commands.iter().filter(|command| command.phase.is_none()).map(|command| command.name).collect();
+    // After `--` nothing is nya's, `-format json` neither, so it opens no line here.
+    let command = match random.below(8) {
+        0 => {
+            Some(LINE_WORDS[random.below(LINE_WORDS.len() as u64) as usize]).filter(|word| *word != "--").unwrap_or("")
+        }
+        1 => commands[random.below(commands.len() as u64) as usize].name,
+        _ => landed[random.below(landed.len() as u64) as usize],
+    };
+    let mut line = arguments(&[command, "-format", "json"]);
+    if random.below(4) > 0 {
+        line.push(SOURCE_PATH.to_owned());
+    }
+    if random.below(16) == 0 {
+        let probe = LINE_PROBES[random.below(LINE_PROBES.len() as u64) as usize];
+        line.extend(arguments(&["-compiler_fault", probe]));
+    }
+    let own = cli::commands::command_find(command).map_or(&[][..], |command| command.flags);
+    let flags: Vec<&str> = own.iter().chain(cli::commands::COMMON_FLAGS).map(|flag| flag.name).collect();
+    for _ in 0..random.below(6) {
+        if random.below(2) == 0 {
+            line.push(LINE_WORDS[random.below(LINE_WORDS.len() as u64) as usize].to_owned());
+        } else {
+            let sign = ["-", "+", "-/"][random.below(3) as usize];
+            line.push(format!("{sign}{}", flags[random.below(flags.len() as u64) as usize]));
+        }
+    }
+    line
+}
+
+/// Runs the line of `seed` on the simulated platform of that seed, its reads and its writes to standard output failing
+/// at the standard rates and its linker and program scripted: the line, its exit code, what it wrote, and whether the
+/// program ran to its own code.
+fn line_run(seed: Seed) -> (Vec<String>, u8, Arc<SimulatedConsole>, Option<i32>) {
+    let mut random = Random::from_seed(seed);
+    let line = line_generate(&mut random);
+    let source = LINE_SOURCES[random.below(LINE_SOURCES.len() as u64) as usize];
+    let mut scripted = |code| match random.below(7) {
+        0 => Scripted::Refused,
+        3 => Scripted::ObjectsRefused,
+        4 => Scripted::KilledOnce,
+        1 => Scripted::Signal,
+        2 => Scripted::Exit(code),
+        _ => Scripted::Exit(0),
+    };
+    let (linker, program) = (scripted(1), scripted(77));
+    let console = Arc::new(SimulatedConsole::with_faults(seed.stream(LINE_CONSOLE_STREAM), Faults::STANDARD));
+    let with_std = platform_simulated_with_std(console.clone());
+    let faulted = Platform {
+        console: console.clone(),
+        environment: with_std.environment.clone(),
+        ..Platform::simulated(seed, Faults::STANDARD)
+    };
+    directory_copy(with_std.files.as_ref(), Path::new(STD_PATH), faulted.files.as_ref(), Path::new(STD_PATH))
+        .expect("std/ copies onto the simulated file system");
+    faulted.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+    let platform = platform_scripted(faulted, linker, program);
+    let code = cli::run(&line, &platform);
+    let own = match program {
+        Scripted::Exit(code) if linker == Scripted::Exit(0) => Some(code),
+        Scripted::ObjectsRefused | Scripted::KilledOnce if linker == Scripted::Exit(0) => Some(1),
+        _ => None,
+    };
+    (line, code, console, own)
+}
+
+/// Whatever the line, R-336 and R-337: every line of the output is one event of the schema, the last is the one summary
+/// and carries the exit code, which is one of the five by the outcome the events and standard error tell, or the
+/// program's own, and the seed replays it byte for byte.
+#[test]
+fn every_line_ends_in_one_summary_and_exits_by_its_outcome() {
+    let mut met = BTreeSet::new();
+    let test = SeededTest::new("cli", "commands::every_line_ends_in_one_summary_and_exits_by_its_outcome", 3000);
+    let seeds = seeds_pick(&test, &RealEnvironment::new());
+    let mut summaries_after_loss = 0;
+    for &seed in &seeds {
+        let (line, code, console, own) = line_run(seed);
+        let replay = format!("nya {line:?}: NYA_SEED={} cargo test --test {} {}", seed.0, test.target, test.name);
+        let events = json_events(&console);
+        for event in &events {
+            let kind = event["event"].as_str().and_then(frontend::diagnostic::event_kind);
+            let fields = kind.unwrap_or_else(|| panic!("{replay}: no kind of the schema: {event}")).fields;
+            assert!(event["nya"] == 1 && fields.iter().all(|field| event.get(*field).is_some()), "{replay}: {event}");
+        }
+        let error = String::from_utf8(console.error()).expect("standard error is UTF-8");
+        if console.output_error().is_some() {
+            // Events are lost, any of them, so only what no loss changes holds: the exit code, and a summary's of it.
+            assert!(code != EXIT_SUCCESS && error.contains("nya: the output was not written: "), "{replay}: {error}");
+            for summary in events.iter().filter(|event| event["event"] == "summary") {
+                assert_eq!(summary["exit_code"], code, "{replay}");
+                summaries_after_loss += 1;
+            }
+            continue;
+        }
+        let summaries = events.iter().filter(|event| event["event"] == "summary").count();
+        let summary = events.last().unwrap_or_else(|| panic!("{replay}: no event"));
+        assert!(summaries == 1 && summary["event"] == "summary", "{replay}: {events:?}");
+        assert_eq!(summary["exit_code"], code, "{replay}");
+        let errors = errors_of(&events).len() as u64;
+        assert_eq!(summary["counts"]["errors"].as_u64().unwrap_or(0), errors, "{replay}: {summary}");
+        // A trace that did not write is said on standard error after the outcome, which has no file to point at.
+        let (untraced, error): (Vec<&str>, Vec<&str>) = error
+            .split_inclusive('\n')
+            .partition(|line| line.contains("the trace ") && line.contains(" was not written: "));
+        let error = error.concat();
+        let internal = error.contains("internal error: ");
+        let ran = events.iter().any(|event| event["event"] == "output");
+        assert_eq!(code == EXIT_INTERNAL, internal && error.contains("\nreplay: nya "), "{replay}: {error}");
+        match code {
+            _ if internal => {}
+            EXIT_SUCCESS => assert_eq!((errors, untraced.len(), error.as_str()), (0, 0, ""), "{replay}"),
+            _ if ran && errors == 0 => {
+                assert_eq!(own, Some(i32::from(code)), "{replay}: {error}");
+            }
+            EXIT_PROGRAM => {
+                // `nya format +check` tells a file that is not formatted by a `difference` event, no diagnostic.
+                let differs = events.iter().any(|event| event["event"] == "difference");
+                assert!((errors > 0 || differs) && error.is_empty(), "{replay}: {error}");
+            }
+            EXIT_USAGE => assert!(errors == 0 && !error.is_empty(), "{replay}: {events:?}"),
+            EXIT_ENVIRONMENT => {
+                assert!(error.is_empty() && errors + untraced.len() as u64 >= 1, "{replay}: {error}");
+            }
+            _ => panic!("{replay}: exit {code} is none of the five"),
+        }
+        met.insert(code);
+        if seed.0.is_multiple_of(16) {
+            let (_, again, console_again, _) = line_run(seed);
+            assert!(again == code && console_again.error() == console.error(), "{replay}: another run differs");
+            assert!(console_again.output() == console.output(), "{replay}: another run writes other events");
+        }
+    }
+    if seeds.len() > 1 {
+        assert_eq!(met, BTreeSet::from([0, 1, 2, 3, 4, 77]), "the seeds reach every outcome");
+        assert!(summaries_after_loss > 0, "some seed loses an event and writes its summary");
+    }
 }
 
 const CORPUS_DIRECTORY: &str = "out/corpus";

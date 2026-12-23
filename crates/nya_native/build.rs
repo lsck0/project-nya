@@ -2,7 +2,8 @@
 //! builds only over LLVM 23.1.7 exactly, read from the devenv's `$LLVM_SYS_231_PREFIX/bin/llvm-config`, never from
 //! `PATH`. `tree_sitter` builds the grammar of R-007 for the parser differential: the pinned `tree-sitter generate`
 //! writes `editors/tree-sitter-nya/src/`, never committed, when it is missing, older than `grammar.js` or stamped by
-//! another CLI version, and `cc` compiles its `parser.c` into this crate.
+//! another CLI version, and `cc` compiles its `parser.c` into this crate. `signal` compiles the
+//! signal handler's C half, `src/signal.c`.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
@@ -173,11 +174,29 @@ mod grammar {
     }
 }
 
+#[cfg(feature = "signal")]
+mod signal {
+    const SOURCE: &str = "src/signal.c";
+
+    /// Compiles the handler, optimized in every profile: the devenv's cc defines _FORTIFY_SOURCE, which -O0 refuses.
+    pub fn handler_build() -> Result<(), String> {
+        println!("cargo::rerun-if-changed={SOURCE}");
+        cc::Build::new()
+            .opt_level(2)
+            .file(SOURCE)
+            .warnings_into_errors(true)
+            .try_compile("nya_signal")
+            .map_err(|error| format!("{SOURCE} does not compile: {error}"))
+    }
+}
+
 fn main() -> Result<(), String> {
     // Without a feature there is nothing to build, and no directive would rerun the script on every source change.
     println!("cargo::rerun-if-changed=build.rs");
     #[cfg(feature = "llvm")]
     llvm::version_check();
+    #[cfg(feature = "signal")]
+    signal::handler_build()?;
     #[cfg(feature = "tree_sitter")]
     grammar::parser_build()?;
     Ok(())

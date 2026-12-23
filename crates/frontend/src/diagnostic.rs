@@ -47,6 +47,7 @@ pub const EVENT_KINDS: &[EventKind] = &[
     EventKind { name: "dump", fields: &["stage"] },
     EventKind { name: "output", fields: &["stream", "text"] },
     EventKind { name: "query", fields: &["kind", "answer"] },
+    EventKind { name: "help", fields: &["text"] },
     EventKind { name: "version", fields: &["commit", "dirty", "built", "mode"] },
     EventKind { name: "summary", fields: &["command", "exit_code", "counts", "time_ms", "trust"] },
 ];
@@ -189,6 +190,12 @@ pub enum Code {
     TypeTooLarge = 25,
     /// A function whose values need more stack than `layout::FRAME_BYTES_MAX`, R-330.
     FrameTooLarge = 26,
+    /// A program under `nya run` that a signal ended, which has no exit code of its own, R-337.
+    ProgramSignalled = 27,
+    /// A build whose environment failed: a tool that did not start or died, a file that was not written, R-337.
+    EnvironmentFailed = 28,
+    /// A program whose objects the linker refused: it imports a symbol no library defines, R-337.
+    LinkRefused = 29,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -224,6 +231,9 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::PrecedenceInvalid, summary: "invalid precedence group" },
     CodeEntry { code: Code::TypeTooLarge, summary: "type too large" },
     CodeEntry { code: Code::FrameTooLarge, summary: "stack frame too large" },
+    CodeEntry { code: Code::ProgramSignalled, summary: "a signal ended the program" },
+    CodeEntry { code: Code::EnvironmentFailed, summary: "the environment failed" },
+    CodeEntry { code: Code::LinkRefused, summary: "the linker refused the program" },
 ];
 
 impl Code {
@@ -406,6 +416,21 @@ impl Diagnostic {
         Self::error(Code::EntryMissing, format!("`{path}` declares no `main := fn()` to run"))
             .with_primary(Span::new(file, 0, 0), "the program's root file")
             .with_help("declare `const main := fn() { ... };` in this file")
+    }
+
+    /// N0028, N0029 or N0027, R-337: the one diagnostic of a build or run that failed past the program's checks, at the
+    /// root file's start. `reason` is the failure as the backend worded it, a tool's lines joined into one, so
+    /// `-format short` stays one line per event.
+    pub fn build_failed(code: Code, file: FileId, reason: &dyn fmt::Display) -> Self {
+        let reason = reason.to_string();
+        let lines: Vec<&str> = reason.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        Self::error(code, lines.join("; ")).with_primary(Span::new(file, 0, 0), "the program's root file")
+    }
+
+    /// N0028, R-337: a source file, `path` as the command names it, that a command could not write.
+    pub fn write_failed(file: FileId, path: &str, error: &dyn fmt::Display) -> Self {
+        Self::error(Code::EnvironmentFailed, format!("`{path}` was not written: {error}"))
+            .with_primary(Span::new(file, 0, 0), "left as it was")
     }
 
     fn title(&self) -> String {
@@ -765,6 +790,20 @@ mod tests {
         let lines = LineIndex::new(b"");
         let files = [SourceView { path: "main.nl", source: b"", lines: &lines }];
         assert!(render_short(&diagnostic, &files).starts_with("main.nl:1:1: error[N0002]: "));
+    }
+
+    #[test]
+    fn build_failed_joins_a_tools_lines_into_one() {
+        let reason =
+            "the linker `cc` failed with exit code 1: ld: main.o: in main:\n  undefined reference to `gone`\n\n";
+        let diagnostic = Diagnostic::build_failed(Code::LinkRefused, FileId(0), &reason);
+        let lines = LineIndex::new(SOURCE);
+        let files = [SourceView { path: "main.nl", source: SOURCE, lines: &lines }];
+        assert_eq!(
+            render_short(&diagnostic, &files),
+            "main.nl:1:1: error[N0029]: the linker `cc` failed with exit code 1: ld: main.o: in main:; undefined \
+             reference to `gone`\n"
+        );
     }
 
     #[test]

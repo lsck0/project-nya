@@ -98,7 +98,8 @@ pub struct Object {
 pub enum CodegenError {
     /// The IR verifier rejected the module, an internal error, Failure modes 32.
     Invalid(VerifyError),
-    /// LLVM failed on the module.
+    /// LLVM failed on the module, or codegen broke a rule of the facade: the compiler's own fault, since a verified
+    /// module is written and emitted in memory, touching nothing of the machine's.
     Native { module: String, error: NativeError },
     /// A module's job panicked; its record, the message naming the module, which the driver resumes into the crash
     /// funnel.

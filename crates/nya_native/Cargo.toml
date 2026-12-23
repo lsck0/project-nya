@@ -7,6 +7,8 @@ publish.workspace = true
 [features]
 # The LLVM facade, which `crates/backend` takes.
 llvm = ["dep:inkwell", "dep:llvm-sys"]
+# The crash funnel's signal handler, `src/signal.c`, which `crates/cli` takes.
+signal = ["dep:cc"]
 # The grammar's compiled parser of R-007, which `crates/fuzz` takes for the parser differential.
 tree_sitter = ["dep:cc", "dep:tree-sitter", "dep:tree-sitter-language"]
 
