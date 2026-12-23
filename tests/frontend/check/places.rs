@@ -126,6 +126,118 @@ fn a_place_is_written_and_pointed_to_through_mut_alone() {
     }
 }
 
+/// `private`, `pub` or another language's word before a field or a variant is one error at the word, and its certain
+/// fix leaves a program that checks.
+#[test]
+fn r028_a_visibility_word_before_a_field_is_an_error_its_certain_fix_deletes() {
+    for word in ["private", "pub", "public", "protected"] {
+        for (before, after) in [
+            ("struct {\n    ", "health: u32;\n    mana: u32;\n}"),
+            ("struct {\n    health: u32;\n    ", "mana: u32;\n}"),
+            ("union {\n    ", "idle;\n    counted: u32;\n}"),
+            ("union {\n    idle;\n    ", "counted: u32;\n}"),
+        ] {
+            let head = format!("scope main;\n\nconst Player := {before}");
+            let source = format!("{head}{word} {after};\n");
+            let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+            let [diagnostic] = diagnostics.as_slice() else { panic!("one error: {source}{diagnostics:?}") };
+            assert_eq!((code, diagnostic["code"].as_str()), (1, Some("N0003")), "{source}");
+            let (start, end) = (head.len() as u64, (head.len() + word.len()) as u64);
+            let span = &diagnostic["spans"][0];
+            assert_eq!((span["byte_start"].as_u64(), span["byte_end"].as_u64()), (Some(start), Some(end)), "{source}");
+            let edits = diagnostic["edits"].as_array().expect("a diagnostic lists its edits");
+            assert_eq!(edits.len(), 1, "{diagnostic}");
+            assert_eq!(
+                (edits[0]["applicability"].as_str(), edits[0]["text"].as_str()),
+                (Some("certain"), Some("")),
+                "{diagnostic}"
+            );
+            let (from, to) = (edits[0]["span"]["byte_start"].as_u64(), edits[0]["span"]["byte_end"].as_u64());
+            let (from, to) = (from.expect("an edit has a start"), to.expect("an edit has an end"));
+            let mut fixed = source.clone();
+            fixed.replace_range(from as usize..to as usize, "");
+            assert_eq!(fixed, format!("{head}{after};\n"));
+            let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), fixed.as_bytes());
+            assert_eq!((code, diagnostics.len()), (0, 0), "{fixed}{diagnostics:?}");
+        }
+    }
+}
+
+/// An operator with nothing around it reads as one without operands, R-257, which nothing declares.
+#[test]
+fn an_operator_without_its_operand_is_one_error() {
+    for statement in [
+        "value = &;",
+        "value = *;",
+        "let pointer := &;",
+        "&;",
+        "*;",
+        "&*;",
+        "&&;",
+        "let sample: Sample = .counted(&);",
+        "let point: Point = .{ x = 1, y = * };",
+        "let point := Point.{ x = &, y = 2 };",
+        "* = 3;",
+        "value = value + &;",
+        "value = * + value;",
+        "value = +;",
+        "{ value = &; }",
+    ] {
+        let source = format!("let mut value: u32 = 1; {statement}");
+        assert_eq!(statement_codes(&source), [("N0015".to_owned(), 15)], "{statement}");
+    }
+    let source = b"scope main;\n\nconst f := fn(pointer: *) {};\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0015".to_owned(), 3)]), "a `*` without its type");
+}
+
+/// A `noreturn` value stands wherever a pointer or a struct is wanted, and gives `noreturn`.
+#[test]
+fn a_place_form_takes_a_value_that_never_comes() {
+    for statement in [
+        "let value: u32 = *stop();",
+        "let value: u32 = stop().field;",
+        "let value: *Point = &stop();",
+        "let value: *Point = &mut stop().x;",
+        "let value: *u8 = meta.element(stop(), 1);",
+        "*stop() = 3;",
+        "stop().x = 3;",
+        "stop() = 3;",
+        "meta.element(stop(), 1).x = 3;",
+    ] {
+        let source = format!(
+            "scope main;\n\nconst meta := scope \"std/meta\";\n\nconst Point := struct {{\n    x: u32;\n}};\n\n\
+             @c_import const stop: fn() -> noreturn;\n\nconst f := fn() {{\n    {statement}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
+    }
+}
+
+/// One token of joined pointer operators is as deep as its symbols, in an expression and in a type.
+#[test]
+fn joined_pointer_operators_count_against_the_nesting_limit() {
+    for symbols in [257, 100_000] {
+        let (reads, stars) = ("*&".repeat(symbols / 2 + 1), "*".repeat(symbols));
+        for source in [
+            format!("scope main;\n\nconst f := fn(x: u32) {{ let y: u32 = {reads}x; }};\n"),
+            format!("scope main;\n\nconst f := fn(x: {stars}u32) {{}};\n"),
+            format!("scope main;\n\nconst S := struct {{ x: {stars}mut u32; }};\n"),
+        ] {
+            let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+            let codes = codes_and_lines(&diagnostics);
+            assert_eq!((code, codes), (1, vec![("N0004".to_owned(), 3)]), "{symbols} joined symbols");
+        }
+    }
+    let source = format!(
+        "scope main;\n\nconst f := fn(x: u32, p: {}u32) {{ let y: u32 = {}x; }};\n",
+        "*".repeat(200),
+        "*&".repeat(100)
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
 #[test]
 fn an_operand_and_a_conversion_read_a_pointer() {
     for (statement, codes) in [

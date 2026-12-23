@@ -795,8 +795,12 @@ const PLACE_SOURCES: &[&str] = &[
      const f := fn(p: *P, w: *mut P) -> u32 {\n    let limit := &LIMIT;\n    let both: **P = &p;\n    let held: *P = *both;\n    \
      meta.element(w, 1).left = held.left + limit;\n    let read: u32 = *&LIMIT;\n    let right := &mut meta.element(w, 0).right;\n    \
      *right = 5;\n    let whole: P = meta.element(p, 0);\n    return whole.left + *limit;\n};\n",
-    // Operators without an operand, which the parser reports and the checker passes over.
-    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a + &;\n    b = *;\n    b = a +;\n    = a;\n    let c := & + *;\n};\n",
+    // Operators without an operand, one mistake a program, so none hides behind another's diagnostic.
+    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a + &;\n};\n",
+    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a;\n    b = *;\n};\n",
+    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a;\n    b = a +;\n};\n",
+    "scope main;\nconst f := fn(a: u32) {\n    = a;\n};\n",
+    "scope main;\nconst P := struct { x: u32; };\nconst f := fn() {\n    let p: P = .{ x = & };\n};\n",
 ];
 const CHECK_MUTATIONS: u64 = 2_000;
 

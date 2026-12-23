@@ -300,9 +300,14 @@ impl<'syntax> View<'syntax> {
         (self.kind(node) == NodeKind::EnumLiteral).then(|| self.text(node).trim_start_matches('.').trim())
     }
 
+    /// Where an operator node stands among its operands.
+    fn fixity(&self, operator: NodeIndex) -> Fixity {
+        Fixity::from_word(self.tree.data(operator)[0])
+    }
+
     /// Whether a node of a chain is an operator between two operands.
     fn is_infix(&self, node: NodeIndex) -> bool {
-        self.kind(node) == NodeKind::Operator && Fixity::from_word(self.tree.data(node)[0]) == Fixity::Infix
+        self.kind(node) == NodeKind::Operator && self.fixity(node) == Fixity::Infix
     }
 
     /// Whether the subtree holds a node the parser could not read; its diagnostic is the file's.
@@ -922,8 +927,8 @@ impl BodyChecker<'_> {
     /// R-102, and converts nothing here.
     fn value_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         match self.view.kind(node) {
-            // An operator alone lacks its operand, the parser's error.
-            NodeKind::Error | NodeKind::Operator | NodeKind::Paren => self.error_expression(),
+            NodeKind::Error | NodeKind::Paren => self.error_expression(),
+            NodeKind::Operator => self.operator_alone(node),
             NodeKind::Boolean => {
                 let truth = self.view.token_text(node) == "true";
                 self.push(Expression::Boolean(truth), Type::scalar(Scalar::B8))

@@ -210,7 +210,10 @@ tests = [
 ]
 
 [R-028]
-tests = [{ test = "tests/frontend/check.rs::r028_fields_read_anywhere_and_write_only_through_mut", phase = "P1a" }]
+tests = [
+    { test = "tests/frontend/check.rs::r028_fields_read_anywhere_and_write_only_through_mut", phase = "P1a" },
+    { test = "tests/frontend/check/places.rs::r028_a_visibility_word_before_a_field_is_an_error_its_certain_fix_deletes", phase = "P1a" },
+]
 
 [R-030]
 tests = [

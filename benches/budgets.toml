@@ -208,6 +208,10 @@ instructions = 591691
 bench = "hot_reload::session"
 instructions = 0
 
+[bench.check_literal]            # One literal of a struct of 4,000 fields, linear in them
+bench = "compile_frontend::check_literal"
+instructions = 0
+
 [speed.compile_cold]
 target_ms = 3000
 gate_ms = 6000
@@ -285,6 +289,7 @@ cpu_hours = 2
 "tests/checklist.rs::r378_bench_check_fails_planted_regression" = "cf7bb6df66ee5a22ee7717106dadd0c2"
 
 [gate.P1a.tests]
+"tests/frontend/check/places.rs::r028_a_visibility_word_before_a_field_is_an_error_its_certain_fix_deletes" = "5281d5816dccd8381d24ee1af6ed5863"
 "tests/backend/lower.rs::r121_division_traps_with_its_kind" = "596153ca5f98a1bcb894cbb90fd40862"
 "tests/frontend/check.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand" = "b8e16329f403ccd68b232b45c427f7d3"
 "tests/backend/lower.rs::r326_core_evaluation_order_golden" = "92bf1589a78c876845a1e7bbddbf18e7"

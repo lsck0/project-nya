@@ -230,6 +230,9 @@ impl BodyChecker<'_> {
         let pointer = self.expression_check(pointer_node, None);
         let index = self.expression_check(index, Some(Type::scalar(Scalar::U64)));
         let written = self.type_of(pointer);
+        if written.is_never(self.db) {
+            return pointer;
+        }
         let Some((pointee, _)) = written.pointee(self.db) else {
             if !written.is_error() {
                 let message = format!("expected a pointer, found `{}`", self.name(written));

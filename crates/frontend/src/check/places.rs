@@ -2,10 +2,12 @@
 //! and the place an expression names, which it reads, writes or points to, R-047, R-113. The item "structs and places"
 //! of P1a is this file's.
 
+use std::collections::BTreeMap;
+
 use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Code, FileId, Span};
-use crate::syntax::{NodeIndex, NodeKind};
+use crate::syntax::{Fixity, NodeIndex, NodeKind};
 
 /// `=` and R-116's compound assignments, whose list is fixed: any other symbol ending in `=` is an operator.
 const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
@@ -30,19 +32,19 @@ impl BodyChecker<'_> {
         if written.is_error() {
             return self.error_expression();
         }
+        if written.is_never(self.db) {
+            return checked;
+        }
         // `.` reads through one pointer level, R-113.
         let pointee = written.pointee(self.db).map(|(pointee, _)| pointee);
         let object_type = pointee.unwrap_or(written);
-        let fields =
-            match object_type.as_named(self.db).map(|declaration| queries::declaration_signature(self.db, declaration))
-            {
-                Some(signature) => match &signature.kind {
-                    SignatureKind::Struct(fields) => Some(fields.clone()),
-                    SignatureKind::Error => return self.error_expression(),
-                    _ => None,
-                },
-                None => None,
-            };
+        let signature =
+            object_type.as_named(self.db).map(|declaration| queries::declaration_signature(self.db, declaration));
+        let fields = match signature.as_ref().map(|signature| &signature.kind) {
+            Some(SignatureKind::Struct(fields)) => Some(fields),
+            Some(SignatureKind::Error) => return self.error_expression(),
+            _ => None,
+        };
         let Some(fields) = fields else {
             let message = if pointee.is_some_and(|pointee| pointee.is_pointer(self.db)) {
                 format!("`.` reads through one pointer, and `{}` has two, R-113", self.name(written))
@@ -93,6 +95,7 @@ impl BodyChecker<'_> {
         let value = self.run_check(value, Some(place_type));
         Some(match place {
             Some(place) if writable => Statement::Assign { place, value },
+            None if self.type_of(written).is_never(self.db) => Statement::Expression(written),
             _ => Statement::Expression(self.error_expression()),
         })
     }
@@ -113,11 +116,12 @@ impl BodyChecker<'_> {
         self.body.places[place as usize]
     }
 
-    /// The place `checked`, written as neighbouring nodes of a chain, names, R-113: a local, a pointee, a field of either, or a constant's
-    /// bytes. `None` after the error of what is none of them.
+    /// The place `checked`, written as neighbouring nodes of a chain, names, R-113: a local, a pointee, a field of
+    /// either, or a constant's bytes. `None` for a `noreturn` value, which ends the path before any place is wanted, and
+    /// after the error of what is none of them.
     fn place_named(&mut self, checked: u32, nodes: &[NodeIndex]) -> Option<u32> {
         let written = self.type_of(checked);
-        if written.is_error() {
+        if written.is_error() || written.is_never(self.db) {
             return None;
         }
         let mut named = nodes.first().copied().filter(|_| nodes.len() == 1);
@@ -163,11 +167,33 @@ impl BodyChecker<'_> {
     /// declares, R-192.
     pub(super) fn prefix_check(&mut self, nodes: &[NodeIndex]) -> u32 {
         let [operator, operand @ ..] = nodes else { return self.error_expression() };
+        if operand.is_empty() {
+            return self.operator_alone(*operator);
+        }
         let symbol = self.view.token_text(*operator);
         if symbol.bytes().any(|byte| !matches!(byte, b'&' | b'*')) {
             harness::not_supported("P1a");
         }
         self.pointer_operator_check(symbol, *operator, operand)
+    }
+
+    /// An operator without an operand, as `x = &;` holds: R-257 reads it as one that takes none, and no declaration of
+    /// this phase is one. One that stands before or between operands is missing them, the parser's error.
+    pub(super) fn operator_alone(&mut self, operator: NodeIndex) -> u32 {
+        let symbol = self.view.token_text(operator);
+        if self.view.fixity(operator) == Fixity::Nullary {
+            // `..`, every element of what it indexes, is R-298's.
+            if symbol.starts_with("..") {
+                harness::not_supported("P1b");
+            }
+            let message = match symbol {
+                "&" => "`&` points to the place after it, `&x`, and none stands there".to_owned(),
+                "*" => "`*` reads the pointer after it, `*x`, and none stands there".to_owned(),
+                _ => format!("no operator `{symbol}` stands without an operand"),
+            };
+            self.error(Code::OperatorUnknown, message, self.view.token_span(operator), "no operand");
+        }
+        self.error_expression()
     }
 
     /// The operators `symbol` spells before `operand`, the outermost first: neighbouring symbols are one token.
@@ -199,6 +225,9 @@ impl BodyChecker<'_> {
 
     /// The pointer to the place `checked`, written as `nodes`, names.
     fn address_of(&mut self, checked: u32, nodes: &[NodeIndex], mutable: bool) -> u32 {
+        if self.type_of(checked).is_never(self.db) {
+            return checked;
+        }
         let Some(place) = self.place_named(checked, nodes) else { return self.error_expression() };
         if mutable && !self.place_writable(place, self.run_span(nodes)) {
             return self.error_expression();
@@ -219,6 +248,7 @@ impl BodyChecker<'_> {
                 self.push(Expression::Read(place), pointee)
             }
             None if written.is_error() => self.error_expression(),
+            None if written.is_never(self.db) => checked,
             None => {
                 let message =
                     format!("prefix `*` reads what a pointer points to, and `{}` is none", self.name(written));
@@ -299,6 +329,11 @@ impl BodyChecker<'_> {
             }
         };
         let is_struct = matches!(signature.as_deref().map(|signature| &signature.kind), Some(SignatureKind::Struct(_)));
+        // By name, so a literal's check grows with its fields and not with their square; a twice named field is the first.
+        let mut indices: BTreeMap<&str, usize> = BTreeMap::new();
+        for (index, field) in fields.iter().enumerate() {
+            indices.entry(name_text(self.db, field.name)).or_insert(index);
+        }
         let mut pairs: Vec<u32> = Vec::with_capacity(2 * items.len());
         let mut given = vec![false; fields.len()];
         let mut names_valid = is_struct;
@@ -323,7 +358,7 @@ impl BodyChecker<'_> {
                 continue;
             };
             let name = self.view.token_text(key);
-            let index = fields.iter().position(|field| name_text(self.db, field.name) == name);
+            let index = indices.get(name).copied();
             let span = self.view.token_span(key);
             match index {
                 None if is_struct => {

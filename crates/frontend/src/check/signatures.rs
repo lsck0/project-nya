@@ -1,6 +1,7 @@
 //! Signatures: the marks, types, fields and constants a declaration's signature copy states, R-401, R-247, R-057, and
 //! `declaration_signature`'s body.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::integers::{number_literal, number_problem_describe, string_problem_text};
@@ -295,6 +296,14 @@ impl SignatureReader<'_> {
             }
             NodeKind::Chain => {
                 let children = view.children(node);
+                if let [operator] = children.as_slice()
+                    && view.token_text(*operator).bytes().all(|byte| byte == b'*')
+                {
+                    let span = view.token_span(*operator);
+                    let message = "`*` points to the type after it, `*T`, and none stands there".to_owned();
+                    self.error(Code::OperatorUnknown, message, span, "no type");
+                    return Type::ERROR;
+                }
                 let [operator, operand] = children.as_slice() else { harness::not_supported("P1a") };
                 // Neighbouring `*` are one token, `**T`.
                 let levels = view.token_text(*operator).len();
@@ -796,14 +805,14 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
                 }
             }
             let mut fields = Vec::new();
+            let mut named = BTreeSet::new();
             if let Some(list) = reader.view.slot(members, 2) {
                 for field in reader.view.children(list) {
                     // A field's default is a constant the interpreter evaluates, R-049.
                     if reader.view.slot(field, 2).is_some() {
                         harness::not_supported("P3");
                     }
-                    let named: Vec<NameId> = fields.iter().map(|field: &FieldSignature| field.name).collect();
-                    let name = reader.member_name_read(field, &named);
+                    let name = reader.member_name_read(field, &mut named);
                     let field_type = match reader.view.slot(field, 1) {
                         Some(node) => reader.type_read(node),
                         None => harness::not_supported("P1a"),
@@ -820,10 +829,10 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
                 }
             }
             let mut variants = Vec::new();
+            let mut named = BTreeSet::new();
             let list = reader.view.slot(members, 2).map(|list| reader.view.children(list)).unwrap_or_default();
             for variant in list {
-                let named: Vec<NameId> = variants.iter().map(|variant: &VariantSignature| variant.name).collect();
-                let name = reader.member_name_read(variant, &named);
+                let name = reader.member_name_read(variant, &mut named);
                 let payload = reader.view.slot(variant, 1).map(|node| reader.type_read(node));
                 variants.push(VariantSignature { name, payload });
             }
@@ -911,20 +920,20 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
 }
 
 impl SignatureReader<'_> {
-    /// The name of a struct's field or a union's variant, which no earlier one of its type, `named`, has.
-    fn member_name_read(&mut self, member: NodeIndex, named: &[NameId]) -> NameId {
+    /// The name of a struct's field or a union's variant, which joins `named`, those of its type before it.
+    fn member_name_read(&mut self, member: NodeIndex, named: &mut BTreeSet<String>) -> NameId {
         // A marked or tagged member, `@implicit`, and a declaration in a type.
         if self.view.kind(member) != NodeKind::Field {
             harness::not_supported("P5");
         }
         let node = self.view.slot(member, 0);
-        let name = name_intern(self.db, node.map_or("", |node| self.view.token_text(node)));
-        if named.contains(&name) {
-            let message = format!("this type already has a `{}`", name_text(self.db, name));
+        let name = node.map_or("", |node| self.view.token_text(node));
+        if !named.insert(name.to_owned()) {
+            let message = format!("this type already has a `{name}`");
             let span = self.view.token_span(node.unwrap_or(member));
             self.error(Code::NameTaken, message, span, "named twice");
         }
-        name
+        name_intern(self.db, name)
     }
 
     /// `Counter.doubled`: a member of a type its own scope declares, R-210, whatever its kind is.

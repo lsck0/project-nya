@@ -10,6 +10,7 @@ use std::sync::{Arc, Once, OnceLock};
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
+use frontend::check::Expression;
 use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
@@ -441,6 +442,15 @@ fn check_run(bytes: &[u8]) {
                 let length = database.text(shown).bytes().len() as u32;
                 assert!(label.span.start <= label.span.end && label.span.end <= length, "{diagnostic:?}");
             }
+        }
+    }
+    let reports = |&file: &SourceFile| {
+        !database.file_diagnostics(file).is_empty() || !database.file_check_diagnostics(file).is_empty()
+    };
+    if !database.files().iter().any(reports) {
+        for declaration in database.files().iter().flat_map(|&file| database.declarations(file)) {
+            let body = database.body_check(declaration);
+            assert!(!body.expressions.contains(&Expression::Error), "a body gives up on a value and nothing says why");
         }
     }
     // A file with a syntax error is not checked, so nothing asks its functions' inputs.

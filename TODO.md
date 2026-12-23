@@ -101,12 +101,18 @@ sites, the lowering's input over them, nya IR's blocks, slots, `check`, `trap`, 
 verifier and code generation, and `check.rs` and `lower.rs` split into a file per item under `check/` and `lower/`.
 Beyond hello it checks and lowers `let mut` with a type or a typed value, nested blocks, calls of `noreturn`, `*mut T`
 passed as `*T`, and an aggregate read from a local or a field, bound, passed and returned. What an item brings reports
-`not supported yet: P1a` in its own file, each node and row a method there: structs and places in `places.rs`; functions
-and calls in `calls.rs` and `signatures.rs`; control flow in `control.rs`; integers, conversions and traps in
-`integers.rs` and `scalars.rs`; constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives.
-A constant's place is in the rows and lowers, but no checked program names one before `&` lands with the places item.
-The default handler, R-121, removes the temporary `trap_without_report`, a P1a row, with the traps item. A pointer to a
-pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a, open with the item that needs it.
+`not supported yet: P1a` in its own file, each node and row a method there: functions and calls in `calls.rs` and
+`signatures.rs`; control flow in `control.rs`; integers, conversions and traps in `integers.rs` and `scalars.rs`;
+constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives. The default handler, R-121,
+removes the temporary `trap_without_report`, a P1a row, with the traps item.
+
+P1a's structs and places landed on 2026-12-23: literals of structs and unions with a type of their own or their place's,
+R-102, R-118; fields read and written through any place, R-028, R-113; `&`, `&mut`, `*pointer`, `**T` and the pointer
+read of R-283; `mut` held at each write, R-047; `meta.element`, R-247; and their lowering, natively up to the largest
+type. An operator without its operand is `N0015`, each joined `*` or `&` counts against the nesting limit, and a
+visibility word before a field is `N0003` with the fix that deletes it. The `check` fuzz target holds that a body the
+checker gave up on has a diagnostic, and `[bench.check_literal]` holds a literal's check linear in its fields. Indexed
+elements, P1b, defaults of fields, P3, and `limits.of`, P1b, report their phase.
 
 ## Next
 
@@ -115,7 +121,7 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
   `benches/compile_cold` with its fallback counts, the two `cargo build` times and the ORC, lld and IR per line
   measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
-  fixes of a visibility word before a field, R-028, a `;` after a block statement, R-027, and `0x1.8`, R-262. At P2,
+  fix of `0x1.8`, R-262. At P2,
   with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
