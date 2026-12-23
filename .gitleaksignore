@@ -1,0 +1,19 @@
+# the markers LibTomCrypt's PEM reader looks for, no key
+vendor/libtomcrypt/src/misc/pem/pem.c:private-key:22
+vendor/libtomcrypt/src/misc/pem/pem.c:private-key:50
+# LibTomCrypt's own test code, assignments of a cipher's number
+vendor/libtomcrypt/src/modes/xts/xts_test.c:generic-api-key:28
+vendor/libtomcrypt/src/modes/xts/xts_test.c:generic-api-key:57
+# a published test vector of the cipher, quoted in a comment
+vendor/libtomcrypt/src/stream/sosemanuk/sosemanuk_test.c:generic-api-key:51
+# names in SQLite's source: macros of its extension interface and an FTS5 constant
+vendor/sqlcipher/generated/sqlite3ext.h:generic-api-key:429
+vendor/sqlcipher/generated/sqlite3ext.h:generic-api-key:585
+vendor/sqlcipher/generated/sqlite3ext.h:generic-api-key:677
+vendor/sqlcipher/generated/sqlite3.c:generic-api-key:149321
+vendor/sqlcipher/generated/sqlite3.c:generic-api-key:149477
+vendor/sqlcipher/generated/sqlite3.c:generic-api-key:149569
+vendor/sqlcipher/generated/sqlite3.c:generic-api-key:267150
+# vector instructions on a variable named `data_key`
+vendor/sqlean/src/crypto/xxhash.impl.h:generic-api-key:4981
+vendor/sqlean/src/crypto/xxhash.impl.h:generic-api-key:5030

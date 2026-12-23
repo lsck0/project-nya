@@ -1,0 +1,137 @@
+# SQLite from SQLCipher's tree as `nya` ships it, R-403, R-404. With sqlean and sqlite_vec it makes libsqlite.a.
+name = "sqlcipher"
+archive = "sqlite"
+version = "4.20.0, over SQLite 3.54.1"
+upstream = "https://github.com/sqlcipher/sqlcipher.git"
+commit = "355d4db92d3404e71faa8088d071a71d767807f4"
+licence = "BSD-3-Clause AND blessing"
+# Nothing of upstream's directories is compiled as it stands: its build joins them into one file, checked in below.
+trees = {}
+
+# What upstream's own build generates, checked in: the amalgamation, by its own `jimsh` and `lemon`, in a checkout of the
+# commit. No option reaches it; those are the defines below.
+generated = """
+mkdir out && cd out && ../configure --disable-shared --with-tempstore=yes && make sqlite3.c
+cp sqlite3.c sqlite3.h sqlite3ext.h vendor/sqlcipher/generated/
+"""
+
+[[options]]
+name = "SQLITE_DQS"
+value = "0"
+reason = "A quoted name that names nothing is an error and never a text, which would compare a constant."
+
+[[options]]
+name = "SQLITE_TRUSTED_SCHEMA"
+value = "0"
+reason = "A view, trigger, default or index that came with a file runs only the functions marked harmless."
+
+[[options]]
+name = "SQLITE_DEFAULT_DEFENSIVE"
+value = "1"
+reason = "SQL writes neither the schema's table nor the shadow tables of a virtual one."
+
+[[options]]
+name = "SQLITE_THREADSAFE"
+value = "1"
+reason = "Upstream's default, stated since `std/db` interrupts a statement from another thread, which 0 forbids."
+
+[[options]]
+name = "SQLITE_HAS_CODEC"
+value = "defined"
+reason = "SQLCipher's encryption, with its two hooks SQLITE_EXTRA_INIT and SQLITE_EXTRA_SHUTDOWN, as its README requires."
+
+[[options]]
+name = "SQLCIPHER_CRYPTO_LIBTOMCRYPT"
+value = "defined"
+reason = "OpenSSL, upstream's default, is not shipped."
+
+[[options]]
+name = "SQLCIPHER_OMIT_DEFAULT_LOGGING"
+value = "defined"
+reason = "Its log would go to standard error past the program's own."
+
+[[options]]
+name = "SQLITE_TEMP_STORE"
+value = "2"
+reason = "Scratch data of an encrypted database stays in memory, in the clear on no disk."
+
+[[options]]
+name = "SQLITE_OMIT_LOAD_EXTENSION"
+value = "defined"
+reason = "No SQL loads a library. A program registers the extensions it links."
+
+[[options]]
+name = "SQLITE_OMIT_SHARED_CACHE"
+value = "defined"
+reason = "Upstream discourages it, and its locks are ones the busy handler is not asked about."
+
+[[options]]
+name = "SQLITE_ENABLE_FTS5"
+value = "defined"
+reason = "Full text search. One archive serves every program, and a missing module would show only at run time."
+
+[[options]]
+name = "SQLITE_ENABLE_RTREE"
+value = "defined"
+reason = "The R-tree, for the same reason."
+
+[[options]]
+name = "SQLITE_ENABLE_SESSION"
+value = "defined"
+reason = "Sessions, with SQLITE_ENABLE_PREUPDATE_HOOK, which they need."
+
+[[options]]
+name = "SQLITE_ENABLE_MATH_FUNCTIONS"
+value = "defined"
+reason = "The math functions of SQL."
+
+[[licences]]
+part = "SQLCipher"
+licence = "BSD-3-Clause"
+file = "LICENSE.txt"
+
+[[licences]]
+part = "SQLite"
+licence = "blessing"
+file = "SQLITE_LICENSE.md"
+
+[targets.x86_64-linux-glibc]
+triple = "x86_64-unknown-linux-gnu"
+archives = ["tomcrypt"]
+system = ["m", "pthread"]
+beside = ["libtomcrypt"]
+flags = []
+defines = [
+    "HAVE_FDATASYNC=1",
+    "HAVE_GMTIME_R=1",
+    "HAVE_ISNAN=1",
+    "HAVE_LOCALTIME_R=1",
+    "HAVE_MALLOC_H=1",
+    "HAVE_NANOSLEEP=1",
+    "HAVE_PREAD=1",
+    "HAVE_PWRITE=1",
+    "HAVE_STDINT_H=1",
+    "HAVE_USLEEP=1",
+    "NDEBUG",
+    "SQLCIPHER_CRYPTO_LIBTOMCRYPT",
+    "SQLCIPHER_OMIT_DEFAULT_LOGGING",
+    "SQLITE_DEFAULT_DEFENSIVE=1",
+    "SQLITE_DQS=0",
+    "SQLITE_ENABLE_FTS5",
+    "SQLITE_ENABLE_MATH_FUNCTIONS",
+    "SQLITE_ENABLE_PREUPDATE_HOOK",
+    "SQLITE_ENABLE_RTREE",
+    "SQLITE_ENABLE_SESSION",
+    "SQLITE_EXTRA_INIT=sqlcipher_extra_init",
+    "SQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown",
+    "SQLITE_HAS_CODEC",
+    "SQLITE_OMIT_LOAD_EXTENSION",
+    "SQLITE_OMIT_SHARED_CACHE",
+    "SQLITE_TEMP_STORE=2",
+    "SQLITE_THREADSAFE=1",
+    "SQLITE_TRUSTED_SCHEMA=0",
+]
+includes = ["generated", "../libtomcrypt/src/headers"]
+system_includes = ["include"]
+fallback_includes = []
+sources = ["generated/sqlite3.c"]

@@ -1,0 +1,5 @@
+Copyright (c) 2014 Ross Bayer, the string distances of src/fuzzy
+Copyright (c) 2021 Vincent Bernat, src/ipaddr
+Fränz Friederes, src/crypto/base85.c and src/crypto/url.c
+
+Each under the MIT License, whose text stands with sqlean's own notice.

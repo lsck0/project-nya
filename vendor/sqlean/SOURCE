@@ -1,0 +1,109 @@
+# sqlean's extensions of SQLite as `nya` ships them, R-403, R-404, in libsqlite.a.
+name = "sqlean"
+archive = "sqlite"
+version = "0.28.4-6-g71e7625"
+upstream = "https://github.com/nalgeon/sqlean.git"
+commit = "71e76250c7c5d2431283d687a04a1433a9f5efe3"
+licence = "MIT AND BSD-2-Clause AND BSD-3-Clause AND blessing"
+# Upstream's directory, whole and unchanged: git's tree hash at the commit, which the build compares.
+trees = { src = "6116aa1bcabc2756562295ae70204e8bf4f9093a" }
+
+[[options]]
+name = "regexp"
+value = "left out"
+reason = "It brings PCRE2, a library `nya` does not ship, and so goes `sqlite3-sqlean.c`, which registers it with the rest."
+
+[[options]]
+name = "SQLITE_CORE"
+value = "defined"
+reason = "The extensions are linked in and call SQLite directly, where a loaded one goes through a table."
+
+[[options]]
+name = "sha256_init and the others of its hashes and encodings"
+value = "sqlean_sha256_init"
+reason = "LibTomCrypt, which this archive links, has functions of the same names."
+
+[[licences]]
+part = "sqlean"
+licence = "MIT"
+file = "LICENSE"
+
+[[licences]]
+part = "its parts by other authors"
+licence = "MIT"
+file = "notices.txt"
+
+[[licences]]
+part = "the time functions, after Go's"
+licence = "BSD-3-Clause"
+file = "go.txt"
+
+[[licences]]
+part = "sha2"
+licence = "BSD-3-Clause"
+file = "src/crypto/sha2.c"
+lines = [4, 32]
+
+[[licences]]
+part = "xxHash"
+licence = "BSD-2-Clause"
+file = "src/crypto/xxhash.impl.h"
+lines = [2, 29]
+
+[[licences]]
+part = "STC's UTF-8"
+licence = "MIT"
+file = "src/text/utf8/utf8.c"
+lines = [1, 22]
+
+[targets.x86_64-linux-glibc]
+triple = "x86_64-unknown-linux-gnu"
+archives = []
+system = ["m"]
+beside = ["sqlcipher"]
+flags = []
+defines = [
+    "NDEBUG",
+    "SQLEAN_VERSION=\"0.28.4-6-g71e7625\"",
+    "SQLITE_CORE",
+    "base32_decode=sqlean_base32_decode",
+    "base32_encode=sqlean_base32_encode",
+    "base64_decode=sqlean_base64_decode",
+    "base64_encode=sqlean_base64_encode",
+    "blake3_init=sqlean_blake3_init",
+    "md5_init=sqlean_md5_init",
+    "sha1_init=sqlean_sha1_init",
+    "sha224_init=sqlean_sha224_init",
+    "sha256_init=sqlean_sha256_init",
+    "sha384_init=sqlean_sha384_init",
+    "sha512_init=sqlean_sha512_init",
+]
+includes = ["src", "../sqlcipher/generated"]
+system_includes = ["include"]
+fallback_includes = []
+sources = [
+    "src/sqlite3-crypto.c",
+    "src/sqlite3-define.c",
+    "src/sqlite3-fileio.c",
+    "src/sqlite3-fuzzy.c",
+    "src/sqlite3-ipaddr.c",
+    "src/sqlite3-math.c",
+    "src/sqlite3-stats.c",
+    "src/sqlite3-text.c",
+    "src/sqlite3-time.c",
+    "src/sqlite3-unicode.c",
+    "src/sqlite3-uuid.c",
+    "src/sqlite3-vsv.c",
+    "src/crypto/**/*.c",
+    "src/define/**/*.c",
+    "src/fileio/**/*.c",
+    "src/fuzzy/**/*.c",
+    "src/ipaddr/**/*.c",
+    "src/math/**/*.c",
+    "src/stats/**/*.c",
+    "src/text/**/*.c",
+    "src/time/**/*.c",
+    "src/unicode/**/*.c",
+    "src/uuid/**/*.c",
+    "src/vsv/**/*.c",
+]

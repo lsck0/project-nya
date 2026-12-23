@@ -1,0 +1,58 @@
+# sqlite-vec as `nya` ships it, R-403, R-404, in libsqlite.a. An alpha: upstream is before its 1.0.
+name = "sqlite_vec"
+archive = "sqlite"
+version = "0.1.10-alpha.4"
+upstream = "https://github.com/asg017/sqlite-vec.git"
+commit = "04d28bd21773981e2d266bbf6aa4efbd011eb4f6"
+licence = "Apache-2.0 OR MIT"
+
+# What upstream's own build generates, checked in: `make sqlite-vec.h`, with VERSION's commit date for its file's date.
+generated = "envsubst < sqlite-vec.h.tmpl > sqlite-vec.h"
+
+[[patches]]
+file = "patches/innocuous_tables.patch"
+reason = """`vec0` and `vec_each` mark themselves harmless as FTS5 and the R-tree do, or SQLITE_TRUSTED_SCHEMA=0 refuses a \
+trigger or view that uses them. `vec_each` computes from its argument alone, and `vec0` writes its own shadow tables and \
+nothing else. The functions carry the mark upstream already, and none reads a file or has a side effect."""
+
+[[options]]
+name = "SQLITE_VEC_ENABLE_AVX"
+value = "off"
+reason = "The baseline of `x86_64` has no AVX, R-404. nyangine turns it on."
+
+[[options]]
+name = "SQLITE_CORE"
+value = "defined"
+reason = "Linked in, it calls SQLite directly."
+
+[[options]]
+name = "SQLITE_VEC_STATIC"
+value = "defined"
+reason = "No function of it is exported from a library."
+
+[[licences]]
+part = "sqlite-vec"
+licence = "Apache-2.0 OR MIT"
+taken = "MIT"
+file = "LICENSE-MIT"
+
+# Upstream's sources, which stand at its root: git's hash of each at the commit, which the build compares.
+[trees]
+"sqlite-vec.c" = "7af3b6a71d207946bce346dda7c6adb3892580ba"
+"sqlite-vec-diskann.c" = "5bd298bc12752d4b18909afd2c5daf6f0100851e"
+"sqlite-vec-ivf.c" = "5bc8edbcd6c48f8e57211aadfb4ca46c733575a9"
+"sqlite-vec-ivf-kmeans.c" = "0faa80399475e6d81b4b1435120c9ab029c9aab3"
+"sqlite-vec-rescore.c" = "6a472144714ece7faddcfb0ba798da5329a728e7"
+
+[targets.x86_64-linux-glibc]
+triple = "x86_64-unknown-linux-gnu"
+archives = []
+system = ["m"]
+beside = ["sqlcipher"]
+flags = []
+defines = ["NDEBUG", "SQLITE_CORE", "SQLITE_VEC_STATIC"]
+includes = [".", "generated", "../sqlcipher/generated"]
+system_includes = ["include"]
+fallback_includes = []
+# The others are included by it.
+sources = ["sqlite-vec.c"]

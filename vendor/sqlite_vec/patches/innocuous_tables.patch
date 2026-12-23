@@ -1,0 +1,18 @@
+--- a/sqlite-vec.c
++++ b/sqlite-vec.c
+@@ -3227,6 +3227,7 @@
+   vec_each_vtab *pNew;
+   int rc;
+ 
++  sqlite3_vtab_config(db, SQLITE_VTAB_INNOCUOUS);
+   rc = sqlite3_declare_vtab(db, "CREATE TABLE x(value, vector hidden)");
+ #define VEC_EACH_COLUMN_VALUE 0
+ #define VEC_EACH_COLUMN_VECTOR 1
+@@ -5333,6 +5334,7 @@
+   if (!zSql) {
+     goto error;
+   }
++  sqlite3_vtab_config(db, SQLITE_VTAB_INNOCUOUS);
+   rc = sqlite3_declare_vtab(db, zSql);
+   sqlite3_free((void *)zSql);
+   if (rc != SQLITE_OK) {

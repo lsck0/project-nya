@@ -1,0 +1,44 @@
+# LibTomCrypt as `nya` ships it, R-403, R-404: SQLCipher's ciphers and hashes and `std/crypto`'s RSA and ECDSA. The
+# develop branch, since 1.18.2 of 2018, the last release, lacks the AES-NI and SHA-NI paths, chosen at run time.
+name = "tomcrypt"
+version = "1.18.2-1245-g6c6d5104"
+upstream = "https://github.com/libtom/libtomcrypt.git"
+commit = "6c6d5104de66f3ca0dfd7b68540ef86869982b07"
+licence = "Unlicense"
+# Upstream's directory, whole and unchanged: git's tree hash at the commit, which the build compares.
+trees = { src = "4d8b3d296bc6662c854bfca84f64602e5fbb3751" }
+
+[[options]]
+name = "LTM_DESC"
+value = "defined"
+reason = "LibTomMath computes the big numbers of RSA, DSA and ECC. Upstream's default has none, so it verifies nothing."
+
+[[licences]]
+part = "LibTomCrypt"
+licence = "Unlicense"
+file = "LICENSE"
+
+[[licences]]
+part = "BLAKE2"
+licence = "CC0-1.0 OR OpenSSL OR Apache-2.0"
+taken = "CC0-1.0"
+file = "src/hashes/blake2b.c"
+lines = [4, 18]
+
+[[licences]]
+part = "Rabbit, in the public domain since 2008"
+licence = "Unlicense"
+file = "src/stream/rabbit/rabbit.c"
+lines = [28, 54]
+
+[targets.x86_64-linux-glibc]
+triple = "x86_64-unknown-linux-gnu"
+archives = ["tommath"]
+system = []
+beside = ["libtommath"]
+flags = []
+defines = ["LTC_SOURCE", "LTM_DESC"]
+includes = ["src/headers", "../libtommath/src"]
+system_includes = ["include"]
+fallback_includes = []
+sources = ["src/**/*.c"]
