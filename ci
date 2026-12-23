@@ -17,6 +17,11 @@ const PROJECT_SPEC_PATH = "docs/PROJECT_SPEC.md"
 const NYA_SIM_PATH = "crates/cli/src/bin/nya-sim.rs"
 # A short-format compiler message, `<file>:<line>:<column>: error[E0277]: <message>`, its code optional.
 const CLIPPY_FINDING = '^(?<location>[^\s:]+:\d+:\d+): (?:error|warning)(?:\[\w+\])?: (?<message>.*)$'
+# How long the listed tests of one target run together, past which the batch is killed and each test without a verdict
+# runs alone, and how long a test runs alone, past which it has failed: a hanging test hides no other.
+const TOGETHER_LIMIT = "20m"
+const ALONE_LIMIT = "2h"
+const TEST_VERDICT = '^test (?<name>\S+)(?: - should panic)? \.\.\. (?<verdict>ok|FAILED)$'
 const MARKER_ROOTS = [crates tests xtask std]
 const MARKER_PATTERN = '\b(TODO|FIXME|XXX|HACK)\b|\btemporary\([^)]*\)|#\[ignore'
 # The name of the file that holds where work stands is no marker.
@@ -154,8 +159,59 @@ def step_nvim [] {
     }
 }
 
+# A target's listed tests run together in one process: whether it ended well, exit 0, and the verdict, `ok` or
+# `FAILED`, of each test with one exact result line. A test without one is missing or ignored, it ended or hung the
+# process, another did before it finished, or another process printed its line too.
+def batch_run [flags: list, target: string, names: list] {
+    let run = command_run timeout --kill-after 10s $TOGETHER_LIMIT cargo test ...$flags --test $target -- --exact ...$names
+    # Every result line comes before `failures:`, under which libtest repeats what the failed tests printed.
+    let results = $run.stdout | lines | take until {|line| $line == "failures:" }
+    let verdicts = $results | parse --regex $TEST_VERDICT | where {|line| $line.name in $names }
+        | group-by name --to-table | where {|group| ($group.items | length) == 1 }
+        | each {|group| {name: $group.name, verdict: $group.items.0.verdict} }
+    {ended: ($run.exit_code == 0), verdicts: $verdicts}
+}
+
+# The verdicts by name that running a target's listed tests together settles. `ok` counts only from a process that
+# exited 0, as it does for a test alone, so the tests that passed beside a failure run together once more without it.
+def tests_together [flags: list, target: string, names: list] {
+    let first = batch_run $flags $target $names
+    let passed = $first.verdicts | where verdict == ok
+    let failed = $first.verdicts | where verdict == FAILED
+    let confirmed = if $first.ended or ($passed | is-empty) { $passed } else {
+        let second = batch_run $flags $target ($passed | get name)
+        if $second.ended { $second.verdicts } else { [] }
+    }
+    $failed | append $confirmed | reduce --fold {} {|line, found| $found | insert $line.name $line.verdict }
+}
+
+# Whether a listed test passed, failed or is `missing`, exiting 0 without having run, from its run alone.
+def test_alone [flags: list, test: record] {
+    let run = command_run timeout --kill-after 10s $ALONE_LIMIT cargo test ...$flags --test $test.target -- --exact $test.name
+    if $run.exit_code != 0 { "FAILED" } else if ($run.stdout | str contains "1 passed") { "ok" } else { "missing" }
+}
+
+# Each listed test with its verdict, target by target, so one that does not build fails its own tests only. Each
+# runs alone in a target `[package.metadata.ci] alone` names, where the wall-time clauses run, `step_reference`, since a
+# clause measured beside other tests is wrong, and in a phase gate's run, since a test may pass on what another left in
+# the process.
+def tests_judge [flags: list, listed: list] {
+    let targets_alone = open Cargo.toml | get --optional package.metadata.ci.alone | default []
+    let all_alone = $env.NYA_REFERENCE? == "1" or $env.NYA_GATE? == "1"
+    $listed | group-by target --to-table | each {|group|
+        let build = command_run cargo test ...$flags --test $group.target --no-run
+        if $build.exit_code != 0 { return ($group.items | insert verdict FAILED) }
+        let alone = $all_alone or $group.target in $targets_alone
+        let together = if $alone { {} } else { tests_together $flags $group.target ($group.items | get name) }
+        $group.items | each {|test|
+            let verdict = $together | get --optional ([$test.name] | into cell-path)
+            $test | insert verdict (if $verdict == null { test_alone $flags $test } else { $verdict })
+        }
+    } | flatten
+}
+
 # Runs the targets, with the workspace's unit tests when `units` is set, passing `--exact --skip` for every listed
-# test, then each listed test of them alone; returns the failure count and the listed tests that failed.
+# test, then the listed tests of each target together; returns the failure count and the listed tests that failed.
 # A test in `skipped` stays out of the bulk run without a run of its own: the shuttle step's build of a target holds
 # listed tests the fast and full runs already judge.
 def tests_run [step: string, current: string, flags: list, units: bool, targets: list, tests: list, --skipped: list = []] {
@@ -177,12 +233,10 @@ def tests_run [step: string, current: string, flags: list, units: bool, targets:
             }
         }
     }
-    for test in $listed {
-        let result = command_run cargo test ...$flags --test $test.target -- --exact $test.name
-        if $result.exit_code == 0 {
-            if not ($result.stdout | str contains "1 passed") {
-                $failures += (fail $step $test.test "is listed but does not exist")
-            }
+    for test in (tests_judge $flags $listed) {
+        if $test.verdict == ok { continue }
+        if $test.verdict == missing {
+            $failures += (fail $step $test.test "is listed but does not exist")
             continue
         }
         $failing = ($failing | append $test.test)

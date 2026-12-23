@@ -1130,28 +1130,30 @@ other argument, prints `usage: ./ci fast | ./ci full` and exits 2. `./ci fast` r
 `cargo clippy --workspace --all-targets -- -D warnings`; `cargo build --package cli --bin nya`, its path exported as
 `NYA_BIN`; `cargo test` over every crate's unit tests and every fast test target with the fixed seed budget, the
 unlisted tests of every file among them, passing `--exact --skip <name>` for every test `tests/requirements.toml` lists;
-then each listed test of a fast target alone, `cargo test --test <file> -- --exact <name>`, its exit status classed by
-the first honesty rule; the line budgets through `cargo xtask lines`; the honesty checks below, frozen gate hashes and
-the `harness::not_supported` calls a search finds under `crates/` and in the files of the listed gate tests, where a
-stub stands, a test of the mechanism itself living in neither; the temporary markers below; the tool versions of
-`[tools]` on `PATH`; the structure checks of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a,
-salsa's macros only in `crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the
-`nya` binary under its size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over
-`editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics
-the plugin receives with `nya check -format json`'s for each file, R-402; traceability and the tier check through `cargo
-xtask trace`; red on the parent through `cargo xtask parent`; and the days left. `./ci full` runs the same steps and,
-before traceability, `cargo build --release --package cli --bin nya`, `NYA_BIN` then `target/release/nya`; the reference
-machine, the host's CPU compared with `[reference_machine]` and no other session's `fence` job running, exporting
-`NYA_REFERENCE=1` when both hold and printing `ci: skip reference` otherwise, since the wall-time clauses hold only on
-the idle reference machine; `cargo test --release` over the full tier's targets, then each listed test of them alone in
-release; `nya-sim` built in release with the `simulation` feature, which runs through the simulation tier's tests that
-spawn it, each a replayable seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one
-core each, 30 s of wall in all, an hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against
-`benches/budgets.toml`; and `cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off
-the reference machine the same steps run and the wall-time clauses skip, so `./ci full` passes on any host. A step whose
-files do not exist yet prints `ci: skip <step>`. Every failure is one line, `ci: FAIL <step> <path or test> <message>`,
-and the last lines print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code
-is 0 only on `PASS`. A hosted runner may later run the same script; it adds no step of its own.
+then the listed tests of each fast target together, `cargo test --test <file> -- --exact <name>...`, each result line
+classed by the first honesty rule, a listed test without one, each of a target that `[package.metadata.ci] alone` names,
+and every one where the wall-time clauses run or at a gate, run alone and classed by its exit status; the line budgets
+through `cargo xtask lines`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a
+search finds under `crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism
+itself living in neither; the temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks of
+`cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros only in
+`crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the `nya` binary under its
+size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over `editors/nvim/` from P0,
+R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics the plugin receives with
+`nya check -format json`'s for each file, R-402; traceability and the tier check through `cargo xtask trace`; red on the
+parent through `cargo xtask parent`; and the days left. `./ci full` runs the same steps and, before traceability, `cargo
+build --release --package cli --bin nya`, `NYA_BIN` then `target/release/nya`; the reference machine, the host's CPU
+compared with `[reference_machine]` and no other session's `fence` job running, exporting `NYA_REFERENCE=1` when both
+hold and printing `ci: skip reference` otherwise, since the wall-time clauses hold only on the idle reference machine;
+`cargo test --release` over the full tier's targets, then their listed tests the same way in release; `nya-sim` built in
+release with the `simulation` feature, which runs through the simulation tier's tests that spawn it, each a replayable
+seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one core each, 30 s of wall in all, an
+hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; and `cargo-mutants`
+from P2, so traceability and red on the parent see every tier's results. Off the reference machine the same steps run
+and the wall-time clauses skip, so `./ci full` passes on any host. A step whose files do not exist yet prints `ci: skip
+<step>`. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, and the last lines print the timebox's
+days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. A hosted runner
+may later run the same script; it adds no step of its own.
 
 A gate's run is the `./ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current phase,
 which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or argument is
@@ -1164,15 +1166,16 @@ A test target's tier is read, never judged: the `[[test]]` targets of the root `
 full` names are the full tier, which only `./ci full` runs, in release: the simulation tier, `tests/simulation/` and
 `tests/determinism.rs`, the fuzz tier, `tests/fuzz/`, and every target holding a test that spawns `NYA_BIN` or
 `nya-sim`, `tests/golden.rs` among them, whose run cases spawn `NYA_BIN`, and `tests/cli/`, whose executable tests do.
-Every other target and every crate's unit tests are the fast tier, unit, property and golden tests, which both modes
-run on the development build. The tier check, part of `cargo xtask trace`, fails a name in that list that
-is no target, and a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target is fast; a new target is fast unless
-its change adds it to the list. A listed test that exists only under `--cfg shuttle` is named in `[package.metadata.ci]
-shuttle`: both tiers leave it out, and `./ci full` builds its target in release with `RUSTFLAGS="--cfg shuttle"` into
-`target/shuttle/` and runs it there. `./ci` passes its mode to every test as `NYA_CI`, `fast` or `full`, a test run without
-it, as the weeks' commands run, reading `fast`: a seeded test runs its fixed seed budget and a fuzz test its fixed
-input budget in either mode, in a gate's run a hundred times the seeds and ten times the inputs, and a wall-time clause
-runs only under `full` with `NYA_REFERENCE=1`, printing `ci: skip <test> wall time` otherwise.
+Every other target and every crate's unit tests are the fast tier, unit, property and golden tests, which both modes run
+on the development build. The tier check, part of `cargo xtask trace`, fails a name in that list that is no target, and
+a file under `tests/` naming `NYA_BIN` or `nya-sim` whose target is fast; a new target is fast unless its change adds it
+to the list. `[package.metadata.ci] alone` names the targets whose listed tests run one at a time, never together. A
+listed test that exists only under `--cfg shuttle` is named in `[package.metadata.ci] shuttle`: both tiers leave it out,
+and `./ci full` builds its target in release with `RUSTFLAGS="--cfg shuttle"` into `target/shuttle/` and runs it there.
+`./ci` passes its mode to every test as `NYA_CI`, `fast` or `full`, a test run without it, as the weeks' commands run,
+reading `fast`: a seeded test runs its fixed seed budget and a fuzz test its fixed input budget in either mode, in a
+gate's run a hundred times the seeds and ten times the inputs, and a wall-time clause runs only under `full` with
+`NYA_REFERENCE=1`, printing `ci: skip <test> wall time` otherwise.
 
 Red on the parent, `cargo xtask parent`, runs in a worktree at `target/parent`, built with the trunk's
 `CARGO_TARGET_DIR` so dependencies are not rebuilt. The parent is `HEAD` while the working tree holds the change and
@@ -1335,11 +1338,11 @@ Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each ch
   the public API of `crates/harness` and `crates/fuzz`, the mutator and the job graph and trace sequences of P0's
   harness clauses among it, `cargo xtask`, the R-378 checklist of `tests/checklist.rs` and the API of a later phase's
   crate. `./ci full` runs every test `tests/requirements.toml` lists, `./ci fast` those of the fast tier, and `./ci`
-  reads each listed test's result from its own run; a failing one tagged with the current phase of `TODO.md` or a later
-  one prints `ci: open <test>` and does not fail the run, and one tagged with a passed phase fails it. A test tagged
-  with the current phase that passes on the parent commit and fails on the change fails the run, checked in the parent
-  worktree the red-on-parent check builds. A phase writes all its gate tests in that commit, P0's hello at 1, 2 and the
-  host's thread count of week 4 among them.
+  reads each listed test's result from its own result line, a pass counting only from a test process that exited 0; a
+  failing one tagged with the current phase of `TODO.md` or a later one prints `ci: open <test>` and does not fail the
+  run, and one tagged with a passed phase fails it. A test tagged with the current phase that passes on the parent
+  commit and fails on the change fails the run, checked in the parent worktree the red-on-parent check builds. A phase
+  writes all its gate tests in that commit, P0's hello at 1, 2 and the host's thread count of week 4 among them.
 - A change adding a test for a fix or feature runs that test against the parent commit; one that passes there is
   vacuous, and fails the run when the change also touches sources outside `tests/`, a fix or feature whose test never
   failed, while a change of tests alone, a test tier or a characterization test over code that already works, has it
@@ -5579,3 +5582,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   `check` row, whose trace names the lowering's probes, log and counter and the check's counts. Rejected: folding
   every chain from the left (`a == b == c` checked over `b8`), and an `OverloadAmbiguous` error for a call the spec
   accepts.
+
+- 2026-12-23, the listed tests of a target run together, decided by the agent under the principles of Development, a
+  gate short enough to run before every commit: `./ci` started cargo once per listed test, more than 1 100 starts a run.
+  It now builds each target, runs its listed tests in one process and reads each result line. A pass counts only from a
+  process that exited 0, so the tests that passed beside a failure run together once more without it, and each alone
+  when that run fails too. A test without exactly one result line, missing, ignored, or lost to a test that aborted,
+  exited or hung its process, runs alone as before. The tests of the targets `[package.metadata.ci] alone` names run
+  alone, held by `cargo xtask trace` to be targets: the checklist's run `cargo xtask bench`, and two at once remove and
+  read the same gungraun summaries, and determinism's each build a 1M-line corpus, more than `fence`'s memory holds at
+  once. Every test runs alone where the wall-time clauses run, since a clause measured beside other tests is wrong, and
+  in a phase gate's run, since a test may pass on state another left in the process: the one weakening, which a run
+  outside a gate accepts. The batch is killed after 20 minutes and a lone test after 2 hours, which fails it, so a hang
+  hides no other test. A target that does not build fails its own listed tests only. The first honesty rule read each
+  result from the test's own run and now reads its result line. Rejected: one run over every target (a compile error
+  would name none), and running a failed test again alone (it would hide a test that fails beside others).

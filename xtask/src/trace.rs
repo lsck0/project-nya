@@ -127,14 +127,12 @@ impl TestTarget {
 }
 
 pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Failures> {
-    let full: Vec<&str> = manifest
-        .get("package")
-        .and_then(|package| package.get("metadata"))
-        .and_then(|metadata| metadata.get("ci"))
-        .and_then(|ci| ci.get("full"))
-        .and_then(toml::Value::as_array)
-        .map(|names| names.iter().filter_map(toml::Value::as_str).collect())
-        .unwrap_or_default();
+    let named = |key: &str| -> Vec<&str> {
+        let ci = manifest.get("package").and_then(|package| package.get("metadata")?.get("ci"));
+        let names = ci.and_then(|ci| ci.get(key)?.as_array()).map(Vec::as_slice).unwrap_or_default();
+        names.iter().filter_map(toml::Value::as_str).collect()
+    };
+    let full = named("full");
     let mut failures = Failures::default();
     let mut targets = Vec::new();
     for entry in manifest.get("test").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default() {
@@ -146,9 +144,9 @@ pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Fai
         };
         targets.push(TestTarget { name: name.to_owned(), path: path.to_owned(), full: full.contains(&name) });
     }
-    for name in &full {
-        if !targets.iter().any(|target| target.name == *name) {
-            failures.push("trace", MANIFEST_PATH, format!("[package.metadata.ci] full names {name}, no test target"));
+    for (key, names) in [("full", &full), ("alone", &named("alone"))] {
+        for name in names.iter().filter(|name| !targets.iter().any(|target| target.name == **name)) {
+            failures.push("trace", MANIFEST_PATH, format!("[package.metadata.ci] {key} names {name}, no test target"));
         }
     }
     failures.into_result()?;
@@ -620,11 +618,15 @@ mod tests {
             targets.iter().filter(|target| target.full).map(|target| target.name.as_str()).collect::<Vec<_>>(),
             ["simulation"]
         );
-        let manifest: toml::Table = "[package.metadata.ci]\nfull = [\"absent\"]\n".parse().expect("parses");
+        let manifest: toml::Table =
+            "[package.metadata.ci]\nfull = [\"absent\"]\nalone = [\"gone\"]\n".parse().expect("parses");
         let failures = test_targets_parse(&manifest).expect_err("a full name that is no target fails");
         assert_eq!(
             failures.lines,
-            ["ci: FAIL trace Cargo.toml [package.metadata.ci] full names absent, no test target"]
+            [
+                "ci: FAIL trace Cargo.toml [package.metadata.ci] full names absent, no test target",
+                "ci: FAIL trace Cargo.toml [package.metadata.ci] alone names gone, no test target",
+            ]
         );
     }
 

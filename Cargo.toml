@@ -71,6 +71,10 @@ path = "tests/backend/main.rs"
 full = ["cli", "determinism", "editors", "fuzz", "golden", "lsp", "simulation"]
 # The listed tests that exist only under `--cfg shuttle`, which `./ci full`'s shuttle step alone builds and runs.
 shuttle = ["tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed"]
+# The targets whose listed tests `./ci` runs one at a time, never together: the checklist's run `cargo xtask bench`, and
+# two at once remove and read the same gungraun summaries under `target/`; determinism's each build a 1M-line corpus,
+# more than `fence`'s memory holds at once.
+alone = ["checklist", "determinism"]
 
 [[test]]
 name = "c_abi"
