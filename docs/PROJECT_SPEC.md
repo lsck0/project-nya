@@ -6556,3 +6556,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   `s31_writable_texture_load_of_another_format_error`. Rejected: other names (the engine's shaders use these three
   already), and by the agent any value for a `load` outside the texture (the GPU run would differ from the CPU run in
   silence).
+- 2026-12-23, the vertex's and the instance's number in a shader, decided by the designer: a vertex entry asks for them
+  with `@gpu.vertex_index` and `@gpu.instance_index` on `u32` parameters. R-090, R-092, R-093, COMPILER_SPEC, The SPIR-V
+  backend; P10 as before. Reverses R-092's list of marks without them, under which one triangle needed a vertex buffer
+  and its upload. Taken with it by the agent, under R-073's one job per mark and R-095: the errors at the mark, and the
+  draw's first vertex and instance as SDL states them, since hiding the difference on Direct3D 12 would take a uniform
+  the program never declared. No golden case changes; new, for the backend's change:
+  `s31_vertex_index_draws_without_a_buffer`, `s31_vertex_index_in_fragment_entry_error` and
+  `s31_instance_index_of_another_type_error`. Rejected: a vertex buffer that holds its own numbers (an upload per
+  program for what the GPU already knows).

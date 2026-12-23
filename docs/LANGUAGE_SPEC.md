@@ -6643,7 +6643,14 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       lower to a flag variable and a chain of conditional breaks. No general structurizer is written. A compute entry
       states its workgroup size with `@gpu.workgroup(n)` on the line beside `@shader(.compute)`, `@gpu.workgroup(64)`,
       and takes the global invocation id through a `u32x3` parameter marked `@gpu.invocation`, which its CPU run takes
-      as an argument, R-095; the builtins are exactly SPIR-V's, and every mark keeps one job, R-073.
+      as an argument, R-095. A vertex entry takes the number of the vertex it runs for through a `u32` parameter marked
+      `@gpu.vertex_index` and that of the instance through one marked `@gpu.instance_index`, `fn(@gpu.vertex_index
+      vertex: u32) -> VertexOut`, so three vertices need no buffer; its CPU run takes both as arguments. An indexed draw
+      gives the index read from the index buffer. Either mark on a parameter of another stage, on another type than
+      `u32`, or a second time in one entry is an error at the mark. Vulkan counts both from the draw's first vertex and
+      instance and Direct3D 12 from 0, a difference `SDL_gpu.h` warns of at its draw calls, so a program that reads them
+      and runs on both passes 0 for `first_vertex`, `vertex_offset` and `first_instance`. The builtins are exactly
+      SPIR-V's, and every mark keeps one job, R-073.
 - [ ] **R-091** Code reached from a shader entry uses no recursion, no registry callback, no `@c_import`, no pointer
       except to a bound resource, and no allocation. A violation is an error at the entry naming the call path. A step
       that breaks several of these rules at once, as an allocation that reads `context.temporary` or passes a pointer to
@@ -6674,47 +6681,47 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       backend.
 - [ ] **R-092** `std/gpu` is the one library whose marks the compiler owns, since the SPIR-V backend reads them:
       `@gpu.position`, `@gpu.uniform(n)`, `@gpu.storage(n)`, `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.target(n)`,
-      `@gpu.workgroup(n)`, `@gpu.invocation` and `@gpu.layout`, listed with the compiler's marks of R-073. They resolve
-      as names do, so they keep their meaning through any import of `std/gpu`, `const graphics := scope "std/gpu";` and
-      `@graphics.layout(.std140)`. Buffer layout is the mark `@gpu.layout(.std140)` or `.std430`, one of the `@gpu`
-      marks: a struct marked with it has that layout on the CPU too, each field's offset and the size and alignment
-      computed by the rules through `meta.struct_make`, R-252, a scalar after an `f32x3` packed into its tail as the GPU
-      packs it, unlike the CPU layout of R-045, so host code and shader share one declaration. A field's offset reads as
-      `meta.type_info(T).fields[i].offset`, a `u64` in bytes, beside its `name` and `type`, R-225. A struct-typed field
-      of a struct marked `@gpu.layout(x)` must itself be marked `@gpu.layout(x)`, an error at the field otherwise, so no
-      type has two layouts. In a compute entry a `@gpu.storage(n)` of `Slice(*T)` is read-only and one of `Slice(*mut
-      T)` read-write; in a vertex or fragment entry the second is an error at the parameter, R-406. The `n` of
-      `@gpu.uniform`, `@gpu.storage`, `@gpu.sampler` and `@gpu.texture` is the slot SDL's bind calls take, counted from
-      0 per stage and kind, read-only and read-write resources of compute counting apart, and a gap or a repeat is an
-      error at the parameter, so `@gpu.uniform(0)` and `@gpu.storage(0)` stand in one entry. `@gpu.sampler(n) albedo:
-      gpu.Texture2D(f32x4)` is a sampled texture with its sampler, as SDL binds the pair, and `@gpu.texture(n)` a
-      storage texture, read-only or, as `*mut gpu.Texture2D(f32x4)` in a compute entry, writable. A writable texture
-      states its texel format in the mark, `@gpu.texture(0, .rgba16_float) image: *mut gpu.Texture2D(f32x4)`, since
-      SPIR-V must declare it and SDL enables no access without one; leaving it out is an error at the mark naming the
-      formats. They are the ones SDL guarantees for storage or for simultaneous reads and writes and SPIR-V's `Shader`
-      capability declares, R-094, each named after its `SDL_GPUTextureFormat`, `.rgba16_float` for `R16G16B16A16_FLOAT`:
-      `.rgba8_unorm`, `.rgba8_snorm`, `.rgba8_uint`, `.rgba8_int`, `.rgba16_float`, `.rgba16_uint`, `.rgba16_int`,
-      `.rgba32_float`, `.r32_float`, `.r32_uint` and `.r32_int`. The texel type has a lane per channel, of `u32` for
-      `uint`, `s32` for `int` and `f32` for the rest, so `.r32_float` goes with `gpu.Texture2D(f32)`; another type is an
-      error at the mark. Every one but `.r32_uint` and `.r32_int` can be written alone, the texture created with SDL's
-      `COMPUTE_STORAGE_WRITE` usage. One entry may both read and write only `.r32_float`, `.r32_uint` and `.r32_int`,
-      the texture created with `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`, which the two integer ones always need;
-      reading a writable texture of another format is an error at the read, naming the three. A read-only texture is
-      bound as a sampled image and needs no format, so one stated there is an error at the mark. A texture is read by
-      three functions attached to it, `T` being its texel type. `texture.sample(at: f32x2) -> T` reads through the
-      sampler at `at`, 0 to 1 across from the left and down from the top, at the level the GPU picks from how `at`
-      changes between neighbouring pixels, so only code a fragment entry reaches may call it. `texture.sample_level(at:
-      f32x2, level: f32) -> T` does so at the level the call states, 0 being the largest, in every stage.
-      `texture.load(at: u32x2, level: u32 = 0) -> T` reads the one texel in column `at.x` and row `at.y`, with no
-      sampler and no filter, in every stage. The first two take a `@gpu.sampler(n)` texture whose lanes are `f32`;
-      `load` takes that, a `@gpu.texture(n)` one of any texel type, and a writable one of the three formats above, whose
-      one level leaves `level` out. A `sample` that a vertex or compute entry reaches is an error at the entry's
-      declared name with the call path, as R-091's violations are, its help naming `sample_level`. `sample` or
-      `sample_level` on a texture bound without a sampler is an error at the call, the parameter's mark a secondary
-      span; on a texel of `u32` or `s32` it fails their `requires` at the call, R-143; and a `level` stated for a
-      writable texture is an error at that argument. A `load` past the texture's last column, row or level traps with
-      kind `bounds`, R-091. In a branch that neighbouring pixels may take differently the level `sample` picks is
-      undefined, and a browser refuses the shader, so `sample_level` is the form there.
+      `@gpu.workgroup(n)`, `@gpu.invocation`, `@gpu.vertex_index`, `@gpu.instance_index` and `@gpu.layout`, listed with
+      the compiler's marks of R-073. They resolve as names do, so they keep their meaning through any import of
+      `std/gpu`, `const graphics := scope "std/gpu";` and `@graphics.layout(.std140)`. Buffer layout is the mark
+      `@gpu.layout(.std140)` or `.std430`, one of the `@gpu` marks: a struct marked with it has that layout on the CPU
+      too, each field's offset and the size and alignment computed by the rules through `meta.struct_make`, R-252, a
+      scalar after an `f32x3` packed into its tail as the GPU packs it, unlike the CPU layout of R-045, so host code and
+      shader share one declaration. A field's offset reads as `meta.type_info(T).fields[i].offset`, a `u64` in bytes,
+      beside its `name` and `type`, R-225. A struct-typed field of a struct marked `@gpu.layout(x)` must itself be
+      marked `@gpu.layout(x)`, an error at the field otherwise, so no type has two layouts. In a compute entry a
+      `@gpu.storage(n)` of `Slice(*T)` is read-only and one of `Slice(*mut T)` read-write; in a vertex or fragment entry
+      the second is an error at the parameter, R-406. The `n` of `@gpu.uniform`, `@gpu.storage`, `@gpu.sampler` and
+      `@gpu.texture` is the slot SDL's bind calls take, counted from 0 per stage and kind, read-only and read-write
+      resources of compute counting apart, and a gap or a repeat is an error at the parameter, so `@gpu.uniform(0)` and
+      `@gpu.storage(0)` stand in one entry. `@gpu.sampler(n) albedo: gpu.Texture2D(f32x4)` is a sampled texture with its
+      sampler, as SDL binds the pair, and `@gpu.texture(n)` a storage texture, read-only or, as `*mut
+      gpu.Texture2D(f32x4)` in a compute entry, writable. A writable texture states its texel format in the mark,
+      `@gpu.texture(0, .rgba16_float) image: *mut gpu.Texture2D(f32x4)`, since SPIR-V must declare it and SDL enables no
+      access without one; leaving it out is an error at the mark naming the formats. They are the ones SDL guarantees
+      for storage or for simultaneous reads and writes and SPIR-V's `Shader` capability declares, R-094, each named
+      after its `SDL_GPUTextureFormat`, `.rgba16_float` for `R16G16B16A16_FLOAT`: `.rgba8_unorm`, `.rgba8_snorm`,
+      `.rgba8_uint`, `.rgba8_int`, `.rgba16_float`, `.rgba16_uint`, `.rgba16_int`, `.rgba32_float`, `.r32_float`,
+      `.r32_uint` and `.r32_int`. The texel type has a lane per channel, of `u32` for `uint`, `s32` for `int` and `f32`
+      for the rest, so `.r32_float` goes with `gpu.Texture2D(f32)`; another type is an error at the mark. Every one but
+      `.r32_uint` and `.r32_int` can be written alone, the texture created with SDL's `COMPUTE_STORAGE_WRITE` usage. One
+      entry may both read and write only `.r32_float`, `.r32_uint` and `.r32_int`, the texture created with
+      `COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE`, which the two integer ones always need; reading a writable texture of
+      another format is an error at the read, naming the three. A read-only texture is bound as a sampled image and
+      needs no format, so one stated there is an error at the mark. A texture is read by three functions attached to it,
+      `T` being its texel type. `texture.sample(at: f32x2) -> T` reads through the sampler at `at`, 0 to 1 across from
+      the left and down from the top, at the level the GPU picks from how `at` changes between neighbouring pixels, so
+      only code a fragment entry reaches may call it. `texture.sample_level(at: f32x2, level: f32) -> T` does so at the
+      level the call states, 0 being the largest, in every stage. `texture.load(at: u32x2, level: u32 = 0) -> T` reads
+      the one texel in column `at.x` and row `at.y`, with no sampler and no filter, in every stage. The first two take a
+      `@gpu.sampler(n)` texture whose lanes are `f32`; `load` takes that, a `@gpu.texture(n)` one of any texel type, and
+      a writable one of the three formats above, whose one level leaves `level` out. A `sample` that a vertex or compute
+      entry reaches is an error at the entry's declared name with the call path, as R-091's violations are, its help
+      naming `sample_level`. `sample` or `sample_level` on a texture bound without a sampler is an error at the call,
+      the parameter's mark a secondary span; on a texel of `u32` or `s32` it fails their `requires` at the call, R-143;
+      and a `level` stated for a writable texture is an error at that argument. A `load` past the texture's last column,
+      row or level traps with kind `bounds`, R-091. In a branch that neighbouring pixels may take differently the level
+      `sample` picks is undefined, and a browser refuses the shader, so `sample_level` is the form there.
 - [ ] **R-093** `gpu.spirv(entry)` is a compile time function returning the entry's SPIR-V as `Slice(*u8)`, its 32-bit
       words in little-endian byte order, the order of every v1 target, so the slice starts with the magic number's bytes
       `0x03 0x02 0x23 0x07`, so a program embeds its shaders as constants with no build step.
@@ -6724,9 +6731,11 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       Its result holds what SDL's graphics pipeline needs and the types already say: `vertex_attributes`, each `.{
       location, format, offset }` in field order, the format named as SDL's `SDL_GPUVertexElementFormat` names it and
       the offset the CPU layout's; `vertex_pitch`, the struct's size; and `color_target_count`, from the fragment
-      output's `@gpu.target(n)`. A vertex field of a type SDL has no format for, an `f64` or a matrix, is an error at
-      the field. The program states the rest, which no type holds: the targets' texture formats, blending, depth,
-      rasterizer, primitive type, and a split into several buffers, an instance rate or a normalized integer.
+      output's `@gpu.target(n)`. A vertex entry without a vertex struct, one that reads `@gpu.vertex_index` alone, has
+      an empty `vertex_attributes` and a `vertex_pitch` of 0. A vertex field of a type SDL has no format for, an `f64`
+      or a matrix, is an error at the field. The program states the rest, which no type holds: the targets' texture
+      formats, blending, depth, rasterizer, primitive type, and a split into several buffers, an instance rate or a
+      normalized integer.
 - [ ] **R-094** SPIR-V is the only shader format nya generates. `gpu.hlsl(entry)` and `gpu.dxil(entry)` translate it at
       compile time through SDL_shadercross, which is linked into `nya`, `gpu.hlsl` and `gpu.wgsl` returning the source
       as a `String`, R-107, and `gpu.dxil` the bytes as a `Slice(*u8)` as `gpu.spirv` does, and `gpu.wgsl(entry)`

@@ -1323,6 +1323,11 @@ bytes whose layout only the backend, which writes them, and `gpu.trap_read`, whi
 combined image sampler, so the module handed to naga holds each pair as a texture and a sampler; SDL has no WebGPU
 backend, so that module's bindings are bound by no SDL.
 
+`@gpu.vertex_index` and `@gpu.instance_index`, R-090, are `u32` variables of the `Input` storage class decorated
+`BuiltIn VertexIndex` and `BuiltIn InstanceIndex`, which need no capability beyond `Shader`. SDL_shadercross turns them
+into `SV_VertexID` and `SV_InstanceID`, naga into `vertex_index` and `instance_index`. They are no vertex attribute,
+take no location and stand in none of R-096's counts.
+
 The reads of R-092 lower so. `sample` is `OpImageSampleImplicitLod` and `sample_level` `OpImageSampleExplicitLod` with
 the `Lod` operand, both on the combined image sampler. `load` is `OpImageFetch` with `Lod`, on a sampled texture after
 `OpImage` takes the image out of the pair, and `OpImageRead` without `Lod` on a read-write one. Each gives four
