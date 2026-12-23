@@ -20,11 +20,10 @@ use frontend::loader::Layout;
 use frontend::query::{definition, references, symbol_find};
 use frontend::syntax::{SyntaxTree, TokenKind, lex, number_fault, parse};
 use fuzz::checkout::{std_reached, std_write};
-use fuzz::evaluate::{LONG_RUN, Stop, USER_FORMS};
+use fuzz::evaluate::{ExpandCounts, LONG_RUN, Stop, USER_FORMS, expand_compare};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::grammar::{Agreement, parse_compare};
 use fuzz::model::first_light_case;
-use fuzz::targets::ExpandCounts;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
     seeded_run,
@@ -1987,7 +1986,7 @@ fn expand_runs_every_form_of_a_program() {
     ];
     let failed = |(form, body): (&str, &str)| {
         let source = format!("scope main;\n\n{USER_FORMS}const main := fn() {{ {body} }};\n");
-        match fuzz::targets::expand_compare(source.as_bytes()) {
+        match expand_compare(source.as_bytes()) {
             Ok(ExpandCounts { unread: None, forms, .. }) if forms.contains(form) => None,
             Ok(counts) => Some(format!("{body} does not run: {counts:?}")),
             Err(broken) => Some(format!("{body}: {broken}")),
@@ -2003,7 +2002,7 @@ fn expand_runs_every_form_of_a_program() {
 fn expand_marks_an_else_that_goes_on() {
     let run = |body: &str| {
         let source = format!("scope main;\n\n{USER_FORMS}const main := fn() {{ {body} }};\n");
-        fuzz::targets::expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"))
+        expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"))
     };
     for body in [
         "let .some(v) := o() else { 0 }; use(v);",
@@ -2027,7 +2026,7 @@ fn expand_diagnostics_lie_in_the_file_they_name() {
 ";
     for body in ["w a and b or c { a(); }", "w (a) { a(); } break;", "if let .some(x) := o() or b { a(); }"] {
         let source = format!("scope main;\n\n{USER_FORMS}{forms}const main := fn() {{ {body} }};\n");
-        fuzz::targets::expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"));
+        expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"));
     }
 }
 
@@ -2036,12 +2035,12 @@ fn expand_diagnostics_lie_in_the_file_they_name() {
 fn expand_compare_holds_a_core_deeper_than_the_parser_reads() {
     let chain = vec!["b(1)"; 300].join(" and ");
     let source = format!("scope main;\n\nconst main := fn() -> b8 {{ {chain} }};\n");
-    let counts = fuzz::targets::expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{broken}"));
+    let counts = expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{broken}"));
     assert_eq!(counts.uses, 299);
 }
 
 /// Any nesting of the control forms expands to core forms alone, R-275, whose tree, origins and jumps hold, whose text
-/// parses to that tree and which run as they were written, `fuzz::targets::expand_compare`.
+/// parses to that tree and which run as they were written, `fuzz::evaluate::expand_compare`.
 #[test]
 fn expand_generated_forms_to_their_core() {
     let test = SeededTest::new("properties", "expand_generated_forms_to_their_core", 500);
@@ -2057,8 +2056,7 @@ fn expand_generated_forms_to_their_core() {
         let source = format!(
             "scope main;\n\nconst LEVEL: u32 = 3;\n\n{USER_FORMS}const main := fn() {{ let mut total := 0; let first := 2; {body}}};\n"
         );
-        let counts =
-            fuzz::targets::expand_compare(source.as_bytes()).map_err(|broken| format!("{source}: {broken}"))?;
+        let counts = expand_compare(source.as_bytes()).map_err(|broken| format!("{source}: {broken}"))?;
         let has_forms = ["if ", "while", "for ", "else ", " and ", " or "].iter().any(|word| body.contains(word));
         match counts {
             ExpandCounts { uses: 0, .. } if has_forms => Err(format!("no form of {source} expanded")),
