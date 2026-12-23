@@ -1391,7 +1391,7 @@ fn r219_braceless_literal_stands_only_as_argument_assigned_value_or_return() {
     let (_, code, diagnostics) = check_run(&platform, unreturned.as_bytes());
     assert_eq!((code, diagnostics.len()), (1, 1), "a braced body ends in `return`: {diagnostics:?}");
     let (line, column, text) = primary_site(&diagnostics[0]);
-    assert_eq!((line, column, text.as_str()), (19, 35, "{ value + 1 }"), "the error is at the braced body");
+    assert_eq!((line, column, text.as_str()), (19, 37, "value + 1"), "the error is at the bare value, R-143");
 }
 
 /// The kinds of the tree's nodes in source order, each indented by its depth below the root.

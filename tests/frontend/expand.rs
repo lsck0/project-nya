@@ -338,14 +338,14 @@ const main := fn() {
     assert_eq!(within, passed("pass\npass\npass\n"), "a body run 3 times passes `limit iterations 3`");
     let past_source = template.replace("WANTED", "4");
     let past = program_run("r268_limit_past", &past_source);
-    let (line, column) = position(&past_source, "iterations 3");
+    let (line, column) = position(&past_source, "while");
     let site = program_path("r268_limit_past");
     let trapped = ProgramRun {
         code: TRAP_STATUS,
         stdout: "pass\npass\npass\npass\n".to_owned(),
         stderr: format!("trap: limit at {}:{line}:{column}\n", site.display()),
     };
-    assert_eq!(past, trapped, "the 4th back edge traps with kind `limit`, naming the entry `iterations 3`, R-067");
+    assert_eq!(past, trapped, "the 4th back edge traps with kind `limit` at the `while` word, R-121");
 }
 
 /// `nya check -compiler_dump expansions -compiler_trace out/trace.json -format json` over `source` on the simulated
@@ -1504,7 +1504,11 @@ fn r067_while_limit_passes_n_iterations_and_traps_at_the_next() {
     let (kind, path, line, column) = trap_site(&run.stderr).unwrap_or_else(|| panic!("a trap line: {:?}", run.stderr));
     assert_eq!(kind, "limit");
     assert!(path.ends_with(&format!("{name}/main.nl")), "the trap names the program: {path}");
-    assert_eq!((line, column), (9, 31), "the trap names the entry, `iterations TICKS_MAX` on the `while`'s line");
+    assert_eq!(
+        (line, column),
+        (9, 5),
+        "R-121: the trap's site is the `while` word, which stands for the `loop` it expands to"
+    );
 }
 
 const LOOP_LIMIT_CONTINUE: &str = r#"scope main;
@@ -1540,7 +1544,7 @@ fn r067_loop_limit_counts_continue_as_a_back_edge() {
     let (kind, path, line, column) = trap_site(&run.stderr).unwrap_or_else(|| panic!("a trap line: {:?}", run.stderr));
     assert_eq!(kind, "limit");
     assert!(path.ends_with(&format!("{name}/main.nl")), "the trap names the program: {path}");
-    assert_eq!((line, column), (7, 16), "the trap names the entry, `iterations 2` on the `loop`'s line");
+    assert_eq!((line, column), (7, 5), "R-121: the trap's site is the `loop` word");
 }
 
 const LIMIT_NONE: &str = r#"scope main;

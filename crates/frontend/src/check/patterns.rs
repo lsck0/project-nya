@@ -186,7 +186,10 @@ impl BodyChecker<'_> {
     /// `switch value { case ... }`, by what its place takes of it, R-061.
     pub(super) fn switch_check(&mut self, node: NodeIndex, wanted: Wanted) -> u32 {
         let Some(scrutinee) = self.view.slot(node, 0) else { return self.error_expression() };
-        let scrutinee = self.expression_check(scrutinee, None);
+        let scrutinee = match self.condition_type(node, scrutinee) {
+            Some(boolean) => self.operand_check(scrutinee, boolean),
+            None => self.expression_check(scrutinee, None),
+        };
         let scrutinee_type = self.type_of(scrutinee);
         let matched = self.matched(scrutinee_type);
         let mut coverage = Coverage::new(self.db, &matched);
@@ -204,7 +207,9 @@ impl BodyChecker<'_> {
             let patterns = &self.body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
             let values: Vec<Option<u128>> = patterns.iter().map(|&pattern| self.body.pattern_value(pattern)).collect();
             let wildcard = arm.binding.is_none() && values.contains(&None);
-            if !coverage.take(&values, arm.guards[0] != arm.guards[1], wildcard) && judged {
+            let reached = coverage.take(&values, arm.guards[0] != arm.guards[1], wildcard);
+            // An arm a template wrote never reports, R-272: the `else` of a `let` whose pattern takes every value.
+            if !reached && judged && self.view.mark(case) == 0 {
                 let message = "the arms before this `case` take every value it matches".to_owned();
                 self.error(Code::ArmUnreachable, message, self.view.token_span(case), "no value reaches it");
             }
@@ -216,6 +221,17 @@ impl BodyChecker<'_> {
         let start = self.body.arms.len() as u32;
         self.body.arms.extend(arms);
         self.join_close(Expression::Switch { scrutinee, arms: [start, self.body.arms.len() as u32] }, node)
+    }
+
+    /// `b8` for the condition a template branches on, an operand of its `switch` over `true` and `false`: lazy code
+    /// declares no type, so the quote's own patterns say it.
+    fn condition_type(&self, node: NodeIndex, scrutinee: NodeIndex) -> Option<Type> {
+        let written = self.view.mark(node);
+        let first = self.view.children(node).get(1).and_then(|&case| self.view.children(case).first().copied())?;
+        let is_condition = self.view.mark(scrutinee) != written
+            && self.view.mark(first) == written
+            && self.view.kind(first) == NodeKind::Boolean;
+        is_condition.then_some(Type::scalar(Scalar::B8))
     }
 
     /// The error of a `switch` that leaves a value to no arm, naming the first such value as a pattern.
@@ -443,9 +459,14 @@ impl BodyChecker<'_> {
         let has_type = self.type_of(checked) == scrutinee;
         let row = match self.body.expressions[checked as usize] {
             Expression::Error => {
-                // An unknown name in parentheses stands for its block as a refused pattern's does.
+                // A name in parentheses that nothing declares stands for its block as a refused pattern's does.
                 let name = self.unwrapped(node);
-                let unknown = self.view.kind(name) == NodeKind::Identifier && self.local_find(name).is_none();
+                let unknown = self.view.kind(name) == NodeKind::Identifier
+                    && self.local_find(name).is_none()
+                    && matches!(
+                        name_find(self.db, self.scope_at(name), self.view.token_text(name)),
+                        Found::Nothing { .. }
+                    );
                 let bound = unknown.then_some((name, Type::ERROR));
                 return PatternRead { row: None, bound };
             }

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use harness::sim::Seed;
 
-use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std, primary_span};
 
 #[test]
 fn a_body_ends_by_leaving_its_last_statement() {
@@ -192,4 +192,25 @@ fn a_limit_gives_its_type_to_each_value_of_a_block() {
         body_checks(&format!("    loop limit iterations {bound} {{ break; }}\n    return 1;\n"));
     }
     body_error("    loop limit iterations ({ -3 }) { break; }\n    return 1;\n", "N0010", 1);
+}
+
+/// The condition of each form is a `b8`, said at the operand and never of the `switch` a template wrote around it.
+#[test]
+fn a_condition_that_is_no_b8_is_the_one_error_of_its_form() {
+    let platform = platform_with_std(Seed(0));
+    let conditions: [(&str, &str); 6] = [
+        ("if count {}", "count"),
+        ("if count {} else {}", "count"),
+        ("while count {}", "count"),
+        ("if flag and count {}", "count"),
+        ("if not (count + 1) {}", "count + 1"),
+        ("let found := count or flag;", "count"),
+    ];
+    for (statement, operand) in conditions {
+        let source = format!("scope main;\n\nconst run := fn(flag: b8, count: u32) {{\n    {statement}\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "`{statement}` is one error: {diagnostics:?}");
+        let span = primary_span(&diagnostics[0]);
+        assert_eq!(span["text"], operand, "`{statement}`: at the operand: {span}");
+    }
 }

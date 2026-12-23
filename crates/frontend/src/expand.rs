@@ -187,6 +187,9 @@ pub struct Template {
     pub splices: Vec<Splice>,
     /// The eager operands a use evaluates into a name of the expansion before the quote, in the written order, R-268.
     pub temporaries: Vec<Temporary>,
+    /// The type of the eager operand that stands in its splice's place, where no `$T` in it is bound by the operand;
+    /// the root where there is none.
+    pub placed_type: NodeIndex,
     /// Whether the quote holds a form or operator that expands in turn.
     pub holds_uses: bool,
     pub fault: Option<Fault>,
@@ -325,6 +328,7 @@ pub(crate) fn template_read(db: Db<'_>, declaration: Declaration) -> Option<Temp
         quote: SyntaxTree::ROOT,
         splices: Vec::new(),
         temporaries: Vec::new(),
+        placed_type: SyntaxTree::ROOT,
         holds_uses: false,
         fault: None,
     };
@@ -464,6 +468,11 @@ impl Template {
                     name.extend_from_slice(b"_operand");
                 }
                 self.temporaries.push(Temporary { parameter: parameter as u32, declared: types[parameter], name });
+            }
+        } else if let Some(eager) = self.parameters.iter().position(|&kind| kind == ParameterKind::Eager) {
+            let mut tokens = tokens_of(tree, types[eager]).map(TokenIndex);
+            if !tokens.any(|token| tree.tokens.kind(token) == TokenKind::Dollar) {
+                self.placed_type = types[eager];
             }
         }
         // What a parameter's `$T` binds is known where a use's types are, so neither the quote nor a temporary names it
@@ -2161,6 +2170,8 @@ struct Placed {
     expansion: u32,
     /// Whether the template's loop owns it, `meta.LoopBody`.
     owned: bool,
+    /// Its `Template::placed_type`.
+    declared: NodeIndex,
 }
 
 /// The block after the `else` of a `let`, whose end no path reaches, R-212: the checker's to hold, since only it knows
@@ -2177,7 +2188,7 @@ const _: () = assert!(size_of::<TokenOrigin>() == 8);
 const _: () = assert!(size_of::<Jump>() == 8);
 const _: () = assert!(size_of::<LetElse>() == 12);
 const _: () = assert!(size_of::<JumpPlace>() == 24);
-const _: () = assert!(size_of::<Placed>() == 12);
+const _: () = assert!(size_of::<Placed>() == 16);
 
 /// One expansion of a core tree, its id its position from 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2185,6 +2196,8 @@ pub struct ExpandedUse {
     pub template: Declaration,
     /// The bytes of the use's word in the declaration's copy, or of the outermost use around one a template wrote.
     pub word: [u32; 2],
+    /// The bytes of the whole use as written, as `word`.
+    written: [u32; 2],
     /// The expansion whose template wrote the use, 0 for one the user wrote.
     pub outer: u32,
     /// The name a `for` binds, its loop's second label: its bytes in `Expanded::variables` and its mark.
@@ -2198,7 +2211,7 @@ pub struct ExpandedUse {
     is_if: bool,
 }
 
-const _: () = assert!(size_of::<ExpandedUse>() == 44);
+const _: () = assert!(size_of::<ExpandedUse>() == 52);
 
 /// A declaration in core forms alone, what the checker reads.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -2240,6 +2253,19 @@ impl Expanded {
     /// the declaration's own scope.
     pub fn definition(&self, node: NodeIndex) -> Option<Declaration> {
         self.expansion(self.mark(node)).map(|expanded| expanded.template)
+    }
+
+    /// The type the parameter of the eager operand at the node declares: the template and the type's node in it.
+    pub fn operand_declared(&self, node: NodeIndex) -> Option<(Declaration, NodeIndex)> {
+        let from = self.placed.partition_point(|placed| placed.node < node);
+        let placed = self.placed.get(from).filter(|placed| placed.node == node)?;
+        self.expansion(placed.expansion).map(|expanded| (expanded.template, placed.declared))
+    }
+
+    /// The bytes of the use a template expanded to the node's last token, `None` for the user's own.
+    pub(crate) fn use_around(&self, node: NodeIndex) -> Option<Span> {
+        let origin = self.origins.get(self.syntax.tree.last_token(node).0 as usize)?;
+        self.expansion(origin.expansion).map(|expanded| Span::new(FileId(0), expanded.written[0], expanded.written[1]))
     }
 
     /// Where a diagnostic about the node's first token points in the declaration's copy: the token when the user wrote
@@ -2368,7 +2394,7 @@ enum Step {
     /// A node over the results since `mark`.
     Close { kind: NodeKind, first: u32, mark: u32, leaf: [u32; 2] },
     /// The result before this is an operand of `expansion`, an id of the output.
-    Placed { expansion: u32, owned: bool },
+    Placed { expansion: u32, owned: bool, declared: NodeIndex },
     /// The result before this is the block behind the `else` of a `let`, whose word this is.
     LetElse { word: [u32; 2] },
     /// The result before this is an outermost expansion begun at token `first`.
@@ -2478,6 +2504,11 @@ fn expanded_write(
             is_if: copy.template.skeleton.leading() == b"if",
             template: copy.declaration,
             word: place(found.word),
+            written: {
+                let last = syntax.tree.slot(found.piece.node, (found.piece.to as usize).wrapping_sub(1));
+                let last = syntax.tree.last_token(last.unwrap_or(found.piece.node));
+                [place(piece_token(&syntax.tree, found.piece))[0], place(last)[1]]
+            },
             outer: mark(found.word),
             variable: [start, output.variables.len() as u32],
             variable_mark,
@@ -2711,9 +2742,9 @@ impl<'syntax> Writer<'syntax> {
                 }
             }
             Step::Close { kind, first, mark, leaf } => self.close(kind, first, mark as usize, leaf),
-            Step::Placed { expansion, owned } => {
+            Step::Placed { expansion, owned, declared } => {
                 if let Some(&node) = self.scratch.results.last() {
-                    self.output.placed.push(Placed { node: NodeIndex(node), expansion, owned });
+                    self.output.placed.push(Placed { node: NodeIndex(node), expansion, owned, declared });
                 }
             }
             Step::LetElse { word } => {
@@ -2738,7 +2769,11 @@ impl<'syntax> Writer<'syntax> {
         }
         let from = before.placed.partition_point(|placed| placed.node < node);
         let here = before.placed[from..].iter().take_while(|placed| placed.node == node);
-        self.scratch.steps.extend(here.map(|&Placed { expansion, owned, .. }| Step::Placed { expansion, owned }));
+        self.scratch.steps.extend(here.map(|&Placed { expansion, owned, declared, .. }| Step::Placed {
+            expansion,
+            owned,
+            declared,
+        }));
         if let Ok(found) = before.let_elses.binary_search_by_key(&node, |known| known.block) {
             self.scratch.steps.push(Step::LetElse { word: before.let_elses[found].word });
         }
@@ -2766,7 +2801,7 @@ impl<'syntax> Writer<'syntax> {
             steps.extend([added(TokenKind::Whitespace), added(TokenKind::Symbol)]);
         }
         steps.extend([added(TokenKind::Whitespace), Step::Piece { piece, depth: depth + 1 }]);
-        let placed = Step::Placed { expansion: self.mark(expansion), owned: false };
+        let placed = Step::Placed { expansion: self.mark(expansion), owned: false, declared: SyntaxTree::ROOT };
         let ending = [placed, Step::Absent, Step::Absent, added(TokenKind::Semicolon), close, Step::Declares];
         self.scratch.steps.extend(ending);
         self.scratch.steps.push(added(TokenKind::Whitespace));
@@ -3008,8 +3043,10 @@ impl<'syntax> Writer<'syntax> {
         let Some(piece) = self.expansion.operand(expansion, site.parameter) else { return };
         let template = &copy.template.syntax.tree;
         let at = template.main_token(node).0;
-        let owned = copy.template.parameters[site.parameter as usize] == ParameterKind::LoopBody;
-        let placed = Step::Placed { expansion: self.mark(expansion), owned };
+        let kind = copy.template.parameters[site.parameter as usize];
+        let declared = if kind == ParameterKind::Eager { copy.template.placed_type } else { SyntaxTree::ROOT };
+        let owned = kind == ParameterKind::LoopBody;
+        let placed = Step::Placed { expansion: self.mark(expansion), owned, declared };
         match site.kind {
             SiteKind::Temporary => {
                 self.scratch.steps.push(Step::TemporaryName { expansion, parameter: site.parameter, at });
@@ -3202,11 +3239,14 @@ impl Expanded {
     /// template wrote; a named one on the loop or labelled block of that name, wherever it stands, R-230. One in a
     /// loop's own bound is outside that loop. No jump leaves its function.
     fn jumps_resolve(&mut self, runs: &mut Runs) {
-        let operands = std::mem::take(&mut self.placed);
+        let mut operands = std::mem::take(&mut self.placed);
+        let typed = |placed: &Placed| placed.declared != SyntaxTree::ROOT;
         let tree = &self.syntax.tree;
         let is_jump = |node: &NodeIndex| matches!(tree.kind(*node), NodeKind::Break | NodeKind::Continue);
         let jumps: Vec<NodeIndex> = (1..tree.count()).map(NodeIndex).filter(is_jump).collect();
         if jumps.is_empty() {
+            operands.retain(typed);
+            self.placed = operands;
             return;
         }
         runs.parents_find(tree);
@@ -3293,6 +3333,8 @@ impl Expanded {
             let target = target.filter(|_| !refused).unwrap_or(SyntaxTree::ROOT);
             resolved.push(Jump { node, target });
         }
+        operands.retain(typed);
+        self.placed = operands;
         self.jumps = resolved;
         self.diagnostics.extend(diagnostics);
     }

@@ -742,6 +742,8 @@ struct BodyChecker<'checker> {
     /// The checked expressions no row uses: an operand before them never returns, or a constant's place stands for the
     /// value its name gave.
     unreached: Vec<u32>,
+    /// How many `let`s of the core tree only name a place, so that no statement comes of them.
+    places_named: usize,
     seen: Seen<'checker>,
     /// Each callee's index in `CheckedBody::callees`, by its declaration's index.
     callee_indices: BTreeMap<u32, u32>,
@@ -858,6 +860,7 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
         open_targets: Vec::new(),
         path_ended: false,
         unreached: Vec::new(),
+        places_named: 0,
         seen,
         callee_indices: BTreeMap::new(),
     };
@@ -949,6 +952,11 @@ impl BodyChecker<'_> {
     /// Checks an expression against the type its place wants, when it wants one: a literal takes that type, R-261,
     /// and any other value must have it, a string literal alone also passing as `*u8`, R-106.
     fn expression_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        if expected.is_none()
+            && let Some(declared) = self.operand_type(node)
+        {
+            return self.operand_check(node, declared);
+        }
         if self.view.kind(node) == NodeKind::Paren
             && let Some(inner) = self.view.slot(node, 0)
         {
@@ -960,6 +968,28 @@ impl BodyChecker<'_> {
         let checked = self.value_check(node, expected);
         self.seen_at(node).typed(|| self.view.span(node), self.type_of(checked));
         self.value_place(checked, self.view.span(node), expected)
+    }
+
+    /// The type a template's parameter declares for the operand spliced in place at the node, so that what is wrong with
+    /// it is said there and not of the quote around it, R-272.
+    fn operand_type(&self, node: NodeIndex) -> Option<Type> {
+        let (declaration, declared) = self.view.expanded?.operand_declared(node)?;
+        let template = queries::template(self.db, declaration)?;
+        let (scope, view) = (Scope::of(self.db, declaration), View::new(&template.syntax));
+        // A mistake in the type is the template's own, whose declaration reports it.
+        let (written, _) = signatures::type_read(self.db, scope, view, &[], declared, Seen::NOTHING);
+        Some(written)
+    }
+
+    /// Checks an operand against the type its template asks of it. Its own error is the only one: the quote around it
+    /// reads the type it asked for.
+    fn operand_check(&mut self, node: NodeIndex, declared: Type) -> u32 {
+        let checked = self.expression_check(node, Some(declared));
+        let found = self.type_of(checked);
+        if !found.is_error() && !found.is_never(self.db) && !found.narrows_to(self.db, declared) {
+            self.body.types[checked as usize] = declared;
+        }
+        checked
     }
 
     /// A checked value where it stands: a `noreturn` one ends the path, and any other passes as `expected`.

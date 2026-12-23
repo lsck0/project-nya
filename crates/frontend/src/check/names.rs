@@ -754,6 +754,8 @@ impl<'checker> BodyChecker<'checker> {
             && let Some((place, pointer)) = self.place_held(place)
         {
             self.name_bind(name, Binding::Place(place));
+            self.unreached.push(checked);
+            self.places_named += usize::from(pointer.is_none());
             return pointer;
         }
         let local_type = declared.unwrap_or(self.type_of(checked));

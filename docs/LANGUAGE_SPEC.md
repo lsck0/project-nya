@@ -2075,12 +2075,12 @@ while remaining > 0 limit iterations QUEUE_COUNT_MAX {
       `while running limit iterations FRAMES_MAX { ... }`. Entries join with `and`, on the line after the `requires`
       clause where both stand. The counters of `limit calls` count per process, `Atomic` counters in `std/context`'s one
       process record, reset for each test and each `sim.run`, so `limit calls 1` traps on a second worker's call;
-      `limit depth` counts per thread. Passing a bound traps with kind `limit`, naming the entry, and `limit none` says
-      on purpose that there is none, as for the one event loop. A recursive function without a clause compiles with a
-      warning, R-144. A `while` without one hands `limit none` to `loop`, and a bare `loop` without one means
-      `limit none`; a `std/check` check, R-246, finds both, the `while` by its desugaring identity, R-272, and warns at
-      the `while` or `loop` as written, in every program, whether or not it imports `std/check` itself, R-246, so every
-      unbounded place is either marked or listed.
+      `limit depth` counts per thread. Passing a bound traps with kind `limit` at the operation that passed it, R-121,
+      naming the entry, and `limit none` says on purpose that there is none, as for the one event loop. A recursive
+      function without a clause compiles with a warning, R-144. A `while` without one hands `limit none` to `loop`, and
+      a bare `loop` without one means `limit none`; a `std/check` check, R-246, finds both, the `while` by its
+      desugaring identity, R-272, and warns at the `while` or `loop` as written, in every program, whether or not it
+      imports `std/check` itself, R-246, so every unbounded place is either marked or listed.
 - [ ] **R-390** `return tail step(rest, total);` is a guaranteed tail call: the callee takes over the caller's frame, so
       a loop written as recursion runs in constant stack. `tail` is a `std/core` template, `(tail _)`, R-268, over one
       core primitive, `meta.tail_call`, R-267, which marks the call it wraps and stands only as a `return` operand; its
@@ -5801,8 +5801,8 @@ help: a function with a similar name exists
       the expression an unimported `@implicit` would convert stand at that expression; an error about a type stands at
       the type as written, `Header` in `meta.size_of(Header)`; an index at its `[`, an address-of at its `&`; a refused
       assignment and a missing `mut` at the place written, its binding a secondary span; a missing field and an untyped
-      `.{ }` at the literal's `.{` or `T.{`; an unreachable arm at its pattern; an operator that chains with another of
-      an unrelated group at the second operator, R-269; two imports that conflict at the second import's `scope` word;
+      `.{ }` at the literal's `.{` or `T.{`; an unreachable arm at its `case`, R-046; an operator that chains with another
+      of an unrelated group at the second operator, R-269; two imports that conflict at the second import's `scope` word;
       the first byte that does not lex; a missing return at the body's closing `}`; a bare value at the value; a default
       that is not trailing or not allowed at its parameter's name; a refused `tail`, `?` or `!` at that word or
       operator; a refused capture at the captured name; an operand an expression form rejects, `else 2`, at that

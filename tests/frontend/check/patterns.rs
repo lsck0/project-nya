@@ -3,7 +3,9 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{
+    check_error_text, check_run, codes_and_lines, line_containing, platform_with_std, with_meta,
+};
 use super::control::{body_checks, body_error};
 
 #[test]
@@ -195,6 +197,18 @@ fn patterns_of_a_later_phase_report_it() {
     }
 }
 
+/// An arm a template's quote writes never reports, R-272; the arms written in the use do.
+#[test]
+fn an_arm_a_template_writes_is_never_unreachable() {
+    body_checks("    let kept := count else { return 1; };\n    return kept;\n");
+    body_checks("    if let kept := count { return kept; } else { return 1; }\n");
+    body_error(
+        "    if flag {\n        switch flag {\n            case _ {}\n            case true {}\n        }\n    }\n    return 1;\n",
+        "N0036",
+        4,
+    );
+}
+
 /// A pointer reads as its pointee where a value stands, R-283, and a pattern is no such place: it is an error wherever
 /// it stands, and never an arm that vanishes.
 #[test]
@@ -230,6 +244,20 @@ fn an_unknown_name_in_a_pattern_is_reported_once() {
     body_error("    return switch count {\n        case (n), 3 { n }\n        case _ { 1 }\n    };\n", "N0008", 2);
 }
 
+/// A name in parentheses that is a type or a scope is that one error: it binds nothing, so it shadows nothing, R-380.
+#[test]
+fn a_type_or_a_scope_in_a_pattern_is_reported_once() {
+    for name in ["P", "u8", "meta"] {
+        let source = with_meta(&format!(
+            "const P := struct {{ x: u64; }};\n\nconst f := fn(value: u64) {{\n    switch value {{\n        \
+             case ({name}) {{}}\n        case _ {{}}\n    }}\n}};\n"
+        ));
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let expected = vec![("N0017".to_owned(), line_containing(&source, "case ("))];
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected), "{name}: {diagnostics:?}");
+    }
+}
+
 #[test]
 fn a_guard_s_let_matches_what_a_case_does() {
     let source = "scope main;\n\nconst f := fn(value: s32) -> s32 {\n    return switch value {\n        \
@@ -258,4 +286,29 @@ fn a_switch_finds_each_variant_of_a_wide_union() {
         let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
         assert_eq!(codes, expected.into_iter().collect::<Vec<_>>(), "{extra}: {diagnostics:?}");
     }
+}
+
+/// The `else` of a `let` ends its path, R-212, whether its pattern may fail or takes every value: an end a path reaches
+/// is one error at the `else`, and a value there is not the `let`'s.
+#[test]
+fn the_else_of_a_let_ends_its_path() {
+    let fails = [
+        "    let kept := count\n        else { count; };\n    return kept;\n",
+        "    let kept := count\n        else { 0 };\n    return kept;\n",
+        "    let .counted(kept) := sample\n        else { 0 };\n    return kept;\n",
+        "    let .counted(kept) := sample\n        else {};\n    return kept;\n",
+        "    let .counted(kept) := sample\n        else { if flag { return 1; } };\n    return kept;\n",
+    ];
+    for body in fails {
+        body_error(body, "N0040", 2);
+    }
+    for end in
+        ["return 1;", "leave();", "leave()", "{ return 1; }", "if flag { return 1; } else { leave(); }", "loop {}"]
+    {
+        body_checks(&format!("    let .counted(kept) := sample else {{ {end} }};\n    return kept;\n"));
+    }
+    body_checks(
+        "    while flag {\n        let .counted(kept) := sample else { break; };\n        let .counted(same) := sample else { \
+         continue; };\n        return kept + same;\n    }\n    return 1;\n",
+    );
 }

@@ -209,6 +209,72 @@ fn a_loop_past_its_limit_traps_at_its_word() {
     assert!(counted.sites.iter().any(|site| site.offset == word), "R-121: at the `loop` word: {:?}", counted.sites);
 }
 
+/// The prelude's forms as a program writes them, R-275: a `break` and a `continue` in a form's body act on the loop
+/// around it as written, and a `let ... else` whose pattern takes every value runs its block for none.
+#[test]
+fn the_prelude_s_forms_run_natively() {
+    let source = "scope main;
+
+const Found := union { some: u64; none; };
+const One := union { only: u64; };
+
+const next := fn(at: u64) -> Found {
+    if at > 4 { return .none; }
+    return .some(at + 10);
+};
+
+const wrap := fn(value: u64) -> One { return .only(value); };
+
+const pick := fn(flag: b8, other: b8, found: Found) -> u64 {
+    let mut at: u64 = 0;
+    let mut total: u64 = 0;
+    while let .some(n) := next(at) { total = total + n; at = at + 1; }
+    let .some(v) := found else { return total; };
+    if let .some(w) := found and w > 3 { total = total + w; } else { total = total + 100; }
+    if flag and other { total = total + v; }
+    if flag or other { total = total + 1; }
+    let both := flag and not other;
+    let small: u64 = if both { v } else if flag { 7 } else { return 9; };
+    return total + small;
+};
+
+const always := fn(value: u64) -> u64 {
+    let kept := value else { return 900; };
+    let .only(inner) := wrap(kept) else { return 901; };
+    return inner;
+};
+
+const rows := fn(bound: u64) -> u64 {
+    let mut total: u64 = 0;
+    let mut row: u64 = 0;
+    while:rows row < bound {
+        row = row + 1;
+        let mut column: u64 = 0;
+        while true limit iterations 50 {
+            column = column + 1;
+            if column == 3 { continue; }
+            if column > row { continue rows; }
+            if row == 6 { break rows; }
+            total = total + column;
+        }
+    }
+    return total * 10 + row;
+};
+
+const show := fn(value: u64) { decimal_put(value); byte_put(32); };
+
+const main := fn() {
+    show(pick(true, true, .some(5)));
+    show(pick(true, false, .some(3)));
+    show(pick(false, true, .some(3)));
+    show(pick(true, true, .none));
+    show(always(42));
+    show(rows(10));
+};
+";
+    assert_eq!(program_run("lower_prelude_forms", source), (0, "78 164 9 60 42 266 ".to_owned()));
+}
+
 const GENERATED_DEPTH_MAX: u32 = 4;
 const GENERATED_STEPS_MAX: u32 = 20_000;
 
@@ -492,7 +558,13 @@ impl ControlGenerator {
     }
 }
 
-/// A generated program as nya writes it.
+/// A variant's pattern, by its index in `Kind`, and the variable it binds.
+fn variant_pattern(variant: u64, binding: Option<usize>) -> String {
+    let bound = binding.map_or(String::new(), |binding| format!("(v{binding})"));
+    format!("{}{bound}", [".one", ".pair", ".none"][variant as usize])
+}
+
+/// A generated program as nya writes it, in the core's forms and the prelude's, R-275.
 struct ControlPrinter(String);
 
 impl ControlPrinter {
@@ -552,10 +624,15 @@ impl ControlPrinter {
             Step::Switch(choice) => self.choice(choice),
             Step::Loop { label, turns, limit, steps } => {
                 let limit = limit.map_or("none".to_owned(), |limit| format!("iterations {limit}"));
-                self.0.push_str(&format!(
-                    "let mut c{label}: u64 = 0;\nloop:l{label} limit {limit} {{\nc{label} = c{label} + 1;\n\
-                     switch c{label} > {turns} {{ case true {{ break; }} case false {{}} }}\n"
-                ));
+                let head = if label % 2 == 0 {
+                    format!("while:l{label} c{label} < {turns} limit {limit} {{\nc{label} = c{label} + 1;\n")
+                } else {
+                    format!(
+                        "loop:l{label} limit {limit} {{\nc{label} = c{label} + 1;\n\
+                         switch c{label} > {turns} {{ case true {{ break; }} case false {{}} }}\n"
+                    )
+                };
+                self.0.push_str(&format!("let mut c{label}: u64 = 0;\n{head}"));
                 self.block(steps, None);
                 self.0.push('}');
             }
@@ -577,7 +654,39 @@ impl ControlPrinter {
         }
     }
 
+    /// A choice of two arms as the prelude's `if` or `if let` where one says it, whether it did.
+    fn condition(&mut self, choice: &Choice) -> bool {
+        let [first, second] = choice.arms.as_slice() else { return false };
+        if second.guard.is_some() || second.binding.is_some() {
+            return false;
+        }
+        match (&choice.scrutinee, first.patterns.as_slice(), second.patterns.as_slice()) {
+            (Scrutinee::Less(left, right), [Some(1)], _) if first.guard.is_none() => {
+                self.0.push_str("if ");
+                self.pair(left, " < ", right);
+            }
+            (Scrutinee::Kind(number), [Some(variant)], [None]) => {
+                self.0.push_str(&format!("if let {} := kind_of(", variant_pattern(*variant, first.binding)));
+                self.number(number);
+                self.0.push(')');
+                if let Some((left, right)) = &first.guard {
+                    self.0.push_str(" and ");
+                    self.pair(left, " < ", right);
+                }
+            }
+            _ => return false,
+        }
+        self.0.push(' ');
+        self.block(&first.steps, first.value.as_ref());
+        self.0.push_str(" else ");
+        self.block(&second.steps, second.value.as_ref());
+        true
+    }
+
     fn choice(&mut self, choice: &Choice) {
+        if self.condition(choice) {
+            return;
+        }
         self.0.push_str("switch ");
         match &choice.scrutinee {
             Scrutinee::Number(number) => self.number(number),
@@ -598,10 +707,7 @@ impl ControlPrinter {
                     (_, None) => bound.clone().unwrap_or("_".to_owned()),
                     (Scrutinee::Number(_), Some(value)) => value.to_string(),
                     (Scrutinee::Less(..), Some(value)) => (*value == 1).to_string(),
-                    (Scrutinee::Kind(_), Some(variant)) => {
-                        let bound = bound.as_ref().map_or(String::new(), |bound| format!("({bound})"));
-                        format!("{}{bound}", [".one", ".pair", ".none"][*variant as usize])
-                    }
+                    (Scrutinee::Kind(_), Some(variant)) => variant_pattern(*variant, arm.binding),
                 })
                 .collect();
             self.0.push_str(&format!("case {} ", patterns.join(", ")));

@@ -194,7 +194,8 @@ impl BodyChecker<'_> {
         let ended_before = std::mem::replace(&mut self.path_ended, false);
         let mut nodes = self.view.children(block);
         let wanted = self.joins[join].wanted;
-        let value_node = self.block_value(block).filter(|_| wanted != Wanted::Nothing);
+        let left = self.view.expanded.and_then(|expanded| expanded.let_else(block));
+        let value_node = self.block_value(block).filter(|_| wanted != Wanted::Nothing && left.is_none());
         if value_node.is_some() {
             nodes.pop();
         }
@@ -210,6 +211,15 @@ impl BodyChecker<'_> {
         let reported = matches!(last, Some((node, Statement::Expression(expression)))
             if value_node.is_none() && self.type_of(expression).is_error() && !self.is_call_statement(node));
         let value = value_node.map(|value| self.join_value(join, value));
+        if let Some(word) = left {
+            // The `else` of a `let` gives no value, whatever it ends in, and no path passes its end, R-212.
+            if !self.path_ended && !reported {
+                let message = "the `else` of a `let` ends its path, with a `return`, `break`, `continue` or a call that \
+                               never returns";
+                self.error(Code::BlockValueInvalid, message.to_owned(), word, "reaches the end of its block");
+            }
+            self.path_ended = true;
+        }
         if let Wanted::Value(expected) = wanted
             && value.is_none()
             && !self.path_ended
@@ -220,8 +230,13 @@ impl BodyChecker<'_> {
                 Some(expected) => format!("this block is used as a `{}` and ends without a value", self.name(expected)),
                 None => "this block is used as a value and ends without one".to_owned(),
             };
-            let span = self.view.last_token_span(block);
-            self.error(Code::BlockValueInvalid, message, span, "an expression without `;` goes before this");
+            // An arm a template wrote empty is the use's own fault, an `if` without its `else`.
+            let used = self.view.expanded.and_then(|expanded| expanded.use_around(block));
+            let (span, label) = match used {
+                Some(used) => (used, "gives no value on every path"),
+                None => (self.view.last_token_span(block), "an expression without `;` goes before this"),
+            };
+            self.error(Code::BlockValueInvalid, message, span, label);
         }
         let ended = std::mem::replace(&mut self.path_ended, ended_before);
         self.joins[join].reached |= !ended;
@@ -428,98 +443,153 @@ struct RowCount {
 
 impl BodyChecker<'_> {
     /// Panics when a body without a diagnostic lacks a row: a row, an arm or an expression is dropped only for a
-    /// diagnostic, so what the syntax holds and what the rows hold agree, and each expression is the operand of one row.
+    /// diagnostic, so what the syntax holds and what the rows hold agree, and each expression is evaluated once.
     pub(super) fn rows_complete_assert(&self, block: NodeIndex) {
         let body = &self.body;
-        let held = RowCount {
-            blocks: body.blocks.len(),
-            statements: body.statements.len() + body.blocks.iter().filter(|block| block.value.is_some()).count(),
-            arms: body.arms.len(),
-            patterns: body.patterns.len(),
-            guards: body.guards.len(),
-            targets: body.targets.len(),
-        };
-        assert_eq!(held, self.view.rows_written(block), "the rows of `{}`", self.view.text(block));
-        let mut uses = body.expression_uses();
-        for &expression in &self.unreached {
-            uses[expression as usize] += 1;
-        }
+        let held = body.rows_held();
+        let mut written = self.view.rows_written(block);
+        written.statements -= self.places_named;
+        assert_eq!(held, written, "the rows of `{}`", self.view.text(block));
+        let uses = body.expression_uses(&self.unreached);
         for (index, (&uses, expression)) in uses.iter().zip(&body.expressions).enumerate() {
-            assert_eq!(uses, 1, "the uses of expression {index}, {expression:?}, of `{}`", self.view.text(block));
+            assert_eq!(
+                uses,
+                1,
+                "the evaluations of expression {index}, {expression:?}, of `{}`",
+                self.view.text(block)
+            );
         }
     }
 }
 
+/// What a row evaluates: an expression, a place or a block, by its index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Operand {
+    Value(u32),
+    Place(u32),
+    Block(u32),
+}
+
 impl CheckedBody {
-    /// How many rows each expression is the operand of. One read as a place, `x` in `x = 1` or `&x`, is used by the
-    /// place's other rows and counts as used once.
-    fn expression_uses(&self) -> Vec<u32> {
+    fn rows_held(&self) -> RowCount {
+        let values = self.blocks.iter().filter(|block| block.value.is_some()).count();
+        RowCount {
+            blocks: self.blocks.len(),
+            statements: self.statements.len() + values,
+            arms: self.arms.len(),
+            patterns: self.patterns.len(),
+            guards: self.guards.len(),
+            targets: self.targets.len(),
+        }
+    }
+
+    /// How many times each expression is evaluated on one pass over the rows, those of `unreached` at least once. Rows
+    /// sharing a place evaluate it once. A place read where it is then written or pointed to leaves its `Read` behind,
+    /// which counts as evaluated when what the place stands on is.
+    fn expression_uses(&self, unreached: &[u32]) -> Vec<u32> {
         let mut uses = vec![0u32; self.expressions.len()];
-        let mut place_uses = vec![0u32; self.places.len()];
-        let mut used = |expression: u32| uses[expression as usize] += 1;
-        for &expression in &self.expressions {
-            match expression {
-                Expression::Error
-                | Expression::Integer(_)
-                | Expression::Float(_)
-                | Expression::Boolean(_)
-                | Expression::Text { .. }
-                | Expression::Function(_)
-                | Expression::Loop { .. }
-                | Expression::Block { .. } => {}
-                Expression::Read(place) | Expression::Address(place) => place_uses[place as usize] += 1,
-                Expression::Struct { fields } => {
-                    self.list(fields).iter().skip(1).step_by(2).for_each(|&value| used(value))
+        let mut places_met = vec![false; self.places.len()];
+        // The body's own block closes last. Walking from it leaves out the copy of a value that was checked again.
+        let mut stack = vec![Operand::Block(self.blocks.len() as u32 - 1)];
+        // What the rows evaluate comes first; an expression of `unreached` and what it holds then count where no row
+        // evaluates them.
+        let mut left = unreached.iter();
+        let mut rows_met = false;
+        loop {
+            let Some(operand) = stack.pop() else {
+                let Some(&expression) = left.next() else { break };
+                rows_met = true;
+                stack.push(Operand::Value(expression));
+                continue;
+            };
+            let expression = match operand {
+                Operand::Place(place) => {
+                    if !std::mem::replace(&mut places_met[place as usize], true) {
+                        match self.places[place as usize] {
+                            Place::Pointee(value) | Place::Value(value) => stack.push(Operand::Value(value)),
+                            Place::Field { place, .. } => stack.push(Operand::Place(place)),
+                            Place::Local(_) | Place::Constant(_) => {}
+                        }
+                    }
+                    continue;
                 }
-                Expression::Variant { payload, .. } => payload.into_iter().for_each(&mut used),
-                Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
-                    self.list(arguments).iter().for_each(|&argument| used(argument));
+                Operand::Block(block) => {
+                    let Block { statements: [start, end], value } = self.blocks[block as usize];
+                    stack.extend(value.map(Operand::Value));
+                    for &statement in &self.statements[start as usize..end as usize] {
+                        match statement {
+                            Statement::Let { value, .. } | Statement::Expression(value) => {
+                                stack.push(Operand::Value(value));
+                            }
+                            Statement::Assign { place, value } => {
+                                stack.extend([Operand::Place(place), Operand::Value(value)]);
+                            }
+                            Statement::Return(value) | Statement::Break { value, .. } => {
+                                stack.extend(value.map(Operand::Value));
+                            }
+                            Statement::Continue { .. } => {}
+                        }
+                    }
+                    continue;
                 }
-                Expression::CallValue { callee, arguments } => {
-                    used(callee);
-                    self.list(arguments).iter().for_each(|&argument| used(argument));
+                Operand::Value(expression) => expression as usize,
+            };
+            if rows_met && uses[expression] > 0 {
+                continue;
+            }
+            uses[expression] += 1;
+            if uses[expression] == 1 {
+                let values = |list: [u32; 2]| self.list(list).iter().map(|&value| Operand::Value(value));
+                match self.expressions[expression] {
+                    Expression::Error
+                    | Expression::Integer(_)
+                    | Expression::Float(_)
+                    | Expression::Boolean(_)
+                    | Expression::Text { .. }
+                    | Expression::Function(_) => {}
+                    Expression::Block { block, .. } => stack.push(Operand::Block(block)),
+                    Expression::Loop { block, target } => {
+                        stack.push(Operand::Block(block));
+                        if let Target::Loop { limit } = self.targets[target as usize] {
+                            stack.extend(limit.map(Operand::Value));
+                        }
+                    }
+                    Expression::Read(place) | Expression::Address(place) => stack.push(Operand::Place(place)),
+                    Expression::Struct { fields } => stack.extend(values(fields).skip(1).step_by(2)),
+                    Expression::Variant { payload, .. } => stack.extend(payload.map(Operand::Value)),
+                    Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
+                        stack.extend(values(arguments));
+                    }
+                    Expression::CallValue { callee, arguments } => {
+                        stack.push(Operand::Value(callee));
+                        stack.extend(values(arguments));
+                    }
+                    Expression::Element { place, index } => {
+                        stack.extend([Operand::Place(place), Operand::Value(index)]);
+                    }
+                    Expression::Switch { scrutinee, arms: [start, end] } => {
+                        stack.push(Operand::Value(scrutinee));
+                        for arm in &self.arms[start as usize..end as usize] {
+                            stack.push(Operand::Block(arm.block));
+                            for &guard in &self.guards[arm.guards[0] as usize..arm.guards[1] as usize] {
+                                let (Guard::Condition(value) | Guard::Let { value, .. }) = guard;
+                                stack.push(Operand::Value(value));
+                            }
+                        }
+                    }
                 }
-                Expression::Element { place, index } => {
-                    place_uses[place as usize] += 1;
-                    used(index);
-                }
-                Expression::Switch { scrutinee, .. } => used(scrutinee),
             }
         }
-        for &place in &self.places {
-            match place {
-                Place::Pointee(expression) | Place::Value(expression) => used(expression),
-                Place::Field { place, .. } => place_uses[place as usize] += 1,
-                Place::Local(_) | Place::Constant(_) => {}
-            }
-        }
-        for &statement in &self.statements {
-            match statement {
-                Statement::Let { value, .. } | Statement::Expression(value) => used(value),
-                Statement::Assign { place, value } => {
-                    place_uses[place as usize] += 1;
-                    used(value);
+        for (index, &expression) in self.expressions.iter().enumerate() {
+            if let Expression::Read(mut place) = expression {
+                while let Place::Field { place: object, .. } = self.places[place as usize] {
+                    place = object;
                 }
-                Statement::Return(value) | Statement::Break { value, .. } => value.into_iter().for_each(&mut used),
-                Statement::Continue { .. } => {}
-            }
-        }
-        self.blocks.iter().filter_map(|block| block.value).for_each(&mut used);
-        for &guard in &self.guards {
-            match guard {
-                Guard::Condition(value) | Guard::Let { value, .. } => used(value),
-            }
-        }
-        for &target in &self.targets {
-            if let Target::Loop { limit: Some(limit) } = target {
-                used(limit);
-            }
-        }
-        for (uses, &expression) in uses.iter_mut().zip(&self.expressions) {
-            if let Expression::Read(place) = expression
-                && place_uses[place as usize] > 1
-            {
-                *uses = (*uses).max(1);
+                let stands = match self.places[place as usize] {
+                    Place::Pointee(value) | Place::Value(value) => uses[value as usize] > 0,
+                    Place::Local(_) | Place::Constant(_) | Place::Field { .. } => true,
+                };
+                uses[index] = uses[index].max(u32::from(stands));
             }
         }
         uses

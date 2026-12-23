@@ -7779,13 +7779,15 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-23, no row dropped in silence, decided by the agent under the principles of R-380 and R-378: the checker drops
   a row, an arm or an expression only for a diagnostic. The debug build holds each body to it once the body is checked:
   without a diagnostic its rows are as many as the blocks, statements, arms, patterns, guard entries and jump targets
-  its syntax writes, and each expression is the operand of one row, but for one no path reaches. A body in error with no
-  diagnostic of its own is explained by another declaration's, so the debug build asks for none of those once a whole
-  program reports nothing. A pattern is a constant of the scrutinee's type and no place that reads a pointer as its
-  pointee, R-283, so a pointer there is the error of R-212 that offers a guard. The pattern of a `let` entry of a guard
-  or a form is a chain of operands, as `case`'s is, so `let -1 := value` reads. The bound of `limit iterations` gives
-  its type to each value of a block or `switch` that stands there, R-061. Rejected: the check in the fuzz target alone
-  (no other test would meet it), and a count of drops at each place that drops one (a new place would forget it).
+  its core forms write, a `let` of an expansion that only names a place left out, and each expression is evaluated once
+  on a walk from the body's block, but for one no path reaches and the value behind a name of a place, which no row
+  evaluates. A body in error with no diagnostic of its own is explained by another declaration's, so the debug build
+  asks for none of those once a whole program reports nothing. A pattern is a constant of the scrutinee's type and no
+  place that reads a pointer as its pointee, R-283, so a pointer there is the error of R-212 that offers a guard. The
+  pattern of a `let` entry of a guard or a form is a chain of operands, as `case`'s is, so `let -1 := value` reads. The
+  bound of `limit iterations` gives its type to each value of a block or `switch` that stands there, R-061. Rejected:
+  the check in the fuzz target alone (no other test would meet it), and a count of drops at each place that drops one
+  (a new place would forget it).
 - 2026-12-23, the gate tests of R-035, R-036 and R-060 at P5, decided by the agent, following the designer's decision of
   the same day that `Result`, `!` and `noreturn` move from P6 to P5. The Phases table closes the three requirements at
   P5, so their tests stand there in `tests/requirements.toml` and `benches/budgets.toml`, each with the hash it had:
@@ -8316,3 +8318,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   zero, 69,900 beside the bounds of 2 to plus or minus 100,000, which decides every conversion as the exact value does
   and keeps reading linear; P2's folding, which needs the exact value, reads it from the literal. `true` and `false` are
   `b8` until P1a's places have a `b1`, R-115.
+- 2026-12-23, control flow's sites and a template's arms, the coordinator's decisions on three contradictions between
+  requirements and gate tests, and one decided by the agent under the principles of R-272. A passed `limit iterations`
+  traps at the `while` or `loop` word, as R-121 says of the operation that passed the bound; the gate tests
+  `r067_while_limit_passes_n_iterations_and_traps_at_the_next`, `r067_loop_limit_counts_continue_as_a_back_edge` and
+  `r268_limit_operand_bounds_the_template_loop` held the site to the `iterations` entry, which R-067 lets the trap name
+  and never made its site, so all three change to the word. This replaces the sentence of P1b's gate entry that reads a
+  `limit` trap at its entry. An arm no value reaches is reported at its `case`, as R-046 says, since an arm of several
+  patterns has no one pattern to point at, and R-143's list now says the same. A bare value that ends a braced body is
+  reported at the value, as R-143 says; `r219_braceless_literal_stands_only_as_argument_assigned_value_or_return` held
+  it to the whole body and changes. An arm a template's quote writes is never reported as unreachable, R-272, a
+  program's own template included: `let x := value else { ... };` whose pattern takes every value checks, as R-212 gives
+  that form no error. Its `else` still ends its path: an end that a path reaches is one error at the `else`, or at the
+  use's word where a template wrote the `let`, and a value there, `else { 0 }`, is dropped with that error and is never
+  the `let`'s. Rejected: the `limit` clause as the site (the reader then finds the bound and not the loop that passed
+  it), and an error for an `else` nothing reaches (a template would have to know its pattern).
