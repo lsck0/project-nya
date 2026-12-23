@@ -7820,12 +7820,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   Vulkan leaves the rounding mode of `+`, `-` and `*` to the device where a shader requests none, and on any other
   device either neighbour of the exact result passes. Where the device does not preserve denormals, a subnormal operand
   or result may count as zero too, in every row, since zero is no neighbour of most subnormal numbers.
-- 2026-12-23, how a texture's reads are compared, a ruling by the agent that coordinates the work, under the principles
-  of R-090 (each operation has a stated bound) and R-095 (a shader is tested against its CPU run): `sample` and
+- 2026-12-23, how a texture's reads are compared, decided by the agent, under the principles of R-090 (each operation
+  has a stated bound, which no conforming device fails) and R-095 (a shader is tested against its CPU run): `sample` and
   `sample_level` are compared under the sampler whose reads the CPU run makes, linear and clamped to the edge, within
-  the bound COMPILER_SPEC, The SPIR-V backend, gives, and `gather` exactly; what `ddx`, `ddy` and `fwidth` give is never
-  compared, since a pixel has no neighbour on the CPU. R-095 compared none of them, which left the reads without a test
-  on a device. Rejected: comparing them under any sampler, since filter, wrapping and levels are the program's.
+  2^-`subTexelPrecisionBits` of the texels' range for each axis mixed, the limit read from the device, and what the
+  format's conversion loses; `gather`, further than that step from where its four texels change, exactly but for the
+  conversion; what `ddx`, `ddy` and `fwidth` give never, since a pixel has no neighbour on the CPU. R-095 compared none
+  of them, which left the reads without a test on a device. The test reads the limit through `vulkan-headers` 1.4.363.0,
+  since SDL's GPU API does not tell it. Rejected: a 256th on every device (Vulkan asks for 4 bits, and 8 only from its
+  version 1.4); comparing them under any sampler, since filter, wrapping and levels are the program's.
 - 2026-12-23, what the shader backend reads, decided by the designer: it lowers from nya IR with a table of the control
   flow regions beside it, sharing arithmetic, layouts and traps with LLVM. R-090, COMPILER_SPEC, The SPIR-V backend.
   Reverses "The GPU backend lowers from the checked tree's regions" of 2026-12-20, backend and target research.

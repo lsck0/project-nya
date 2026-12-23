@@ -1468,8 +1468,12 @@ device for ties and denormals, `1.0 + 0x1p-24`, `0x1.000002p0 + 0x1p-24` and `0x
 applied.
 
 `sample` and `sample_level` are compared under a linear sampler clamped to the edge, the reads the CPU run makes, R-095.
-A device may hold the share each texel has in 8 bits, so they are held to a 256th of the range the texels span for each
-axis mixed, two for `gpu.Texture2D` and three for `gpu.Texture3D`. `gather` mixes nothing and is exact.
+A device snaps the place between two texels to a step of 2^-`subTexelPrecisionBits` of the way from one to the next, a
+limit Vulkan lets be 4 bits and desktop devices give as 8, so for each axis mixed, two for `gpu.Texture2D` and three for
+`gpu.Texture3D`, a result may differ by that share of the range the texels span, and beside it by what the conversion of
+the texels' format loses, nothing for a format of 32-bit floats. The test reads the limit from the device. `gather`
+mixes nothing: at a place further than that step from where its four texels change it is exact but for the format's
+conversion.
 
 SPIR-V is the one format the compiler writes, R-094. Vulkan takes it as it is on `linux`, `windows` and `android`, and
 `gpu.wgsl` translates it for the browser through the `naga` crate, reached from `std/gpu` as a compiler intrinsic. Users
@@ -2372,14 +2376,14 @@ for the `.apk` signatures, R-300; the certificate's DER and the zip are written 
 WebDriver BiDi and the state channel's WebSocket over `std::net` in `runner.rs`, through `LocalSocket`'s TCP form, with
 no crate. Line coverage is `-C instrument-coverage` read through `cargo xtask coverage` by the component `llvm-tools` of
 the devenv's stable, listed in `devenv.nix`, so its profile format matches rustc's LLVM. The shader tests take
-`spirv-tools` and `spirv-cross` 1.4.363.0, `sdl3` 3.4.20, `vulkan-loader` 1.4.363.0, `mesa` 26.3.2 for lavapipe and
-`vulkan-validation-layers` 1.4.363.0 from the devenv's nixpkgs, and the `shader` fuzz target reads its modules back with
-`naga`. Exact literal arithmetic, R-262, R-310, is own code, `crates/frontend/src/exact.rs`: schoolbook big integers up
-to 65,536 bits, rationals and correctly rounded `f32` and `f64` conversion, since the values are small, compile time
-only and their rounding rules nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are dev-dependencies only, the
-oracle of its property tests. `gix` fetches and runs the user's credential helpers; it has a checkout but no submodule
-editing, so `nya` writes the tree, `.gitmodules` and the gitlink itself, R-292. Fetches name a full commit id, since git
-fetches nothing by a prefix.
+`spirv-tools` and `spirv-cross` 1.4.363.0, `sdl3` 3.4.20, `vulkan-loader` and `vulkan-headers` 1.4.363.0, `mesa` 26.3.2
+for lavapipe and `vulkan-validation-layers` 1.4.363.0 from the devenv's nixpkgs, and the `shader` fuzz target reads its
+modules back with `naga`. Exact literal arithmetic, R-262, R-310, is own code, `crates/frontend/src/exact.rs`:
+schoolbook big integers up to 65,536 bits, rationals and correctly rounded `f32` and `f64` conversion, since the values
+are small, compile time only and their rounding rules nya's to state; `num-bigint` 0.4.8 and `num-rational` 0.4.2 are
+dev-dependencies only, the oracle of its property tests. `gix` fetches and runs the user's credential helpers; it has a
+checkout but no submodule editing, so `nya` writes the tree, `.gitmodules` and the gitlink itself, R-292. Fetches name a
+full commit id, since git fetches nothing by a prefix.
 
 Not dependencies: `proptest` and `loom`, since properties draw from the seeded generators and concurrency runs under
 `shuttle`; `boxcar`, since the interners' chunks are written here; `smallvec` and `arrayvec`, Data-oriented layout;
