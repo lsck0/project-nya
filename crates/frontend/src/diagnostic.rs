@@ -698,7 +698,7 @@ pub fn render_short(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String
         }
     }
     for label in diagnostic.labels.iter().filter(|label| !label.primary) {
-        let _ = writeln!(output, "    note: {}: {}", location(files, label.span), label.text);
+        let _ = writeln!(output, "    {}: note: {}", location(files, label.span), label.text);
     }
     output
 }
@@ -853,7 +853,7 @@ mod tests {
         assert!(human.contains(" ::: <file 1>\n"), "{human}");
         assert_eq!(
             short,
-            "main.nl:3:11: error[N0001]: message\n    note: main.nl:2:1: secondary\n    note: <file 1>: elsewhere\n"
+            "main.nl:3:11: error[N0001]: message\n    main.nl:2:1: note: secondary\n    <file 1>: note: elsewhere\n"
         );
     }
 
