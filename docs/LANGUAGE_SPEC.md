@@ -3731,8 +3731,9 @@ with context.allocator = memory {
       R-232. Beside it stand `context.allocator`, the default arena, and `context.temporary`, a scratch arena reset per
       frame or request; the observers `context.logger` and `context.profiler`, and `context.live`, the list of what the
       program holds open, R-432, and `context.defaults`, a `*mut` to the record of the `logger`, `profiler` and `live`
-      that threads start with, which a test and a simulation replace by one of their own, so that they see what their
-      threads log, trace and open, and which ends only once those threads have, while the crash handler is only the one
+      that threads start with, whose type is `@synchronizes`, R-250, so one thread may set a field while another starts
+      a thread, and which a test and a simulation replace by one of their own, so that they see what their threads log,
+      trace and open, and which ends only once those threads have, while the crash handler is only the one
       `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator, and
       `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the effect tables of
       R-224 and the registries of R-263; `context.thread`, its index and name; and `context.state`, the one struct the
@@ -4243,14 +4244,15 @@ const debugging_tour := fn() {
 };
 ```
 
-- [ ] **R-072** `std/meta` reflects over declarations: their fields, types, names, marks, tags, sizes and padding,
-      and every declaration in the program that carries a given tag. `meta.fields(T)` lists a struct's fields in
-      declaration order, as `meta.values` lists an enum's, R-037. `meta.marks(declaration)` lists a declaration's marks
-      as `meta.tags` lists its tags, R-175; `meta.parameters(function)` and `meta.result(function)` read a function's
+- [ ] **R-072** `std/meta` reflects over declarations: their fields, types, names, marks, tags, sizes and padding, and
+      every declaration in the program that carries a given tag. `meta.fields(T)` lists a struct's fields in declaration
+      order, as `meta.values` lists an enum's, R-037. `meta.marks(declaration)` lists a declaration's marks as
+      `meta.tags` lists its tags, R-175; `meta.parameters(function)` and `meta.result(function)` read a function's
       parameters and return type as `meta.fields` reads fields, each with its tags and marks, R-073. Each field reads as
-      `field.name`, `field.type`, `field.marks`, `field.tags`, `field.offset`, `field.size` and `field.padding_after`,
-      in bytes, the bytes after it before the next field or the struct's end, and a type's name is its stable symbol,
-      R-025, as `meta.type_info(T).name` gives it, R-225. R-160 extends it to every entity.
+      `field.name`, `field.type`, `field.marks`, `field.tags`, `field.documentation`, `field.span`, `field.offset`,
+      `field.size` and `field.padding_after`, in bytes, the bytes after it before the next field or the struct's end,
+      and a type's name is its stable symbol, R-025, as `meta.type_info(T).name` gives it, R-225. R-160 extends it to
+      every entity.
 - [ ] **R-160** Everything the language has is a first class value at compile time: `meta.Scope`, `meta.Function`,
       `meta.Struct`, `meta.Union`, `meta.Enum`, `meta.Constant` and `meta.Local`. Each carries its name, type, marks,
       tags, documentation and source location, and a function also its signature, frame size, callers and callees. The
@@ -6456,10 +6458,10 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       exporter that wraps a logger holds no level of its own and passes both the set and the read to the one it wraps. A
       logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that keep it share it. A test
       reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the capture
-      being the `logger` of the test's own `context.defaults`, R-200, so what its threads log is among them. The last 64
-      records of each thread stay in a ring the crash report prints, R-208. The program's control socket is the hot
-      reload agent's owner-only, token-checked link, R-353, and `std/log` serves its records there; the list of R-432 is
-      read there through the console's commands.
+      being the `logger` of the test's own `context.defaults`, R-200, which its own `context.logger` is too, so what its
+      threads log is among them. The last 64 records of each thread stay in a ring the crash report prints, R-208. The
+      program's control socket is the hot reload agent's owner-only, token-checked link, R-353, and `std/log` serves its
+      records there; the list of R-432 is read there through the console's commands.
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
@@ -7023,17 +7025,18 @@ const command_run := fn(name: String) -> b8 {
       The compiler runs it at compile time once per declaration that carries the tag, so a misused tag is a compile
       error naming the rule: a route's path parameters against its function's, a job's payload against its serializer, a
       system's signature against its phase. A check about each use of the target reads `meta.uses(target)`, R-245, a
-      `Slice(*meta.Use)`, each `meta.Use` `.{ span: meta.Span, user: meta.Declaration }`, the use site and the
-      declaration containing it. Routes, jobs, scheduled tasks, events, systems, console and command line commands and
-      migrations are libraries over it, and none keeps a registration list. Tests, benchmarks and invariants are tags
-      too, R-073, `meta.tagged(testing.Test)`. `meta.declaration(name)` takes a name as written, resolved as any name
-      is, R-168, `meta.declaration(command_quit)`, a misspelt one being an undefined name, and returns
-      `Slice(*meta.Declaration)`, one entry for a name that is not overloaded and every overload of one that is, R-186;
-      `meta.tags(declaration)` takes a `meta.Declaration` and lists every tag on it as `Slice(*meta.Any)`. The collected
-      list is a compile time constant, so an `unroll for` over it unrolls, R-275, and calling an entry's `.target` is a
-      direct call. A `meta.Declaration`'s `.span` covers the declaration from its first keyword, `pub` or `const`, to
-      its `;`, its tags and doc lines left out, so a check that reports at `target.span` stands at that keyword; each
-      tag keeps its own span, which `meta.tag_find` reaches.
+      `Slice(*meta.Use)`, each `meta.Use` `.{ span: meta.Span, user: meta.Declaration, field: ?String }`, the use site,
+      the declaration containing it and, where the same word names a field too, `.{ width }`, R-102, that field. Routes,
+      jobs, scheduled tasks, events, systems, console and command line commands and migrations are libraries over it,
+      and none keeps a registration list. Tests, benchmarks and invariants are tags too, R-073,
+      `meta.tagged(testing.Test)`. `meta.declaration(name)` takes a name as written, resolved as any name is, R-168,
+      `meta.declaration(command_quit)`, a misspelt one being an undefined name, and returns `Slice(*meta.Declaration)`,
+      one entry for a name that is not overloaded and every overload of one that is, R-186; `meta.tags(declaration)`
+      takes a `meta.Declaration` and lists every tag on it as `Slice(*meta.Any)`. The collected list is a compile time
+      constant, so an `unroll for` over it unrolls, R-275, and calling an entry's `.target` is a direct call. A
+      `meta.Declaration`'s `.span` covers the declaration from its first keyword, `pub` or `const`, to its `;`, its tags
+      and doc lines left out, so a check that reports at `target.span` stands at that keyword; each tag keeps its own
+      span, which `meta.tag_span` reaches, R-422.
 - [ ] **R-170** Compile time code constructs types as well as reading them: `meta.struct_make`, `meta.enum_make` and
       `meta.union_make` take a list of fields or names and return a `type`, R-071. `meta.soa` is one such function:
       `meta.soa(T)` is a struct of one column per field of `T`, the column named as the field and a `F[]` of its type
@@ -7057,9 +7060,8 @@ const command_run := fn(name: String) -> b8 {
       := meta.field_default(field)` folds. Reading a config, R-177, and a command line, R-423, fill what the input
       leaves out by it.
 - [ ] **R-422** `meta.tag_span(target, Tag)` returns `?meta.Span`, the span of the `Tag` on a field, a variant or a
-      declaration, `.none` without one. `meta.tag_find` returns the tag's value, which has no span, while R-175 says a
-      check reaches the span through it; a `@check` that rejects one of two tags reports at that tag, R-143, as R-178's
-      duplicate environment variable does.
+      declaration, `.none` without one. `meta.tag_find` returns the tag's value, which has no span; a `@check` that
+      rejects one of two tags reports at that tag, R-143, as R-178's duplicate environment variable does.
 - [ ] **R-171** A library, `std/meta`, not the language: `meta.Field(T)` is `meta.enum_make` over `meta.fields(T)`,
       R-170, the enum of `T`'s field names, so `.votes` where a `meta.Field(Post)` is expected names the field `votes`
       of `Post` and a misspelt one is a compile error. Queries, validation rules, form bindings and sort keys name
@@ -7583,15 +7585,16 @@ ns 1 2 096b6a9c12d76735
       unknown flags whose closest name is `-name`. `cli.invalid(&options, .field, message)` makes the usage error of a
       rule no type states, pointing at the word that gave the field, and `cli.exit(usage)` prints one and exits 64.
       `cli.parse_from` depends on its arguments and `context.environment` alone, so a line replays in a test.
-- [ ] **R-427** Every parsed value knows its origin. `cli.source(&options, .field)` returns `cli.Source`, a union of
-      `default`, `environment: String`, the variable, and `line: u64`, the argument's index; `cli.values(&options)`
-      lists every field as `cli.Value.{ flag, written, source }`, which prints as `-scale 5 (environment SCALE)`;
-      `cli.given` is a source other than `default`. `cli.command_line()` is the last parsed line as a shell reads it,
-      with the variables it read in front. `cli.parse` writes it to the crash report, R-208, as the note `command line`,
-      and to the log, R-265, at `debug`, as the program's first record. A value whose field or type is tagged `#secret`
-      reads `<redacted>` in all of these, in help's defaults and in usage errors, where an unknown flag's `=value` and a
-      word that follows a secret read so too, and a usage error leaves out every argument after the one at fault, which
-      was not read yet.
+- [ ] **R-427** Every parsed value knows its origin. `cli.parse` and `cli.parse_from` keep the origins and the line of
+      their last call in `context.cli`, a field `std/cli` adds to the context, R-200, so they are the calling thread's,
+      and a test's own. `cli.source(&options, .field)` returns `cli.Source`, a union of `default`, `environment:
+      String`, the variable, and `line: u64`, the argument's index; `cli.values(&options)` lists every field as
+      `cli.Value.{ flag, written, source }`, which prints as `-scale 5 (environment SCALE)`; `cli.given` is a source
+      other than `default`. `cli.command_line()` is the last parsed line as a shell reads it, with the variables it read
+      in front. `cli.parse` writes it to the crash report, R-208, as the note `command line`, and to the log, R-265, at
+      `debug`, as the program's first record. A value whose field or type is tagged `#secret` reads `<redacted>` in all
+      of these, in help's defaults and in usage errors, where an unknown flag's `=value` and a word that follows a
+      secret read so too, and a usage error leaves out every argument after the one at fault, which was not read yet.
 - [ ] **R-428** `cli.Diagnostics`, the one field of R-178 that gives a program its development flags, in detail. `-help`
       lists them under the section `diagnostics`. The seed holds for the calling thread and for those it starts later,
       R-200, and a run without `-seed` draws a seed of one `u64`, so that every run can be repeated; either goes to the

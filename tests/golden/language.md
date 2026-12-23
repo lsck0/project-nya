@@ -66625,7 +66625,7 @@ diagnostics:
 
 A generic function's signature keeps its variables, and `meta.pointer` tells the outermost form.
 
-<!-- case: s17_pointer_of_an_unbound_parameter | requires: R-160, R-051, R-209 | phase: P10 | kind: run -->
+<!-- case: s17_pointer_of_an_unbound_parameter | requires: R-160, R-051, R-209 | phase: P6 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -77585,10 +77585,10 @@ scope main;
 
 const cli := scope "std/cli";
 
-const Window := struct requires first <= last {
+const Window := struct {
     first: u32 = 0;
     last: u32 = 10;
-};
+} requires first <= last;
 
 const main := fn() {
     let window := cli.parse(Window);
