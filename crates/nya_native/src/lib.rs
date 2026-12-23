@@ -80,14 +80,14 @@ mod llvm {
     //! The safe LLVM facade, COMPILER_SPEC, Source layout: the only place that names an LLVM type. Callers see handles,
     //! `u32` indices into the facade's own tables, never an `inkwell` or `llvm_sys` type, so an LLVM upgrade edits this
     //! module alone. Every call goes through `inkwell`; what it lacks calls `llvm_sys` directly: the two TargetMachine
-    //! switches FastISel and GlobalISel, R-294, an atomic exchange of a pointer, a compare exchange that is weak or
-    //! whose failure ordering is stronger than its success's, and an array type of more than 2^32 elements.
+    //! switches FastISel and GlobalISel and FastISel's fallback diagnostics through the context's handler, R-294, an
+    //! atomic exchange of a pointer, a compare exchange that is weak or whose failure ordering is stronger than its
+    //! success's, and an array type of more than 2^32 elements.
     //!
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
 
-    use std::cell::RefCell;
-    use std::ffi::{CStr, c_void};
+    use std::ffi::{CStr, c_char, c_void};
     use std::fmt;
     use std::num::NonZeroU32;
     use std::sync::Once;
@@ -111,16 +111,18 @@ mod llvm {
         IntValue, LLVMTailCallKind, PhiValue, PointerValue, UnnamedAddress,
     };
     use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate, OptimizationLevel};
-    use llvm_sys::LLVMAtomicRMWBinOp;
-
-    use llvm_sys::LLVMDiagnosticSeverity;
     use llvm_sys::core::{
         LLVMContextSetDiagnosticHandler, LLVMDisposeMessage, LLVMGetDiagInfoDescription, LLVMGetDiagInfoSeverity,
     };
     use llvm_sys::prelude::LLVMDiagnosticInfoRef;
+    use llvm_sys::{LLVMAtomicRMWBinOp, LLVMDiagnosticSeverity};
 
     /// The widest integer a value may have, R-347's `u128` and `s128`.
     pub const INTEGER_BITS_MAX: u32 = 128;
+    /// The most words a copy on `wasm64` writes one after the other at `-O0`; a longer one is a loop over its words.
+    const WASM_COPY_WORDS_MAX: u64 = 16;
+    /// The narrowest integer `wasm64` computes on, and the narrowest its FastISel selects arithmetic of, R-294.
+    const WASM_BITS_MIN: u32 = 32;
     /// Every target is 64-bit, R-012.
     pub const POINTER_BYTES: u32 = 8;
 
@@ -364,6 +366,16 @@ mod llvm {
         Default,
     }
 
+    impl Optimization {
+        /// The level's number, as `-O2` writes it.
+        pub fn number(self) -> u8 {
+            match self {
+                Self::None => 0,
+                Self::Default => 2,
+            }
+        }
+    }
+
     /// A function the module declares or defines.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct FunctionId(pub u32);
@@ -414,6 +426,25 @@ mod llvm {
         pub fn is_windows(&self) -> bool {
             self.triple.split('-').any(|component| component.starts_with("windows"))
         }
+
+        /// The instruction selection set on the target's TargetMachine at `optimization`: FastISel at `-O0` alone.
+        pub fn instruction_selection(&self, optimization: Optimization) -> Result<InstructionSelection, NativeError> {
+            let fast_isel = self.architecture()?.fast_isel() && optimization == Optimization::None;
+            Ok(InstructionSelection { fast_isel, global_isel: false })
+        }
+
+        /// Whether every function's argument lowering falls back by design: `x86_64`'s FastISel lowers only SysV's,
+        /// R-294.
+        fn arguments_fall_back(&self) -> Result<bool, NativeError> {
+            Ok(self.is_windows() && self.architecture()? == Architecture::X86_64)
+        }
+    }
+
+    /// The instruction selection set on a TargetMachine, R-294: SelectionDAG when neither is on.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct InstructionSelection {
+        pub fast_isel: bool,
+        pub global_isel: bool,
     }
 
     /// The architectures of R-012's targets, each with what its TargetMachine needs, COMPILER_SPEC, Backends.
@@ -471,6 +502,15 @@ mod llvm {
             matches!(self, Self::Aarch64 | Self::Riscv64)
         }
 
+        /// Position-independent code, but on `wasm64`, where the mode is dynamic linking's: it reaches each address
+        /// through a table of imported globals, which FastISel hands on, R-294.
+        fn relocation_mode(self) -> RelocMode {
+            match self {
+                Self::Wasm64 => RelocMode::Static,
+                Self::X86_64 | Self::Aarch64 | Self::Riscv64 => RelocMode::PIC,
+            }
+        }
+
         /// FastISel where LLVM has it; riscv64 has none and takes SelectionDAG, R-294.
         fn fast_isel(self) -> bool {
             !matches!(self, Self::Riscv64)
@@ -488,16 +528,94 @@ mod llvm {
         pub optimization: Optimization,
     }
 
-    /// An object file's bytes and, when asked, its module's LLVM IR as text.
+    /// An object file's bytes, its FastISel fallbacks and, when asked, its module's LLVM IR as text.
     #[derive(Clone, PartialEq, Eq, Debug)]
     pub struct Emitted {
         pub object: Vec<u8>,
         pub text: Option<String>,
+        pub fallbacks: Fallbacks,
+    }
+
+    /// How often FastISel handed a module's code to SelectionDAG, R-294.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct Fallbacks {
+        /// The fallbacks that are performance bugs.
+        pub counted: u32,
+        /// The argument lowerings of `x86_64` Windows and the blocks of a tail call, R-390, which fall back by design
+        /// and are reported apart.
+        pub apart: u32,
+    }
+
+    /// The option under which LLVM reports each fallback, off by default; release LLVM keeps no statistics to read
+    /// instead. `-pass-remarks-missed` would have it quote the instruction, for 3% more instructions of every code
+    /// generation.
+    const FALLBACK_OPTIONS: [&CStr; 2] = [c"nya", c"-fast-isel-report-on-fallback"];
+    /// What every fallback diagnostic of LLVM 23.1.7 holds, and what the ones of an argument lowering and a call hold.
+    const FALLBACK_TEXT: &[u8] = b"FastISel ";
+    const FALLBACK_ARGUMENTS_TEXT: &[u8] = b"FastISel didn't lower all arguments";
+    const FALLBACK_CALL_TEXT: &[u8] = b"FastISel missed call";
+
+    /// What the context's handler gathers from LLVM's diagnostics while one module generates.
+    struct Diagnostics {
+        arguments_fall_back: bool,
+        /// The fallbacks but a call's.
+        fallbacks: Fallbacks,
+        /// The fallbacks of calls, a tail call's among them, whose remark names no instruction.
+        calls: u32,
+        /// The first error: a handler replaces LLVM's own, which would print it and exit the process.
+        error: Option<String>,
+    }
+
+    impl Diagnostics {
+        fn record(&mut self, severity: LLVMDiagnosticSeverity, description: &CStr) {
+            let bytes = description.to_bytes();
+            let holds = |text: &[u8]| bytes.windows(text.len()).any(|window| window == text);
+            match severity {
+                LLVMDiagnosticSeverity::LLVMDSError if self.error.is_none() => {
+                    self.error = Some(description.to_string_lossy().into_owned());
+                }
+                LLVMDiagnosticSeverity::LLVMDSRemark if holds(FALLBACK_TEXT) => {
+                    if self.arguments_fall_back && holds(FALLBACK_ARGUMENTS_TEXT) {
+                        self.fallbacks.apart += 1;
+                    } else if holds(FALLBACK_CALL_TEXT) {
+                        self.calls += 1;
+                    } else {
+                        self.fallbacks.counted += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        /// Every fallback of a module holding `tail_calls` tail calls, each of which falls back at most once, by
+        /// design. One LLVM never selects, in a block no edge reaches, or whose return falls back first, leaves no
+        /// remark of its own, so another call's fallback in its module counts apart in its place.
+        fn fallbacks_with(&self, tail_calls: u32) -> Fallbacks {
+            let by_design = self.calls.min(tail_calls);
+            Fallbacks {
+                counted: self.fallbacks.counted + self.calls - by_design,
+                apart: self.fallbacks.apart + by_design,
+            }
+        }
+    }
+
+    /// The handler `object_emit` sets on its context; `diagnostics` is that call's `Diagnostics`.
+    extern "C" fn diagnostic_record(information: LLVMDiagnosticInfoRef, diagnostics: *mut c_void) {
+        // SAFETY: LLVM calls the handler during code generation alone, on `object_emit`'s thread, with a live
+        // diagnostic and the pointer `object_emit` set, to a `Diagnostics` that outlives the context and nothing else
+        // borrows meanwhile; the description is a string of its own, freed here once.
+        unsafe {
+            let severity = LLVMGetDiagInfoSeverity(information);
+            let description = LLVMGetDiagInfoDescription(information);
+            (*diagnostics.cast::<Diagnostics>()).record(severity, CStr::from_ptr(description));
+            LLVMDisposeMessage(description);
+        }
     }
 
     static TARGETS_INITIALIZE: Once = Once::new();
 
-    /// The LLVM targets R-012 needs, initialized once per process on the first code generation request.
+    /// The LLVM targets R-012 needs and FastISel's fallback report, set once per process on the first code generation
+    /// request.
     fn targets_initialize() {
         TARGETS_INITIALIZE.call_once(|| {
             let config = InitializationConfig::default();
@@ -505,12 +623,23 @@ mod llvm {
             Target::initialize_aarch64(&config);
             Target::initialize_riscv(&config);
             Target::initialize_webassembly(&config);
+            let options: [*const c_char; FALLBACK_OPTIONS.len()] = FALLBACK_OPTIONS.map(CStr::as_ptr);
+            // SAFETY: the options are NUL-terminated and `'static`, the count is theirs, and LLVM takes a null
+            // overview; the `Once` has every code generation of the process wait for this call, so no thread reads the
+            // options it writes.
+            unsafe {
+                llvm_sys::support::LLVMParseCommandLineOptions(
+                    options.len() as i32,
+                    options.as_ptr(),
+                    std::ptr::null(),
+                );
+            }
         });
     }
 
     /// A TargetMachine for the `generic` CPU of the triple's architecture, R-069 and R-294: at `-O0` with FastISel
     /// where the architecture has it, GlobalISel off everywhere, since AArch64 defaults to GlobalISel at `-O0`;
-    /// position-independent code in the small code model.
+    /// the architecture's relocation mode in the small code model.
     fn target_machine_create(
         target: &TargetOptions,
         optimization: Optimization,
@@ -527,7 +656,7 @@ mod llvm {
                 Optimization::None => OptimizationLevel::None,
                 Optimization::Default => OptimizationLevel::Default,
             })
-            .set_reloc_mode(RelocMode::PIC)
+            .set_reloc_mode(architecture.relocation_mode())
             .set_code_model(CodeModel::Small);
         if let Some(abi) = architecture.abi() {
             options = options.set_abi(abi);
@@ -535,13 +664,17 @@ mod llvm {
         let machine = llvm_target
             .create_target_machine_from_options(&triple, options)
             .ok_or_else(|| NativeError::new(format!("target {}: LLVM made no TargetMachine", target.triple)))?;
+        let selection = target.instruction_selection(optimization)?;
         // SAFETY: the pointer is the live TargetMachine `machine` owns, and both calls only set a flag on it.
         unsafe {
             llvm_sys::target_machine::LLVMSetTargetMachineFastISel(
                 machine.as_mut_ptr(),
-                i32::from(architecture.fast_isel() && optimization == Optimization::None),
+                i32::from(selection.fast_isel),
             );
-            llvm_sys::target_machine::LLVMSetTargetMachineGlobalISel(machine.as_mut_ptr(), 0);
+            llvm_sys::target_machine::LLVMSetTargetMachineGlobalISel(
+                machine.as_mut_ptr(),
+                i32::from(selection.global_isel),
+            );
         }
         Ok((machine, architecture))
     }
@@ -558,10 +691,23 @@ mod llvm {
         Write: FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>,
     {
         let (machine, architecture) = target_machine_create(target, options.optimization)?;
-        // Declared before the context, which holds its address, so it is dropped after it.
-        let errors = ErrorsReported::default();
+        // Declared before the context, whose handler points at it, so it outlives it.
+        let mut diagnostics = Diagnostics {
+            arguments_fall_back: target.arguments_fall_back()?,
+            fallbacks: Fallbacks::default(),
+            calls: 0,
+            error: None,
+        };
+        let diagnostics_pointer = &raw mut diagnostics;
         let context = Context::create();
-        errors.watch(&context);
+        // SAFETY: the context is live, and `diagnostics_pointer` points at a local that outlives it.
+        unsafe {
+            LLVMContextSetDiagnosticHandler(
+                context.raw(),
+                Some(diagnostic_record),
+                diagnostics_pointer.cast::<c_void>(),
+            );
+        }
         let module = context.create_module(name);
         module.set_source_file_name(name);
         module.set_triple(&machine.get_triple());
@@ -575,6 +721,8 @@ mod llvm {
             slot_builder: context.create_builder(),
             module,
             architecture,
+            optimization: options.optimization,
+            tail_calls: 0,
             functions: Vec::new(),
             globals: Vec::new(),
             values: Vec::new(),
@@ -599,43 +747,12 @@ mod llvm {
         let buffer = machine
             .write_to_memory_buffer(&writer.module, FileType::Object)
             .map_err(|error| NativeError::new(format!("LLVM code generation: {}", error.to_string_lossy())))?;
-        if let Some(message) = errors.0.borrow().first() {
-            return Err(NativeError::new(format!("LLVM code generation: {message}")));
-        }
-        Ok(Emitted { object: buffer.as_slice().to_vec(), text })
-    }
-
-    /// The errors LLVM reports to its context and not to its caller: the emission of an object goes on past one, prints
-    /// it by default, and returns an object that is wrong.
-    #[derive(Default)]
-    struct ErrorsReported(RefCell<Vec<String>>);
-
-    impl ErrorsReported {
-        /// Has `context` report here from now on; `self` must outlive it.
-        fn watch(&self, context: &Context) {
-            // SAFETY: `raw` is the live context's, and `error_keep` reads `self` back as what it is given here.
-            unsafe {
-                LLVMContextSetDiagnosticHandler(
-                    context.raw(),
-                    Some(error_keep),
-                    std::ptr::from_ref(self).cast_mut().cast::<c_void>(),
-                );
-            }
-        }
-    }
-
-    /// LLVM's diagnostic handler of `ErrorsReported::watch`; a warning or a remark is no failure and is dropped.
-    extern "C" fn error_keep(diagnostic: LLVMDiagnosticInfoRef, errors: *mut c_void) {
-        // SAFETY: LLVM gives the live diagnostic it reports, its description a C string `LLVMDisposeMessage` frees,
-        // and `errors` is the `ErrorsReported` given to `watch`, which outlives the context, on its one thread.
-        unsafe {
-            if LLVMGetDiagInfoSeverity(diagnostic) != LLVMDiagnosticSeverity::LLVMDSError {
-                return;
-            }
-            let description = LLVMGetDiagInfoDescription(diagnostic);
-            let message = CStr::from_ptr(description).to_string_lossy().into_owned();
-            LLVMDisposeMessage(description);
-            (*errors.cast::<ErrorsReported>()).0.borrow_mut().push(message);
+        let object = buffer.as_slice().to_vec();
+        // SAFETY: the pointer is `diagnostics`'s, and LLVM writes through it only inside the calls above.
+        let gathered = unsafe { &*diagnostics_pointer };
+        match &gathered.error {
+            Some(error) => Err(NativeError::new(format!("LLVM code generation: {error}"))),
+            None => Ok(Emitted { object, text, fallbacks: gathered.fallbacks_with(writer.tail_calls) }),
         }
     }
 
@@ -689,6 +806,9 @@ mod llvm {
         slot_builder: Builder<'context>,
         module: Module<'context>,
         architecture: Architecture,
+        optimization: Optimization,
+        /// The tail calls written so far.
+        tail_calls: u32,
         functions: Vec<FunctionValue<'context>>,
         globals: Vec<GlobalValue<'context>>,
         values: Vec<BasicValueEnum<'context>>,
@@ -1087,11 +1207,50 @@ mod llvm {
         }
 
         /// Copies `size` bytes from one place to another, the two equal or apart, both at `align`, by `llvm.memcpy`,
-        /// which FastISel selects, R-294.
+        /// which FastISel selects, R-294, but on `wasm64`, where it selects no intrinsic: there `-O0` copies by words.
         pub fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
+            if self.architecture == Architecture::Wasm64 && self.optimization == Optimization::None {
+                return self.memory_copy_words(to, from, size, align);
+            }
             let (to, from) = (self.pointer(to)?, self.pointer(from)?);
             let size = self.context.i64_type().const_int(size, false);
             self.builder.build_memcpy(to, align, from, align, size).map_err(builder_error).map(|_| ())
+        }
+
+        /// `memory_copy` by loads and stores: its words, in a loop when they are many, then the bytes after the last
+        /// one.
+        fn memory_copy_words(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
+            let words = size / 8;
+            let mut offset = 0;
+            if words > WASM_COPY_WORDS_MAX {
+                let (body, done) = (self.block_create()?, self.block_create()?);
+                let (argument, index) = self.block_argument(body, ValueType::Integer(64))?;
+                let (zero, one) = (self.integer_constant(64, 0)?, self.integer_constant(64, 1)?);
+                let bound = self.integer_constant(64, u128::from(words))?;
+                self.argument_pass(argument, zero)?;
+                self.jump(body)?;
+                self.block_begin(body)?;
+                let (source, target) = (self.element_address(from, index, 8)?, self.element_address(to, index, 8)?);
+                let word = self.load(ValueType::Integer(64), source, align.min(8))?;
+                self.store(word, target, align.min(8))?;
+                let next = self.integer_binary(IntegerOperation::Add, index, one)?;
+                let more = self.compare(Predicate::LessUnsigned, next, bound)?;
+                self.argument_pass(argument, next)?;
+                self.branch(more, body, done)?;
+                self.block_begin(done)?;
+                offset = words * 8;
+            }
+            while offset < size {
+                let bytes = [8, 4, 2, 1].into_iter().find(|bytes| *bytes <= size - offset).unwrap_or(1);
+                // Every piece starts at a multiple of its own size, so it is aligned to that or to the places' own
+                // alignment.
+                let align = align.min(bytes as u32);
+                let (source, target) = (self.offset_address(from, offset)?, self.offset_address(to, offset)?);
+                let piece = self.load(ValueType::Integer(bytes as u32 * 8), source, align)?;
+                self.store(piece, target, align)?;
+                offset += bytes;
+            }
+            Ok(())
         }
 
         pub fn load(&mut self, value_type: ValueType, place: ValueId, align: u32) -> Result<ValueId, NativeError> {
@@ -1130,6 +1289,21 @@ mod llvm {
             left: ValueId,
             right: ValueId,
         ) -> Result<ValueId, NativeError> {
+            if let ValueType::Integer(bits) = self.value_type(left)?
+                && bits < WASM_BITS_MIN
+                && self.architecture == Architecture::Wasm64
+            {
+                let signed = matches!(
+                    operation,
+                    IntegerOperation::DivideSigned
+                        | IntegerOperation::RemainderSigned
+                        | IntegerOperation::ShiftRightArithmetic
+                );
+                let left = self.integer_resize(left, WASM_BITS_MIN, signed)?;
+                let right = self.integer_resize(right, WASM_BITS_MIN, signed)?;
+                let result = self.integer_binary(operation, left, right)?;
+                return self.integer_resize(result, bits, false);
+            }
             let (left, right) = (self.value(left)?, self.value(right)?);
             let builder = &self.builder;
             let result = integer_values!(left, right, |left, right| match operation {
@@ -1199,7 +1373,9 @@ mod llvm {
             call_result(self.builder.build_call(declaration, &operands, "").map_err(builder_error)?)
         }
 
-        /// The wrapped result and the `i1`, one per lane, that is true when the exact result does not fit.
+        /// The wrapped result and the `i1`, one per lane, that is true when the exact result does not fit, through
+        /// LLVM's intrinsic, or for a scalar on `wasm64`, whose FastISel selects no intrinsic, R-294, through plain
+        /// arithmetic.
         pub fn integer_overflow(
             &mut self,
             operation: OverflowOperation,
@@ -1207,11 +1383,95 @@ mod llvm {
             right: ValueId,
         ) -> Result<(ValueId, ValueId), NativeError> {
             let operand_type = self.value(left)?.get_type();
+            if self.architecture == Architecture::Wasm64 && matches!(operand_type, BasicTypeEnum::IntType(_)) {
+                return self.integer_overflow_plain(operation, left, right);
+            }
             let pair =
                 self.intrinsic_call(operation.intrinsic_name(), operand_type, &[left, right])?.into_struct_value();
             let wrapped = self.builder.build_extract_value(pair, 0, "").map_err(builder_error)?;
             let overflowed = self.builder.build_extract_value(pair, 1, "").map_err(builder_error)?;
             Ok((self.value_push(wrapped), self.value_push(overflowed)))
+        }
+
+        /// `integer_overflow` without an intrinsic or a branch.
+        fn integer_overflow_plain(
+            &mut self,
+            operation: OverflowOperation,
+            left: ValueId,
+            right: ValueId,
+        ) -> Result<(ValueId, ValueId), NativeError> {
+            use IntegerOperation::{Add, And, ShiftRightArithmetic, Subtract, Xor};
+            let bits = self.integer(left)?.get_type().get_bit_width();
+            let zero = self.integer_constant(bits, 0)?;
+            let sign_shift = self.integer_constant(bits, u128::from(bits) - 1)?;
+            match operation {
+                OverflowOperation::AddUnsigned => {
+                    let sum = self.integer_binary(Add, left, right)?;
+                    Ok((sum, self.compare(Predicate::LessUnsigned, sum, left)?))
+                }
+                OverflowOperation::SubtractUnsigned => {
+                    let difference = self.integer_binary(Subtract, left, right)?;
+                    Ok((difference, self.compare(Predicate::LessUnsigned, left, right)?))
+                }
+                OverflowOperation::AddSigned | OverflowOperation::SubtractSigned => {
+                    // The result's sign differs from the left operand's, and, of a sum, from the right one's, or, of a
+                    // difference, the operands' signs differ.
+                    let (result, other) = if operation == OverflowOperation::AddSigned {
+                        let sum = self.integer_binary(Add, left, right)?;
+                        (sum, self.integer_binary(Xor, sum, right)?)
+                    } else {
+                        (self.integer_binary(Subtract, left, right)?, self.integer_binary(Xor, left, right)?)
+                    };
+                    let changed = self.integer_binary(Xor, result, left)?;
+                    let signs = self.integer_binary(And, changed, other)?;
+                    Ok((result, self.compare(Predicate::LessSigned, signs, zero)?))
+                }
+                OverflowOperation::MultiplyUnsigned => {
+                    let (product, high) = self.multiply_whole(left, right, bits)?;
+                    Ok((product, self.compare(Predicate::NotEqual, high, zero)?))
+                }
+                OverflowOperation::MultiplySigned => {
+                    // The signed high half is the unsigned one less each operand whose other is negative, and the
+                    // product fits when that half is only its sign.
+                    let (product, mut high) = self.multiply_whole(left, right, bits)?;
+                    for (sign_of, operand) in [(left, right), (right, left)] {
+                        let sign = self.integer_binary(ShiftRightArithmetic, sign_of, sign_shift)?;
+                        let correction = self.integer_binary(And, sign, operand)?;
+                        high = self.integer_binary(Subtract, high, correction)?;
+                    }
+                    let sign = self.integer_binary(ShiftRightArithmetic, product, sign_shift)?;
+                    Ok((product, self.compare(Predicate::NotEqual, high, sign)?))
+                }
+            }
+        }
+
+        /// The low and the high half of the unsigned product of two integers of `bits`, from the products of their
+        /// halves, none of which leaves `bits`, nor does either sum.
+        fn multiply_whole(
+            &mut self,
+            left: ValueId,
+            right: ValueId,
+            bits: u32,
+        ) -> Result<(ValueId, ValueId), NativeError> {
+            use IntegerOperation::{Add, And, Multiply, ShiftRightLogical};
+            let half = self.integer_constant(bits, u128::from(bits / 2))?;
+            let mask = self.integer_constant(bits, (1 << (bits / 2)) - 1)?;
+            let (left_low, right_low) = (self.integer_binary(And, left, mask)?, self.integer_binary(And, right, mask)?);
+            let left_high = self.integer_binary(ShiftRightLogical, left, half)?;
+            let right_high = self.integer_binary(ShiftRightLogical, right, half)?;
+            let low = self.integer_binary(Multiply, left_low, right_low)?;
+            let carry = self.integer_binary(ShiftRightLogical, low, half)?;
+            let cross = self.integer_binary(Multiply, left_high, right_low)?;
+            let first = self.integer_binary(Add, cross, carry)?;
+            let first_low = self.integer_binary(And, first, mask)?;
+            let first_high = self.integer_binary(ShiftRightLogical, first, half)?;
+            let cross = self.integer_binary(Multiply, left_low, right_high)?;
+            let second = self.integer_binary(Add, cross, first_low)?;
+            let second_high = self.integer_binary(ShiftRightLogical, second, half)?;
+            let high = self.integer_binary(Multiply, left_high, right_high)?;
+            let high = self.integer_binary(Add, high, first_high)?;
+            let high = self.integer_binary(Add, high, second_high)?;
+            Ok((self.integer_binary(Multiply, left, right)?, high))
         }
 
         /// An `i1`, one per lane, true when the predicate holds.
@@ -1305,6 +1565,15 @@ mod llvm {
             };
             if bits == from {
                 return Ok(value);
+            }
+            // `wasm64`'s FastISel truncates from 32 bits and more alone, R-294.
+            if self.architecture == Architecture::Wasm64
+                && from_type == ValueType::Integer(from)
+                && bits < from
+                && from < WASM_BITS_MIN
+            {
+                let widened = self.integer_resize(value, WASM_BITS_MIN, false)?;
+                return self.integer_resize(widened, bits, false);
             }
             let target = self.basic_type(from_type.with_lane(Lane::Integer(bits)))?;
             let resized = cast_value!(self.value(value)?, IntValue, target, IntType, |value, target| if bits < from {
@@ -1490,8 +1759,18 @@ mod llvm {
             Ok(())
         }
 
-        /// Ends the block and the run of the thread at `llvm.trap`.
+        /// Ends the block and the run of the thread at `llvm.trap`. On `wasm64`, whose FastISel selects no intrinsic,
+        /// R-294, the trap is the instruction `llvm.trap` lowers to there, `unreachable`, as inline assembly, which no
+        /// pass may remove as it may LLVM's own `unreachable`.
         pub fn trap(&mut self) -> Result<(), NativeError> {
+            if self.architecture == Architecture::Wasm64 {
+                let trap_type = self.context.void_type().fn_type(&[], false);
+                let instruction = "unreachable".to_owned();
+                let assembly =
+                    self.context.create_inline_asm(trap_type, instruction, String::new(), true, false, None, false);
+                self.builder.build_indirect_call(trap_type, assembly, &[], "").map_err(builder_error)?;
+                return self.builder.build_unreachable().map_err(builder_error).map(|_| ());
+            }
             let intrinsic = Intrinsic::find("llvm.trap").ok_or_else(|| NativeError::new("LLVM lacks llvm.trap"))?;
             let declaration =
                 intrinsic.get_declaration(&self.module, &[]).ok_or_else(|| NativeError::new("llvm.trap undeclared"))?;
@@ -1522,6 +1801,7 @@ mod llvm {
             let call =
                 self.builder.build_indirect_call(function_type, callee, &arguments, "").map_err(builder_error)?;
             call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindMustTail);
+            self.tail_calls += 1;
             let result = call.try_as_basic_value().basic().map(|value| self.value_push(value));
             self.return_value(result)
         }
@@ -1705,12 +1985,170 @@ mod llvm {
             }
         }
 
+        /// One function on `triple` multiplying two integers of `bits` with the overflow check and calling another with
+        /// the result, and what FastISel handed on.
+        fn fallbacks_of(triple: &str, bits: u32) -> Fallbacks {
+            let target = TargetOptions { triple: triple.to_owned() };
+            object_emit("facade_test", &target, EmitOptions { verify: true, ..EmitOptions::default() }, |writer| {
+                let integer = ValueType::Integer(bits);
+                let callee = writer.function_declare("callee", &[ValueType::Pointer, integer], None)?;
+                let caller = writer.function_declare("caller", &[ValueType::Pointer, integer], None)?;
+                writer.body_begin(caller)?;
+                let (context, value) = (writer.parameter(0)?, writer.parameter(1)?);
+                let (product, overflowed) =
+                    writer.integer_overflow(OverflowOperation::MultiplyUnsigned, value, value)?;
+                writer.trap_when(overflowed)?;
+                writer.call(callee, &[context, product])?;
+                writer.return_value(None)
+            })
+            .expect("the module emits")
+            .fallbacks
+        }
+
+        #[test]
+        fn fallbacks_are_counted_and_windows_argument_lowering_apart() {
+            for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-w64-windows-gnu"] {
+                assert_eq!(fallbacks_of(triple, 64), Fallbacks::default(), "{triple} selects 64 bits fast");
+                assert!(fallbacks_of(triple, 128).counted > 0, "{triple} hands 128 bits to SelectionDAG");
+                assert_eq!(fallbacks_of(triple, 128).apart, 0, "{triple} sets none apart");
+            }
+            let windows = "x86_64-w64-windows-gnu";
+            assert_eq!(fallbacks_of(windows, 64), Fallbacks { counted: 0, apart: 1 });
+            let wide = fallbacks_of(windows, 128);
+            assert!(wide.counted > 0 && wide.apart == 1, "{wide:?}");
+            assert_eq!(fallbacks_of("riscv64-unknown-linux-gnu", 128), Fallbacks::default(), "riscv64 has no FastISel");
+        }
+
+        #[test]
+        fn a_tail_calls_fallback_counts_apart() {
+            for triple in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "wasm64-unknown-unknown"] {
+                let target = TargetOptions { triple: triple.to_owned() };
+                let options = EmitOptions { verify: true, ..EmitOptions::default() };
+                let emitted = object_emit("facade_test", &target, options, |writer| {
+                    let function = writer.function_declare("again", &[ValueType::Pointer], None)?;
+                    writer.body_begin(function)?;
+                    let callee = writer.parameter(0)?;
+                    writer.tail_call(callee, &[callee])
+                })
+                .expect("the module emits");
+                assert_eq!(emitted.fallbacks, Fallbacks { counted: 0, apart: 1 }, "{triple}");
+            }
+        }
+
+        /// Copies on both sides of the longest one written without a loop, each with bytes after its last word.
+        #[test]
+        fn copies_on_wasm64_select_without_a_fallback() {
+            let target = TargetOptions { triple: "wasm64-unknown-unknown".to_owned() };
+            let options = EmitOptions { verify: true, text: true, ..EmitOptions::default() };
+            let emitted = object_emit("facade_test", &target, options, |writer| {
+                let copy = writer.function_declare("copy", &[ValueType::Pointer, ValueType::Pointer], None)?;
+                writer.body_begin(copy)?;
+                let (to, from) = (writer.parameter(0)?, writer.parameter(1)?);
+                for size in [0, 1, 15, WASM_COPY_WORDS_MAX * 8 + 7, WASM_COPY_WORDS_MAX * 8 + 15] {
+                    writer.memory_copy(to, from, size, 4)?;
+                }
+                writer.return_value(None)
+            })
+            .expect("the module emits");
+            let text = emitted.text.expect("text was asked");
+            assert_eq!(emitted.fallbacks, Fallbacks::default(), "{text}");
+            assert_eq!(text.matches(" phi ").count(), 1, "one copy loops: {text}");
+            // 0, 1 and 4 pieces, 16 words and 3 pieces, and the loop's word and 3 pieces.
+            assert_eq!(text.matches(" store ").count(), 1 + 4 + 19 + 4, "{text}");
+            // The loop ends after word 17, and the pieces after the last word of the two long copies start where it
+            // ends.
+            assert!(text.lines().any(|line| line.contains(" = icmp ult i64 %") && line.ends_with(", 17")), "{text}");
+            for offset in [128, 132, 134, 136, 140, 142] {
+                let piece = format!(", i64 {offset}\n");
+                assert_eq!(text.matches(&piece).count(), 2, "a load and a store at {offset}: {text}");
+            }
+        }
+
+        #[test]
+        fn diagnostics_keep_the_first_error_and_count_only_fallback_remarks() {
+            let mut diagnostics =
+                Diagnostics { arguments_fall_back: false, fallbacks: Fallbacks::default(), calls: 0, error: None };
+            diagnostics.record(LLVMDiagnosticSeverity::LLVMDSError, c"first");
+            diagnostics.record(LLVMDiagnosticSeverity::LLVMDSError, c"second");
+            diagnostics.record(LLVMDiagnosticSeverity::LLVMDSWarning, c"FastISel missed");
+            diagnostics.record(LLVMDiagnosticSeverity::LLVMDSRemark, c"16 stack bytes in function");
+            diagnostics.record(LLVMDiagnosticSeverity::LLVMDSRemark, c"FastISel didn't lower all arguments: void ()");
+            assert_eq!(diagnostics.error.as_deref(), Some("first"));
+            assert_eq!(diagnostics.fallbacks_with(1), Fallbacks { counted: 1, apart: 0 });
+            for _ in 0..3 {
+                diagnostics.record(LLVMDiagnosticSeverity::LLVMDSRemark, c"FastISel missed call (in function: f)");
+            }
+            assert_eq!(diagnostics.fallbacks_with(2), Fallbacks { counted: 2, apart: 2 }, "one is no tail call's");
+        }
+
+        #[test]
+        fn linked_llvm_is_the_pinned_release() {
+            let (major, minor, patch) = inkwell::support::get_llvm_version();
+            let pin = format!("\nllvm = \"{major}.{minor}.{patch}\"\n");
+            assert!(include_str!("../../../benches/budgets.toml").contains(&pin), "budgets.toml [tools] pins{pin}");
+        }
+
         #[test]
         fn architecture_outside_r012_is_refused() {
             let target = TargetOptions { triple: "mips64-unknown-linux-gnu".to_owned() };
             let error = object_emit("facade_test", &target, EmitOptions::default(), |_| Ok(())).expect_err("refused");
             assert!(error.message.contains("mips64-unknown-linux-gnu"), "{error}");
             assert!(error.message.contains("outside x86_64, aarch64, riscv64 and wasm64"), "{error}");
+        }
+
+        /// `wasm64`'s forms against exact arithmetic over every pair of `s8` and `u8` and the edges of 32 and 64 bits;
+        /// the builder folds each operation on constants, so the value it returns is the form's own result.
+        #[test]
+        fn plain_overflow_forms_match_exact_arithmetic() {
+            use OverflowOperation::{
+                AddSigned, AddUnsigned, MultiplySigned, MultiplyUnsigned, SubtractSigned, SubtractUnsigned,
+            };
+            let constant = |writer: &ModuleWriter<'_>, value: ValueId| {
+                writer.integer(value).ok().and_then(IntValue::get_zero_extended_constant).expect("a folded constant")
+            };
+            host_emit(|writer| {
+                let function = writer.function_declare("forms", &[], None)?;
+                writer.body_begin(function)?;
+                for bits in [8u32, 32, 64] {
+                    let (sign, half) = (1u64 << (bits - 1), 1u64 << (bits / 2));
+                    let mask = u64::MAX >> (64 - bits);
+                    let edges =
+                        [0, 1, 2, 3, half - 1, half, half + 1, sign - 1, sign, sign + 1, mask - half, mask - 1, mask];
+                    let operands: Vec<u64> = if bits == 8 { (0..=mask).collect() } else { edges.to_vec() };
+                    for left in operands.iter().copied() {
+                        for right in operands.iter().copied() {
+                            for operation in [
+                                AddUnsigned,
+                                AddSigned,
+                                SubtractUnsigned,
+                                SubtractSigned,
+                                MultiplyUnsigned,
+                                MultiplySigned,
+                            ] {
+                                let signed = matches!(operation, AddSigned | SubtractSigned | MultiplySigned);
+                                let read = |value: u64| match signed && value & sign != 0 {
+                                    true => i128::from(value) - (1i128 << bits),
+                                    false => i128::from(value),
+                                };
+                                let (a, b) = (read(left), read(right));
+                                let exact = match operation {
+                                    AddUnsigned | AddSigned => Some(a + b),
+                                    SubtractUnsigned | SubtractSigned => Some(a - b),
+                                    MultiplyUnsigned | MultiplySigned => a.checked_mul(b),
+                                };
+                                let wrapped = exact.unwrap_or_else(|| a.wrapping_mul(b)) as u64 & mask;
+                                let overflows = exact != Some(read(wrapped));
+                                let x = writer.integer_constant(bits, u128::from(left))?;
+                                let y = writer.integer_constant(bits, u128::from(right))?;
+                                let (result, flag) = writer.integer_overflow_plain(operation, x, y)?;
+                                let found = (constant(writer, result), constant(writer, flag) == 1);
+                                assert_eq!(found, (wrapped, overflows), "{operation:?} {left} {right} at {bits} bits");
+                            }
+                        }
+                    }
+                }
+                writer.return_value(None)
+            });
         }
 
         #[test]
