@@ -67,6 +67,7 @@ impl Emitter<'_> {
             constant_lanes(function, value).is_some_and(|lanes| lanes.into_iter().all(holds))
         };
         match instruction.opcode {
+            Opcode::Check | Opcode::Trap => true,
             Opcode::Divide | Opcode::Remainder => !self.divides_plainly(function, second),
             Opcode::ShiftLeft | Opcode::ShiftRight => {
                 let bits = instruction.type_word.lane().map_or(0, Class::bits);
