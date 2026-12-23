@@ -88347,6 +88347,32 @@ stderr:
 diagnostics:
 ```
 
+### A test captures what its threads log
+
+A new thread logs to the logger of `context.defaults`, which is the test's own.
+
+<!-- case: s28_log_captures_what_a_thread_logs | requires: R-200, R-265, R-250 | phase: P9 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const .{ error, log, thread } := scope "std";
+
+#test
+const thread_logged := fn() -> Result(void, error.Error) {
+    let handle := thread.start(.{ name = "greeter", context = context.for_thread(.{}) }, fn() {
+        log.info("greeted 3 users");
+    })!;
+    handle.join();
+    assert log.captured().count == 1;
+};
+
+const main := fn() {};
+```
+```expected
+command: nya test main.nl
+exit: 0
+```
+
 ## Proofs, dropped
 
 ### A literal inside the predicate checks clean

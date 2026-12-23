@@ -3695,40 +3695,45 @@ with context.allocator = memory {
       thread, gives the thread an arena of its own as `allocator`, with the capacity of the starting thread's, and a
       fresh `temporary`, both made by `thread.start`, gives `random` a child generator split from the parent's by the
       new thread's index, so the streams differ and are fixed by the seed, never by start order, keeps the parent's
-      `environment`, so a thread started in a simulation sees the simulated platform, keeps the parent's `logger`, so a
-      chosen sink and level, R-265, hold on every thread, keeps the parent's `live`, so one list shows what the whole
+      `environment`, so a thread started in a simulation sees the simulated platform, gives `logger`, `profiler` and
+      `live` those of `context.defaults`, the one record of the program's observers that all its threads share, never
+      what a `with` of the parent had put there, whose block may end before the thread does, R-188, keeps the parent's
+      `defaults`, so a sink set in it, R-265, holds on every thread started after that and one list shows what the whole
       program holds open, R-432, keeps the parent's `hash_key`, so a map crosses threads as it is, R-226, starts every
       other field from its defaults, carries none of the parent's other `with` replacements, and sets only what the call
-      names, such as `state`, the struct the program tags `#context.State`, passed as a value that must be `Sendable`,
-      R-250, usually a struct of `Mutex` handles, or the call is a compile error. Mutable data both threads write lives
-      in a `thread.Mutex(T)` handle, R-235, that the creator passes. A pool, a job system or a server's workers take one
-      such context in their options, `.{ context = context.for_thread(.{ ... }) }`, and each worker starts from a copy
-      of it with an `allocator` and a `temporary` arena of its own. `join` hands the arena `thread.start` made as
-      `allocator` over to the `context.allocator` of the thread that joins, `adopt`, R-188, which cannot fail; one the
-      call named stays its owner's: what the thread allocated, a container it grew first, R-277, among it, stays valid
-      as if the joining thread had pushed it there, and the container may grow again on that thread. A worker of
-      `thread.group`, and so of `iter`'s parallel folds, follows the same rule, its arena handed over at the end of the
-      block, and so does a pool's or a server's worker when the pool or the server ends. A thread that is never joined
-      keeps its arena until the process ends. An arena takes pushes from one thread at a time, so sharing one is asked
-      for by name, `context.for_thread(.{ allocator = memory })`, by a caller that sees to it that no other thread
-      pushes into `memory` until the join; the race detector of R-297 reports one that does. An `allocator` named in the
-      context a pool or a server takes is refused with kind `assert`, R-121, where more than one worker starts from it.
-      A container that several threads grow under one lock, R-235, is created with an arena named for it and used under
-      that lock alone, since otherwise it keeps the arena of whichever thread grew it first. A test or a simulation
-      gives its own. Before `main` and before each test, every field starts from its struct's defaults, R-117, and the
-      environment from the process, or from the test's own. Context fields lay out ordered by the stable key of their
-      declaring scope, R-025, so entry from C and the crash capture read them by offset, and a patch that adds or
-      removes a field reruns `main` under `nya watch`, R-029. The context is the one state not passed as a parameter,
-      and every function reaches it without naming it: no signature lists it and nothing propagates through callers. The
-      language server shows on each function the context fields it and its callees read and write, and `nya check
-      +context` lists them, so the dependency is seen without being written. The field list is a library, `std/context`,
-      not the language: `context.environment` is the program's start: `program`, the name it was started under, argv's
-      first entry; `arguments`, the rest of argv; `variables`, the environment variables; `executable`, the path of the
-      running file; `working_directory`; `process_id`; and `platform`, the operating system, architecture, CPU features,
-      page size and processor count, R-232. Beside it stand `context.allocator`, the default arena, and
-      `context.temporary`, a scratch arena reset per frame or request; the observers `context.logger` and
-      `context.profiler`, and `context.live`, the list of what the program holds open, R-432, while the crash handler is
-      only the one `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator, and
+      names, such as `logger`, `context.for_thread(.{ logger = own })`, or `state`, the struct the program tags
+      `#context.State`, passed as a value that must be `Sendable`, R-250, usually a struct of `Mutex` handles, or the
+      call is a compile error. Mutable data both threads write lives in a `thread.Mutex(T)` handle, R-235, that the
+      creator passes. A pool, a job system or a server's workers take one such context in their options, `.{ context =
+      context.for_thread(.{ ... }) }`, and each worker starts from a copy of it with an `allocator` and a `temporary`
+      arena of its own. `join` hands the arena `thread.start` made as `allocator` over to the `context.allocator` of the
+      thread that joins, `adopt`, R-188, which cannot fail; one the call named stays its owner's: what the thread
+      allocated, a container it grew first, R-277, among it, stays valid as if the joining thread had pushed it there,
+      and the container may grow again on that thread. A worker of `thread.group`, and so of `iter`'s parallel folds,
+      follows the same rule, its arena handed over at the end of the block, and so does a pool's or a server's worker
+      when the pool or the server ends. A thread that is never joined keeps its arena until the process ends. An arena
+      takes pushes from one thread at a time, so sharing one is asked for by name, `context.for_thread(.{ allocator =
+      memory })`, by a caller that sees to it that no other thread pushes into `memory` until the join; the race
+      detector of R-297 reports one that does. An `allocator` named in the context a pool or a server takes is refused
+      with kind `assert`, R-121, where more than one worker starts from it. A container that several threads grow under
+      one lock, R-235, is created with an arena named for it and used under that lock alone, since otherwise it keeps
+      the arena of whichever thread grew it first. A test or a simulation gives its own. Before `main` and before each
+      test, every field starts from its struct's defaults, R-117, and the environment from the process, or from the
+      test's own. Context fields lay out ordered by the stable key of their declaring scope, R-025, so entry from C and
+      the crash capture read them by offset, and a patch that adds or removes a field reruns `main` under `nya watch`,
+      R-029. The context is the one state not passed as a parameter, and every function reaches it without naming it: no
+      signature lists it and nothing propagates through callers. The language server shows on each function the context
+      fields it and its callees read and write, and `nya check +context` lists them, so the dependency is seen without
+      being written. The field list is a library, `std/context`, not the language: `context.environment` is the
+      program's start: `program`, the name it was started under, argv's first entry; `arguments`, the rest of argv;
+      `variables`, the environment variables; `executable`, the path of the running file; `working_directory`;
+      `process_id`; and `platform`, the operating system, architecture, CPU features, page size and processor count,
+      R-232. Beside it stand `context.allocator`, the default arena, and `context.temporary`, a scratch arena reset per
+      frame or request; the observers `context.logger` and `context.profiler`, and `context.live`, the list of what the
+      program holds open, R-432, and `context.defaults`, a `*mut` to the record of the `logger`, `profiler` and `live`
+      that threads start with, which a test and a simulation replace by one of their own, so that they see what their
+      threads log, trace and open, and which ends only once those threads have, while the crash handler is only the one
+      `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator, and
       `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the effect tables of
       R-224 and the registries of R-263; `context.thread`, its index and name; and `context.state`, the one struct the
       program tags `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere else,
@@ -6444,15 +6449,17 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       exporter writes every record the level passes, `info` too, as text to standard error, through `context.output`,
       which carries both streams, R-130. Standard output belongs to the program's own output, so a log line never stands
       in what the next program of a pipe reads. A program chooses another sink by putting another exporter into
-      `context.logger`, text or JSON lines to standard output or a file among them, and one that takes `cli.Diagnostics`
+      `context.defaults.logger`, for every thread it starts from then on, and into `context.logger` for the thread that
+      does so, R-200, text or JSON lines to standard output or a file among them, and one that takes `cli.Diagnostics`
       sets the level from its command line, R-178. The level is state of the logger `context.logger` points to and no
       field of the context: `log.level_set(level)` stores it there, so it holds from then on, on every thread; an
       exporter that wraps a logger holds no level of its own and passes both the set and the read to the one it wraps. A
       logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that keep it share it. A test
       reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the capture
-      being a `with context.logger` replacement, R-224. The last 64 records of each thread stay in a ring the crash
-      report prints, R-208. The program's control socket is the hot reload agent's owner-only, token-checked link,
-      R-353, and `std/log` serves its records there; the list of R-432 is read there through the console's commands.
+      being the `logger` of the test's own `context.defaults`, R-200, so what its threads log is among them. The last 64
+      records of each thread stay in a ring the crash report prints, R-208. The program's control socket is the hot
+      reload agent's owner-only, token-checked link, R-353, and `std/log` serves its records there; the list of R-432 is
+      read there through the console's commands.
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
@@ -6495,12 +6502,12 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       was opened in, since another one may hold an entry of the same place and generation. So whatever may outlive a
       change of `context.live` keeps a `live.Listed`, which `live.Listed.open(&KIND, name, site)` returns and which
       holds the registry beside the object, with the same calls; the registry must outlive the entry, so what is made
-      inside a simulation is closed there. The registry's type is `@synchronizes`, R-250, and a new thread keeps its
-      parent's, R-200. The tests: at P7, over a seeded sequence of opening, moving and closing on one thread, the walk
-      equals a model of the list at every step and one seed lists the same twice; at P9, with threads that do so under a
-      seeded schedule, a walk returns no entry that was never true, and every object open at the end is listed once; at
-      P10 a capture made at any step ends without waiting. That it needs nothing more is the acceptance test of R-200
-      and R-259.
+      inside a simulation is closed there. The registry's type is `@synchronizes`, R-250, and a new thread takes that of
+      `context.defaults`, R-200, which a test and each `sim.run` replace with the registry of their own. The tests: at
+      P7, over a seeded sequence of opening, moving and closing on one thread, the walk equals a model of the list at
+      every step and one seed lists the same twice; at P9, with threads that do so under a seeded schedule, a walk
+      returns no entry that was never true, and every object open at the end is listed once; at P10 a capture made at
+      any step ends without waiting. That it needs nothing more is the acceptance test of R-200 and R-259.
 
 ## Proofs, dropped
 

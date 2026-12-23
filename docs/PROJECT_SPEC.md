@@ -7056,3 +7056,11 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-23, the engine's platform modules by their paths, decided by the agent, under the principles of R-130 and
   R-021: `engine/window`, `engine/audio` and `engine/gpu`, as the tree names them, in place of "window, sound and GPU
   device modules", since a grant names a path. R-130, P12. No golden case changes.
+- 2026-12-23, what a new thread logs to, decided by the designer: a new thread uses the program's shared logger and
+  profiler, `context.defaults`, not what its parent had set, and `context.live` too. R-200, R-265, R-432; P9 with the
+  per-thread split. Reverses R-200's sentence that `context.for_thread` keeps the parent's `logger`, and the part of the
+  entry on `std/live` of the same day by which it keeps the parent's `live`: the pointer of a `with` dies with its
+  block, R-188, while the thread may run on, and no call showed it. Taken with it by the agent, under the principles of
+  R-224: the calling thread's own `context.logger` stays what it is when the record changes, since a `with` may hold it;
+  a test and a simulation put a record of their own in place; and a call may still name a logger. New golden case:
+  `s28_log_captures_what_a_thread_logs`.
