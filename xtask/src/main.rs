@@ -39,7 +39,7 @@ const COMMANDS: &[(&str, CommandRun)] = &[
     ("fuzz-smoke", |arguments| succeeded(fuzz_smoke::fuzz_smoke_run(arguments))),
     ("hash", |arguments| succeeded(hash_run(arguments))),
     ("lines", |arguments| succeeded(lines::lines_run(arguments))),
-    ("parent", |arguments| succeeded(parent::parent_run(arguments))),
+    ("parent", parent::parent_run),
     ("structure", |arguments| succeeded(structure_run(arguments))),
     ("trace", |arguments| succeeded(trace::trace_run(arguments))),
 ];

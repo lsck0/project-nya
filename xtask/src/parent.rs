@@ -8,17 +8,19 @@
 //! a fix or feature whose test never failed, and is reported, `ci: vacuous <test>`, when the change touches only tests;
 //! a unit test inside a source file changes with its code, so it has no parent to run against. `cargo xtask ci fast`
 //! checks the tests outside the full tier on the development build, `cargo xtask ci full` every test, the full tier's
-//! in release against the parent's own release `nya`. It judges one tree against one commit: a test that an unlanded
-//! commit turned green and a later one broke is red on the parent and stays open, and at `origin/master` itself only
-//! the last commit's tests are judged, not those of a commit pushed with it.
+//! in release against the parent's own release `nya`. `cargo xtask parent --tier full` judges the full tier alone,
+//! which a landing on `cargo xtask ci fast` has not run: it runs the tier's listed tests on the change first, both
+//! trees on the development build and with the fast budgets. It judges one tree against one commit: a test that an
+//! unlanded commit turned green and a later one broke is red on the parent and stays open, and at `origin/master`
+//! itself only the last commit's tests are judged, not those of a commit pushed with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitCode};
 
 use crate::change::{Change, Decisions, file_at, git};
-use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT};
+use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter};
 use crate::trace::{
     Arguments, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names,
     rust_files, target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
@@ -35,16 +37,28 @@ const SOURCE_ROOTS: &[&str] = &["crates", "std", "xtask", "fuzz", "editors"];
 
 // ---------------------------------------------------------------------------------------------------- classification
 
-/// The tests a mode checks, and how many of the full tier it leaves to `cargo xtask ci full`.
+/// The tests a run judges: those `cargo xtask ci fast` or `cargo xtask ci full` ran, or the full tier alone, on the
+/// development build and with the fast budgets, which this command then runs on the change itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tests {
+    Of(Mode),
+    FullTier,
+}
+
+/// The tests a run judges, and how many it leaves out.
 pub fn tier_filter<Item>(
-    mode: Mode,
+    tests: Tests,
     targets: &[TestTarget],
     items: Vec<Item>,
     test: impl Fn(&Item) -> &TestFunction,
 ) -> (Vec<Item>, usize) {
     let before = items.len();
+    let judges = |full: bool| match tests {
+        Tests::Of(mode) => mode == Mode::Full || !full,
+        Tests::FullTier => full,
+    };
     let kept: Vec<Item> =
-        items.into_iter().filter(|item| mode == Mode::Full || !target_is_full(targets, &test(item).target)).collect();
+        items.into_iter().filter(|item| judges(target_is_full(targets, &test(item).target))).collect();
     let left_out = before - kept.len();
     (kept, left_out)
 }
@@ -241,12 +255,16 @@ const LIMITS: [&str; 2] = [TOGETHER_LIMIT, ALONE_LIMIT];
 
 #[derive(Clone, Copy)]
 struct Cargo<'a> {
+    /// Whose tree it is, for a failure.
+    tree: &'static str,
     directory: &'a Path,
     target: &'a Path,
     mode: Mode,
     nya: Option<&'a Path>,
     limits: [&'a str; 2],
-    /// Whether it builds under `--cfg shuttle`, in release into a target directory of its own, as `cargo xtask ci` does.
+    /// The targets whose tests never run together, `[package.metadata.ci] alone`.
+    alone: &'a [String],
+    /// Whether it builds under `--cfg shuttle`, in release into a target directory of its own, as the gate does.
     shuttle: bool,
 }
 
@@ -278,19 +296,22 @@ impl Cargo<'_> {
         command.output().map_err(|error| Failures::one("parent", "cargo", error))
     }
 
-    fn nya_release_build(&self, packages: &[&str]) -> Result<(), Failures> {
-        let output = self.run(&[&["build", "--release", "--bin", "nya"], packages].concat())?;
+    fn nya_build(&self, packages: &[&str]) -> Result<PathBuf, Failures> {
+        let (flags, profile): (&[&str], _) =
+            if self.mode == Mode::Full { (&["--release"], "release") } else { (&[], "debug") };
+        let output = self.run(&[&["build", "--bin", "nya"], flags, packages].concat())?;
         if output.status.success() {
-            return Ok(());
+            return Ok(self.target.join(profile).join("nya"));
         }
-        Err(Failures::one("parent", self.directory.display(), "cargo build --release --bin nya failed"))
+        Err(Failures::one("parent", self.directory.display(), "cargo build --bin nya failed"))
     }
 
-    /// Runs the tests, one `cargo test` per target, the full tier's in release under `cargo xtask ci full`, and returns
-    /// those that passed. A test that fails or ends its process is red there. One without a result among the others runs
-    /// alone, and what gives no verdict then either fails: a test that runs out of time or that the build left out, and
-    /// a target of the parent's own that does not build, though it passed its gate. Under `overlaid`, the change's tests
-    /// over the parent's code, one left out or not built is red.
+    /// Runs the tests, one `cargo test` per target, one test at a time where `alone` names it, the full tier's in
+    /// release under `cargo xtask ci full`, and returns those that passed. A test that fails or ends its process is red
+    /// there. One without a result among the others runs alone, and what gives no verdict then either fails: a test
+    /// that runs out of time or that the build left out, and a target of the parent's own that does not build, though
+    /// it passed its gate. Under `overlaid`, the change's tests over the parent's code, one left out or not built is
+    /// red.
     fn tests_run(
         &self,
         tests: &[&TestFunction],
@@ -316,6 +337,9 @@ impl Cargo<'_> {
                 continue;
             }
             arguments.extend(["--", "--exact"]);
+            if self.alone.iter().any(|name| name == target) {
+                arguments.extend(["--test-threads", "1"]);
+            }
             let stdout_of = |limit, names: &[&str]| -> Result<Option<String>, Failures> {
                 let output = self.run_limited(limit, &[arguments.as_slice(), names].concat())?;
                 Ok(output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()))
@@ -325,7 +349,7 @@ impl Cargo<'_> {
             for test in tests {
                 if !results.contains_key(&test.name) {
                     let Some(stdout) = stdout_of(alone, &[&test.name])? else {
-                        failures.push("parent", test, format!("did not end within {alone} on the parent"));
+                        failures.push("parent", test, format!("did not end within {alone} on {}", self.tree));
                         continue;
                     };
                     results.extend(results_read(&stdout));
@@ -343,18 +367,18 @@ impl Cargo<'_> {
     }
 }
 
-/// Builds the parent's release `nya` and keeps it apart, then rebuilds the change's, since both land at the shared
-/// target directory's `release/nya`.
+/// Builds the parent's `nya` and keeps it apart, then rebuilds the change's, since both land at the same place of the
+/// shared target directory.
 fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<PathBuf, Failures> {
     let io = |error| Failures::one("parent", PARENT_BIN_PATH, error);
     // By the executable's name alone: the parent may hold it in another package than the change does.
-    parent.nya_release_build(&["--workspace"])?;
-    let kept = PathBuf::from(PARENT_BIN_PATH);
+    let built = parent.nya_build(&["--workspace"])?;
+    let kept = change.directory.join(PARENT_BIN_PATH);
     if let Some(directory) = kept.parent() {
         fs::create_dir_all(directory).map_err(io)?;
     }
-    fs::copy(parent.target.join("release").join("nya"), &kept).map_err(io)?;
-    change.nya_release_build(&["--package", "nya"])?;
+    fs::copy(built, &kept).map_err(io)?;
+    change.nya_build(&["--package", "nya"])?;
     fs::canonicalize(&kept).map_err(io)
 }
 
@@ -364,49 +388,75 @@ struct Judged<'a> {
     root: &'a Path,
     /// The target directory both trees build into, absolute.
     target: &'a Path,
-    arguments: &'a Arguments,
+    tests: Tests,
+    /// The listed tests that failed on the change, by id, those `cargo xtask ci` ran.
+    failing: &'a BTreeSet<String>,
     listed: &'a [ListedTest],
     targets: &'a [TestTarget],
     /// The files under `tests/`.
     paths: &'a [String],
     /// The listed tests that exist only under `--cfg shuttle`.
     shuttle: &'a [String],
+    alone: &'a [String],
     limits: [&'a str; 2],
 }
 
 impl Judged<'_> {
+    /// Runs the listed tests of the full tier on the change and gives those that failed, by id.
+    fn full_tier_failing(&self, change: Cargo, failures: &mut Failures) -> Result<BTreeSet<String>, Failures> {
+        let listed = self.listed.iter().filter(|test| !self.shuttle.contains(&test.id));
+        let tests = listed.filter_map(|test| Some((&test.id, listed_function(self.targets, test).ok()?))).collect();
+        let (tests, _) = tier_filter(Tests::FullTier, self.targets, tests, |(_, test)| test);
+        let nya = change.nya_build(&["--package", "nya"])?;
+        let functions: Vec<&TestFunction> = tests.iter().map(|(_, test)| test).collect();
+        let passed = Cargo { nya: Some(&nya), ..change }.tests_run(&functions, self.targets, true, failures)?;
+        Ok(tests.iter().filter(|(_, test)| !passed.contains(test)).map(|(id, _)| (*id).clone()).collect())
+    }
+
     /// Judges the change against the parent commit and gives the report lines that are no failure.
     fn against(&self, parent: &str, failures: &mut Failures) -> Result<Vec<String>, Failures> {
-        let Self { root, target, arguments, targets, paths, limits, .. } = *self;
-        let mode = arguments.mode;
+        let Self { root, target, tests, targets, paths, limits, alone, .. } = *self;
+        let mode = if let Tests::Of(mode) = tests { mode } else { Mode::Fast };
+        let change =
+            Cargo { tree: "the change", directory: root, target, mode, nya: None, limits, alone, shuttle: false };
+        let full_tier_failing;
+        let failing = if tests == Tests::FullTier {
+            full_tier_failing = self.full_tier_failing(change, failures)?;
+            &full_tier_failing
+        } else {
+            self.failing
+        };
         let short = &parent[..parent.len().min(12)];
         let parent_found = parent_tests(root, parent)?;
-        let regressions = regressions_select(self.listed, &arguments.failing, targets, &parent_found, failures);
+        let regressions = regressions_select(self.listed, failing, targets, &parent_found, failures);
         let change_found = tests_found(targets, &rust_files(paths, |path| fs::read_to_string(root.join(path)).ok()));
         let added = tests_added(&change_found, &parent_found);
-        let (mut regressions, regressions_left) = tier_filter(mode, targets, regressions, |(_, test)| test);
-        let (mut added, added_left) = tier_filter(mode, targets, added, |test| test);
+        let (mut regressions, regressions_left) = tier_filter(tests, targets, regressions, |(_, test)| test);
+        let (mut added, added_left) = tier_filter(tests, targets, added, |test| test);
         // The shuttle tests run under `cargo xtask ci full` alone, whatever their target's tier.
         let shuttle = self.listed.iter().filter(|test| self.shuttle.contains(&test.id));
         let shuttle: BTreeSet<TestFunction> = shuttle.filter_map(|test| listed_function(targets, test).ok()).collect();
-        let kept = |shuttle: bool| mode == Mode::Full || !shuttle;
+        let kept = |shuttle: bool| tests == Tests::Of(Mode::Full) || !shuttle;
         let shuttle_left = added.extract_if(.., |test| !kept(shuttle.contains(test))).count()
             + regressions.extract_if(.., |(id, _)| !kept(self.shuttle.contains(id))).count();
         let mut lines = Vec::new();
         let count = regressions_left + added_left + shuttle_left;
         if count > 0 {
-            lines.push(format!("ci: skip parent {count} tests of the full tier, which cargo xtask ci full checks"));
+            let left = match tests {
+                Tests::Of(_) => "tests of the full tier, which cargo xtask ci full checks",
+                Tests::FullTier => "added tests, which cargo xtask ci checks",
+            };
+            lines.push(format!("ci: skip parent {count} {left}"));
         }
         if regressions.is_empty() && added.is_empty() {
             return Ok(lines);
         }
 
         let worktree = worktree_prepare(root, parent)?;
-        let change = Cargo { directory: root, target, mode, nya: None, limits, shuttle: false };
-        let mut on_parent = Cargo { directory: &worktree, target, mode, nya: None, limits, shuttle: false };
+        let mut on_parent = Cargo { tree: "the parent", directory: &worktree, ..change };
         let mut checked = regressions.iter().map(|(_, test)| test).chain(&added);
         let full_tier = checked.any(|test| target_is_full(targets, &test.target));
-        let nya = if mode == Mode::Full && full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
+        let nya = if full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
         on_parent.nya = nya.as_deref();
 
         let on_parent = [on_parent, Cargo { shuttle: true, ..on_parent }];
@@ -435,23 +485,37 @@ impl Judged<'_> {
     }
 }
 
-pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
+/// `cargo xtask parent [--parent <commit>]` with `--mode <fast|full> [--failing <id>...]`, as the gate calls it,
+/// or `--tier full`, which whoever lands runs.
+pub fn parent_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let root = Path::new(".");
     let (change, rest) = Change::take("parent", arguments, root)?;
-    let arguments = arguments_parse("parent", &rest)?;
+    let full_tier = rest == ["--tier", "full"];
+    if full_tier && let Some(code) = environment_enter()? {
+        return Ok(code);
+    }
+    let (tests, failing) = if full_tier {
+        (Tests::FullTier, BTreeSet::new())
+    } else {
+        let Arguments { mode, failing } = arguments_parse("parent", &rest)?;
+        (Tests::Of(mode), failing)
+    };
     let Some(parent) = change.parent else {
         line_print("ci: skip parent the change has no parent commit");
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     };
     let directory = std::env::current_dir().map_err(|error| Failures::one("parent", "directory", error))?;
+    let manifest = toml_parse(MANIFEST_PATH, &file_read(MANIFEST_PATH)?)?;
     let judged = Judged {
         root,
         target: &directory.join(target_directory()),
-        arguments: &arguments,
+        tests,
+        failing: &failing,
         listed: &requirements_listed_tests()?,
         targets: &test_targets()?,
         paths: &test_paths("parent")?,
-        shuttle: &manifest_names(&toml_parse(MANIFEST_PATH, &file_read(MANIFEST_PATH)?)?, "shuttle"),
+        shuttle: &manifest_names(&manifest, "shuttle"),
+        alone: &manifest_names(&manifest, "alone"),
         limits: LIMITS,
     };
     let mut failures = Failures::default();
@@ -460,7 +524,7 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
         // What was found before the run broke off is said too.
         Err(broken) => failures.lines.extend(broken.lines),
     }
-    failures.into_result()
+    failures.into_result().map(|()| ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
@@ -491,10 +555,12 @@ mod tests {
     #[test]
     fn tier_filter_leaves_the_full_tier_to_full_mode() {
         let tests = vec![function("cli", "commands::new"), function("simulation", "schedule"), function("cli", "b")];
-        let (fast, left_out) = tier_filter(Mode::Fast, &targets(), tests.clone(), |test| test);
+        let (fast, left_out) = tier_filter(Tests::Of(Mode::Fast), &targets(), tests.clone(), |test| test);
         assert_eq!((fast, left_out), (vec![function("cli", "commands::new"), function("cli", "b")], 1));
-        let (full, left_out) = tier_filter(Mode::Full, &targets(), tests.clone(), |test| test);
-        assert_eq!((full, left_out), (tests, 0));
+        let (full, left_out) = tier_filter(Tests::Of(Mode::Full), &targets(), tests.clone(), |test| test);
+        assert_eq!((full, left_out), (tests.clone(), 0));
+        let (alone, left_out) = tier_filter(Tests::FullTier, &targets(), tests, |test| test);
+        assert_eq!((alone, left_out), (vec![function("simulation", "schedule")], 2));
     }
 
     #[test]
@@ -650,15 +716,16 @@ mod tests {
         ]
         .map(|(name, phase)| listed(&format!("tests/cli.rs::{name}"), phase));
         let targets = test_targets_parse(&toml_parse(MANIFEST_PATH, manifest).unwrap_or_default());
-        let arguments = Arguments { mode: Mode::Full, failing: listed.iter().map(|test| test.id.clone()).collect() };
         let judged = Judged {
             root,
             target: &root.join("target/build"),
-            arguments: &arguments,
+            tests: Tests::Of(Mode::Full),
+            failing: &listed.iter().map(|test| test.id.clone()).collect(),
             listed: &listed,
             targets: &targets.unwrap_or_default(),
             paths: &["tests/cli.rs".to_owned(), "tests/other.rs".to_owned()],
             shuttle: &["tests/cli.rs::r6_shuttle".to_owned()],
+            alone: &["other".to_owned()],
             limits: LIMITS,
         };
         let against = |judged: &Judged, parent: &str| {
@@ -693,6 +760,51 @@ mod tests {
         for name in ["r1_later", "r6_shuttle"] {
             assert!(failures.contains(&broke(&broken, name)), "{failures:?}");
         }
+    }
+
+    /// The full tier alone finds what fails on the change by itself, each tree's tests with that tree's own `nya`.
+    #[test]
+    fn the_full_tier_is_judged_without_a_run_before_it() {
+        let scratch = Scratch::new("parent-tier");
+        let root = &scratch.0;
+        let manifest = "[package]\nname = \"nya-tests\"\nedition = \"2024\"\nautotests = false\n\n\
+                        [workspace]\nmembers = [\"nya\"]\n\n[package.metadata.ci]\nfull = [\"cli\"]\n\n\
+                        [lib]\npath = \"lib.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n\n\
+                        [[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+        let spawns = |name: &str| {
+            let run = "std::process::Command::new(std::env::var(\"NYA_BIN\").unwrap()).status().unwrap().success()";
+            format!("#[test]\nfn {name}() {{ assert!({run}); }}\n")
+        };
+        write(root, ".gitignore", "target/\n");
+        write(root, MANIFEST_PATH, manifest);
+        write(root, "lib.rs", "");
+        write(root, "nya/Cargo.toml", "[package]\nname = \"nya\"\nedition = \"2024\"\n");
+        write(root, "nya/src/main.rs", "fn main() {}\n");
+        write(root, "tests/cli.rs", &(spawns("r1_lost") + "#[test]\nfn r2_open() { panic!(); }\n"));
+        write(root, "tests/other.rs", "#[test]\nfn r3_fast() {}\n");
+        write(root, crate::PROJECT_SPEC_PATH, "");
+        let parent = scratch.commit("first");
+        write(root, "nya/src/main.rs", "fn main() { std::process::exit(1); }\n");
+        write(root, "tests/other.rs", "#[test]\nfn r3_fast() { panic!(); }\n");
+
+        let ids = ["tests/cli.rs::r1_lost", "tests/cli.rs::r2_open", "tests/other.rs::r3_fast"];
+        let judged = Judged {
+            root,
+            target: &root.join("target/build"),
+            tests: Tests::FullTier,
+            failing: &BTreeSet::new(),
+            listed: &ids.map(|id| listed(id, "P4")),
+            targets: &test_targets_parse(&toml_parse(MANIFEST_PATH, manifest).unwrap_or_default()).unwrap_or_default(),
+            paths: &["tests/cli.rs".to_owned(), "tests/other.rs".to_owned()],
+            shuttle: &[],
+            alone: &["cli".to_owned()],
+            limits: LIMITS,
+        };
+        let mut failures = Failures::default();
+        let lines = judged.against(&parent, &mut failures).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let how = format!("passes on the parent {} and fails on the change", &parent[..12]);
+        let lost = format!("ci: FAIL parent {} {how} without a dated Decisions entry naming it", ids[0]);
+        assert_eq!((failures.lines, lines), (vec![lost], Vec::new()));
     }
 
     #[test]

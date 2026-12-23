@@ -1387,14 +1387,17 @@ the parent's tree, and one that passes there is vacuous: it fails the run, `ci: 
 when the change also touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`,
 and a change of tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file
 changes with its code and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask
-ci full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask
-trace`: every id `tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a
-`#[test]` function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds
-only while every listed test of its requirement passes in the run, and under `cargo xtask ci fast`, where the full tier
-does not run, a tick held by a full-tier test prints `ci: skip trace` and is checked by `cargo xtask ci full`; every
-requirement a phase's row closes, up to the current phase, lists a test of that phase, so a gate naming no test fails;
-and no exit gate up to the current phase names a harness item, a backticked bench, test, fuzz target or xtask command,
-that only a later row's harness column adds.
+ci full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. `cargo xtask ci fast` ends
+by counting the listed tests it did not run, by target, `ci: not run ...`; whoever lands on it runs `cargo xtask parent
+--tier full`, which runs the full tier's listed tests on the change and judges them and the tier's added tests against
+the parent, both on the development build with the fast budgets, the shuttle tests left to `cargo xtask ci full`.
+Traceability, `cargo xtask trace`: every id `tests/requirements.toml` lists is a requirement the three specs define
+once, and each listed test is a `#[test]` function of a declared target, tagged with a phase of the Plan whose row
+closes its requirement; a tick holds only while every listed test of its requirement passes in the run, and under `cargo
+xtask ci fast`, where the full tier does not run, a tick held by a full-tier test prints `ci: skip trace` and is checked
+by `cargo xtask ci full`; every requirement a phase's row closes, up to the current phase, lists a test of that phase,
+so a gate naming no test fails; and no exit gate up to the current phase names a harness item, a backticked bench, test,
+fuzz target or xtask command, that only a later row's harness column adds.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; each later gate's CPU hours are

@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use crate::change::{PARENT_NONE, Parent, REMOTE_MISSING_LINE, names, parent_commit};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
-    Mode, TestFunction, TestTarget, cells_split, line_print, listed_function, manifest_names, test_targets_parse,
+    Mode, TestFunction, TestTarget, cells_split, line_print, listed_function, manifest_names, target_is_full,
+    test_targets_parse,
 };
 use crate::{
     BUDGETS_PATH, Failures, ListedTest, PHASES, PROJECT_SPEC_PATH, REQUIREMENTS_PATH, TODO_PATH, listed_tests_parse,
@@ -190,6 +191,18 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
 }
 
 // --------------------------------------------------------------------------------------------------------------- run
+
+/// How many listed tests a fast run left out, given the target of each, and the command that judges them.
+fn not_run_line<'a>(targets: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for target in targets {
+        *counts.entry(target).or_default() += 1;
+    }
+    let total: usize = counts.values().sum();
+    let counts: Vec<String> = counts.iter().map(|(target, count)| format!("{target} {count}")).collect();
+    let judged = "cargo xtask parent --tier full compares the full tier with the parent";
+    (total > 0).then(|| format!("ci: not run {total} listed tests, {}; {judged}", counts.join(", ")))
+}
 
 struct Ci {
     root: PathBuf,
@@ -384,6 +397,11 @@ impl Ci {
         let today = self.output("date", &["+%Y-%m-%d"]).stdout;
         self.step_days(&phase, &header, today.trim());
         self.times_print();
+        if self.mode == Mode::Fast {
+            let full = tests.iter().filter(|test| target_is_full(&plan.targets, &test.function.target));
+            let line = not_run_line(full.chain(&shuttle_tests).map(|test| test.function.target.as_str()));
+            line.into_iter().for_each(|line| self.print(&line));
+        }
         Ok(())
     }
 
@@ -1341,6 +1359,14 @@ mod tests {
         ];
         assert_eq!(calls, expected);
         assert!(ci.printed.last().is_some_and(|line| line.starts_with("ci: took ")), "{:?}", ci.printed);
+    }
+
+    #[test]
+    fn not_run_line_counts_by_target() {
+        let line = not_run_line(["lsp", "cli", "lsp"].into_iter());
+        let judged = "cargo xtask parent --tier full compares the full tier with the parent";
+        assert_eq!(line, Some(format!("ci: not run 3 listed tests, cli 1, lsp 2; {judged}")));
+        assert_eq!(not_run_line(std::iter::empty()), None);
     }
 
     /// Commits the files a run reads before its first step.
