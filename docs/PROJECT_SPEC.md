@@ -6270,3 +6270,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   stands in parentheses in a form, `if T == (fn(a: u32) -> u32) { }`, which R-219 now says, its `{` reading as a body
   otherwise. The scanner that `TODO.md`'s question on the grammar's tokens asks for is still open, for its two rules
   alone.
+- 2026-12-23, the codegen row names the counters its bench input emits, decided by the agent, under the principles of
+  R-378, whose checklist finds every counter a row names in the trace of its bench input: `[stage.codegen]` lists
+  `codegen.functions`, `codegen.bytes`, `link.objects` and `link.bytes`, and each later counter joins the row in the
+  change that emits it, `codegen.fastisel_fallbacks` and `codegen.fastisel_fallbacks_apart` at P1a, R-294, and
+  `codegen.jit_compile_threads` and `codegen.target_machines` at P4 with ORC, R-069. P4's gate commit had added three
+  of them to the row, which P0's checklist reads against the trace. The gate tests of P1a and P4 read their counters
+  from the trace and never from the row, so they stay open on them unchanged. Rejected: a constant zero from today's
+  code generation (a stub faking a result: nothing counts a fallback or starts an LLJIT yet), and a checklist that
+  excepts a counter by phase (it changes a frozen gate test and lets a row name what no run emits).

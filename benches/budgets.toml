@@ -196,15 +196,7 @@ fuzz = "codegen"
 tests = { unit = "crates/backend/src/codegen_llvm.rs", property = "tests/backend/codegen_llvm.rs::codegen_random_ir_never_panics", simulation = "tests/simulation/main.rs::codegen_schedules" }
 probes = ["codegen", "ir.verify", "link"]
 log = ["codegen.module", "link.failed"]
-counters = [
-    "codegen.functions",
-    "codegen.bytes",
-    "link.objects",
-    "link.bytes",
-    "codegen.fastisel_fallbacks",
-    "codegen.jit_compile_threads",
-    "codegen.target_machines",
-]
+counters = ["codegen.functions", "codegen.bytes", "link.objects", "link.bytes"]
 dump = "codegen"
 
 # The groups and operator heads of `std/core`, beside the `fold` row, whose bench has them read.

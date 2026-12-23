@@ -32,10 +32,10 @@ million; format, its parse and the reparse that checks it included, 1.34 ms, 1.8
 in that table. An earlier figure of 645 µs, 3.9 million, was taken while other builds loaded the machine and is
 withdrawn.
 
-Week 1's command, `cargo test --test determinism --test checklist -- --skip hello`, passes all but the tests that need
-weeks 2 to 4: `r378_checklist_passes_over_every_crate` fails only on the missing `load`, `check` and `codegen` stage
-rows, and `r106_literal_has_a_zero_byte_after_its_count` needs `nya run`, week 4. The devenv brings every tool and LLVM,
-clang and lld 23.1.7 with static archives; `cargo xtask ci` runs inside `devenv shell`.
+Week 1's command, `cargo test --test determinism --test checklist -- --skip hello`, fails only on later phases' open
+gate tests: with week 4's checker and executable, `r378_checklist_passes_over_every_crate` and
+`r106_literal_has_a_zero_byte_after_its_count` pass. The devenv brings every tool and LLVM, clang and lld 23.1.7 with
+static archives; `cargo xtask ci` runs inside `devenv shell`.
 
 Landed on 2026-12-22 from reviewed branches: `cargo xtask lines` with the 24 component rows; `cargo xtask ci fast` and
 `cargo xtask ci full` with `cargo xtask parent` and `cargo xtask trace`, `cargo xtask ci` re-entering `fence devenv
@@ -43,10 +43,9 @@ shell` from any shell and reading LLVM's version from `$LLVM_SYS_231_PREFIX/bin/
 the `lex` wrapper and `cargo xtask fuzz-smoke` on the devenv's fuzzing nightly (every wrapper each run;
 `names_pick` dropped with the sample mode); the reducer, `crates/fuzz/src/reduce.rs`; week 4's `std/core.nl`,
 `std/io.nl` and `std/meta.nl`; week 4's backend, `crates/backend` and `crates/nya_native`, its `nya_native/build.rs`
-reading LLVM only from the devenv's prefix. `cargo xtask ci fast` and `cargo xtask ci full` print `ci: PASS`; 10 listed
-gate tests stayed `ci: open`: `r044`, `r057`, `r106_string_literal_*` and both `r401_*` waited for `check.rs`, the three
-`r106_hello_*` and `r106_literal_*` for `nya build` and `nya run`, `r145` for `N0001`'s golden, `r378_checklist_*` for
-the `parse`, `load` and `check` rows and `-compiler_dump codegen`.
+reading LLVM only from the devenv's prefix. `cargo xtask ci fast` and `cargo xtask ci full` printed `ci: PASS` there. Of
+P0's listed gate tests none stays open: with the goldens `r145_runner_reads_every_golden` and
+`golden_document_cases_of_the_phase_pass` pass, the last two.
 
 Week 2, landed ahead of week 1's last items: `crates/harness/src/intern.rs`, the sharded name interner, `NameId(u32)`
 dense first come, names in never-moving chunks read without a lock, each slot owning its name's bytes so a dropped
@@ -125,8 +124,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   Open around it: the diagnostic code a `LinkError` becomes when `nya build` reports it,
   COMPILER_SPEC's failed spawn naming the tool, `nya build` printing it as an error line meanwhile; FastISel fallbacks
   counted, R-294; the trap kind reaching the crash handler, R-158.
-- `r378_checklist_passes_over_every_crate` stays open until the `load`, `check` and `codegen` stage rows pass,
-  weeks 3 and 4.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.
@@ -288,6 +285,8 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   a trap site an offset until the driver places it, `call_value` in the opcode table, a `switch` as compares, the
   `unreachable` trap after a call returning `noreturn`; PROJECT_SPEC, Decisions, COMPILER_SPEC, Pipeline and data
   structures.
+- 2026-12-23, the `[stage.codegen]` row names only the counters its bench input emits; the FastISel fallback counters
+  join it at P1a and the two ORC counters at P4, each in the change that emits it; PROJECT_SPEC, Decisions.
 
 ## Questions
 
