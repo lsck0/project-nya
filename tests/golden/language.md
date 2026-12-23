@@ -48092,6 +48092,33 @@ diagnostics:
 - error main.nl:15:39
 ```
 
+### A precision read from a hole
+
+The number of digits behind the point comes from a value at run time, as a width does.
+
+<!-- case: s13_format_precision_from_a_hole | requires: R-209, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let ratio: f64 = 0.375;
+    for digits in u32.(1)..4 {
+        io.println(f"{ratio:.{digits}}");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| 0.4
+| 0.38
+| 0.375
+stderr:
+diagnostics:
+```
+
 ## Methods and overloading
 
 ### Method call on a writing receiver

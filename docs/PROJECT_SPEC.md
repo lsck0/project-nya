@@ -7236,3 +7236,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   `s13_struct_rest_before_a_field_error`, `s13_struct_rest_of_another_type_error`. Rejected: `..value` first, or several
   (which one wins would have to be learnt), and a value of another type with the same fields (it would convert one
   struct into another unseen).
+- 2026-12-23, a precision known at run time, decided by the designer: "`f"{ratio:.{digits}}"` takes the precision at run
+  time." R-209, P5 as before. Taken with it by the agent, under the principles of R-209: any unsigned integer type for
+  it and for the width, so a negative one never has to be given a meaning. New golden case:
+  `s13_format_precision_from_a_hole`.
