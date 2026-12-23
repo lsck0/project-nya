@@ -264,14 +264,16 @@ fn structs_nested(count: usize, innermost: &str) -> String {
     source
 }
 
-/// Structs that hold one another 20,000 deep, the outermost first, are laid out and lowered, and a cycle through more
-/// of them than layouts nest is found from wherever it is entered.
+/// Structs that hold one another 20,000 deep, the outermost first, need no stack of their number: they are one error,
+/// the first one that needs too many others in a row, and a cycle through more of them than layouts nest is found from
+/// wherever it is entered.
 #[test]
 fn a_chain_of_structs_needs_no_stack_of_its_length() {
     let used = "\nconst f := fn(value: *T20000) -> T20000 {\n    return value;\n};\n";
     let source = format!("{}{used}", structs_nested(20_000, "u64"));
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0038");
     let database = database_of(&structs_nested(2_000, "T2000"));
     for name in ["T2000", "T0", "T7"] {
         let written = Type::named(&database, declared(&database, name));

@@ -54,7 +54,7 @@ fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module(
         let entry = module.entry.map(|entry| module.symbols.text(module.functions[entry as usize].symbol));
         entries.extend(entry.map(|symbol| (module.name.clone(), symbol)));
     }
-    assert_eq!(entries, [("main".to_owned(), "main.main() -> std.core.void".to_owned())]);
+    assert_eq!(entries, [("main".to_owned(), "main.main() -> void".to_owned())]);
     let shapes = modules.iter().find(|module| module.name == "shapes").expect("shapes lowers");
     let sites: Vec<_> = shapes.functions.iter().flat_map(|function| &function.sites).collect();
     assert_eq!(sites.len(), 1, "the addition's overflow check");

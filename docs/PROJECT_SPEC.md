@@ -6403,8 +6403,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   `N0015`, saying of `&` and `*` which operand they want. A prefix operator holds the operand after it, so each is a
   level of nesting beside those of the parser's edges, 2026-12-22, joined `*` and `&`, one token, being an operator
   each, in an expression as in a type, and `N0004` stands past 256. A type a body infers has no such bound, a `let` that
-  points to the last one going one deeper, nor have structs that hold one another, so nothing walks a type by recursion
-  past a fixed depth, and a diagnostic writes one 256 levels deep and `...` for the rest. `&` in a type is `N0015` too.
+  points to the last one going one deeper, so nothing walks a type by recursion past a fixed depth, and a diagnostic
+  writes one 256 levels deep and `...` for the rest. Structs that hold one another are a row of declarations, `N0038`. `&` in a type is `N0015` too.
   A place reached through a value that never returns, `exit(3) = 1;`, gives the value on its right no type, so a literal
   there takes its own. The words R-028 refuses before a field are `pub`, `private`, `public` and `protected`, each only
   where a name follows it, so a field may have one of the last three as its name. Rejected: a parser's error for the
