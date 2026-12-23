@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use frontend::diagnostic::{Code, Diagnostic, FileId};
-use frontend::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, parse};
+use frontend::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, lex, parse};
 
 /// The named nodes of a tree-sitter tree in source order, a parent before its children, as parallel arrays: the kind's
 /// id in the language, the depth below the root and the byte range. A form's word after a block starts at its first
@@ -703,6 +703,12 @@ impl GrammarTree {
         outline
     }
 
+    /// The name or pattern a declaration or a parameter states, after its marks, its tags and any comment.
+    fn declared_name(&self, declaration: usize) -> Option<usize> {
+        let stands_before = ["mark", "tag", "comment", "doc_comment", "file_comment"];
+        self.children(declaration).find(|&child| !stands_before.contains(&self.name(child)))
+    }
+
     /// Why the source is no program although the grammar finds no error in it: a rule the grammar cannot hold, each
     /// read here from its tree and the source alone.
     fn refusal(&self, source: &[u8]) -> Option<String> {
@@ -757,16 +763,20 @@ impl GrammarTree {
                     touches.then(|| format!("the limit at {at} touches its bound, R-067"))
                 }
                 "const_declaration" | "let_declaration" | "let_condition" => {
-                    let name =
-                        self.children(index).find(|&child| self.name(child) != "mark" && self.name(child) != "tag");
+                    let name = self.declared_name(index);
                     let word = name.map(|name| self.text(name, source)).unwrap_or_default();
                     let word = word.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_').next();
                     // `true` is a value that a `let` with `:=` alone matches, R-276.
                     if let Some(name) = name
                         && self.name(name) == "boolean"
                     {
-                        let is_matched = source[self.ends[name] as usize..].trim_ascii_start().starts_with(b":=");
-                        let is_mutable = source[..self.starts[name] as usize].trim_ascii_end().ends_with(b"mut");
+                        // By their tokens, since a comment may stand between.
+                        let before = lex(&source[..self.starts[name] as usize]);
+                        let after = lex(&source[self.ends[name] as usize..]);
+                        let is_mutable =
+                            before.kinds.iter().rfind(|&&kind| kind != TokenKind::Eof && !kind.is_trivia())
+                                == Some(&TokenKind::Mut);
+                        let is_matched = after.kind(after.significant(TokenIndex(0))) == TokenKind::ColonEqual;
                         return (is_mutable || !is_matched)
                             .then(|| format!("a reserved word names the binding at {at}, R-122"));
                     }
@@ -774,7 +784,7 @@ impl GrammarTree {
                         .then(|| format!("the binding at {at} names a type's own word, R-122"))
                 }
                 "parameter" => {
-                    let pattern = self.children(index).find(|&child| !matches!(self.name(child), "mark" | "tag"));
+                    let pattern = self.declared_name(index);
                     let word = pattern.map(|pattern| self.text(pattern, source)).unwrap_or_default();
                     let is_reserved = RESERVED_WORDS.split(' ').any(|reserved| reserved.as_bytes() == word);
                     is_reserved.then(|| format!("a reserved word names the parameter at {at}, R-122"))
@@ -1378,7 +1388,7 @@ pub enum Agreement {
     SkippedSlashRun,
     /// `if a { b(); } return 1;`: a reserved word follows a form's block on its line, a word to the grammar.
     SkippedReservedAfterBlock,
-    /// The hand parser alone bounds nesting, R-378, and reports nothing else in it.
+    /// The hand parser alone bounds nesting, R-378, and reports nothing else in it but malformed numbers, R-262.
     SkippedNesting,
     /// `5. x`: a `.` beside a number that misses its digit, which the hand parser alone judges, R-262: the grammar reads
     /// a member's.
@@ -1412,13 +1422,18 @@ fn structure_errors(tree: &SyntaxTree) -> impl Iterator<Item = &Diagnostic> {
 pub fn parse_compare(source: &[u8]) -> Result<Agreement, String> {
     let tree = parse(source, FileId(0), "main");
     trees_compare(&tree_sitter_parse(source)?, &tree, source).or_else(|disagreement| {
-        if !tree.diagnostics.is_empty() && tree.diagnostics.iter().all(|error| error.code == Code::NestingTooDeep) {
+        let is_nested = tree.diagnostics.iter().any(|error| error.code == Code::NestingTooDeep);
+        let is_otherwise_whole =
+            tree.diagnostics.iter().all(|error| matches!(error.code, Code::NestingTooDeep | Code::LiteralInvalid));
+        if is_nested && is_otherwise_whole {
             return Ok(Agreement::SkippedNesting);
         }
         // Past such a `.` the two read different programs, the grammar a member's name, so no later error is compared.
         let bare_dot = structure_errors(&tree).next().is_some_and(|error| {
-            let at = error.primary().map_or(0, |label| label.span.start as usize);
-            error.code == Code::LiteralInvalid && source.get(at) == Some(&b'.')
+            let at = error.primary().map_or(0, |label| label.span.start);
+            let mut tokens = (0..tree.tokens.count()).map(TokenIndex);
+            error.code == Code::LiteralInvalid
+                && tokens.any(|token| tree.tokens.kind(token) == TokenKind::Dot && tree.tokens.range(token).start == at)
         });
         if bare_dot {
             return Ok(Agreement::SkippedNumberDot);

@@ -493,6 +493,8 @@ fn only_the_open_questions_inputs_are_skipped() {
     assert_eq!(agreement("if a { b(); } return 1;"), Agreement::SkippedReservedAfterBlock);
     let deep = format!("x = {}1{};", "(".repeat(300), ")".repeat(300));
     assert_eq!(agreement(&deep), Agreement::SkippedNesting);
+    let deep_beside_number = format!("let y := 0755;\n{deep}");
+    assert_eq!(agreement(&deep_beside_number), Agreement::SkippedNesting);
     // An excused input beside another disagreement excuses nothing.
     for excused in ["x +/ y;", "if a { b } return 1;"] {
         let body = format!("f *a in in;\n{excused}");
@@ -526,10 +528,17 @@ fn a_reserved_value_names_no_parameter_or_binding() {
         "const f := fn(a: u8, @noalias false: b8) { };",
         "let true: b8 = x;",
         "let mut true := x;",
+        "const f := fn() { let mut // c\n true := g(); };",
+        "const f := fn(// c\n true) { };",
+        "const f := fn() { let // c\n true: b8 = x; };",
     ] {
         assert_eq!(agreement(source), Agreement::Refused, "{source}");
     }
-    for source in ["const f := fn(a: b8 = true) { };", "let true := f() else { return; };"] {
+    for source in [
+        "const f := fn(a: b8 = true) { };",
+        "let true := f() else { return; };",
+        "const f := fn() { let true // c\n := g() else { return; }; };",
+    ] {
         assert_eq!(agreement(source), Agreement::Accepted, "{source}");
     }
 }
