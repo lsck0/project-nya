@@ -140,9 +140,8 @@ thread ends that program alone; a load itself is not cancelled by the next edit,
 check or a request while it waits for its own jobs. The dump shows a file's symbols and not the server's own state, its
 documents, programs and missing imports, which the log names alone, `lsp.program` and `lsp.program_files`. Of two open
 files that import each other, the one opened first is the root of their program, so what the server shows of a program
-can depend on the order of opening. Once `Database::precedence_hold` is on master, `Program::load` and `Program::follow`
-of `crates/lsp/src/language_server.rs` call it between the load and the first check, with a test that counts the memos
-one body edit visits in the server: without it every body edit visits all files again, correct but slow.
+can depend on the order of opening. That it does not hold the precedence of its programs yet is an open point below,
+`Database::precedence_hold`.
 `r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check`, P4, stays open until `std/` checks without
 `not supported yet`. That is no fault of the server: it shows the error at its declaration, where `nya check` writes it
 to standard error, R-336. The diagnostics with a code are equal, which
@@ -175,9 +174,14 @@ operator whose declaration has a body, and for nothing the grammar already colou
   criterion for `Range.next` and `Option._?`. It lands once sites are recorded another way. It also has to give
   `-compiler_dump llvm` an answer for the handler's object, which lowers no file. The gate tests that read a trap's
   line, those of R-067, R-121 and R-268 among them, are open until then.
-- The first program that stays open for edits, `nya lsp` or `nya watch`, calls `Database::precedence_hold` between its
-  load and its first check, COMPILER_SPEC, Incremental model and queries. Without it each body edit asks every file's
-  `file_precedence`: right answers, in time that grows with the program.
+- The server does not call `Database::precedence_hold` yet, which COMPILER_SPEC, Incremental model and queries, asks of
+  a program that stays open for edits: each body edit visits every file's `file_precedence`, right answers in time that
+  grows with the program. The call alone would stop the server: `Database::program_set` takes files out of the program
+  and leaves the held list, one entry a file, as it was, so the next `apply_edit` after a removed import fails the
+  assertion of `precedence_refresh`. So `program_set` brings the held list along first, then `Program::load` and
+  `Program::follow` of `crates/lsp/src/language_server.rs` call the hold between the load and the first check, with a
+  test that removes an import and edits on, and one that counts the memos a body edit visits. `nya watch` calls it too
+  once it lands.
 - From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
   wait in `tests/golden/language.md` for their phases. In `editors/tree-sitter-nya/`, `escape_sequence` takes a `\`
   before a line end, with a corpus case. In the frontend, `N0003` for `..value` in a struct literal goes, and with it
@@ -1028,19 +1032,19 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   three runners as `.read_fails` is, `check` without one; (b) `N0021` leaves the table for an error line without a code,
   as a failed link is one; (c) `nya check` reports a root without `main`, which would make a library's file an error.
   Recommended: (a).
-- R-381 counts `function_code` where nothing lowers. R-381, its Live invariants line and P2's exit criterion ("10k
-  LSP session seeds ... every body edit executes `body_check` and `function_code` once each") count a body edit's
-  `function_code` in the language server's sessions, but COMPILER_SPEC, Pipeline and data structures, has the
-  check-only path `nya lsp` reads lower nothing, so a conforming server never runs it. Options: (a) count
-  `function_code` once per body edit in a session that lowers, a `nya watch` or build session of the simulated session
-  suite, and 0 in `nya lsp`; (b) the LSP invariant asserts `function_code` 0 and R-381's "once" moves to P4's `nya
-  watch` criterion; (c) the language server lowers each edited body to hash its IR, the Live invariants' IR hashes,
-  which the measured "an LSP open lowering every body, 35% more work" argues against. Recommended: (a), keeping both
-  texts' intent. P2's gate counts `body_check` and `declaration_signature` meanwhile, and `function_code` only as 0
-  after an inserted line, true under every option. Since 2026-12-23 `nya check` also reports from the lowered code,
-  `N0026` and `not supported yet: P<n>`, and R-081 wants the server's diagnostics equal: under (a) and (b) those errors
-  show in `nya check` alone and R-081 has to say so; under (c) the server shows them, at that cost. `nya lsp` lowers
-  nothing until this is decided.
+- R-381 counts `function_code` where nothing lowers. R-381, its Live invariants line and P2's exit criterion ("10k LSP
+  session seeds ... every body edit executes `body_check` and `function_code` once each") count a body edit's
+  `function_code` in the language server's sessions, but COMPILER_SPEC, Pipeline and data structures, has the check-only
+  path `nya lsp` reads lower nothing, so a conforming server never runs it. Options: (a) count `function_code` once per
+  body edit in a session that lowers, a `nya watch` or build session of the simulated session suite, and 0 in `nya lsp`;
+  (b) the LSP invariant asserts `function_code` 0 and R-381's "once" moves to P4's `nya watch` criterion; (c) the
+  language server lowers each edited body to hash its IR, the Live invariants' IR hashes, which the measured "an LSP
+  open lowering every body, 35% more work" argues against. Recommended: (a), keeping both texts' intent. P2's gate
+  counts `body_check` and `declaration_signature` meanwhile, and `function_code` only as 0 after an inserted line, true
+  under every option. Since 2026-12-23 `nya check` also reports from the lowered code, `N0026` and `not supported yet:
+  P<n>`, and R-081 wants the server's diagnostics equal: under (a) and (b) those errors show in `nya check` alone and
+  R-081 has to say so; under (c) the server shows them, at that cost. `nya lsp` lowers nothing until this is decided.
+  Until then it shows no error where only the lowering refuses, as at a body's `let x := 1e-9;`, which checks as `f64`.
 - The memory budget table's surface. R-003 reports the type pool's and every interned kind's count and bytes in the
   memory budget table, COMPILER_SPEC, Speed and memory budgets, but no spec names where that table is printed: a
   `-compiler_dump` stage, trace counters, or `cargo xtask bench`. Options: (a) trace counters `intern.<kind>.count` and
