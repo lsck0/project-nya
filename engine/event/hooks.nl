@@ -347,6 +347,14 @@ const hooks_reap := fn() {
 /// A command still running is left to end by itself: it is the person's, and a backup must not be cut short.
 #app.System.{ phase = .stop }
 const hooks_stop := fn() {
+    // The last save before the end is the one a backup is for.
+    for index in 0 .. context.hooks.rows.items.count {
+        let row := &mut context.hooks.rows.items[index];
+        if row.is_due and context.hooks.running.items.count < RUNNING_MAX {
+            row.last = .none;
+            hook_start(index);
+        }
+    }
     handlers_drop();
     context.live.close(context.hooks.object);
     context.hooks = .{};

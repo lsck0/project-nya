@@ -277,7 +277,7 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - `audio/realtime.nl`: takes `std`'s `#realtime` once the tag is there.
 - `audio`: a sound played faster than it was made folds high frequencies back.
 - `behaviour/tree.nl`, `Crowd.tree_set`, `reload` and `restore`: leave their names and report in the crowd's memory.
-- `event.nl`: a handler above order 0 with a loop of its own can leave a key down; a hook due at the end is dropped.
+- `event/hooks.nl`, `hooks_stop`: a hook due at the end is dropped where `RUNNING_MAX` commands are still running.
 - `gameplay/save_slot.nl`, `Slots.meta_in`: an unknown `Kind` in a save becomes `.manual` without a word.
 - `gpu/pipeline.nl`: the warning past `VARIANTS_MAX` comes at each eviction, a shape refused after a patch is not
   logged, and `stage_of` relies on an order of `ShaderInfo.bindings` that `std/gpu` does not promise.
@@ -292,8 +292,6 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - `render3d/effect.nl`, the two `meta.enum_value(DebugView....)`: a `u8` in shader code, which SPIR-V has only with
   `Int8`, unless the compiler folds the constant; a `u32` constant of the file would settle it, R-091.
 - `render3d`: a NaN in a bone's turn or a plant's `frequency` or `phase` makes those vertices vanish uncounted.
-- `settings.nl`, `app/session.nl`: `wip/engine-app-session` follows; until then a crash loses a session's recording, and
-  a settings file of a newer version is set aside whole.
 - `shown.nl`, `NAMES_MAX`: holds bones too, so many models fill it, and later ids are shown as numbers.
 - `skeleton/player.nl`, `root_travel`: wrong for a root bone whose parent is turned at rest.
 - `skeleton/player.nl`, `FADES_MAX`: a fifth change within one fade jumps; `play(B, 0)` then `play(C, 0.2)` before an

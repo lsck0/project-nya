@@ -18,8 +18,9 @@
 //! them. So no frame can be kept busy for ever.
 //!
 //! A handler that keeps the program in a loop of its own, as a dialog does, may call `deliver` there. It delivers
-//! the rest of the outer delivery and then what arrived since, so every event keeps its place. The text of the event at
-//! hand stands until the handler returns.
+//! the rest of the outer delivery and then what arrived since. The text of the event at hand stands until the handler
+//! returns. A handler above order 0 that does so sets `is_handled`: the input state hears the event at hand only after
+//! it, so a key let go in the loop would go down again.
 scope event;
 
 const app := scope "engine/app";

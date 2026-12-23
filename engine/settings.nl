@@ -5,28 +5,52 @@
 //! `load` is the program's call, at its start, and `save` when a screen closes. The file is `settings.ns` in the save
 //! directory, text a person may open. What it says out of range is brought into it and named in the log. A line that does
 //! not read loses only itself: the log names its place, what was expected and what holds instead. The file as the person
-//! wrote it then lies beside as `settings.refused.ns`, as does one that cannot be read at all, so nothing is lost.
+//! wrote it then lies beside as `settings.refused-<a number of its content>.ns`, as does one that cannot be read at all.
+//!
+//! No save makes the file poorer. What this build does not know, a setting of a newer one, an action, more bindings or
+//! layouts than there is room for, is written back as it was read. What the file was given since by hand or by a second
+//! program holds, wherever this one has not changed the same thing, and the file as it stood lies beside too. Of a layout
+//! that both have, this program's holds, and an action that the file no longer names stays as it is here.
+//!
+//! A file of a newer build keeps its version number through a save, so that build converts nothing twice, and lies beside
+//! as it was, `settings.version-<its number>.ns`. A known setting whose value this build does not know takes the one that
+//! holds here, and the copy alone has the other.
+//!
+//! In a session that is replayed, `engine/app/session`, `load` reads what was read then, and `save` writes nothing and
+//! sends no `.save_written`. What a `save` took over from a file that something else had changed is not in the session.
 scope settings;
 
 const app := scope "engine/app";
+const arena := scope "std/arena";
 const convert := scope "std/convert";
+const hash := scope "std/hash";
 const input := scope "engine/input";
+const iter := scope "std/iter";
+const list := scope "std/list";
 const live := scope "std/live";
 const log := scope "std/log";
 const math := scope "std/math";
 const meta := scope "std/meta";
 const saves := scope "engine/save";
 const serde := scope "std/serde";
+const slice := scope "std/slice";
 const text := scope "std/text";
+const .{ secret } := scope "std/text";
 const tween := scope "engine/tween";
 const validate := scope "std/validate";
 
 const FILE := "settings.ns";
-const FILE_REFUSED := "settings.refused.ns";
+/// Of the file, as `Document` describes it.
+const VERSION: u32 = 1;
+
+/// The sections a field of a newer build is kept in, "" the document itself.
+const SECTIONS: String[_] = .{ "", "volumes", "graphics", "accessibility" };
 
 pub const NAME_BYTES_MAX: u64 = 31;
 pub const LAYOUTS_MAX: u64 = 8;
 pub const LAYOUT_BYTES_MAX: u64 = 1023;
+/// What the file may hold that this build has no place for.
+const UNPLACED_BYTES_MAX: u64 = 16777216;
 /// How much of its brightness the whole screen changes a second at most under `flash_reduction`.
 pub const FLASH_RATE_MAX: f32 = 1.0;
 
@@ -139,6 +163,14 @@ pub const Settings := struct {
     layouts: Layout[];
 };
 
+/// What is one value each, which the file and the program can both have changed.
+const Values := struct {
+    volumes: Volumes = .{};
+    graphics: Graphics = .{};
+    accessibility: Accessibility = .{};
+    player_name: text.Fixed(NAME_BYTES_MAX) = .{};
+};
+
 /// `context.settings_file`: how what holds stands to the file. Beside `Settings`, which is only values.
 #context.Field.{ name = "settings_file" }
 pub const SettingsFile := struct {
@@ -149,6 +181,16 @@ pub const SettingsFile := struct {
     actions_kept: u64 = 0;
     /// Whether what holds was ever read from the file or written to it.
     is_filed: b8 = false;
+    /// What held then, and the number of the file's content.
+    values_kept: Values = .{};
+    content: ?u64 = .none;
+    /// What the file has and this build has no place for, in memory of its own.
+    memory: ?arena.Arena = .none;
+    actions: Slice(*ActionText) = .{};
+    layouts: Slice(*LayoutText) = .{};
+    fields: Slice(*FieldText) = .{};
+    /// Of the newer build that wrote the file.
+    version_newer: ?u32 = .none;
     object: live.Object = .{};
 };
 
@@ -210,7 +252,10 @@ const listing_close := fn() {
         log.warn("the program ends with settings that are not saved", .{ changes = unsaved });
     }
     context.live.close(context.settings_file.object);
-    context.settings_file.object = .{};
+    if let .some(memory) := &mut context.settings_file.memory {
+        memory.destroy();
+    }
+    context.settings_file = .{};
 };
 
 /// How often a setting, a binding or a layout was set since the file was last read or written, 0 for nothing to save.
@@ -228,6 +273,7 @@ const filed_now := fn(times: u64, at: u64) {
     let filed := &mut context.settings_file;
     filed.changes_kept = filed.changes;
     filed.actions_kept = input.action_changes();
+    filed.values_kept = values_now();
     filed.is_filed = true;
     context.live.add(filed.object, times);
     context.live.set(filed.object, at, convert.saturate(u64, context.clock.elapsed().count));
@@ -235,7 +281,7 @@ const filed_now := fn(times: u64, at: u64) {
 
 /// The file. A field added here or in what it holds has a default and `#serde.Since` with the next version, so that a file
 /// without it is only older.
-#serde.Document.{ version = 1 }
+#serde.Document.{ version = VERSION }
 const Document := struct {
     volumes: Volumes = .{};
     graphics: Graphics = .{};
@@ -248,6 +294,14 @@ const Document := struct {
 
 const ActionText := struct { name: String; bindings: Slice(*input.Binding); access: input.Access; };
 const LayoutText := struct { name: String; content: String; };
+/// A field as it stands in the file, name and value.
+const FieldText := struct {
+    section: String;
+    name: String;
+    /// Only the newer build knows whether it is a secret.
+    #secret
+    words: String;
+};
 
 pub const volumes := fn() -> Volumes {
     return context.settings.volumes;
@@ -368,7 +422,7 @@ pub const player_name_set := fn(name: String) {
     }
 };
 
-/// `.none` for a name nothing is saved under. The text stands until the layout is saved again.
+/// `.none` for a name nothing is saved under. The text stands until a layout is set or the settings are reset or loaded.
 pub const layout_get := fn(name: String) -> ?String {
     let layout := layout_find(name)?;
     return .some(layout.content.view());
@@ -433,12 +487,11 @@ pub const reset := fn() {
 
 pub const Loaded := enum u8 {
     read;
-    /// Some of it did not read and kept the value it had. The whole file lies beside as `settings.refused.ns`, and what
-    /// holds counts as unsaved.
+    /// Some of it did not read and kept the value it had. The whole file lies beside, and what holds counts as unsaved.
     mended;
     /// There is none, as on a first run.
     missing;
-    /// It cannot be read, and lies beside as `settings.refused.ns`.
+    /// It cannot be read, and lies beside.
     refused;
 };
 
@@ -460,6 +513,74 @@ const file_load := fn() -> Result(Loaded, saves.Error) {
     let mark := memory.scope_begin();
     // The texts of an error stand until the frame ends.
     defer(.success) memory.scope_end(mark);
+    let bytes := switch file_read(memory) {
+        case .value(bytes) { bytes }
+        case .error(.not_found) { return .missing; }
+        case .error(refusal) { return .error(refusal); }
+    };
+    let found := switch document_read(bytes, memory) {
+        case .value(found) { found }
+        case .error(.out_of_memory(_)) { return .error(.out_of_memory); }
+        case .error(refusal) {
+            context.live.failed(context.settings_file.object, f"{refusal}");
+            let kept := name_aside(bytes, memory)!;
+            if not app.is_replaying() {
+                saves.rename(FILE, kept)!;
+            }
+            log.error("the settings cannot be read and are set aside", .{ refusal, kept });
+            return .refused;
+        }
+    };
+    let document := &found.document;
+    let mut is_kept_beside := true;
+    if found.lost > 0 {
+        is_kept_beside = aside_copy(bytes, "some settings did not read", memory) is .value(_);
+    }
+    if let .some(version) := found.version_newer and newer_copy(bytes, version, memory) is .error(_) {
+        is_kept_beside = false;
+    }
+    values_set(found.values);
+    actions_take(document.actions);
+    layouts_take(document.layouts);
+    unplaced_keep(&found)!;
+    filed_now(SETTINGS_READ, SETTINGS_READ_AT);
+    // Without a copy the next save tries again to make one, and writes nothing over the file before it has.
+    context.settings_file.content = if is_kept_beside { .some(hash.xxh3(bytes)) } else { .none };
+    if found.lost > 0 or not is_all_in(document) {
+        // The file does not say all that holds.
+        changed();
+    }
+    return if found.lost > 0 { .mended } else { .read };
+};
+
+/// What was read then in a session that is replayed, for the person at this machine has other settings.
+const file_read := fn(memory: *mut arena.Arena) -> Result(Slice(*u8), saves.Error) {
+    if app.is_replaying() {
+        let words := app.text_played(FILE).or_error(.not_found)!;
+        return .value(words.bytes());
+    }
+    let read := saves.read_bytes(FILE, memory);
+    if app.is_recording() {
+        app.text_keep(
+            FILE,
+            if let .value(bytes) := read { .some(text.from_utf8_lossy(memory, bytes)!) } else { .none },
+        );
+    }
+    return read;
+};
+
+const Found := struct {
+    document: Document;
+    values: Values;
+    /// What this build does not know and can write back.
+    fields: Slice(*FieldText);
+    /// How many parts did not read and stand in none of them.
+    lost: u64;
+    version_newer: ?u32;
+};
+
+/// What it does not say has the value that holds.
+const document_read := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(Found, serde.Error) {
     let now := &context.settings;
     // An action or a layout the file does not name is left as it is, so none stands here.
     let held: Document = .{
@@ -468,52 +589,199 @@ const file_load := fn() -> Result(Loaded, saves.Error) {
         accessibility = now.accessibility,
         player_name = player_name(),
     };
-    let mended := switch saves.mend(Document, FILE, memory, &held) {
-        case .value(mended) { mended }
-        case .error(.not_found) { return .missing; }
-        case .error(.content(refusal)) {
-            context.live.failed(context.settings_file.object, f"{refusal}");
-            saves.rename(FILE, FILE_REFUSED)!;
-            log.error("the settings cannot be read and are set aside", .{ refusal, kept = FILE_REFUSED });
-            return .refused;
+    let mended := serde.mend(Document, bytes, memory, FILE, .some(&held))!;
+    let mut fields := FieldText[].create(memory);
+    let mut lost: u64 = 0;
+    let mut version_newer: ?u32 = .none;
+    for fault in mended.faults {
+        if let .version_differs(failure) := fault.error {
+            // Also where the first line is damaged behind the version.
+            version_newer = if let .value(version) := u32.parse(failure.found) { .some(version) } else { .none };
+            log.info("the settings are of a newer build", .{ path = FILE, refusal = fault.error });
+        } else if let .some(field) := field_of(fault) {
+            // The newer build refuses a name that stands twice.
+            let is_repeated := fields.items
+                |> iter.any(fn[field](one) one.section == field.section and one.name == field.name);
+            log.info("a setting of another build", .{ section = field.section, name = field.name, is_repeated });
+            if is_repeated {
+                lost += 1;
+            } else {
+                _ = fields.push(field).or_error(.out_of_memory(.{}))!;
+            }
+        } else {
+            log.warn(
+                "a part of the settings is not as written",
+                .{ path = FILE, refusal = fault.error, used = fault.used },
+            );
+            lost += 1;
         }
-        case .error(refusal) { return .error(refusal); }
-    };
-    let document := &mended.value;
-    let faults := mended.faults.count;
-    context.live.set(context.settings_file.object, SETTINGS_FAULTS, faults);
-    if faults > 0 and saves.copy(FILE, FILE_REFUSED) is .value {
-        log.warn("some settings did not read; the file is kept as it was", .{ faults, kept = FILE_REFUSED });
     }
-    volumes_set(document.volumes);
-    graphics_set(document.graphics);
-    accessibility_set(document.accessibility);
-    player_name_set(document.player_name);
-    for wanted in document.actions {
+    let document := &mended.value;
+    let mut values: Values = .{
+        volumes = document.volumes,
+        graphics = document.graphics,
+        accessibility = document.accessibility,
+    };
+    values.player_name.set(text.truncate(document.player_name, NAME_BYTES_MAX));
+    if values.player_name.view() != document.player_name {
+        log.warn("the name is cut", .{ bytes = document.player_name.count, most = NAME_BYTES_MAX });
+        lost += 1;
+    }
+    context.live.set(context.settings_file.object, SETTINGS_FAULTS, lost);
+    return .value(.{ document = *document, values, fields = fields.items, lost, version_newer });
+};
+
+/// A field this build does not know, `.none` for any other fault and for one deeper down, inside an action
+/// or a layout.
+const field_of := fn(fault: *serde.Fault) -> ?FieldText {
+    let .unknown_field(failure) := fault.error else {
+        return .none;
+    };
+    // From a JSON document it has a quote in front, and `.ns` has no such field.
+    if fault.unread.count == 0 or text.starts_with(fault.unread, "\"") {
+        return .none;
+    }
+    for section in SECTIONS {
+        let way := if section.count == 0 { failure.name } else { f"{*section}.{failure.name}" };
+        if failure.path == way {
+            return .some(.{ section = *section, name = failure.name, words = fault.unread });
+        }
+    }
+    return .none;
+};
+
+const values_now := fn() -> Values {
+    let now := &context.settings;
+    return .{
+        volumes = now.volumes,
+        graphics = now.graphics,
+        accessibility = now.accessibility,
+        player_name = now.player_name,
+    };
+};
+
+const values_set := fn(values: Values) {
+    volumes_set(values.volumes);
+    graphics_set(values.graphics);
+    accessibility_set(values.accessibility);
+    player_name_set(values.player_name.view());
+};
+
+const actions_take := fn(wanted_actions: Slice(*ActionText)) {
+    for wanted in wanted_actions {
         let .some(action) := input.action_find(wanted.name) else {
-            // An action renamed or gone since the file was written.
-            log.warn("a binding is left out: no such action", .{ action = wanted.name });
+            // Of another build.
+            log.warn("a binding rests in the file: no such action", .{ action = wanted.name });
             continue;
         };
         let kept := math.min(wanted.bindings.count, input.BINDINGS_MAX);
         if kept < wanted.bindings.count {
-            log.warn("bindings are left out: too many", .{ action = wanted.name, most = input.BINDINGS_MAX });
+            log.warn("bindings rest in the file: too many", .{ action = wanted.name, most = input.BINDINGS_MAX });
         }
         // Cut to what fits.
         _ = input.bindings_set(action, wanted.bindings[..kept]);
         input.access_set(action, wanted.access);
     }
-    for layout in document.layouts {
+};
+
+const layouts_take := fn(wanted_layouts: Slice(*LayoutText)) {
+    for layout in wanted_layouts {
         if let .error(refusal) := layout_set(layout.name, layout.content) {
-            log.warn("a layout is left out", .{ layout = layout.name, refusal });
+            log.warn("a layout rests in the file", .{ layout = layout.name, refusal });
         }
     }
-    filed_now(SETTINGS_READ, SETTINGS_READ_AT);
-    if faults > 0 {
-        changed();
-        return .mended;
+};
+
+/// Keeps what the document has and this build has no place for, in place of what was kept before.
+const unplaced_keep := fn(found: *Found) -> Result(void, saves.Error) {
+    let filed := &mut context.settings_file;
+    let document := &found.document;
+    filed.version_newer = found.version_newer;
+    filed.actions = .{};
+    filed.layouts = .{};
+    filed.fields = .{};
+    if filed.memory is .none {
+        filed.memory = .some(
+            arena.Arena.create(.{ name = "settings of another build", capacity_bytes = UNPLACED_BYTES_MAX })!,
+        );
     }
-    return .read;
+    let .some(memory) := &mut filed.memory else {
+        unreachable;
+    };
+    memory.reset();
+    let mut actions := ActionText[].create(memory);
+    for wanted in document.actions {
+        if wanted.bindings.count > input.BINDINGS_MAX or input.action_find(wanted.name) is .none {
+            _ = actions.push(serde.plain_copy(wanted, memory)!)!;
+        }
+    }
+    let mut layouts := LayoutText[].create(memory);
+    for layout in document.layouts {
+        if layout_find(layout.name) is .none {
+            _ = layouts.push(serde.plain_copy(layout, memory)!)!;
+        }
+    }
+    filed.actions = actions.items;
+    filed.layouts = layouts.items;
+    let mut fields := FieldText[].create(memory);
+    for field in found.fields {
+        _ = fields.push(
+            .{ section = field.section, name = field.name.copy(memory)!, words = field.words.copy(memory)! },
+        )!;
+    }
+    filed.fields = fields.items;
+};
+
+/// Whether the document says all that holds and is not as shipped.
+const is_all_in := fn(document: *Document) -> b8 {
+    let now := &context.settings;
+    if document.volumes != now.volumes or document.graphics != now.graphics or document.accessibility
+        != now.accessibility {
+            return false;
+        }
+    for row in input.actions() {
+        let mut is_named := false;
+        for wanted in document.actions {
+            is_named = is_named or wanted.name == row.name;
+        }
+        if not is_named and input.action_is_changed(row.id) {
+            return false;
+        }
+    }
+    for layout in now.layouts.items {
+        let mut is_named := false;
+        for wanted in document.layouts {
+            is_named = is_named or wanted.name == layout.name.view();
+        }
+        if not is_named {
+            return false;
+        }
+    }
+    return true;
+};
+
+/// Another content has another name, so none is lost to the next.
+const name_aside := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(String, arena.OutOfMemory) {
+    return arena.print(memory, f"settings.refused-{hash.xxh3(bytes):0>16x}.ns");
+};
+
+const aside_copy := fn(bytes: Slice(*u8), reason: String, memory: *mut arena.Arena) -> Result(void, saves.Error) {
+    if app.is_replaying() {
+        return;
+    }
+    let kept := name_aside(bytes, memory)!;
+    saves.write_bytes(kept, bytes)!;
+    log.warn("the settings file is kept as it was", .{ reason, kept });
+};
+
+/// The file as the newer build left it, once for each version, for a later one has been through a save of this build.
+const newer_copy := fn(bytes: Slice(*u8), version: u32, memory: *mut arena.Arena) -> Result(void, saves.Error) {
+    let kept := arena.print(memory, f"settings.version-{version}.ns")!;
+    if app.is_replaying() or saves.exists(kept) {
+        return;
+    }
+    saves.write_bytes(kept, bytes)!;
+    log.info("the settings of a newer build are kept as they were", .{ version, kept });
 };
 
 pub const save := fn() -> Result(void, saves.Error) {
@@ -521,20 +789,105 @@ pub const save := fn() -> Result(void, saves.Error) {
 };
 
 const file_save := fn() -> Result(void, saves.Error) {
+    if app.is_replaying() {
+        // The file is this person's and the session may be another's.
+        filed_now(SETTINGS_WRITTEN, SETTINGS_WRITTEN_AT);
+        return;
+    }
     let memory := context.temporary;
     let mark := memory.scope_begin();
     // The texts of an error stand until the frame ends.
     defer(.success) memory.scope_end(mark);
+    switch saves.read_bytes(FILE, memory) {
+        case .value(bytes) {
+            if context.settings_file.content != .some(hash.xxh3(bytes)) {
+                other_take(bytes, memory)!;
+            }
+        }
+        case .error(.not_found) {}
+        case .error(refusal) { return .error(refusal); }
+    }
+    let bytes := document_write(memory)!.bytes();
+    saves.write_bytes(FILE, bytes)!;
+    context.settings_file.content = .some(hash.xxh3(bytes));
+    filed_now(SETTINGS_WRITTEN, SETTINGS_WRITTEN_AT);
+};
+
+/// Takes over what the file was given since it was last read or written, by hand or by a second program, wherever this
+/// one has not changed the same. Which actions were changed is not known one by one, so there it is all or none.
+const other_take := fn(bytes: Slice(*u8), memory: *mut arena.Arena) -> Result(void, saves.Error) {
+    aside_copy(bytes, "it was changed by something else since it was read", memory)!;
+    let found := switch document_read(bytes, memory) {
+        case .value(found) { found }
+        case .error(.out_of_memory(_)) { return .error(.out_of_memory); }
+        // The copy beside is all there is of it.
+        case .error(refusal) {
+            log.warn("the settings file could not be read before it was written", .{ refusal });
+            return;
+        }
+    };
+    let ours := values_now();
+    let kept := &context.settings_file.values_kept;
+    let theirs := &found.values;
+    values_set(
+        .{
+            volumes = merged(&ours.volumes, &kept.volumes, &theirs.volumes),
+            graphics = merged(&ours.graphics, &kept.graphics, &theirs.graphics),
+            accessibility = merged(&ours.accessibility, &kept.accessibility, &theirs.accessibility),
+            player_name = if ours.player_name.view() == kept.player_name.view() {
+                theirs.player_name
+            } else {
+                ours.player_name
+            },
+        },
+    );
+    if input.action_changes() == context.settings_file.actions_kept {
+        actions_take(found.document.actions);
+    }
+    for layout in found.document.layouts {
+        if layout_find(layout.name) is .none and let .error(refusal) := layout_set(layout.name, layout.content) {
+            log.warn("a layout rests in the file", .{ layout = layout.name, refusal });
+        }
+    }
+    if let .some(version) := found.version_newer {
+        newer_copy(bytes, version, memory)!;
+    }
+    unplaced_keep(&found)!;
+};
+
+/// Field by field: theirs where ours is as it was.
+const merged := fn(ours: *$T, before: *T, theirs: *T) -> T {
+    let mut both := *ours;
+    unroll for field in meta.fields(T) {
+        if meta.field_get(*ours, field) == meta.field_get(*before, field) {
+            meta.field_set(&mut both, field, meta.field_get(*theirs, field));
+        }
+    }
+    return both;
+};
+
+const document_write := fn(memory: *mut arena.Arena) -> Result(String, saves.Error) {
     let now := &context.settings;
+    let filed := &context.settings_file;
     let mut actions := ActionText[].create(memory);
     for row in input.actions() {
         if input.action_is_changed(row.id) {
-            _ = actions.push(.{ name = row.name, bindings = row.bindings, access = row.access })!;
+            _ = actions.push(.{ name = row.name, bindings = bindings_whole(row), access = row.access })!;
+        }
+    }
+    for unknown in filed.actions {
+        if input.action_find(unknown.name) is .none {
+            _ = actions.push(*unknown)!;
         }
     }
     let mut layouts := LayoutText[].create(memory);
     for layout in now.layouts.items {
         _ = layouts.push(.{ name = layout.name.view(), content = layout.content.view() })!;
+    }
+    for unplaced in filed.layouts {
+        if layout_find(unplaced.name) is .none {
+            _ = layouts.push(*unplaced)!;
+        }
     }
     let document: Document = .{
         volumes = now.volumes,
@@ -544,6 +897,54 @@ const file_save := fn() -> Result(void, saves.Error) {
         actions = actions.items,
         layouts = layouts.items,
     };
-    saves.write(FILE, &document, .{ format = .text })!;
-    filed_now(SETTINGS_WRITTEN, SETTINGS_WRITTEN_AT);
+    let mut words := text.Buffer.create(memory);
+    // A person's edit would never match a checksum.
+    serde.ns_write(&mut words, document, .{ checksum = false }, .write).map_error(
+        fn(refusal) saves.Error.content(refusal),
+    )!;
+    if filed.fields.count == 0 and filed.version_newer is .none {
+        return .value(words.view());
+    }
+    // Each behind the brace that opens its section. They are looked for in what this build wrote alone, where they come
+    // in this order and before any text of a person's, for an unknown field may have one of the names inside.
+    let known := words.view();
+    let mut whole := text.Buffer.create(memory);
+    let mut done: u64 = 0;
+    if let .some(version) := filed.version_newer {
+        // The first line is `ns <format> <version> <checksum>`.
+        let own := f" {VERSION} 0\n";
+        let .some(at) := text.find(known, own) else {
+            unreachable("the first line states the version");
+        };
+        whole.write(f"{known[..at]} {version} 0\n")!;
+        done = at + own.count;
+    }
+    for section in SECTIONS {
+        let opening := if section.count == 0 { ".{" } else { f"{*section} = .{{" };
+        let .some(ahead) := text.find(known[done..], opening) else {
+            unreachable("every section is written");
+        };
+        let inside := done + ahead + opening.count;
+        whole.write(known[done .. inside])!;
+        done = inside;
+        for unknown in filed.fields {
+            if unknown.section == *section {
+                whole.write(f" {unknown.words},")!;
+            }
+        }
+    }
+    whole.write(known[done..])!;
+    return .value(whole.view());
+};
+
+/// All that the file has for the action, while those that fit are as they were read.
+const bindings_whole := fn(row: input.ActionRow) -> Slice(*input.Binding) {
+    for unplaced in context.settings_file.actions {
+        // One that was unknown when it was read may have fewer, and be known after a rerun of `main`.
+        let is_cut := unplaced.name == row.name and unplaced.bindings.count > input.BINDINGS_MAX;
+        if is_cut and slice.equal(unplaced.bindings[..input.BINDINGS_MAX], row.bindings) {
+            return unplaced.bindings;
+        }
+    }
+    return row.bindings;
 };

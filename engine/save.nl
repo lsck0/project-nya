@@ -229,6 +229,16 @@ const DEVICES: String[30] = .{
 /// Makes the directories above it too. Once the file is whole, `.save_written` tells of it.
 pub const write := fn(relative: String, value: *$T, options: Options = .{}) -> Result(void, Error) {
     noted(value_write(relative, value, options), "write", relative)!;
+    written_tell(relative);
+};
+
+/// As `write`, of what the program has made itself.
+pub const write_bytes := fn(relative: String, bytes: Slice(*u8), is_private: b8 = false) -> Result(void, Error) {
+    noted(bytes_write(relative, bytes, is_private), "write", relative)!;
+    written_tell(relative);
+};
+
+const written_tell := fn(relative: String) {
     if event.send(.save_written(relative)) is .error(_) {
         log.debug("nobody hears of the save", .{ path = relative });
     }
@@ -239,10 +249,6 @@ const value_write := fn(relative: String, value: *$T, options: Options) -> Resul
         let memory := context.temporary;
         let mark := memory.scope_begin();
         defer(.success) memory.scope_end(mark);
-        let place := place_of(relative, memory)!;
-        file.Directory.create(path.directory(place), .{ is_private = true }).map_error(
-            fn(refusal) Error.file(refusal),
-        )!;
         let mut bytes := u8[].create(memory);
         switch options.format {
             case .binary {
@@ -257,15 +263,22 @@ const value_write := fn(relative: String, value: *$T, options: Options) -> Resul
                 bytes.append(words.view().bytes())!;
             }
         }
-        file.write(place, bytes.items, .{ is_private = options.is_private }).map_error(
-            fn(refusal) Error.file(refusal),
-        )!;
-        let object := context.saves.object;
-        context.live.add(object, SAVES_WRITTEN);
-        context.live.set(object, SAVES_WRITTEN_BYTES, bytes.items.count);
-        context.live.set(object, SAVES_WRITTEN_AT, now_nanoseconds());
-        log.debug("saved", .{ path = relative, bytes = bytes.items.count });
+        return bytes_write(relative, bytes.items, options.is_private);
     }
+};
+
+const bytes_write := fn(relative: String, bytes: Slice(*u8), is_private: b8) -> Result(void, Error) {
+    let memory := context.temporary;
+    let mark := memory.scope_begin();
+    defer(.success) memory.scope_end(mark);
+    let place := place_of(relative, memory)!;
+    file.Directory.create(path.directory(place), .{ is_private = true }).map_error(fn(refusal) Error.file(refusal))!;
+    file.write(place, bytes, .{ is_private }).map_error(fn(refusal) Error.file(refusal))!;
+    let object := context.saves.object;
+    context.live.add(object, SAVES_WRITTEN);
+    context.live.set(object, SAVES_WRITTEN_BYTES, bytes.count);
+    context.live.set(object, SAVES_WRITTEN_AT, now_nanoseconds());
+    log.debug("saved", .{ path = relative, bytes = bytes.count });
 };
 
 /// Everything in the value stands in `memory`. A file of an older version is read as `#serde.Since` says; for one the type
@@ -304,44 +317,15 @@ const read_note := fn(bytes: u64) {
     context.live.set(object, SAVES_READ_AT, now_nanoseconds());
 };
 
-/// `read` for a `.text` file a person edits: what does not read or is missing is as in `defaults`, and stands in `faults`
-/// and in the log. A field newer than the file, by `#serde.Since`, is no fault. A file with no outline left to follow, of
-/// a newer version or in the binary form is still an error.
-pub const mend := fn(
-    T: type,
-    relative: String,
-    memory: *mut arena.Arena,
-    defaults: *T,
-) -> Result(serde.Mended(T), Error) {
-    let result := noted(value_mend(T, relative, memory, defaults), "mend", relative);
-    if let .value(mended) := &result {
-        for fault in mended.faults {
-            log.warn(
-                "a part of a save is not as written",
-                .{ path = relative, refusal = fault.error, used = fault.used },
-            );
-        }
-    }
-    return result;
+/// The file as it stands, for a program that reads and writes its text itself.
+pub const read_bytes := fn(relative: String, memory: *mut arena.Arena) -> Result(Slice(*u8), Error) {
+    return noted(whole_read(relative, memory), "read", relative);
 };
 
-const value_mend := fn(
-    T: type,
-    relative: String,
-    memory: *mut arena.Arena,
-    defaults: *T,
-) -> Result(serde.Mended(T), Error) {
-    @trace("save.mend") {
-        let scratch := arena.scratch(memory);
-        let mark := scratch.scope_begin();
-        defer scratch.scope_end(mark);
-        let bytes := bytes_read(place_of(relative, memory)!, scratch)!;
-        let mended := serde.mend(T, bytes, memory, relative, .some(defaults)).map_error(
-            fn(refusal) Error.content(refusal),
-        )!;
-        read_note(bytes.count);
-        return mended;
-    }
+const whole_read := fn(relative: String, memory: *mut arena.Arena) -> Result(Slice(*u8), Error) {
+    let bytes := bytes_read(place_of(relative, memory)!, memory)!;
+    read_note(bytes.count);
+    return .value(bytes);
 };
 
 const bytes_read := fn(place: String, memory: *mut arena.Arena) -> Result(Slice(*u8), Error) {

@@ -38,8 +38,8 @@
 //!
 //! A tick depends only on the ticks before it, the events delivered and the seed; a draw reads the simulation and never
 //! writes it. The engine's values in `context.state`, a clock, a wind, a player's health, are listed on `context.live`
-//! after each frame without a line in the program, `engine/shown`. `app.record_begin` keeps a session's events and frame
-//! times, and `app.replay` computes it again.
+//! after each frame without a line in the program, `engine/shown`. `app.record_begin` writes a session's events and frame
+//! times to a file as it goes, and `app.replay` computes it again and says when it goes another way.
 //!
 //! `NYA_FIXED_FRAME_S`, `NYA_EXIT_AFTER_FRAMES` and `NYA_EXIT_AFTER_SECONDS` run any program for a stated time from
 //! outside, which ends with a report of its frames; `NYA_RECORD` and `NYA_REPLAY` name a session's file.
@@ -77,8 +77,10 @@ pub const .{ system_add, system_is_enabled, system_remove, system_replace, syste
 pub const tag_refused := schedule.refused;
 pub const .{ GameClock, game_alpha, game_hold, game_is_paused, game_pause_set, game_release } := clocks;
 pub const .{ game_reset, game_scale, game_scale_set, game_step, game_time } := clocks;
+pub const GAME_SCALE_MAX: f32 = clocks.SCALE_MAX;
 pub const .{ FRAMES_KEPT, FrameNumbers, Spread, Summary, frames, summary } := numbers;
-pub const .{ is_recording, is_replaying, record_begin, record_save, replay } := session;
+pub const .{ is_recording, is_replaying, record_begin, record_end, replay } := session;
+pub const .{ text_keep, text_played } := session;
 pub const SessionError := session.Error;
 
 /// Whether the program has a `#context.State`.
@@ -177,6 +179,8 @@ pub const Error := union {
     systems: SystemError;
     /// The GPU device was lost. Everything was closed as at any other end.
     device_lost;
+    /// A session was played and went another way than it was recorded, which the log has said.
+    replay_strayed;
     out_of_memory;
 };
 
@@ -231,7 +235,6 @@ pub const App := struct {
     schedule: schedule.Schedule = .{};
     game: GameClock = .{};
     session: session.Session = .{};
-    record_path: ?String = .none;
     ends_at: ?time.Duration = .none;
     is_reported: b8 = false;
     signals: ?signal.Watch = .none;
@@ -262,6 +265,10 @@ pub const run := fn(options: Options = .{}, site: meta.Location = meta.caller())
     }
     if context.app.is_device_lost {
         return .error(.device_lost);
+    }
+    session.replay_end();
+    if session.has_strayed() {
+        return .error(.replay_strayed);
     }
 };
 
@@ -389,16 +396,19 @@ const environment_read := fn(app: *mut App) -> Result(void, Error) {
         )!;
     }
     if let .some(place) := context.environment.variable("NYA_RECORD") and not is_recording() {
-        record_begin(context.allocator);
-        app.record_path = .some(place);
+        if let .error(refusal) := record_begin(place) {
+            log.error("the session is not recorded", .{ path = place, refusal });
+        }
     }
 };
 
 const variable_seconds := fn(name: String) -> ?time.Duration {
     let words := context.environment.variable(name)?;
-    if let .value(count) := f64.parse(words) and count > 0.0 and let .some(asked) := time.Duration.from_seconds(count) {
-        return .some(asked);
-    }
+    // Less than a nanosecond comes out as nothing, and a frame of nothing never ends.
+    if let .value(count) := f64.parse(words) and let .some(asked) := time.Duration.from_seconds(count)
+        and asked > time.Duration.{} {
+            return .some(asked);
+        }
     log.warn("a variable is no number of seconds and is left out", .{ variable = name, found = words });
     return .none;
 };
@@ -411,9 +421,6 @@ pub const end := fn() {
     context.live.state_set(app.object, APP_CLOSING);
     if app.is_reported and app.now.number > 0 {
         numbers.report();
-    }
-    if let .some(place) := app.record_path and let .error(refusal) := record_save(place) {
-        log.error("the session is not saved", .{ path = place, refusal });
     }
     if app.is_device_lost {
         // It draws nothing more and still takes back what stands on it, so what needs it closes as at any other end.
@@ -572,6 +579,7 @@ const signals_read := fn(app: *mut App) {
         return;
     };
     if watch.next(.some(.{})) is .some(_) {
+        session.replay_leave();
         quit();
     }
 };
@@ -590,8 +598,12 @@ pub const events_deliver := fn() {
                 }
             }
         }
-        while let .some(happened) := session.event_next() limit none {
-            event_pass(happened);
+        while let .some(said) := session.said_next() limit none {
+            switch said {
+                case .happened(happened) { event_pass(happened); }
+                case .suspended { suspend_now(); }
+                case .resumed { resume_now(); }
+            }
         }
         event.deliver();
     }
@@ -608,6 +620,7 @@ const event_pass := fn(happened: event.Event) {
 /// While a session plays, the machine only moves the real window and may end the program.
 const replay_heard := fn(happened: *event.Event) {
     if happened.kind is .quit_requested or happened.kind is .window_close_requested {
+        session.replay_leave();
         quit();
     }
     window.event_apply(happened);
@@ -694,6 +707,9 @@ pub const tick_turn := fn(clock: Clock) -> ?Tick {
 pub const tick_end := fn() {
     let app := &mut context.app;
     tell(.tick_ended);
+    if HAS_STATE {
+        session.state_keep(&mut context.state);
+    }
     input.tick_end();
     app.tick = .none;
     app.now.tick += 1;
@@ -744,6 +760,7 @@ pub const frame_end := fn() {
     }
     let has_ended := if let .some(at) := app.ends_at { context.clock.elapsed() >= at } else { false };
     if has_ended or (app.options.frames_max > 0 and app.now.number >= app.options.frames_max) {
+        session.replay_leave();
         quit();
     }
 };
@@ -837,13 +854,32 @@ pub const frame_nested := fn() {
 /// The platform is about to stop the program and may never let it run again, so its handlers hear of it now and not in
 /// the next frame. The display calls it.
 pub const suspending := fn() {
+    // A session that plays says itself when the program was suspended.
+    if not is_replaying() {
+        session.suspended_keep();
+        suspend_now();
+        // The platform may never let it go on.
+        session.write_out();
+    }
+};
+
+/// The time away is no time of the program's. The display calls it.
+pub const resumed := fn() {
+    if not is_replaying() {
+        session.resumed_keep();
+        resume_now();
+    }
+};
+
+/// What `suspending` does, for a session that plays.
+pub const suspend_now := fn() {
     log.info("the platform suspends the program", .{});
     tell(.suspending);
     event.deliver();
 };
 
-/// The time away is no time of the program's. The display calls it.
-pub const resumed := fn() {
+/// What `resumed` does, for a session that plays.
+pub const resume_now := fn() {
     time_rebase();
     tell(.resumed);
 };
