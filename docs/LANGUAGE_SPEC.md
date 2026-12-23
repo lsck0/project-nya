@@ -2654,35 +2654,37 @@ let line := text.join(memory, parts);
       any other `String` they print it; only a `String` wanted elsewhere lands in `context.temporary`, R-281, so a
       string kept past the frame or request is copied, `log.push(f"...".copy(allocator)!)`, and `arena.print` is the one
       call that formats into memory the caller names. `io.print_fields(label, .{ ... })` prints one logfmt line, R-102:
-      the label, then ` key=value` per field in written order, each value in its form with no options, a `String` quoted
-      with R-106's escapes only when it holds a space, `=`, `"` or a character that prints as nothing, a control
-      character among them, and any other value quoted only for such a character, so that no value ends its line or
-      steers the terminal, so `io.print_fields("label", .{ small, rounded })` prints `label small=1 rounded=true`. Any
-      value prints through reflection: `{x}` uses the attached `format` where there is one, `{x:?}` always reflection,
-      and a value tagged `#secret` prints `<redacted>` before either, R-208; a type changes how it prints with one
-      attached function, the shape `Formattable`'s `format: fn(value: *Self, out: *mut io.Writer, options: text.Options)
-      -> Result(void, error.Error)`, R-237, whose failure is the writer's. A `format` writes its parts with
-      `io.Writer.write(writer: *mut Self, part: String) -> Result(void, error.Error)`, overloaded for a `char` and a
-      `Slice(*u8)` as `text.Buffer.write` takes a `String` or a `char`, so it calls `out.write(...)!` for each part. A
-      variadic parameter, `..$Values`, keeps its values' own types as a compile time tuple that `unroll for` walks,
-      R-275, and passes on whole as `..values`. That the library needs nothing more is the acceptance test of R-072 and
-      R-245. With no options a hole prints an integer in decimal, a float as the shortest decimal that reads back to the
-      same bits, always positional and never with an exponent, with `.0` when integral, so `1e300` prints its 301 digits
-      and `.0` and `1e-300` its leading zeros, `-0.0` with its sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as
-      `true` or `false`, a `char` as itself and a `String` as its bytes. Type `x` writes an integer in hexadecimal with
-      no prefix and lowercase digits, as Rust's `std::fmt`, whose option grammar this is, writes them, so `{x:0>8x}`
-      pads the digits alone and `f"{m:x}"` with `m = 255` prints `ff`. The fill is a space unless given; a number with
-      no align is right-aligned and every other value left-aligned; `^` puts the smaller half of the padding on the
-      left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]` and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`.
-      `.precision` rounds the value's exact binary value to that many digits after the point, a tie to even, as a
-      decimal float rounds into a binary type, R-262, and `convert.round_nearest` rounds, R-031. `{x:?}` quotes a
-      `String` and a `char` with R-106's escapes, writes an enum value as `.name` and a struct as `Type.{ field = value,
-      ... }`, `Type` the declared name with its arguments in source syntax and no scope, `Box.{ side = 3 }` and
-      `Bag(u32).{ only = 5 }`, a distinct struct as a struct under its own name, `Enemy.{ health = 3 }`, and any other
-      distinct value as its conversion, `Money.(7)`, R-033, where `{x}` prints a distinct value as its base does; `{x}`
-      of an enum value with no attached `format` writes `.name` too, so it reads back as the literal; every other value,
-      a part of a struct included, prints in the debug form as a hole with no options prints it, so a `b8` field reads
-      `true`. `std/text`'s golden tests hold every form.
+      the label, quoted where it holds an unprintable character, then ` key=value` per field in written order, each
+      value in its form with no options, a `String` quoted with R-106's escapes only when it holds a space, `=`, `"` or
+      an unprintable character, and any other value quoted only for such a character, so that nothing ends the line
+      early, steers the terminal or reads otherwise than it is, the unprintable characters being the control characters,
+      U+0000 to U+001F and U+007F to U+009F, the line and paragraph separators U+2028 and U+2029, and the direction
+      marks U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069, so `io.print_fields("label", .{ small,
+      rounded })` prints `label small=1 rounded=true`. Any value prints through reflection: `{x}` uses the attached
+      `format` where there is one, `{x:?}` always reflection, and a value tagged `#secret` prints `<redacted>` before
+      either, R-208; a type changes how it prints with one attached function, the shape `Formattable`'s `format:
+      fn(value: *Self, out: *mut io.Writer, options: text.Options) -> Result(void, error.Error)`, R-237, whose failure
+      is the writer's. A `format` writes its parts with `io.Writer.write(writer: *mut Self, part: String) ->
+      Result(void, error.Error)`, overloaded for a `char` and a `Slice(*u8)` as `text.Buffer.write` takes a `String` or
+      a `char`, so it calls `out.write(...)!` for each part. A variadic parameter, `..$Values`, keeps its values' own
+      types as a compile time tuple that `unroll for` walks, R-275, and passes on whole as `..values`. That the library
+      needs nothing more is the acceptance test of R-072 and R-245. With no options a hole prints an integer in decimal,
+      a float as the shortest decimal that reads back to the same bits, always positional and never with an exponent,
+      with `.0` when integral, so `1e300` prints its 301 digits and `.0` and `1e-300` its leading zeros, `-0.0` with its
+      sign, and `inf`, `-inf` and `nan`, a `b8` or `b1` as `true` or `false`, a `char` as itself and a `String` as its
+      bytes. Type `x` writes an integer in hexadecimal with no prefix and lowercase digits, as Rust's `std::fmt`, whose
+      option grammar this is, writes them, so `{x:0>8x}` pads the digits alone and `f"{m:x}"` with `m = 255` prints
+      `ff`. The fill is a space unless given; a number with no align is right-aligned and every other value
+      left-aligned; `^` puts the smaller half of the padding on the left, so `f"[{n:>4}]"` with `n = 7` prints `[   7]`
+      and `f"[{s:^6}]"` with `s = "rat"` prints `[ rat  ]`. `.precision` rounds the value's exact binary value to that
+      many digits after the point, a tie to even, as a decimal float rounds into a binary type, R-262, and
+      `convert.round_nearest` rounds, R-031. `{x:?}` quotes a `String` and a `char` with R-106's escapes, writes an enum
+      value as `.name` and a struct as `Type.{ field = value, ... }`, `Type` the declared name with its arguments in
+      source syntax and no scope, `Box.{ side = 3 }` and `Bag(u32).{ only = 5 }`, a distinct struct as a struct under
+      its own name, `Enemy.{ health = 3 }`, and any other distinct value as its conversion, `Money.(7)`, R-033, where
+      `{x}` prints a distinct value as its base does; `{x}` of an enum value with no attached `format` writes `.name`
+      too, so it reads back as the literal; every other value, a part of a struct included, prints in the debug form as
+      a hole with no options prints it, so a `b8` field reads `true`. `std/text`'s golden tests hold every form.
 - [ ] **R-281** Any identifier touching `"` is one prefixed literal token, handed raw to the macro of that name, as
       `f"…"`, `sql"…"` and `html"…"`. `f"..."` is a compile time literal from `std/core`, a macro over `meta.Literal`,
       R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` for a brace; a hole ends at
@@ -3782,9 +3784,9 @@ pub const version_get := fn() -> Version {
       pointer, before the nya body runs, so an audio callback registered inside a simulated block stays simulated. A
       `@c_export` function called on a thread that has a context, R-315, runs with it. On a thread with none, one C
       started, it gets the program's foreign-thread template, which `main` or a `#program.Startup` function sets and a
-      simulation replaces, carrying the effect tables and the `hash_key`, R-226, of the context that set it and no other
-      `with` replacement, R-200; the context is built once per thread, with the guard page and signal stack of R-316,
-      and destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
+      simulation replaces, carrying the effect tables, the `hash_key`, R-226, and `live`, R-432, of the context that set
+      it and no other `with` replacement, R-200; the context is built once per thread, with the guard page and signal
+      stack of R-316, and destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
       `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend,
@@ -6422,7 +6424,7 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the capture
       being a `with context.logger` replacement, R-224. The last 64 records of each thread stay in a ring the crash
       report prints, R-208. The program's control socket is the hot reload agent's owner-only, token-checked link,
-      R-353, and `std/log` serves its records there, beside the list of R-432.
+      R-353, and `std/log` serves its records there; the list of R-432 is read there through the console's commands.
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
@@ -6436,34 +6438,41 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       state, links and texts, and its last failure with how many there were. A number that nothing knows is listed as
       unknown, never as 0. A `live.Object` left at its default stands for one that is not listed, and every call takes
       it. The registry also holds what `log.count`, `log.gauge` and `log.histogram`, R-265, add up to, the double
-      releases of R-318 and the notes a program leaves for its crash report. Every build lists, `release` included, so a
-      shipped program can be asked too. What each build holds: the objects, their names, sites, states, links, texts,
-      failures and every number that moves off a hot path in all of them; the numbers of a hot path, as each push into
-      an arena, kept behind the constant `live.IS_MEASURING`, only in the measuring builds of R-259; the stacks that
-      made and released an object, which a leak and a double release are printed with, in `debug`, `dev`, `test` and
-      `fuzz`. The cost: opening and closing an object is a clock read, a short lock and a copy of its name; moving a
-      number takes no lock, two atomic additions around the store; nothing allocates, and the memory is zeros the system
-      gives only for as many objects as were open at once, 65 536 at most in the program's own registry. Every bound is
-      a constant of `std/live`: past the last object, metric or note the program goes on and the registry counts what it
-      left out, and a name or a text too long keeps its end. One walk serves every reader, `context.live.walk(.{ kind,
-      since })`, which allocates nothing, reads each entry whole and may miss one opened or closed meanwhile;
-      `read(object)` reads one, `metric_read(index)` a metric, and `write(out)` writes the whole list as text, first how
-      much is missing from it. The readers are these. The program itself, for an overlay or a health page. The console,
-      `std/console`: its commands list what is open, whole or of one kind, count it by kind, show one object with its
-      links and the calls that made it, start the peaks again, list the double releases and the metrics, and follow an
-      object or a metric as it changes. The control socket, R-265, R-353, and `std/mcp`, which run those console
-      commands with the rights the program gave the peer, so they read the list no other way. The crash report, R-208:
-      the capture takes no lock and calls no `sample`, skips an entry that was half written, and writes the notes and
-      the whole list. The checker of R-318, which prints as a leak each object opened since a test, or `main`, began and
-      still listed at its end; arenas, heaps and threads, whose own modules report what is left of them, it leaves to
-      those. A name, a text, a failure or a note is plain text that all of these show, so whoever writes one leaves a
-      secret out, and a `#secret` value in a hole reads `<redacted>`, R-208. Order and sequence numbers follow from the
-      calls alone, never from an address or a real clock, so a seed lists the same twice; a test and each `sim.run` get
-      a registry of their own, `with context.live = &mut registry`, from `live.Registry.create(memory, objects_max)`.
-      The registry's type is `@synchronizes`, R-250, and a new thread keeps its parent's, R-200. The tests, P7: under a
-      seeded schedule that opens, moves and closes objects, a walk returns no entry that was never true, every object
-      open at the end is listed once, and a capture made at any step ends without waiting. That it needs nothing more is
-      the acceptance test of R-200 and R-259.
+      releases of R-318 and the notes for the crash report: `crash.note(name, words)` of `std/crash` leaves a line
+      there, what the program is at or which file it reads, a second one of the same name replacing the first and an
+      empty one taking it away. Every build lists, `release` included, so a shipped program can be asked too. What each
+      build holds: the objects, their names, sites, states, links, texts, failures and every number that moves off a hot
+      path in all of them; the numbers of a hot path, as each push into an arena, kept behind the constant
+      `live.IS_MEASURING`, only in the measuring builds of R-259; the stacks that made and released an object, which a
+      leak and a double release are printed with, in `debug`, `dev`, `test` and `fuzz`. The cost: opening and closing an
+      object is a clock read, a short lock and a copy of its name; moving a number takes no lock, two atomic additions
+      around the store; nothing allocates, and the memory is zeros the system gives only for as many objects as were
+      open at once, 65 536 at most in the program's own registry. Every bound is a constant of `std/live`: past the last
+      object, metric or note the program goes on and the registry counts what it left out, and a name or a text too long
+      keeps its end. One walk serves every reader, `context.live.walk(.{ kind, since })`, which allocates nothing, reads
+      each entry whole and may miss one opened or closed meanwhile; `read(object)` reads one, `metric_read(index)` a
+      metric, and `write(out)` writes the whole list as text, first how much is missing from it. The readers are these.
+      The program itself, for an overlay or a health page. The console, `std/console`: its commands list what is open,
+      whole or of one kind, count it by kind, show one object with its links and the calls that made it, start the peaks
+      again, list the double releases and the metrics, and follow an object or a metric as it changes. The control
+      socket, R-265, R-353, and `std/mcp`, which run those console commands with the rights the program gave the peer,
+      so they read the list no other way. The crash report, R-208: the capture takes no lock and calls no `sample`,
+      skips an entry that was half written, and writes the notes and the whole list. The checker of R-318, which prints
+      as a leak each object opened since a test, or `main`, began and still listed at its end; arenas, heaps and
+      threads, whose own modules report what is left of them, it leaves to those. A name, a text, a failure or a note is
+      plain text that all of these show, so whoever writes one leaves a secret out, and a `#secret` value in a hole
+      reads `<redacted>`, R-208. Order and sequence numbers follow from the calls alone, never from an address or a real
+      clock, so a seed lists the same twice; a test and each `sim.run` get a registry of their own, `with context.live =
+      &mut registry`, from `live.Registry.create(memory, objects_max)`. An object is moved and closed in the registry it
+      was opened in, since another one may hold an entry of the same place and generation. So whatever may outlive a
+      change of `context.live` keeps a `live.Listed`, which `live.Listed.open(&KIND, name, site)` returns and which
+      holds the registry beside the object, with the same calls; the registry must outlive the entry, so what is made
+      inside a simulation is closed there. The registry's type is `@synchronizes`, R-250, and a new thread keeps its
+      parent's, R-200. The tests: at P7, over a seeded sequence of opening, moving and closing on one thread, the walk
+      equals a model of the list at every step and one seed lists the same twice; at P9, with threads that do so under a
+      seeded schedule, a walk returns no entry that was never true, and every object open at the end is listed once; at
+      P10 a capture made at any step ends without waiting. That it needs nothing more is the acceptance test of R-200
+      and R-259.
 
 ## Proofs, dropped
 
@@ -7425,8 +7434,8 @@ ns 1 2 096b6a9c12d76735
       the revision that stays. A watched file is one of the program's live objects from `open` to `settings.destroy()`,
       its `#resource.Release`, R-318: it registers itself with `std/live`, the list of what a program holds open, R-432,
       as files and arenas do, under its path and the site of the `open` call, with its revision, its reloads, its
-      refusals and when it was last read. The program walks that list, `std/log` serves it on the control socket beside
-      its records, R-265, R-353, and a crash report, R-208, prints it. A value tagged `#secret`, R-208, by its type, its
+      refusals and when it was last read. The program walks that list, the console's commands show it, over the control
+      socket too, R-432, R-353, and a crash report, R-208, prints it. A value tagged `#secret`, R-208, by its type, its
       field or its variant, or inside one, reads `<redacted>` in all of these, a refused argument's or variable's text
       included, a change of one says only that it changed, and its origin still shows. A half-written file fails, since
       every field is required and every declaration ends in `;`, and the next poll reads it whole; a layer, or a file

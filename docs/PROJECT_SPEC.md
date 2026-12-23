@@ -224,7 +224,7 @@ bindings/                   raw bindings of the shipped C libraries, one each, s
                             `scope "sdl"`, R-403
 engine/                     the engine, in nya, shipped along with the language beside std/ and not in it
   <module>/                 one file or directory per module, as in std/, imported as `scope "engine/window"`, R-021;
-                            its modules under `engine` below, the cut The standard library's
+                            the section `engine` below lists them
 games/
   gnyame/                   the game written anew in nya, a directory with build.nl, its tests ported beside it
 editors/                    editor support
@@ -6815,7 +6815,8 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-23, the list of what a program holds open, `context.live`, asked for by the coordinator, written from
   `std/live` as built and decided by the agent, under the principles of R-259 (observability is library code) and the
   designer's "We focus on extreme inspectability, traceability, and logging, as well as simulation testing". R-432 is
-  new; R-200, R-208, R-265 and R-412 name it. P7 with `std/test`, its share across threads P9, its place in a crash
+  new; R-200, R-208, R-227, R-265 and R-412 name it; R-412 said that `std/log` serves the list on the control socket,
+  which the console's commands do. P7 with `std/test`, on one thread, its share across threads P9, its place in a crash
   report P10. One registry serves the program, the console, the control socket, the crash report and the leak checker,
   so they never differ. Rejected: a list per module, each with its own printing (a crash report would have to know them
   all), a list only in measuring builds (a shipped program that misbehaves is the one to look into), and a number shown
@@ -6827,7 +6828,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   Rejected: a timeout for the whole run (it names no test), and the line as an event on stdout (it reports a moment of
   real time, so two runs would differ). No golden case changes.
 - 2026-12-23, control characters in a field's value, asked for by the coordinator, decided by the agent, under the
-  principles of R-102 (one line per call) and R-106's escapes. R-209, P7 as before: `io.print_fields` quotes a value
-  that holds a character that prints as nothing. Until then a line break in a value ended the line and let the value
-  write one of its own, and an escape sequence reached the terminal. Rejected: dropping such characters (the reader
-  would not learn that they were there). No golden case changes.
+  principles of R-209 (one line per call) and R-106's escapes. R-209, P7 as before: `io.print_fields` quotes a label or
+  a value that holds a control character, a line separator or a mark that turns the writing direction. Until then a line
+  break in a value ended the line and let the value write one of its own, and an escape sequence reached the terminal.
+  Rejected: dropping such characters (the reader would not learn that they were there). No golden case changes.

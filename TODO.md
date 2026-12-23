@@ -1318,7 +1318,8 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   of their own in place, so they see what their threads log and trace." The field list then names `context.defaults`;
   (b) as the text stands, whoever starts a thread inside such a `with` joining it before the block ends. Recommendation:
   (a), since no call shows the stale pointer of (b); it reverses R-200's sentence and adds a public name, so it waits.
-  Until then R-200 stays as it is.
+  `context.live`, R-432, has the same hazard where a thread outlives the `with` of a test or a simulation; the answer
+  should cover it. Until then R-200 stays as it is.
 
 ## Last stop
 
