@@ -7722,8 +7722,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   it and a missing `;` at a line's end, whose fix inserts it, lose nothing, so they skip nothing. A form of a later
   phase, in a signature or a body, is refused only once no file has an error, yet before the missing entry, `N0021`, and
   a frame too large, `N0026`, which are asked of a program that checked whole; the part that holds the form gives no
-  error, its declaration is missing from a `check` or `names` dump, and `nya fix` over one file refuses it where
-  `nya check` does; over several it fixes the named one alone, as that command's entry says. A comparison of two
+  error, its declaration is missing from a `check` or `names` dump, and `nya fix` refuses it where `nya check`
+  does, once it has written what it settled, as that command's entry says. A comparison of two
   `String`s, R-110, and `==` or `!=` over two values of one struct or union, R-237, are such forms, no unknown
   operators. A failed call of a function that returns leaves the path open, so a missing `return` after it is an error
   of its own.

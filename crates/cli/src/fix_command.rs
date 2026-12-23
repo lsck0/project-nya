@@ -94,9 +94,8 @@ fn rounds_settle(platform: &Platform, executor: &dyn Executor, layout: &Layout, 
     let checked = Platform { files: held.clone(), ..platform.clone() };
     let named = held.key(root);
     let check = |edited: &BTreeSet<PathBuf>| {
-        let others = edited.iter().filter(|&path| *path != named);
-        let alone: Vec<&Path> = std::iter::once(root).chain(others.map(PathBuf::as_path)).collect();
-        Round::check(&checked, executor, layout, &alone)
+        let others: Vec<&Path> = edited.iter().filter(|&path| *path != named).map(PathBuf::as_path).collect();
+        Round::check(&checked, executor, layout, root, &others)
     };
     let mut originals: BTreeMap<PathBuf, Original> = BTreeMap::new();
     let mut round = check(&BTreeSet::new());
@@ -195,18 +194,18 @@ struct Fix {
 }
 
 impl Round {
-    /// Checks the program of the first of `alone`, or every file of `alone` by its text where that program stops.
-    fn check(platform: &Platform, executor: &dyn Executor, layout: &Layout, alone: &[&Path]) -> Self {
+    /// Checks the program of `root` or, where that program stops, `root` and the other `edited` files by their text.
+    fn check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path, edited: &[&Path]) -> Self {
         let _span = harness::probe!("fix.round");
-        match crash::not_supported_catch(|| Self::program(platform, executor, layout, alone[0])) {
+        match crash::not_supported_catch(|| Self::program_check(platform, executor, layout, root)) {
             Ok(round) => round,
-            Err(NotSupported(phase)) => Self::texts(platform, executor, layout, alone, phase),
+            Err(NotSupported(phase)) => Self::texts_check(platform, executor, layout, root, edited, phase),
         }
     }
 
     /// Checks every file of the program, and stops where `nya check` refuses it: at a form a later phase brings, once
     /// nothing else is wrong.
-    fn program(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
+    fn program_check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
         let loaded = loader::load(platform, executor, layout.clone(), root);
         let mut awaited = None;
         let mut diagnostics = Vec::new();
@@ -225,20 +224,23 @@ impl Round {
     }
 
     /// Reads each file by itself, no import loaded, for the diagnostics its text alone gives.
-    fn texts(
+    fn texts_check(
         platform: &Platform,
         executor: &dyn Executor,
         layout: &Layout,
-        alone: &[&Path],
+        root: &Path,
+        edited: &[&Path],
         phase: &'static str,
     ) -> Self {
         let mut database = Database::new(layout.clone(), executor.thread_count());
-        let text_read = |path: &&Path| match platform.files.read(path) {
+        let mut paths = vec![root.to_path_buf()];
+        paths.extend(edited.iter().map(|path| path.to_path_buf()));
+        let text_read = |path: &PathBuf| match platform.files.read(path) {
             Ok(bytes) => SourceText::read(bytes),
             Err(error) => SourceText::Failed(error.to_string()),
         };
-        let paths: Vec<PathBuf> = alone.iter().map(|path| path.to_path_buf()).collect();
-        database.apply_edit(&paths, alone.iter().map(text_read).collect());
+        let texts = paths.iter().map(text_read).collect();
+        database.apply_edit(&paths, texts);
         let diagnostics = database.files().iter().map(|&file| database.file_diagnostics(file).to_vec()).collect();
         let loaded = Loaded { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: paths };
         Self { loaded, diagnostics, stopped: Some(phase) }
