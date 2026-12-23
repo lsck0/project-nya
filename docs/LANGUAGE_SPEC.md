@@ -7049,41 +7049,41 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       Vulkan counts both from the draw's first vertex and instance. The builtins are exactly SPIR-V's, and every mark
       keeps one job, R-073.
 - [ ] **R-091** Code reached from a shader entry uses no recursion, no registry callback, no `@c_import`, no pointer
-      except to a bound resource, and no allocation. A violation is an error at the entry naming the call path. A step
-      that breaks several of these rules at once, as an allocation that reads `context.temporary` or passes a pointer to
-      an arena, is one error naming the first rule it breaks, R-142. Its sizes are 32-bit, since WGSL has no 64-bit
-      integers and many GPUs lack them: `.count`, an index and a range bound are `u32`, and a `Slice` is a bound
-      resource with a `u32` count; its CPU run takes an ordinary host `Slice(*T)`, one declaration for host code and
-      shader, R-092, narrowed at the call with a `bounds` trap when its count exceeds `u32.maximum`, a checked
-      conversion as every other is. `u64`, `s64` and `f64` in shader code are an error naming the entry and the call
-      path, unless the entry states `requires gpu.int64` on the line after its signature and the program builds no
-      `wasm64-web` target, R-285. `defer`, `?` and labelled `break` are allowed and lower by region, R-090. A shader
-      never sees `context`: a read or write of it in code an entry reaches is a violation, an error at the entry naming
-      the call path. One rule holds for every check code an entry reaches makes: an `assert`, a `requires`, a bound, a
-      conversion that does not fit, a shift past the width and `unreachable`; and a trap in a function the entry calls
-      ends the entry too. A trap in a compute shader writes its kind, site and failing lane into a GPU error buffer,
-      with the index and the length of a bounds check, for a texel the first of its level, column and row that lies
-      outside and how many the texture has, which the program's device code binds and reads after the submission, and
-      the engine's device module from P12 on, raising the trap on the CPU with the shader's site, R-121. That buffer is
-      the last read-write storage buffer of an entry that can trap and counts in R-096's counts, its entry in `bindings`
-      of kind `.trap`, so seven of SDL's eight are left to the entry. A vertex or fragment shader has none, since SDL's
-      GPU API lets only compute write a storage buffer. A violation's error stands at the entry's declared name, each
-      step of the path to the refused construct a secondary span at its call, and a note lists the path, `entry ->
-      helper -> construct`. A trap in a vertex or fragment shader ends that invocation without a report: the vertex
-      stands outside the clip volume, the fragment is discarded, and the entry's CPU run, R-095, is where the trap is
-      seen with its site. A missing triangle or pixel is the only sign on the GPU, so `gpu.trap_sites(entry) ->
-      Slice(*gpu.TrapSite)` lists the checks of an entry of any stage, each of `kind`, `site`, `function`, the name of
-      the function that holds it, `message`, what an `assert`, a `requires` or a `meta.trap` says, and `is_indexed`,
-      whether its report has an index and a length (`trap_sites`, `TrapSite` proposed names). `gpu.trap_read(entry,
-      bytes: Slice(*u8)) -> ?gpu.Trap` decodes the buffer's bytes on the CPU, so a program that drives SDL itself
-      reports a compute shader's trap. It returns `.none` when no lane trapped, and otherwise a `gpu.Trap` of the first
-      one's `kind`, a `meta.TrapKind`, `site`, a `meta.Location`, `function`, `message`, `lane`, a `u32x3`, the failing
-      invocation's `@gpu.invocation`, `index` and `length`, each a `?u32`, and `count`, how many lanes trapped. It is
-      `std/gpu`'s, a pure function beside `gpu.spirv`, and no part of the engine, whose device module calls it as any
-      program does. The buffer holds `gpu.TRAP_SIZE` bytes, a `u64` constant, which the program zeroes before the
-      submission; fewer `bytes` trap with `bounds`, bytes the entry cannot have written, a site it has not or another
-      kind at one, with `assert`, and an `entry` that is no compute entry is an error at the call. The bytes' layout is
-      the compiler's own, COMPILER_SPEC, The SPIR-V backend.
+      except to a bound resource, no C union, R-303, whose fields share their bytes, and no allocation. A violation is
+      an error at the entry naming the call path. A step that breaks several of these rules at once, as an allocation
+      that reads `context.temporary` or passes a pointer to an arena, is one error naming the first rule it breaks,
+      R-142. Its sizes are 32-bit, since WGSL has no 64-bit integers and many GPUs lack them: `.count`, an index and a
+      range bound are `u32`, and a `Slice` is a bound resource with a `u32` count; its CPU run takes an ordinary host
+      `Slice(*T)`, one declaration for host code and shader, R-092, narrowed at the call with a `bounds` trap when its
+      count exceeds `u32.maximum`, a checked conversion as every other is. `u64`, `s64` and `f64` in shader code are an
+      error naming the entry and the call path, unless the entry states `requires gpu.int64` on the line after its
+      signature and the program builds no `wasm64-web` target, R-285. `defer`, `?` and labelled `break` are allowed and
+      lower by region, R-090. A shader never sees `context`: a read or write of it in code an entry reaches is a
+      violation, an error at the entry naming the call path. One rule holds for every check code an entry reaches makes:
+      an `assert`, a `requires`, a bound, a conversion that does not fit, a shift past the width and `unreachable`; and
+      a trap in a function the entry calls ends the entry too. A trap in a compute shader writes its kind, site and
+      failing lane into a GPU error buffer, with the index and the length of a bounds check, for a texel the first of
+      its level, column and row that lies outside and how many the texture has, which the program's device code binds
+      and reads after the submission, and the engine's device module from P12 on, raising the trap on the CPU with the
+      shader's site, R-121. That buffer is the last read-write storage buffer of an entry that can trap and counts in
+      R-096's counts, its entry in `bindings` of kind `.trap`, so seven of SDL's eight are left to the entry. A vertex
+      or fragment shader has none, since SDL's GPU API lets only compute write a storage buffer. A violation's error
+      stands at the entry's declared name, each step of the path to the refused construct a secondary span at its call,
+      and a note lists the path, `entry -> helper -> construct`. A trap in a vertex or fragment shader ends that
+      invocation without a report: the vertex stands outside the clip volume, the fragment is discarded, and the entry's
+      CPU run, R-095, is where the trap is seen with its site. A missing triangle or pixel is the only sign on the GPU,
+      so `gpu.trap_sites(entry) -> Slice(*gpu.TrapSite)` lists the checks of an entry of any stage, each of `kind`,
+      `site`, `function`, the name of the function that holds it, `message`, what an `assert`, a `requires` or a
+      `meta.trap` says, and `is_indexed`, whether its report has an index and a length (`trap_sites`, `TrapSite`
+      proposed names). `gpu.trap_read(entry, bytes: Slice(*u8)) -> ?gpu.Trap` decodes the buffer's bytes on the CPU, so
+      a program that drives SDL itself reports a compute shader's trap. It returns `.none` when no lane trapped, and
+      otherwise a `gpu.Trap` of the first one's `kind`, a `meta.TrapKind`, `site`, a `meta.Location`, `function`,
+      `message`, `lane`, a `u32x3`, the failing invocation's `@gpu.invocation`, `index` and `length`, each a `?u32`, and
+      `count`, how many lanes trapped. It is `std/gpu`'s, a pure function beside `gpu.spirv`, and no part of the engine,
+      whose device module calls it as any program does. The buffer holds `gpu.TRAP_SIZE` bytes, a `u64` constant, which
+      the program zeroes before the submission; fewer `bytes` trap with `bounds`, bytes the entry cannot have written, a
+      site it has not or another kind at one, with `assert`, and an `entry` that is no compute entry is an error at the
+      call. The bytes' layout is the compiler's own, COMPILER_SPEC, The SPIR-V backend.
 - [ ] **R-092** `std/gpu` is the one library whose marks the compiler owns, since the SPIR-V backend reads them:
       `@gpu.position`, `@gpu.uniform(n)`, `@gpu.storage(n)`, `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.target(n)`,
       `@gpu.workgroup(n)`, `@gpu.invocation`, `@gpu.local_invocation`, `@gpu.shared`, `@gpu.vertex_index`,

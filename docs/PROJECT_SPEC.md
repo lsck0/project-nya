@@ -8418,3 +8418,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   block, and `bind(count, 3)` over `quote { let $name := $value; }` leaves the caller no `count`; the same quote behind
   an operator of the program's declares at the use, as R-268's forms do. The depth of 64, R-274, counts the calls of
   macros alone, each in what the one before returned: a chain of operators keeps the bound on what its passes write.
+- 2026-12-23, a C union in a shader, decided by the agent under the principles of R-090 (the GPU run equals the CPU run)
+  and R-091: it is refused as an error, by itself and as a field of a struct. SPIR-V has no union, and a struct with
+  every member at offset 0 is none: Vulkan allows no members that overlap in a buffer, and in a local each member would
+  keep bytes of its own, so what one writes another would not read.
