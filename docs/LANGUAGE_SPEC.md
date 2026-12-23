@@ -2764,10 +2764,13 @@ let line := text.join(memory, parts);
       R-195, R-255: it finds its own holes, `{expression}` with options after `:`, and `{{` for a brace; a hole ends at
       the `}` that balances its `{`, so a `.{ ... }` or a block inside it is ordinary code; each hole is a typed tree
       bound as a value, never spliced as text, and an option that does not fit its value fails at its byte. A hole is
-      ordinary code, so a `$name` in a `quote` splices into it, R-255. Its value is a `String` built in a `text.Buffer`
-      over `context.temporary`, R-200, except where a printing call takes it straight, R-209. It is in v1, the prelude's
-      one formatter, and `io.println` and `io.print` take a `String` or an `f"..."`, R-209, so `f` is the one way to
-      format.
+      ordinary code, so a `$name` in a `quote` splices into it, R-255. A hole whose value is untyped takes the defaults
+      of R-261, so `{2 + 3}` prints an `s32`. Its value is a `String` built in an `io.Writer`, R-209, over
+      `context.temporary`, R-200, except where a printing call takes it straight, R-209. It is in v1, the prelude's one
+      formatter, and `io.println` and `io.print` take a `String` or an `f"..."`, R-209, so `f` is the one way to format.
+      `meta.Code.prefixed: fn(code: meta.Code, name: String) -> ?meta.Literal` in `std/meta` is how a macro tells the
+      two apart, and any library's macro may ask it: the literal whose prefix is written `name`, its `text` raw between
+      the quotes, and `.none` for any other code, a value that such a literal made earlier included.
 
 ### Pointers, null and zero
 

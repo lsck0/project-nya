@@ -342,6 +342,10 @@ Known wrong or unproven in the library of `std/`, found by reading:
   ranges, `and`, `or` and the control forms the parser reads; at P5 `Result`, `!` and `?`, R-035, R-036, the generic
   operators and the templates that splice a label or a bound, `loop:$label` and `limit $bound`, 14 syntax errors today,
   R-268; at P6 the shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250.
+- `{x:?}`, R-209, is `not supported yet: P5` until reflection lands, and its gate test
+  `r209_debug_form_quotes_and_reflects` in `tests/frontend/expand.rs` stays open until then.
+- Calls of macros, R-255, that wait inside P5: one that runs code, one with a default or a named argument, one attached
+  to a type, one declared in a body or in the prelude, and the depth of 64, R-274.
 - `std/core.nl`, before it is whole: its names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of
   `std/build.nl`, `std/meta.nl`, `std/cli.nl`, `std/text/index.nl`, `std/test/index.nl` and `std/test/tags.nl`, which
   R-021 then refuses as shadowing.
@@ -349,9 +353,10 @@ Known wrong or unproven in the library of `std/`, found by reading:
   loader resolves. The loader reads the prelude for every program, so a part that brings one of these imports makes
   every program load that directory's files, and what `nya check` does not support in them yet stops every program:
   a part comes over with such an import once those files check.
-- `std/io.nl`, whole at P9: at P5 `print` and `println` as macros, R-209; at P7 `Writer` and `Reader`, which need
-  `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9 `Stream`, whose lock comes from
-  `std/thread` and `std/atomic`, R-202, R-250.
+- `std/io.nl`, whole at P9: at P5 `print` and `println` as macros and `Writer`'s `write`, with the `error.Error` it
+  returns and the `format` of the integers, `b8`, `char` and `String`, R-209; at P7 the streams and `Reader`, which need
+  the rest of `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9 `Stream`, whose lock
+  comes from `std/thread` and `std/atomic`, R-202, R-250.
 - `std/sim/process.nl`, `Program.run`: a child program that leaves does not close its files, so its locks stay.
 - `std/sim/schedule.nl`, `Schedule.threads_end`: a visitor that lost its host to the power and had no turn yet is told
   `.exited` where a second visitor's exit follows. It needs a value, set once, that says why the visit ended.
