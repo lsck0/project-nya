@@ -6425,7 +6425,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-378, whose checklist finds every counter a row names in the trace of its bench input: `[stage.codegen]` lists
   `codegen.functions`, `codegen.bytes`, `link.objects` and `link.bytes`, and each later counter joins the row in the
   change that emits it, `codegen.fastisel_fallbacks` and `codegen.fastisel_fallbacks_apart` at P1a, R-294, and
-  `codegen.jit_compile_threads` and `codegen.target_machines` at P4 with ORC, R-069. P4's gate commit had added three
+  `codegen.jit_compile_threads` at P4 with ORC, R-069; `codegen.target_machines` and `codegen.target_machines_reused`
+  joined with the target machine each thread keeps, ahead of P4. P4's gate commit had added three
   of them to the row, which P0's checklist reads against the trace. The gate tests of P1a and P4 read their counters
   from the trace and never from the row, so they stay open on them unchanged. Rejected: a constant zero from today's
   code generation (a stub faking a result: nothing counts a fallback or starts an LLJIT yet), and a checklist that

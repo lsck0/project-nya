@@ -669,6 +669,8 @@ fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generate
     .map_err(|error| CodegenError::Native { module: part.name.clone(), error })?;
     let bytes = emitted.object.len() as u64;
     harness::log!(Level::Debug, "codegen.module", function_count, bytes);
+    harness::counter!("codegen.target_machines", u64::from(!emitted.machine_reused));
+    harness::counter!("codegen.target_machines_reused", u64::from(emitted.machine_reused));
     let c_functions = u32::from(part.entry().is_some()) + part.wrapper_count();
     let functions = function_count as u32 + c_functions;
     let object = Object {

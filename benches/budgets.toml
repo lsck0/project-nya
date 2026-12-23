@@ -264,6 +264,8 @@ counters = [
     "codegen.bytes",
     "link.objects",
     "link.bytes",
+    "codegen.target_machines",
+    "codegen.target_machines_reused",
     "codegen.fastisel_fallbacks",
     "codegen.fastisel_fallbacks_apart",
 ]

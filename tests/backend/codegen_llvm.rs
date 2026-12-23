@@ -2656,6 +2656,24 @@ fn keeping_both_sides_of_the_passes_leaves_the_object_alone() {
     }
 }
 
+/// R-069: a thread makes one TargetMachine and generates each later module for its target with it.
+#[test]
+fn a_second_module_reuses_the_threads_target_machine() {
+    let main =
+        "scope main;\n\nconst helper := scope \"helper\";\n\nconst main := fn() {\n    let x := helper.value();\n};\n";
+    let (platform, _console) = platform_real_captured();
+    let directory = Path::new(PROGRAM_DIRECTORY).join("target_machines");
+    platform.files.write(&directory.join("main.nl"), main.as_bytes()).expect("the program writes");
+    platform.files.write(&directory.join("helper.nl"), HELPER_SOURCE.as_bytes()).expect("the program writes");
+    let paths = ["main.nl", "trace.json"].map(|file| directory.join(file).to_string_lossy().into_owned());
+    let line = ["build", &paths[0], "-compiler_threads", "1", "-compiler_trace", &paths[1]];
+    assert_eq!(cli::run(&arguments(&line), &platform), 0, "the program builds");
+    let trace = platform.files.read(Path::new(&paths[1])).expect("the trace is written");
+    let totals = counter_totals(&serde_json::from_slice(&trace).expect("the trace is JSON"));
+    assert_eq!(totals.get(TARGET_MACHINES_COUNTER), Some(&1), "{totals:?}");
+    assert!(totals.get("codegen.target_machines_reused").is_some_and(|reused| *reused > 0), "{totals:?}");
+}
+
 /// The LLVM IR text of each module an `llvm` dump holds.
 fn module_texts(dumps: &[serde_json::Value]) -> Vec<String> {
     dumps.iter().map(|dump| dump["text"].as_str().expect("an llvm dump carries its module's IR").to_owned()).collect()

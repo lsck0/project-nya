@@ -89,6 +89,7 @@ mod llvm {
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
 
+    use std::cell::Cell;
     use std::ffi::{CStr, c_char, c_void};
     use std::fmt;
     use std::num::NonZeroU32;
@@ -555,6 +556,8 @@ mod llvm {
         pub text: Option<String>,
         pub fallbacks: Fallbacks,
         pub passes: Option<PassedModule>,
+        /// Whether the module was generated with the TargetMachine its thread kept from an earlier one.
+        pub machine_reused: bool,
     }
 
     /// A module on both sides of the passes of its level, `-O0` running none; the code generator follows them.
@@ -717,6 +720,20 @@ mod llvm {
         Ok((machine, architecture))
     }
 
+    /// A TargetMachine with what it was made for.
+    struct KeptMachine {
+        triple: String,
+        optimization: Optimization,
+        machine: TargetMachine,
+        architecture: Architecture,
+    }
+
+    thread_local! {
+        /// The thread's last TargetMachine: a module for the same target and optimization reuses it, and the subtarget
+        /// it built, R-069. It is out of the slot while a module uses it, so one that fails leaves none behind.
+        static MACHINE: Cell<Option<KeptMachine>> = const { Cell::new(None) };
+    }
+
     /// Writes one module through `write` and generates its object for `target`; the module's identifier and source file
     /// name are `name`, so an object names nothing of the machine that built it.
     pub fn object_emit<Write>(
@@ -728,7 +745,13 @@ mod llvm {
     where
         Write: FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>,
     {
-        let (machine, architecture) = target_machine_create(target, options.optimization)?;
+        let kept =
+            MACHINE.take().filter(|kept| kept.triple == target.triple && kept.optimization == options.optimization);
+        let machine_reused = kept.is_some();
+        let (machine, architecture) = match kept {
+            Some(kept) => (kept.machine, kept.architecture),
+            None => target_machine_create(target, options.optimization)?,
+        };
         // Declared before the context, whose handler points at it, so it outlives it.
         let mut diagnostics = Diagnostics {
             arguments_fall_back: target.arguments_fall_back()?,
@@ -794,10 +817,17 @@ mod llvm {
         let object = buffer.as_slice().to_vec();
         // SAFETY: the pointer is `diagnostics`'s, and LLVM writes through it only inside the calls above.
         let gathered = unsafe { &*diagnostics_pointer };
-        match &gathered.error {
-            Some(error) => Err(NativeError::new(format!("LLVM code generation: {error}"))),
-            None => Ok(Emitted { object, text, fallbacks: gathered.fallbacks_with(writer.tail_calls), passes }),
+        if let Some(error) = &gathered.error {
+            return Err(NativeError::new(format!("LLVM code generation: {error}")));
         }
+        let fallbacks = gathered.fallbacks_with(writer.tail_calls);
+        MACHINE.set(Some(KeptMachine {
+            triple: target.triple.clone(),
+            optimization: options.optimization,
+            machine,
+            architecture,
+        }));
+        Ok(Emitted { object, text, fallbacks, passes, machine_reused })
     }
 
     /// Each function the module defines, in its order.
