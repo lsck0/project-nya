@@ -473,7 +473,7 @@ const writes_run := fn(state: *mut State) {
     loop limit none {
         let mark := context.temporary.scope_begin();
         defer context.temporary.scope_end(mark);
-        // Whoever posted had queued before, so the look finds it, and the count does not grow while there is always work.
+        // A post follows its write, so the look finds that, and the count does not grow while there is always work.
         while state.queued.wait_for(.{}) limit none {}
         let (batch, is_stopping) := state.batch_take();
         if batch.count > 0 {

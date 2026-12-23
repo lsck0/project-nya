@@ -224,8 +224,8 @@ pub const Subscription.wait := fn(subscription: *mut Subscription, timeout: time
     }
 };
 
-/// Waits for the next commit that is told, for `stop`, or until `timeout` has passed. The caller holds the guard, which is free
-/// meanwhile.
+/// Waits for the next commit that is told, for `stop`, or until `timeout` has passed. The caller holds the guard, which
+/// is free meanwhile.
 const Subscription.commit_wait := fn(subscription: *mut Subscription, timeout: time.Duration) {
     let notices := subscription.notices;
     let waiter := notices.waiter_take();
