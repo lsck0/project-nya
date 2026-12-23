@@ -1829,6 +1829,11 @@ impl Parser<'_> {
         (before + 1..token).any(|index| self.tree.tokens.text(TokenIndex(index), self.source).contains(&b'\n'))
     }
 
+    /// Whether the statement before the token here goes on with it: neither the line, the block nor the file ends there.
+    fn line_goes_on(&self) -> bool {
+        !self.newline_before(0) && !matches!(self.peek(), TokenKind::Eof | TokenKind::BraceClose)
+    }
+
     // Nodes.
 
     fn node(&mut self, kind: NodeKind, first: u32, data: [u32; 2]) -> u32 {
@@ -1970,8 +1975,9 @@ impl Parser<'_> {
             self.advance();
         }
         self.number_check(first, NumberPlace::Operand { dot_leads, dot_trails });
-        if dot_trails && !self.newline_before(0) {
-            // In `5. y` the `.` is what is wrong, so nothing else is reported at the `y`, R-142.
+        if dot_trails && self.line_goes_on() {
+            // In `5. y` the `.` is what is wrong, so nothing else is reported at the `y`, R-142; at the end of the line,
+            // the block or the file a missing `;` is an error of its own.
             self.diagnosed_at = self.position;
         }
         self.node(if dot_leads || dot_trails { NodeKind::Error } else { NodeKind::Number }, first, [0, 0])
@@ -2155,7 +2161,7 @@ impl Parser<'_> {
         if self.eat(TokenKind::Semicolon) {
             return;
         }
-        let goes_on = !self.newline_before(0) && !matches!(self.peek(), TokenKind::Eof | TokenKind::BraceClose);
+        let goes_on = self.line_goes_on();
         if goes_on && self.peek() == TokenKind::Limit {
             self.limit_misplaced();
         } else if goes_on && self.peek().is_keyword() && !self.statement_starts() {
@@ -4978,11 +4984,7 @@ mod tests {
 
     #[test]
     fn a_token_that_opens_no_statement_gets_no_semicolon() {
-        for (body, wrong) in [
-            ("let x := 1 limit;", "limit"),
-            ("return 3 limit;", "limit"),
-            ("let x := 1 if;", "if"),
-        ] {
+        for (body, wrong) in [("let x := 1 limit;", "limit"), ("return 3 limit;", "limit"), ("let x := 1 if;", "if")] {
             let source = format!("scope main;\n{body}\nstop();\n");
             let at = source.find(wrong).unwrap_or_default();
             assert_eq!(one_fix(&source), (Code::UnexpectedToken, at, vec![], source.clone()), "{body}");
@@ -5188,6 +5190,13 @@ mod tests {
         assert_eq!(found, [(Code::LiteralInvalid, 22), (Code::UnexpectedToken, 23)], "the `5.` and the missing `;`");
         for body in ["let a := 5. y;", "let a := f(5. y);", "let a := 5. u8.(3);"] {
             assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [Code::LiteralInvalid], "{body}");
+        }
+        for source in ["scope main;\nlet a := 5.", "scope main;\n{ let a := 5. }\n"] {
+            assert_eq!(
+                codes_of(source),
+                [Code::LiteralInvalid, Code::UnexpectedToken],
+                "{source:?} ends its statement"
+            );
         }
         for body in ["const x := 5.abs();", "const x := 0..5;", "const x := pair.1.2;", "const x := s[5..];"] {
             assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [], "{body}");
