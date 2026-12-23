@@ -104,6 +104,7 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
         builder,
         locals: vec![Storage::Undefined; input.body.locals.len()],
         places: vec![None; input.body.places.len()],
+        exits: vec![None; input.body.targets.len()],
     };
     for index in 0..input.parameters.len() as u32 {
         let value = lowerer.builder.parameter(index);
@@ -143,6 +144,8 @@ struct Lowerer<'input, 'table> {
     locals: Vec<Storage>,
     /// Each place's address once computed, so rows sharing a place evaluate its operands once.
     places: Vec<Option<Value>>,
+    /// Where a `break` and a `continue` of each target go, once its lowering has begun.
+    exits: Vec<Option<control::Exit>>,
 }
 
 impl Lowerer<'_, '_> {
@@ -169,7 +172,7 @@ impl Lowerer<'_, '_> {
             Expression::CallValue { callee, arguments } => self.call_value(shape, callee, arguments),
             Expression::Intrinsic { intrinsic, arguments } => self.intrinsic(intrinsic, arguments, site),
             Expression::Element { place, index } => self.element(place, index),
-            Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms),
+            Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms, site),
             Expression::Loop { block, target } => self.repeat(block, target, site),
             Expression::Block { block, target } => self.block_value(shape, block, target),
         };

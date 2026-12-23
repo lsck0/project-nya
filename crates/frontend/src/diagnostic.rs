@@ -194,6 +194,19 @@ pub enum Code {
     FieldMissing = 28,
     /// A write or a `&mut` through what no `mut` marks, R-047, or one of a value that is no place, R-113.
     PlaceInvalid = 29,
+    /// A `switch` that leaves a value of its scrutinee to no arm, R-046.
+    SwitchUncovered = 30,
+    /// A `case` no value reaches, since the arms before it take all of its own, R-046.
+    ArmUnreachable = 31,
+    /// A pattern its scrutinee's type does not have, or a value where a constant stands, R-212.
+    PatternInvalid = 32,
+    /// A `break` or `continue` out of no loop or label, or one its target does not take, R-284.
+    JumpInvalid = 33,
+    /// A `limit` clause its loop does not take, R-067.
+    LimitInvalid = 34,
+    /// A block used as a value that control leaves at its end without one, R-061, or a value where a function's body
+    /// ends, R-050.
+    BlockValueInvalid = 35,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -232,6 +245,12 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::NameTaken, summary: "name taken" },
     CodeEntry { code: Code::FieldMissing, summary: "field missing" },
     CodeEntry { code: Code::PlaceInvalid, summary: "place not writable" },
+    CodeEntry { code: Code::SwitchUncovered, summary: "uncovered switch" },
+    CodeEntry { code: Code::ArmUnreachable, summary: "unreachable arm" },
+    CodeEntry { code: Code::PatternInvalid, summary: "invalid pattern" },
+    CodeEntry { code: Code::JumpInvalid, summary: "invalid break or continue" },
+    CodeEntry { code: Code::LimitInvalid, summary: "invalid limit" },
+    CodeEntry { code: Code::BlockValueInvalid, summary: "invalid block value" },
 ];
 
 impl Code {

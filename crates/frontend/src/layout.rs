@@ -25,7 +25,7 @@ pub const FRAME_BYTES_MAX: u64 = i32::MAX as u64;
 pub enum LayoutKind {
     /// No bytes: the error type, a declaration in error, `void`.
     Empty,
-    /// A type without a value, a union of no variants, R-060.
+    /// A type without a value, R-060: a union no variant of which can be built, or a struct holding such a type by value.
     Never,
     Scalar(Scalar),
     /// A pointer or a function value.
@@ -147,6 +147,17 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> 
     if holds(&LayoutKind::TooLarge) {
         return TypeLayout::too_large();
     }
+    // A struct needs a value of every part, a union one of any variant: a variant that carries nothing is one.
+    let is_never =
+        |part: &Option<Arc<TypeLayout>>| part.as_ref().is_some_and(|layout| matches!(layout.kind, LayoutKind::Never));
+    let without_value = match kind {
+        SignatureKind::Struct(_) => layouts.iter().any(is_never),
+        SignatureKind::Union(_) => layouts.iter().all(is_never),
+        _ => false,
+    };
+    if without_value {
+        return TypeLayout::of(0, 1, LayoutKind::Never);
+    }
     let parts: Vec<(u64, u32)> =
         layouts.iter().map(|part| part.as_ref().map_or((0, 1), |layout| (layout.size, layout.align))).collect();
     match kind {
@@ -155,7 +166,6 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> 
             Some((offsets, size, align)) => TypeLayout::of(size, align, LayoutKind::Struct { offsets }),
             None => TypeLayout::too_large(),
         },
-        SignatureKind::Union(_) if parts.is_empty() => TypeLayout::of(0, 1, LayoutKind::Never),
         SignatureKind::Union(_) => union_place(&parts),
         _ => TypeLayout::of(0, 1, LayoutKind::Empty),
     }

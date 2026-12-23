@@ -13,7 +13,7 @@
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
 //! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs` and `operators.rs` below the bodies,
 //! `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`, `calls.rs`, `control.rs`,
-//! `integers.rs` and `names.rs`.
+//! `patterns.rs`, `integers.rs` and `names.rs`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -37,6 +37,7 @@ mod input;
 mod integers;
 mod names;
 mod operators;
+mod patterns;
 mod places;
 mod signatures;
 mod types;
@@ -466,12 +467,24 @@ pub enum Pattern {
     Variant(u32),
 }
 
-/// A `case`: its patterns, a range of `CheckedBody::patterns`, the local its payload is bound to and its block.
+/// A `case`: its patterns, a range of `CheckedBody::patterns`, the local they bind, the payload of a variant or for
+/// `Pattern::Any` the scrutinee, its guard, a range of `CheckedBody::guards`, empty without one, and its block.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Arm {
     pub patterns: [u32; 2],
+    pub guards: [u32; 2],
     pub binding: Option<u32>,
     pub block: u32,
+}
+
+/// An entry of a guard, R-276: the arm is taken when each holds, evaluated in order after its patterns match, and the
+/// arms after it are tried once one does not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Guard {
+    /// A `b8`.
+    Condition(u32),
+    /// `let pattern := value`, with the local it binds as an arm's.
+    Let { value: u32, pattern: Pattern, binding: Option<u32> },
 }
 
 /// What a `break` or `continue` leaves or repeats.
@@ -498,7 +511,8 @@ const _: () = assert!(size_of::<Place>() == 12);
 const _: () = assert!(size_of::<Statement>() == 12);
 const _: () = assert!(size_of::<Block>() == 16);
 const _: () = assert!(size_of::<Pattern>() == 8);
-const _: () = assert!(size_of::<Arm>() == 20);
+const _: () = assert!(size_of::<Arm>() == 28);
+const _: () = assert!(size_of::<Guard>() == 20);
 const _: () = assert!(size_of::<Target>() == 8);
 const _: () = assert!(size_of::<Local>() == 8);
 
@@ -523,6 +537,7 @@ pub struct CheckedBody {
     pub blocks: Vec<Block>,
     pub arms: Vec<Arm>,
     pub patterns: Vec<Pattern>,
+    pub guards: Vec<Guard>,
     pub targets: Vec<Target>,
     pub locals: Vec<Local>,
     pub callees: Vec<Declaration>,
@@ -535,6 +550,16 @@ impl CheckedBody {
     /// The argument list of a call or intrinsic.
     pub fn list(&self, range: [u32; 2]) -> &[u32] {
         self.arguments.get(range[0] as usize..range[1] as usize).unwrap_or_default()
+    }
+
+    /// What a value that a pattern matches is told by, its bits, its truth or its variant's index; `None` for any value.
+    pub fn pattern_value(&self, pattern: Pattern) -> Option<u128> {
+        match pattern {
+            Pattern::Any => None,
+            Pattern::Integer(index) => Some(self.integers[index as usize]),
+            Pattern::Boolean(value) => Some(u128::from(value)),
+            Pattern::Variant(index) => Some(u128::from(index)),
+        }
     }
 
     /// The body of a function whose body did not parse or is missing, which never counts as clean.
@@ -568,6 +593,10 @@ struct BodyChecker<'checker> {
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
     result: Type,
+    /// Where the paths out of each block, `switch` and `loop` around the statement being checked meet, innermost last.
+    joins: Vec<control::Join>,
+    /// The loops and labelled blocks around the statement being checked, innermost last.
+    open_targets: Vec<control::OpenTarget<'checker>>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     path_ended: bool,
     /// Each callee's index in `CheckedBody::callees`, by its declaration's index.
@@ -646,6 +675,8 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
         names: Vec::new(),
         block_names: 0,
         result: function.result,
+        joins: Vec::new(),
+        open_targets: Vec::new(),
         path_ended: false,
         callee_indices: BTreeMap::new(),
     };
@@ -683,6 +714,15 @@ impl BodyChecker<'_> {
         self.body.converted.push(written);
         self.body.sites.push(site);
         (self.body.expressions.len() - 1) as u32
+    }
+
+    /// Takes back the expression pushed last, which a pattern read as a constant and no row evaluates.
+    fn expression_take(&mut self, expression: u32) {
+        assert_eq!(expression as usize + 1, self.body.expressions.len(), "a constant is the last row pushed");
+        self.body.expressions.pop();
+        self.body.types.pop();
+        self.body.converted.pop();
+        self.body.sites.pop();
     }
 
     fn place_push(&mut self, place: Place, written: Type) -> u32 {
@@ -797,8 +837,12 @@ impl BodyChecker<'_> {
     /// R-102, and converts nothing here.
     fn value_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         match self.view.kind(node) {
-            NodeKind::Error => self.error_expression(),
-            NodeKind::Paren => self.error_expression(),
+            NodeKind::Error | NodeKind::Paren => self.error_expression(),
+            NodeKind::Boolean => {
+                let truth = self.view.token_text(node) == "true";
+                self.push(Expression::Boolean(truth), Type::scalar(Scalar::B8))
+            }
+            _ if self.is_control(node) => self.control_check(node, control::Wanted::Value(expected)),
             NodeKind::Identifier => self.identifier_check(node),
             NodeKind::Member => self.member_check(node),
             NodeKind::Call => match self.view.slot(node, 0) {
@@ -812,11 +856,7 @@ impl BodyChecker<'_> {
             NodeKind::Literal => self.struct_check(node, expected),
             NodeKind::Convert => self.convert_check(node),
             NodeKind::Chain => self.chain_check(&self.view.children(node)),
-            NodeKind::Boolean => self.boolean_check(node),
             NodeKind::Mut => harness::not_supported("P1a"),
-            NodeKind::Switch => self.switch_check(node),
-            NodeKind::Loop => self.loop_check(node),
-            NodeKind::Block | NodeKind::LabeledBlock => self.block_value_check(node),
             NodeKind::Index | NodeKind::Form => harness::not_supported("P1b"),
             NodeKind::OperatorName | NodeKind::MemberOperator | NodeKind::Distinct => harness::not_supported("P2"),
             NodeKind::Character | NodeKind::Function => harness::not_supported("P3"),

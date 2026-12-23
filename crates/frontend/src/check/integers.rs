@@ -356,11 +356,6 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// `true` or `false`.
-    pub(super) fn boolean_check(&mut self, _node: NodeIndex) -> u32 {
-        harness::not_supported("P1a")
-    }
-
     /// A chain, R-269: a negated literal, prefix operators before one operand, R-113, or one binary operator repeated,
     /// folded as its group associates, so a second operator of a group of `associativity = .none` is an error; chains of
     /// several operators wait for P1b's precedence pass. Prefix operators bind tighter than every binary one.

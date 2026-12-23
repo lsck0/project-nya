@@ -144,7 +144,8 @@ crates/
     check/names.rs          names in a body and in scopes, `let`
     check/places.rs         places, fields and pointers
     check/calls.rs          calls and the choice of an overload
-    check/control.rs        blocks, statements, `switch` and `loop`
+    check/control.rs        blocks, statements, labels, `loop` and what each gives its place
+    check/patterns.rs       `switch`: patterns, guards and the check that the arms cover every value
     check/integers.rs       literals, integer types, conversions and operator chains
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
@@ -6403,3 +6404,19 @@ confirmed it. Requirement ids point to where the rule lives now.
   Rejected: a body checked as part of the function around it (one edit would check and generate both, and a function in
   a body would need a second way through every query), and a symbol of the scope and the two names alone (two overloads
   holding one name would collide).
+
+- 2026-12-23, control flow in P1a, decided by the agent under the principles of R-046, R-061, R-067, R-121, R-284 and
+  R-380 (one diagnostic for one mistake). `N0030` is a `switch` that leaves a value to no arm, at the `switch`, `N0031`
+  an arm no value reaches, at its `case`, `N0032` a pattern its scrutinee does not have, `N0033` a `break` or `continue`
+  its target does not take, `N0034` a `limit` no loop has, and `N0035` a block used as a value that ends without one, or
+  a value a function's body ends in, which R-050 gives no place. Arms and `break`s joining where no type is expected
+  give one type, the first value's, with no conversion, an untyped literal being the `s32` R-261 makes it: the error is
+  at the later value and names the first. A place that states a type gives it to each of them. A bare `break` out of a
+  labelled block gives `void`, and a loop is `void` when a `break` in it names it, reached or not, else `noreturn`.
+  The bound of `limit iterations N` is a `u64`, as an index's place is, so a literal takes that type and a narrower
+  unsigned count widens; a signed one is an error, since a negative count of back edges means nothing. A pattern refused
+  silences the coverage of its `switch` alone. A variant whose payload has no value needs no arm and an arm for one is
+  unreachable, R-060, R-215, and a type is without a value when it is a union no variant of which can be built or a
+  struct holding such a type by value. Patterns inside a payload's pattern, ranges and those of strings, structs, floats
+  and pointers report P6, with R-212. Rejected: widening the arms to a common type (the place would not say which
+  conversion runs), and a signed bound checked as it is entered (a trap where the type already says it).
