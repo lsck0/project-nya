@@ -213,6 +213,7 @@ impl BodyChecker<'_> {
             Err(problem) => {
                 // Only a place's own type has a range to name; with none, no candidate or default decided one.
                 let (message, span, label) = number_problem_describe(problem, &self.view, number, negative, expected);
+                let span = if problem == NumberProblem::TooWide { self.view.span(node) } else { span };
                 self.error(Code::LiteralInvalid, message, span, label);
                 return self.error_expression();
             }

@@ -126,6 +126,9 @@ impl BodyChecker<'_> {
     /// Names the parameter in the mismatch its argument was reported with, past the first `reported` diagnostics: the
     /// one at the argument itself, not one inside it, which is about another place.
     fn parameter_label(&mut self, reported: usize, argument: NodeIndex, declaration: Declaration, index: usize) {
+        if self.body.diagnostics.len() == reported {
+            return;
+        }
         let mut value = argument;
         while let (NodeKind::Paren, Some(inner)) = (self.view.kind(value), self.view.slot(value, 0)) {
             value = inner;

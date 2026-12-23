@@ -175,12 +175,16 @@ fn a_value_widening_into_its_place_waits_for_the_widening() {
 #[test]
 fn a_literal_past_128_bits_names_its_place_s_range() {
     let platform = platform_with_std(Seed(0));
-    let source = b"scope main;\n\nconst f := fn() -> u8 {\n    return 400000000000000000000000000000000000000;\n};\n";
-    let (_, code, diagnostics) = check_run(&platform, source);
-    assert_eq!(code, 1, "{diagnostics:?}");
-    assert_eq!(codes_and_lines(&diagnostics), [("N0010".to_owned(), 4)], "one error at the literal");
-    let message = diagnostics[0]["message"].as_str().unwrap_or_default();
-    assert!(message.contains("out of the range of `u8`, 0 to 255"), "{message}");
+    // A `-` is the literal's, so the error stands on it too, R-143.
+    for literal in ["400000000000000000000000000000000000000", "-400000000000000000000000000000000000000"] {
+        let source = format!("scope main;\n\nconst f := fn() -> u8 {{\n    return {literal};\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(code, 1, "{diagnostics:?}");
+        assert_eq!(codes_and_lines(&diagnostics), [("N0010".to_owned(), 4)], "one error at the literal");
+        let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(message.contains(&format!("`{literal}` is out of the range of `u8`, 0 to 255")), "{message}");
+        assert_eq!(diagnostics[0]["spans"][0]["text"], literal, "{diagnostics:?}");
+    }
 }
 
 #[test]

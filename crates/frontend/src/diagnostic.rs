@@ -905,9 +905,9 @@ impl Page {
     }
 }
 
-/// The bytes of `line` a page shows: all of a line of at most `LINE_CELLS_MAX` cells, and of a longer one that many
-/// cells around the byte `mark`, `LEAD_CELLS` of them before it. A line is read no further than it is shown, so a
-/// diagnostic on a line of megabytes costs what any other does.
+/// The bytes of `line` a page shows: all of a line of at most `LINE_CELLS_MAX` cells and `CELL_BYTES_MAX` bytes for
+/// each of them, and of a longer one that many cells around the byte `mark`, `LEAD_CELLS` of them before it. A line is
+/// read no further than it is shown, so a diagnostic on a line of megabytes costs what any other does.
 fn line_shown(line: &[u8], mark: usize) -> Range<usize> {
     // A tab is one byte of several cells, so a short line may still be a wide one.
     let is_short = line.len() <= LINE_CELLS_MAX && !line.contains(&b'\t');
