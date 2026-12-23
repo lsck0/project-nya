@@ -51,15 +51,21 @@ pub type ContextCapture = fn() -> Box<dyn Any + Send>;
 /// Installs a captured context on the running thread; the guard it returns restores the thread when dropped.
 pub type ContextInstall = fn(Box<dyn Any + Send>) -> Box<dyn Any>;
 
-static CONTEXT_HOOKS: RwLock<Vec<(ContextCapture, ContextInstall)>> = RwLock::new(Vec::new());
+struct ContextHook {
+    capture: ContextCapture,
+    install: ContextInstall,
+}
+
+static CONTEXT_HOOKS: RwLock<Vec<ContextHook>> = RwLock::new(Vec::new());
 
 /// Adds a job context hook for the rest of the process; each kind of context registers once, at its setup.
 pub fn context_hook_set(capture: ContextCapture, install: ContextInstall) {
-    CONTEXT_HOOKS.write().unwrap_or_else(PoisonError::into_inner).push((capture, install));
+    CONTEXT_HOOKS.write().unwrap_or_else(PoisonError::into_inner).push(ContextHook { capture, install });
 }
 
 fn context_capture() -> Vec<Box<dyn Any + Send>> {
-    CONTEXT_HOOKS.read().unwrap_or_else(PoisonError::into_inner).iter().map(|(capture, _)| capture()).collect()
+    let hooks = CONTEXT_HOOKS.read().unwrap_or_else(PoisonError::into_inner);
+    hooks.iter().map(|hook| (hook.capture)()).collect()
 }
 
 /// Installs each captured context through its hook; the guards come back in reverse, so dropping them restores the
@@ -70,7 +76,7 @@ fn context_install(contexts: Vec<Box<dyn Any + Send>>) -> Vec<Box<dyn Any>> {
     }
     let hooks = CONTEXT_HOOKS.read().unwrap_or_else(PoisonError::into_inner);
     let mut guards: Vec<Box<dyn Any>> =
-        hooks.iter().zip(contexts).map(|((_, install), context)| install(context)).collect();
+        hooks.iter().zip(contexts).map(|(hook, context)| (hook.install)(context)).collect();
     drop(hooks);
     guards.reverse();
     guards
@@ -521,6 +527,78 @@ struct WatchedShared {
     not_supported: Mutex<Option<NotSupported>>,
 }
 
+/// The call a look saw running and the clock right after it did, which bounds the call's start from above: a hang is
+/// judged from there, so a watchdog that stalled charges its stall to no call.
+#[derive(Clone, Copy)]
+struct RunningCall {
+    index: usize,
+    seen_ns: u64,
+}
+
+/// What a look of the watchdog found.
+enum Look {
+    Running,
+    Done,
+    Hung(WatchedHang),
+}
+
+struct Watchdog<'run> {
+    shared: &'run WatchedShared,
+    clock: &'run dyn Clock,
+    end: usize,
+    limit_ns: u64,
+    /// `WatchedShared::finished` at the last look.
+    finished_seen: usize,
+    /// A look reads the clock before `finished`, so every call past the one a look saw running started after that
+    /// look's clock reading: the previous look's reading bounds the running call's start from below, `slowest_ns`.
+    since_ns: u64,
+    previous_look_ns: u64,
+    running: Option<RunningCall>,
+    slowest_ns: u64,
+}
+
+impl Watchdog<'_> {
+    fn look(&mut self) -> Look {
+        let now_ns = self.clock.now_ns();
+        let done = self.shared.done.load(Ordering::Acquire);
+        let started = self.shared.started.load(Ordering::Acquire);
+        let finished = self.shared.finished.load(Ordering::Acquire);
+        if finished != self.finished_seen {
+            self.slowest_ns = self.slowest_ns.max(now_ns.saturating_sub(self.since_ns));
+            self.finished_seen = finished;
+            self.since_ns = self.previous_look_ns;
+        }
+        if done {
+            return Look::Done;
+        }
+        match self.running.filter(|call| call.index == finished) {
+            Some(call) => {
+                if let Some(hang) = self.hang_claim(call, now_ns) {
+                    return Look::Hung(hang);
+                }
+            }
+            // At `end` every call has returned, and only the runner's own end is awaited.
+            None if started && finished < self.end => {
+                self.running = Some(RunningCall { index: finished, seen_ns: self.clock.now_ns() });
+            }
+            None => {}
+        }
+        self.previous_look_ns = now_ns;
+        Look::Running
+    }
+
+    /// Claims the call as hung once it ran past the limit, unless it returned in the meantime.
+    fn hang_claim(&self, call: RunningCall, now_ns: u64) -> Option<WatchedHang> {
+        let ns = now_ns.saturating_sub(call.seen_ns);
+        if ns <= self.limit_ns {
+            return None;
+        }
+        let finished = &self.shared.finished;
+        let claimed = finished.compare_exchange(call.index, WATCHED_ABANDONED, Ordering::AcqRel, Ordering::Acquire);
+        claimed.is_ok().then_some(WatchedHang { index: call.index, ns })
+    }
+}
+
 /// Runs `work(index)` for each index of `first..end` in order on a thread of its own, while the calling thread watches
 /// each call by `clock`. A panic is caught at its call and the run goes on; a call running past `limit_ns` ends the run
 /// as its hang, its thread abandoned, and the caller goes on from the next index with another `watched_run`. A call
@@ -544,65 +622,43 @@ where
         not_supported: Mutex::new(None),
     });
     let runner_shared = shared.clone();
-    let watchdog = std::thread::current();
+    let watching_thread = std::thread::current();
     // Read before the thread exists, so a first call that hangs before this thread looks is not counted from its end.
     let spawned_ns = clock.now_ns();
     let runner =
         std::thread::Builder::new().name("nya-watched".to_owned()).stack_size(WORKER_STACK_BYTES).spawn(move || {
             watched_runner(work.as_ref(), &runner_shared, first, end);
-            watchdog.unpark();
+            watching_thread.unpark();
         })?;
     let wait = WATCH_WAIT_MAX.min(Duration::from_nanos(limit_ns / WATCH_LOOKS_PER_LIMIT));
-    let mut watched = Watched { panics: Vec::new(), hang: None, slowest_ns: 0 };
-    let mut seen = first;
-    // A look reads the clock before `finished`, so every call past the one a look saw running started after that
-    // look's clock reading: the previous look's reading bounds the running call's start from below, `slowest_ns`.
-    let mut since_ns = spawned_ns;
-    let mut previous_look_ns = since_ns;
-    // The call the last look saw running and the clock right after it did, which bounds the call's start from above:
-    // a hang is judged from there, so a watchdog that stalled charges its stall to no call.
-    let mut running: Option<(usize, u64)> = None;
-    loop {
-        let now_ns = clock.now_ns();
-        let done = shared.done.load(Ordering::Acquire);
-        let started = shared.started.load(Ordering::Acquire);
-        let finished = shared.finished.load(Ordering::Acquire);
-        if finished != seen {
-            watched.slowest_ns = watched.slowest_ns.max(now_ns.saturating_sub(since_ns));
-            seen = finished;
-            since_ns = previous_look_ns;
+    let mut watchdog = Watchdog {
+        shared: &shared,
+        clock,
+        end,
+        limit_ns,
+        finished_seen: first,
+        since_ns: spawned_ns,
+        previous_look_ns: spawned_ns,
+        running: None,
+        slowest_ns: 0,
+    };
+    let hang = loop {
+        match watchdog.look() {
+            Look::Running => std::thread::park_timeout(wait),
+            Look::Done => break None,
+            Look::Hung(hang) => break Some(hang),
         }
-        if done {
-            break;
+    };
+    let slowest_ns = watchdog.slowest_ns;
+    if hang.is_none() {
+        let _ended = runner.join();
+        let not_supported = lock(&shared.not_supported).take();
+        if let Some(phase) = not_supported {
+            Caught::NotSupported(phase).resume();
         }
-        match running {
-            Some((index, running_ns)) if index == finished => {
-                let ns = now_ns.saturating_sub(running_ns);
-                if ns > limit_ns
-                    && shared
-                        .finished
-                        .compare_exchange(index, WATCHED_ABANDONED, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
-                {
-                    watched.hang = Some(WatchedHang { index, ns });
-                    watched.panics = std::mem::take(&mut *lock(&shared.panics));
-                    return Ok(watched);
-                }
-            }
-            // At `end` every call has returned, and only the runner's own end is awaited.
-            _ if started && finished < end => running = Some((finished, clock.now_ns())),
-            _ => {}
-        }
-        previous_look_ns = now_ns;
-        std::thread::park_timeout(wait);
     }
-    let _ended = runner.join();
-    let not_supported = lock(&shared.not_supported).take();
-    if let Some(phase) = not_supported {
-        Caught::NotSupported(phase).resume();
-    }
-    watched.panics = std::mem::take(&mut *lock(&shared.panics));
-    Ok(watched)
+    let panics = std::mem::take(&mut *lock(&shared.panics));
+    Ok(Watched { panics, hang, slowest_ns })
 }
 
 /// Starts `work` on a thread of its own that nothing joins, for work that waits as long as the process lives: the crash
@@ -617,20 +673,17 @@ fn watched_runner<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: u
         let result = catch_unwind(AssertUnwindSafe(|| work(index)));
         // Held across the exchange, so a watchdog claiming the next call takes this call's panic with the others.
         let mut panics = lock(&shared.panics);
-        let not_supported = result.as_ref().err().is_some_and(|payload| payload.is::<NotSupported>());
-        let finished = if not_supported { end } else { index + 1 };
+        let not_supported = result.as_ref().err().and_then(|payload| payload.downcast_ref::<NotSupported>()).copied();
+        let finished = if not_supported.is_some() { end } else { index + 1 };
         if shared.finished.compare_exchange(index, finished, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return;
         }
-        match result {
-            Ok(()) => {}
-            Err(payload) => {
-                if let Some(phase) = payload.downcast_ref::<NotSupported>() {
-                    *lock(&shared.not_supported) = Some(*phase);
-                    break;
-                }
-                panics.push(WatchedPanic { index, message: payload_message(payload.as_ref()) });
-            }
+        if let Some(phase) = not_supported {
+            *lock(&shared.not_supported) = Some(phase);
+            break;
+        }
+        if let Err(payload) = result {
+            panics.push(WatchedPanic { index, message: payload_message(payload.as_ref()) });
         }
     }
     shared.done.store(true, Ordering::Release);
