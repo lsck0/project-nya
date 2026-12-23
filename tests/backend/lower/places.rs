@@ -140,3 +140,35 @@ fn an_element_steps_by_its_type_s_size() {
     assert_eq!(module_verify(&module), Ok(()));
     assert_eq!(module_run(module).code, Some(42));
 }
+
+/// A field and an element past 4 GiB keep their own bytes, where an offset cut to 32 bits would meet another's, and a
+/// local of 2^60 bytes generates; nothing calls its function, since no stack holds one.
+#[test]
+fn a_type_past_4_gib_steps_by_its_size() {
+    let mut types = String::from("const Block4 := struct {\n    low: u64;\n    high: u64;\n};\n\n");
+    for level in 5..=60 {
+        let half = level - 1;
+        types.push_str(&format!(
+            "const Block{level} := struct {{\n    left: Block{half};\n    right: Block{half};\n}};\n\n"
+        ));
+    }
+    let source = exiting(
+        &format!(
+            "const meta := scope \"std/meta\";\n\n{types}\
+             const Far := struct {{\n    head: s32;\n    body: Block32;\n    last: s32;\n}};\n\n\
+             @c_import const calloc: fn(count: u64, size: u64) -> *mut Far;\n\n\
+             const copied := fn(target: *mut Block60) {{\n    let held: Block60 = target;\n    \
+             meta.element(target, 1).right = held.left;\n}};\n"
+        ),
+        "    let far := calloc(2, 4294967312);\n    \
+         far.head = 1;\n    \
+         far.last = 10;\n    \
+         meta.element(far, 1).head = 31;\n    \
+         let first := far.head + far.last;\n    \
+         let second := meta.element(far, 1).head + meta.element(far, 1).last;\n    \
+         exit(first + second);\n",
+    );
+    let module = program_module(&database_with(source.as_bytes()), "lower_far");
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module_run(module).code, Some(42));
+}

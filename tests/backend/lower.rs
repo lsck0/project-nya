@@ -4379,7 +4379,8 @@ fn program_module(database: &Database, name: &str) -> backend::ir::Module {
     let mut entry = None;
     for &file in database.files() {
         let path = database.path(file);
-        assert!(database.file_diagnostics(file).is_empty(), "{} parses clean", path.display());
+        let diagnostics = database.file_diagnostics(file);
+        assert!(diagnostics.is_empty(), "{} parses clean: {diagnostics:?}", path.display());
         assert!(database.file_check_diagnostics(file).is_empty(), "{} checks clean", path.display());
         for declaration in database.declarations(file) {
             let Some(input) = database.function_input(declaration) else { continue };
