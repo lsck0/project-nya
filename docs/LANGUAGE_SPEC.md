@@ -6582,6 +6582,15 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       the same twice; at P9, with threads that do so under a seeded schedule, a walk returns no value that its object
       never had and no entry that mixes two objects, and every object open at the end is listed once; at P10 a capture
       made at any step ends without waiting. That it needs nothing more is the acceptance test of R-200 and R-259.
+- [ ] **R-434** A library, `std/accounts`, not the language: a session's token is replaced as the session goes on, so
+      that a stolen one is soon worth nothing, and a replaced token that comes back tells of a theft and ends the
+      session. But two requests of one page may be under way when the token changes. So for `accounts.TOKEN_GRACE`, 10
+      seconds after its replacement, the token before the present one is still taken, on the same device alone, the one
+      whose id, of which the server keeps a hash, the session belongs to. A request with it is answered as the
+      session's, does not replace the token again and extends nothing. Later, on another device, or with a token older
+      than that one, it ends the session as before. The test: over seeded requests, replacements and clocks, a session
+      whose requests all come from one device within that time never ends by a replaced token, and one whose replaced
+      token comes from a second device always does.
 
 ## Proofs, dropped
 

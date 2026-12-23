@@ -7306,3 +7306,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   under the principles of R-432's cost rule: of an arena its capacity and what the system gave it, never each push, so a
   push in `release` pays nothing for the list. The seeded test of R-432 at P7 checks these numbers in a `release` build
   too. No golden case, since the list's text is no fixed output.
+- 2026-12-23, an old session token, decided by the designer: "An old session token lasts 10 more seconds on the same
+  device." R-434, new, with `std/accounts`, P11. Taken with it by the agent, under the principles of the theft rule
+  `std/accounts` has: only the token just replaced, never an older one; the device told by the hash of its id; and
+  nothing new opened by the old token. Its test stands in the requirement; no golden case, since it needs a database.
+  Rejected: the 10 seconds on any device (a stolen token would have them too).
