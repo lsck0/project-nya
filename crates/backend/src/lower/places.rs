@@ -3,19 +3,14 @@
 
 use frontend::check::{Place, Shape};
 
-use super::{Lowerer, Storage, ir_type};
+use super::{Lowerer, Storage, class_of, ir_type};
 use crate::ir::Value;
 
 impl Lowerer<'_, '_> {
     /// A fresh slot holding `value`.
     fn slot_of(&mut self, shape: Shape, value: Value) -> Value {
-        let slot_type = ir_type(shape);
-        let slot = self.builder.local(slot_type);
-        if slot_type.as_layout().is_some() {
-            self.builder.copy(slot_type, slot, value);
-        } else {
-            self.builder.store(slot_type, slot, value);
-        }
+        let slot = self.builder.local(ir_type(shape));
+        self.value_store(shape, slot, value);
         slot
     }
 
@@ -99,13 +94,63 @@ impl Lowerer<'_, '_> {
     }
 
     /// A struct from pairs of a field's index and its value, in written order.
-    pub(super) fn struct_make(&mut self, _shape: Shape, _fields: [u32; 2]) -> Option<Value> {
-        harness::not_supported("P1a")
+    ///
+    /// Each value goes into a slot of the literal's own as it is evaluated, and the whole is loaded once it is built, so
+    /// no later write reaches it.
+    pub(super) fn struct_make(&mut self, shape: Shape, fields: [u32; 2]) -> Option<Value> {
+        let input = self.input;
+        let pairs = input.body.list(fields).chunks_exact(2);
+        let Shape::Aggregate(aggregate) = shape else {
+            // A struct without fields.
+            return Some(Value::NONE);
+        };
+        let slot = self.builder.local(ir_type(shape));
+        for pair in pairs {
+            let value = self.expression(pair[1])?;
+            self.part_store(aggregate, slot, pair[0], value);
+        }
+        Some(self.builder.load(ir_type(shape), slot))
     }
 
-    /// A union's variant: its tag, the first part of the layout, and its payload, the part after its index.
-    pub(super) fn variant_make(&mut self, _shape: Shape, _variant: u32, _payload: Option<u32>) -> Option<Value> {
-        harness::not_supported("P1a")
+    /// A union's variant: its tag, the first part of the layout, and its payload, the part after its index. The
+    /// payload is evaluated before anything is written.
+    pub(super) fn variant_make(&mut self, shape: Shape, variant: u32, payload: Option<u32>) -> Option<Value> {
+        let Shape::Aggregate(aggregate) = shape else { panic!("a union with a variant holds its tag") };
+        let payload = match payload {
+            Some(payload) => Some(self.expression(payload)?),
+            None => None,
+        };
+        let slot = self.builder.local(ir_type(shape));
+        let input = self.input;
+        let (_, tag_shape) = input.aggregate_parts(&input.aggregates[aggregate as usize])[0];
+        let Shape::Scalar(tag_scalar) = tag_shape else { panic!("a union's first part is its tag") };
+        let tag = self.builder.integer(class_of(tag_scalar), u128::from(variant));
+        self.part_store(aggregate, slot, 0, tag);
+        if let Some(payload) = payload {
+            self.part_store(aggregate, slot, variant + 1, payload);
+        }
+        Some(self.builder.load(ir_type(shape), slot))
+    }
+
+    /// Writes a part of an aggregate at `place`, by its index in the layout; one without bytes writes nothing.
+    fn part_store(&mut self, aggregate: u32, place: Value, part: u32, value: Value) {
+        let input = self.input;
+        let (_, shape) = input.aggregate_parts(&input.aggregates[aggregate as usize])[part as usize];
+        if matches!(shape, Shape::Void | Shape::Never) {
+            return;
+        }
+        let address = self.builder.field(ir_type(Shape::Aggregate(aggregate)), place, part);
+        self.value_store(shape, address, value);
+    }
+
+    /// Writes a value to an address: a scalar or pointer is stored, an aggregate copied.
+    fn value_store(&mut self, shape: Shape, address: Value, value: Value) {
+        let value_type = ir_type(shape);
+        if value_type.as_layout().is_some() {
+            self.builder.copy(value_type, address, value);
+        } else {
+            self.builder.store(value_type, address, value);
+        }
     }
 
     /// `meta.element`, R-247.

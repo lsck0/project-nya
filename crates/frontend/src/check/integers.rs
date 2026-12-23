@@ -72,14 +72,18 @@ impl BodyChecker<'_> {
             NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_literal(inner)),
             NodeKind::Chain => {
                 let children = view.children(node);
-                matches!(children.as_slice(), [operator, operand]
-                    if view.kind(*operator) == NodeKind::Operator
-                        && view.token_text(*operator) == "-"
-                        && view.kind(*operand) == NodeKind::Number)
+                matches!(children.as_slice(), [operator, number] if self.negates(*operator, *number))
             }
             NodeKind::Identifier | NodeKind::Member => self.untyped_constant(node).is_some(),
             _ => false,
         }
+    }
+
+    /// Whether two nodes of a chain are a negated number, `-3`, which is one literal.
+    pub(super) fn negates(&self, operator: NodeIndex, number: NodeIndex) -> bool {
+        self.view.kind(operator) == NodeKind::Operator
+            && self.view.token_text(operator) == "-"
+            && self.view.kind(number) == NodeKind::Number
     }
 
     /// Whether a literal is a float's, itself or within parentheses or behind a `-`, R-262.
@@ -354,15 +358,10 @@ impl BodyChecker<'_> {
         harness::not_supported("P1a")
     }
 
-    /// A prefix operator declared over its operand's type, `-x`.
-    pub(super) fn prefix_check(&mut self, _node: NodeIndex) -> u32 {
-        harness::not_supported("P1a")
-    }
-
-    /// A chain of infix operators, R-269: one operator repeated, folded as its group associates, so a second operator
-    /// of a group of `associativity = .none` is an error; chains of several operators wait for P1b's precedence pass.
-    pub(super) fn infix_check(&mut self, node: NodeIndex) -> u32 {
-        let children = self.view.children(node);
+    /// A chain, R-269: a negated literal, or one binary operator repeated, folded as its group associates, so a
+    /// second operator of a group of `associativity = .none` is an error; chains of several operators wait for P1b's
+    /// precedence pass.
+    pub(super) fn chain_check(&mut self, children: &[NodeIndex]) -> u32 {
         let is_operator = |view: &View<'_>, child: NodeIndex| view.kind(child) == NodeKind::Operator;
         if children.len() < 3 || children.len().is_multiple_of(2) {
             harness::not_supported("P1a");

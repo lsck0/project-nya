@@ -2,7 +2,7 @@
 //! and calls" of P1a is this file's.
 
 use super::names::{Found, member_find, name_find};
-use super::{BodyChecker, Expression, FunctionSignature, Implementation};
+use super::{BodyChecker, Expression, FunctionSignature, Implementation, Type};
 use crate::database::{self as queries, Declaration, DeclarationKind};
 use crate::diagnostic::{Code, Span};
 use crate::syntax::{NodeIndex, NodeKind};
@@ -98,11 +98,12 @@ impl BodyChecker<'_> {
     }
 
     /// The arguments of a call that chose no function, each checked alone so its own mistakes are reported once: a
-    /// value by itself, a literal only when its text is malformed, since its type was the call's to give.
+    /// value by itself, a literal only when its text is malformed, since its type was the call's to give, a `.{ ... }`'s
+    /// and a `.name`'s with it.
     pub(super) fn arguments_alone(&mut self, arguments: &[NodeIndex]) -> u32 {
         for &argument in arguments {
             if !self.is_literal(argument) {
-                self.expression_check(argument, None);
+                self.expression_check(argument, Some(Type::ERROR));
             } else if !Self::literal_reads(&self.view, argument) {
                 self.literal_check(argument, None);
             }

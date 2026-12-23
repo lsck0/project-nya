@@ -49,7 +49,7 @@ impl BodyChecker<'_> {
             NodeKind::ExpressionStatement => {
                 let expression = self.view.slot(statement, 0)?;
                 if self.view.tree.is_assignment(expression, self.view.source) {
-                    return self.assign_check(expression);
+                    harness::not_supported("P1a");
                 }
                 if self.view.kind(expression) == NodeKind::Block {
                     let (block, ends) = self.block_check(expression);

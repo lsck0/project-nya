@@ -41,6 +41,27 @@ fn an_aggregate_read_from_storage_is_returned_passed_and_bound() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "slot\npassed\nbound\n");
 }
 
+/// Fields of unlike sizes written out of order, a struct in a struct, a struct as a payload and a struct without
+/// fields, each read back.
+#[test]
+fn literals_build_structs_and_unions_whose_fields_read_back() {
+    let source = exiting(
+        "const Nothing := struct {};\n\nconst Point := struct {\n    x: s32;\n    narrow: u8;\n    y: s32;\n};\n\n\
+         const Line := struct {\n    nothing: Nothing;\n    start: Point;\n    end: Point;\n};\n\n\
+         const Sample := union {\n    idle;\n    counted: s32;\n    located: Line;\n};\n\n\
+         const kept := fn(sample: Sample, value: s32) -> s32 {\n    return value;\n};\n",
+        "    let start: Point = .{ y = 2, narrow = 255, x = 1 };\n    \
+         let line: Line = .{ end = .{ x = 30, y = 9, narrow = 7 }, nothing = .{}, start = start };\n    \
+         let first := kept(.idle, line.start.x + line.start.y);\n    \
+         let second := kept(.counted(5), line.end.x + line.end.y);\n    \
+         let third := kept(.located(line), Point.{ x = 0, narrow = 0, y = 0 }.y);\n    \
+         exit((first + second) + third);\n",
+    );
+    let module = program_module(&database_with(source.as_bytes()), "lower_literals");
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module_run(module).code, Some(42));
+}
+
 /// A constant's place, which `&CONSTANT` names once the checker takes it: read here in place of a local.
 #[test]
 fn a_constant_s_place_is_read_only_memory_holding_its_bytes() {

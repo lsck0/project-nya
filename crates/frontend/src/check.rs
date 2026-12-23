@@ -692,20 +692,49 @@ impl BodyChecker<'_> {
     /// Checks an expression against the type its place wants, when it wants one: a literal takes that type, R-261,
     /// and any other value must have it, a string literal alone also passing as `*u8`, R-106.
     fn expression_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        if self.view.kind(node) == NodeKind::Paren
+            && let Some(inner) = self.view.slot(node, 0)
+        {
+            return self.expression_check(inner, expected);
+        }
         if self.is_literal(node) {
             return self.literal_check(node, expected);
         }
-        let checked = self.value_check(node);
+        let checked = self.value_check(node, expected);
+        self.value_place(checked, self.view.span(node), expected)
+    }
+
+    /// A checked value where it stands: a `noreturn` one ends the path, and any other passes as `expected`.
+    fn value_place(&mut self, checked: u32, span: Span, expected: Option<Type>) -> u32 {
         self.path_ended |= self.type_of(checked).is_never(self.db);
         if let Some(expected) = expected {
-            self.coerce(checked, node, expected);
+            self.coerce_at(checked, span, expected);
         }
         checked
+    }
+
+    /// Checks neighbouring nodes of a flat chain as one expression, what stands after the `=` of an assignment or of a
+    /// field in a literal.
+    fn run_check(&mut self, nodes: &[NodeIndex], expected: Option<Type>) -> u32 {
+        match nodes {
+            [] => self.error_expression(),
+            [node] => self.expression_check(*node, expected),
+            [operator, number] if self.negates(*operator, *number) => self.integer_check(*number, true, expected),
+            [first, .., last] => {
+                let span = Span { end: self.view.span(*last).end, ..self.view.span(*first) };
+                let checked = self.chain_check(nodes);
+                self.value_place(checked, span, expected)
+            }
+        }
     }
 
     /// A value of `expected` where it is wanted, the one place an implicit conversion is chosen; the error type, a
     /// matching type and `noreturn`, which gives no value to convert, pass silently.
     fn coerce(&mut self, checked: u32, node: NodeIndex, expected: Type) {
+        self.coerce_at(checked, self.view.span(node), expected);
+    }
+
+    fn coerce_at(&mut self, checked: u32, span: Span, expected: Type) {
         let found = self.type_of(checked);
         if found == expected || found.is_error() || expected.is_error() {
             return;
@@ -722,7 +751,7 @@ impl BodyChecker<'_> {
             harness::not_supported(if expected.is_float() { "P3" } else { "P2" });
         }
         if found.reads_as(self.db, expected) {
-            return self.pointee_read(checked, node, expected);
+            harness::not_supported("P1a");
         }
         let mut message = format!("expected `{}`, found `{}`", self.name(expected), self.name(found));
         let string = queries::language_items(self.db).string;
@@ -732,27 +761,30 @@ impl BodyChecker<'_> {
         {
             message.push_str("; only a string literal passes as `*u8`");
         }
-        let span = self.view.span(node);
         self.error(Code::TypeMismatch, message, span, "of another type");
     }
 
-    /// A value that is no literal, each node by the method of its item's file.
-    fn value_check(&mut self, node: NodeIndex) -> u32 {
+    /// A value that is no number, string or untyped constant; `expected` gives a `.{ ... }` and a `.name` their type,
+    /// R-102, and converts nothing here.
+    fn value_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         match self.view.kind(node) {
             NodeKind::Error => self.error_expression(),
-            NodeKind::Paren => match self.view.slot(node, 0) {
-                Some(inner) => self.expression_check(inner, None),
-                None => self.error_expression(),
-            },
+            NodeKind::Paren => self.error_expression(),
             NodeKind::Identifier => self.identifier_check(node),
             NodeKind::Member => self.member_check(node),
-            NodeKind::Call => self.call_check(node),
+            NodeKind::Call => match self.view.slot(node, 0) {
+                Some(callee) if self.view.kind(callee) == NodeKind::EnumLiteral => {
+                    let arguments = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
+                    self.variant_check(callee, Some(&arguments), expected)
+                }
+                _ => self.call_check(node),
+            },
+            NodeKind::EnumLiteral => self.variant_check(node, None, expected),
+            NodeKind::Literal => self.struct_check(node, expected),
             NodeKind::Convert => self.convert_check(node),
-            NodeKind::Chain => self.chain_check(node),
+            NodeKind::Chain => self.chain_check(&self.view.children(node)),
             NodeKind::Boolean => self.boolean_check(node),
-            NodeKind::Literal => self.struct_literal_check(node),
-            NodeKind::EnumLiteral => self.variant_check(node),
-            NodeKind::Mut => self.mutable_check(node),
+            NodeKind::Mut => harness::not_supported("P1a"),
             NodeKind::Switch => self.switch_check(node),
             NodeKind::Loop => self.loop_check(node),
             NodeKind::Block | NodeKind::LabeledBlock => self.block_value_check(node),
@@ -771,21 +803,6 @@ impl BodyChecker<'_> {
             }
             NodeKind::Asm => harness::not_supported("P8"),
             kind => panic!("the parser puts no `{}` node where a value stands", kind.name()),
-        }
-    }
-
-    /// A chain, R-269: one operand after prefix operators, the outermost operator first, or operands joined by infix
-    /// ones. An assignment is a statement, `assign_check`'s, and never reaches here.
-    fn chain_check(&mut self, node: NodeIndex) -> u32 {
-        let children = self.view.children(node);
-        let is_operator = |&child: &NodeIndex| self.view.kind(child) == NodeKind::Operator;
-        let [operators @ .., operand] = children.as_slice() else { return self.error_expression() };
-        let prefixed = !operators.is_empty() && operators.iter().all(is_operator) && !is_operator(operand);
-        match operators.first().filter(|_| prefixed).map(|&operator| self.view.token_text(operator)) {
-            Some("&") => self.address_check(node),
-            Some("*") => self.pointee_check(node),
-            Some(_) => self.prefix_check(node),
-            None => self.infix_check(node),
         }
     }
 }

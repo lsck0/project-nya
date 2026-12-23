@@ -42,6 +42,7 @@ pub struct FieldSignature {
     pub field_type: Type,
 }
 const _: () = assert!(size_of::<FieldSignature>() == 8);
+const _: () = assert!(size_of::<VariantSignature>() == 12);
 
 /// A union variant's name and the type it carries, `None` for one that carries nothing.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -49,7 +50,6 @@ pub struct VariantSignature {
     pub name: NameId,
     pub payload: Option<Type>,
 }
-const _: () = assert!(size_of::<VariantSignature>() == 12);
 
 /// What an operator declaration declares: `Owner.(_ + _)` or the conversion `Owner.(_)`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -618,14 +618,12 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
             let mut fields = Vec::new();
             if let Some(list) = reader.view.slot(members, 2) {
                 for field in reader.view.children(list) {
-                    if reader.view.kind(field) != NodeKind::Field || reader.view.slot(field, 2).is_some() {
-                        harness::not_supported("P1a");
+                    // A field's default is a constant the interpreter evaluates, R-049.
+                    if reader.view.slot(field, 2).is_some() {
+                        harness::not_supported("P3");
                     }
-                    let name =
-                        name_intern(db, reader.view.slot(field, 0).map_or("", |name| reader.view.token_text(name)));
-                    if fields.iter().any(|field: &FieldSignature| field.name == name) {
-                        harness::not_supported("P1a");
-                    }
+                    let named: Vec<NameId> = fields.iter().map(|field: &FieldSignature| field.name).collect();
+                    let name = reader.member_name_read(field, &named);
                     let field_type = match reader.view.slot(field, 1) {
                         Some(node) => reader.type_read(node),
                         None => harness::not_supported("P1a"),
@@ -636,11 +634,20 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
             SignatureKind::Struct(fields)
         }
         (None, Some((members, NodeKind::Union))) => {
-            let empty = reader.view.slot(members, 2).is_none_or(|list| reader.view.children(list).is_empty());
-            if !empty || reader.view.children(members).len() > 1 {
-                harness::not_supported("P1a");
+            for (slot, phase) in [(0, "P1b"), (1, "P6"), (3, "P5")] {
+                if reader.view.slot(members, slot).is_some() {
+                    harness::not_supported(phase);
+                }
             }
-            SignatureKind::Union(Vec::new())
+            let mut variants = Vec::new();
+            let list = reader.view.slot(members, 2).map(|list| reader.view.children(list)).unwrap_or_default();
+            for variant in list {
+                let named: Vec<NameId> = variants.iter().map(|variant: &VariantSignature| variant.name).collect();
+                let name = reader.member_name_read(variant, &named);
+                let payload = reader.view.slot(variant, 1).map(|node| reader.type_read(node));
+                variants.push(VariantSignature { name, payload });
+            }
+            SignatureKind::Union(variants)
         }
         (None, Some((import, NodeKind::ScopeImport))) => {
             if reader.view.slot(import, 1).is_some() {
@@ -700,6 +707,22 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
 }
 
 impl SignatureReader<'_> {
+    /// The name of a struct's field or a union's variant, which no earlier one of its type, `named`, has.
+    fn member_name_read(&mut self, member: NodeIndex, named: &[NameId]) -> NameId {
+        // A marked or tagged member, `@implicit`, and a declaration in a type.
+        if self.view.kind(member) != NodeKind::Field {
+            harness::not_supported("P5");
+        }
+        let node = self.view.slot(member, 0);
+        let name = name_intern(self.db, node.map_or("", |node| self.view.token_text(node)));
+        if named.contains(&name) {
+            let message = format!("this type already has a `{}`", name_text(self.db, name));
+            let span = self.view.token_span(node.unwrap_or(member));
+            self.error(Code::NameTaken, message, span, "named twice");
+        }
+        name
+    }
+
     /// `Owner.(_ + _)` or `Owner.(_)`: the owner's type and the operator over the declared function.
     fn operator_read(&mut self, name: NodeIndex, kind: SignatureKind, group: Option<NameId>) -> SignatureKind {
         let SignatureKind::Function(function) = kind else { harness::not_supported("P1a") };
