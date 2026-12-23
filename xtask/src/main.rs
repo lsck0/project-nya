@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -30,20 +31,23 @@ const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 const PROJECT_SPEC_PATH: &str = "docs/PROJECT_SPEC.md";
 
-type CommandRun = fn(&[String]) -> Result<ExitCode, Failures>;
+struct XtaskCommand {
+    name: &'static str,
+    run: fn(&[String]) -> Result<ExitCode, Failures>,
+}
 
-const COMMANDS: &[(&str, CommandRun)] = &[
-    ("bench", |arguments| succeeded(bench_run(arguments))),
-    ("budgets", |arguments| succeeded(change::budgets_run(arguments))),
-    ("ci", ci::ci_run),
-    ("commands", |arguments| succeeded(commands_run(arguments))),
-    ("fuzz", fuzz_smoke::fuzz_run),
-    ("fuzz-smoke", |arguments| succeeded(fuzz_smoke::fuzz_smoke_run(arguments))),
-    ("hash", |arguments| succeeded(hash_run(arguments))),
-    ("lines", |arguments| succeeded(lines::lines_run(arguments))),
-    ("parent", parent::parent_run),
-    ("structure", |arguments| succeeded(structure_run(arguments))),
-    ("trace", |arguments| succeeded(trace::trace_run(arguments))),
+const COMMANDS: &[XtaskCommand] = &[
+    XtaskCommand { name: "bench", run: |arguments| succeeded(bench_run(arguments)) },
+    XtaskCommand { name: "budgets", run: |arguments| succeeded(change::budgets_run(arguments)) },
+    XtaskCommand { name: "ci", run: ci::ci_run },
+    XtaskCommand { name: "commands", run: |arguments| succeeded(commands_run(arguments)) },
+    XtaskCommand { name: "fuzz", run: fuzz_smoke::fuzz_run },
+    XtaskCommand { name: "fuzz-smoke", run: |arguments| succeeded(fuzz_smoke::fuzz_smoke_run(arguments)) },
+    XtaskCommand { name: "hash", run: |arguments| succeeded(hash_run(arguments)) },
+    XtaskCommand { name: "lines", run: |arguments| succeeded(lines::lines_run(arguments)) },
+    XtaskCommand { name: "parent", run: parent::parent_run },
+    XtaskCommand { name: "structure", run: |arguments| succeeded(structure_run(arguments)) },
+    XtaskCommand { name: "trace", run: |arguments| succeeded(trace::trace_run(arguments)) },
 ];
 
 fn succeeded(result: Result<(), Failures>) -> Result<ExitCode, Failures> {
@@ -109,37 +113,40 @@ fn listed_tests_parse(text: &str) -> Result<Vec<ListedTest>, Failures> {
     let table = toml_parse(REQUIREMENTS_PATH, text)?;
     let mut failures = Failures::default();
     let mut tests = Vec::new();
-    for (requirement, entry) in &table {
-        let Some(entries) = entry.get("tests").and_then(toml::Value::as_array) else {
+    for (requirement, row) in &table {
+        let Some(entries) = row.get("tests").and_then(toml::Value::as_array) else {
             failures.push("requirements", requirement, "has no tests array");
             continue;
         };
-        for listed in entries {
-            let id = listed.get("test").and_then(toml::Value::as_str);
-            let phase = listed.get("phase").and_then(toml::Value::as_str);
-            let (Some(id), Some(phase)) = (id, phase) else {
-                failures.push("requirements", requirement, "a test entry lacks its test or phase");
-                continue;
-            };
-            let Some((path, function)) = id.split_once("::") else {
-                failures.push("requirements", id, "is not <path>::<function>");
-                continue;
-            };
-            tests.push(ListedTest {
-                id: id.to_owned(),
-                path: path.to_owned(),
-                function: function.to_owned(),
-                phase: phase.to_owned(),
-            });
+        for entry in entries {
+            match listed_test_parse(requirement, entry) {
+                Ok(test) => tests.push(test),
+                Err(problem) => failures.lines.extend(problem.lines),
+            }
         }
     }
     tests.sort_by(|left, right| left.id.cmp(&right.id));
-    for pair in tests.windows(2).filter(|pair| pair[0].id == pair[1].id && pair[0].phase != pair[1].phase) {
-        failures.push("requirements", &pair[0].id, format!("is tagged {} and {}", pair[0].phase, pair[1].phase));
+    for pair in tests.windows(2) {
+        let [first, second] = pair else { continue };
+        if first.id == second.id && first.phase != second.phase {
+            failures.push("requirements", &first.id, format!("is tagged {} and {}", first.phase, second.phase));
+        }
     }
     failures.into_result()?;
     tests.dedup_by(|left, right| left.id == right.id);
     Ok(tests)
+}
+
+fn listed_test_parse(requirement: &str, entry: &toml::Value) -> Result<ListedTest, Failures> {
+    let id = entry.get("test").and_then(toml::Value::as_str);
+    let phase = entry.get("phase").and_then(toml::Value::as_str);
+    let (Some(id), Some(phase)) = (id, phase) else {
+        return Err(Failures::one("requirements", requirement, "a test entry lacks its test or phase"));
+    };
+    let Some((path, function)) = id.split_once("::") else {
+        return Err(Failures::one("requirements", id, "is not <path>::<function>"));
+    };
+    Ok(ListedTest { id: id.to_owned(), path: path.to_owned(), function: function.to_owned(), phase: phase.to_owned() })
 }
 
 // -------------------------------------------------------------------------------------------------------------- hash
@@ -154,33 +161,38 @@ fn item_tokens_hash(text: &str, file: &syn::File, item: &syn::ItemFn) -> Result<
     Ok(format!("{:032x}", xxhash_rust::xxh3::xxh3_128(tokens.to_string().as_bytes())))
 }
 
-/// The sources of the listed tests, each read and parsed once: the tests are a hundred times the files.
+/// A test file's text and its syntax.
+struct TestSource {
+    text: String,
+    file: syn::File,
+}
+
+/// The sources of the listed tests by path, each read and parsed once: the tests are a hundred times the files.
 #[derive(Default)]
-struct TestSources(BTreeMap<String, (String, syn::File)>);
+struct TestSources {
+    by_path: BTreeMap<String, TestSource>,
+}
 
 impl TestSources {
     fn hash(&mut self, test: &ListedTest) -> Result<String, Failures> {
-        if !self.0.contains_key(&test.path) {
+        if !self.by_path.contains_key(&test.path) {
             let text = file_read(&test.path)?;
             let file = syn::parse_file(&text).map_err(|error| Failures::one("frozen", &test.id, error))?;
-            self.0.insert(test.path.clone(), (text, file));
+            self.by_path.insert(test.path.clone(), TestSource { text, file });
         }
-        let (text, file) = &self.0[&test.path];
-        test_hash(test, text, file)
+        test_hash(test, &self.by_path[&test.path])
     }
 }
 
-fn test_hash(test: &ListedTest, text: &str, file: &syn::File) -> Result<String, Failures> {
-    file.items
-        .iter()
-        .find_map(|item| match item {
-            syn::Item::Fn(function) if function.sig.ident == test.function => Some(function),
-            _ => None,
-        })
-        .ok_or_else(|| Failures::one("frozen", &test.id, "the listed test function does not exist"))
-        .and_then(|function| {
-            item_tokens_hash(text, file, function).map_err(|error| Failures::one("frozen", &test.id, error))
-        })
+fn test_hash(test: &ListedTest, source: &TestSource) -> Result<String, Failures> {
+    let function = source.file.items.iter().find_map(|item| match item {
+        syn::Item::Fn(function) if function.sig.ident == test.function => Some(function),
+        _ => None,
+    });
+    let Some(function) = function else {
+        return Err(Failures::one("frozen", &test.id, "the listed test function does not exist"));
+    };
+    item_tokens_hash(&source.text, &source.file, function).map_err(|error| Failures::one("frozen", &test.id, error))
 }
 
 fn budgets_gate_hash(budgets: &toml::Table, phase: &str, id: &str) -> Option<String> {
@@ -216,21 +228,28 @@ fn frozen_check(now: &FrozenGate, mut hash_of: impl FnMut(&ListedTest) -> Result
             }
         };
         match budgets_gate_hash(&now.budgets, &test.phase, &test.id) {
-            None => failures.push(
-                "frozen",
-                &test.id,
-                format!("has no hash under [gate.{}.tests] in {BUDGETS_PATH}", test.phase),
-            ),
+            None => {
+                let message = format!("has no hash under [gate.{}.tests] in {BUDGETS_PATH}", test.phase);
+                failures.push("frozen", &test.id, message);
+            }
             Some(stored) if stored != current => {
                 failures.push("frozen", &test.id, "changed: a gate test changes only with a dated decision");
             }
             Some(_) => {}
         }
     }
-    let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
-    for (phase, gate) in now.budgets.get("gate").and_then(toml::Value::as_table).into_iter().flatten() {
-        for id in gate.get("tests").and_then(toml::Value::as_table).into_iter().flat_map(toml::Table::keys) {
-            if listed.get(id.as_str()).is_none_or(|test| test.phase != *phase) {
+    unlisted_hashes_push(now, &mut failures);
+    failures
+}
+
+/// Fails each hash that stands under a phase whose tests do not hold its test.
+fn unlisted_hashes_push(now: &FrozenGate, failures: &mut Failures) {
+    let phase_of: BTreeMap<&str, &str> = now.tests.iter().map(|test| (test.id.as_str(), test.phase.as_str())).collect();
+    let Some(gates) = now.budgets.get("gate").and_then(toml::Value::as_table) else { return };
+    for (phase, gate) in gates {
+        let Some(hashes) = gate.get("tests").and_then(toml::Value::as_table) else { continue };
+        for id in hashes.keys() {
+            if phase_of.get(id.as_str()) != Some(&phase.as_str()) {
                 let message = format!(
                     "is hashed under [gate.{phase}.tests], and {REQUIREMENTS_PATH} lists no {phase} test of it"
                 );
@@ -238,7 +257,6 @@ fn frozen_check(now: &FrozenGate, mut hash_of: impl FnMut(&ListedTest) -> Result
             }
         }
     }
-    failures
 }
 
 /// A test of `parent` that `now` drops, retags or rehashes carries a dated decision naming it.
@@ -246,23 +264,30 @@ fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&
     let mut failures = Failures::default();
     let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
     for before in &parent.tests {
-        let change = match listed.get(before.id.as_str()) {
-            None => "dropped".to_owned(),
-            Some(test) if test.phase != before.phase => format!("retagged {} to {}", before.phase, test.phase),
-            Some(test) => {
-                let stored = budgets_gate_hash(&parent.budgets, &before.phase, &before.id);
-                let now_stored = budgets_gate_hash(&now.budgets, &test.phase, &test.id);
-                if stored.is_none() || stored == now_stored {
-                    continue;
-                }
-                "rehashed".to_owned()
-            }
-        };
-        if !decides(&before.function) {
+        let after = listed.get(before.id.as_str()).copied();
+        if let Some(change) = frozen_test_change(parent, now, before, after)
+            && !decides(&before.function)
+        {
             failures.push("frozen", &before.id, format!("{change} without a dated Decisions entry naming it"));
         }
     }
     failures
+}
+
+/// What happened to a frozen test of `parent` that is `after` in `now`; `None` when it stands as it was.
+fn frozen_test_change(
+    parent: &FrozenGate,
+    now: &FrozenGate,
+    before: &ListedTest,
+    after: Option<&ListedTest>,
+) -> Option<String> {
+    let Some(after) = after else { return Some("dropped".to_owned()) };
+    if after.phase != before.phase {
+        return Some(format!("retagged {} to {}", before.phase, after.phase));
+    }
+    let hash_before = budgets_gate_hash(&parent.budgets, &before.phase, &before.id)?;
+    let hash_after = budgets_gate_hash(&now.budgets, &after.phase, &after.id);
+    (hash_after != Some(hash_before)).then(|| "rehashed".to_owned())
 }
 
 fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
@@ -282,12 +307,11 @@ fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
 
 /// A `[table]` or `[[array]]` header line of bare dotted keys, so no line of a multi-line array is one.
 fn table_header_is(line: &str) -> bool {
-    let line = line.split_once(" #").map_or(line, |(header, _)| header).trim();
-    let inner = line.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]"));
-    let inner = inner.or_else(|| line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')));
-    inner.is_some_and(|keys| {
-        !keys.is_empty() && keys.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
-    })
+    let line = line.split_once(" #").map_or(line, |(header, _comment)| header).trim();
+    let array_keys = line.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]"));
+    let table_keys = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']'));
+    let Some(keys) = array_keys.or(table_keys) else { return false };
+    !keys.is_empty() && keys.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
 }
 
 /// The index past the last line of the section whose header is at `header_index`.
@@ -304,23 +328,28 @@ fn section_value_set(text: &str, header: &str, key: &str, value: &str) -> Option
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
     let header_index = lines.iter().position(|line| line.trim() == header)?;
     let section_end = section_end(&lines, header_index);
-    let existing = lines[header_index + 1..section_end]
-        .iter_mut()
-        .find_map(|line| (line.split_once('=')?.0.trim() == key).then_some(line));
-    if let Some(line) = existing {
-        let after = line.find('=').map_or(line.len(), |index| index + 1);
-        let start = after + line[after..].len() - line[after..].trim_start().len();
-        let end = match line[start..].strip_prefix('"') {
-            Some(quoted) => quoted.find('"').map(|index| start + index + 2),
-            None => line[start..]
-                .find(|character: char| character.is_whitespace() || character == '#')
-                .map(|index| start + index),
-        };
-        line.replace_range(start..end.unwrap_or(line.len()), value);
-    } else {
-        lines.insert(header_index + 1, format!("{key} = {value}"));
+    let holds_key = |line: &String| line.split_once('=').is_some_and(|(name, _)| name.trim() == key);
+    match lines[header_index + 1..section_end].iter_mut().find(|line| holds_key(line)) {
+        Some(line) => {
+            let range = value_range(line);
+            line.replace_range(range, value);
+        }
+        None => lines.insert(header_index + 1, format!("{key} = {value}")),
     }
     Some(lines.join("\n"))
+}
+
+/// Where the value of a `<key> = <value>` line stands: to its closing quote, or, without quotes, to the first space or
+/// comment.
+fn value_range(line: &str) -> Range<usize> {
+    let after_equals = line.find('=').map_or(line.len(), |index| index + 1);
+    let value = line[after_equals..].trim_start();
+    let start = line.len() - value.len();
+    let length = match value.strip_prefix('"') {
+        Some(quoted) => quoted.find('"').map(|closing| closing + 2),
+        None => value.find(|character: char| character.is_whitespace() || character == '#'),
+    };
+    start..start + length.unwrap_or(value.len())
 }
 
 /// Sets `"<id>" = "<hash>"` under `[gate.<phase>.tests]`, a new section at the end when there is none.
@@ -347,28 +376,28 @@ fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
 /// `benches/budgets.toml` and those across the change, `hash --write` stores them there.
 fn hash_run(arguments: &[String]) -> Result<(), Failures> {
     let tests = requirements_listed_tests()?;
-    match arguments.first().map(String::as_str) {
-        None => {
-            let mut sources = TestSources::default();
-            for test in &tests {
-                let hash = sources.hash(test)?;
-                let id = &test.id;
-                let mut stdout = std::io::stdout().lock();
-                std::io::Write::write_all(&mut stdout, format!("\"{id}\" = \"{hash}\"\n").as_bytes())
-                    .map_err(|error| Failures::one("hash", "stdout", error))?;
-            }
-            Ok(())
-        }
-        Some("--check") => {
-            let (change, rest) = Change::take("hash", &arguments[1..], Path::new("."))?;
+    let Some((flag, rest)) = arguments.split_first() else { return hashes_print(&tests) };
+    match flag.as_str() {
+        "--check" => {
+            let (change, rest) = Change::take("hash", rest, Path::new("."))?;
             match rest.first() {
                 None => hash_check(tests, &change),
                 Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
             }
         }
-        Some("--write") => hash_write(&tests),
-        Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
+        "--write" => hash_write(&tests),
+        other => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),
     }
+}
+
+fn hashes_print(tests: &[ListedTest]) -> Result<(), Failures> {
+    let mut sources = TestSources::default();
+    for test in tests {
+        let line = format!("\"{}\" = \"{}\"\n", test.id, sources.hash(test)?);
+        std::io::Write::write_all(&mut std::io::stdout().lock(), line.as_bytes())
+            .map_err(|error| Failures::one("hash", "stdout", error))?;
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------------------------------------- bench
@@ -421,22 +450,18 @@ fn target_directory() -> PathBuf {
 
 /// Runs cargo to its end and returns its stdout, or a one-line reason naming the command and its first error.
 fn cargo_run(arguments: &[&str]) -> Result<String, String> {
-    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
-    let output = command
-        .args(arguments)
-        .output()
-        .map_err(|error| format!("cargo {} does not start: {error}", arguments.join(" ")))?;
+    let command = format!("cargo {}", arguments.join(" "));
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output =
+        Command::new(cargo).args(arguments).output().map_err(|error| format!("{command} does not start: {error}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let mut lines = stderr.lines().map(str::trim).filter(|line| !line.is_empty());
-    let reason = lines
-        .clone()
-        .find(|line| line.contains("panicked at") || line.starts_with("error"))
-        .or_else(|| lines.next_back())
-        .unwrap_or("no output");
-    Err(format!("cargo {} failed: {reason}", arguments.join(" ")))
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let error = lines.iter().find(|line| line.contains("panicked at") || line.starts_with("error"));
+    let reason = error.or(lines.last()).copied().unwrap_or("no output");
+    Err(format!("{command} failed: {reason}"))
 }
 
 /// Builds `gungraun-runner` at the version `Cargo.lock` pins into the target directory and returns its absolute path.
@@ -484,21 +509,22 @@ fn benches_build(budgets: &toml::Table) {
     let _ = cargo_run(&["bench", "--locked", "--no-run"].into_iter().chain(selected).collect::<Vec<_>>());
 }
 
-/// Runs every input of `benches/<file>.rs` natively once to warm up and a few times timed, through `-wall`.
-fn wall_runs(file: &str) -> Result<Vec<(String, WallRun)>, String> {
-    let path = format!("benches/{file}.rs");
+/// Runs every input of `benches/<file>.rs` natively once to warm up and a few times timed, through `-wall`: what it
+/// printed for each input, by name.
+fn wall_runs(file: &str) -> Result<BTreeMap<String, WallRun>, String> {
     let stdout = cargo_run(&["bench", "--locked", "--bench", file, "--", "-wall"])?;
-    let mut runs = Vec::new();
+    let mut runs = BTreeMap::new();
     for line in stdout.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
-        match words.as_slice() {
-            ["wall", name, nanoseconds] => match nanoseconds.parse() {
-                Ok(nanoseconds) => runs.push(((*name).to_owned(), WallRun::Timed(nanoseconds))),
-                Err(_) => return Err(format!("{path} prints {line:?}")),
-            },
-            ["open", name, phase] => runs.push(((*name).to_owned(), WallRun::NotSupported((*phase).to_owned()))),
-            _ => {}
-        }
+        let (input, run) = match words.as_slice() {
+            ["wall", input, nanoseconds] => {
+                let nanoseconds = nanoseconds.parse().map_err(|_| format!("benches/{file}.rs prints {line:?}"))?;
+                (input, WallRun::Timed(nanoseconds))
+            }
+            ["open", input, phase] => (input, WallRun::NotSupported((*phase).to_owned())),
+            _ => continue,
+        };
+        runs.entry((*input).to_owned()).or_insert(run);
     }
     Ok(runs)
 }
@@ -550,17 +576,21 @@ fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> O
         failures.push("bench", row, "counted 0 instructions");
         return None;
     }
-    let (count_wide, budget_wide) = (u128::from(count), u128::from(budget));
     if budget == 0 {
-        Some(count)
-    } else if count_wide * 100 > budget_wide * (100 + BUDGET_MARGIN_PERCENT) {
-        failures.push("bench", row, format!("{count} over {budget}"));
-        None
-    } else if count_wide * 100 < budget_wide * (100 - BUDGET_MARGIN_PERCENT) {
-        u64::try_from(count_wide * (100 + BUDGET_MARGIN_PERCENT) / 100).ok()
-    } else {
-        None
+        return Some(count);
     }
+    // In hundredths, wide enough that no count overflows.
+    let count_scaled = u128::from(count) * 100;
+    let highest_scaled = u128::from(budget) * (100 + BUDGET_MARGIN_PERCENT);
+    let lowest_scaled = u128::from(budget) * (100 - BUDGET_MARGIN_PERCENT);
+    if count_scaled > highest_scaled {
+        failures.push("bench", row, format!("{count} over {budget}"));
+        return None;
+    }
+    if count_scaled >= lowest_scaled {
+        return None;
+    }
+    u64::try_from(u128::from(count) * (100 + BUDGET_MARGIN_PERCENT) / 100).ok()
 }
 
 /// The row key of the wall-time clause: the parse of one corpus at one thread over the same at 8, COMPILER_SPEC,
@@ -569,16 +599,20 @@ const SPEEDUP_KEY: &str = "speedup_8";
 
 /// The ratio of a row's input, from the line `speedup <input> <ns at 1> <ns at 8>` `benches/<file>.rs -speedup` prints.
 fn speedup_parse(stdout: &str, bench: &RowBench) -> Result<f64, String> {
-    let line = stdout.lines().map(|line| line.split_whitespace().collect::<Vec<&str>>()).find_map(|words| match words
-        .as_slice()
-    {
-        ["speedup", input, one, eight] if *input == bench.input => Some((one.parse::<u64>(), eight.parse::<u64>())),
-        _ => None,
+    let ratio = stdout.lines().find_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["speedup", input, one, eight] if *input == bench.input => Some(speedup_ratio(one, eight)),
+            _ => None,
+        }
     });
-    match line {
-        Some((Ok(one), Ok(eight))) if one > 0 && eight > 0 => Ok(one as f64 / eight as f64),
-        _ => Err(format!("{} -speedup times no {}", bench.wall_path(), bench.input)),
-    }
+    ratio.flatten().ok_or_else(|| format!("{} -speedup times no {}", bench.wall_path(), bench.input))
+}
+
+/// The nanoseconds at one thread over those at eight, `None` when either is no positive number.
+fn speedup_ratio(one: &str, eight: &str) -> Option<f64> {
+    let nanoseconds = |text: &str| text.parse::<u64>().ok().filter(|nanoseconds| *nanoseconds > 0);
+    Some(nanoseconds(one)? as f64 / nanoseconds(eight)? as f64)
 }
 
 /// The floor a measured ratio leaves: `None` when it stands, `Some` for the first run's ratio less the margin, and for
@@ -640,105 +674,166 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let current_index = phase_index(&phase_current()?);
     let runner = runner_build()?;
     benches_build(&budgets);
-    let mut walls: BTreeMap<String, Result<Vec<(String, WallRun)>, String>> = BTreeMap::new();
-    let mut failures = Failures::default();
-    let mut report = String::new();
-    let mut budgets_next: Vec<BudgetWrite> = Vec::new();
-    let platform = Platform::real();
-    let mut timed = Vec::new();
-    for table in BENCH_TABLES {
-        for (row, entry) in budgets.get(*table).and_then(toml::Value::as_table).into_iter().flatten() {
-            let Some(bench) = entry.get("bench").and_then(toml::Value::as_str).and_then(RowBench::parse) else {
-                failures.push("bench", row, "names no <file>::<input> bench");
-                continue;
-            };
-            let runs = walls.entry(bench.file.clone()).or_insert_with(|| wall_runs(&bench.file));
-            let runs = match runs {
-                Ok(runs) => runs,
-                Err(reason) => {
-                    failures.push("bench", bench.wall_path(), format!("{row}: {reason}"));
-                    continue;
-                }
-            };
-            let wall = match runs.iter().find(|(name, _)| *name == bench.input).map(|(_, wall)| wall) {
-                None => {
-                    failures.push(
-                        "bench",
-                        row,
-                        format!("its input {} is not timed by {}", bench.input, bench.wall_path()),
-                    );
-                    continue;
-                }
-                Some(WallRun::NotSupported(phase)) => {
-                    match (phase_index(phase), current_index) {
-                        (Some(phase_index), Some(current_index)) if phase_index >= current_index => {
-                            report.push_str(&format!("ci: open bench {row} not supported yet: {phase}\n"));
-                        }
-                        _ => {
-                            failures.push("bench", row, format!("not supported yet: {phase}, a phase that has passed"))
-                        }
-                    }
-                    continue;
-                }
-                Some(WallRun::Timed(wall)) => *wall,
-            };
-            timed.push((table, row, entry, bench, wall));
+
+    let mut run = BenchRun {
+        check: options.check,
+        budgets_are_the_projects: options.budgets_path.is_none(),
+        current_index,
+        platform: Platform::real(),
+        report: String::new(),
+        budgets_next: Vec::new(),
+        failures: Failures::default(),
+    };
+    let rows = run.rows_time(&budgets);
+    let counts = run.rows_count(&rows, &runner);
+    for row in &rows {
+        if let Some(counted) = counts.by_id.get(&bench_id(&row.bench)) {
+            run.row_judge(row, counted);
         }
     }
-    let benches: Vec<&RowBench> = timed.iter().map(|(_, _, _, bench, _)| bench).collect();
-    let counts = counts_measure(&benches, &runner).unwrap_or_else(|reason| {
-        failures.push("bench", "gungraun", reason);
-        Counts::default()
-    });
-    report.push_str(&format!(
-        "ci: bench {} of {} counts reused, their benches unchanged\n",
-        counts.reused,
-        counts.by_id.len()
-    ));
-    for (table, row, entry, bench, wall) in &timed {
-        let count = match counts.by_id.get(&bench_id(bench)) {
-            Some(Ok(count)) => *count,
-            None => continue,
-            Some(Err(reason)) => {
-                failures.push("bench", bench.gate_path(), format!("{row}: {reason}"));
-                continue;
-            }
-        };
-        report.push_str(&format!("bench {row} instructions {count} wall_ns {wall}\n"));
-        if !options.check {
-            continue;
-        }
-        if let Some(speedup) = entry.get(SPEEDUP_KEY) {
-            let clause = format!("bench {row} {SPEEDUP_KEY}");
-            let runs = if options.budgets_path.is_some() {
-                report.push_str(&format!("ci: skip {clause} against --budgets\n"));
-                false
-            } else {
-                wall_time_clause_runs(&clause, &platform)
-            };
-            let measure = || {
-                let arguments = ["bench", "--locked", "--bench", &bench.file, "--", "-speedup"];
-                cargo_run(&arguments).and_then(|stdout| speedup_parse(&stdout, bench))
-            };
-            if let Some(next) = speedup_check(row, speedup, runs, measure, &mut report, &mut failures) {
-                budgets_next.push(BudgetWrite { table, row, key: SPEEDUP_KEY, value: format!("{next:.2}") });
-            }
-        }
-        let Some(budget) = row_budget(row, entry, &mut failures) else { continue };
-        if let Some(next) = budget_next(row, count, budget, &mut failures)
-            && options.budgets_path.is_none()
-        {
-            report.push_str(&format!("ci: bench {row} budget {budget} set to {next}\n"));
-            budgets_next.push(BudgetWrite { table, row, key: "instructions", value: next.to_string() });
-        }
-    }
-    std::io::Write::write_all(&mut std::io::stdout().lock(), report.as_bytes())
+
+    std::io::Write::write_all(&mut std::io::stdout().lock(), run.report.as_bytes())
         .map_err(|error| Failures::one("bench", "stdout", error))?;
-    if !budgets_next.is_empty() {
-        let text = budgets_next.iter().fold(budgets_text, |text, write| budgets_text_set(&text, write));
+    if !run.budgets_next.is_empty() {
+        let text = run.budgets_next.iter().fold(budgets_text, |text, write| budgets_text_set(&text, write));
         fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("bench", BUDGETS_PATH, error))?;
     }
-    failures.into_result()
+    run.failures.into_result()
+}
+
+/// A row of `benches/budgets.toml` whose input ran natively.
+struct TimedRow<'a> {
+    table: &'a str,
+    name: &'a str,
+    entry: &'a toml::Value,
+    bench: RowBench,
+    wall_nanoseconds: u64,
+}
+
+/// A run of `cargo xtask bench`: how it judges, and what it has found.
+struct BenchRun<'a> {
+    check: bool,
+    /// Whether the budgets are `benches/budgets.toml` itself, which `--check` writes back, and not `--budgets`'.
+    budgets_are_the_projects: bool,
+    current_index: Option<usize>,
+    platform: Platform,
+    report: String,
+    budgets_next: Vec<BudgetWrite<'a>>,
+    failures: Failures,
+}
+
+impl<'a> BenchRun<'a> {
+    /// Times every row, each bench file run once, and gives those that ran.
+    fn rows_time(&mut self, budgets: &'a toml::Table) -> Vec<TimedRow<'a>> {
+        let mut runs_by_file = BTreeMap::new();
+        let mut timed = Vec::new();
+        for table in BENCH_TABLES {
+            for (name, entry) in budgets.get(*table).and_then(toml::Value::as_table).into_iter().flatten() {
+                let Some(bench) = entry.get("bench").and_then(toml::Value::as_str).and_then(RowBench::parse) else {
+                    self.failures.push("bench", name, "names no <file>::<input> bench");
+                    continue;
+                };
+                let runs = runs_by_file.entry(bench.file.clone()).or_insert_with(|| wall_runs(&bench.file));
+                if let Some(wall_nanoseconds) = self.row_wall(name, &bench, runs) {
+                    timed.push(TimedRow { table, name, entry, bench, wall_nanoseconds });
+                }
+            }
+        }
+        timed
+    }
+
+    /// The row's nanoseconds among what its bench file printed; `None` for an input that did not run, which is open or
+    /// a failure.
+    fn row_wall(
+        &mut self,
+        row: &str,
+        bench: &RowBench,
+        runs: &Result<BTreeMap<String, WallRun>, String>,
+    ) -> Option<u64> {
+        let runs = match runs {
+            Ok(runs) => runs,
+            Err(reason) => {
+                self.failures.push("bench", bench.wall_path(), format!("{row}: {reason}"));
+                return None;
+            }
+        };
+        match runs.get(&bench.input) {
+            Some(WallRun::Timed(nanoseconds)) => return Some(*nanoseconds),
+            Some(WallRun::NotSupported(phase)) => self.row_not_supported(row, phase),
+            None => {
+                let message = format!("its input {} is not timed by {}", bench.input, bench.wall_path());
+                self.failures.push("bench", row, message);
+            }
+        }
+        None
+    }
+
+    fn row_not_supported(&mut self, row: &str, phase: &str) {
+        let is_open =
+            phase_index(phase).is_some_and(|index| self.current_index.is_some_and(|current| index >= current));
+        if is_open {
+            self.report.push_str(&format!("ci: open bench {row} not supported yet: {phase}\n"));
+        } else {
+            self.failures.push("bench", row, format!("not supported yet: {phase}, a phase that has passed"));
+        }
+    }
+
+    fn rows_count(&mut self, rows: &[TimedRow], runner: &Path) -> Counts {
+        let benches: Vec<&RowBench> = rows.iter().map(|row| &row.bench).collect();
+        let counts = counts_measure(&benches, runner).unwrap_or_else(|reason| {
+            self.failures.push("bench", "gungraun", reason);
+            Counts::default()
+        });
+        self.report.push_str(&format!(
+            "ci: bench {} of {} counts reused, their benches unchanged\n",
+            counts.reused,
+            counts.by_id.len()
+        ));
+        counts
+    }
+
+    /// Reports the row's count and, under `--check`, holds it and its speedup to their budgets.
+    fn row_judge(&mut self, row: &TimedRow<'a>, counted: &Result<u64, String>) {
+        let TimedRow { table, name, entry, .. } = *row;
+        let count = match counted {
+            Ok(count) => *count,
+            Err(reason) => {
+                return self.failures.push("bench", row.bench.gate_path(), format!("{name}: {reason}"));
+            }
+        };
+        self.report.push_str(&format!("bench {name} instructions {count} wall_ns {}\n", row.wall_nanoseconds));
+        if !self.check {
+            return;
+        }
+        if let Some(speedup) = entry.get(SPEEDUP_KEY) {
+            self.row_speedup_judge(row, speedup);
+        }
+        let Some(budget) = row_budget(name, entry, &mut self.failures) else { return };
+        let Some(next) = budget_next(name, count, budget, &mut self.failures) else { return };
+        if self.budgets_are_the_projects {
+            self.report.push_str(&format!("ci: bench {name} budget {budget} set to {next}\n"));
+            self.budgets_next.push(BudgetWrite { table, row: name, key: "instructions", value: next.to_string() });
+        }
+    }
+
+    fn row_speedup_judge(&mut self, row: &TimedRow<'a>, budget: &toml::Value) {
+        let TimedRow { table, name, .. } = *row;
+        let clause = format!("bench {name} {SPEEDUP_KEY}");
+        let runs = if self.budgets_are_the_projects {
+            wall_time_clause_runs(&clause, &self.platform)
+        } else {
+            self.report.push_str(&format!("ci: skip {clause} against --budgets\n"));
+            false
+        };
+        let measure = || {
+            let stdout = cargo_run(&["bench", "--locked", "--bench", &row.bench.file, "--", "-speedup"])?;
+            speedup_parse(&stdout, &row.bench)
+        };
+        let next = speedup_check(name, budget, runs, measure, &mut self.report, &mut self.failures);
+        if let Some(next) = next {
+            self.budgets_next.push(BudgetWrite { table, row: name, key: SPEEDUP_KEY, value: format!("{next:.2}") });
+        }
+    }
 }
 
 // --------------------------------------------------------------------------------------------------------- structure
@@ -776,9 +871,15 @@ fn files_collect(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), Failu
     Ok(())
 }
 
-/// The crates whose tests live in another crate's directory, since only that crate calls them, PROJECT_SPEC, File
-/// system structure.
-const TEST_DIRECTORY_OWNERS: &[(&str, &str)] = &[("nya_native", "backend")];
+/// A crate whose tests live in another crate's directory, since only that crate calls it, PROJECT_SPEC, File system
+/// structure.
+struct TestDirectoryOwner {
+    crate_name: &'static str,
+    owner: &'static str,
+}
+
+const TEST_DIRECTORY_OWNERS: &[TestDirectoryOwner] =
+    &[TestDirectoryOwner { crate_name: "nya_native", owner: "backend" }];
 
 /// The test file a source of `crates/<crate>/src/` needs, `tests/<crate>/<part>.rs`; none for a crate root or a file
 /// under `bin/`.
@@ -787,8 +888,8 @@ fn test_mirror(path: &str) -> Option<String> {
     if matches!(part, "lib.rs" | "main.rs") || part.starts_with("bin/") {
         return None;
     }
-    let directory =
-        TEST_DIRECTORY_OWNERS.iter().find(|(owned, _)| *owned == crate_name).map_or(crate_name, |(_, owner)| owner);
+    let moved = TEST_DIRECTORY_OWNERS.iter().find(|moved| moved.crate_name == crate_name);
+    let directory = moved.map_or(crate_name, |moved| moved.owner);
     Some(format!("tests/{directory}/{part}"))
 }
 
@@ -908,19 +1009,24 @@ fn llvm_dependencies(table: &toml::Table) -> impl Iterator<Item = &str> {
 
 fn dependency_table_check(path: &str, table: &toml::Table, failures: &mut Failures) {
     for (name, dependency) in table {
-        let exact = match dependency {
-            toml::Value::String(version) => version_is_exact(version),
-            toml::Value::Table(fields) => match fields.get("version").and_then(toml::Value::as_str) {
-                Some(version) => version_is_exact(version),
-                None => {
-                    fields.get("workspace").and_then(toml::Value::as_bool) == Some(true) || fields.contains_key("path")
-                }
-            },
-            _ => false,
-        };
-        if !exact {
+        if !dependency_is_pinned(dependency) {
             failures.push("structure", path, format!("pins {name} without an exact =<major>.<minor>.<patch> version"));
         }
+    }
+}
+
+/// Whether a dependency names an exact version, or leaves it to the workspace or to a path.
+fn dependency_is_pinned(dependency: &toml::Value) -> bool {
+    match dependency {
+        toml::Value::String(version) => version_is_exact(version),
+        toml::Value::Table(fields) => match fields.get("version").and_then(toml::Value::as_str) {
+            Some(version) => version_is_exact(version),
+            None => {
+                let is_inherited = fields.get("workspace").and_then(toml::Value::as_bool) == Some(true);
+                is_inherited || fields.contains_key("path")
+            }
+        },
+        _ => false,
     }
 }
 
@@ -934,16 +1040,24 @@ fn manifest_check(path: &str, failures: &mut Failures) {
 
 fn manifest_dependencies_check(path: &str, manifest: &toml::Table, failures: &mut Failures) {
     let workspace = manifest.get("workspace").and_then(toml::Value::as_table);
-    let targets = manifest.get("target").and_then(toml::Value::as_table).into_iter().flat_map(toml::Table::values);
-    let owners = [Some(manifest), workspace].into_iter().flatten().chain(targets.filter_map(toml::Value::as_table));
+    // The tables that may hold dependencies: the manifest's own, the workspace's and each platform's.
+    let mut owners = vec![manifest];
+    owners.extend(workspace);
+    if let Some(platforms) = manifest.get("target").and_then(toml::Value::as_table) {
+        owners.extend(platforms.values().filter_map(toml::Value::as_table));
+    }
     for owner in owners {
-        let pins = workspace.is_some_and(|workspace| std::ptr::eq(owner, workspace));
-        for table in DEPENDENCY_TABLES.iter().filter_map(|key| owner.get(*key).and_then(toml::Value::as_table)) {
-            dependency_table_check(path, table, failures);
-            if !path.starts_with(LLVM_CRATE_DIRECTORY) {
+        let is_workspace = workspace.is_some_and(|workspace| std::ptr::eq(owner, workspace));
+        for key in DEPENDENCY_TABLES {
+            let Some(dependencies) = owner.get(*key).and_then(toml::Value::as_table) else { continue };
+            dependency_table_check(path, dependencies, failures);
+            if path.starts_with(LLVM_CRATE_DIRECTORY) {
+                continue;
+            }
+            for name in llvm_dependencies(dependencies) {
                 // The workspace's table only pins a version, but a name it gives an LLVM crate would hide that crate
                 // from the check of each `workspace = true` entry and source.
-                for name in llvm_dependencies(table).filter(|name| !pins || !llvm_crate(name)) {
+                if !is_workspace || !llvm_crate(name) {
                     failures.push("structure", path, format!("depends on {name}, an LLVM crate of crates/nya_native"));
                 }
             }
@@ -981,12 +1095,14 @@ fn commands_run(arguments: &[String]) -> Result<(), Failures> {
     if let Some(argument) = arguments.first() {
         return Err(Failures::one("xtask", "commands", format!("unknown argument {argument}")));
     }
-    COMMANDS.iter().for_each(|(name, _)| trace::line_print(name));
+    for command in COMMANDS {
+        trace::line_print(command.name);
+    }
     Ok(())
 }
 
 fn usage() -> String {
-    let names: Vec<&str> = COMMANDS.iter().map(|(name, _)| *name).collect();
+    let names: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
     format!("usage: cargo xtask {}", names.join("|"))
 }
 
@@ -995,10 +1111,10 @@ fn main() -> ExitCode {
     let Some((name, rest)) = arguments.split_first() else {
         return failures_report(Failures::one("xtask", "arguments", usage()));
     };
-    let Some((_, run)) = COMMANDS.iter().find(|(command, _)| command == name) else {
+    let Some(command) = COMMANDS.iter().find(|command| command.name == name) else {
         return failures_report(Failures::one("xtask", name, format!("is no command, {}", usage())));
     };
-    run(rest).unwrap_or_else(failures_report)
+    (command.run)(rest).unwrap_or_else(failures_report)
 }
 
 fn failures_report(failures: Failures) -> ExitCode {
