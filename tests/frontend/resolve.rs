@@ -1104,6 +1104,57 @@ fn r279_tuples_convert_part_by_part() {
     assert_project_one_error(&files, MAIN, "let narrowed", why);
 }
 
+const R279_ANONYMOUS_STRUCTS: &str = r#"scope main;
+
+const Size := struct {
+    width: u32;
+    height: u8;
+};
+
+const Extent := struct {
+    width: u64;
+    height: u16;
+};
+
+const use_structs := fn(size: struct { width: u32; height: u8; }, named: Size) {
+    let wide: struct { width: u64; height: u16; } = size;
+    let one_wider: struct { width: u32; height: u16; } = size;
+    let defaulted: struct { width: u32 = 7; height: u8; } = size;
+    let narrowed: struct { width: u16; height: u8; } = size;
+    let turned: struct { height: u8; width: u32; } = size;
+    let renamed: struct { width: u32; depth: u8; } = size;
+    let shorter: struct { width: u32; } = size;
+    let nominal: Size = size;
+    let nominal_wide: Extent = size;
+    let nameless: struct { width: u32; height: u8; } = named;
+    let nameless_wide: struct { width: u64; height: u16; } = named;
+};
+"#;
+
+#[test]
+fn r279_anonymous_structs_convert_field_by_field_and_never_to_or_from_a_nominal_one() {
+    let files = [(MAIN, R279_ANONYMOUS_STRUCTS)];
+    let (code, located, _) = project_located(&files);
+    let expected = [
+        "let narrowed",
+        "let turned",
+        "let renamed",
+        "let shorter",
+        "let nominal:",
+        "let nominal_wide",
+        "let nameless:",
+        "let nameless_wide",
+    ]
+    .map(|needle| error_line(&files, MAIN, needle))
+    .to_vec();
+    assert_eq!(
+        (code, primaries(&located)),
+        (1, expected),
+        "each field widens on its own with the same names in the same order; a narrowed field, another order, name or \
+         count, and a const-bound struct on either side never convert"
+    );
+}
+
 const R031_WIDENS: &str = r#"scope main;
 
 const use_widening := fn(tiny: u8, small: u16, count: u32, signed: s64) {

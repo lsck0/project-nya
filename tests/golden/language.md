@@ -14660,6 +14660,124 @@ diagnostics:
 - error main.nl:8:12
 ```
 
+### A default is part of an anonymous struct's identity
+
+The parameter writes the struct with the same default, so a pointer to the returned value passes.
+
+<!-- case: s04_r213_anonymous_struct_same_default | requires: R-213, R-117, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const cell_size := fn() -> struct { width: u32 = 1; } {
+    return .{};
+};
+
+const width_of := fn(size: *struct { width: u32 = 1; }) -> u32 {
+    return size.width;
+};
+
+const main := fn() {
+    let size := cell_size();
+    assert width_of(&size) == 1;
+    io.print_line("ok");
+};
+```
+```expected
+exit: 0
+stdout:
+| ok
+stderr:
+diagnostics:
+```
+
+### Another default is another anonymous struct
+
+The same field with another default is another type, so a pointer to one is no pointer to the other.
+
+<!-- case: s04_r213_anonymous_struct_default_differs_error | requires: R-213, R-279 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const cell_size := fn() -> struct { width: u32 = 1; } {
+    return .{};
+};
+
+const main := fn() {
+    let size := cell_size();
+    let held: *struct { width: u32 = 2; } = &size;
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:9:45
+```
+
+### Two anonymous structs convert field by field
+
+The names and their order are equal and each field widens, as the parts of a tuple do.
+
+<!-- case: s04_r279_anonymous_struct_converts_field_by_field | requires: R-279, R-213, R-031, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const cell_size := fn() -> struct { width: u32; height: u8; } {
+    return .{ width = 3, height = 4 };
+};
+
+const area := fn(size: struct { width: u64; height: u16; }) -> u64 {
+    return size.width * size.height;
+};
+
+const main := fn() {
+    let wide: struct { width: u64; height: u8; } = cell_size();
+    assert wide.width == 3;
+    assert area(cell_size()) == 12;
+    io.print_line("ok");
+};
+```
+```expected
+exit: 0
+stdout:
+| ok
+stderr:
+diagnostics:
+```
+
+### A const-bound struct never converts into an anonymous one
+
+A nominal type is never lost silently, whatever its fields are.
+
+<!-- case: s04_r279_nominal_struct_into_anonymous_error | requires: R-279, R-213 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Size := struct {
+    width: u32;
+};
+
+const cell_size := fn() -> Size {
+    return .{ width = 3 };
+};
+
+const main := fn() {
+    let plain: struct { width: u32; } = cell_size();
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:12:41
+```
+
 ### A literal bound to a generic parameter stays structural
 
 The struct `.{ x = 1, y = 2 }` makes as the argument of `$T` is structural, so the call's result never converts to `Point`.

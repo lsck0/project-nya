@@ -1025,6 +1025,7 @@ tests = [
 tests = [
     { test = "tests/frontend/check.rs::r213_tuple_is_a_structural_product_built_read_and_destructured", phase = "P6" },
     { test = "tests/frontend/check.rs::r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_structural", phase = "P6" },
+    { test = "tests/frontend/check.rs::r213_what_else_a_field_carries_is_part_of_an_anonymous_structs_identity", phase = "P6" },
     { test = "tests/frontend/check.rs::r213_anonymous_union_is_structural_and_holds_a_trace_handle", phase = "P6" },
     { test = "tests/frontend/check.rs::r213_struct_literal_given_to_a_type_parameter_is_structural", phase = "P6" },
     { test = "tests/frontend/check.rs::r213_trace_handle_is_empty_until_recorded_and_no_part_of_the_value", phase = "P6" },
@@ -1542,6 +1543,7 @@ tests = [
     { test = "tests/frontend/resolve.rs::r279_conversion_applies_only_where_its_requires_holds", phase = "P5" },
     { test = "tests/frontend/resolve.rs::r279_widen_over_types_converts_and_types_subtype_decides_implicit_conversions", phase = "P2" },
     { test = "tests/frontend/resolve.rs::r279_tuples_convert_part_by_part", phase = "P6" },
+    { test = "tests/frontend/resolve.rs::r279_anonymous_structs_convert_field_by_field_and_never_to_or_from_a_nominal_one", phase = "P6" },
 ]
 
 [R-280]

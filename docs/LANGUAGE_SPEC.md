@@ -460,7 +460,7 @@ const STACK_EMPTY: Stack(u32, 8) = .{};
 - [ ] **R-025** Every function has a stable symbol, identical across builds, so a reloaded image resolves the same
       names: `<scope path>.<name>(<parameter types>) -> <return type>`, with `/` turned into `.`, the parameter types
       separated by `, `, `-> void` written out for a function returning nothing, and each type written as its own
-      stable symbol, an anonymous struct, R-213, by its fields' names and types in order and never by its place (glyphs
+      stable symbol, an anonymous struct, R-213, by its key of R-311 and never by its place (glyphs
       prototype: `src/check.rs#symbol_name`, without the signature). Every function
       carries its signature, overloaded or not, R-186, so adding an overload renames nothing, and a changed signature
       is a changed symbol to hot reload, R-016. `meta.declaration(name)` returns every overload of the name, R-175. A
@@ -859,27 +859,32 @@ let (width, height) := wheel.bounds();
       makes a type nominal: a type written in place has no name and is structural. `struct { ... }` written in place, as
       the type of a field, a payload, a parameter, a result or a local, is an anonymous struct, built and destructured
       like any struct, and two are one type when their field names, their order and their types are equal; order counts
-      because it fixes the layout, R-330. So two functions returning `struct { width: u32; height: u32; }` return one
-      type, a member writing it meets a shape's requirement that writes it, R-223, and the struct a `.{ ... }` literal
-      makes as the argument of a `$T` parameter, R-102, is the same kind of type. An anonymous struct never converts
-      implicitly into a nominal one, and a struct bound by a `const` stays nominal. A `struct { ... }` a function body
-      builds as a value of type `type` is not written in place and keeps the key of R-071. An anonymous `union { ... }`
-      is structural wherever it stands, R-253, its tag numbered in sorted name order; the trace handle of R-242,
-      `std/error`'s `error.Trace`, is part of every anonymous union's layout, as error or not, read and written only
-      through `meta.trace(value: *U) -> error.Trace` and `meta.trace_set(value: *mut U, trace: error.Trace)`, R-247.
-      Each takes a union and requires `meta.is_structural(U)`, a compile time entry, R-082, so a call over a
-      `const`-bound union, or over a type that is no union, is a compile error at the call. A union value a literal or a
-      wrap builds holds `error.Trace`'s default, the empty trace, until a `!` or a widening wrap records a site. The
-      handle is in the layout but no part of the union's value: `meta.variants`, `meta.type_info`'s fields, the induced
-      shapes of R-237, the canonical encoding of R-289 and the digest of R-264 leave it out, so two `.full` errors are
-      equal whatever their traces, and `meta.is_structural(U) -> b8` tells an anonymous type, a union, a struct or a
-      tuple, from a `const`-bound one, so `Propagating`'s induced `propagated` records only where a handle is. A union
-      bound by a `const`, `const Shape := union { ... };`, is nominal, R-037: its tags number in declaration order and
-      its attachments travel with it, R-222. As the error of a `Result` it lies in R-253's lattice by its variants as an
-      anonymous one does, so `arena.OutOfMemory` converts into `union { full; out_of_memory; }` and into `error.Error`
-      at a wrap site, re-tagged by variant name, R-279, and `Propagating` is induced over it, R-036. Such a union
-      carries no trace handle: its induced `propagated` does nothing, and its trace starts at the first wrap site that
-      converts it into an anonymous union or `error.Error`, which records that site, R-242.
+      because it fixes the layout, R-330. Everything else a field carries is part of the type's identity too, its
+      default, R-117, its marks, such as `@align`, R-232, its tags, R-175, and its `///` lines, so reflection over one
+      type gives one answer: `struct { width: u32 = 1; }` and `struct { width: u32; }` are two types, and structs whose
+      fields carry none of it compare by names, order and types alone. So two functions returning `struct { width: u32;
+      height: u32; }` return one type, a member writing it meets a shape's requirement that writes it, R-223, and the
+      struct a `.{ ... }` literal makes as the argument of a `$T` parameter, R-102, is the same kind of type. One
+      anonymous struct converts into another field by field, R-279. An anonymous struct never converts implicitly into a
+      nominal one, nor a `const`-bound struct into an anonymous one, and a struct bound by a `const` stays nominal. A
+      `struct { ... }` a function body builds as a value of type `type` is not written in place and keeps the key of
+      R-071, so each generator makes its own type. An anonymous `union { ... }` is structural wherever it stands, R-253,
+      its tag numbered in sorted name order; the trace handle of R-242, `std/error`'s `error.Trace`, is part of every
+      anonymous union's layout, as error or not, read and written only through `meta.trace(value: *U) -> error.Trace`
+      and `meta.trace_set(value: *mut U, trace: error.Trace)`, R-247. Each takes a union and requires
+      `meta.is_structural(U)`, a compile time entry, R-082, so a call over a `const`-bound union, or over a type that is
+      no union, is a compile error at the call. A union value a literal or a wrap builds holds `error.Trace`'s default,
+      the empty trace, until a `!` or a widening wrap records a site. The handle is in the layout but no part of the
+      union's value: `meta.variants`, `meta.type_info`'s fields, the induced shapes of R-237, the canonical encoding of
+      R-289 and the digest of R-264 leave it out, so two `.full` errors are equal whatever their traces, and
+      `meta.is_structural(U) -> b8` tells an anonymous type, a union, a struct or a tuple, from a `const`-bound one, so
+      `Propagating`'s induced `propagated` records only where a handle is. A union bound by a `const`, `const Shape :=
+      union { ... };`, is nominal, R-037: its tags number in declaration order and its attachments travel with it,
+      R-222. As the error of a `Result` it lies in R-253's lattice by its variants as an anonymous one does, so
+      `arena.OutOfMemory` converts into `union { full; out_of_memory; }` and into `error.Error` at a wrap site,
+      re-tagged by variant name, R-279, and `Propagating` is induced over it, R-036. Such a union carries no trace
+      handle: its induced `propagated` does nothing, and its trace starts at the first wrap site that converts it into
+      an anonymous union or `error.Error`, which records that site, R-242.
 - [ ] **R-212** A pattern matches a value's shape and binds names. The forms: a literal or a constant, a constant of an
       integer, `b8`, `char`, enum or `String` type, matched by value, a `String` by its bytes, R-111, any other constant
       being a compile error offering a guard, `case p if p == ORIGIN`, `a..b` and `a..=b` over integers and characters,
@@ -1714,7 +1719,9 @@ const main: fn() -> Result(void, error.Error);
       `block` and `enum`, and `std/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`,
       `with`, `tail`, `true` and `false`, R-270; a word after `limit`, as `iterations` and `calls`, is a word of that
       form, never reserved. `limit` itself is reserved everywhere, so it names no declaration, parameter, field or
-      label, and stands elsewhere only after a `.`, R-257. Numbers lex by R-262.
+      label, and stands elsewhere only after a `.`, R-257. No `struct`, `union` or `enum` in source writes a member
+      named by a reserved word, `std`'s included: a type that has one, `meta.TrapKind` with its `limit`, is supplied by
+      the compiler, R-401, unless it is an intrinsic whose declaration writes no member, R-247. Numbers lex by R-262.
 
 ## Functions
 
@@ -2446,17 +2453,18 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       anonymous struct that converts later, except as the argument of a `$T` parameter, which a function reads through
       reflection, `io.print_fields("label", .{ small, rounded })` and `log.info(.{ ... })`: there it makes an anonymous
       struct, the same structural type as a `struct { ... }` written in place, R-213, so two such literals with the same
-      field names in the same order and of the same types are one type and every `log.info(.{ ... })` of one form shares
-      one instance of its callee, and it never converts to a nominal type. A positional `.{ 1, 2 }` where no type is
-      expected is an error that offers the tuple `(1, 2)`. `.name` is an enum value whose enum comes from where it
-      stands the same way. `T.{ ... }` is the same literal with `T` as its expected type, as C's `(T){ ... }`, built by
-      `T`'s hook, R-280, under the same clause checks, R-240. It is written only where no type is expected: a receiver,
-      `Velocity.{ 1, 1, 1 }.weight()`, an operand, or a generic argument. Where one is, `nya format` writes `.{ ... }`,
-      so a `let` states its type, `let v: Velocity = .{ 3, 4, 0 };`, and `let v := Velocity.{ 3, 4, 0 };` and a
-      redundant `T.{ ... }` are rewritten to that form; `T.(x)` is the conversion operator of R-044. A `.{ ... }` where
-      a distinct type is expected builds through its base's hook and converts as an untyped literal does, R-033, R-044,
-      its clause checked while compiling, R-154, when its elements are untyped literals or constants; one holding a run
-      time value converts only where R-044 lets a run time value in.
+      field names in the same order and of the same types are one type, their fields carrying no default, mark, tag or
+      `///` line, and every `log.info(.{ ... })` of one form shares one instance of its callee, and it never converts to
+      a nominal type. A positional `.{ 1, 2 }` where no type is expected is an error that offers the tuple `(1, 2)`.
+      `.name` is an enum value whose enum comes from where it stands the same way. `T.{ ... }` is the same literal with
+      `T` as its expected type, as C's `(T){ ... }`, built by `T`'s hook, R-280, under the same clause checks, R-240. It
+      is written only where no type is expected: a receiver, `Velocity.{ 1, 1, 1 }.weight()`, an operand, or a generic
+      argument. Where one is, `nya format` writes `.{ ... }`, so a `let` states its type, `let v: Velocity = .{ 3, 4, 0
+      };`, and `let v := Velocity.{ 3, 4, 0 };` and a redundant `T.{ ... }` are rewritten to that form; `T.(x)` is the
+      conversion operator of R-044. A `.{ ... }` where a distinct type is expected builds through its base's hook and
+      converts as an untyped literal does, R-033, R-044, its clause checked while compiling, R-154, when its elements
+      are untyped literals or constants; one holding a run time value converts only where R-044 lets a run time value
+      in.
 - [ ] **R-118** Positional `.{ a, b }` builds only arrays, slices, vectors and a type whose `(.{ _ })` hook takes a
       list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. A union
       value is its variant, `.some(3)`, `.circle(.{ radius = 2 })`, or `.none` for a variant without payload, R-211.
@@ -2751,49 +2759,49 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       of its condition, R-143, R-272; any other runs at run time, and `checks = .off` removes it for the kinds this
       requirement lists as removable, never by turning it into an assumption. Any trap while compile time code runs is a
       compile error naming the kind and the compile time call stack, R-143. Every trap ends in the one function the
-      program marks `@crash_handler`, with a default in `std`. `meta.TrapKind` is the one list of trap kinds: `assert`,
-      `bounds`, `overflow`, `shift`, `division`, `tag`, `alias`, `predicate`, `limit`, `handle`, `hole`, `unreachable`,
-      `unimplemented`, R-216, `uninitialized`, R-277, `memory`, an AddressSanitizer or reference mode finding routed
-      into the capture, R-188, R-349, `out_of_memory`, `stack`, a guard page hit, and `fault`, a hardware fault or a
-      signal from C: segmentation, bus error, illegal instruction, a memory tag mismatch or a Windows access violation,
-      R-316. `checks = .off`,
-      R-240, removes `assert`, `predicate` but a distinct type's, R-154, `alias`, `uninitialized`, whose loads then
-      `freeze`, R-277, and `limit`; every build keeps `bounds`, `overflow`, `shift`, `division`, `tag`, `handle`,
-      `hole`, `memory`, `stack`, `fault` and `out_of_memory`. `debug`, `test` and `fuzz` builds ignore `checks = .off`,
-      since there the checks are the oracle, and a removed check is never an assumption, no `llvm.assume` and no
-      `unreachable` on its failure path. A check lowers to LLVM's `llvm.*.with.overflow` intrinsic or the comparison its
-      kind needs and a branch to a trap call of its own, marked `nomerge` so no two sites share one, and the kind and
-      site come from a side table keyed by the trap's address, never from call arguments, so the hot path pays one
-      branch. The handler's type is `fn(trap: *meta.Trap) -> noreturn`, `meta.Trap` holding `kind`, `site`, the message,
-      the stack of R-242 and `report_path`, where the report of R-208 was written before the handler ran. A second
-      handler, or one of another type, is a compile error. The handler is plain nya and may draw: `crash.is_sound(trap)`
-      is true for a trap a check caught, `memory` included, which leaves memory sound, and false for `stack`, `fault`
-      and `out_of_memory`; `crash.can_draw(trap)` is true only for a sound trap on the thread that owns the window,
-      since the platform's UI accepts calls on that thread alone, and then the handler may show the report in the
-      program's own window; otherwise, a trap inside `std/window` or `std/gpu` included, `crash.viewer_spawn(path)`
-      shows it from a separate process. `std`'s default handler does exactly that. On a sound trap it first flushes
-      standard output, so what the program printed before the trap stands ahead of it, in order; on an unsound one,
-      `stack`, `fault` or `out_of_memory`, it drops the buffer and touches no heap. Then it writes standard error's
-      first line, `trap: <kind> at path:line:column`, the path as the file's diagnostics name it and the column the byte
-      column, R-140, of the trap's site, and ends the process with status 101, which no `exit_code` of R-242 uses, so a
-      test and a differential tell a trap from an error return; the lines after the first, R-164's and R-242's, are not
-      fixed, and the stack and locals render whole in the viewer, `nya crash` and the report. A trap's site is the
-      operation as written in the innermost frame outside `std`, as `meta.caller()` gives it, R-063, R-143: an
-      operator's first byte, a compound assignment's `+=` and an index's `[` included; a call's first byte, its callee
-      path's, for the call's own checks, `alias` among them, R-087, R-192, and for a check inside a `std` function it
-      reached, so `math.div_truncate(a, b)` names its `math`; a template's form as written, the `assert` or `while`,
-      for a check the template makes, R-272, R-273, so a failed `assert` names its `assert` keyword and a walk's check
-      its `for`. A conversion `T.(x)` is the operator `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two
-      checks of `u8.(Score.(raw))` stand apart; a `limit` trap's site is the operation that passed the bound, R-067:
-      the recursive call for `depth`, the call for `calls`, and the `while` or `loop` word for `iterations`, the line
-      naming the entry's kind. A failed `requires` entry's site is where the check runs and the fault lies, R-240,
-      R-319: the call for an input entry, the `return` statement for an entry naming the return, the writing statement
-      or the outermost bare block for a struct or variable clause, the literal for a build, the conversion for a
-      distinct type and the store for a `*mut` store. `meta.Trap.site` holds that site, and R-242's stack still shows
-      the `std` frames, each marked inlined where it was. A trap inside the handler prints the
-      report and exits with status 70, without running it again. A trap never unwinds, through nya or C frames: a trap
-      inside a C callback symbolizes the C frames in its stack and ends the process, and the one place a sound trap does
-      not end the process is a `testing.boundary` in a `test` or `fuzz` build, R-334.
+      program marks `@crash_handler`, with a default in `std`. `meta.TrapKind`, which the compiler supplies since
+      `limit` is reserved, R-401, is the one list of trap kinds: `assert`, `bounds`, `overflow`, `shift`, `division`,
+      `tag`, `alias`, `predicate`, `limit`, `handle`, `hole`, `unreachable`, `unimplemented`, R-216, `uninitialized`,
+      R-277, `memory`, an AddressSanitizer or reference mode finding routed into the capture, R-188, R-349,
+      `out_of_memory`, `stack`, a guard page hit, and `fault`, a hardware fault or a signal from C: segmentation, bus
+      error, illegal instruction, a memory tag mismatch or a Windows access violation, R-316. `checks = .off`, R-240,
+      removes `assert`, `predicate` but a distinct type's, R-154, `alias`, `uninitialized`, whose loads then `freeze`,
+      R-277, and `limit`; every build keeps `bounds`, `overflow`, `shift`, `division`, `tag`, `handle`, `hole`,
+      `memory`, `stack`, `fault` and `out_of_memory`. `debug`, `test` and `fuzz` builds ignore `checks = .off`, since
+      there the checks are the oracle, and a removed check is never an assumption, no `llvm.assume` and no `unreachable`
+      on its failure path. A check lowers to LLVM's `llvm.*.with.overflow` intrinsic or the comparison its kind needs
+      and a branch to a trap call of its own, marked `nomerge` so no two sites share one, and the kind and site come
+      from a side table keyed by the trap's address, never from call arguments, so the hot path pays one branch. The
+      handler's type is `fn(trap: *meta.Trap) -> noreturn`, `meta.Trap` holding `kind`, `site`, the message, the stack
+      of R-242 and `report_path`, where the report of R-208 was written before the handler ran. A second handler, or one
+      of another type, is a compile error. The handler is plain nya and may draw: `crash.is_sound(trap)` is true for a
+      trap a check caught, `memory` included, which leaves memory sound, and false for `stack`, `fault` and
+      `out_of_memory`; `crash.can_draw(trap)` is true only for a sound trap on the thread that owns the window, since
+      the platform's UI accepts calls on that thread alone, and then the handler may show the report in the program's
+      own window; otherwise, a trap inside `std/window` or `std/gpu` included, `crash.viewer_spawn(path)` shows it from
+      a separate process. `std`'s default handler does exactly that. On a sound trap it first flushes standard output,
+      so what the program printed before the trap stands ahead of it, in order; on an unsound one, `stack`, `fault` or
+      `out_of_memory`, it drops the buffer and touches no heap. Then it writes standard error's first line, `trap:
+      <kind> at path:line:column`, the path as the file's diagnostics name it and the column the byte column, R-140, of
+      the trap's site, and ends the process with status 101, which no `exit_code` of R-242 uses, so a test and a
+      differential tell a trap from an error return; the lines after the first, R-164's and R-242's, are not fixed, and
+      the stack and locals render whole in the viewer, `nya crash` and the report. A trap's site is the operation as
+      written in the innermost frame outside `std`, as `meta.caller()` gives it, R-063, R-143: an operator's first byte,
+      a compound assignment's `+=` and an index's `[` included; a call's first byte, its callee path's, for the call's
+      own checks, `alias` among them, R-087, R-192, and for a check inside a `std` function it reached, so
+      `math.div_truncate(a, b)` names its `math`; a template's form as written, the `assert` or `while`, for a check the
+      template makes, R-272, R-273, so a failed `assert` names its `assert` keyword and a walk's check its `for`. A
+      conversion `T.(x)` is the operator `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two checks of
+      `u8.(Score.(raw))` stand apart; a `limit` trap's site is the operation that passed the bound, R-067: the recursive
+      call for `depth`, the call for `calls`, and the `while` or `loop` word for `iterations`, the line naming the
+      entry's kind. A failed `requires` entry's site is where the check runs and the fault lies, R-240, R-319: the call
+      for an input entry, the `return` statement for an entry naming the return, the writing statement or the outermost
+      bare block for a struct or variable clause, the literal for a build, the conversion for a distinct type and the
+      store for a `*mut` store. `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each
+      marked inlined where it was. A trap inside the handler prints the report and exits with status 70, without running
+      it again. A trap never unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its
+      stack and ends the process, and the one place a sound trap does not end the process is a `testing.boundary` in a
+      `test` or `fuzz` build, R-334.
 - [ ] **R-325** A program's illegal behaviour is this closed list, each with what detects it: an access through a
       pointer whose target's lifetime ended, or outside the provenance it was derived from, R-327, found by
       AddressSanitizer modes, R-188, and the interpreter's reference mode, R-335; a data race on a non-atomic location,
@@ -3042,34 +3050,40 @@ const Entity.damage := fn(entity: *mut Entity, amount: u32) {
       `fn(value: $T, site: meta.Location = meta.caller()) -> $U requires types.converts(T, U)`, returning
       `types.convert(U, value, site)`, which records `site` where it widens a `const`-bound error union, R-213, a copy
       part by part, over two relations `std/types` writes in nya from the compile time queries `meta.kind(T)`, the kind
-      as a union, `.union` and `.distinct` among its variants, `meta.pointer(T)`, `meta.generic(T)`,
-      `meta.part_types(T)`, `meta.argument_types(T)`, `meta.argument_values(T)`, `meta.held_by_value(generic, index)`,
-      whether a by-value part holds that argument, `meta.covariant(generic, index)`, whether the layout uses it
-      covariantly only, and `meta.represents(U, T)`, whether every value of `T` is exactly one of `U`; the relations are
-      never annotated, each a plain function with an equality fast path, then a per-thread memo of (from, to) pairs
-      cleared after each call site's resolution, coinductive on a pair reaching a recursive named type, under the step
-      budget, R-078, Overload and return-type resolution in `COMPILER_SPEC.md`: `types.subtype(T, U)`, the same bits,
-      `*mut T` into `*T`, R-283, `noreturn` into anything, a writing pointer only to the same target, and through an
-      instance of one generic in each argument the declaration uses covariantly only: held by value, under `*` or in a
-      reading slice, never under `*mut`, in a writing slice, in a function type or in a `distinct`; any other argument
-      must be equal, a phantom argument, one no part uses, included, so `Cell(*mut u32)` never passes as `Cell(*u32)`
-      for `Cell := struct(T: type) { slot: *mut T; }`, whose callee could store a reading pointer where the caller
-      writes. The variance of each parameter is inferred from the layout, never declared, and `nya query layout` shows
-      it, R-340; and `types.converts(T, U)`, a copy: `subtype`, widening, R-031, `errors_widen`, an error into a union
-      holding all its variants or into `error.Error`, R-253's lattice, a union's implicit wrap, R-120, and part by part
-      through by-value arrays, tuples, struct fields and the payloads of two instances of one generic union, variant by
-      variant, `?T` and `Result(T, E)` among them, so `Result(u32, arena.OutOfMemory)` converts into
-      `Result(u32, union { full; out_of_memory; })`, R-035, and `let cells: Cell[2] = names;` converts a `String[2]`.
-      Two instances of one generic convert part by part only: an argument no by-value part holds, a phantom, R-048, or
-      one reached only through a pointer or handle, must be equal, so `Handle(Player)` never becomes `Handle(?Player)`,
-      and a `@synchronizes` type, R-250, never converts. A pointer or slice to another layout never converts, the error
-      offering `slice.map` or `iter.map` with an arena, and a writing slice never converts to another element type.
-      Function types relate only by equality, struct types have no width subtyping, and distinct and predicated types
-      stay out of both relations, `T.(_)` being their conversion, R-044. Where `subtype` holds, `widen` is a cast and
-      emits no code, and the language server marks every other conversion it applies, as it marks an allocation, R-193.
-      A `std/check` lint, R-246, flags an `@implicit` other than `widen` whose body allocates or loops, and a fuzzed law
-      checks every pair `std` declares: `widen(widen(x)) == widen(x)`, and `subtype` agrees with `converts`. `std/check`
-      warns, R-144, at an `@implicit` function whose body allocates or loops, since the call site shows no cost.
+      as a `meta.Kind`, a union R-401 supplies, `.union` and `.distinct` among its variants, `meta.pointer(T)`,
+      `meta.generic(T)`, `meta.part_types(T)`, `meta.argument_types(T)`, `meta.argument_values(T)`,
+      `meta.held_by_value(generic, index)`, whether a by-value part holds that argument, `meta.covariant(generic,
+      index)`, whether the layout uses it covariantly only, and `meta.represents(U, T)`, whether every value of `T` is
+      exactly one of `U`; the relations are never annotated, each a plain function with an equality fast path, then a
+      per-thread memo of (from, to) pairs cleared after each call site's resolution, coinductive on a pair reaching a
+      recursive named type, under the step budget, R-078, Overload and return-type resolution in `COMPILER_SPEC.md`:
+      `types.subtype(T, U)`, the same bits, `*mut T` into `*T`, R-283, `noreturn` into anything, a writing pointer only
+      to the same target, and through an instance of one generic in each argument the declaration uses covariantly only:
+      held by value, under `*` or in a reading slice, never under `*mut`, in a writing slice, in a function type or in a
+      `distinct`; any other argument must be equal, a phantom argument, one no part uses, included, so `Cell(*mut u32)`
+      never passes as `Cell(*u32)` for `Cell := struct(T: type) { slot: *mut T; }`, whose callee could store a reading
+      pointer where the caller writes. The variance of each parameter is inferred from the layout, never declared, and
+      `nya query layout` shows it, R-340; and `types.converts(T, U)`, a copy: `subtype`, widening, R-031,
+      `errors_widen`, an error into a union holding all its variants or into `error.Error`, R-253's lattice, a union's
+      implicit wrap, R-120, and part by part through by-value arrays, tuples, struct fields and the payloads of two
+      instances of one generic union, variant by variant, `?T` and `Result(T, E)` among them, so `Result(u32,
+      arena.OutOfMemory)` converts into `Result(u32, union { full; out_of_memory; })`, R-035, and `let cells: Cell[2] =
+      names;` converts a `String[2]`. Two anonymous structs, R-213, convert field by field as two tuples convert part by
+      part: both have the same field names in the same order, as two tuples have the same number of parts, and each
+      field's type converts into the other's, so `struct { width: u32; }` converts into `struct { width: u64; }`,
+      whatever defaults, marks, tags or `///` lines the fields carry, since the copy takes values. One field that does
+      not convert, another name or another order refuses the whole struct, and an anonymous struct and one that is not,
+      `const`-bound or built by a function body, R-071, never convert into each other. Two instances of one generic
+      convert part by part only: an argument no by-value part holds, a phantom, R-048, or one reached only through a
+      pointer or handle, must be equal, so `Handle(Player)` never becomes `Handle(?Player)`, and a `@synchronizes` type,
+      R-250, never converts. A pointer or slice to another layout never converts, the error offering `slice.map` or
+      `iter.map` with an arena, and a writing slice never converts to another element type. Function types relate only
+      by equality, struct types have no width subtyping, and distinct and predicated types stay out of both relations,
+      `T.(_)` being their conversion, R-044. Where `subtype` holds, `widen` is a cast and emits no code, and the
+      language server marks every other conversion it applies, as it marks an allocation, R-193. A `std/check` lint,
+      R-246, flags an `@implicit` other than `widen` whose body allocates or loops, and a fuzzed law checks every pair
+      `std` declares: `widen(widen(x)) == widen(x)`, and `subtype` agrees with `converts`. `std/check` warns, R-144, at
+      an `@implicit` function whose body allocates or loops, since the call site shows no cost.
 
 ## Operators
 
@@ -3359,18 +3373,19 @@ x = -1;
       group that would close a cycle is an error where it is declared. `std/core`'s order, tightest first: `multiply`,
       `add`, `shift`, `range`, `annotation`, `pipe`, `compare`, `equal`, `test`, then `not`; `bit_and`, `bit_xor`,
       `bit_or`, then `not`; and `not` above `and` and `or`, which are unrelated; `std/types` places the tower's groups,
-      R-375. The table below gives each `std/core` symbol its group; `annotation` holds none of them and is the group
-      for a library's conversion operators, as a parser's `:>`. So `a + b << c` and `a < b == c` parse,
-      `< > <= >= == !=` do not chain, and `xs |> iter.count() == 0` compares the count, R-218. Two adjacent operators
-      from groups with no path between them are an error whose fix adds parentheses: comparison and bitwise,
-      `a & m == 0`, or `and` and `or`. A prefix or postfix operator without a group, calls, fields, indexing, `?` and
-      `!` bind tighter than every group, R-036; one with a group stays in the flat chain and folds at its group, so with
-      every `..` form in `range`, `length + 2..` is `(length + 2)..` and `not a == b` is `not (a == b)`. As in Haskell,
-      a grouped prefix right of a tighter infix, or a grouped postfix left of one, is an error offering parentheses:
-      `a == not b`, `x * ..n`. The parser keeps a chain flat, and a syntax-only query folds it with the groups read from
-      imported files, so a parse survives a missing import or an import cycle, R-024. Assignment is a statement and has
-      no value; inside a form operand, as `with context.clock = &mut simulated {`, `=` folds in a built-in group looser
-      than `and` and `or`, and nowhere else.
+      R-375. A group's name in the literal and in `@precedence(group)`, `.and`, `.or` and `.not` among them, is a member
+      of a type the compiler supplies, R-401, which no source declares. The table below gives each `std/core` symbol its
+      group; `annotation` holds none of them and is the group for a library's conversion operators, as a parser's `:>`.
+      So `a + b << c` and `a < b == c` parse, `< > <= >= == !=` do not chain, and `xs |> iter.count() == 0` compares the
+      count, R-218. Two adjacent operators from groups with no path between them are an error whose fix adds
+      parentheses: comparison and bitwise, `a & m == 0`, or `and` and `or`. A prefix or postfix operator without a
+      group, calls, fields, indexing, `?` and `!` bind tighter than every group, R-036; one with a group stays in the
+      flat chain and folds at its group, so with every `..` form in `range`, `length + 2..` is `(length + 2)..` and `not
+      a == b` is `not (a == b)`. As in Haskell, a grouped prefix right of a tighter infix, or a grouped postfix left of
+      one, is an error offering parentheses: `a == not b`, `x * ..n`. The parser keeps a chain flat, and a syntax-only
+      query folds it with the groups read from imported files, so a parse survives a missing import or an import cycle,
+      R-024. Assignment is a statement and has no value; inside a form operand, as `with context.clock = &mut simulated
+      {`, `=` folds in a built-in group looser than `and` and `or`, and nowhere else.
 
 | group        | `std/core` symbols                                                                     |
 | :----------- | :------------------------------------------------------------------------------------- |
@@ -3909,12 +3924,14 @@ requires T: Ordered
       address in `meta.arena()` follows allocation order and would change a type's identity with edits elsewhere. An
       interned type is keyed by its declaration's stable symbol, R-025, and the canonical encoding of its arguments,
       R-289, never by interning order; a type a function body builds has the key of R-071; an anonymous struct, R-213,
-      has no declaration and is keyed by its field names in order and the keys of their types, never by the place that
-      writes it, so a type is the same after a declaration shuffle, an incremental edit elsewhere and a hot reload, and
-      cached artifacts, R-017, key on it. Instantiation nests at most 64 deep, and a type constructor raises its own
-      bound with `limit depth N`, R-067, so `const Nested := struct(T: type) { inner: ?*Nested(T[2]); };` fails at depth
-      64 with an error naming the growing argument. An error found inside an instance names the 4 innermost
-      instantiations of the chain that reached it and the outermost one.
+      has no declaration and is keyed by its fields in order, each by its name, its type's key, its marks and tags in
+      the order reflection lists them, the text of its `///` lines and its default, a tag's value, a mark's argument and
+      a default, each a compile time constant, R-326, by its canonical encoding, R-289, never by the place that writes
+      it, so a type is the same after a declaration shuffle, an incremental edit elsewhere and a hot reload, and cached
+      artifacts, R-017, key on it. Instantiation nests at most 64 deep, and a type constructor raises its own bound with
+      `limit depth N`, R-067, so `const Nested := struct(T: type) { inner: ?*Nested(T[2]); };` fails at depth 64 with an
+      error naming the growing argument. An error found inside an instance names the 4 innermost instantiations of the
+      chain that reached it and the outermost one.
 - [ ] **R-083** A struct of function literals passed as a `$` parameter is a compile time table. A type constructor that
       takes one builds a type around it, as an OCaml functor builds a module from a module, so a container takes its
       hashing or ordering as a table and two tables give two types. Tables build types and stop there: the structures
@@ -4509,15 +4526,22 @@ started.add(1, .relaxed);
       the mark. The table, with R-247's intrinsics, is every place the compiler calls into `std` or reads a `std`
       declaration: `void`, `noreturn`, `Branch`, `Option`, `Result`, `error.Error`, `error.Trace`, `String`, `char`,
       `Slice`, the `(.{ _ })` hook, the two literal hooks, `widen`, `types.converts`, `types.subtype`, `Fallible`,
-      `Sendable`, `std.Context`, the executable's root, `meta.Location`, `meta.Trap`, `testing.boundary`,
-      `testing.Test`, `tag.Key`, the precedence groups and the `@gpu` marks; `tail`, `todo` and `bench.keep` are no
-      items, since the compiler never finds them: `meta.tail_call`, `meta.hole` and the intrinsic `bench.keep` are what
-      it reads. `from_residual` is found by name on the return type, R-236, as a shape's `induced`, a tag type's `check`
-      and a tag's `label` are, COMPILER_SPEC's Language items. An item may have a native implementation, used where it
-      runs per node or before the interpreter exists, so P2's overload resolution applies `types.subtype` and
-      `types.converts` before P3's interpreter runs nya: its `std` body is then the reference, and a differential test
-      holds the two equal on generated inputs. A new item is a table row and a dated decision, so a search for `@lang`
-      lists every crossing of the boundary.
+      `Sendable`, `std.Context`, the executable's root, `meta.Location`, `meta.Trap`, `meta.TrapKind`, `meta.Kind`, the
+      kinds of `meta.Code` and `meta.Node`, `testing.boundary`, `testing.Test`, `tag.Key`, the precedence groups and
+      their names, and the `@gpu` marks; `tail`, `todo` and `bench.keep` are no items, since the compiler never finds
+      them: `meta.tail_call`, `meta.hole` and the intrinsic `bench.keep` are what it reads. `from_residual` is found by
+      name on the return type, R-236, as a shape's `induced`, a tag type's `check` and a tag's `label` are,
+      COMPILER_SPEC's Language items. A type with a member named by a reserved word, R-122, is an item the compiler
+      supplies: `meta.TrapKind`, R-121, `meta.Kind`, R-279, the enums of a `meta.Code`'s and a `meta.Node`'s `kind`,
+      R-255, R-244, with `.block` and the statements' keywords, and the names of the precedence groups, R-269. No source
+      declares or marks a supplied item; a program reads one with a name, `meta.TrapKind` or `meta.Kind`, through its
+      binding of `std/meta` as any `pub` declaration there, and a declaration of that name in `std/meta` is the
+      duplicate error above, at the declaration. A type whose values the compiler builds and whose declaration writes no
+      member, `meta.Declaration` with its `.union`, stays an intrinsic, R-247. An item may have a native implementation,
+      used where it runs per node or before the interpreter exists, so P2's overload resolution applies `types.subtype`
+      and `types.converts` before P3's interpreter runs nya: its `std` body is then the reference, and a differential
+      test holds the two equal on generated inputs. A new item is a table row and a dated decision, so a search for
+      `@lang` lists every crossing `std` declares and the table's `supplied` rows the rest.
 - [ ] **R-247** A function marked `@intrinsic("name")` has no body and lowers to the named backend operation, as
       `@c_import` lowers to a C call: wrapping and checked arithmetic, atomics, volatile access, target features. It
       runs at compile time where the interpreter implements it, R-077. Only `std` declares intrinsics. `std/meta`

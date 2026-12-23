@@ -262,9 +262,10 @@ winner's id. Measured 2026-12-22 (design repo: `experiments/types-impl/REPORT.md
 instructions per function at 8 threads, but 30 ms of CPU summed against 7.2 ms on one thread, 4 times, all contention.
 
 A `const`-bound struct's canonical type key is its declaration's stable symbol and its arguments' canonical encoding,
-R-311; an anonymous struct's is its field names in order and the keys of their types, R-213, by name bytes and never by
-`NameId`, so every place that writes one struct, and every `.{ ... }` literal given to a `$T` parameter with those
-fields, R-102, interns to one `TypeId`. A type a function body builds as a value has R-071's key instead.
+R-311; an anonymous struct's is its fields in order, each its name, its type's key and whatever else it carries,
+default, marks, tags and `///` text, R-213, R-311, by name bytes and never by `NameId`, so every place that writes one
+struct, and every `.{ ... }` literal given to a `$T` parameter with those fields, R-102, interns to one `TypeId`. A type
+a function body builds as a value has R-071's key instead.
 
 A second declaration whose stable key equals another's is the error of R-186, naming both; it gets an id keyed by its
 ordinal among equals and runs no query past its summary, so its diagnostics land at its own span. Overloads share a
@@ -798,12 +799,14 @@ declaration and a missing one where the compiler first needs it, naming the row,
 inside the type checker's line budget. A `@lang` mark in a file outside the `std` package is an error at the mark. The
 native column says what kind each is: a `mirror` is a native implementation of the item's `std` body, since `widen`,
 `types.converts` and `types.subtype` run per node of overload resolution from P2, before P3's interpreter, and the
-scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175. the
-`language_item` fuzz target holds each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on
-generated types and literals, natively against a hand-written oracle from the phase each native lands, the scalars'
-literal conversion from P0 and the relations from P2, and against the interpreted `std` body from P5, when the `meta`
-primitives those bodies read land, R-247; `std.Context`'s layout is tested by a fixture reading each field's offset
-through `meta.fields`, R-200. The same test fails when R-401's list and this table differ.
+scalars' literal hooks per literal; `layout, no body` is `std.Context`, laid out by one whole-program query, R-175;
+`supplied` is a type `lang.rs` builds and names itself, since a member of it is a reserved word, R-122, so no file
+declares or marks it and a declaration of its name in its scope is a duplicate. the `language_item` fuzz target holds
+each `mirror` equal to its `std` body, and `tests/frontend/lang.rs` runs it, on generated types and literals, natively
+against a hand-written oracle from the phase each native lands, the scalars' literal conversion from P0 and the
+relations from P2, and against the interpreted `std` body from P5, when the `meta` primitives those bodies read land,
+R-247; `std.Context`'s layout is tested by a fixture reading each field's offset through `meta.fields`, R-200. The same
+test fails when R-401's list and this table differ.
 
 Not items, though prose suggests it: `walk`, `next`, `Propagating`, `propagated`, `observe`, `#resource.Release`,
 `#bench`, `#invariant` and the `std/types` tower, which only `std` code names. The compiler resolves four attached
@@ -836,7 +839,12 @@ and R-115 hold for every struct without fields and every union without variants 
 | `context`         | `std.Context`                                  | hidden parameter, R-315; fields from tags, R-200, R-175; a field held only at its default is a constant in `release`, `bench` and `profile`, R-224 | struct; fields `#context.Field`, `#context.State` | `layout, no body` |
 | `root`            | the executable root by mode, R-248             | entry symbol                                                                              | `fn(mode: build.Mode)` calling `main`, test or bench root         | no        |
 | `location`        | `meta.Location`                                | `meta.caller()` defaults, R-063                                                           | struct of file, line, column                                      | no        |
-| `trap`            | `meta.Trap`, `meta.TrapKind`, `@crash_handler` | every trap, R-121, R-208                                                                  | enum of kinds; handler `fn(trap: *meta.Trap) -> noreturn`         | no        |
+| `trap`            | `meta.Trap`, `@crash_handler`                  | every trap, R-121, R-208                                                                  | struct of R-121's members; handler `fn(trap: *meta.Trap) -> noreturn` | no    |
+| `trap_kind`       | no file; named `meta.TrapKind`                 | every trap's kind, `meta.check`, `meta.trap`, R-121                                       | closed enum of R-121's kinds in its order, `limit` among them     | `supplied` |
+| `type_kind`       | no file; named `meta.Kind`                     | result of `meta.kind(T)`, R-279                                                           | union of the kinds, `.pointer`, `.union` and `.distinct` among them | `supplied` |
+| `code_kind`       | no file and no name                            | `kind` of a `meta.Code`, R-255, read by the prelude's `else`, R-061                       | closed enum of R-255's kinds, `.block` among them                 | `supplied` |
+| `node_kind`       | no file and no name                            | `kind` of a `meta.Node`, R-244                                                            | closed enum of the statement and expression kinds                 | `supplied` |
+| `precedence_group` | no file and no name                           | a group's name in a `meta.precedence_groups` literal and in `@precedence(group)`, R-269   | its members the groups the literals name, `.and`, `.or` and `.not` among them; read by the syntax pass, never evaluated | `supplied` |
 | `boundary`        | `testing.boundary`                             | sound trap target in `test` and `fuzz`, R-334                                             | one function per run                                              | no        |
 | `test`            | `std/test` `testing.Test`                      | doc examples as tests, R-009; tests per function in `nya query tests`, `holes` and the language server, `+affected`, R-216, R-340, R-351 | the tag type | no |
 | `tag_key`         | `std/core` `tag.Key`                           | stable symbol of `const _`, R-064, R-025                                                  | tag struct without fields                                         | no        |

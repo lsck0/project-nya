@@ -1134,13 +1134,6 @@ declaration's name is a `NameId` of the database's interner.
   and reads a reserved word after a block on the `}`'s line as a word, the differential skipping inputs with either,
   which `nya format` never writes. Recommended: (a), one file closing both and able to carry option (b) of the
   `if a { b } c = 1;` question below, the differential then comparing tokens exactly. Until then the grammar does (b).
-- 2026-12-23, how `std` declares a variant named by a reserved word. R-122 keeps `limit` from naming a field, and
-  R-121's `meta.TrapKind` lists the kind `limit`, as R-170's type information has the variants `.union` and `.distinct`
-  and R-269's groups the fields `.and`, `.or` and `.not`; after a `.` each reads as a member, R-257, but no text says
-  how the declaration writes it. Options: (a) a member's name inside `struct`, `union` and `enum` may be any
-  reserved word, an exception to R-122; (b) those names change, as `bound` for the trap kind; (c) such types come from
-  the compiler as language items, R-401, and no source declares them. Recommended: (c), R-122 keeping no exception. The
-  parser refuses such a declaration meanwhile.
 - 2026-12-22, R-270's example `if a { b } c = 1;`: the text says a name after a block continues the form on the
   closing `}`'s line, and the example, on one line, says the form ends before `c`. The grammar follows the text, since
   its tokens cannot look past `c` for the `=`; the hand parser can do either. Options: (a) the example is written on
@@ -1155,26 +1148,6 @@ declaration's name is a `NameId` of the database's interner.
   to 11k now, by a dated decision; (c) decide at P3, once the typed model of R-346 exists and the growth per phase is
   measured. Recommendation: (c), since one slice without its model is too little to extrapolate from, and the row's 8k
   holds today.
-
-- R-213's anonymous structs are structural since 2026-12-23, by field names, order and types. Three edges the decision
-  does not state:
-  - What else a field carries: a default, a mark such as `@align(64)`, R-232, a `#` tag and a `///` line. R-178 reads
-    them from a subcommand's payload, and three golden cases, `s32_cli_subcommand_add` among them, write a default, a
-    tag and a comment in an anonymous struct. By names, order and types alone, two payloads whose tags differ are one
-    type with two descriptions. Options: (a) all that `meta.type_info` or a layout reads of a field is part of the
-    identity; (b) none of it may stand in an anonymous struct, which reverses R-178's in-place payloads and changes the
-    three cases; (c) the identity ignores it, and two such structs that differ only there are an error where they meet.
-    Recommended: (a), since reflection over one type must give one answer, and structs without any of it compare as the
-    decision says.
-  - A `struct { ... }` a function body builds as a value of type `type`, `return struct { ... };`, which R-071 keys by
-    its expression and what it captures; one written as a local's type is in place and structural. Options: (a) keep
-    R-071's key, so two generators never share a type by accident; (b) structural as well, since no `const` stands in
-    the body. Recommended: (a), which the specs say now.
-  - Conversions beside the one into a nominal struct, which never happens: two anonymous structs with the same names in
-    the same order whose field types differ but convert, `width: u32` into `width: u64`, and a `const`-bound struct into
-    an anonymous one with its fields. R-279 converts "part by part through by-value arrays, tuples, struct fields" and
-    names neither. Options: (a) the first converts field by field, as tuples do, and the second never; (b) neither ever
-    does; (c) both do. Recommended: (a), one rule for both products, and a nominal type never lost silently.
 
 ## Last stop
 
@@ -1312,4 +1285,8 @@ first, one file per thread, evicting past the LRU after each; the project root i
 review the declaration's name became a `NameId` of the interner, dropping the `declaration_name_string` temporary,
 and the fuzz target became `incremental_edit` with its wrapper, since cargo refuses a binary named `incremental`.
 2026-12-23: applied the designer's decision that anonymous structs are structural to the specs, P6's gate and the golden
-document; no compiler code, since P6 has not started. Its unstated edges are under Questions.
+document; no compiler code, since P6 has not started.
+2026-12-23: applied four more answers of the designer, PROJECT_SPEC, Decisions, 2026-12-23: what a field carries is part
+of an anonymous struct's identity; a struct a function body builds keeps R-071's key; anonymous structs convert field by
+field and never to or from a nominal one; a type with a member named by a reserved word is a language item the compiler
+supplies. Two P6 gate tests and four golden cases joined; no compiler code.

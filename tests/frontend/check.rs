@@ -9437,6 +9437,53 @@ const copy := fn(box: Box) -> Box {
     algebraic_checks_clean(same_place, "a field's anonymous struct is built like any struct");
 }
 
+/// A field's default, mark, tag and `///` line are part of an anonymous struct's identity: a pointer to one passes
+/// where the parameter writes the same, and any difference is another pointee type.
+#[test]
+fn r213_what_else_a_field_carries_is_part_of_an_anonymous_structs_identity() {
+    let program = |returned: &str, taken: &str| {
+        format!(
+            "scope main;
+
+const Bounds := struct {{
+    maximum: u32;
+}};
+
+const extent := fn() -> struct {{ {returned} }} {{
+    return .{{ width = 2 }};
+}};
+
+const width_of := fn(size: *struct {{ {taken} }}) -> u32 {{
+    return size.width;
+}};
+
+const measured := fn() -> u32 {{
+    let size := extent();
+    return width_of(&size);
+}};
+"
+        )
+    };
+    let plain = "width: u32;";
+    let carried = [
+        ("width: u32 = 1;", "width: u32 = 2;", "a default"),
+        ("@align(64) width: u32;", "@align(32) width: u32;", "a mark"),
+        ("#Bounds.{ maximum = 9 } width: u32;", "#Bounds.{ maximum = 8 } width: u32;", "a tag"),
+        ("/// The width in cells.\n    width: u32;", "/// The width in pixels.\n    width: u32;", "a `///` line"),
+    ];
+    for (one, other, what) in carried {
+        algebraic_checks_clean(&program(one, one), &format!("{what} equal in both places"));
+        for (returned, taken) in [(one, other), (one, plain), (plain, one)] {
+            algebraic_one_error(
+                &program(returned, taken),
+                Some("width_of(&size)"),
+                &[],
+                &format!("{what} that differs"),
+            );
+        }
+    }
+}
+
 #[test]
 fn r213_anonymous_union_is_structural_and_holds_a_trace_handle() {
     let source = r#"scope main;

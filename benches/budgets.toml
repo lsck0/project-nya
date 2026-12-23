@@ -1183,6 +1183,8 @@ rename_candidate_rate = 0.0
 "tests/backend/hot.rs::r016_inline_marked_function_edit_under_watch_regenerates_its_inliners" = "1d5313ff3dfe5ebccbab17b423423525"
 
 [gate.P6.tests]
+"tests/frontend/resolve.rs::r279_anonymous_structs_convert_field_by_field_and_never_to_or_from_a_nominal_one" = "b7cd925a4e4da82ba19148aaba54ecc7"
+"tests/frontend/check.rs::r213_what_else_a_field_carries_is_part_of_an_anonymous_structs_identity" = "a4ea518675bd016ebba8a7640d36b2d1"
 "tests/fuzz/targets.rs::r282_return_type_overloads_brute_force_and_two_pass_agree_for_100k_seeds" = "f9d54157b15f80a2609f0c2ace33fa59"
 "tests/fuzz/targets.rs::r186_overload_target_reports_a_flipped_return_type_choice" = "2e6dca66e90d67e5b89e6877339ea1d0"
 "tests/fuzz/oracle.rs::r282_return_type_overload_differential" = "d6941c7359233b37510653d1d9670e49"
