@@ -808,7 +808,8 @@ impl SignatureReader<'_> {
                         };
                         let message = format!(
                             "no C library is named `{library}`: `{C_LIBRARY}` is the platform's and {known}, \
-                             where `cargo xtask archives` builds the shipped ones in `nya`'s checkout; any other is one a `build.nl` links"
+                             where `cargo xtask archives` builds the shipped ones in `nya`'s checkout; \
+                             any other is one a `build.nl` links"
                         );
                         self.error(Code::MarkInvalid, message, span, "unknown library");
                         continue;
