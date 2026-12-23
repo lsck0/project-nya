@@ -248,6 +248,7 @@ sources = ["crates/frontend/src/syntax.rs", "crates/frontend/src/diagnostic.rs"]
 bench = "compile_frontend::parse"
 gate = "compile_frontend::parse"
 instructions = 9700798
+speedup_8 = 0
 fuzz = "parse"
 tests = { unit = "crates/frontend/src/syntax.rs", property = "tests/properties.rs::parse_print_parse_equal", simulation = "tests/simulation/main.rs::parse_schedules" }
 probes = ["parse"]

@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode};
 
 // A dependency only so `Cargo.lock` pins the runner `bench` builds into the target directory.
 use gungraun_runner as _;
+use harness::sim::{Platform, wall_time_clause_runs};
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
@@ -513,9 +514,17 @@ fn phase_index(phase: &str) -> Option<usize> {
     PHASES.iter().position(|known| *known == phase)
 }
 
-/// Sets `instructions = <value>` in `[<table>.<row>]`.
-fn budgets_text_instructions_set(text: &str, table: &str, row: &str, value: u64) -> String {
-    section_value_set(text, &format!("[{table}.{row}]"), "instructions", &value.to_string())
+/// A budget `bench --check` writes back: `<key> = <value>` in `[<table>.<row>]`.
+struct BudgetWrite<'a> {
+    table: &'a str,
+    row: &'a str,
+    key: &'static str,
+    value: String,
+}
+
+/// Applies `write`; a text without its row stays as it is.
+fn budgets_text_set(text: &str, write: &BudgetWrite) -> String {
+    section_value_set(text, &format!("[{}.{}]", write.table, write.row), write.key, &write.value)
         .unwrap_or_else(|| text.to_owned())
 }
 
@@ -553,12 +562,75 @@ fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> O
     }
 }
 
+/// The row key of the wall-time clause: the parse of one corpus at one thread over the same at 8, COMPILER_SPEC,
+/// Interned ids and arenas; 0 until the reference machine's first run.
+const SPEEDUP_KEY: &str = "speedup_8";
+
+/// The ratio of a row's input, from the line `speedup <input> <ns at 1> <ns at 8>` `benches/<file>.rs -speedup` prints.
+fn speedup_parse(stdout: &str, bench: &RowBench) -> Result<f64, String> {
+    let line = stdout.lines().map(|line| line.split_whitespace().collect::<Vec<&str>>()).find_map(|words| match words
+        .as_slice()
+    {
+        ["speedup", input, one, eight] if *input == bench.input => Some((one.parse::<u64>(), eight.parse::<u64>())),
+        _ => None,
+    });
+    match line {
+        Some((Ok(one), Ok(eight))) if one > 0 && eight > 0 => Ok(one as f64 / eight as f64),
+        _ => Err(format!("{} -speedup times no {}", bench.wall_path(), bench.input)),
+    }
+}
+
+/// The floor a measured ratio leaves: `None` when it stands, `Some` for the first run's ratio less the margin, and for
+/// a later one's when that is higher; a ratio under the floor is a failure, the margin being in the floor already.
+fn speedup_next(row: &str, ratio: f64, floor: f64, failures: &mut Failures) -> Option<f64> {
+    if ratio < floor {
+        failures.push("bench", row, format!("{SPEEDUP_KEY} {ratio:.2} under {floor}"));
+        return None;
+    }
+    // Two decimals, rounded down, as the file holds them.
+    let next = (ratio * (100 - BUDGET_MARGIN_PERCENT) as f64).floor() / 100.0;
+    (next > floor).then_some(next)
+}
+
+/// A row's `speedup_8` under `--check`: gated where `runs` says the wall-time clauses run, writing its line to `report`
+/// and returning the floor to write back.
+fn speedup_check(
+    row: &str,
+    budget: &toml::Value,
+    runs: bool,
+    measure: impl FnOnce() -> Result<f64, String>,
+    report: &mut String,
+    failures: &mut Failures,
+) -> Option<f64> {
+    let floor = budget.as_float().or_else(|| budget.as_integer().map(|floor| floor as f64));
+    let Some(floor) = floor.filter(|floor| *floor >= 0.0) else {
+        failures.push("bench", row, format!("has the {SPEEDUP_KEY} {budget}, no ratio"));
+        return None;
+    };
+    if !runs {
+        return None;
+    }
+    let ratio = match measure() {
+        Ok(ratio) => ratio,
+        Err(reason) => {
+            failures.push("bench", row, reason);
+            return None;
+        }
+    };
+    report.push_str(&format!("bench {row} {SPEEDUP_KEY} {ratio:.2}\n"));
+    let next = speedup_next(row, ratio, floor, failures)?;
+    report.push_str(&format!("ci: bench {row} {SPEEDUP_KEY} {floor} set to {next:.2}\n"));
+    Some(next)
+}
+
 /// `bench` measures every `[stage]` and `[bench]` row's input and prints `bench <row> instructions <count> wall_ns
 /// <ns>`; `--check` fails a count more than 10% over its row's `instructions` with `ci: FAIL bench <row> <count> over
 /// <budget>`, and, against `benches/budgets.toml` itself, writes an unmeasured row's first count and lowers a budget
 /// more than 10% above its count to the count plus 10%. Both take a count an earlier run kept when neither the bench's
-/// executable nor anything else its count depends on changed, and print how many they took. A row whose input reaches
-/// `harness::not_supported` prints `ci: open bench` until that phase has passed, as a listed gate test does.
+/// executable nor anything else its count depends on changed, and print how many they took. A row's `speedup_8` is
+/// gated by `cargo xtask ci full` on the reference machine alone, and never against `--budgets`, whose callers run
+/// beside other tests; elsewhere it prints `ci: skip`. A row whose input reaches `harness::not_supported` prints
+/// `ci: open bench` until that phase has passed, as a listed gate test does.
 fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let options = bench_options(arguments)?;
     let budgets_path = options.budgets_path.as_deref().unwrap_or(BUDGETS_PATH);
@@ -570,7 +642,8 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
     let mut walls: BTreeMap<String, Result<Vec<(String, WallRun)>, String>> = BTreeMap::new();
     let mut failures = Failures::default();
     let mut report = String::new();
-    let mut budgets_next: Vec<(&str, &str, u64)> = Vec::new();
+    let mut budgets_next: Vec<BudgetWrite> = Vec::new();
+    let platform = Platform::real();
     let mut timed = Vec::new();
     for table in BENCH_TABLES {
         for (row, entry) in budgets.get(*table).and_then(toml::Value::as_table).into_iter().flatten() {
@@ -634,20 +707,34 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
         if !options.check {
             continue;
         }
+        if let Some(speedup) = entry.get(SPEEDUP_KEY) {
+            let clause = format!("bench {row} {SPEEDUP_KEY}");
+            let runs = if options.budgets_path.is_some() {
+                report.push_str(&format!("ci: skip {clause} against --budgets\n"));
+                false
+            } else {
+                wall_time_clause_runs(&clause, &platform)
+            };
+            let measure = || {
+                let arguments = ["bench", "--locked", "--bench", &bench.file, "--", "-speedup"];
+                cargo_run(&arguments).and_then(|stdout| speedup_parse(&stdout, bench))
+            };
+            if let Some(next) = speedup_check(row, speedup, runs, measure, &mut report, &mut failures) {
+                budgets_next.push(BudgetWrite { table, row, key: SPEEDUP_KEY, value: format!("{next:.2}") });
+            }
+        }
         let Some(budget) = row_budget(row, entry, &mut failures) else { continue };
         if let Some(next) = budget_next(row, count, budget, &mut failures)
             && options.budgets_path.is_none()
         {
             report.push_str(&format!("ci: bench {row} budget {budget} set to {next}\n"));
-            budgets_next.push((table, row, next));
+            budgets_next.push(BudgetWrite { table, row, key: "instructions", value: next.to_string() });
         }
     }
     std::io::Write::write_all(&mut std::io::stdout().lock(), report.as_bytes())
         .map_err(|error| Failures::one("bench", "stdout", error))?;
     if !budgets_next.is_empty() {
-        let text = budgets_next
-            .iter()
-            .fold(budgets_text, |text, (table, row, budget)| budgets_text_instructions_set(&text, table, row, *budget));
+        let text = budgets_next.iter().fold(budgets_text, |text, write| budgets_text_set(&text, write));
         fs::write(BUDGETS_PATH, text).map_err(|error| Failures::one("bench", BUDGETS_PATH, error))?;
     }
     failures.into_result()
@@ -861,6 +948,10 @@ fn failures_report(failures: Failures) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use harness::sim::{Faults, Seed, SimulatedConsole, SimulatedEnvironment};
+
     use super::*;
 
     #[test]
@@ -971,6 +1062,77 @@ mod tests {
         assert_eq!(failures.lines, [line("lex"), line("parse")]);
     }
 
+    fn write<'a>(row: &'a str, key: &'static str, value: &str) -> BudgetWrite<'a> {
+        BudgetWrite { table: "stage", row, key, value: value.to_owned() }
+    }
+
+    #[test]
+    fn speedup_next_writes_the_first_ratio_less_the_margin_and_ratchets_up() {
+        let mut failures = Failures::default();
+        assert_eq!(speedup_next("parse", 4.0, 0.0, &mut failures), Some(3.6));
+        assert_eq!(speedup_next("parse", 4.0, 3.6, &mut failures), None);
+        assert_eq!(speedup_next("parse", 3.6, 3.6, &mut failures), None, "the floor itself holds");
+        assert_eq!(speedup_next("parse", 5.0, 3.6, &mut failures), Some(4.5));
+        assert!(failures.lines.is_empty());
+        assert_eq!(speedup_next("parse", 3.59, 3.6, &mut failures), None);
+        assert_eq!(failures.lines, ["ci: FAIL bench parse speedup_8 3.59 under 3.6"]);
+    }
+
+    #[test]
+    fn speedup_check_measures_only_where_the_wall_time_clauses_run() {
+        let platform = |variables: &[(&str, &str)]| {
+            let variables = variables.iter().map(|&(name, value)| (name.to_owned(), value.to_owned())).collect();
+            let console = Arc::new(SimulatedConsole::new());
+            let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1));
+            let simulated = Platform::simulated(Seed(0), Faults::NONE);
+            (Platform { console: console.clone(), environment, ..simulated }, console)
+        };
+        let (reference, full) = (("NYA_REFERENCE", "1"), ("NYA_CI", "full"));
+        for (variables, measured) in
+            [(&[][..], false), (&[full], false), (&[reference, ("NYA_CI", "fast")], false), (&[full, reference], true)]
+        {
+            let (platform, console) = platform(variables);
+            let runs = wall_time_clause_runs("bench parse speedup_8", &platform);
+            let (mut report, mut failures) = (String::new(), Failures::default());
+            let measure = || if measured { Ok(4.0) } else { Err("measured off the reference machine".to_owned()) };
+            let next = speedup_check("parse", &0.into(), runs, measure, &mut report, &mut failures);
+            assert!(failures.lines.is_empty(), "{variables:?}: {:?}", failures.lines);
+            assert_eq!(next, measured.then_some(3.6), "{variables:?}");
+            let skip: &[u8] = if measured { b"" } else { b"ci: skip bench parse speedup_8 wall time\n" };
+            assert_eq!(console.output(), skip, "{variables:?}");
+            let line =
+                if measured { "bench parse speedup_8 4.00\nci: bench parse speedup_8 0 set to 3.60\n" } else { "" };
+            assert_eq!(report, line, "{variables:?}");
+        }
+    }
+
+    #[test]
+    fn speedup_check_fails_a_lower_ratio_a_failed_bench_and_a_budget_that_is_no_ratio() {
+        let failed = |budget: toml::Value, measured: Result<f64, String>| {
+            let mut failures = Failures::default();
+            let next = speedup_check("parse", &budget, true, || measured, &mut String::new(), &mut failures);
+            assert_eq!(next, None);
+            failures.lines
+        };
+        assert_eq!(failed(3.6.into(), Ok(2.0)), ["ci: FAIL bench parse speedup_8 2.00 under 3.6"]);
+        assert_eq!(failed(0.into(), Err("no run".to_owned())), ["ci: FAIL bench parse no run"]);
+        assert_eq!(failed((-1).into(), Ok(4.0)), ["ci: FAIL bench parse has the speedup_8 -1, no ratio"]);
+        assert_eq!(failed("4".into(), Ok(4.0)), ["ci: FAIL bench parse has the speedup_8 \"4\", no ratio"]);
+    }
+
+    #[test]
+    fn speedup_parse_reads_the_row_s_input() {
+        let bench = RowBench::parse("compile_frontend::parse").expect("a file and an input");
+        assert_eq!(speedup_parse("wall parse 3\nspeedup lex 9 1\nspeedup parse 800 200\n", &bench), Ok(4.0));
+        for broken in ["", "speedup lex 9 1\n", "speedup parse 800\n", "speedup parse 800 0\n", "speedup parse x 2\n"] {
+            assert_eq!(
+                speedup_parse(broken, &bench),
+                Err("benches/compile_frontend.rs -speedup times no parse".to_owned()),
+                "{broken:?}"
+            );
+        }
+    }
+
     #[test]
     fn row_budget_fails_a_row_without_an_integer_budget() {
         let rows: toml::Table = "[lex]\ninstructions = 5\n[parse]\nbench = \"x\"\n[load]\ninstructions = \"5\"\n"
@@ -1000,23 +1162,26 @@ mod tests {
     }
 
     #[test]
-    fn budgets_text_instructions_set_changes_only_its_row() {
+    fn budgets_text_set_changes_only_its_row() {
         let text =
             "[stage.lex]\nbench = \"compile_frontend::lex\"\ninstructions = 0\n\n[stage.harness]\ninstructions = 5\n";
-        let written = budgets_text_instructions_set(text, "stage", "lex", 42);
+        let written = budgets_text_set(text, &write("lex", "instructions", "42"));
         assert_eq!(
             written,
             "[stage.lex]\nbench = \"compile_frontend::lex\"\ninstructions = 42\n\n[stage.harness]\ninstructions = 5\n"
         );
-        let inserted = budgets_text_instructions_set("[stage.parse]\nbench = \"x\"\n", "stage", "parse", 7);
+        let inserted = budgets_text_set("[stage.parse]\nbench = \"x\"\n", &write("parse", "instructions", "7"));
         assert_eq!(inserted, "[stage.parse]\ninstructions = 7\nbench = \"x\"\n");
+        let row = "[stage.parse]\ninstructions = 5\nspeedup_8 = 0\nfuzz = \"parse\"\n";
+        let raised = budgets_text_set(row, &write("parse", SPEEDUP_KEY, "3.60"));
+        assert_eq!(raised, row.replace("speedup_8 = 0", "speedup_8 = 3.60"));
     }
 
     #[test]
-    fn budgets_text_instructions_set_reads_past_multi_line_arrays() {
+    fn budgets_text_set_reads_past_multi_line_arrays() {
         let text =
             "[stage.lex]\ntests = [\n    [\"a\", \"b\"],\n    [\"c\"]\n]\ninstructions = 3\n\n[[stage.lex.extra]]\n";
-        let written = budgets_text_instructions_set(text, "stage", "lex", 9);
+        let written = budgets_text_set(text, &write("lex", "instructions", "9"));
         assert_eq!(written, text.replace("instructions = 3", "instructions = 9"));
         let hashed = budgets_text_hash_set("[gate.P0.tests]\nlist = [\n    [\"x\"]\n]\n", "P0", "t", "h");
         assert_eq!(hashed, "[gate.P0.tests]\n\"t\" = \"h\"\nlist = [\n    [\"x\"]\n]\n");
@@ -1032,8 +1197,8 @@ mod tests {
         assert_eq!(hashed, text.replacen("\"old\"", "\"new\"", 1));
         let hashed = budgets_text_hash_set(text, "P0", "t", "new");
         assert_eq!(hashed, text.replace("\t\"old\"#", "\t\"new\"#"));
-        assert_eq!(budgets_text_instructions_set(text, "stage", "lex", 7), text.replace("12", "7"));
-        assert_eq!(budgets_text_instructions_set(text, "stage", "parse", 7), text);
+        assert_eq!(budgets_text_set(text, &write("lex", "instructions", "7")), text.replace("12", "7"));
+        assert_eq!(budgets_text_set(text, &write("parse", "instructions", "7")), text);
         assert_eq!(
             budgets_text_hash_set(text, "P1a", "u", "h"),
             format!("{text}\n\n[gate.P1a.tests]\n\"u\" = \"h\"\n")

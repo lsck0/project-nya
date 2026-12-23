@@ -107,6 +107,12 @@ and calls in `calls.rs` and `signatures.rs`; control flow in `control.rs`; integ
 A constant's place is in the rows and lowers, but no checked program names one before `&` lands with the places item.
 The default handler, R-121, removes the temporary `trap_without_report`, a P1a row, with the traps item. A pointer to a
 pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a, open with the item that needs it.
+Week 3's corpus, landed ahead of week 1's last items: `nya develop corpus -lines N -seed S` writes generated programs
+under `out/corpus/`, exactly N lines, the root `main.nl` importing and calling every unit, from
+`fuzz::generate::Corpus`. `benches/compile_frontend.rs`'s `parse_corpus` parses the 100 000-line one through `jobs::map`
+at 1 and 8 threads, and `cargo xtask bench --check` gates the ratio as `[stage.parse]`'s `speedup_8`, still 0: the first
+`cargo xtask ci full` on the idle reference machine writes it, and that change is committed. The memory breakdown on the
+corpus waits for the question on where its table is printed, Questions.
 
 ## Next
 
@@ -252,6 +258,8 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   R-232, R-263 and R-290 (generic and `type`-handle parts P5), R-330 (tuples P6, anonymous unions P10), and R-191's
   oracle runner and arena and pool probe named in P3's row; PROJECT_SPEC, Decisions and Phases.
 
+- 2026-12-23, week 3's corpus and `speedup_8`: the corpus's units, root and line count, and the ratio's measure, floor
+  and ratchet; PROJECT_SPEC, Decisions.
 - 2026-12-22, the long run at a gate: `gate: <phase>` in this header naming the current phase makes `cargo xtask ci
   full` the gate's run, `NYA_GATE=1`, a hundred times the seed budgets, ten times the input budgets, fuzz-smoke an hour
   each; PROJECT_SPEC, Decisions.
@@ -1357,6 +1365,10 @@ build or a test cleared, `NYA_BIN` from cargo's messages, no step skipped becaus
 relayed (`tests/ci.rs`, new). `check` and `codegen` are fuzzed with the backend, which found functions lowered over the
 error type and out of files that did not parse, now `None` from `function_input`; `nya explain` takes a code or `+list`,
 and a build in the devenv carries its commit's time.
+
+2026-12-23: landed week 3's `nya develop corpus` and the `speedup_8` clause, `speedup_8` itself unmeasured until an idle
+`cargo xtask ci full`. `r001_develop_corpus_writes_the_line_count_in_core_programs_that_check` stays open until
+`check.rs` takes P1a's core.
 
 2026-12-22: landed P4's gate commit, `test(p4): add the p4 gate tests and the public api they call`: 91 tests listed
 with their phases in `tests/requirements.toml`, 85 at P4, and hashed under `[gate.P4.tests]` and the later gates'

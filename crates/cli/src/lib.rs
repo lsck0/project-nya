@@ -28,6 +28,7 @@ use frontend::format::{self, Refusal};
 use frontend::loader::{self, Layout, Loaded};
 use frontend::query::names_dump;
 use frontend::syntax::SyntaxTree;
+use fuzz::generate::Corpus;
 use harness::crash::{self, Crash, CrashContext};
 use harness::jobs::{self, Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::log::Level;
@@ -499,6 +500,7 @@ fn command_run(
             output.event(&build_metadata.event());
             EXIT_SUCCESS
         }
+        "develop" => develop(invocation, platform, output),
         _ => panic!("nya {name} has landed in the command table and has no body in `command_run`"),
     }
 }
@@ -833,6 +835,62 @@ fn program_run(
         None if output_lost => ProgramEnd::OutputLost,
         None => ProgramEnd::Signalled,
     })
+}
+
+/// Where `nya develop corpus` writes, under the current directory.
+const CORPUS_DIRECTORY: &str = "out/corpus";
+const SOURCE_EXTENSION: &str = "nl";
+
+/// `nya develop <tool>`, hidden: `corpus` is the one tool, and any other a usage error, R-337.
+fn develop(invocation: &Invocation, platform: &Platform, output: &Output<'_>) -> u8 {
+    let tool = invocation.positionals.first().map_or("", String::as_str);
+    if tool != "corpus" {
+        output.error(&format!("nya develop: `{tool}` is no tool, the one tool is `corpus`"));
+        return EXIT_USAGE;
+    }
+    // Both flags are required on the line, so `commands::parse` has refused a line without one.
+    let lines = invocation.number("lines").expect("`-lines` is required");
+    let seed = Seed(invocation.number("seed").expect("`-seed` is required"));
+    match corpus_write(platform, lines, seed) {
+        Ok(counts) => {
+            counts.into_iter().for_each(|(name, count)| output.counts.add(name, count));
+            EXIT_SUCCESS
+        }
+        Err((path, error)) => {
+            output.error(&format!("nya develop: `{}` was not written: {error}", path.display()));
+            EXIT_ENVIRONMENT
+        }
+    }
+}
+
+/// Writes the corpus of `lines` and `seed` in place of the one an earlier run left, and returns the summary's counts,
+/// or the path that failed.
+fn corpus_write(platform: &Platform, lines: u64, seed: Seed) -> Result<Vec<(&'static str, u64)>, (PathBuf, io::Error)> {
+    let _span = harness::probe!("develop.corpus", lines);
+    let current = platform.environment.current_directory().map_err(|error| (PathBuf::from("."), error))?;
+    let directory = current.join(CORPUS_DIRECTORY);
+    let stale = match platform.files.read_dir(&directory) {
+        Ok(paths) => paths,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err((directory, error)),
+    };
+    for path in stale {
+        if path.extension().is_some_and(|extension| extension == SOURCE_EXTENSION) {
+            platform.files.remove_file(&path).map_err(|error| (path, error))?;
+        }
+    }
+    let (mut files, mut bytes) = (0, 0);
+    for file in Corpus::new(lines, seed) {
+        let path = directory.join(&file.stem).with_extension(SOURCE_EXTENSION);
+        platform.files.write(&path, &file.source).map_err(|error| (path, error))?;
+        files += 1;
+        bytes += file.source.len() as u64;
+    }
+    harness::log!(Level::Info, "develop.corpus", files, lines);
+    harness::counter!("develop.files", files);
+    harness::counter!("develop.lines", lines);
+    harness::counter!("develop.bytes", bytes);
+    Ok(vec![("files", files), ("lines", lines), ("bytes", bytes)])
 }
 
 /// Where the last character of `text` that is not cut short ends.

@@ -1708,6 +1708,116 @@ fn r001_develop_corpus_writes_the_line_count_in_core_programs_that_check() {
     assert!(corpora[0] != corpora[1], "seeds {CORPUS_SEEDS:?} wrote one corpus");
 }
 
+/// `nya develop corpus -lines <lines> -seed <seed>` on `platform`: the corpus's files, sorted by path.
+fn corpus_written(platform: &Platform, lines: u64, seed: u64) -> Vec<(PathBuf, Vec<u8>)> {
+    let (lines, seed) = (lines.to_string(), seed.to_string());
+    let code = cli::run(&arguments(&["develop", "corpus", "-lines", &lines, "-seed", &seed]), platform);
+    assert_eq!(code, EXIT_SUCCESS, "nya develop corpus -lines {lines} -seed {seed}");
+    let mut files = Vec::new();
+    files_under(platform.files.as_ref(), &Path::new(SIMULATED_CURRENT_DIRECTORY).join(CORPUS_DIRECTORY), &mut files);
+    files
+}
+
+fn newlines_total(files: &[(PathBuf, Vec<u8>)]) -> u64 {
+    files.iter().map(|(_, bytes)| bytes.iter().filter(|&&byte| byte == b'\n').count() as u64).sum()
+}
+
+#[test]
+fn develop_corpus_writes_files_that_parse_and_load_from_the_root_in_exactly_the_lines() {
+    let platform = platform_simulated_with_std(Arc::new(SimulatedConsole::new()));
+    // Each run replaces the files of the one before it, so a smaller corpus leaves none of a larger one's.
+    for lines in [20_000, CORPUS_LINES, 60, 12, 7, 4, 3, 2, 1] {
+        let files = corpus_written(&platform, lines, 1);
+        assert_eq!(newlines_total(&files), lines, "-lines {lines}");
+        assert!(files.len() > 2 || lines < CORPUS_LINES, "-lines {lines} writes {} files", files.len());
+        for (path, bytes) in &files {
+            let stem = path.file_stem().and_then(|stem| stem.to_str()).expect("a UTF-8 stem");
+            assert!(bytes.starts_with(format!("scope {stem};\n").as_bytes()), "{} opens its scope", path.display());
+            let tree = frontend::syntax::parse(bytes, frontend::diagnostic::FileId(0), stem);
+            assert!(tree.diagnostics.is_empty(), "{}: {:?}", path.display(), tree.diagnostics);
+        }
+        let project = Path::new(SIMULATED_CURRENT_DIRECTORY).join(CORPUS_DIRECTORY);
+        let layout = frontend::loader::Layout { std: STD_PATH.into(), project: project.clone() };
+        let executor = harness::jobs::SimulatedExecutor::new(Seed(1));
+        let loaded = frontend::loader::load(&platform, &executor, layout, &project.join("main.nl"));
+        let reached = |path: &Path| loaded.files.iter().any(|file| loaded.database.path(file.file) == path);
+        for (path, _) in &files {
+            assert!(reached(path), "-lines {lines}: main.nl reaches {}", path.display());
+        }
+        for file in &loaded.files {
+            let diagnostics = loaded.diagnostics(file.file);
+            assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", loaded.database.path(file.file).display());
+        }
+    }
+}
+
+#[test]
+fn develop_corpus_writes_the_same_bytes_for_one_seed_alone() {
+    let platform = || platform_simulated().0;
+    let first = corpus_written(&platform(), CORPUS_LINES, 7);
+    assert!(first == corpus_written(&platform(), CORPUS_LINES, 7), "seed 7 wrote another corpus the second time");
+    assert!(first != corpus_written(&platform(), CORPUS_LINES, 8), "seeds 7 and 8 wrote one corpus");
+}
+
+#[test]
+fn develop_corpus_holds_every_form_of_the_core_at_any_seed() {
+    let small = (0..200).map(|seed| (1000, seed));
+    for (lines, seed) in small.chain((0..50).map(|seed| (CORPUS_LINES, seed))) {
+        let files = corpus_written(&platform_simulated().0, lines, seed);
+        for word in CORPUS_CORE_WORDS {
+            let held = files.iter().any(|(_, bytes)| {
+                let tokens = frontend::syntax::lex(bytes);
+                tokens.items(bytes).any(|item| item.text.strip_prefix(b"@").unwrap_or(item.text) == word.as_bytes())
+            });
+            assert!(held, "the {lines} lines of seed {seed} hold no `{word}`");
+        }
+    }
+}
+
+#[test]
+fn develop_takes_corpus_alone_with_both_flags() {
+    // Each line beside the word its error names.
+    let usage_errors: &[(&[&str], &str)] = &[
+        (&["develop", "corpora", "-lines", "10", "-seed", "1"], "`corpora`"),
+        (&["develop", "corpus", "-lines", "10"], "seed"),
+        (&["develop", "corpus", "-seed", "1"], "lines"),
+        (&["develop", "corpus", "-lines", "0", "-seed", "1"], "lines"),
+    ];
+    for (words, named) in usage_errors {
+        let (platform, console) = platform_simulated();
+        let shown = words.join(" ");
+        assert_eq!(cli::run(&arguments(words), &platform), EXIT_USAGE, "nya {shown} is a usage error");
+        let error = String::from_utf8_lossy(&console.error()).into_owned();
+        assert!(error.contains(named), "nya {shown} names {named}: {error}");
+        let directory = Path::new(SIMULATED_CURRENT_DIRECTORY).join(CORPUS_DIRECTORY);
+        assert!(!platform.files.exists(&directory.join("main.nl")), "nya {shown} writes nothing");
+    }
+}
+
+#[test]
+fn develop_corpus_exits_3_naming_the_path_it_cannot_write() {
+    let (platform, console) = platform_simulated();
+    let directory = Path::new(SIMULATED_CURRENT_DIRECTORY).join(CORPUS_DIRECTORY);
+    platform.files.write(&directory, b"a file").expect("the simulated file system writes");
+    let code = cli::run(&arguments(&["develop", "corpus", "-lines", "10", "-seed", "1"]), &platform);
+    assert_eq!(code, EXIT_ENVIRONMENT);
+    let error = String::from_utf8_lossy(&console.error()).into_owned();
+    assert!(error.contains(&directory.display().to_string()), "the error names the path: {error}");
+}
+
+#[test]
+fn develop_corpus_records_its_span_log_event_and_counters() {
+    let (platform, _) = platform_simulated();
+    let trace_path = "/project/trace.json";
+    let line = ["develop", "corpus", "-lines", "2000", "-seed", "1", "-compiler_trace", trace_path];
+    assert_eq!(cli::run(&arguments(&line), &platform), EXIT_SUCCESS);
+    let trace = platform.files.read(Path::new(trace_path)).expect("the trace is written");
+    let trace = String::from_utf8(trace).expect("the trace is UTF-8");
+    for name in ["develop.corpus", "develop.files", "develop.lines", "develop.bytes"] {
+        assert!(trace.contains(&format!("\"{name}\"")), "{name} is in the trace");
+    }
+}
+
 /// The `answer` function every text program prints its checks through, a `b8` as `true` or `false`.
 const TEXT_ANSWER: &str = r#"
 const answer := fn(holds: b8) -> String {

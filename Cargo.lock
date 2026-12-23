@@ -291,6 +291,7 @@ version = "0.0.0"
 dependencies = [
  "backend",
  "frontend",
+ "fuzz",
  "harness",
  "lsp-server",
  "nya_native",

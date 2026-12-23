@@ -413,6 +413,18 @@ impl Default for NameIndex {
 }
 
 impl Program {
+    /// Moves an `@c_import` that stands first behind the next declaration, since a mark there would read as the scope
+    /// line's, R-238.
+    fn c_import_sink(&mut self) {
+        let is_import = |declaration: &Declaration| {
+            declaration.kind == DeclarationKind::Function
+                && self.functions[declaration.index as usize].kind == FunctionKind::CImport
+        };
+        if self.declarations.len() > 1 && is_import(&self.declarations[0]) {
+            self.declarations.swap(0, 1);
+        }
+    }
+
     pub fn name(&self, name: NameIndex) -> Option<&[u8]> {
         self.names.get(name.0)
     }
@@ -1003,10 +1015,7 @@ impl<'replay> Generator<'replay> {
             let pick = self.choose(pending.len() as u32) as usize;
             self.program.declarations.push(pending.remove(pick));
         }
-        let write = Declaration { kind: DeclarationKind::Function, index: self.write_function };
-        if self.program.declarations.first() == Some(&write) {
-            self.program.declarations.swap(0, 1);
-        }
+        self.program.c_import_sink();
     }
 
     // --------------------------------------------------------------------------------------------------- bodies
@@ -2435,12 +2444,221 @@ pub fn operator_symbol(kind: NodeKind) -> Option<&'static [u8]> {
     })
 }
 
+// ----------------------------------------------------------------------------------------------------------- corpus
+
+/// The bounds of a corpus unit before it must fit what is left: files of up to about two thousand lines.
+const CORPUS_OPTIONS: GenerateOptions = GenerateOptions {
+    aggregates_max: 8,
+    members_max: 6,
+    constants_max: 8,
+    functions_max: 16,
+    parameters_max: 4,
+    statements_max: 6,
+    block_depth_max: 3,
+    expression_depth_max: 3,
+    cases_max: 3,
+};
+/// The root file's lines beside its imports, calls and constants: the scope line, two blank lines and `main`'s two.
+const CORPUS_ROOT_LINES: u64 = 5;
+/// The lines a unit adds to the root file, its import and the call of its `main`.
+const CORPUS_UNIT_ROOT_LINES: u64 = 2;
+/// The programs drawn at one size for the first unit.
+const CORPUS_CORE_DRAWS: u32 = 32;
+
+fn options_halve(options: &mut GenerateOptions) {
+    options.functions_max /= 2;
+    options.aggregates_max /= 2;
+    options.constants_max /= 2;
+}
+
+/// One file of a generated corpus, `<stem>.nl`, its scope named `stem`, R-238.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CorpusFile {
+    pub stem: String,
+    pub source: Vec<u8>,
+}
+
+impl CorpusFile {
+    pub fn lines(&self) -> u64 {
+        self.source.iter().filter(|&&byte| byte == b'\n').count() as u64
+    }
+}
+
+/// The benchmark corpus of COMPILER_SPEC, Benchmarks and budgets, one file at a time, so ten million lines need the
+/// memory of one: the units `unit_<n>`, each a generated program, then the root `main`, which imports every unit and
+/// calls its `main`, so no import is unused, R-124. The files hold exactly the lines asked for, and one line count and
+/// seed always give the same files.
+pub struct Corpus {
+    seeds: Random,
+    options: GenerateOptions,
+    /// The lines the units and their share of the root file may still take, with `CORPUS_ROOT_LINES` set aside.
+    lines_left: u64,
+    lines: u64,
+    units: u64,
+    finished: bool,
+}
+
+impl Corpus {
+    pub fn new(lines: u64, seed: Seed) -> Self {
+        Self {
+            seeds: Random::from_seed(seed),
+            options: CORPUS_OPTIONS,
+            lines_left: lines.saturating_sub(CORPUS_ROOT_LINES),
+            lines,
+            units: 0,
+            finished: false,
+        }
+    }
+
+    /// The next unit, `None` once none fits. The first is `unit_core`'s where that finds one. A program past the
+    /// lines left halves the bounds of the next, and one that is `main` alone and still does not fit ends the units.
+    fn unit_next(&mut self) -> Option<CorpusFile> {
+        if self.units == 0
+            && let Some(unit) = self.unit_core()
+        {
+            return Some(unit);
+        }
+        loop {
+            let program = program_generate(Seed(self.seeds.next_u64()), &self.options);
+            let unit = corpus_unit(program, self.units);
+            if self.unit_fits(&unit) {
+                return Some(unit);
+            }
+            if self.options.functions_max == 0 {
+                return None;
+            }
+            options_halve(&mut self.options);
+        }
+    }
+
+    /// A first unit that holds every form of the core, so a small corpus measures each: `CORPUS_CORE_DRAWS` programs of
+    /// each size, the bounds halved from one size to the next; `None` where none of them holds the core and fits.
+    fn unit_core(&mut self) -> Option<CorpusFile> {
+        let mut options = CORPUS_OPTIONS;
+        while options.functions_max > 0 {
+            for _ in 0..CORPUS_CORE_DRAWS {
+                let program = program_generate(Seed(self.seeds.next_u64()), &options);
+                if program_holds_core(&program) {
+                    let unit = corpus_unit(program, 0);
+                    if self.unit_fits(&unit) {
+                        return Some(unit);
+                    }
+                }
+            }
+            options_halve(&mut options);
+        }
+        None
+    }
+
+    /// Takes the unit's lines and its share of the root file from those left; false, taking none, when it is too long.
+    fn unit_fits(&mut self, unit: &CorpusFile) -> bool {
+        let Some(lines_left) = self.lines_left.checked_sub(unit.lines() + CORPUS_UNIT_ROOT_LINES) else {
+            return false;
+        };
+        self.lines_left = lines_left;
+        self.units += 1;
+        true
+    }
+
+    /// The root file: the scope line, the units' imports, `main` calling each, and one constant for each line no unit
+    /// fitted. A corpus of fewer lines than `main` needs is the scope line and constants.
+    fn root(&self) -> CorpusFile {
+        let mut text = String::from("scope main;\n");
+        let mut constants = self.lines_left;
+        if self.units > 0 {
+            text.push('\n');
+            for unit in 0..self.units {
+                text.push_str(&format!("const unit_{unit} := scope \"unit_{unit}\";\n"));
+            }
+            text.push_str("\nconst main := fn() {\n");
+            for unit in 0..self.units {
+                text.push_str(&format!("    unit_{unit}.main();\n"));
+            }
+            text.push_str("};\n");
+        } else {
+            constants = self.lines.saturating_sub(1);
+        }
+        for constant in 0..constants {
+            text.push_str(&format!("const REST_{constant}: u64 = {constant};\n"));
+        }
+        CorpusFile { stem: "main".to_owned(), source: text.into_bytes() }
+    }
+}
+
+impl Iterator for Corpus {
+    type Item = CorpusFile;
+
+    fn next(&mut self) -> Option<CorpusFile> {
+        if self.finished {
+            return None;
+        }
+        self.unit_next().or_else(|| {
+            self.finished = true;
+            Some(self.root())
+        })
+    }
+}
+
+/// Whether `program` holds each form of P1a's core: a struct, a union, a `switch`, a `loop`, a `return`, a
+/// `meta.element` and a `@c_import`.
+fn program_holds_core(program: &Program) -> bool {
+    let type_kind = |kind: TypeKind| program.types.iter().any(|entry| entry.kind == kind);
+    let node_kind = |kinds: &[NodeKind]| program.nodes.iter().any(|node| kinds.contains(&node.kind));
+    type_kind(TypeKind::Struct)
+        && type_kind(TypeKind::Union)
+        && node_kind(&[NodeKind::Switch, NodeKind::SwitchValue])
+        && node_kind(&[NodeKind::Loop])
+        && node_kind(&[NodeKind::Return])
+        && node_kind(&[NodeKind::Element])
+        && program.functions.iter().any(|function| function.kind == FunctionKind::CImport)
+}
+
+/// `program` as the unit of index `unit`: its scope named for its file, its `main` public for the root file to call,
+/// and `std/meta` imported only where an expression reads it, R-124.
+fn corpus_unit(mut program: Program, unit: u64) -> CorpusFile {
+    let stem = format!("unit_{unit}");
+    program.scope_name = NameIndex(program.names.push(stem.as_bytes()));
+    for function in program.functions.iter_mut().filter(|function| function.kind == FunctionKind::Main) {
+        function.public = true;
+    }
+    if !program.nodes.iter().any(|node| node.kind == NodeKind::Element) {
+        program.declarations.retain(|declaration| declaration.kind != DeclarationKind::MetaImport);
+        program.c_import_sink();
+    }
+    match program_print(&program) {
+        Ok(source) => CorpusFile { stem, source },
+        Err(malformed) => panic!("the generator built a malformed tree: {malformed}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn replaying(values: &[u32]) -> Chooser<'_> {
         Chooser { source: ChoiceSource::Replayed(values), recorded: Vec::new() }
+    }
+
+    /// A unit drops the unused import of `std/meta` that kept the `@c_import` from standing first.
+    #[test]
+    fn corpus_unit_never_starts_with_the_c_import() {
+        let is_import = |program: &Program, at: usize| {
+            let declaration = program.declarations[at];
+            declaration.kind == DeclarationKind::Function
+                && program.functions[declaration.index as usize].kind == FunctionKind::CImport
+        };
+        let mut sunk = 0;
+        for seed in 0..2000 {
+            let program = program_generate(Seed(seed), &CORPUS_OPTIONS);
+            let unread = !program.nodes.iter().any(|node| node.kind == NodeKind::Element);
+            if unread && program.declarations[0].kind == DeclarationKind::MetaImport && is_import(&program, 1) {
+                sunk += 1;
+                let source = String::from_utf8(corpus_unit(program, 0).source).expect("a unit is text");
+                let first = source.lines().skip(1).find(|line| !line.is_empty()).expect("a unit has declarations");
+                assert!(!first.starts_with('@'), "seed {seed}: {first}");
+            }
+        }
+        assert!(sunk > 0, "no seed draws the case");
     }
 
     #[test]

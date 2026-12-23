@@ -1807,13 +1807,15 @@ of the bench's executable, its id, valgrind's version and install path, the runn
 bench may read while it runs, and any `GUNGRAUN_*` variable; a run, with `--check` or without, takes a kept count only
 when that hash is the same, printing `ci: bench <n> of <m> counts reused`. Every gungraun gate runs its stage on a
 one-thread `ThreadExecutor`; speedup at 8 threads is a wall-time clause of `cargo xtask ci full` on the reference
-machine, never a per-change gate. `gungraun-runner` is pinned to the library's exact version; `cargo xtask bench` builds
-it from the lock file into `target/` and puts it first on the benches' `PATH`, so neither CI nor a developer installs
-it. Wall time is measured on the reference machine of Development and reported beside the counts, never gated per
-change. Measured 2026-12-22 on a box at load 25 to 78: instruction counts repeated within 0.1 to 0.4%, cycles spread up
-to 145% (design repo: `notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark
-reports interning as its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a
-regression past 10 percent fails the change.
+machine, never a per-change gate: `--check` times a row holding `speedup_8` through its bench's `-speedup`, fails a
+ratio under it, and skips the clause off the reference machine and against `--budgets`. `gungraun-runner` is pinned to
+the library's exact version; `cargo xtask bench` builds it from the lock file into `target/` and puts it first on the
+benches' `PATH`, so neither CI nor a developer installs it. Wall time is measured on the reference machine of
+Development and reported beside the counts, never gated per change. Measured 2026-12-22 on a box at load 25 to 78:
+instruction counts repeated within 0.1 to 0.4%, cycles spread up to 145% (design repo:
+`notes/2026-12-22-spikes/frontend.md`, `experiments/bench-data/REPORT.md`). The frontend benchmark reports interning as
+its own stage, the largest single cost after lexing. Budgets live in `benches/budgets.toml`, and a regression past 10
+percent fails the change.
 
 A stage's first budget, until its own first count replaces it, is a prototype's count per line,
 times its gate input's lines, plus 10%, measured 2026-12-22 by `gungraun` 0.20.1 on a generated 1 240-line input (design

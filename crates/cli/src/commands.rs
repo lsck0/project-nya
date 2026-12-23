@@ -368,7 +368,7 @@ pub const COMMANDS: &[Command] = &[
         choices: &[],
         program_arguments: false,
         hidden: true,
-        phase: Some("P0"),
+        phase: None,
     },
 ];
 
