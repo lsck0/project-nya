@@ -1,4 +1,5 @@
-//! nya IR to objects through LLVM, R-069, over the facade of `crates/nya_native`: one LLVM module per file at `-O0`,
+//! nya IR to objects through LLVM, R-069, over the facade of `crates/nya_native`: one LLVM module per file at `-O0`
+//! or, for `release`, `-O2`,
 //! a file over `MODULE_FUNCTIONS_MAX` functions split into modules of at most that many in symbol order, each module
 //! one job of `jobs::map`, so the objects come back in item order and are byte-identical at any thread count.
 //!
@@ -10,24 +11,30 @@
 //! compares and branches, a `b1` is a byte holding 0 or 1, an `i1` lives only between a compare and its branch or its
 //! byte, a nya prototype takes and returns an 8- or 16-bit class as `i32`, and narrow checked arithmetic and division
 //! run at `i32` on `aarch64`. No `nsw`, `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every
-//! call is `notail`.
+//! call is `notail` but a `tail_call`, R-390.
+//!
+//! A vector is one LLVM vector, across a call too, and its row traps when any lane does. In memory its lanes lie in
+//! order, a `b1` as a byte and a third lane followed by a zero one, R-045; as a value a vector of `b1` is one of `i1`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+mod number;
+
 use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use nya_native::{
-    Address, Architecture, ArgumentId, BlockId, EmitOptions, Extension, FunctionId, GlobalId, IntegerOperation,
-    ModuleWriter, NativeError, OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
+    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, EmitOptions, Extension, FloatCompare, FloatOperation,
+    FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Optimization, Ordering, OverflowOperation,
+    Predicate, TargetOptions, ValueId, ValueType,
 };
 
-use crate::ir::opcode::{Opcode, TrapKind};
+use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
     Class, Edge, Instruction, IrFunction, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
-    module_verify,
+    YIELD_SYMBOL, module_verify,
 };
 
 /// The most functions one LLVM module holds, COMPILER_SPEC, Backends, linking and targets.
@@ -41,19 +48,26 @@ pub struct CodegenOptions {
     pub verify: bool,
     /// Keeps each module's LLVM IR as text beside its object, for the backend's tests.
     pub text: bool,
+    pub optimization: Optimization,
 }
 
 impl CodegenOptions {
     /// The host's target, LLVM's verifier on in debug builds.
     pub fn host() -> Self {
-        Self { target: TargetOptions::host(), verify: cfg!(debug_assertions), text: false }
+        Self {
+            target: TargetOptions::host(),
+            verify: cfg!(debug_assertions),
+            text: false,
+            optimization: Optimization::None,
+        }
     }
 
-    /// The host's target at `-O2`, the `release` mode's options from P3, R-069; `text` is then the optimized module's
+    /// The host's target at `-O2`, the `release` mode's options, R-069; `text` is then the optimized module's
     /// LLVM IR.
     pub fn release() -> Self {
-        harness::not_supported("P3")
+        Self { optimization: Optimization::Default, ..Self::host() }
     }
+
     /// The host's target for a debug or dev build run through ORC under `nya run` and `nya watch`: every call goes
     /// through `__nya_call_table` at the slot `slots` gives its callee's stable symbol, never to an address, R-019.
     pub fn orc(_slots: Arc<CallSlots>) -> Self {
@@ -346,7 +360,7 @@ impl Jit {
 fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Object, CodegenError> {
     let function_count = part.functions().len() as u64;
     let _span = harness::probe!("codegen", function_count);
-    let emit_options = EmitOptions { verify: options.verify, text: options.text };
+    let emit_options = EmitOptions { verify: options.verify, text: options.text, optimization: options.optimization };
     let emitted = nya_native::object_emit(&part.name, &options.target, emit_options, |writer| {
         PartWriter::new(part, writer, &options.target)?.write()
     })
@@ -370,9 +384,12 @@ fn value_bits(class: Class) -> u32 {
 
 /// The LLVM type a value of an IR type has: an aggregate is its address, R-294.
 fn value_type(value_type: Type) -> ValueType {
-    match value_type.as_class() {
-        Some(Class::Pointer) | None => ValueType::Pointer,
-        Some(class) => ValueType::Integer(value_bits(class)),
+    let lanes = value_type.as_lanes().and_then(|(class, lanes)| Some((number::lane(class)?, lanes)));
+    match (value_type.as_class(), lanes) {
+        (_, None) => ValueType::Pointer,
+        (None, Some((lane, lanes))) => ValueType::Vector(lane, lanes),
+        (Some(Class::B1), _) => ValueType::Integer(value_bits(Class::B1)),
+        (Some(_), Some((lane, _))) => ValueType::Integer(1).with_lane(lane),
     }
 }
 
@@ -381,9 +398,11 @@ fn value_type(value_type: Type) -> ValueType {
 /// other side, R-294.
 const PROTOTYPE_BITS_MIN: u32 = 32;
 
-/// The class of a value narrower than its place in a nya prototype.
+/// The class of an integer or boolean narrower than its place in a nya prototype; an `f16` crosses as itself.
 fn prototype_narrow(value_type: Type) -> Option<Class> {
-    value_type.as_class().filter(|class| *class != Class::Void && value_bits(*class) < PROTOTYPE_BITS_MIN)
+    let is_narrow =
+        |class: &Class| (class.is_integer() || class.is_boolean()) && value_bits(*class) < PROTOTYPE_BITS_MIN;
+    value_type.as_class().filter(is_narrow)
 }
 
 /// The LLVM type a value of an IR type has as a nya parameter or result.
@@ -500,6 +519,8 @@ struct PartWriter<'part, 'writer, 'context> {
     functions: BTreeMap<&'part [u8], FunctionId>,
     /// Each string literal's global by its bytes, so equal literals share one copy.
     texts: BTreeMap<&'part [u8], GlobalId>,
+    /// The module's own fused multiply-add of `f32` and of `f64`, where the target has none.
+    multiply_adds: BTreeMap<Class, FunctionId>,
 }
 
 impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
@@ -517,6 +538,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             architecture: target.architecture()?,
             functions: BTreeMap::new(),
             texts: BTreeMap::new(),
+            multiply_adds: BTreeMap::new(),
         })
     }
 
@@ -532,6 +554,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
         for index in part.functions() {
             self.function_write(self.function_at(*index)?)?;
+        }
+        for (class, function) in std::mem::take(&mut self.multiply_adds) {
+            number::float_multiply_add_define(self.writer, function, class)?;
         }
         if let Some(entry) = self.module.entry.filter(|entry| part.functions().contains(entry)) {
             self.c_main_write(self.function_at(entry)?)?;
@@ -553,8 +578,39 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
         let text = std::str::from_utf8(name).map_err(|_| invalid("a function symbol that is not UTF-8"))?;
         let function = self.writer.function_declare(text, &signature.0, signature.1)?;
+        if name == YIELD_SYMBOL.as_bytes() {
+            self.writer.function_opaque(function)?;
+        }
         self.functions.insert(name, function);
         Ok(function)
+    }
+
+    /// The function `yield` calls, by nya's convention, one LLVM can neither remove, repeat nor see through, R-350.
+    fn yield_function(&mut self) -> Result<FunctionId, NativeError> {
+        if let Some(function) = self.functions.get(YIELD_SYMBOL.as_bytes()) {
+            return Ok(*function);
+        }
+        let parameters = [ValueType::Pointer, ValueType::Integer(Class::U32.bits())];
+        let function = self.writer.function_declare(YIELD_SYMBOL, &parameters, None)?;
+        self.writer.function_opaque(function)?;
+        self.functions.insert(YIELD_SYMBOL.as_bytes(), function);
+        Ok(function)
+    }
+
+    /// The module's own fused multiply-add of `class`, `None` where the target's is used.
+    fn multiply_add_function(&mut self, class: Class) -> Result<Option<FunctionId>, NativeError> {
+        if self.writer.has_fused_multiply_add() {
+            return Ok(None);
+        }
+        if let Some(function) = self.multiply_adds.get(&class) {
+            return Ok(Some(*function));
+        }
+        let float = value_type(Type::class(class));
+        let name = format!("__nya_float_multiply_add_{}", class.name());
+        let function = self.writer.function_declare(&name, &[float; 3], Some(float))?;
+        self.writer.function_internal(function)?;
+        self.multiply_adds.insert(class, function);
+        Ok(Some(function))
     }
 
     /// The LLVM parameters and result of a call of `result` passing `arguments`.
@@ -592,6 +648,23 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             (Some(returned), None) => self.prototype_leave(returned, result).map(Some),
             (_, result_slot) => Ok(result_slot),
         }
+    }
+
+    /// A `tail_call`: the context, the address of the function's own aggregate result and the arguments, which LLVM
+    /// passes in place of the function's own, R-390.
+    fn tail_call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<(), NativeError> {
+        let [callee, list] = instruction.operands;
+        let list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
+        let mut arguments = vec![body.context];
+        arguments.extend(body.result_address);
+        for argument in list {
+            let (value, argument_type) = body.operand(*argument)?;
+            arguments.push(self.prototype_enter(value, argument_type)?);
+        }
+        let signature = Self::call_signature(body, instruction.type_word, list)?;
+        let function = self.nya_function_declare(SymbolIndex(callee), &signature)?;
+        let callee = self.writer.address(Address::Function(function))?;
+        self.writer.tail_call(callee, &arguments)
     }
 
     /// The address a relocation names: a string literal's global, its zero byte after its count, R-106, or a function,
@@ -718,22 +791,39 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
     }
 
-    /// Whether `aarch64`'s FastISel takes the overflow intrinsics and divisions of `class` only at `i32`.
-    fn computes_widened(&self, class: Class) -> bool {
-        self.architecture == Architecture::Aarch64 && value_bits(class) < PROTOTYPE_BITS_MIN
+    /// The truth of a scalar `b1` as the `i1` a branch or a trap reads.
+    fn truth_enter(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
+        let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
+        self.writer.compare(Predicate::NotEqual, value, zero)
     }
 
-    /// The wrapped result of an exact row over `class` and the `i1` that is true when the exact result does not fit;
-    /// widened, the 32 bits hold every exact result of two 16-bit operands, so it fits when truncation keeps it.
+    /// An `i1`, one per lane, as the body holds a value of `truth_type`: a scalar `b1` as its byte, R-294.
+    fn truth_leave(&mut self, truth: ValueId, truth_type: Type) -> Result<ValueId, NativeError> {
+        match truth_type.as_class() {
+            Some(class) => self.writer.integer_resize(truth, value_bits(class), false),
+            None => Ok(truth),
+        }
+    }
+
+    /// Whether `aarch64`'s FastISel takes the overflow intrinsics and divisions of `computed` only at `i32`: those of a
+    /// narrow scalar, since it takes no vector's at all.
+    fn computes_widened(&self, computed: Type) -> bool {
+        self.architecture == Architecture::Aarch64 && prototype_narrow(computed).is_some()
+    }
+
+    /// The wrapped result of an exact row over `computed` and the `i1`, one per lane, true when the exact result does
+    /// not fit; widened, the 32 bits hold every exact result of two 16-bit operands, so it fits when truncation keeps
+    /// it.
     fn overflow_write(
         &mut self,
         opcode: Opcode,
-        class: Class,
+        computed: Type,
         left: ValueId,
         right: ValueId,
     ) -> Result<(ValueId, ValueId), NativeError> {
-        let signed = class.is_signed();
-        if !self.computes_widened(class) {
+        let (lane, _) = Self::lanes_of(computed)?;
+        let signed = lane.is_signed();
+        if !self.computes_widened(computed) {
             return self.writer.integer_overflow(overflow_operation(opcode, signed), left, right);
         }
         let operation = match opcode {
@@ -745,13 +835,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let left = writer.integer_resize(left, PROTOTYPE_BITS_MIN, signed)?;
         let right = writer.integer_resize(right, PROTOTYPE_BITS_MIN, signed)?;
         let exact = writer.integer_binary(operation, left, right)?;
-        let wrapped = writer.integer_resize(exact, value_bits(class), false)?;
+        let wrapped = writer.integer_resize(exact, value_bits(lane), false)?;
         let back = writer.integer_resize(wrapped, PROTOTYPE_BITS_MIN, signed)?;
         Ok((wrapped, writer.compare(Predicate::NotEqual, back, exact)?))
     }
 
-    /// Ends the thread's run for `kind` at the instruction's `site`, R-121, when `condition` is true, or always
-    /// without one, which ends the block.
+    /// Ends the thread's run for `kind` at the instruction's `site`, R-121, when `condition`, one per lane, is true in
+    /// any, or always without one, which ends the block.
     fn trap_write(
         writer: &mut ModuleWriter<'_>,
         condition: Option<ValueId>,
@@ -760,7 +850,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     ) -> Result<(), NativeError> {
         // temporary(trap_without_report): until P1a
         match condition {
-            Some(condition) => writer.trap_when(condition),
+            Some(condition) => {
+                let condition = writer.any_lane(condition)?;
+                writer.trap_when(condition)
+            }
             None => writer.trap(),
         }
     }
@@ -844,8 +937,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             edges.iter().map(|edge| self.edge_block(body, *edge)).collect::<Result<_, NativeError>>()?;
         match (instruction.opcode, blocks.as_slice()) {
             (Opcode::Branch, [then, otherwise]) => {
-                let zero = self.writer.integer_constant(value_bits(Class::B1), 0)?;
-                let holds = self.writer.compare(Predicate::NotEqual, operand, zero)?;
+                let holds = self.truth_enter(operand)?;
                 self.writer.branch(holds, *then, *otherwise)?;
             }
             (Opcode::Switch, [default, targets @ ..]) => {
@@ -864,6 +956,121 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         value_type.as_class().ok_or_else(|| invalid("an aggregate where a scalar stands"))
     }
 
+    /// The lane class and lanes of a scalar or vector, a scalar's one.
+    fn lanes_of(value_type: Type) -> Result<(Class, u32), NativeError> {
+        value_type.as_lanes().ok_or_else(|| invalid("an aggregate where a scalar or vector stands"))
+    }
+
+    /// The scalar or vector at `place`, each `b1` the low bit of its byte.
+    fn place_load(&mut self, loaded_type: Type, place: ValueId) -> Result<ValueId, NativeError> {
+        let (lane, lanes) = Self::lanes_of(loaded_type)?;
+        let align = lane.bytes() * lanes.next_power_of_two();
+        if lane != Class::B1 {
+            return self.writer.load(value_type(loaded_type), place, align);
+        }
+        let bytes = self.writer.load(value_type(loaded_type.with_lane(Class::B8)), place, align)?;
+        if loaded_type.as_class().is_some() {
+            let one = self.writer.integer_constant(value_bits(lane), 1)?;
+            return self.writer.integer_binary(IntegerOperation::And, bytes, one);
+        }
+        self.writer.integer_resize(bytes, 1, false)
+    }
+
+    /// Stores a scalar or vector at `place`, each `b1` as a byte and a zero after a third lane, R-045.
+    fn place_store(&mut self, stored_type: Type, value: ValueId, place: ValueId) -> Result<(), NativeError> {
+        let (lane, lanes) = Self::lanes_of(stored_type)?;
+        let mut value = value;
+        if lane == Class::B1 {
+            value = self.writer.integer_resize(value, Class::B8.bits(), false)?;
+        }
+        if !lanes.is_power_of_two() {
+            value = self.writer.lanes_widen(value, lanes.next_power_of_two())?;
+        }
+        self.writer.store(value, place, lane.bytes() * lanes.next_power_of_two())
+    }
+
+    /// Traps `tag` unless every lane's bits lie in one of `ranges`, R-329.
+    fn valid_check(
+        &mut self,
+        loaded_type: Type,
+        value: ValueId,
+        ranges: &[(u128, u128)],
+        site: Option<&TrapSite>,
+    ) -> Result<(), NativeError> {
+        let writer = &mut *self.writer;
+        let mut bits_type = value_type(loaded_type);
+        let mut bits = value;
+        if bits_type == ValueType::Pointer {
+            bits_type = ValueType::Integer(Class::Pointer.bits());
+            bits = writer.bit_cast(value, bits_type)?;
+        }
+        let mut invalid = writer.splat_constant(bits_type.with_lane(Lane::Integer(1)), 1)?;
+        for (low, high) in ranges {
+            let low = writer.splat_constant(bits_type, *low)?;
+            let high = writer.splat_constant(bits_type, *high)?;
+            let below = writer.compare(Predicate::LessUnsigned, bits, low)?;
+            let above = writer.compare(Predicate::GreaterUnsigned, bits, high)?;
+            let outside = writer.integer_binary(IntegerOperation::Or, below, above)?;
+            invalid = writer.integer_binary(IntegerOperation::And, invalid, outside)?;
+        }
+        Self::trap_write(writer, Some(invalid), TrapKind::Tag, site)
+    }
+
+    /// A slot holding the tuple (T, b1) an `_overflow` or `compare_exchange` row gives, whose address is its value;
+    /// `flag` is an `i1`.
+    fn flagged_write(
+        &mut self,
+        function: &IrFunction,
+        tuple: Type,
+        value: ValueId,
+        flag: ValueId,
+    ) -> Result<ValueId, NativeError> {
+        let layout = function.layout(tuple).ok_or_else(|| invalid("a tuple without a layout"))?;
+        let slot = self.writer.stack_slot(layout.size, layout.align)?;
+        let flag = self.truth_leave(flag, Type::class(Class::B1))?;
+        for (index, value) in [value, flag].into_iter().enumerate() {
+            let field = function.field(layout, index as u32).ok_or_else(|| invalid("a tuple without its fields"))?;
+            let place = self.writer.offset_address(slot, field.offset)?;
+            self.place_store(field.field_type, value, place)?;
+        }
+        Ok(slot)
+    }
+
+    /// An atomic row but `atomic_load`; `atomic_store` and `fence` give no value.
+    fn atomic_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<Option<ValueId>, NativeError> {
+        let [first, _] = instruction.operands;
+        let record = body.function.record(instruction).ok_or_else(|| invalid("an atomic without its record"))?;
+        match (instruction.opcode, record) {
+            (Opcode::Fence, _) => self.writer.fence(ordering(first)?).map(|()| None),
+            (Opcode::AtomicStore, [value, order]) => {
+                self.writer.atomic_store(body.value(*value)?, body.value(first)?, ordering(*order)?).map(|()| None)
+            }
+            (Opcode::AtomicRmw, [operation, value, order]) => {
+                let update = match AtomicOperation::from_word(*operation) {
+                    Some(AtomicOperation::Exchange) => AtomicUpdate::Exchange,
+                    Some(AtomicOperation::Add) => AtomicUpdate::Add,
+                    Some(AtomicOperation::Subtract) => AtomicUpdate::Subtract,
+                    Some(AtomicOperation::BitAnd) => AtomicUpdate::And,
+                    Some(AtomicOperation::BitOr) => AtomicUpdate::Or,
+                    Some(AtomicOperation::BitXor) => AtomicUpdate::Xor,
+                    None => return Err(invalid("an atomic of no operation")),
+                };
+                let (place, value) = (body.value(first)?, body.value(*value)?);
+                self.writer.atomic_update(update, place, value, ordering(*order)?).map(Some)
+            }
+            (_, [expected, desired, success, failure]) => {
+                let (held, stored) = self.writer.atomic_compare_exchange(
+                    body.value(first)?,
+                    [body.value(*expected)?, body.value(*desired)?],
+                    [ordering(*success)?, ordering(*failure)?],
+                    instruction.opcode == Opcode::CompareExchangeWeak,
+                )?;
+                self.flagged_write(body.function, instruction.type_word, held, stored).map(Some)
+            }
+            _ => Err(invalid("an atomic's record")),
+        }
+    }
+
     fn instruction_write(
         &mut self,
         body: &Body<'part>,
@@ -873,7 +1080,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let function = body.function;
         let [first, second] = instruction.operands;
         let operand = |operand: u32| body.operand(operand);
-        let site = if instruction.opcode.has_site() { function.site(index) } else { None };
+        let site = if instruction.has_site() { function.site(index) } else { None };
         let binary = |writer: &mut ModuleWriter<'_>, operation: IntegerOperation| {
             writer.integer_binary(operation, operand(first)?.0, operand(second)?.0)
         };
@@ -881,9 +1088,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::Const => self.constant_write(function, instruction)?,
             Opcode::Call | Opcode::CallValue => return self.call_write(body, instruction),
             Opcode::Add | Opcode::Subtract | Opcode::Multiply => {
-                let class = Self::class_of(instruction.type_word)?;
-                let (wrapped, overflowed) =
-                    self.overflow_write(instruction.opcode, class, operand(first)?.0, operand(second)?.0)?;
+                let (wrapped, overflowed) = self.overflow_write(
+                    instruction.opcode,
+                    instruction.type_word,
+                    operand(first)?.0,
+                    operand(second)?.0,
+                )?;
                 Self::trap_write(self.writer, Some(overflowed), TrapKind::Overflow, site)?;
                 wrapped
             }
@@ -894,75 +1104,68 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::BitOr => binary(self.writer, IntegerOperation::Or)?,
             Opcode::BitXor => binary(self.writer, IntegerOperation::Xor)?,
             Opcode::BitNot => {
-                let class = Self::class_of(instruction.type_word)?;
-                let ones = if class == Class::B1 { 1 } else { u128::MAX };
-                let ones = self.writer.integer_constant(value_bits(class), ones)?;
+                // A scalar `b1` is a byte of 0 or 1.
+                let ones = if instruction.type_word == Type::class(Class::B1) { 1 } else { u128::MAX };
+                let ones = self.writer.splat_constant(value_type(instruction.type_word), ones)?;
                 self.writer.integer_binary(IntegerOperation::Xor, operand(first)?.0, ones)?
             }
             Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
-                let layout =
-                    function.layout(instruction.type_word).ok_or_else(|| invalid("a tuple without a layout"))?;
-                let field = |index| function.field(layout, index).ok_or_else(|| invalid("a tuple without its fields"));
-                let (value_field, flag_field) = (field(0)?, field(1)?);
-                let class = Self::class_of(value_field.field_type)?;
+                let (left, left_type) = operand(first)?;
                 let (wrapped, overflowed) =
-                    self.overflow_write(instruction.opcode, class, operand(first)?.0, operand(second)?.0)?;
-                let writer = &mut *self.writer;
-                let slot = writer.stack_slot(layout.size, layout.align)?;
-                let value_place = writer.offset_address(slot, value_field.offset)?;
-                writer.store(wrapped, value_place, class.bytes())?;
-                let flag = writer.integer_resize(overflowed, value_bits(Class::B1), false)?;
-                let flag_place = writer.offset_address(slot, flag_field.offset)?;
-                writer.store(flag, flag_place, 1)?;
-                slot
+                    self.overflow_write(instruction.opcode, left_type, left, operand(second)?.0)?;
+                self.flagged_write(function, instruction.type_word, wrapped, overflowed)?
             }
             Opcode::Divide | Opcode::Remainder => {
-                let class = Self::class_of(instruction.type_word)?;
+                let (lane, _) = Self::lanes_of(instruction.type_word)?;
+                let lanes_type = value_type(instruction.type_word);
                 let (left, right) = (operand(first)?.0, operand(second)?.0);
-                let widened = self.computes_widened(class);
+                let widened = self.computes_widened(instruction.type_word);
                 let writer = &mut *self.writer;
-                let zero = writer.integer_constant(class.bits(), 0)?;
+                let zero = writer.splat_constant(lanes_type, 0)?;
                 let divisor_zero = writer.compare(Predicate::Equal, right, zero)?;
                 Self::trap_write(writer, Some(divisor_zero), TrapKind::Division, site)?;
-                if class.is_signed() {
-                    // The minimum by minus one: both differences are zero, so one branch asks for both.
-                    let minimum = writer.integer_constant(class.bits(), 1u128 << (class.bits() - 1))?;
-                    let minus_one = writer.integer_constant(class.bits(), u128::MAX)?;
+                if lane.is_signed() {
+                    // The minimum by minus one: both differences are zero, so one compare asks for both.
+                    let minimum = writer.splat_constant(lanes_type, 1u128 << (lane.bits() - 1))?;
+                    let minus_one = writer.splat_constant(lanes_type, u128::MAX)?;
                     let left_difference = writer.integer_binary(IntegerOperation::Xor, left, minimum)?;
                     let right_difference = writer.integer_binary(IntegerOperation::Xor, right, minus_one)?;
                     let difference = writer.integer_binary(IntegerOperation::Or, left_difference, right_difference)?;
                     let overflows = writer.compare(Predicate::Equal, difference, zero)?;
                     Self::trap_write(writer, Some(overflows), TrapKind::Overflow, site)?;
                 }
-                let operation = match (instruction.opcode == Opcode::Divide, class.is_signed()) {
+                let operation = match (instruction.opcode == Opcode::Divide, lane.is_signed()) {
                     (true, true) => IntegerOperation::DivideSigned,
                     (true, false) => IntegerOperation::DivideUnsigned,
                     (false, true) => IntegerOperation::RemainderSigned,
                     (false, false) => IntegerOperation::RemainderUnsigned,
                 };
                 if widened {
-                    let left = writer.integer_resize(left, PROTOTYPE_BITS_MIN, class.is_signed())?;
-                    let right = writer.integer_resize(right, PROTOTYPE_BITS_MIN, class.is_signed())?;
+                    let left = writer.integer_resize(left, PROTOTYPE_BITS_MIN, lane.is_signed())?;
+                    let right = writer.integer_resize(right, PROTOTYPE_BITS_MIN, lane.is_signed())?;
                     let exact = writer.integer_binary(operation, left, right)?;
-                    writer.integer_resize(exact, value_bits(class), false)?
+                    writer.integer_resize(exact, value_bits(lane), false)?
                 } else {
                     writer.integer_binary(operation, left, right)?
                 }
             }
             Opcode::ShiftLeft | Opcode::ShiftRight => {
-                let class = Self::class_of(instruction.type_word)?;
+                let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
                 let (count, count_type) = operand(second)?;
-                let count_class = Self::class_of(count_type)?;
                 let writer = &mut *self.writer;
-                let width = writer.integer_constant(count_class.bits(), u128::from(class.bits()))?;
+                let width = writer.splat_constant(value_type(count_type), u128::from(lane.bits()))?;
                 let past_width = writer.compare(Predicate::GreaterOrEqualUnsigned, count, width)?;
                 Self::trap_write(writer, Some(past_width), TrapKind::Shift, site)?;
-                let count = writer.integer_resize(count, class.bits(), false)?;
+                let mut count = writer.integer_resize(count, lane.bits(), false)?;
+                if lanes > 1 && count_type.as_class().is_some() {
+                    count = writer.splat(count, lanes)?;
+                }
                 // The trap leaves no count past the width, but a constant one still stands in the block after it, and
                 // `aarch64`'s FastISel takes a constant count only below the width.
-                let count_mask = writer.integer_constant(class.bits(), u128::from(class.bits() - 1))?;
+                let count_mask =
+                    writer.splat_constant(value_type(instruction.type_word), u128::from(lane.bits() - 1))?;
                 let count = writer.integer_binary(IntegerOperation::And, count, count_mask)?;
-                let operation = match (instruction.opcode == Opcode::ShiftLeft, class.is_signed()) {
+                let operation = match (instruction.opcode == Opcode::ShiftLeft, lane.is_signed()) {
                     (true, _) => IntegerOperation::ShiftLeft,
                     (false, true) => IntegerOperation::ShiftRightArithmetic,
                     (false, false) => IntegerOperation::ShiftRightLogical,
@@ -976,22 +1179,79 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             | Opcode::CompareGreater
             | Opcode::CompareGreaterEqual) => {
                 let (left, left_type) = operand(first)?;
-                let signed = left_type.as_class().is_some_and(Class::is_signed);
-                let truth = self.writer.compare(predicate(opcode, signed), left, operand(second)?.0)?;
-                self.writer.integer_resize(truth, value_bits(Class::B1), false)?
+                let right = operand(second)?.0;
+                // A `ptr` compares as its address, unsigned.
+                let truth = match left_type.lane() {
+                    Some(lane) if lane.is_float() => self.writer.float_compare(float_compare(opcode)?, left, right)?,
+                    lane => {
+                        let signed = lane.is_some_and(Class::is_signed);
+                        self.writer.compare(predicate(opcode, signed), left, right)?
+                    }
+                };
+                self.truth_leave(truth, instruction.type_word)?
             }
-            Opcode::Convert => {
-                let (source_value, source_type) = operand(first)?;
-                let source = Self::class_of(source_type)?;
-                let target = Self::class_of(instruction.type_word)?;
-                convert_write(self.writer, source_value, source, target, |writer, inexact| {
+            Opcode::ReduceAnd => {
+                let truth = self.writer.every_lane(operand(first)?.0)?;
+                self.truth_leave(truth, instruction.type_word)?
+            }
+            Opcode::ReduceOr => {
+                let truth = self.writer.any_lane(operand(first)?.0)?;
+                self.truth_leave(truth, instruction.type_word)?
+            }
+            Opcode::FloatAdd | Opcode::FloatSubtract | Opcode::FloatMultiply | Opcode::FloatDivide => {
+                let operation = match instruction.opcode {
+                    Opcode::FloatAdd => FloatOperation::Add,
+                    Opcode::FloatSubtract => FloatOperation::Subtract,
+                    Opcode::FloatMultiply => FloatOperation::Multiply,
+                    _ => FloatOperation::Divide,
+                };
+                self.writer.float_binary(operation, operand(first)?.0, operand(second)?.0)?
+            }
+            Opcode::FloatNegate => self.writer.float_negate(operand(first)?.0)?,
+            Opcode::FloatMultiplyAdd => {
+                let (lane, _) = Self::lanes_of(instruction.type_word)?;
+                let Some([right, addend]) = function.record(instruction) else {
+                    return Err(invalid("a multiply-add without its record"));
+                };
+                let operands = [operand(first)?.0, operand(*right)?.0, operand(*addend)?.0];
+                let own = self.multiply_add_function(lane)?;
+                number::float_multiply_add_write(self.writer, own, operands, instruction.type_word)?
+            }
+            opcode @ (Opcode::Convert
+            | Opcode::ConvertWrap
+            | Opcode::ConvertRound
+            | Opcode::ConvertTruncate
+            | Opcode::ConvertSaturate) => {
+                let (source, source_type) = operand(first)?;
+                let types = [source_type, instruction.type_word];
+                number::conversion_write(self.writer, opcode, source, types, &mut |writer, inexact| {
                     Self::trap_write(writer, Some(inexact), TrapKind::Overflow, site)
                 })?
             }
-            Opcode::ConvertWrap => {
-                let target = Self::class_of(instruction.type_word)?;
-                self.writer.integer_resize(operand(first)?.0, target.bits(), false)?
+            Opcode::Bitcast => {
+                let (source, source_type) = operand(first)?;
+                let target = value_type(instruction.type_word);
+                if value_type(source_type) == target { source } else { self.writer.bit_cast(source, target)? }
             }
+            Opcode::AtomicLoad => {
+                self.writer.atomic_load(value_type(instruction.type_word), operand(first)?.0, ordering(second)?)?
+            }
+            Opcode::AtomicStore
+            | Opcode::AtomicRmw
+            | Opcode::CompareExchange
+            | Opcode::CompareExchangeWeak
+            | Opcode::Fence => return self.atomic_write(body, instruction),
+            Opcode::Yield => {
+                let function = self.yield_function()?;
+                let site = self.writer.integer_constant(Class::U32.bits(), u128::from(first))?;
+                self.writer.call(function, &[body.context, site])?;
+                return Ok(None);
+            }
+            Opcode::TailCall => {
+                self.tail_call_write(body, instruction)?;
+                return Ok(None);
+            }
+            Opcode::Asm => harness::not_supported("P8"),
             Opcode::Field => {
                 let layout = function.layout(instruction.type_word).ok_or_else(|| invalid("a field of no layout"))?;
                 let field = function.field(layout, second).ok_or_else(|| invalid("a field out of its layout"))?;
@@ -1008,9 +1268,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.writer.element_address(operand(first)?.0, operand(second)?.0, size)?
             }
             Opcode::Store => {
-                let class = Self::class_of(instruction.type_word)?;
-                let (place, value) = (operand(first)?.0, operand(second)?.0);
-                self.writer.store(value, place, class.bytes())?;
+                self.place_store(instruction.type_word, operand(second)?.0, operand(first)?.0)?;
                 return Ok(None);
             }
             Opcode::Copy => {
@@ -1042,14 +1300,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     self.writer.memory_copy(slot, place, layout.size, layout.align)?;
                     return Ok(Some(slot));
                 }
-                let class = Self::class_of(instruction.type_word)?;
-                let value = self.writer.load(value_type(instruction.type_word), place, class.bytes())?;
-                if class == Class::B1 {
-                    let one = self.writer.integer_constant(value_bits(class), 1)?;
-                    self.writer.integer_binary(IntegerOperation::And, value, one)?
-                } else {
-                    value
+                let loaded = self.place_load(instruction.type_word, place)?;
+                let ranges = function.valid_ranges(instruction).ok_or_else(|| invalid("a load without its ranges"))?;
+                if !ranges.is_empty() {
+                    self.valid_check(instruction.type_word, loaded, &ranges, site)?;
                 }
+                loaded
             }
             Opcode::CallC => {
                 let list = function.list(second).ok_or_else(|| invalid("a C call without arguments"))?;
@@ -1109,19 +1365,18 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             let global = self.writer.constant_global(&bytes, &relocations, layout.align)?;
             return self.writer.address(Address::Global(global));
         }
-        let class = Self::class_of(instruction.type_word)?;
         if let Some((_, symbol)) = constant.relocation_pairs().next() {
             let address = self.symbol_address(symbol)?;
             return self.writer.address(address);
         }
-        if class == Class::Pointer {
+        if instruction.type_word == Type::class(Class::Pointer) {
             return self.writer.pointer_null();
         }
-        let mut bytes = [0u8; 16];
-        for (slot, byte) in bytes.iter_mut().zip(constant.bytes()) {
-            *slot = byte;
-        }
-        self.writer.integer_constant(value_bits(class), u128::from_le_bytes(bytes))
+        let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
+        let bytes: Vec<u8> = constant.bytes().collect();
+        let value = |bytes: &[u8]| bytes.iter().rev().fold(0, |value, byte| value << 8 | u128::from(*byte));
+        let values: Vec<u128> = bytes.chunks(lane.bytes() as usize).take(lanes as usize).map(value).collect();
+        self.writer.lanes_constant(value_type(instruction.type_word), &values)
     }
 
     /// The C `main` until the `root` item lands: it builds the empty context, calls the root file's `main` with it
@@ -1164,41 +1419,28 @@ fn predicate(opcode: Opcode, signed: bool) -> Predicate {
     }
 }
 
-/// An exact conversion between integers, `b1` and `b8`, the booleans as unsigned: the value is resized and traps
-/// `overflow` when the target does not hold it, a narrowing that does not round-trip or a sign the target lacks, and
-/// for `b1` and `b8`, which hold only 0 and 1, R-329, any other value.
-fn convert_write(
-    writer: &mut ModuleWriter<'_>,
-    value: ValueId,
-    source: Class,
-    target: Class,
-    trap_when: impl Fn(&mut ModuleWriter<'_>, ValueId) -> Result<(), NativeError>,
-) -> Result<ValueId, NativeError> {
-    let (source_bits, target_bits) = (value_bits(source), value_bits(target));
-    let resized = writer.integer_resize(value, target_bits, source.is_signed())?;
-    if target.is_boolean() {
-        if source != Class::B1 {
-            let one = writer.integer_constant(source_bits, 1)?;
-            let not_boolean = writer.compare(Predicate::GreaterUnsigned, value, one)?;
-            trap_when(writer, not_boolean)?;
-        }
-        return Ok(resized);
+/// An ordered compare of floats, false for a NaN; `not_equal` alone is then true, R-042.
+fn float_compare(opcode: Opcode) -> Result<FloatCompare, NativeError> {
+    match opcode {
+        Opcode::Equal => Ok(FloatCompare::Equal),
+        Opcode::NotEqual => Ok(FloatCompare::NotEqual),
+        Opcode::CompareLess => Ok(FloatCompare::Less),
+        Opcode::CompareLessEqual => Ok(FloatCompare::LessOrEqual),
+        Opcode::CompareGreater => Ok(FloatCompare::Greater),
+        Opcode::CompareGreaterEqual => Ok(FloatCompare::GreaterOrEqual),
+        _ => Err(invalid("a compare of no predicate")),
     }
-    if target_bits < source_bits {
-        let back = writer.integer_resize(resized, source_bits, target.is_signed())?;
-        let changed = writer.compare(Predicate::NotEqual, back, value)?;
-        trap_when(writer, changed)?;
+}
+
+fn ordering(word: u32) -> Result<Ordering, NativeError> {
+    match MemoryOrdering::from_word(word) {
+        Some(MemoryOrdering::Relaxed) => Ok(Ordering::Relaxed),
+        Some(MemoryOrdering::Acquire) => Ok(Ordering::Acquire),
+        Some(MemoryOrdering::Release) => Ok(Ordering::Release),
+        Some(MemoryOrdering::AcquireRelease) => Ok(Ordering::AcquireRelease),
+        Some(MemoryOrdering::Sequential) => Ok(Ordering::Sequential),
+        None => Err(invalid("an atomic of no ordering")),
     }
-    if source.is_signed() && !target.is_signed() {
-        let zero = writer.integer_constant(source_bits, 0)?;
-        let negative = writer.compare(Predicate::LessSigned, value, zero)?;
-        trap_when(writer, negative)?;
-    } else if !source.is_signed() && target.is_signed() && target_bits <= source_bits && source != Class::B1 {
-        let zero = writer.integer_constant(target_bits, 0)?;
-        let negative = writer.compare(Predicate::LessSigned, resized, zero)?;
-        trap_when(writer, negative)?;
-    }
-    Ok(resized)
 }
 
 #[cfg(test)]

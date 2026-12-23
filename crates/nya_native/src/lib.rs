@@ -79,8 +79,9 @@ mod signal {
 mod llvm {
     //! The safe LLVM facade, COMPILER_SPEC, Source layout: the only place that names an LLVM type. Callers see handles,
     //! `u32` indices into the facade's own tables, never an `inkwell` or `llvm_sys` type, so an LLVM upgrade edits this
-    //! module alone. Every call goes through `inkwell`; the two TargetMachine switches `inkwell` lacks, FastISel and
-    //! GlobalISel, R-294, call `llvm_sys` directly.
+    //! module alone. Every call goes through `inkwell`; what it lacks calls `llvm_sys` directly: the two TargetMachine
+    //! switches FastISel and GlobalISel, R-294, an atomic exchange of a pointer, a compare exchange that is weak or
+    //! whose failure ordering is stronger than its success's, and an array type of more than 2^32 elements.
     //!
     //! A module is written inside `object_emit`'s closure, which owns the LLVM context for its run, so one module per
     //! job of `jobs::map` costs one context and nothing is shared between threads.
@@ -97,17 +98,20 @@ mod llvm {
     use inkwell::context::Context;
     use inkwell::intrinsics::Intrinsic;
     use inkwell::module::{FlagBehavior, Linkage, Module};
+    use inkwell::passes::PassBuilderOptions;
     use inkwell::targets::{
         CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine, TargetMachineOptions, TargetTriple,
     };
     use inkwell::types::{
-        ArrayType, AsTypeRef, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType, IntType,
+        ArrayType, AsTypeRef, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType,
+        VectorType,
     };
     use inkwell::values::{
-        BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue, GlobalValue, IntValue,
-        PhiValue, PointerValue, UnnamedAddress,
+        AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue, GlobalValue,
+        IntValue, LLVMTailCallKind, PhiValue, PointerValue, UnnamedAddress,
     };
-    use inkwell::{AddressSpace, IntPredicate, OptimizationLevel};
+    use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate, OptimizationLevel};
+    use llvm_sys::LLVMAtomicRMWBinOp;
 
     use llvm_sys::LLVMDiagnosticSeverity;
     use llvm_sys::core::{
@@ -144,11 +148,49 @@ mod llvm {
         NativeError::new(format!("LLVM builder: {error}"))
     }
 
-    /// A register-sized value LLVM holds, R-294: an integer of 1 to 128 bits or a pointer.
+    /// What a scalar or a vector's lane is: an integer of 1 to 128 bits, or an IEEE 754 float of 16, 32 or 64.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum Lane {
+        Integer(u32),
+        Float(u32),
+    }
+
+    impl Lane {
+        pub fn bits(self) -> u32 {
+            match self {
+                Self::Integer(bits) | Self::Float(bits) => bits,
+            }
+        }
+    }
+
+    /// A value LLVM holds, R-294: a scalar, a pointer or a vector of lanes.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub enum ValueType {
         Integer(u32),
+        Float(u32),
         Pointer,
+        Vector(Lane, u32),
+    }
+
+    impl ValueType {
+        /// The lane of a vector, or the scalar as one; `None` for a pointer.
+        pub fn lane(self) -> Option<Lane> {
+            match self {
+                Self::Integer(bits) => Some(Lane::Integer(bits)),
+                Self::Float(bits) => Some(Lane::Float(bits)),
+                Self::Vector(lane, _) => Some(lane),
+                Self::Pointer => None,
+            }
+        }
+
+        /// This type with `lane` in place of its own, as many of them.
+        pub fn with_lane(self, lane: Lane) -> Self {
+            match (self, lane) {
+                (Self::Vector(_, lanes), _) => Self::Vector(lane, lanes),
+                (_, Lane::Integer(bits)) => Self::Integer(bits),
+                (_, Lane::Float(bits)) => Self::Float(bits),
+            }
+        }
     }
 
     /// How a C parameter or result narrower than its register is widened in it, as clang classifies a C scalar.
@@ -232,6 +274,96 @@ mod llvm {
         }
     }
 
+    /// The float operations LLVM gives, without fast-math flags, so nothing is contracted or reordered, R-042.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum FloatOperation {
+        Add,
+        Subtract,
+        Multiply,
+        Divide,
+    }
+
+    /// A float compare, false when either side is NaN but for `NotEqual`, which is then true.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum FloatCompare {
+        Equal,
+        NotEqual,
+        /// Different and neither NaN.
+        OrderedNotEqual,
+        Less,
+        LessOrEqual,
+        Greater,
+        GreaterOrEqual,
+    }
+
+    impl FloatCompare {
+        fn llvm(self) -> FloatPredicate {
+            match self {
+                Self::Equal => FloatPredicate::OEQ,
+                Self::NotEqual => FloatPredicate::UNE,
+                Self::OrderedNotEqual => FloatPredicate::ONE,
+                Self::Less => FloatPredicate::OLT,
+                Self::LessOrEqual => FloatPredicate::OLE,
+                Self::Greater => FloatPredicate::OGT,
+                Self::GreaterOrEqual => FloatPredicate::OGE,
+            }
+        }
+    }
+
+    /// C++20's orderings without consume, R-333.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Ordering {
+        Relaxed,
+        Acquire,
+        Release,
+        AcquireRelease,
+        Sequential,
+    }
+
+    impl Ordering {
+        fn llvm(self) -> AtomicOrdering {
+            match self {
+                Self::Relaxed => AtomicOrdering::Monotonic,
+                Self::Acquire => AtomicOrdering::Acquire,
+                Self::Release => AtomicOrdering::Release,
+                Self::AcquireRelease => AtomicOrdering::AcquireRelease,
+                Self::Sequential => AtomicOrdering::SequentiallyConsistent,
+            }
+        }
+    }
+
+    /// What an atomic read-modify-write stores.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum AtomicUpdate {
+        Exchange,
+        Add,
+        Subtract,
+        And,
+        Or,
+        Xor,
+    }
+
+    impl AtomicUpdate {
+        fn llvm(self) -> LLVMAtomicRMWBinOp {
+            match self {
+                Self::Exchange => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXchg,
+                Self::Add => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAdd,
+                Self::Subtract => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpSub,
+                Self::And => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAnd,
+                Self::Or => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpOr,
+                Self::Xor => LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXor,
+            }
+        }
+    }
+
+    /// How LLVM optimizes a module, R-069: `-O0` as it was written, or its `-O2` pipeline.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub enum Optimization {
+        #[default]
+        None,
+        Default,
+    }
+
     /// A function the module declares or defines.
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub struct FunctionId(pub u32);
@@ -307,11 +439,13 @@ mod llvm {
             }
         }
 
-        /// The `generic` CPU's features: riscv64 is RV64GC, since its `generic` CPU alone is soft-float RV64I.
+        /// The `generic` CPU's features: riscv64 is RV64GC, since its `generic` CPU alone is soft-float RV64I, and
+        /// wasm64 has the tail calls `musttail` needs, R-390.
         fn features(self) -> &'static str {
             match self {
                 Self::Riscv64 => "+m,+a,+f,+d,+c",
-                Self::X86_64 | Self::Aarch64 | Self::Wasm64 => "",
+                Self::Wasm64 => "+tail-call",
+                Self::X86_64 | Self::Aarch64 => "",
             }
         }
 
@@ -321,6 +455,20 @@ mod llvm {
                 Self::Riscv64 => Some("lp64d"),
                 Self::X86_64 | Self::Aarch64 | Self::Wasm64 => None,
             }
+        }
+
+        /// The bits of the widest atomic the CPU above does without a lock, past which LLVM calls a library's.
+        fn atomic_bits_max(self) -> u32 {
+            match self {
+                Self::Aarch64 => 128,
+                Self::X86_64 | Self::Riscv64 | Self::Wasm64 => 64,
+            }
+        }
+
+        /// Whether the features above hold a fused multiply-add of `f32` and `f64`; LLVM calls libm's `fma` elsewhere,
+        /// which R-042 keeps out.
+        fn fused_multiply_add(self) -> bool {
+            matches!(self, Self::Aarch64 | Self::Riscv64)
         }
 
         /// FastISel where LLVM has it; riscv64 has none and takes SelectionDAG, R-294.
@@ -334,8 +482,10 @@ mod llvm {
     pub struct EmitOptions {
         /// Runs LLVM's module verifier before code generation, R-347's debug and fuzz builds.
         pub verify: bool,
-        /// Returns the module's LLVM IR text, which a backend test scans for attributes and flags, R-348.
+        /// Returns the module's LLVM IR text after the passes, which a backend test scans for attributes and flags,
+        /// R-348.
         pub text: bool,
+        pub optimization: Optimization,
     }
 
     /// An object file's bytes and, when asked, its module's LLVM IR as text.
@@ -358,10 +508,13 @@ mod llvm {
         });
     }
 
-    /// A TargetMachine at `-O0` for the `generic` CPU of the triple's architecture, R-069 and R-294: FastISel where the
-    /// architecture has it, GlobalISel off everywhere, since AArch64 defaults to GlobalISel at `-O0`;
+    /// A TargetMachine for the `generic` CPU of the triple's architecture, R-069 and R-294: at `-O0` with FastISel
+    /// where the architecture has it, GlobalISel off everywhere, since AArch64 defaults to GlobalISel at `-O0`;
     /// position-independent code in the small code model.
-    fn target_machine_create(target: &TargetOptions) -> Result<(TargetMachine, Architecture), NativeError> {
+    fn target_machine_create(
+        target: &TargetOptions,
+        optimization: Optimization,
+    ) -> Result<(TargetMachine, Architecture), NativeError> {
         let architecture = target.architecture()?;
         targets_initialize();
         let triple = TargetTriple::create(&target.triple);
@@ -370,7 +523,10 @@ mod llvm {
         let mut options = TargetMachineOptions::new()
             .set_cpu("generic")
             .set_features(architecture.features())
-            .set_level(OptimizationLevel::None)
+            .set_level(match optimization {
+                Optimization::None => OptimizationLevel::None,
+                Optimization::Default => OptimizationLevel::Default,
+            })
             .set_reloc_mode(RelocMode::PIC)
             .set_code_model(CodeModel::Small);
         if let Some(abi) = architecture.abi() {
@@ -383,7 +539,7 @@ mod llvm {
         unsafe {
             llvm_sys::target_machine::LLVMSetTargetMachineFastISel(
                 machine.as_mut_ptr(),
-                i32::from(architecture.fast_isel()),
+                i32::from(architecture.fast_isel() && optimization == Optimization::None),
             );
             llvm_sys::target_machine::LLVMSetTargetMachineGlobalISel(machine.as_mut_ptr(), 0);
         }
@@ -401,7 +557,7 @@ mod llvm {
     where
         Write: FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>,
     {
-        let (machine, architecture) = target_machine_create(target)?;
+        let (machine, architecture) = target_machine_create(target, options.optimization)?;
         // Declared before the context, which holds its address, so it is dropped after it.
         let errors = ErrorsReported::default();
         let context = Context::create();
@@ -418,6 +574,7 @@ mod llvm {
             builder: context.create_builder(),
             slot_builder: context.create_builder(),
             module,
+            architecture,
             functions: Vec::new(),
             globals: Vec::new(),
             values: Vec::new(),
@@ -431,6 +588,12 @@ mod llvm {
                 .module
                 .verify()
                 .map_err(|error| NativeError::new(format!("LLVM verifier: {}", error.to_string_lossy())))?;
+        }
+        if options.optimization == Optimization::Default {
+            writer
+                .module
+                .run_passes("default<O2>", &machine, PassBuilderOptions::create())
+                .map_err(|error| NativeError::new(format!("LLVM passes: {}", error.to_string_lossy())))?;
         }
         let text = options.text.then(|| writer.module.print_to_string().to_string());
         let buffer = machine
@@ -476,6 +639,42 @@ mod llvm {
         }
     }
 
+    /// `$body` over two integer operands, both scalars or both vectors, which `inkwell` builds alike but types apart.
+    macro_rules! integer_values {
+        ($left:expr, $right:expr, |$l:ident, $r:ident| $body:expr) => {
+            match ($left, $right) {
+                (BasicValueEnum::IntValue($l), BasicValueEnum::IntValue($r)) => $body.map(BasicValueEnum::from),
+                (BasicValueEnum::VectorValue($l), BasicValueEnum::VectorValue($r)) => $body.map(BasicValueEnum::from),
+                _ => return Err(NativeError::new("integer operands of two kinds")),
+            }
+            .map_err(builder_error)
+        };
+    }
+
+    /// `$body` over two float operands, both scalars or both vectors.
+    macro_rules! float_values {
+        ($left:expr, $right:expr, |$l:ident, $r:ident| $body:expr) => {
+            match ($left, $right) {
+                (BasicValueEnum::FloatValue($l), BasicValueEnum::FloatValue($r)) => $body.map(BasicValueEnum::from),
+                (BasicValueEnum::VectorValue($l), BasicValueEnum::VectorValue($r)) => $body.map(BasicValueEnum::from),
+                _ => return Err(NativeError::new("float operands of two kinds")),
+            }
+            .map_err(builder_error)
+        };
+    }
+
+    /// `$body` over a value and the type it is cast to, both scalars or both vectors.
+    macro_rules! cast_value {
+        ($value:expr, $from:ident, $to:expr, $into:ident, |$v:ident, $t:ident| $body:expr) => {
+            match ($value, $to) {
+                (BasicValueEnum::$from($v), BasicTypeEnum::$into($t)) => $body.map(BasicValueEnum::from),
+                (BasicValueEnum::VectorValue($v), BasicTypeEnum::VectorType($t)) => $body.map(BasicValueEnum::from),
+                _ => return Err(NativeError::new("a cast between two kinds of value")),
+            }
+            .map_err(builder_error)
+        };
+    }
+
     /// The function a body is being written into.
     struct Current<'context> {
         function: FunctionValue<'context>,
@@ -489,6 +688,7 @@ mod llvm {
         /// Places stack slots at the top of the entry block, ahead of the body's instructions.
         slot_builder: Builder<'context>,
         module: Module<'context>,
+        architecture: Architecture,
         functions: Vec<FunctionValue<'context>>,
         globals: Vec<GlobalValue<'context>>,
         values: Vec<BasicValueEnum<'context>>,
@@ -507,6 +707,15 @@ mod llvm {
             }
         }
 
+        fn float_type(&self, bits: u32) -> Result<FloatType<'context>, NativeError> {
+            match bits {
+                16 => Ok(self.context.f16_type()),
+                32 => Ok(self.context.f32_type()),
+                64 => Ok(self.context.f64_type()),
+                _ => Err(NativeError::new(format!("a float of {bits} bits"))),
+            }
+        }
+
         /// `size` bytes as a type, `[size x i8]`, whose count `inkwell` takes in 32 bits alone.
         fn bytes_type(&self, size: u64) -> ArrayType<'context> {
             // SAFETY: the element is the live context's `i8`, sized and so an array's, and what LLVM returns is an
@@ -517,7 +726,10 @@ mod llvm {
         fn basic_type(&self, value_type: ValueType) -> Result<BasicTypeEnum<'context>, NativeError> {
             match value_type {
                 ValueType::Integer(bits) => Ok(self.integer_type(bits)?.into()),
+                ValueType::Float(bits) => Ok(self.float_type(bits)?.into()),
                 ValueType::Pointer => Ok(self.context.ptr_type(AddressSpace::default()).into()),
+                ValueType::Vector(Lane::Integer(bits), lanes) => Ok(self.integer_type(bits)?.vec_type(lanes).into()),
+                ValueType::Vector(Lane::Float(bits), lanes) => Ok(self.float_type(bits)?.vec_type(lanes).into()),
             }
         }
 
@@ -558,6 +770,22 @@ mod llvm {
             }
         }
 
+        /// The type of a value of the table, read back from LLVM.
+        fn value_type(&self, value: ValueId) -> Result<ValueType, NativeError> {
+            let lane = |element: BasicTypeEnum<'context>| match element {
+                BasicTypeEnum::IntType(integer) => Ok(Lane::Integer(integer.get_bit_width())),
+                BasicTypeEnum::FloatType(float) => Ok(Lane::Float(float.get_bit_width())),
+                _ => Err(NativeError::new("a value of no type the facade makes")),
+            };
+            match self.value(value)?.get_type() {
+                BasicTypeEnum::PointerType(_) => Ok(ValueType::Pointer),
+                BasicTypeEnum::VectorType(vector) => {
+                    Ok(ValueType::Vector(lane(vector.get_element_type())?, vector.get_size()))
+                }
+                scalar => Ok(ValueType::Integer(1).with_lane(lane(scalar)?)),
+            }
+        }
+
         fn current(&self) -> Result<&Current<'context>, NativeError> {
             self.current.as_ref().ok_or_else(|| NativeError::new("an instruction outside a function body"))
         }
@@ -580,7 +808,8 @@ mod llvm {
 
         /// Declares a function, defined later by `body_begin` or imported from another object. It carries
         /// `no-builtins`, so LLVM recognizes no library function in a definition and infers no attribute for a C
-        /// declaration of `write`'s name and type, R-294.
+        /// declaration of `write`'s name and type, R-294. A definition carries `disable-tail-calls` too, which turns
+        /// off `tailcallelim` and reaches no `musttail`, R-390.
         pub fn function_declare(
             &mut self,
             name: &str,
@@ -593,6 +822,28 @@ mod llvm {
             function.add_attribute(AttributeLoc::Function, no_builtins);
             self.functions.push(function);
             Ok(FunctionId((self.functions.len() - 1) as u32))
+        }
+
+        /// Keeps a function about to be defined to this module, so every module may hold its own copy.
+        pub fn function_internal(&mut self, function: FunctionId) -> Result<(), NativeError> {
+            self.function(function)?.set_linkage(Linkage::Internal);
+            Ok(())
+        }
+
+        /// Makes `function` one LLVM knows nothing of, defined here or not: no call of it is removed, repeated, merged
+        /// with another or replaced by its body, R-350.
+        pub fn function_opaque(&mut self, function: FunctionId) -> Result<(), NativeError> {
+            let function = self.function(function)?;
+            for name in ["noduplicate", "nomerge", "noinline", "optnone"] {
+                let attribute = self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0);
+                function.add_attribute(AttributeLoc::Function, attribute);
+            }
+            Ok(())
+        }
+
+        /// Whether the target has a fused multiply-add, which `float_multiply_add` needs.
+        pub fn has_fused_multiply_add(&self) -> bool {
+            self.architecture.fused_multiply_add()
         }
 
         /// A read-only global holding `bytes`, a pointer to `target` written over the eight bytes at each relocation's
@@ -632,6 +883,8 @@ mod llvm {
         /// Starts the body of a declared function; its values restart from zero.
         pub fn body_begin(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
+            let disabled = self.context.create_string_attribute("disable-tail-calls", "true");
+            function.add_attribute(AttributeLoc::Function, disabled);
             let entry = self.context.append_basic_block(function, "entry");
             self.builder.position_at_end(entry);
             self.values.clear();
@@ -716,6 +969,86 @@ mod llvm {
             Ok(self.value_push(integer_type.const_int_arbitrary_precision(&words).into()))
         }
 
+        /// A constant scalar or vector from the bits of each lane, low bits first, a scalar's as its one lane.
+        pub fn lanes_constant(&mut self, value_type: ValueType, lanes: &[u128]) -> Result<ValueId, NativeError> {
+            let lane = value_type.lane().ok_or_else(|| NativeError::new("a constant of pointers"))?;
+            let integer_type = self.integer_type(lane.bits())?;
+            let values: Vec<IntValue<'context>> = lanes
+                .iter()
+                .map(|value| integer_type.const_int_arbitrary_precision(&[*value as u64, (*value >> 64) as u64]))
+                .collect();
+            let bits: BasicValueEnum<'context> = match (value_type, values.as_slice()) {
+                (ValueType::Vector(_, count), values) if values.len() == count as usize => {
+                    VectorType::const_vector(values).into()
+                }
+                (ValueType::Vector(..), _) => return Err(NativeError::new("a constant of too few or too many lanes")),
+                (_, [value]) => (*value).into(),
+                _ => return Err(NativeError::new("a scalar constant of more than one lane")),
+            };
+            let value = match lane {
+                Lane::Integer(_) => bits,
+                Lane::Float(_) => {
+                    let target = self.basic_type(value_type)?;
+                    self.builder.build_bit_cast(bits, target, "").map_err(builder_error)?
+                }
+            };
+            Ok(self.value_push(value))
+        }
+
+        /// A constant whose every lane has the bits `value`.
+        pub fn splat_constant(&mut self, value_type: ValueType, value: u128) -> Result<ValueId, NativeError> {
+            let lanes = if let ValueType::Vector(_, lanes) = value_type { lanes } else { 1 };
+            self.lanes_constant(value_type, &vec![value; lanes as usize])
+        }
+
+        /// A vector whose `lanes` lanes are all `value`.
+        pub fn splat(&mut self, value: ValueId, lanes: u32) -> Result<ValueId, NativeError> {
+            let value_type = self.value_type(value)?;
+            let lane = value_type.lane().ok_or_else(|| NativeError::new("a vector of pointers"))?;
+            let mut vector = self.splat_constant(ValueType::Vector(lane, lanes), 0)?;
+            for index in 0..lanes {
+                vector = self.lane_insert(vector, value, index)?;
+            }
+            Ok(vector)
+        }
+
+        /// The vector's lane at `index`.
+        pub fn lane_extract(&mut self, vector: ValueId, index: u32) -> Result<ValueId, NativeError> {
+            let index = self.context.i32_type().const_int(u64::from(index), false);
+            let BasicValueEnum::VectorValue(vector) = self.value(vector)? else {
+                return Err(NativeError::new("a lane of no vector"));
+            };
+            let lane = self.builder.build_extract_element(vector, index, "").map_err(builder_error)?;
+            Ok(self.value_push(lane))
+        }
+
+        /// The vector with `value` as its lane at `index`.
+        pub fn lane_insert(&mut self, vector: ValueId, value: ValueId, index: u32) -> Result<ValueId, NativeError> {
+            let index = self.context.i32_type().const_int(u64::from(index), false);
+            let value = self.value(value)?;
+            let BasicValueEnum::VectorValue(vector) = self.value(vector)? else {
+                return Err(NativeError::new("a lane of no vector"));
+            };
+            let inserted = self.builder.build_insert_element(vector, value, index, "").map_err(builder_error)?;
+            Ok(self.value_push(inserted.into()))
+        }
+
+        /// The vector followed by lanes of zero up to `lanes`.
+        pub fn lanes_widen(&mut self, value: ValueId, lanes: u32) -> Result<ValueId, NativeError> {
+            let BasicValueEnum::VectorValue(vector) = self.value(value)? else {
+                return Err(NativeError::new("lanes of no vector"));
+            };
+            let i32_type = self.context.i32_type();
+            let mask: Vec<IntValue<'context>> =
+                (0..lanes).map(|index| i32_type.const_int(u64::from(index), false)).collect();
+            let zero = vector.get_type().const_zero();
+            let widened = self
+                .builder
+                .build_shuffle_vector(vector, zero, VectorType::const_vector(&mask), "")
+                .map_err(builder_error)?;
+            Ok(self.value_push(widened.into()))
+        }
+
         /// The null pointer, the `.none` of a `?*T`, R-254.
         pub fn pointer_null(&mut self) -> Result<ValueId, NativeError> {
             let null = self.context.ptr_type(AddressSpace::default()).const_null();
@@ -797,9 +1130,9 @@ mod llvm {
             left: ValueId,
             right: ValueId,
         ) -> Result<ValueId, NativeError> {
-            let (left, right) = (self.integer(left)?, self.integer(right)?);
+            let (left, right) = (self.value(left)?, self.value(right)?);
             let builder = &self.builder;
-            let result = match operation {
+            let result = integer_values!(left, right, |left, right| match operation {
                 IntegerOperation::Add => builder.build_int_add(left, right, ""),
                 IntegerOperation::Subtract => builder.build_int_sub(left, right, ""),
                 IntegerOperation::Multiply => builder.build_int_mul(left, right, ""),
@@ -813,64 +1146,330 @@ mod llvm {
                 IntegerOperation::And => builder.build_and(left, right, ""),
                 IntegerOperation::Or => builder.build_or(left, right, ""),
                 IntegerOperation::Xor => builder.build_xor(left, right, ""),
-            }
-            .map_err(builder_error)?;
-            Ok(self.value_push(result.into()))
+            })?;
+            Ok(self.value_push(result))
         }
 
-        /// The wrapped result and the `i1` that is true when the exact result does not fit.
+        pub fn float_binary(
+            &mut self,
+            operation: FloatOperation,
+            left: ValueId,
+            right: ValueId,
+        ) -> Result<ValueId, NativeError> {
+            let (left, right) = (self.value(left)?, self.value(right)?);
+            let builder = &self.builder;
+            let result = float_values!(left, right, |left, right| match operation {
+                FloatOperation::Add => builder.build_float_add(left, right, ""),
+                FloatOperation::Subtract => builder.build_float_sub(left, right, ""),
+                FloatOperation::Multiply => builder.build_float_mul(left, right, ""),
+                FloatOperation::Divide => builder.build_float_div(left, right, ""),
+            })?;
+            Ok(self.value_push(result))
+        }
+
+        /// The value with its sign bit flipped, a NaN's too.
+        pub fn float_negate(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
+            let value = self.value(value)?;
+            let builder = &self.builder;
+            let result = float_values!(value, value, |value, _same| builder.build_float_neg(value, ""))?;
+            Ok(self.value_push(result))
+        }
+
+        /// `left * right + addend`, rounded once, by `llvm.fma`; only where `has_fused_multiply_add`.
+        pub fn float_multiply_add(&mut self, operands: [ValueId; 3]) -> Result<ValueId, NativeError> {
+            if !self.has_fused_multiply_add() {
+                return Err(NativeError::new("a fused multiply-add the target has not, R-042"));
+            }
+            let operand_type = self.value(operands[0])?.get_type();
+            self.intrinsic_call("llvm.fma", operand_type, &operands).map(|value| self.value_push(value))
+        }
+
+        /// A call of an intrinsic overloaded on one type.
+        fn intrinsic_call(
+            &self,
+            name: &str,
+            overload: BasicTypeEnum<'context>,
+            operands: &[ValueId],
+        ) -> Result<BasicValueEnum<'context>, NativeError> {
+            let intrinsic = Intrinsic::find(name).ok_or_else(|| NativeError::new(format!("LLVM lacks {name}")))?;
+            let declaration = intrinsic
+                .get_declaration(&self.module, &[overload])
+                .ok_or_else(|| NativeError::new(format!("{name} has no declaration")))?;
+            let operands = self.arguments(operands)?;
+            call_result(self.builder.build_call(declaration, &operands, "").map_err(builder_error)?)
+        }
+
+        /// The wrapped result and the `i1`, one per lane, that is true when the exact result does not fit.
         pub fn integer_overflow(
             &mut self,
             operation: OverflowOperation,
             left: ValueId,
             right: ValueId,
         ) -> Result<(ValueId, ValueId), NativeError> {
-            let (left, right) = (self.integer(left)?, self.integer(right)?);
-            let name = operation.intrinsic_name();
-            let intrinsic = Intrinsic::find(name).ok_or_else(|| NativeError::new(format!("LLVM lacks {name}")))?;
-            let declaration = intrinsic
-                .get_declaration(&self.module, &[left.get_type().into()])
-                .ok_or_else(|| NativeError::new(format!("{name} has no declaration")))?;
-            let call = self.builder.build_call(declaration, &[left.into(), right.into()], "").map_err(builder_error)?;
-            let pair = call_result(call)?.into_struct_value();
+            let operand_type = self.value(left)?.get_type();
+            let pair =
+                self.intrinsic_call(operation.intrinsic_name(), operand_type, &[left, right])?.into_struct_value();
             let wrapped = self.builder.build_extract_value(pair, 0, "").map_err(builder_error)?;
             let overflowed = self.builder.build_extract_value(pair, 1, "").map_err(builder_error)?;
             Ok((self.value_push(wrapped), self.value_push(overflowed)))
         }
 
-        /// An `i1`, true when the predicate holds.
+        /// An `i1`, one per lane, true when the predicate holds.
         pub fn compare(&mut self, predicate: Predicate, left: ValueId, right: ValueId) -> Result<ValueId, NativeError> {
             let (left, right) = (self.value(left)?, self.value(right)?);
+            let predicate = predicate.llvm();
             let result = match (left, right) {
-                (BasicValueEnum::IntValue(left), BasicValueEnum::IntValue(right)) => {
-                    self.builder.build_int_compare(predicate.llvm(), left, right, "")
-                }
                 (BasicValueEnum::PointerValue(left), BasicValueEnum::PointerValue(right)) => {
-                    self.builder.build_int_compare(predicate.llvm(), left, right, "")
+                    self.builder.build_int_compare(predicate, left, right, "").map_err(builder_error)?.into()
                 }
-                _ => return Err(NativeError::new("a compare of two kinds of value")),
-            }
-            .map_err(builder_error)?;
-            Ok(self.value_push(result.into()))
+                _ => integer_values!(left, right, |left, right| self
+                    .builder
+                    .build_int_compare(predicate, left, right, ""))?,
+            };
+            Ok(self.value_push(result))
         }
 
-        /// `value` at `bits`: truncated when narrower, extended by its sign or with zeros when wider, itself when
-        /// equal.
-        pub fn integer_resize(&mut self, value: ValueId, bits: u32, signed: bool) -> Result<ValueId, NativeError> {
-            let value = self.integer(value)?;
-            let from = value.get_type().get_bit_width();
-            let target = self.integer_type(bits)?;
-            let resized = if bits < from {
-                self.builder.build_int_truncate(value, target, "")
-            } else if bits > from && signed {
-                self.builder.build_int_s_extend(value, target, "")
-            } else if bits > from {
-                self.builder.build_int_z_extend(value, target, "")
-            } else {
-                Ok(value)
+        /// An `i1`, one per lane, true when the float compare holds.
+        pub fn float_compare(
+            &mut self,
+            predicate: FloatCompare,
+            left: ValueId,
+            right: ValueId,
+        ) -> Result<ValueId, NativeError> {
+            let (left, right) = (self.value(left)?, self.value(right)?);
+            let result = float_values!(left, right, |left, right| self.builder.build_float_compare(
+                predicate.llvm(),
+                left,
+                right,
+                ""
+            ))?;
+            Ok(self.value_push(result))
+        }
+
+        /// `then` where `condition`, an `i1`, is true and `otherwise` where false, lane by lane for vectors.
+        pub fn select(
+            &mut self,
+            condition: ValueId,
+            then: ValueId,
+            otherwise: ValueId,
+        ) -> Result<ValueId, NativeError> {
+            let (condition, then, otherwise) = (self.value(condition)?, self.value(then)?, self.value(otherwise)?);
+            let selected = match condition {
+                BasicValueEnum::VectorValue(condition) => self.builder.build_select(condition, then, otherwise, ""),
+                BasicValueEnum::IntValue(condition) => self.builder.build_select(condition, then, otherwise, ""),
+                _ => return Err(NativeError::new("a select by no condition")),
             }
             .map_err(builder_error)?;
-            Ok(self.value_push(resized.into()))
+            Ok(self.value_push(selected))
+        }
+
+        /// An `i1` true when any lane of a vector of `i1` is; a scalar `i1` itself.
+        pub fn any_lane(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
+            self.lanes_reduce(value, Predicate::NotEqual, 0)
+        }
+
+        /// An `i1` true when every lane of a vector of `i1` is; a scalar `i1` itself.
+        pub fn every_lane(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
+            self.lanes_reduce(value, Predicate::Equal, u128::MAX)
+        }
+
+        fn lanes_reduce(&mut self, value: ValueId, predicate: Predicate, with: u128) -> Result<ValueId, NativeError> {
+            let ValueType::Vector(Lane::Integer(1), lanes) = self.value_type(value)? else { return Ok(value) };
+            let mask = self.bit_cast(value, ValueType::Integer(lanes))?;
+            let with = self.integer_constant(lanes, with)?;
+            self.compare(predicate, mask, with)
+        }
+
+        /// The value's bits as another type of as many; between a pointer and an integer of 64 bits, its address.
+        pub fn bit_cast(&mut self, value: ValueId, target: ValueType) -> Result<ValueId, NativeError> {
+            let (value, target) = (self.value(value)?, self.basic_type(target)?);
+            let cast = match (value, target) {
+                (BasicValueEnum::PointerValue(pointer), BasicTypeEnum::IntType(integer)) => {
+                    self.builder.build_ptr_to_int(pointer, integer, "").map(Into::into)
+                }
+                (BasicValueEnum::IntValue(integer), BasicTypeEnum::PointerType(pointer)) => {
+                    self.builder.build_int_to_ptr(integer, pointer, "").map(Into::into)
+                }
+                _ => self.builder.build_bit_cast(value, target, ""),
+            }
+            .map_err(builder_error)?;
+            Ok(self.value_push(cast))
+        }
+
+        /// `value`, each lane at `bits`: truncated when narrower, extended by its sign or with zeros when wider, itself
+        /// when equal.
+        pub fn integer_resize(&mut self, value: ValueId, bits: u32, signed: bool) -> Result<ValueId, NativeError> {
+            let from_type = self.value_type(value)?;
+            let Some(Lane::Integer(from)) = from_type.lane() else {
+                return Err(NativeError::new("an integer operand that is no integer"));
+            };
+            if bits == from {
+                return Ok(value);
+            }
+            let target = self.basic_type(from_type.with_lane(Lane::Integer(bits)))?;
+            let resized = cast_value!(self.value(value)?, IntValue, target, IntType, |value, target| if bits < from {
+                self.builder.build_int_truncate(value, target, "")
+            } else if signed {
+                self.builder.build_int_s_extend(value, target, "")
+            } else {
+                self.builder.build_int_z_extend(value, target, "")
+            })?;
+            Ok(self.value_push(resized))
+        }
+
+        /// `value`, each lane a float of `bits`, rounded to nearest even when narrower.
+        pub fn float_resize(&mut self, value: ValueId, bits: u32) -> Result<ValueId, NativeError> {
+            let from_type = self.value_type(value)?;
+            let Some(Lane::Float(from)) = from_type.lane() else {
+                return Err(NativeError::new("a float operand that is no float"));
+            };
+            if bits == from {
+                return Ok(value);
+            }
+            let target = self.basic_type(from_type.with_lane(Lane::Float(bits)))?;
+            let resized =
+                cast_value!(self.value(value)?, FloatValue, target, FloatType, |value, target| if bits < from {
+                    self.builder.build_float_trunc(value, target, "")
+                } else {
+                    self.builder.build_float_ext(value, target, "")
+                })?;
+            Ok(self.value_push(resized))
+        }
+
+        /// Each integer lane as a float of `bits`, rounded to nearest even.
+        pub fn integer_to_float(&mut self, value: ValueId, signed: bool, bits: u32) -> Result<ValueId, NativeError> {
+            let target = self.basic_type(self.value_type(value)?.with_lane(Lane::Float(bits)))?;
+            let float = cast_value!(self.value(value)?, IntValue, target, FloatType, |value, target| if signed {
+                self.builder.build_signed_int_to_float(value, target, "")
+            } else {
+                self.builder.build_unsigned_int_to_float(value, target, "")
+            })?;
+            Ok(self.value_push(float))
+        }
+
+        /// Each float lane as an integer of `bits`, rounded toward zero; poison for a lane the integer cannot hold, so
+        /// the caller has checked every one.
+        pub fn float_to_integer(&mut self, value: ValueId, signed: bool, bits: u32) -> Result<ValueId, NativeError> {
+            let target = self.basic_type(self.value_type(value)?.with_lane(Lane::Integer(bits)))?;
+            let integer = cast_value!(self.value(value)?, FloatValue, target, IntType, |value, target| if signed {
+                self.builder.build_float_to_signed_int(value, target, "")
+            } else {
+                self.builder.build_float_to_unsigned_int(value, target, "")
+            })?;
+            Ok(self.value_push(integer))
+        }
+
+        /// Refuses an atomic wider than the target does without a lock, R-333; the type's size is its alignment.
+        fn atomic_align(&self, value_type: ValueType) -> Result<u32, NativeError> {
+            let bits = value_type.lane().map_or(POINTER_BYTES * 8, Lane::bits);
+            let widest = self.architecture.atomic_bits_max();
+            if bits > widest {
+                return Err(NativeError::new(format!(
+                    "an atomic of {bits} bits on {:?}, whose widest without a lock has {widest}, R-333",
+                    self.architecture
+                )));
+            }
+            Ok(bits / 8)
+        }
+
+        pub fn atomic_load(
+            &mut self,
+            value_type: ValueType,
+            place: ValueId,
+            ordering: Ordering,
+        ) -> Result<ValueId, NativeError> {
+            let align = self.atomic_align(value_type)?;
+            let loaded = self.load(value_type, place, align)?;
+            if let Some(instruction) = self.value(loaded)?.as_instruction_value() {
+                instruction.set_atomic_ordering(ordering.llvm()).map_err(builder_error)?;
+            }
+            Ok(loaded)
+        }
+
+        pub fn atomic_store(&mut self, value: ValueId, place: ValueId, ordering: Ordering) -> Result<(), NativeError> {
+            let align = self.atomic_align(self.value_type(value)?)?;
+            let (place, value) = (self.pointer(place)?, self.value(value)?);
+            let store = self.builder.build_store(place, value).map_err(builder_error)?;
+            store.set_alignment(align).map_err(builder_error)?;
+            store.set_atomic_ordering(ordering.llvm()).map_err(builder_error)
+        }
+
+        /// Stores the update of the value at `place` with `value` and gives the one it held.
+        pub fn atomic_update(
+            &mut self,
+            update: AtomicUpdate,
+            place: ValueId,
+            value: ValueId,
+            ordering: Ordering,
+        ) -> Result<ValueId, NativeError> {
+            let value_type = self.value_type(value)?;
+            self.atomic_align(value_type)?;
+            if value_type == ValueType::Pointer && update != AtomicUpdate::Exchange {
+                return Err(NativeError::new("an atomic update of a pointer other than an exchange"));
+            }
+            self.current()?;
+            let (place, value) = (self.pointer(place)?, self.value(value)?);
+            // SAFETY: the builder stands in the body `current` found, `place` is a pointer and `value` an integer or
+            // for an exchange a pointer of this module's context, which is what `atomicrmw` takes, and it returns
+            // `value`'s type.
+            let held = unsafe {
+                BasicValueEnum::new(llvm_sys::core::LLVMBuildAtomicRMW(
+                    self.builder.as_mut_ptr(),
+                    update.llvm(),
+                    place.as_value_ref(),
+                    value.as_value_ref(),
+                    ordering.llvm().into(),
+                    0,
+                ))
+            };
+            Ok(self.value_push(held))
+        }
+
+        /// Stores `desired` at `place` when the value there is `expected`, and gives the one it held and an `i1` true
+        /// when it stored; a `weak` one may fail though they are equal.
+        pub fn atomic_compare_exchange(
+            &mut self,
+            place: ValueId,
+            [expected, desired]: [ValueId; 2],
+            [success, failure]: [Ordering; 2],
+            weak: bool,
+        ) -> Result<(ValueId, ValueId), NativeError> {
+            let value_type = self.value_type(expected)?;
+            self.atomic_align(value_type)?;
+            if self.value_type(desired)? != value_type
+                || matches!(failure, Ordering::Release | Ordering::AcquireRelease)
+            {
+                return Err(NativeError::new("a compare exchange of two types, or whose failure releases"));
+            }
+            self.current()?;
+            let (place, expected, desired) = (self.pointer(place)?, self.value(expected)?, self.value(desired)?);
+            // SAFETY: the builder stands in the body `current` found, `place` is a pointer, `expected` and `desired`
+            // are one integer or pointer type of this module's context and the failure ordering is one LLVM takes; the
+            // result is the `cmpxchg` whose weak flag is set, a struct of that type and an `i1`.
+            let pair = unsafe {
+                let exchange = llvm_sys::core::LLVMBuildAtomicCmpXchg(
+                    self.builder.as_mut_ptr(),
+                    place.as_value_ref(),
+                    expected.as_value_ref(),
+                    desired.as_value_ref(),
+                    success.llvm().into(),
+                    failure.llvm().into(),
+                    0,
+                );
+                llvm_sys::core::LLVMSetWeak(exchange, i32::from(weak));
+                BasicValueEnum::new(exchange).into_struct_value()
+            };
+            let held = self.builder.build_extract_value(pair, 0, "").map_err(builder_error)?;
+            let stored = self.builder.build_extract_value(pair, 1, "").map_err(builder_error)?;
+            Ok((self.value_push(held), self.value_push(stored)))
+        }
+
+        /// Orders the thread's atomics around it; a relaxed one orders nothing and writes nothing.
+        pub fn fence(&mut self, ordering: Ordering) -> Result<(), NativeError> {
+            if ordering == Ordering::Relaxed {
+                return Ok(());
+            }
+            self.builder.build_fence(ordering.llvm(), false, "").map_err(builder_error).map(|_| ())
         }
 
         /// Ends the run of the thread at `llvm.trap` when `condition`, an `i1`, is true; code after it runs when false.
@@ -904,8 +1503,22 @@ mod llvm {
             let function = self.function(function)?;
             let arguments = self.arguments(arguments)?;
             let call = self.builder.build_call(function, &arguments, "").map_err(builder_error)?;
-            call.set_tail_call_kind(inkwell::values::LLVMTailCallKind::LLVMTailCallKindNoTail);
+            call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindNoTail);
             Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
+        }
+
+        /// Ends the block with a call that replaces the frame and gives the function its result, R-390: `musttail`,
+        /// which LLVM keeps at every level, of `callee`, a pointer to a nya function of the caller's parameters and
+        /// result.
+        pub fn tail_call(&mut self, callee: ValueId, arguments: &[ValueId]) -> Result<(), NativeError> {
+            let callee = self.pointer(callee)?;
+            let function_type = self.current()?.function.get_type();
+            let arguments = self.arguments(arguments)?;
+            let call =
+                self.builder.build_indirect_call(function_type, callee, &arguments, "").map_err(builder_error)?;
+            call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindMustTail);
+            let result = call.try_as_basic_value().basic().map(|value| self.value_push(value));
+            self.return_value(result)
         }
 
         /// A call through `callee`, a pointer to a nya function of these parameters and result, by nya's convention and
@@ -936,7 +1549,7 @@ mod llvm {
             let arguments = self.arguments(arguments)?;
             let call =
                 self.builder.build_indirect_call(function_type, callee, &arguments, "").map_err(builder_error)?;
-            call.set_tail_call_kind(inkwell::values::LLVMTailCallKind::LLVMTailCallKindNoTail);
+            call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindNoTail);
             for (index, extension) in extensions.iter().enumerate() {
                 if let Some(attribute) = self.extension_attribute(*extension) {
                     call.add_attribute(AttributeLoc::Param(index as u32), attribute);
@@ -980,8 +1593,13 @@ mod llvm {
         use super::*;
 
         fn host_emit(write: impl FnOnce(&mut ModuleWriter<'_>) -> Result<(), NativeError>) -> Emitted {
-            object_emit("facade_test", &TargetOptions::host(), EmitOptions { verify: true, text: true }, write)
-                .expect("the module emits")
+            object_emit(
+                "facade_test",
+                &TargetOptions::host(),
+                EmitOptions { verify: true, text: true, ..EmitOptions::default() },
+                write,
+            )
+            .expect("the module emits")
         }
 
         #[test]
@@ -1048,32 +1666,18 @@ mod llvm {
         }
 
         #[test]
-        fn elements_and_slots_past_4_gib_keep_their_size() {
-            const SIZE: u64 = (1 << 32) + 16;
-            let emitted = host_emit(|writer| {
-                let parameters = [ValueType::Pointer, ValueType::Integer(64)];
-                let function = writer.function_declare("large", &parameters, Some(ValueType::Pointer))?;
-                writer.body_begin(function)?;
-                let (base, index) = (writer.parameter(0)?, writer.parameter(1)?);
-                let element = writer.element_address(base, index, SIZE)?;
-                let slot = writer.stack_slot(SIZE, 8)?;
-                writer.memory_copy(slot, element, SIZE, 8)?;
-                writer.return_value(Some(element))
-            });
-            let text = emitted.text.expect("text was asked");
-            assert!(text.contains(&format!("getelementptr [{SIZE} x i8], ptr %0, i64 %1")), "{text}");
-            assert!(text.contains(&format!("alloca [{SIZE} x i8]")), "{text}");
-            assert!(text.contains(&format!("i64 {SIZE}, i1 false")), "{text}");
-        }
-
-        #[test]
         fn riscv64_is_rv64gc_with_the_lp64d_abi() {
             let target = TargetOptions { triple: "riscv64-unknown-linux-gnu".to_owned() };
-            let emitted = object_emit("facade_test", &target, EmitOptions { verify: true, text: true }, |writer| {
-                let function = writer.function_declare("half", &[ValueType::Integer(64)], None)?;
-                writer.body_begin(function)?;
-                writer.return_value(None)
-            })
+            let emitted = object_emit(
+                "facade_test",
+                &target,
+                EmitOptions { verify: true, text: true, ..EmitOptions::default() },
+                |writer| {
+                    let function = writer.function_declare("half", &[ValueType::Integer(64)], None)?;
+                    writer.body_begin(function)?;
+                    writer.return_value(None)
+                },
+            )
             .expect("the module emits");
             let text = emitted.text.expect("text was asked");
             assert!(text.contains("!\"target-abi\", !\"lp64d\""), "{text}");
@@ -1110,6 +1714,25 @@ mod llvm {
                 writer.call(FunctionId(7), &[]).map(|_| ())
             });
             assert!(result.is_err());
+        }
+
+        #[test]
+        fn elements_and_slots_past_4_gib_keep_their_size() {
+            const SIZE: u64 = (1 << 32) + 16;
+            let emitted = host_emit(|writer| {
+                let parameters = [ValueType::Pointer, ValueType::Integer(64)];
+                let function = writer.function_declare("large", &parameters, Some(ValueType::Pointer))?;
+                writer.body_begin(function)?;
+                let (base, index) = (writer.parameter(0)?, writer.parameter(1)?);
+                let element = writer.element_address(base, index, SIZE)?;
+                let slot = writer.stack_slot(SIZE, 8)?;
+                writer.memory_copy(slot, element, SIZE, 8)?;
+                writer.return_value(Some(element))
+            });
+            let text = emitted.text.expect("text was asked");
+            assert!(text.contains(&format!("getelementptr [{SIZE} x i8], ptr %0, i64 %1")), "{text}");
+            assert!(text.contains(&format!("alloca [{SIZE} x i8]")), "{text}");
+            assert!(text.contains(&format!("i64 {SIZE}, i1 false")), "{text}");
         }
     }
 }

@@ -28,7 +28,7 @@ fn spec_rows() -> Vec<(String, String)> {
 #[test]
 fn every_opcode_is_a_row_of_the_spec_table() {
     let rows = spec_rows();
-    assert!(rows.len() > OPCODES.len(), "the spec's table was found: {} rows", rows.len());
+    assert!(rows.len() >= OPCODES.len(), "the spec's table was found: {} rows", rows.len());
     for row in OPCODES {
         assert!(rows.iter().any(|(name, _)| name == row.name), "`{}` is no row of {SPEC_PATH}", row.name);
     }

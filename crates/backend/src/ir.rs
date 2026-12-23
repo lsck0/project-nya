@@ -20,8 +20,12 @@
 //! each its line and column in the file, which the hash never reads.
 //!
 //! The verifier, R-347, checks types, each operand defined at a lower index in a block that dominates its use, block
-//! arguments against every edge, each block ending in its one terminator and call signatures agreeing; cleanup edges
-//! come with `defer`, P3.
+//! arguments against every edge, each block ending in its one terminator, call signatures agreeing and cleanup edges.
+//!
+//! A `defer` begins a cleanup scope, R-056: the blocks begun while it is live lie in it, and the only edges that leave
+//! it, its cleanup edges, enter a block that runs its deferred code, one expansion per exit, in the scope around it. A
+//! `return` and a `tail_call` stand in no cleanup scope, so a function's last cleanup edge is taken before either; a
+//! `trap` runs no `defer`.
 
 pub mod opcode;
 
@@ -31,13 +35,13 @@ use std::fmt;
 use frontend::lang;
 use frontend::layout::FRAME_BYTES_MAX;
 use nya_native::POINTER_BYTES;
-use opcode::{Opcode, TrapKind};
+use opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use xxhash_rust::xxh3::Xxh3;
 
 // ------------------------------------------------------------------------------------------------------------ types
 
-/// A machine class, R-347, as week 4 needs them: `b1` and `b8`, the integers and `ptr`; floats and vectors join with
-/// their opcodes.
+/// A machine class, R-347: `b1` and `b8`, the integers, the floats and `ptr`. A vector is a `Type` over one. `f16`
+/// only moves and converts, R-199: no arithmetic and no compare takes it.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Class {
@@ -54,6 +58,9 @@ pub enum Class {
     S32,
     S64,
     S128,
+    F16,
+    F32,
+    F64,
     Pointer,
 }
 
@@ -72,10 +79,14 @@ impl Class {
         Self::S32,
         Self::S64,
         Self::S128,
+        Self::F16,
+        Self::F32,
+        Self::F64,
         Self::Pointer,
     ];
     pub const INTEGERS: &[Class] =
         &[Self::U8, Self::U16, Self::U32, Self::U64, Self::U128, Self::S8, Self::S16, Self::S32, Self::S64, Self::S128];
+    pub const FLOATS: &[Class] = &[Self::F16, Self::F32, Self::F64];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -92,6 +103,9 @@ impl Class {
             Self::S32 => "s32",
             Self::S64 => "s64",
             Self::S128 => "s128",
+            Self::F16 => "f16",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
             Self::Pointer => "ptr",
         }
     }
@@ -102,9 +116,9 @@ impl Class {
             Self::Void => 0,
             Self::B1 => 1,
             Self::B8 | Self::U8 | Self::S8 => 8,
-            Self::U16 | Self::S16 => 16,
-            Self::U32 | Self::S32 => 32,
-            Self::U64 | Self::S64 | Self::Pointer => 64,
+            Self::U16 | Self::S16 | Self::F16 => 16,
+            Self::U32 | Self::S32 | Self::F32 => 32,
+            Self::U64 | Self::S64 | Self::F64 | Self::Pointer => 64,
             Self::U128 | Self::S128 => 128,
         }
     }
@@ -118,6 +132,15 @@ impl Class {
         Self::INTEGERS.contains(&self)
     }
 
+    pub fn is_float(self) -> bool {
+        Self::FLOATS.contains(&self)
+    }
+
+    /// A float with arithmetic, R-199.
+    pub fn is_arithmetic_float(self) -> bool {
+        matches!(self, Self::F32 | Self::F64)
+    }
+
     pub fn is_signed(self) -> bool {
         matches!(self, Self::S8 | Self::S16 | Self::S32 | Self::S64 | Self::S128)
     }
@@ -126,7 +149,7 @@ impl Class {
         matches!(self, Self::B1 | Self::B8)
     }
 
-    /// An integer, `b1` or `b8`: what `convert` takes, the booleans as unsigned.
+    /// An integer, `b1` or `b8`: what `convert` takes beside the floats, the booleans as unsigned.
     pub fn is_bit_pattern(self) -> bool {
         self.is_integer() || self.is_boolean()
     }
@@ -136,17 +159,28 @@ impl Class {
     }
 }
 
-/// An instruction's type word: a `Class`, or with `Type::LAYOUT` set, an index into the function's layouts.
+/// The lane counts of a vector, R-045.
+pub const VECTOR_LANES: &[u32] = &[2, 3, 4, 8, 16, 32, 64];
+/// The widest vector, R-045, a `b1` lane counted as the byte it takes in memory.
+pub const VECTOR_BYTES_MAX: u32 = 64;
+
+/// An instruction's type word: a `Class`, a vector as its lane's class with its lane count above `LANES_SHIFT`, or with
+/// `Type::LAYOUT` set, an index into the function's layouts.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Type(pub u32);
 
 impl Type {
     pub const LAYOUT: u32 = 1 << 31;
+    pub const LANES_SHIFT: u32 = 8;
     pub const VOID: Self = Self::class(Class::Void);
 
     pub const fn class(class: Class) -> Self {
         Self(class as u32)
+    }
+
+    pub const fn vector(lane: Class, lanes: u32) -> Self {
+        Self(lane as u32 | lanes << Self::LANES_SHIFT)
     }
 
     pub const fn layout(index: u32) -> Self {
@@ -159,6 +193,31 @@ impl Type {
 
     pub fn as_layout(self) -> Option<u32> {
         (self.0 & Self::LAYOUT != 0).then_some(self.0 & !Self::LAYOUT)
+    }
+
+    /// A vector's lane class and lane count, `None` for one R-045 does not have.
+    pub fn as_vector(self) -> Option<(Class, u32)> {
+        let lanes = self.0 >> Self::LANES_SHIFT;
+        let lane = Class::from_index(self.0 & ((1 << Self::LANES_SHIFT) - 1))?;
+        let valid = VECTOR_LANES.contains(&lanes)
+            && !matches!(lane, Class::Void | Class::Pointer)
+            && lanes.next_power_of_two() * lane.bytes() <= VECTOR_BYTES_MAX;
+        valid.then_some((lane, lanes))
+    }
+
+    /// The class each lane has and the lanes, a scalar's one; `None` for an aggregate.
+    pub fn as_lanes(self) -> Option<(Class, u32)> {
+        self.as_class().map(|class| (class, 1)).or_else(|| self.as_vector())
+    }
+
+    /// The class each lane has, a scalar its own.
+    pub fn lane(self) -> Option<Class> {
+        self.as_lanes().map(|(lane, _)| lane)
+    }
+
+    /// This type with lanes of `lane`, as many as it has.
+    pub fn with_lane(self, lane: Class) -> Self {
+        self.as_vector().map_or(Self::class(lane), |(_, lanes)| Self::vector(lane, lanes))
     }
 
     pub fn is_void(self) -> bool {
@@ -209,14 +268,19 @@ impl Value {
     }
 }
 
-/// A block: its arguments, a range of `extra` holding their types, and its range of instructions, the last its
-/// terminator.
+/// No cleanup scope: of a block outside any `defer`, of one that runs no deferred code and of an outermost scope.
+pub const CLEANUP_NONE: u32 = u32::MAX;
+
+/// A block: its arguments, a range of `extra` holding their types, its range of instructions, the last its terminator,
+/// the innermost cleanup scope live in it, and the one whose deferred code it begins, which its edges leave.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Block {
     pub arguments_start: u32,
     pub argument_count: u32,
     pub instructions_start: u32,
     pub instruction_count: u32,
+    pub cleanup_scope: u32,
+    pub cleanup_of: u32,
 }
 
 /// One instruction, 16 bytes: its opcode, its type word and two operand words, read as its row in `opcode.rs` says.
@@ -226,6 +290,14 @@ pub struct Instruction {
     pub opcode: Opcode,
     pub type_word: Type,
     pub operands: [u32; 2],
+}
+
+impl Instruction {
+    /// An instruction whose failed check is reported at a site, R-121: a row that checks its operands, and a
+    /// `validated` load.
+    pub fn has_site(&self) -> bool {
+        self.opcode.has_site() || (self.opcode == Opcode::Load && self.operands[1] != Value::NONE.0)
+    }
 }
 
 /// The offset of an instruction without a site.
@@ -250,6 +322,14 @@ pub struct Edge<'function> {
 
 /// The words of `extra` a `switch` writes per case: its value's four, its block and its argument list.
 const CASE_WORDS: usize = 6;
+/// The words of `extra` a `validated` load writes per range: its lowest and its highest value's four.
+const RANGE_WORDS: usize = 8;
+
+/// The function an instrumented build's `yield` calls, by nya's convention with the site's number as its one argument,
+/// R-350; the build's scheduler defines it, R-314.
+pub const YIELD_SYMBOL: &str = "__nya_yield";
+/// The prefix of the symbols codegen names itself, so no other function defines one.
+pub const NYA_RESERVED_PREFIX: &[u8] = b"__nya_";
 
 /// A symbol's index in its module's table.
 #[repr(transparent)]
@@ -325,7 +405,9 @@ pub struct IrFunction {
     pub instructions: Vec<Instruction>,
     pub extra: Vec<u32>,
     pub layouts: Vec<Layout>,
-    /// The site of each instruction that has one, `Opcode::has_site`, in instruction order.
+    /// Each cleanup scope's parent, the scope live around its `defer`, R-056.
+    pub cleanup_scopes: Vec<u32>,
+    /// The site of each instruction that has one, `Instruction::has_site`, in instruction order.
     pub sites: Vec<TrapSite>,
     /// The file the sites lie in, as its diagnostics name it, R-121: a text symbol, `None` until `sites_place`.
     pub path: Option<SymbolIndex>,
@@ -345,10 +427,10 @@ const _: () = assert!(size_of::<Class>() == 1);
 const _: () = assert!(size_of::<Type>() == 4);
 const _: () = assert!(size_of::<Value>() == 4);
 const _: () = assert!(size_of::<Layout>() == 24);
-const _: () = assert!(size_of::<Block>() == 16);
+const _: () = assert!(size_of::<Block>() == 24);
 const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Symbol>() == 12);
-const _: () = assert!(size_of::<IrFunction>() == 136);
+const _: () = assert!(size_of::<IrFunction>() == 160);
 const _: () = assert!(size_of::<TrapSite>() == 16);
 const _: () = assert!(size_of::<Edge<'_>>() == 24);
 
@@ -442,7 +524,6 @@ impl IrFunction {
         let produced = match instruction.opcode {
             opcode if opcode.is_valueless() => return None,
             Opcode::Local | Opcode::Field | Opcode::Element => Type::class(Class::Pointer),
-            opcode if opcode.is_compare() => Type::class(Class::B1),
             _ => instruction.type_word,
         };
         (!produced.is_void()).then_some(produced)
@@ -458,6 +539,31 @@ impl IrFunction {
     fn words(&self, extra_index: u32, count: usize) -> Option<&[u32]> {
         let start = extra_index as usize;
         self.extra.get(start..start.checked_add(count)?)
+    }
+
+    /// The fixed words an instruction holds in `extra` beside its operands: an atomic's values, operation and
+    /// orderings, or the two last operands of a `float_multiply_add`; none for any other row.
+    pub fn record(&self, instruction: &Instruction) -> Option<&[u32]> {
+        let count = match instruction.opcode {
+            Opcode::AtomicStore | Opcode::FloatMultiplyAdd => 2,
+            Opcode::AtomicRmw => 3,
+            Opcode::CompareExchange | Opcode::CompareExchangeWeak => 4,
+            _ => return Some(&[]),
+        };
+        self.words(instruction.operands[1], count)
+    }
+
+    /// The lowest and highest value of each range a `validated` load takes, none for a plain one; `None` for a record
+    /// outside `extra`.
+    pub fn valid_ranges(&self, instruction: &Instruction) -> Option<Vec<(u128, u128)>> {
+        let record = instruction.operands[1];
+        if instruction.opcode != Opcode::Load || record == Value::NONE.0 {
+            return Some(Vec::new());
+        }
+        let count = *self.extra.get(record as usize)? as usize;
+        let words = self.words(record.checked_add(1)?, count.checked_mul(RANGE_WORDS)?)?;
+        let ranges = words.as_chunks::<RANGE_WORDS>().0;
+        Some(ranges.iter().map(|range| (value_of_words(&range[..4]), value_of_words(&range[4..]))).collect())
     }
 
     fn edge(&self, block: u32, list: u32) -> Option<Edge<'_>> {
@@ -508,8 +614,7 @@ impl IrFunction {
     /// The value of each case of a `switch`, in the order of its edges after the default's.
     pub fn switch_values(&self, instruction: &Instruction) -> Option<Vec<u128>> {
         let cases = self.switch_cases(instruction.operands[1])?;
-        let value = |case: &[u32; CASE_WORDS]| (0..4).fold(0, |bits, at| bits | u128::from(case[at]) << (32 * at));
-        Some(cases.iter().map(value).collect())
+        Some(cases.iter().map(|case| value_of_words(&case[..4])).collect())
     }
 
     /// The kind and the message's symbol of a `check` or `trap`, `None` for a record that names no kind.
@@ -554,8 +659,12 @@ impl IrFunction {
         Some(Constant { byte_count, words, relocations })
     }
 
-    /// A type's size and alignment in bytes.
+    /// A type's size and alignment in bytes, a vector's both the size of its lanes, three counted as four, R-045.
     pub fn size_align(&self, value_type: Type) -> Option<(u64, u32)> {
+        if let Some((lane, lanes)) = value_type.as_vector() {
+            let bytes = lane.bytes() * lanes.next_power_of_two();
+            return Some((u64::from(bytes), bytes));
+        }
         match value_type.as_class() {
             Some(Class::Void) => None,
             Some(class) => Some((u64::from(class.bytes()), class.bytes())),
@@ -572,6 +681,15 @@ impl IrFunction {
             end.checked_next_multiple_of(u64::from(align)).and_then(|start| start.checked_add(size)).unwrap_or(u64::MAX)
         })
     }
+}
+
+/// The value four words of `extra` hold, low first.
+fn value_of_words(words: &[u32]) -> u128 {
+    words.iter().rev().fold(0, |bits, word| bits << 32 | u128::from(*word))
+}
+
+fn words_of_value(value: u128) -> [u32; 4] {
+    std::array::from_fn(|word| (value >> (32 * word)) as u32)
 }
 
 // ---------------------------------------------------------------------------------------------------------- builder
@@ -599,7 +717,14 @@ pub struct FunctionBuilder {
     labels: Vec<u32>,
     /// The site the instructions appended next have, `SITE_NONE` for none.
     site: u32,
+    /// The cleanup scope the blocks begun next lie in.
+    cleanup_scope: u32,
 }
+
+/// A cleanup scope of the function being built, begun by a `defer`.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CleanupScope(u32);
 
 impl FunctionBuilder {
     /// A function whose entry block takes `parameters`.
@@ -612,11 +737,13 @@ impl FunctionBuilder {
                 instructions: Vec::new(),
                 extra: Vec::new(),
                 layouts: Vec::new(),
+                cleanup_scopes: Vec::new(),
                 sites: Vec::new(),
                 path: None,
             },
             labels: Vec::new(),
             site: SITE_NONE,
+            cleanup_scope: CLEANUP_NONE,
         };
         builder.block_begin(parameters);
         builder
@@ -631,6 +758,8 @@ impl FunctionBuilder {
             argument_count: arguments.len() as u32,
             instructions_start: self.function.instructions.len() as u32,
             instruction_count: 0,
+            cleanup_scope: self.cleanup_scope,
+            cleanup_of: CLEANUP_NONE,
         });
         self.function.blocks.len() as u32 - 1
     }
@@ -648,6 +777,29 @@ impl FunctionBuilder {
             Some(slot) if *slot == u32::MAX => *slot = block,
             _ => panic!("a label begins one block of its own builder"),
         }
+        block
+    }
+
+    /// Begins a cleanup scope at a `defer`, inside the one live now: the blocks begun next lie in it, the first
+    /// entered by a `jump` from the block the `defer` stands in.
+    pub fn cleanup_scope_begin(&mut self) -> CleanupScope {
+        self.function.cleanup_scopes.push(self.cleanup_scope);
+        self.cleanup_scope = self.function.cleanup_scopes.len() as u32 - 1;
+        CleanupScope(self.cleanup_scope)
+    }
+
+    /// Makes `scope` the one the blocks begun next lie in, `None` for none: where the lowering turns to a block of
+    /// another scope.
+    pub fn cleanup_scope_set(&mut self, scope: Option<CleanupScope>) {
+        self.cleanup_scope = scope.map_or(CLEANUP_NONE, |scope| scope.0);
+    }
+
+    /// Begins the label's block as one expansion of the deferred code of `scope`, entered by cleanup edges alone; it
+    /// and the blocks begun next lie in the scope around `scope`.
+    pub fn cleanup_begin(&mut self, scope: CleanupScope, label: Label, arguments: &[Type]) -> u32 {
+        self.cleanup_scope = self.function.cleanup_scopes[scope.0 as usize];
+        let block = self.label_begin(label, arguments);
+        self.function.blocks[block as usize].cleanup_of = scope.0;
         block
     }
 
@@ -688,8 +840,9 @@ impl FunctionBuilder {
     /// Appends an instruction to the block begun last; its value is its index.
     pub fn instruction_push(&mut self, opcode: Opcode, type_word: Type, operands: [u32; 2]) -> Value {
         let index = self.function.instructions.len() as u32;
-        self.function.instructions.push(Instruction { opcode, type_word, operands });
-        if self.site != SITE_NONE && opcode.has_site() {
+        let instruction = Instruction { opcode, type_word, operands };
+        self.function.instructions.push(instruction);
+        if self.site != SITE_NONE && instruction.has_site() {
             self.function.sites.push(TrapSite { instruction: index, offset: self.site, line: 0, column: 0 });
         }
         if let Some(block) = self.function.blocks.last_mut() {
@@ -735,18 +888,39 @@ impl FunctionBuilder {
         self.constant(Type::class(Class::Pointer), &[0; 8], &[(0, symbol)])
     }
 
+    /// A `const` vector of `lane`, from the low bytes of each of `values`; a third lane of three is followed by the
+    /// zero one memory holds, R-045.
+    pub fn vector(&mut self, lane: Class, values: &[u128]) -> Value {
+        let width = lane.bytes() as usize;
+        let mut bytes: Vec<u8> = values.iter().flat_map(|value| value.to_le_bytes().into_iter().take(width)).collect();
+        bytes.resize(values.len().next_power_of_two() * width, 0);
+        self.constant(Type::vector(lane, values.len() as u32), &bytes, &[])
+    }
+
+    fn record_push<const COUNT: usize>(&mut self, words: [u32; COUNT]) -> u32 {
+        self.function.extra.extend(words);
+        (self.function.extra.len() - COUNT) as u32
+    }
+
+    /// `left * right + addend`, rounded once.
+    pub fn float_multiply_add(&mut self, value_type: Type, left: Value, right: Value, addend: Value) -> Value {
+        let record = self.record_push([right.0, addend.0]);
+        self.instruction_push(Opcode::FloatMultiplyAdd, value_type, [left.0, record])
+    }
+
     /// A two-operand row: arithmetic, bitwise, `_overflow`, compare or shift.
     pub fn binary(&mut self, opcode: Opcode, type_word: Type, left: Value, right: Value) -> Value {
         self.instruction_push(opcode, type_word, [left.0, right.0])
     }
 
-    /// A one-operand row: `bit_not`, `convert` or `convert_wrap`, or `load`.
+    /// A one-operand row: `bit_not`, `float_negate`, a conversion, `bitcast`, a reduction or `load`.
     pub fn unary(&mut self, opcode: Opcode, type_word: Type, operand: Value) -> Value {
         self.instruction_push(opcode, type_word, [operand.0, Value::NONE.0])
     }
 
     pub fn compare(&mut self, opcode: Opcode, left: Value, right: Value) -> Value {
-        self.binary(opcode, Type::class(Class::B1), left, right)
+        let compared = self.function.value_type(left).unwrap_or(Type::VOID).with_lane(Class::B1);
+        self.binary(opcode, compared, left, right)
     }
 
     pub fn field(&mut self, layout: Type, place: Value, index: u32) -> Value {
@@ -766,6 +940,67 @@ impl FunctionBuilder {
     /// The value of `value_type`, a class or a layout, that a place holds now.
     pub fn load(&mut self, value_type: Type, place: Value) -> Value {
         self.unary(Opcode::Load, value_type, place)
+    }
+
+    /// A `validated` load of a value crossing in from outside nya, R-329, which traps `tag` unless its bits lie in one
+    /// of `ranges`, each a lowest and a highest value, in order.
+    pub fn load_validated(&mut self, value_type: Type, place: Value, ranges: &[(u128, u128)]) -> Value {
+        let record = self.function.extra.len() as u32;
+        self.function.extra.push(ranges.len() as u32);
+        for (low, high) in ranges {
+            self.function.extra.extend(words_of_value(*low).into_iter().chain(words_of_value(*high)));
+        }
+        self.instruction_push(Opcode::Load, value_type, [place.0, record])
+    }
+
+    pub fn atomic_load(&mut self, class: Class, place: Value, ordering: MemoryOrdering) -> Value {
+        self.instruction_push(Opcode::AtomicLoad, Type::class(class), [place.0, ordering as u32])
+    }
+
+    pub fn atomic_store(&mut self, class: Class, place: Value, value: Value, ordering: MemoryOrdering) {
+        let record = self.record_push([value.0, ordering as u32]);
+        self.instruction_push(Opcode::AtomicStore, Type::class(class), [place.0, record]);
+    }
+
+    /// Replaces the value at `place` by `operation` over it and `value`, and gives the one it held.
+    pub fn atomic_rmw(
+        &mut self,
+        operation: AtomicOperation,
+        class: Class,
+        place: Value,
+        value: Value,
+        ordering: MemoryOrdering,
+    ) -> Value {
+        let record = self.record_push([operation as u32, value.0, ordering as u32]);
+        self.instruction_push(Opcode::AtomicRmw, Type::class(class), [place.0, record])
+    }
+
+    /// `compare_exchange` or `compare_exchange_weak`, `opcode`, whose value is the `tuple` of the value `place` held
+    /// and whether `desired` replaced it; `orderings` are success's and failure's.
+    pub fn compare_exchange(
+        &mut self,
+        opcode: Opcode,
+        tuple: Type,
+        place: Value,
+        [expected, desired]: [Value; 2],
+        [success, failure]: [MemoryOrdering; 2],
+    ) -> Value {
+        let record = self.record_push([expected.0, desired.0, success as u32, failure as u32]);
+        self.instruction_push(opcode, tuple, [place.0, record])
+    }
+
+    pub fn fence(&mut self, ordering: MemoryOrdering) {
+        self.instruction_push(Opcode::Fence, Type::VOID, [ordering as u32, Value::NONE.0]);
+    }
+
+    /// The schedule point of the source site numbered `site`, R-350.
+    pub fn yield_point(&mut self, site: u32) {
+        self.instruction_push(Opcode::Yield, Type::VOID, [site, Value::NONE.0]);
+    }
+
+    /// A block of inline assembly, R-241.
+    pub fn asm(&mut self) -> Value {
+        harness::not_supported("P8")
     }
 
     pub fn store(&mut self, value_type: Type, place: Value, value: Value) {
@@ -842,7 +1077,7 @@ impl FunctionBuilder {
         let record = self.function.extra.len() as u32;
         self.function.extra.extend([cases.len() as u32, default.0, default_list]);
         for ((value, block, _), list) in cases.iter().zip(lists) {
-            self.function.extra.extend((0..4).map(|word| (value >> (32 * word)) as u32));
+            self.function.extra.extend(words_of_value(*value));
             self.function.extra.extend([*block, list]);
         }
         self.instruction_push(Opcode::Switch, Type::VOID, [scrutinee.0, record]);
@@ -850,8 +1085,9 @@ impl FunctionBuilder {
 
     /// A `tail_call` of `callee` with `arguments`, whose frame replaces the caller's and whose result the caller
     /// returns: the terminator of the block begun last, LLVM `musttail` then `ret`, R-390.
-    pub fn tail_call(&mut self, _callee: SymbolIndex, _arguments: &[Value]) {
-        harness::not_supported("P3")
+    pub fn tail_call(&mut self, callee: SymbolIndex, arguments: &[Value]) {
+        let list = self.edge_list(arguments);
+        self.instruction_push(Opcode::TailCall, self.function.result, [callee.0, list]);
     }
 
     /// The function, every label written as its block's index. Panics on an edge to a label whose block never began.
@@ -926,11 +1162,11 @@ pub const C_MAIN_SYMBOL: &[u8] = lang::C_MAIN_SYMBOL.as_bytes();
 /// The prefix of LLVM's intrinsics, whose declarations codegen makes itself, so no symbol takes it.
 pub const LLVM_RESERVED_PREFIX: &[u8] = lang::LLVM_RESERVED_PREFIX.as_bytes();
 
-/// A type as it crosses a call: a scalar class, or an aggregate by its layout's contents, so two functions' layouts
+/// A type as it crosses a call: a scalar or vector, or an aggregate by its layout's contents, so two functions' layouts
 /// agree when their contents do, whatever their indices.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CallType {
-    Class(Class),
+    Value(Type),
     Layout(u128),
 }
 
@@ -984,6 +1220,9 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
         let name = String::from_utf8_lossy(shared);
         return Err(module_error(format!("a C function and a nya function share the symbol `{name}`")));
     }
+    let yield_signature = |function: &IrFunction| {
+        function.result.is_void() && function.parameters() == [Type::class(Class::U32).0].as_slice()
+    };
     let mut defined: BTreeMap<&[u8], u32> = BTreeMap::new();
     for (index, function) in module.functions.iter().enumerate() {
         let symbol = module
@@ -992,6 +1231,13 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
             .filter(|symbol| symbol.kind == SymbolKind::Function)
             .ok_or_else(|| module_error(format!("function {index} names no function symbol")))?;
         let name = module.symbols.symbol_bytes(symbol);
+        let reserved = name.starts_with(NYA_RESERVED_PREFIX);
+        if reserved && !(name == YIELD_SYMBOL.as_bytes() && yield_signature(function)) {
+            return Err(module_error(format!(
+                "`{}`: codegen keeps `__nya_`, and `{YIELD_SYMBOL}` takes one u32 and returns nothing",
+                String::from_utf8_lossy(name)
+            )));
+        }
         if defined.insert(name, index as u32).is_some() {
             return Err(module_error(format!("two functions define `{}`", String::from_utf8_lossy(name))));
         }
@@ -1177,31 +1423,29 @@ impl<'module> FunctionVerifier<'module> {
         }
     }
 
-    /// A type that is a class or a layout of this function.
+    /// A type that is a class, a vector or a layout of this function.
     fn type_valid(&self, value_type: Type) -> bool {
-        value_type.as_class().is_some() || self.function.layout(value_type).is_some()
+        value_type.as_lanes().is_some() || self.function.layout(value_type).is_some()
     }
 
-    /// A class a value may have across a call or in a parameter: a scalar, never `void` or `b1`, the IR's own
-    /// truth value, which crosses as a `b8`.
-    fn crosses_calls(class: Class) -> bool {
-        !matches!(class, Class::Void | Class::B1)
+    /// A type a value may have across a call or in a parameter beside an aggregate: a scalar or vector, never `void`
+    /// or `b1`, the IR's own truth value, which crosses as a `b8`.
+    fn crosses_calls(value_type: Type) -> bool {
+        value_type.lane().is_some_and(|lane| !matches!(lane, Class::Void | Class::B1))
     }
 
     /// The type a value of `value_type` crosses a call as, given its function's layout hashes; `None` for one that
     /// crosses none.
     fn call_type(layouts: &[u128], value_type: Type) -> Option<CallType> {
-        match value_type.as_class() {
-            Some(class) => Self::crosses_calls(class).then_some(CallType::Class(class)),
-            None => {
-                value_type.as_layout().and_then(|index| layouts.get(index as usize)).map(|hash| CallType::Layout(*hash))
-            }
+        match value_type.as_layout() {
+            Some(index) => layouts.get(index as usize).map(|hash| CallType::Layout(*hash)),
+            None => Self::crosses_calls(value_type).then_some(CallType::Value(value_type)),
         }
     }
 
     /// The type a function's or a call's result crosses as: `void`, or a type that crosses calls; `None` for another.
     fn result_type(layouts: &[u128], result: Type) -> Option<CallType> {
-        if result.is_void() { Some(CallType::Class(Class::Void)) } else { Self::call_type(layouts, result) }
+        if result.is_void() { Some(CallType::Value(Type::VOID)) } else { Self::call_type(layouts, result) }
     }
 
     fn layouts_verify(&self) -> Result<(), VerifyError> {
@@ -1215,8 +1459,10 @@ impl<'module> FunctionVerifier<'module> {
                     .field(layout, field_index)
                     .ok_or_else(|| self.error(None, format!("layout {index}'s fields lie outside extra")))?;
                 let nested = field.field_type.as_layout().is_some_and(|nested| nested < index as u32);
-                if field.field_type.as_class().is_none() && !nested {
-                    return Err(self.error(None, format!("layout {index}'s field is a class or an earlier layout")));
+                if field.field_type.as_lanes().is_none() && !nested {
+                    return Err(
+                        self.error(None, format!("layout {index}'s field is a class, a vector or an earlier layout"))
+                    );
                 }
                 // `void` has no bytes: a field of it, or a union's variant without a payload.
                 let (size, align) = self.function.size_align(field.field_type).unwrap_or((0, 1));
@@ -1255,9 +1501,9 @@ impl<'module> FunctionVerifier<'module> {
             };
             // An aggregate's value is an address its instruction writes again when it runs again, so none crosses an
             // edge; the paths to a block write one slot instead.
-            let passes = |argument: &u32| Type(*argument).as_class().is_some_and(Self::crosses_calls);
+            let passes = |argument: &u32| Self::crosses_calls(Type(*argument));
             if index > 0 && !arguments.iter().all(passes) {
-                return Err(self.error(None, format!("block {index}'s argument is a scalar other than b1")));
+                return Err(self.error(None, format!("block {index}'s argument is a scalar or vector other than b1")));
             }
             arguments_end = u64::from(block.arguments_start) + u64::from(block.argument_count);
             if u64::from(block.instructions_start) != instructions_end || block.instruction_count == 0 {
@@ -1272,6 +1518,7 @@ impl<'module> FunctionVerifier<'module> {
             return Err(self.error(None, format!("the stack slots take at most {FRAME_BYTES_MAX} bytes, R-330")));
         }
         self.sites_verify()?;
+        self.cleanup_scopes_verify()?;
         for (block_index, block) in function.blocks.iter().enumerate() {
             let end = block.instructions_start + block.instruction_count;
             for index in block.instructions_start..end {
@@ -1288,15 +1535,54 @@ impl<'module> FunctionVerifier<'module> {
         Ok(())
     }
 
-    /// Whether a function takes a parameter of a type: what crosses calls.
+    /// Whether a function takes a parameter of a type: what crosses calls, and an aggregate as its address.
     fn is_parameter(&self, value_type: Type) -> bool {
-        value_type.as_class().is_some_and(Self::crosses_calls) || self.function.layout(value_type).is_some()
+        Self::crosses_calls(value_type) || self.function.layout(value_type).is_some()
+    }
+
+    /// Each cleanup scope lies in an earlier one, and a block of deferred code in the scope around its own.
+    fn cleanup_scopes_verify(&self) -> Result<(), VerifyError> {
+        let scopes = &self.function.cleanup_scopes;
+        let lies_before = |scope: u32, end: usize| scope == CLEANUP_NONE || (scope as usize) < end;
+        if !scopes.iter().enumerate().all(|(index, parent)| lies_before(*parent, index)) {
+            return Err(self.error(None, "a cleanup scope lies in an earlier one"));
+        }
+        for (index, block) in self.function.blocks.iter().enumerate() {
+            let around = if block.cleanup_of == CLEANUP_NONE {
+                lies_before(block.cleanup_scope, scopes.len())
+            } else {
+                scopes.get(block.cleanup_of as usize) == Some(&block.cleanup_scope)
+            };
+            if !around || (index == 0 && (block.cleanup_scope, block.cleanup_of) != (CLEANUP_NONE, CLEANUP_NONE)) {
+                return Err(self.error(
+                    None,
+                    format!("block {index} lies in a cleanup scope, its own deferred code in the scope around it"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// An edge keeps its block's cleanup scope, enters one begun in it, or leaves it by a cleanup edge, R-056, R-347.
+    fn cleanup_edge_verify(&self, index: u32, block: u32, target: &Block) -> Result<(), VerifyError> {
+        let from = self.function.blocks[block as usize].cleanup_scope;
+        if target.cleanup_of != CLEANUP_NONE {
+            if target.cleanup_of != from {
+                return Err(self.error(Some(index), "a cleanup edge leaves the scope whose deferred code it enters"));
+            }
+            return Ok(());
+        }
+        let begun = self.function.cleanup_scopes.get(target.cleanup_scope as usize) == Some(&from);
+        if target.cleanup_scope != from && !begun {
+            return Err(self.error(Some(index), "an exit of a scope holding a `defer` takes its cleanup edge"));
+        }
+        Ok(())
     }
 
     fn sites_verify(&self) -> Result<(), VerifyError> {
         let mut next = 0u32;
         for site in &self.function.sites {
-            let checks = self.function.instruction(site.instruction).is_some_and(|item| item.opcode.has_site());
+            let checks = self.function.instruction(site.instruction).is_some_and(Instruction::has_site);
             if site.instruction < next || !checks {
                 return Err(self.error(None, "each site is of an instruction that checks its operands, in order"));
             }
@@ -1317,6 +1603,7 @@ impl<'module> FunctionVerifier<'module> {
             let Some(target) = self.function.blocks.get(edge.block as usize).filter(|_| edge.block != 0) else {
                 return Err(self.error(Some(index), "an edge enters a block other than the entry"));
             };
+            self.cleanup_edge_verify(index, block, target)?;
             if edge.arguments.len() != target.argument_count as usize {
                 return Err(self.error(Some(index), "an edge passes one value for each argument of its block"));
             }
@@ -1351,7 +1638,24 @@ impl<'module> FunctionVerifier<'module> {
     fn operand_class(&self, index: u32, block: u32, operand: u32) -> Result<Class, VerifyError> {
         self.operand(index, block, operand)?
             .as_class()
-            .ok_or_else(|| self.error(Some(index), "an operand is an aggregate where a scalar stands"))
+            .ok_or_else(|| self.error(Some(index), "an operand is an aggregate or a vector where a scalar stands"))
+    }
+
+    /// The class of each lane of a scalar or vector operand, and its lanes.
+    fn operand_lanes(&self, index: u32, block: u32, operand: u32) -> Result<(Class, u32), VerifyError> {
+        self.operand(index, block, operand)?
+            .as_lanes()
+            .ok_or_else(|| self.error(Some(index), "an operand is an aggregate where a scalar or vector stands"))
+    }
+
+    /// The layout of the tuple (T, b1) whose T `holds` accepts, that T.
+    fn flagged_value(&self, tuple: Type, holds: impl Fn(Class) -> bool) -> Option<Type> {
+        let layout = self.function.layout(tuple).filter(|layout| layout.field_count == 2)?;
+        let (value, flag) = (self.function.field(layout, 0)?, self.function.field(layout, 1)?);
+        let valid = value.field_type.as_class().is_some_and(holds)
+            && value.offset == 0
+            && flag.field_type == Type::class(Class::B1);
+        valid.then_some(value.field_type)
     }
 
     fn instruction_verify(
@@ -1364,6 +1668,7 @@ impl<'module> FunctionVerifier<'module> {
         let [first, second] = instruction.operands;
         let type_word = instruction.type_word;
         let class = type_word.as_class();
+        let lane = type_word.lane();
         let fail = |rule: &str| Err(self.error(Some(index), rule));
         match instruction.opcode {
             Opcode::Const => self.constant_verify(index, type_word, first),
@@ -1378,10 +1683,9 @@ impl<'module> FunctionVerifier<'module> {
             | Opcode::BitAnd
             | Opcode::BitOr
             | Opcode::BitXor) => {
-                let valid =
-                    class.is_some_and(|class| class.is_integer() || (opcode.is_bitwise() && class == Class::B1));
+                let valid = lane.is_some_and(|lane| lane.is_integer() || (opcode.is_bitwise() && lane == Class::B1));
                 if !valid {
-                    return fail("the type word is an integer class, or b1 for a bitwise row");
+                    return fail("the type word is an integer class or its vector, or of b1 for a bitwise row");
                 }
                 for operand in [first, second] {
                     if self.operand(index, block, operand)? != type_word {
@@ -1391,8 +1695,8 @@ impl<'module> FunctionVerifier<'module> {
                 Ok(())
             }
             Opcode::BitNot => {
-                if !class.is_some_and(|class| class.is_integer() || class == Class::B1) {
-                    return fail("the type word is an integer class or b1");
+                if !lane.is_some_and(|lane| lane.is_integer() || lane == Class::B1) {
+                    return fail("the type word is an integer class, b1 or a vector of one");
                 }
                 if self.operand(index, block, first)? != type_word || second != Value::NONE.0 {
                     return fail("the one operand has the type word's class");
@@ -1400,27 +1704,22 @@ impl<'module> FunctionVerifier<'module> {
                 Ok(())
             }
             Opcode::ShiftLeft | Opcode::ShiftRight => {
-                if !class.is_some_and(Class::is_integer) || self.operand(index, block, first)? != type_word {
+                if !lane.is_some_and(Class::is_integer) || self.operand(index, block, first)? != type_word {
                     return fail("the value is an integer of the type word's class");
                 }
-                if !self.operand_class(index, block, second)?.is_integer() {
-                    return fail("the count is an integer");
+                let (count, counts) = self.operand_lanes(index, block, second)?;
+                if !count.is_integer() || (counts != 1 && type_word.as_lanes().is_none_or(|(_, lanes)| lanes != counts))
+                {
+                    return fail("the count is an integer, or a vector of one per lane");
                 }
                 Ok(())
             }
             Opcode::AddOverflow | Opcode::SubtractOverflow | Opcode::MultiplyOverflow => {
-                let pair = self.function.layout(type_word).filter(|layout| layout.field_count == 2);
-                let fields =
-                    pair.and_then(|layout| Some((self.function.field(layout, 0)?, self.function.field(layout, 1)?)));
-                let Some((value, flag)) = fields else {
-                    return fail("the type word is the layout of a tuple of two fields");
+                let Some(value_type) = self.flagged_value(type_word, Class::is_integer) else {
+                    return fail("the type word is the layout of a tuple of an integer at offset 0 and a b1");
                 };
-                let value_class = value.field_type.as_class().filter(|class| class.is_integer());
-                if value_class.is_none() || value.offset != 0 || flag.field_type != Type::class(Class::B1) {
-                    return fail("the tuple is an integer at offset 0 and a b1");
-                }
                 for operand in [first, second] {
-                    if self.operand(index, block, operand)? != value.field_type {
+                    if self.operand(index, block, operand)? != value_type {
                         return fail("both operands have the tuple's integer class");
                     }
                 }
@@ -1432,32 +1731,100 @@ impl<'module> FunctionVerifier<'module> {
             | Opcode::CompareLessEqual
             | Opcode::CompareGreater
             | Opcode::CompareGreaterEqual) => {
-                if class != Some(Class::B1) {
-                    return fail("a compare's type word is b1");
+                let left = self.operand(index, block, first)?;
+                let Some(compared) = left.lane() else { return fail("a compare takes scalars or vectors") };
+                if type_word != left.with_lane(Class::B1) {
+                    return fail("a compare's type word is b1, one per lane");
                 }
-                let left = self.operand_class(index, block, first)?;
-                if self.operand_class(index, block, second)? != left {
-                    return fail("both operands have one class");
+                if self.operand(index, block, second)? != left {
+                    return fail("both operands have one type");
                 }
                 let ordered = !matches!(opcode, Opcode::Equal | Opcode::NotEqual);
-                if !left.is_integer() && (ordered || !(left.is_boolean() || left == Class::Pointer)) {
-                    return fail("an ordered compare takes integers, an equality also b1, b8 and ptr");
+                let number = compared.is_integer() || compared.is_arithmetic_float();
+                if !number && (ordered || !(compared.is_boolean() || compared == Class::Pointer)) {
+                    return fail("an ordered compare takes integers, f32 and f64, an equality also b1, b8 and ptr");
                 }
                 Ok(())
             }
-            Opcode::Convert | Opcode::ConvertWrap => {
-                let source = self.operand_class(index, block, first)?;
-                let Some(target) = class else { return fail("the target is a class") };
-                if second != Value::NONE.0 {
-                    return fail("a conversion takes one operand");
+            Opcode::ReduceAnd | Opcode::ReduceOr => {
+                let vector = self.operand(index, block, first)?.as_vector();
+                if class != Some(Class::B1) || !vector.is_some_and(|(lane, _)| lane == Class::B1) {
+                    return fail("a reduction gives the b1 of a b1 vector");
                 }
-                let valid = if instruction.opcode == Opcode::Convert {
-                    source.is_bit_pattern() && target.is_bit_pattern()
-                } else {
-                    source.is_integer() && target.is_integer() && target.bits() < source.bits()
+                if second != Value::NONE.0 {
+                    return fail("a reduction takes one operand");
+                }
+                Ok(())
+            }
+            Opcode::FloatAdd
+            | Opcode::FloatSubtract
+            | Opcode::FloatMultiply
+            | Opcode::FloatDivide
+            | Opcode::FloatMultiplyAdd
+            | Opcode::FloatNegate => {
+                if !lane.is_some_and(Class::is_arithmetic_float) {
+                    return fail("the type word is f32, f64 or a vector of one; f16 has no arithmetic, R-199");
+                }
+                let mut operands = vec![first];
+                match instruction.opcode {
+                    Opcode::FloatNegate if second != Value::NONE.0 => return fail("a negation takes one operand"),
+                    Opcode::FloatNegate => {}
+                    Opcode::FloatMultiplyAdd => operands.extend(self.record(index, instruction)?),
+                    _ => operands.push(second),
+                }
+                for operand in operands {
+                    if self.operand(index, block, operand)? != type_word {
+                        return fail("every operand has the type word's type");
+                    }
+                }
+                Ok(())
+            }
+            Opcode::Bitcast => {
+                let source = self.operand(index, block, first)?;
+                let bits = |value_type: Type| {
+                    let (lane, lanes) = value_type.as_lanes()?;
+                    (!matches!(lane, Class::Void | Class::B1)).then(|| lane.bits() * lanes)
+                };
+                if second != Value::NONE.0 || bits(source).is_none() || bits(source) != bits(type_word) {
+                    return fail("a bitcast is between scalars or vectors other than b1 of as many bits");
+                }
+                let address = |value_type: Type| value_type == Type::class(Class::Pointer);
+                let holds_address = |value_type: Type| {
+                    address(value_type) || matches!(value_type.as_class(), Some(Class::U64 | Class::S64))
+                };
+                if (address(source) || address(type_word)) && !(holds_address(source) && holds_address(type_word)) {
+                    return fail("a ptr's bits are a u64's or an s64's");
+                }
+                Ok(())
+            }
+            opcode @ (Opcode::Convert
+            | Opcode::ConvertWrap
+            | Opcode::ConvertRound
+            | Opcode::ConvertTruncate
+            | Opcode::ConvertSaturate) => {
+                let (source, lanes) = self.operand_lanes(index, block, first)?;
+                let Some((target, target_lanes)) = type_word.as_lanes() else {
+                    return fail("the target is a class or a vector");
+                };
+                if second != Value::NONE.0 || lanes != target_lanes {
+                    return fail("a conversion takes one operand, of as many lanes as its target");
+                }
+                let number = |class: Class| class.is_integer() || class.is_float();
+                let valid = match opcode {
+                    Opcode::Convert => {
+                        (source.is_bit_pattern() && target.is_bit_pattern()) || (number(source) && number(target))
+                    }
+                    Opcode::ConvertWrap => source.is_integer() && target.is_integer() && target.bits() < source.bits(),
+                    Opcode::ConvertRound => {
+                        (number(source) && target.is_float()) || (source.is_float() && target.is_integer())
+                    }
+                    Opcode::ConvertTruncate => source.is_float() && target.is_integer(),
+                    _ => number(source) && target.is_integer(),
                 };
                 if !valid {
-                    return fail("convert is between integers, b1 and b8; convert_wrap to a narrower integer");
+                    return fail(
+                        "a convert_wrap's target is a narrower integer, and each row converts between its classes",
+                    );
                 }
                 Ok(())
             }
@@ -1494,6 +1861,21 @@ impl<'module> FunctionVerifier<'module> {
                 if self.function.size_align(type_word).is_none() {
                     return fail("a load reads a type with a size");
                 }
+                if second != Value::NONE.0 {
+                    let Some(lane) = lane else {
+                        return fail(
+                            "a validated load reads a scalar or a vector, an aggregate's parts each their own",
+                        );
+                    };
+                    let ranges = self.function.valid_ranges(instruction);
+                    let ranges = ranges.ok_or_else(|| self.error(Some(index), "the ranges lie outside extra"))?;
+                    let ordered = ranges.iter().all(|(low, high)| low <= high)
+                        && ranges.windows(2).all(|pair| pair[0].1 < pair[1].0);
+                    let fits = ranges.last().is_some_and(|(_, high)| lane.bits() == 128 || high >> lane.bits() == 0);
+                    if !ordered || !fits || !(lane.is_integer() || matches!(lane, Class::B8 | Class::Pointer)) {
+                        return fail("a validated load takes ranges of an integer's, a b8's or a ptr's bits, in order");
+                    }
+                }
                 self.place(index, block, first)?;
                 if !self.holds(index, block, first, type_word)? {
                     return fail("a load from an aggregate's value fits the layout's size and alignment");
@@ -1501,18 +1883,36 @@ impl<'module> FunctionVerifier<'module> {
                 Ok(())
             }
             Opcode::Store => {
-                if !class.is_some_and(|class| class != Class::Void) {
-                    return fail("a store writes a scalar; an aggregate is a copy");
+                if !lane.is_some_and(|lane| lane != Class::Void) {
+                    return fail("a store writes a scalar or a vector; an aggregate is a copy");
                 }
                 self.place(index, block, first)?;
                 if !self.holds(index, block, first, type_word)? {
                     return fail("a store to an aggregate's value fits the layout's size and alignment");
                 }
                 if self.operand(index, block, second)? != type_word {
-                    return fail("the stored value has the type word's class");
+                    return fail("the stored value has the type word's type");
                 }
                 Ok(())
             }
+            Opcode::AtomicLoad
+            | Opcode::AtomicStore
+            | Opcode::AtomicRmw
+            | Opcode::CompareExchange
+            | Opcode::CompareExchangeWeak => self.atomic_verify(index, instruction, block),
+            Opcode::Fence => {
+                if MemoryOrdering::from_word(first).is_none() || !type_word.is_void() || second != Value::NONE.0 {
+                    return fail("a fence is an ordering and gives no value");
+                }
+                Ok(())
+            }
+            Opcode::Yield => {
+                if !type_word.is_void() || second != Value::NONE.0 {
+                    return fail("a yield is a site's number and gives no value");
+                }
+                Ok(())
+            }
+            Opcode::Asm => harness::not_supported("P8"),
             Opcode::Copy => {
                 if type_word.as_layout().is_none() {
                     return fail("a copy moves an aggregate; a scalar is a store");
@@ -1567,12 +1967,17 @@ impl<'module> FunctionVerifier<'module> {
                 self.edges_verify(index, instruction, block)
             }
             Opcode::Call => self.call_verify(index, block, instruction, signatures),
+            Opcode::TailCall => {
+                self.exit_verify(index, block)?;
+                self.call_verify(index, block, instruction, signatures)?;
+                self.tail_call_verify(index, block, instruction)
+            }
             Opcode::CallValue => {
                 if self.operand_class(index, block, first)? != Class::Pointer {
                     return fail("the callee is a function value, a ptr");
                 }
                 if Self::result_type(self.layouts, type_word).is_none() {
-                    return fail("a call returns void, a scalar other than b1, or an aggregate");
+                    return fail("a call returns void, a scalar or vector other than b1, or an aggregate");
                 }
                 self.arguments(index, block, second).map(|_| ())
             }
@@ -1580,19 +1985,21 @@ impl<'module> FunctionVerifier<'module> {
                 if self.operand_class(index, block, first)? != Class::Pointer {
                     return fail("the callee is a c_fn value, a ptr");
                 }
-                if !class.is_some_and(|class| class == Class::Void || Self::crosses_calls(class)) {
-                    return fail("a C call returns void or a scalar other than b1");
+                let crosses = |class: Class| !matches!(class, Class::Void | Class::B1 | Class::F16);
+                if !class.is_some_and(|class| class == Class::Void || crosses(class)) {
+                    return fail("a C call returns void or a scalar other than b1 and f16");
                 }
                 let arguments =
                     self.function.list(second).ok_or_else(|| self.error(Some(index), "no argument list"))?;
                 for argument in arguments {
-                    if !Self::crosses_calls(self.operand_class(index, block, *argument)?) {
-                        return fail("a C argument is a scalar other than b1; an aggregate needs R-303, P3");
+                    if !crosses(self.operand_class(index, block, *argument)?) {
+                        return fail("a C argument is a scalar other than b1 and f16; another needs R-303, P3");
                     }
                 }
                 Ok(())
             }
             Opcode::Return => {
+                self.exit_verify(index, block)?;
                 if second != Value::NONE.0 {
                     return fail("a return takes one operand");
                 }
@@ -1603,6 +2010,89 @@ impl<'module> FunctionVerifier<'module> {
                 Ok(())
             }
         }
+    }
+
+    /// The words of `extra` the instruction's row holds.
+    fn record(&self, index: u32, instruction: &Instruction) -> Result<Vec<u32>, VerifyError> {
+        let record = self.function.record(instruction);
+        record.map(<[u32]>::to_vec).ok_or_else(|| self.error(Some(index), "the record lies outside extra"))
+    }
+
+    /// A `return` or `tail_call` leaves every scope, so each `defer` has run by a cleanup edge before it.
+    fn exit_verify(&self, index: u32, block: u32) -> Result<(), VerifyError> {
+        if self.function.blocks[block as usize].cleanup_scope != CLEANUP_NONE {
+            return Err(self.error(Some(index), "an exit of a scope holding a `defer` takes its cleanup edge"));
+        }
+        Ok(())
+    }
+
+    /// A `tail_call`'s callee takes and gives what its caller does, R-390, and no aggregate passed lies in the frame
+    /// the call replaces: it is read-only data or came in as a parameter.
+    fn tail_call_verify(&self, index: u32, block: u32, instruction: &Instruction) -> Result<(), VerifyError> {
+        let passed = self.arguments(index, block, instruction.operands[1])?;
+        let parameters = self.function.parameters().iter().map(|word| Self::call_type(self.layouts, Type(*word)));
+        if !passed.iter().copied().map(Some).eq(parameters) || instruction.type_word != self.function.result {
+            return Err(self.error(Some(index), "a tail call's callee has its caller's parameters and result, R-390"));
+        }
+        for argument in self.function.list(instruction.operands[1]).unwrap_or_default() {
+            let value = Value(*argument);
+            let aggregate = self.function.value_type(value).is_some_and(|value_type| value_type.as_layout().is_some());
+            let outlives = match value.as_argument() {
+                Some(argument) => self.function.argument_block(argument) == Some(0),
+                None => self.function.instruction(value.0).is_some_and(|item| item.opcode == Opcode::Const),
+            };
+            if aggregate && !outlives {
+                return Err(self.error(Some(index), "a tail call passes no aggregate of the frame it replaces, R-390"));
+            }
+        }
+        Ok(())
+    }
+
+    /// An atomic row: an integer or a `ptr`, R-202, at a place, under orderings its access can take, R-333.
+    fn atomic_verify(&self, index: u32, instruction: &Instruction, block: u32) -> Result<(), VerifyError> {
+        let fail = |rule: &str| Err(self.error(Some(index), rule));
+        let atomic = |class: Class| class.is_integer() || class == Class::Pointer;
+        let exchange = matches!(instruction.opcode, Opcode::CompareExchange | Opcode::CompareExchangeWeak);
+        let value_type = if exchange {
+            self.flagged_value(instruction.type_word, atomic)
+        } else {
+            Some(instruction.type_word).filter(|word| word.as_class().is_some_and(atomic))
+        };
+        let Some(value_type) = value_type else {
+            return fail("an atomic is an integer or a ptr, a compare_exchange's type word its tuple with a b1");
+        };
+        self.place(index, block, instruction.operands[0])?;
+        let record = self.record(index, instruction)?;
+        let (values, orderings): (&[u32], Vec<u32>) = match (instruction.opcode, record.as_slice()) {
+            (Opcode::AtomicLoad, _) => (&[], vec![instruction.operands[1]]),
+            (Opcode::AtomicStore, [value, ordering]) => (std::slice::from_ref(value), vec![*ordering]),
+            (Opcode::AtomicRmw, [operation, value, ordering]) => {
+                let operation = AtomicOperation::from_word(*operation);
+                let exchanged = operation == Some(AtomicOperation::Exchange);
+                if operation.is_none() || (value_type == Type::class(Class::Pointer) && !exchanged) {
+                    return fail("an atomic_rmw names an operation, a ptr's the exchange");
+                }
+                (std::slice::from_ref(value), vec![*ordering])
+            }
+            (_, [values @ .., success, failure]) => (values, vec![*success, *failure]),
+            _ => return fail("an atomic's record holds its values and orderings"),
+        };
+        for value in values {
+            if self.operand(index, block, *value)? != value_type {
+                return fail("an atomic's values have its type");
+            }
+        }
+        let orderings: Option<Vec<MemoryOrdering>> = orderings.into_iter().map(MemoryOrdering::from_word).collect();
+        let valid = match (instruction.opcode, orderings.as_deref()) {
+            (Opcode::AtomicLoad, Some([ordering])) => ordering.orders_load(),
+            (Opcode::AtomicStore, Some([ordering])) => ordering.orders_store(),
+            (_, Some([_, failure])) => failure.orders_load(),
+            (_, orderings) => orderings.is_some(),
+        };
+        if !valid {
+            return fail("an ordering is one its access can take, R-333");
+        }
+        Ok(())
     }
 
     /// An operand that is a place: a `ptr` or an aggregate's value, its address.
@@ -1629,10 +2119,9 @@ impl<'module> FunctionVerifier<'module> {
         for argument in arguments {
             let argument_type = self.operand(index, block, *argument)?;
             let call_type = Self::call_type(self.layouts, argument_type);
-            parameters
-                .push(call_type.ok_or_else(|| {
-                    self.error(Some(index), "an argument is a scalar other than b1, or an aggregate")
-                })?);
+            parameters.push(call_type.ok_or_else(|| {
+                self.error(Some(index), "an argument is a scalar or vector other than b1, or an aggregate")
+            })?);
         }
         Ok(parameters)
     }
@@ -1650,7 +2139,7 @@ impl<'module> FunctionVerifier<'module> {
             return fail("the callee is a nya function's symbol");
         };
         let Some(result) = Self::result_type(self.layouts, instruction.type_word) else {
-            return fail("a call returns void, a scalar other than b1, or an aggregate");
+            return fail("a call returns void, a scalar or vector other than b1, or an aggregate");
         };
         let parameters = self.arguments(index, block, instruction.operands[1])?;
         let name = self.module.symbols.symbol_bytes(symbol);
@@ -1702,6 +2191,16 @@ impl<'module> FunctionVerifier<'module> {
                 return fail("a relocation names a string literal, a C function or a nya function");
             }
         }
+        if let Some((lane, lanes)) = type_word.as_vector() {
+            let padding = (lane.bytes() * lanes..constant.byte_count).any(|index| constant.byte(index) != Some(0));
+            if !constant.relocations.is_empty() || padding {
+                return fail("a vector constant has no relocation, and the lane after a third is zero");
+            }
+            if lane.is_boolean() && constant.bytes().any(|byte| byte > 1) {
+                return fail("a boolean constant is 0 or 1");
+            }
+            return Ok(());
+        }
         match type_word.as_class() {
             Some(Class::Pointer) => {
                 let address = constant.relocations.len() == 1;
@@ -1743,6 +2242,11 @@ impl IrFunction {
                 hasher.type_word(Type(word.copied().unwrap_or(u32::MAX)));
             }
             hasher.word(block.instruction_count);
+            hasher.word(block.cleanup_scope);
+            hasher.word(block.cleanup_of);
+        }
+        for parent in &self.cleanup_scopes {
+            hasher.word(*parent);
         }
         for instruction in &self.instructions {
             hasher.instruction(instruction);
@@ -1769,8 +2273,8 @@ impl IrFunction {
                     continue;
                 };
                 state.update(&field.offset.to_le_bytes());
-                match (field.field_type.as_class(), field.field_type.as_layout()) {
-                    (Some(class), _) => state.update(&(class as u32).to_le_bytes()),
+                match (field.field_type.as_lanes(), field.field_type.as_layout()) {
+                    (Some(_), _) => state.update(&field.field_type.0.to_le_bytes()),
                     (None, Some(nested)) if (nested as usize) < hashes.len() => {
                         state.update(&Type::LAYOUT.to_le_bytes());
                         state.update(&hashes[nested as usize].to_le_bytes());
@@ -1813,8 +2317,8 @@ impl FunctionHasher<'_> {
 
     fn type_word(&mut self, value_type: Type) {
         let layout = value_type.as_layout().and_then(|index| self.layouts.get(index as usize)).copied();
-        match (value_type.as_class(), layout) {
-            (Some(class), _) => self.word(class as u32),
+        match (value_type.as_lanes(), layout) {
+            (Some(_), _) => self.word(value_type.0),
             (None, Some(layout)) => {
                 self.word(Type::LAYOUT);
                 self.state.update(&layout.to_le_bytes());
@@ -1841,8 +2345,8 @@ impl FunctionHasher<'_> {
                     }
                 }
             }
-            Opcode::Call | Opcode::CallC | Opcode::CallValue => {
-                if instruction.opcode == Opcode::Call {
+            Opcode::Call | Opcode::TailCall | Opcode::CallC | Opcode::CallValue => {
+                if matches!(instruction.opcode, Opcode::Call | Opcode::TailCall) {
                     self.symbol(SymbolIndex(first));
                 } else {
                     self.word(first);
@@ -1878,9 +2382,19 @@ impl FunctionHasher<'_> {
                     }
                 }
             }
+            Opcode::Load => {
+                self.word(first);
+                for (low, high) in self.function.valid_ranges(instruction).unwrap_or_default() {
+                    self.state.update(&low.to_le_bytes());
+                    self.state.update(&high.to_le_bytes());
+                }
+            }
             _ => {
                 self.word(first);
-                self.word(second);
+                match self.function.record(instruction) {
+                    Some([]) | None => self.word(second),
+                    Some(record) => record.iter().for_each(|word| self.word(*word)),
+                }
             }
         }
     }
@@ -1961,8 +2475,9 @@ impl Module {
 
 impl IrFunction {
     fn type_text(&self, value_type: Type) -> String {
-        match (value_type.as_class(), value_type.as_layout()) {
-            (Some(class), _) => class.name().to_owned(),
+        match (value_type.as_lanes(), value_type.as_layout()) {
+            (Some((class, 1)), _) => class.name().to_owned(),
+            (Some((lane, lanes)), _) => format!("{}x{lanes}", lane.name()),
             (None, Some(layout)) => format!("layout{layout}"),
             (None, None) => format!("type{:#x}", value_type.0),
         }
@@ -1998,7 +2513,7 @@ impl IrFunction {
                 }
                 None => "invalid".to_owned(),
             },
-            Opcode::Call => format!("{}({})", symbols.text(SymbolIndex(first)), arguments(second)),
+            Opcode::Call | Opcode::TailCall => format!("{}({})", symbols.text(SymbolIndex(first)), arguments(second)),
             Opcode::CallC | Opcode::CallValue => format!("{}({})", Self::value_text(first), arguments(second)),
             Opcode::Local => String::new(),
             Opcode::Check | Opcode::Trap => match self.trap(instruction) {
@@ -2012,6 +2527,19 @@ impl IrFunction {
             },
             Opcode::Jump | Opcode::Branch | Opcode::Switch => self.edges_text(instruction),
             Opcode::Field => format!("{}, {second}", Self::value_text(first)),
+            Opcode::Yield => first.to_string(),
+            Opcode::Load if second != Value::NONE.0 => {
+                let ranges = self.valid_ranges(instruction).unwrap_or_default();
+                let ranges: Vec<String> = ranges.iter().map(|(low, high)| format!("{low}..={high}")).collect();
+                format!("{} in {}", Self::value_text(first), ranges.join(" "))
+            }
+            Opcode::Fence
+            | Opcode::AtomicLoad
+            | Opcode::AtomicStore
+            | Opcode::AtomicRmw
+            | Opcode::CompareExchange
+            | Opcode::CompareExchangeWeak
+            | Opcode::FloatMultiplyAdd => self.record_text(instruction),
             _ if second == Value::NONE.0 => Self::value_text(first),
             _ => format!("{}, {}", Self::value_text(first), Self::value_text(second)),
         };
@@ -2020,6 +2548,31 @@ impl IrFunction {
             None => format!("{opcode} {type_text} {operands}"),
         };
         line.trim_end().to_owned()
+    }
+
+    /// The operands of an atomic row, `add %0, %3, sequential`, or of a `float_multiply_add`.
+    fn record_text(&self, instruction: &Instruction) -> String {
+        let [first, second] = instruction.operands;
+        let ordering = |word: &u32| MemoryOrdering::from_word(*word).map_or("invalid", MemoryOrdering::name).to_owned();
+        let place = Self::value_text(first);
+        let texts = match (instruction.opcode, self.record(instruction).unwrap_or_default()) {
+            (Opcode::Fence, _) => vec![ordering(&first)],
+            (Opcode::AtomicLoad, _) => vec![place, ordering(&second)],
+            (Opcode::AtomicStore, [value, order]) => vec![place, Self::value_text(*value), ordering(order)],
+            (Opcode::AtomicRmw, [operation, value, order]) => {
+                let name = AtomicOperation::from_word(*operation).map_or("invalid", AtomicOperation::name);
+                vec![format!("{name} {place}"), Self::value_text(*value), ordering(order)]
+            }
+            (Opcode::FloatMultiplyAdd, [right, addend]) => {
+                vec![place, Self::value_text(*right), Self::value_text(*addend)]
+            }
+            (_, [expected, desired, success, failure]) => {
+                let values = [Self::value_text(*expected), Self::value_text(*desired)];
+                [vec![place], values.to_vec(), vec![ordering(success), ordering(failure)]].concat()
+            }
+            _ => vec!["invalid".to_owned()],
+        };
+        texts.join(", ")
     }
 
     /// A terminator's operand and edges: `%4 3: block1(%2), block2()`, a `switch`'s default last.

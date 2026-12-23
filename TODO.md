@@ -176,6 +176,9 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Spec gaps decided by the agent
 
+- 2026-12-23, nya IR's remaining rows: vectors as type words, where `f16` stands, the module's own fused multiply-add,
+  the checked conversions, a `validated` load's ranges, atomics past the lock-free width, `__nya_yield`, cleanup scopes;
+  PROJECT_SPEC, Decisions.
 - 2026-12-22, P2's query-counter gate: a body edit executes `file_parse`, `file_summary` and `file_diagnostics` once
   each and no other query of the table outside its body's; the language server's jobs run on the seed's
   `SimulatedExecutor` on a simulated platform; PROJECT_SPEC, Decisions.
@@ -395,6 +398,15 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   cannot call `cli::run`; a seeded property in `tests/cli/commands.rs` covers the row meanwhile. Options: (a) the target
   takes the runner as an argument, `command_line(input, run)`, which the `fuzz/` package's wrapper and the test pass
   `cli::run`; (b) the parser of `commands.rs` moves to a crate both read. Recommended: (a).
+- An aggregate argument of a tail call, R-390. R-390 has it copied into the callee's incoming argument area as LLVM
+  `byval`; nya IR's convention, PROJECT_SPEC, Decisions, week 4, passes the address of the caller's bytes, which a tail
+  call frees, and FastISel hands every `byval` call to SelectionDAG, against R-294. Until it is settled the IR verifier
+  refuses a `tail_call` passing an aggregate other than a constant or the caller's own parameter. Options: (a) `byval`
+  for every aggregate parameter, one convention, its calls counted as fallbacks; (b) `byval` only for functions a
+  `tail_call` reaches, whose address may then not be taken; (c) the caller of a cycle owns the bytes: a tail call
+  writes its new aggregate over the parameter's own bytes, which outlive the frame, through a copy when they overlap.
+  Recommended: (c), which keeps FastISel and one convention, and needs a caller's argument to be a copy the callee may
+  write, which a by-value parameter already is in meaning.
 - The f-string hole's injection, R-402 and R-195. The grammar keeps a hole's content as raw text, and the only
   language to inject is `nya`, whose root takes a scope line and `const` declarations, so `f"hi {name + 1}"` would
   parse as `(source_file (ERROR ...))`; `editors/nvim/queries/nya/injections.scm` has no hole injection for now.
@@ -1259,7 +1271,10 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   and pointer parameters on `x86_64`, the context and an aggregate's result address among them, so a nya function of six
   parameters, and more than eight on `aarch64`; every row over a 128-bit class, its parameters, results, loads, stores,
   arithmetic and compares, the branch on such a compare and a jump passing one to a block, on all three; and on `wasm64`
-  every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic, so nearly every function there. Options: (a)
+  every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic, so nearly every function there. The rows of P3
+  and P9 fall back too, on every architecture: a vector, an atomic, a `fence`, an `f16`, `llvm.fma` and a conversion
+  between a float and an integer, of which `x86_64` selects only a signed one of 32 or 64 bits; a narrow or unsigned one
+  could go through `s32` or `s64`, the others have no other form. Options: (a)
   R-294 counts these apart, as it does Windows' argument lowering and `musttail` blocks, each shape named, and the bug
   count keeps every other fallback at zero on `x86_64` and `aarch64`; (b) the arguments past the registers pass through
   a block of the caller's stack and a 128-bit value as two `i64`, which clears both on `x86_64` and `aarch64`, but a

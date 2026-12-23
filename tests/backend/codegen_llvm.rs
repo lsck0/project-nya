@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use backend::codegen_llvm::{
     CallSlots, CodegenError, CodegenOptions, Jit, MODULE_FUNCTIONS_MAX, Object, module_generate, modules_generate,
 };
-use backend::ir::opcode::{Opcode, TrapKind};
+use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
     Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
 };
@@ -206,6 +206,64 @@ fn opcode_module(opcode: Opcode) -> Module {
             builder.argument(0)
         }
         Opcode::Return => left,
+        Opcode::ReduceAnd | Opcode::ReduceOr => {
+            let lanes = builder.vector(Class::U32, &[1, 2, 3]);
+            let equal = builder.compare(Opcode::Equal, lanes, lanes);
+            let reduced = builder.unary(opcode, Type::class(Class::B1), equal);
+            builder.unary(Opcode::Convert, u32_type, reduced)
+        }
+        Opcode::FloatAdd
+        | Opcode::FloatSubtract
+        | Opcode::FloatMultiply
+        | Opcode::FloatDivide
+        | Opcode::FloatMultiplyAdd
+        | Opcode::FloatNegate
+        | Opcode::ConvertRound
+        | Opcode::ConvertTruncate
+        | Opcode::ConvertSaturate => {
+            let f64_type = Type::class(Class::F64);
+            let [left, right] = [left, right].map(|value| builder.unary(Opcode::ConvertRound, f64_type, value));
+            let (computed, back) = match opcode {
+                Opcode::FloatNegate => (builder.unary(opcode, f64_type, left), Opcode::ConvertSaturate),
+                Opcode::FloatMultiplyAdd => {
+                    (builder.float_multiply_add(f64_type, left, right, left), Opcode::ConvertSaturate)
+                }
+                opcode if opcode.is_conversion() => (left, opcode),
+                opcode => (builder.binary(opcode, f64_type, left, right), Opcode::ConvertSaturate),
+            };
+            builder.unary(back, u32_type, computed)
+        }
+        Opcode::Bitcast => {
+            let float = builder.unary(Opcode::Bitcast, Type::class(Class::F32), left);
+            builder.unary(Opcode::Bitcast, u32_type, float)
+        }
+        Opcode::AtomicLoad | Opcode::AtomicStore | Opcode::AtomicRmw | Opcode::Fence => {
+            let place = builder.local(u32_type);
+            builder.atomic_store(Class::U32, place, left, MemoryOrdering::Release);
+            builder.fence(MemoryOrdering::AcquireRelease);
+            builder.atomic_rmw(AtomicOperation::BitXor, Class::U32, place, right, MemoryOrdering::Sequential);
+            builder.atomic_load(Class::U32, place, MemoryOrdering::Acquire)
+        }
+        Opcode::CompareExchange | Opcode::CompareExchangeWeak => {
+            let place = builder.local(u32_type);
+            builder.store(u32_type, place, left);
+            let tuple = builder.layout_add(8, 4, &[(0, u32_type), (4, Type::class(Class::B1))]);
+            let orderings = [MemoryOrdering::Release, MemoryOrdering::Sequential];
+            let pair = builder.compare_exchange(opcode, tuple, place, [left, right], orderings);
+            let held = builder.field(tuple, pair, 0);
+            builder.load(u32_type, held)
+        }
+        Opcode::Yield => {
+            builder.yield_point(7);
+            left
+        }
+        Opcode::TailCall => {
+            builder.tail_call(symbol, &[right, left]);
+            let unreached = builder.label();
+            builder.label_begin(unreached, &[]);
+            builder.integer(Class::U32, 0)
+        }
+        Opcode::Asm => builder.asm(),
     };
     builder.return_value(Some(returned));
     let mut functions = vec![builder.finish()];
@@ -215,7 +273,7 @@ fn opcode_module(opcode: Opcode) -> Module {
 
 #[test]
 fn every_opcode_has_codegen() {
-    for opcode in Opcode::ALL {
+    for opcode in Opcode::ALL.iter().filter(|opcode| **opcode != Opcode::Asm) {
         let module = opcode_module(*opcode);
         let used =
             module.functions.iter().any(|function| function.instructions.iter().any(|item| item.opcode == *opcode));
@@ -264,6 +322,63 @@ fn an_aggregate_with_a_void_part_returns_whole_and_a_loaded_one_outlives_a_write
     assert_eq!(module_run(module).code, Some(42));
 }
 
+/// The rows whose lowering differs by architecture, atomics, the fused multiply-add and tail calls among them, on every
+/// target of R-012, and an atomic past a target's widest without a lock, an error there and never a library's call.
+#[test]
+fn every_target_generates_the_rows_and_refuses_an_atomic_too_wide() {
+    let targets = [
+        ("x86_64-pc-linux-gnu", false),
+        ("aarch64-unknown-linux-gnu", true),
+        ("riscv64-unknown-linux-gnu", false),
+        ("wasm64-unknown-unknown", false),
+    ];
+    for (triple, wide_atomic) in targets {
+        for mut options in [options_with_text(), CodegenOptions { verify: true, ..CodegenOptions::release() }] {
+            options.target.triple = triple.to_owned();
+            for opcode in Opcode::ALL.iter().filter(|opcode| **opcode != Opcode::Asm) {
+                module_generate(&Arc::new(opcode_module(*opcode)), &options)
+                    .unwrap_or_else(|error| panic!("{triple}, {:?}, `{opcode}`: {error}", options.optimization));
+            }
+            for seed in 0..8 {
+                let module = module_random_blocks(&mut Random::from_seed(Seed(seed)), "generated", 3);
+                module_generate(&Arc::new(module), &options)
+                    .unwrap_or_else(|error| panic!("{triple}, {:?}, seed {seed}: {error}", options.optimization));
+            }
+            let wide = module_generate(&Arc::new(wide_atomic_module()), &options);
+            match wide {
+                Ok(_) => assert!(wide_atomic, "{triple} has no atomic of 128 bits"),
+                Err(error) => {
+                    assert!(!wide_atomic && error.to_string().contains("atomic of 128 bits"), "{triple}: {error}");
+                }
+            }
+        }
+    }
+}
+
+fn wide_atomic_module() -> Module {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.wide");
+    let mut builder = FunctionBuilder::new(symbol, &[Type::class(Class::Pointer)], Type::class(Class::U128));
+    let loaded = builder.atomic_load(Class::U128, builder.parameter(0), MemoryOrdering::Sequential);
+    builder.return_value(Some(loaded));
+    Module { name: "wide".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+}
+
+/// A target without a fused multiply-add gets the module's own, since LLVM would call the host's libm, R-042.
+#[test]
+fn multiply_add_never_calls_a_libm() {
+    let object = generate_one(opcode_module(Opcode::FloatMultiplyAdd)).expect("it generates");
+    let named = |name: &[u8]| object.bytes.windows(name.len()).any(|window| window == name);
+    assert!(!named(b"\0fma\0") && !named(b"\0fmaf\0"), "the object names libm's `fma`");
+}
+
+#[test]
+fn asm_reports_the_phase_that_brings_it() {
+    let reached = std::panic::catch_unwind(|| opcode_module(Opcode::Asm));
+    let payload = reached.expect_err("asm is not supported yet");
+    assert_eq!(payload.downcast_ref::<harness::crash::NotSupported>(), Some(&harness::crash::NotSupported("P8")));
+}
+
 // --------------------------------------------------------------------------------------------- random IR
 
 fn text_scan(object: &Object) -> Result<(), String> {
@@ -276,13 +391,16 @@ fn text_scan(object: &Object) -> Result<(), String> {
             return Err(format!("module `{}` carries `{}`", object.name, flag.trim()));
         }
     }
-    let ordinary_tail = text
-        .lines()
-        .any(|line| (line.contains(" tail call ") || line.contains("musttail ")) && !line.contains("notail"));
-    if ordinary_tail {
+    if text.lines().any(|line| line.contains(" tail call ")) {
         return Err(format!("module `{}` marks an ordinary call tail", object.name));
     }
-    if let Some(violation) = shape_violations(text).iter().find(|violation| words(violation).contains(&"i1")) {
+    // The checks of a conversion, a validated load and a vector's lanes combine `i1`, all of which FastISel selects
+    // over scalars and none of which it selects over vectors.
+    let combined = [" and i1 ", " or i1 ", " xor i1 ", " select i1 ", " x i1>"];
+    let is_moved = |violation: &&String| {
+        violation.starts_with("an i1 ") && !combined.iter().any(|shape| violation.contains(shape))
+    };
+    if let Some(violation) = shape_violations(text).iter().find(is_moved) {
         return Err(format!("module `{}` holds {violation}", object.name));
     }
     if let Some(prototype) = narrow_prototypes(text).first() {
@@ -312,9 +430,17 @@ fn random_ir_case(seed: Seed) -> Result<(), String> {
     let generate = if seed.0.is_multiple_of(2) { module_random } else { module_random_blocks };
     let module = generate(&mut random, "generated", function_count);
     module_verify(&module).map_err(|error| format!("the generator made invalid IR: {error}"))?;
+    let instructions = module.functions.iter().flat_map(|function| &function.instructions);
+    let tail_calls = instructions.filter(|instruction| instruction.opcode == Opcode::TailCall).count();
+    let release = CodegenOptions { verify: true, ..CodegenOptions::release() };
+    module_generate(&Arc::new(module.clone()), &release).map_err(|error| format!("-O2: {error}"))?;
     let object = generate_one(module).map_err(|error| error.to_string())?;
     if object.bytes.is_empty() {
         return Err("an empty object".to_owned());
+    }
+    let musttails = object.text.as_deref().unwrap_or_default().matches(" musttail call ").count();
+    if musttails != tail_calls {
+        return Err(format!("{musttails} calls are `musttail` for {tail_calls} tail calls"));
     }
     text_scan(&object)
 }
@@ -416,10 +542,11 @@ fn crossing_value(builder: &mut FunctionBuilder, class: Class, value: Value) -> 
 /// function's parameters and its value the result, so each class but `b1` also crosses a nya and a C call both ways;
 /// the match names every opcode, so a row added to the table is a row here or says why it is none. A shift also takes a
 /// constant count below, at and past the width, which LLVM folds into the shift. The 128-bit classes
-/// are no register's, so R-294's lowering is not asked of them.
+/// are no register's, so R-294's lowering is not asked of them, and an `f16` is only moved and converted.
 fn scalar_rows_module() -> Module {
     let mut rows = RowsModule { symbols: Symbols::default(), functions: Vec::new() };
-    let classes = Class::ALL.iter().copied().filter(|class| *class != Class::Void && class.bits() <= 64);
+    let classes =
+        Class::ALL.iter().copied().filter(|class| !matches!(class, Class::Void | Class::F16) && class.bits() <= 64);
     let classes: Vec<Class> = classes.collect();
     let (b1, pointer) = (Type::class(Class::B1), Type::class(Class::Pointer));
     for &class in &classes {
@@ -490,7 +617,9 @@ fn scalar_rows_module() -> Module {
                 | Opcode::CompareLessEqual
                 | Opcode::CompareGreater
                 | Opcode::CompareGreaterEqual => {
-                    if class.is_integer() || matches!(opcode, Opcode::Equal | Opcode::NotEqual) {
+                    let is_ordered = class.is_integer() || class.is_arithmetic_float();
+                    let is_equality = matches!(opcode, Opcode::Equal | Opcode::NotEqual) && class != Class::F16;
+                    if is_ordered || is_equality {
                         rows.function(&row, &[crossed_type, crossed_type], crossing(Class::B1), |builder, _| {
                             let (left, right) = (crossed(builder, class, 0), crossed(builder, class, 1));
                             let truth = builder.compare(opcode, left, right);
@@ -611,12 +740,75 @@ fn scalar_rows_module() -> Module {
                         });
                     }
                 }
+                Opcode::FloatAdd | Opcode::FloatSubtract | Opcode::FloatMultiply | Opcode::FloatDivide => {
+                    if class.is_arithmetic_float() {
+                        rows.function(&row, &[class_type, class_type], class_type, |builder, _| {
+                            builder.binary(opcode, class_type, builder.parameter(0), builder.parameter(1))
+                        });
+                    }
+                }
+                Opcode::FloatNegate => {
+                    if class.is_arithmetic_float() {
+                        rows.function(&row, &[class_type], class_type, |builder, _| {
+                            builder.unary(opcode, class_type, builder.parameter(0))
+                        });
+                    }
+                }
+                Opcode::ConvertSaturate => {
+                    for target in classes.iter().filter(|target| class.is_integer() && target.is_integer()) {
+                        let row = format!("{row}_{}", target.name());
+                        rows.function(&row, &[class_type], Type::class(*target), |builder, _| {
+                            builder.unary(opcode, Type::class(*target), builder.parameter(0))
+                        });
+                    }
+                }
+                Opcode::Bitcast => {
+                    for &target in &classes {
+                        let is_number = |class: Class| class.is_integer() || class.is_float();
+                        if is_number(class) && is_number(target) && class != target && class.bits() == target.bits() {
+                            let row = format!("{row}_{}", target.name());
+                            rows.function(&row, &[class_type], Type::class(target), |builder, _| {
+                                builder.unary(opcode, Type::class(target), builder.parameter(0))
+                            });
+                        }
+                    }
+                }
+                Opcode::Yield => rows.function(&row, &[crossed_type], crossed_type, |builder, _| {
+                    builder.yield_point(1);
+                    builder.parameter(0)
+                }),
                 // The end of every function above.
                 Opcode::Return => {}
+                // FastISel selects no vector, no atomic, no `musttail` and no call of `llvm.fma`, and a conversion
+                // between a float and an integer only for a signed one of 32 or 64 bits, TODO.md's question on R-294.
+                Opcode::ReduceAnd | Opcode::ReduceOr | Opcode::FloatMultiplyAdd | Opcode::TailCall => {}
+                Opcode::AtomicLoad | Opcode::AtomicStore | Opcode::AtomicRmw | Opcode::Fence => {}
+                Opcode::CompareExchange | Opcode::CompareExchangeWeak => {}
+                Opcode::ConvertRound | Opcode::ConvertTruncate => {}
+                // Not supported before P8.
+                Opcode::Asm => {}
             }
         }
     }
     Module { name: "rows".to_owned(), symbols: rows.symbols, functions: rows.functions, entry: None }
+}
+
+/// `text` with its numbered values named, `%7` as `%v7`: a pass before selection that writes an atomic as a loop
+/// numbers the values after it anew, so a remark's number would name another value of the text.
+fn values_name(text: &str) -> String {
+    let mut named = String::with_capacity(text.len() * 2);
+    for line in text.lines() {
+        let mut previous = ' ';
+        for character in line.chars() {
+            if previous == '%' && character.is_ascii_digit() && !line.starts_with('@') {
+                named.push('v');
+            }
+            named.push(character);
+            previous = character;
+        }
+        named.push('\n');
+    }
+    named
 }
 
 /// The remarks `llc` writes for `module`'s IR on `triple` as codegen writes it, one a FastISel fallback, each with the
@@ -626,7 +818,7 @@ fn fastisel_fallbacks(platform: &Platform, triple: &str, module: Module) -> Vec<
     let mut fallbacks = Vec::new();
     for result in results {
         let object = result.unwrap_or_else(|error| panic!("the module generates for {triple}: {error}"));
-        let text = object.text.expect("text was asked");
+        let text = values_name(&object.text.expect("text was asked"));
         let path = Path::new(BUILD_DIRECTORY).join("fastisel").join(format!("{triple}.{}.ll", object.name));
         platform.files.write(&path, text.as_bytes()).expect("the IR writes");
         let mut words = arguments(&["-O0", "-fast-isel", "-global-isel=0", "-relocation-model=pic"]);
@@ -634,8 +826,10 @@ fn fastisel_fallbacks(platform: &Platform, triple: &str, module: Module) -> Vec<
         for remark in llc_run(platform, words).lines().filter(|line| line.contains("FastISel")) {
             let (_, named) = remark.rsplit_once("(in function: ").expect("a remark names its function");
             let name = named.trim_end_matches(')');
-            let start = text.find(&format!("@{name}(ptr %0")).expect("the named function is defined");
-            let start = text[..start].rfind("define ").expect("a definition");
+            let mut definitions = text.match_indices("define ").map(|(start, _)| start);
+            let is_named =
+                |start: &usize| text[*start..].lines().next().is_some_and(|line| line.contains(&format!("@{name}(")));
+            let start = definitions.find(is_named).expect("the named function is defined");
             let end = start + text[start..].find("\n}").expect("the function ends");
             fallbacks.push((remark.to_owned(), text[start..end].to_owned()));
         }
@@ -643,13 +837,42 @@ fn fastisel_fallbacks(platform: &Platform, triple: &str, module: Module) -> Vec<
     fallbacks
 }
 
-/// Whether the terminator `remark` names enters a block of `function` that takes a 128-bit argument.
+/// What of one LLVM instruction FastISel does not select on every target: a 128-bit intrinsic, a vector, an `f16`, an
+/// atomic, the value of the loop LLVM may write for one, `%newloaded`, among them, a fused multiply-add, a conversion
+/// between a float and an integer and a call that replaces its frame.
+const UNSELECTED: [&str; 14] = [
+    ".i128",
+    " x ",
+    "half",
+    " atomic ",
+    "atomicrmw ",
+    "cmpxchg ",
+    "%newloaded",
+    "@llvm.fma.",
+    "fence ",
+    "fptoui ",
+    "fptosi ",
+    "uitofp ",
+    "sitofp ",
+    "musttail ",
+];
+
+fn is_unselected(line: &str) -> bool {
+    // An integer of no register's width: a 128-bit one, or a vector's `i1` lanes as one mask.
+    let is_odd = |word: &&str| {
+        word.strip_prefix('i')
+            .is_some_and(|bits| bits.parse::<u32>().is_ok_and(|bits| ![1, 8, 16, 32, 64].contains(&bits)))
+    };
+    UNSELECTED.iter().any(|shape| line.contains(shape)) || words(line).iter().any(is_odd)
+}
+
+/// Whether the terminator `remark` names enters a block of `function` that takes an argument FastISel moves none of.
 fn enters_wide_block(remark: &str, function: &str) -> bool {
     remark.contains("missed terminator")
         && remark.split("label %").skip(1).any(|rest| {
             let label = rest.split([',', ' ']).next().unwrap_or_default();
             let block = function.split_once(&format!("\n{label}:")).map(|(_, block)| block).unwrap_or_default();
-            block.lines().skip(1).take_while(|line| line.contains(" = phi ")).any(|line| line.contains(" = phi i128 "))
+            block.lines().skip(1).take_while(|line| line.contains(" = phi ")).any(is_unselected)
         })
 }
 
@@ -669,9 +892,10 @@ fn every_scalar_row_selects_through_fastisel_without_a_fallback() {
     }
 }
 
-/// The two shapes COMPILER_SPEC lists after R-294 are all that falls back on `x86_64` and `aarch64`, over generated IR
-/// whose operands are often constants: an instruction over a 128-bit value, the branch on its `i1` or a jump passing it
-/// to a block, and the argument lowering of a function with more parameters than the target's integer registers.
+/// The shapes COMPILER_SPEC lists after R-294 are all that falls back on `x86_64` and `aarch64`, over generated IR
+/// whose operands are often constants: an instruction over a value of `UNSELECTED`, the branch on its `i1` or a jump
+/// passing it to a block, and the argument lowering of a function that takes one or has more parameters than the
+/// target's integer registers.
 #[test]
 fn generated_ir_falls_back_only_on_the_listed_shapes() {
     let platform = Platform::real();
@@ -685,11 +909,11 @@ fn generated_ir_falls_back_only_on_the_listed_shapes() {
                 let parameters = header.split_once('(').map_or(0, |(_, rest)| rest.split(',').count());
                 let condition = remark.split_once("br i1 ").and_then(|(_, rest)| rest.split(',').next());
                 let condition = condition.map(|name| format!("  {name} = "));
-                let listed = remark.contains("i128")
+                let listed = is_unselected(&remark)
                     || enters_wide_block(&remark, &function)
-                    || (remark.contains("lower all arguments") && parameters > registers)
+                    || (remark.contains("lower all arguments") && (parameters > registers || is_unselected(header)))
                     || condition.is_some_and(|start| {
-                        function.lines().any(|line| line.starts_with(&start) && line.contains("i128"))
+                        function.lines().any(|line| line.starts_with(&start) && is_unselected(line))
                     });
                 assert!(listed, "an unlisted fallback on {triple}: {remark}\n{function}");
             }
@@ -863,7 +1087,9 @@ fn c_type_name(class: Class) -> &'static str {
         Class::U128 => "unsigned __int128",
         Class::S128 => "__int128",
         Class::Pointer => "void *",
-        Class::Void | Class::B1 => panic!("no C parameter has the class {}", class.name()),
+        Class::F32 => "float",
+        Class::F64 => "double",
+        Class::Void | Class::B1 | Class::F16 => panic!("no C parameter has the class {}", class.name()),
     }
 }
 
@@ -879,6 +1105,8 @@ fn c_calls_module(classes: &[Class]) -> (Module, String) {
     let argument = |builder: &mut FunctionBuilder, class: Class| match class {
         Class::Pointer => (builder.parameter(0), "pointer".to_owned()),
         Class::B8 => (builder.integer(class, 1), "1".to_owned()),
+        Class::F32 => (builder.integer(class, u128::from(1.5f32.to_bits())), "1.5f".to_owned()),
+        Class::F64 => (builder.integer(class, u128::from(1.5f64.to_bits())), "1.5".to_owned()),
         _ => (builder.integer(class, u128::MAX >> (128 - class.bits())), format!("({})-1", c_type_name(class))),
     };
     let mut caller = |name: &str, first: &[Class], result: Class, word_count: usize| {
@@ -917,6 +1145,14 @@ fn c_calls_module(classes: &[Class]) -> (Module, String) {
     (Module { name: "unit".to_owned(), symbols, functions, entry: None }, source)
 }
 
+/// `line` without the function's number in the label of a constant it reads, `.LCPI11_0`, which counts the functions
+/// before it in its file.
+fn pool_label_strip(line: &str) -> String {
+    let Some((before, rest)) = line.split_once("LCPI") else { return line.to_owned() };
+    let label = rest.trim_start_matches(|character: char| character.is_ascii_digit());
+    format!("{before}LCPI{}", pool_label_strip(label))
+}
+
 /// The instructions of each function clang writes for `input`, a C or an IR file, at `-O2` on `triple`, directives,
 /// labels and comments left out.
 fn clang_instructions(platform: &Platform, triple: &str, input: &Path) -> BTreeMap<String, Vec<String>> {
@@ -947,7 +1183,7 @@ fn clang_instructions(platform: &Platform, triple: &str, input: &Path) -> BTreeM
                 functions.insert(name.clone(), Vec::new());
             }
         } else if !line.is_empty() && !line.starts_with('.') && !name.is_empty() {
-            functions.get_mut(&name).expect("inserted at its label").push(line);
+            functions.get_mut(&name).expect("inserted at its label").push(pool_label_strip(&line));
         }
     }
     functions
@@ -960,7 +1196,7 @@ fn clang_instructions(platform: &Platform, triple: &str, input: &Path) -> BTreeM
 fn c_calls_compile_to_clangs_instructions_on_every_target() {
     let platform = Platform::real();
     clang_version_check(&platform).expect("the pinned clang");
-    let classes = Class::ALL.iter().copied().filter(|class| !matches!(class, Class::Void | Class::B1));
+    let classes = Class::ALL.iter().copied().filter(|class| !matches!(class, Class::Void | Class::B1 | Class::F16));
     let classes: Vec<Class> = classes.collect();
     for triple in C_TRIPLES {
         let taken: Vec<Class> = classes.iter().copied().filter(|class| !c_call_refused(*class, triple)).collect();

@@ -159,7 +159,8 @@ paths = ["crates/backend/src/ir.rs", "crates/backend/src/lower.rs", "crates/back
          "crates/backend/src/lower/**"]
 [component.llvm_backend]        # Line budgets: LLVM backend, native macros
 lines = 10500
-paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/macro_native.rs"]
+paths = ["crates/backend/src/codegen_llvm.rs", "crates/backend/src/codegen_llvm/**",
+         "crates/backend/src/macro_native.rs"]
 [component.spirv_backend]       # Line budgets: SPIR-V backend
 lines = 5000
 paths = ["crates/backend/src/codegen_spirv.rs"]
@@ -200,6 +201,7 @@ sources = [
     "crates/backend/src/ir.rs",
     "crates/backend/src/ir/opcode.rs",
     "crates/backend/src/codegen_llvm.rs",
+    "crates/backend/src/codegen_llvm/**",
     "crates/backend/src/link.rs",
     "crates/nya_native/**",
 ]

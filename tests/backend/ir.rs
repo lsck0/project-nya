@@ -1,8 +1,9 @@
 //! `crates/backend/src/ir.rs`: the builder, the verifier's rules, the hash that reads no id value and the dump.
 
 mod opcode;
+mod rows;
 
-use backend::ir::opcode::{Opcode, TrapKind};
+use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
     Class, Constant, FunctionBuilder, Layout, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
 };
@@ -517,8 +518,9 @@ fn hash_tells_a_calls_arguments_from_the_instruction_after_it() {
             let write = symbols.add(SymbolKind::CFunction, b"write");
             let callee = symbols.add(SymbolKind::Function, b"other.g");
             let address = builder.address(write);
-            let constants: Vec<Value> =
-                std::iter::once(address).chain((1..40).map(|value| builder.integer(Class::U8, value))).collect();
+            let constants: Vec<Value> = std::iter::once(address)
+                .chain((1..Opcode::ALL.len() as u128).map(|value| builder.integer(Class::U8, value)))
+                .collect();
             let shared = [constants[Opcode::CallC as usize], constants[Class::S64 as usize], address];
             let (nya, c) = if arguments_in_the_first_call {
                 (shared.to_vec(), vec![constants[1]])
@@ -700,4 +702,180 @@ fn constant_with_more_words_than_its_count_reads_only_its_count() {
     assert_eq!(constant.chunks().map(|(_, used)| used).collect::<Vec<_>>(), [2, 0]);
     assert_eq!(constant.bytes().collect::<Vec<_>>(), [1, 2]);
     assert_eq!(constant.byte(2), None);
+}
+
+// ------------------------------------------------------------------- vectors, floats, atomics and cleanup
+
+#[test]
+fn verifier_rejects_a_vector_r045_does_not_have() {
+    for vector in [Type::vector(Class::U8, 5), Type::vector(Class::U64, 16), Type::vector(Class::Pointer, 2)] {
+        assert_eq!(vector.as_vector(), None);
+        let module = function_module(&[], Type::VOID, |builder, _| {
+            builder.local(vector);
+            None
+        });
+        assert!(module_verify(&module).is_err(), "{vector:?}");
+    }
+    assert_eq!(Type::vector(Class::U8, 64).as_vector(), Some((Class::U8, 64)));
+}
+
+#[test]
+fn verifier_keeps_arithmetic_and_compares_from_f16() {
+    let half = Type::class(Class::F16);
+    let sum = function_module(&[half], half, |builder, _| {
+        let value = builder.parameter(0);
+        Some(builder.binary(Opcode::FloatAdd, half, value, value))
+    });
+    assert!(rule_broken(&sum).contains("R-199"));
+    let compared = function_module(&[half], Type::VOID, |builder, _| {
+        let value = builder.parameter(0);
+        builder.compare(Opcode::CompareLess, value, value);
+        None
+    });
+    assert!(rule_broken(&compared).contains("f32 and f64"));
+}
+
+#[test]
+fn verifier_rejects_a_bitcast_of_another_size_and_of_a_ptr_to_a_float() {
+    for (source, target) in [(Class::U32, Class::F64), (Class::Pointer, Class::F64), (Class::B1, Class::B8)] {
+        let module = function_module(&[], Type::VOID, |builder, _| {
+            let value = builder.integer(source, 0);
+            builder.unary(Opcode::Bitcast, Type::class(target), value);
+            None
+        });
+        assert!(module_verify(&module).is_err(), "{} to {}", source.name(), target.name());
+    }
+}
+
+#[test]
+fn verifier_rejects_an_ordering_an_access_cannot_take() {
+    let pointer = Type::class(Class::Pointer);
+    let load = function_module(&[pointer], Type::VOID, |builder, _| {
+        builder.atomic_load(Class::U32, builder.parameter(0), MemoryOrdering::Release);
+        None
+    });
+    assert!(rule_broken(&load).contains("R-333"));
+    let store = function_module(&[pointer], Type::VOID, |builder, _| {
+        let value = builder.integer(Class::U32, 1);
+        builder.atomic_store(Class::U32, builder.parameter(0), value, MemoryOrdering::Acquire);
+        None
+    });
+    assert!(rule_broken(&store).contains("R-333"));
+    let exchange = function_module(&[pointer], Type::VOID, |builder, _| {
+        let tuple = builder.layout_add(8, 4, &[(0, Type::class(Class::U32)), (4, Type::class(Class::B1))]);
+        let value = builder.integer(Class::U32, 1);
+        let orderings = [MemoryOrdering::Sequential, MemoryOrdering::AcquireRelease];
+        let place = builder.parameter(0);
+        builder.compare_exchange(Opcode::CompareExchange, tuple, place, [value, value], orderings);
+        None
+    });
+    assert!(rule_broken(&exchange).contains("R-333"));
+}
+
+#[test]
+fn verifier_rejects_ranges_out_of_order_or_past_the_class() {
+    for ranges in [vec![(5, 9), (0, 1)], vec![(3, 2)], vec![(0, 256)], vec![]] {
+        let module = function_module(&[Type::class(Class::Pointer)], Type::VOID, |builder, _| {
+            builder.load_validated(Type::class(Class::U8), builder.parameter(0), &ranges);
+            None
+        });
+        assert!(rule_broken(&module).contains("in order"), "{ranges:?}");
+    }
+}
+
+#[test]
+fn verifier_rejects_a_tail_call_unlike_its_caller_or_passing_its_frame() {
+    let word = Type::class(Class::U64);
+    let unlike = function_module(&[word], Type::VOID, |builder, symbols| {
+        let callee = symbols.add(SymbolKind::Function, b"unit.other");
+        builder.tail_call(callee, &[]);
+        builder.block_begin(&[]);
+        None
+    });
+    assert!(rule_broken(&unlike).contains("R-390"));
+    let frame = function_module(&[Type::layout(0)], Type::VOID, |builder, symbols| {
+        let layout = builder.layout_add(16, 8, &[(0, word), (8, word)]);
+        let callee = symbols.add(SymbolKind::Function, b"unit.made");
+        let made = builder.call(callee, layout, &[]);
+        let other = symbols.add(SymbolKind::Function, b"unit.other");
+        builder.tail_call(other, &[made]);
+        builder.block_begin(&[]);
+        None
+    });
+    assert!(rule_broken(&frame).contains("frame it replaces"));
+}
+
+/// A `defer` around one block; `leave` ends that block, which lies in the scope, and gets the label of the scope's
+/// deferred code and of the block after it.
+fn deferred_module(leave: impl Fn(&mut FunctionBuilder, u32, u32)) -> Module {
+    function_module(&[], Type::VOID, |builder, _| {
+        let (body, cleanup, after) = (builder.label(), builder.label(), builder.label());
+        let scope = builder.cleanup_scope_begin();
+        builder.jump(body.block(), &[]);
+        builder.label_begin(body, &[]);
+        leave(builder, cleanup.block(), after.block());
+        builder.cleanup_begin(scope, cleanup, &[]);
+        builder.jump(after.block(), &[]);
+        builder.label_begin(after, &[]);
+        None
+    })
+}
+
+#[test]
+fn verifier_catches_a_dropped_cleanup_edge() {
+    let kept = deferred_module(|builder, cleanup, _| builder.jump(cleanup, &[]));
+    assert_eq!(module_verify(&kept), Ok(()));
+    let traps = deferred_module(|builder, _, _| builder.trap(TrapKind::Assert, None));
+    assert_eq!(module_verify(&traps), Ok(()), "a trap runs no `defer`");
+    let jumps_past = deferred_module(|builder, _, after| builder.jump(after, &[]));
+    assert!(rule_broken(&jumps_past).contains("cleanup edge"));
+    let returns = deferred_module(|builder, _, _| builder.return_value(None));
+    assert!(rule_broken(&returns).contains("cleanup edge"));
+}
+
+#[test]
+fn verifier_rejects_deferred_code_entered_from_outside_its_scope() {
+    let mut module = deferred_module(|builder, cleanup, _| builder.jump(cleanup, &[]));
+    // The entry, outside the scope, jumps to the expansion itself, block 2.
+    module.functions[0].instructions[0].operands[0] = 2;
+    assert!(rule_broken(&module).contains("whose deferred code"));
+}
+
+#[test]
+fn the_hash_reads_lanes_orderings_and_cleanup_scopes() {
+    let hash = |module: &Module| module.functions[0].hash(&module.symbols);
+    let fence = |ordering| {
+        function_module(&[], Type::VOID, |builder, _| {
+            builder.fence(ordering);
+            None
+        })
+    };
+    assert_ne!(hash(&fence(MemoryOrdering::Acquire)), hash(&fence(MemoryOrdering::Release)));
+    let local = |lanes| {
+        function_module(&[], Type::VOID, |builder, _| {
+            builder.local(Type::vector(Class::U32, lanes));
+            None
+        })
+    };
+    assert_ne!(hash(&local(3)), hash(&local(4)));
+    let kept = deferred_module(|builder, cleanup, _| builder.jump(cleanup, &[]));
+    let mut unscoped = deferred_module(|builder, cleanup, _| builder.jump(cleanup, &[]));
+    unscoped.functions[0].blocks[1].cleanup_scope = backend::ir::CLEANUP_NONE;
+    assert_ne!(hash(&kept), hash(&unscoped));
+}
+
+#[test]
+fn the_dump_names_lanes_operations_and_orderings() {
+    let module = function_module(&[Type::class(Class::Pointer)], Type::VOID, |builder, _| {
+        let place = builder.parameter(0);
+        let one = builder.integer(Class::U32, 1);
+        builder.atomic_rmw(AtomicOperation::Add, Class::U32, place, one, MemoryOrdering::Sequential);
+        let lanes = builder.vector(Class::F32, &[0; 4]);
+        builder.unary(Opcode::FloatNegate, Type::vector(Class::F32, 4), lanes);
+        None
+    });
+    let function = &module.functions[0];
+    let text: Vec<String> = (0..5).map(|index| function.instruction_text(index, &module.symbols)).collect();
+    assert!(text[1].contains("add ") && text[1].contains("sequential"), "{text:?}");
+    assert!(text[3].contains("f32x4"), "{text:?}");
 }

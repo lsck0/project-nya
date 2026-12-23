@@ -1,10 +1,13 @@
 //! nya IR built without the frontend, for the backend's tests, its bench and the `codegen` fuzz target: hello as week
 //! 4's lowering gives it, and a seeded generator of valid IR over the opcode table's rows, each value's type tracked so
 //! every operand fits its row and `module_verify` accepts every module: `module_random` writes one block per function,
-//! `module_random_blocks` adds branches, switches, loops, slots, checks and calls through function values.
+//! `module_random_blocks` adds branches, switches, loops, slots, checks, calls through function values, the
+//! rows of vectors, floats and conversions, atomics, yields, cleanup scopes and tail calls.
 
-use backend::ir::opcode::{Opcode, TrapKind};
-use backend::ir::{Class, FunctionBuilder, IrFunction, Label, Module, SymbolIndex, SymbolKind, Symbols, Type, Value};
+use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
+use backend::ir::{
+    Class, FunctionBuilder, IrFunction, Label, Module, SymbolIndex, SymbolKind, Symbols, Type, VECTOR_LANES, Value,
+};
 use harness::sim::Random;
 
 const PARAMETERS_MAX: u64 = 4;
@@ -14,6 +17,8 @@ const REGIONS_MAX: u64 = 4;
 const REGION_DEPTH_MAX: u32 = 3;
 const CASES_MAX: u64 = 9;
 const TRIPS_MAX: u64 = 4;
+/// The rows one region of numbers holds at most.
+const NUMBERS_MAX: u64 = 8;
 
 /// `String`'s layout, R-107: `start: *u8` at 0 and `count: u64` at 8.
 pub fn string_layout(builder: &mut FunctionBuilder) -> Type {
@@ -315,6 +320,13 @@ impl Generator<'_> {
         }
         if self.with_blocks {
             self.regions(&mut builder, &mut pool, 0);
+            if self.below(5) == 0 {
+                let own: Vec<Value> =
+                    (0..parameters.len()).map(|position| builder.parameter(position as u32)).collect();
+                builder.tail_call(symbol, &own);
+                self.defined.push((symbol, shapes, result));
+                return builder.finish();
+            }
         }
         let returned = result.map(|shape| self.argument_of(&mut builder, &pool, shape));
         builder.return_value(returned);
@@ -327,7 +339,7 @@ impl Generator<'_> {
         let nested = depth < REGION_DEPTH_MAX;
         for _ in 0..self.below(REGIONS_MAX) + 1 {
             builder.site_set(self.below(1 << 16) as u32);
-            match self.below(if nested { 10 } else { 6 }) {
+            match self.below(if nested { 13 } else { 8 }) {
                 0 => {
                     if let Some(typed) = self.step(builder, pool) {
                         pool.push(typed);
@@ -343,11 +355,190 @@ impl Generator<'_> {
                 }
                 4 => self.elements(builder, pool),
                 5 => self.call_through_value(builder, pool),
-                6 | 7 => self.choice(builder, pool, depth),
-                8 => self.cases(builder, pool, depth),
+                6 => self.numbers(builder, pool),
+                7 => self.atomics(builder, pool),
+                8 | 9 => self.choice(builder, pool, depth),
+                10 => self.cases(builder, pool, depth),
+                11 => self.deferred(builder, pool, depth),
                 _ => self.counted_loop(builder, pool, depth),
             }
         }
+    }
+
+    fn pick<Item: Copy>(&mut self, items: &[Item]) -> Item {
+        items[self.below(items.len() as u64) as usize]
+    }
+
+    /// A value of `lanes` lanes, scalar or vector: one of `values`, or a new constant, a float's of any bits.
+    fn lanes_value(&mut self, builder: &mut FunctionBuilder, values: &[Typed], class: Class, lanes: u32) -> Value {
+        let value_type = if lanes == 1 { Type::class(class) } else { Type::vector(class, lanes) };
+        let candidates: Vec<Value> =
+            values.iter().filter(|(_, candidate)| *candidate == value_type).map(|(value, _)| *value).collect();
+        if !candidates.is_empty() && self.below(4) != 0 {
+            return self.pick(&candidates);
+        }
+        let bits: Vec<u128> = (0..lanes)
+            .map(|_| {
+                let bits = u128::from(self.random.next_u64()) | (u128::from(self.random.next_u64()) << 64);
+                if class.is_boolean() { bits & 1 } else { bits }
+            })
+            .collect();
+        if lanes == 1 { builder.integer(class, bits[0]) } else { builder.vector(class, &bits) }
+    }
+
+    /// A few rows over scalars or vectors of one lane count, floats and conversions among them; what they compare,
+    /// reduce or convert to an integer scalar joins the pool.
+    fn numbers(&mut self, builder: &mut FunctionBuilder, pool: &mut Vec<Typed>) {
+        const FLOATS: &[Class] = &[Class::F32, Class::F64];
+        const FLOAT_BINARY: &[Opcode] =
+            &[Opcode::FloatAdd, Opcode::FloatSubtract, Opcode::FloatMultiply, Opcode::FloatDivide];
+        const INTEGER_BINARY: &[Opcode] = &[
+            Opcode::Add,
+            Opcode::Multiply,
+            Opcode::SubtractWrap,
+            Opcode::Divide,
+            Opcode::Remainder,
+            Opcode::BitXor,
+            Opcode::ShiftLeft,
+            Opcode::ShiftRight,
+        ];
+        // Four lanes of the widest class are the widest vector.
+        let counts: Vec<u32> =
+            [1].into_iter().chain(VECTOR_LANES.iter().copied().filter(|lanes| *lanes <= 4)).collect();
+        let lanes = self.pick(&counts);
+        let typed = |class: Class| if lanes == 1 { Type::class(class) } else { Type::vector(class, lanes) };
+        let mut values: Vec<Typed> = Vec::new();
+        for _ in 0..self.below(NUMBERS_MAX) + 1 {
+            let (float, integer) = (self.pick(FLOATS), self.integer_class());
+            let made = match self.below(9) {
+                0 => {
+                    let (left, right) = (
+                        self.lanes_value(builder, &values, float, lanes),
+                        self.lanes_value(builder, &values, float, lanes),
+                    );
+                    let opcode = self.pick(FLOAT_BINARY);
+                    (builder.binary(opcode, typed(float), left, right), typed(float))
+                }
+                1 => {
+                    let [left, right, addend] =
+                        std::array::from_fn(|_| self.lanes_value(builder, &values, float, lanes));
+                    (builder.float_multiply_add(typed(float), left, right, addend), typed(float))
+                }
+                2 => {
+                    let value = self.lanes_value(builder, &values, float, lanes);
+                    (builder.unary(Opcode::FloatNegate, typed(float), value), typed(float))
+                }
+                3 => {
+                    let opcode = self.pick(INTEGER_BINARY);
+                    let (left, right) = (
+                        self.lanes_value(builder, &values, integer, lanes),
+                        self.lanes_value(builder, &values, integer, lanes),
+                    );
+                    (builder.binary(opcode, typed(integer), left, right), typed(integer))
+                }
+                4 => {
+                    let class = if self.below(2) == 0 { float } else { integer };
+                    let opcode =
+                        self.pick(&[Opcode::Equal, Opcode::NotEqual, Opcode::CompareLess, Opcode::CompareGreaterEqual]);
+                    let (left, right) = (
+                        self.lanes_value(builder, &values, class, lanes),
+                        self.lanes_value(builder, &values, class, lanes),
+                    );
+                    (builder.compare(opcode, left, right), typed(Class::B1))
+                }
+                5 => {
+                    let opcode = self.pick(&[Opcode::Convert, Opcode::ConvertRound]);
+                    let source = if self.below(2) == 0 { integer } else { self.pick(Class::FLOATS) };
+                    let target = self.pick(Class::FLOATS);
+                    let value = self.lanes_value(builder, &values, source, lanes);
+                    (builder.unary(opcode, typed(target), value), typed(target))
+                }
+                6 => {
+                    let opcode = self.pick(&[
+                        Opcode::Convert,
+                        Opcode::ConvertRound,
+                        Opcode::ConvertTruncate,
+                        Opcode::ConvertSaturate,
+                    ]);
+                    let source = self.pick(Class::FLOATS);
+                    let value = self.lanes_value(builder, &values, source, lanes);
+                    (builder.unary(opcode, typed(integer), value), typed(integer))
+                }
+                7 => {
+                    let (from, to) = self.pick(&[
+                        (Class::F16, Class::U16),
+                        (Class::U32, Class::F32),
+                        (Class::F64, Class::S64),
+                        (Class::S128, Class::U128),
+                    ]);
+                    let value = self.lanes_value(builder, &values, from, lanes);
+                    (builder.unary(Opcode::Bitcast, typed(to), value), typed(to))
+                }
+                _ => {
+                    let class = self.pick(Class::ALL);
+                    let class = if matches!(class, Class::Void | Class::Pointer) { integer } else { class };
+                    let slot = builder.local(typed(class));
+                    let value = self.lanes_value(builder, &values, class, lanes);
+                    builder.store(typed(class), slot, value);
+                    (builder.load(typed(class), slot), typed(class))
+                }
+            };
+            values.push(made);
+        }
+        let scalar = Type::class(Class::B1);
+        for (value, value_type) in values {
+            match value_type.as_vector() {
+                Some((Class::B1, _)) => {
+                    let opcode = self.pick(&[Opcode::ReduceAnd, Opcode::ReduceOr]);
+                    pool.push((builder.unary(opcode, scalar, value), scalar));
+                }
+                None if value_type.as_class().is_some_and(|class| !class.is_float()) => pool.push((value, value_type)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Atomics on a slot of their own, orderings and all, a fence, a yield and a `validated` load.
+    fn atomics(&mut self, builder: &mut FunctionBuilder, pool: &mut Vec<Typed>) {
+        // The widest atomic every target has without a lock is 64 bits.
+        let classes: Vec<Class> = Class::INTEGERS.iter().copied().filter(|class| class.bits() <= 64).collect();
+        let class = self.pick(&classes);
+        let slot = builder.local(Type::class(class));
+        let ordering = self.pick(MemoryOrdering::ALL);
+        let loads = if ordering.orders_load() { ordering } else { MemoryOrdering::Acquire };
+        let stores = if ordering.orders_store() { ordering } else { MemoryOrdering::Release };
+        let (left, right) = (self.value_of(builder, pool, class), self.value_of(builder, pool, class));
+        builder.atomic_store(class, slot, left, stores);
+        let operation = self.pick(AtomicOperation::ALL);
+        pool.push((builder.atomic_rmw(operation, class, slot, right, ordering), Type::class(class)));
+        builder.fence(ordering);
+        builder.yield_point(self.below(1 << 10) as u32);
+        let tuple = self.layout_of(builder, Aggregate::Overflow(class));
+        let opcode = self.pick(&[Opcode::CompareExchange, Opcode::CompareExchangeWeak]);
+        pool.push((builder.compare_exchange(opcode, tuple, slot, [left, right], [ordering, loads]), tuple));
+        pool.push((builder.atomic_load(class, slot, loads), Type::class(class)));
+        let greatest = u128::from(self.below(100));
+        pool.push((builder.load_validated(Type::class(class), slot, &[(0, greatest), (110, 120)]), Type::class(class)));
+    }
+
+    /// A cleanup scope whose body holds regions of its own and leaves by one or two cleanup edges, each to its own
+    /// expansion of the deferred code.
+    fn deferred(&mut self, builder: &mut FunctionBuilder, pool: &[Typed], depth: u32) {
+        let (body, first, second, join) = (builder.label(), builder.label(), builder.label(), builder.label());
+        let scope = builder.cleanup_scope_begin();
+        builder.jump(body.block(), &[]);
+        builder.label_begin(body, &[]);
+        let mut inner = pool.to_vec();
+        self.regions(builder, &mut inner, depth + 1);
+        let condition = self.value_of(builder, &inner, Class::B1);
+        builder.branch(condition, (first.block(), &[]), (second.block(), &[]));
+        for expansion in [first, second] {
+            builder.cleanup_begin(scope, expansion, &[]);
+            let mut inner = pool.to_vec();
+            self.regions(builder, &mut inner, depth + 1);
+            builder.jump(join.block(), &[]);
+        }
+        builder.label_begin(join, &[]);
     }
 
     /// A slot of a scalar, written and read back.
@@ -628,8 +819,9 @@ pub fn module_random(random: &mut Random, name: &str, function_count: u64) -> Mo
     module_generate(random, name, function_count, false)
 }
 
-/// `module_random` with functions of many blocks: branches, switches and loops nested, block arguments, slots, copies,
-/// aggregates loaded and returned, elements, checks with sites and calls through function values.
+/// `module_random` with functions of many blocks: branches, switches, loops and cleanup scopes nested, block arguments,
+/// slots, copies, aggregates loaded and returned, elements, checks with sites, calls through function values, tail
+/// calls, vectors, floats and atomics.
 pub fn module_random_blocks(random: &mut Random, name: &str, function_count: u64) -> Module {
     module_generate(random, name, function_count, true)
 }

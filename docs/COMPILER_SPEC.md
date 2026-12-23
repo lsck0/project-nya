@@ -680,36 +680,43 @@ native macros too. A vendored package's macros run in the interpreter unless the
 `IrFunction` is a typed SSA CFG with block arguments. Its parts are `blocks: Vec<Block>`,
 `instructions: Vec<Instruction>`, each an opcode `u16`, a type word `u32` and two `u32` operands, `extra: Vec<u32>` and
 `layouts`, the function's own table of aggregate layouts. An instruction's type is a machine class, `b1`, `b8`, `u8` to
-`u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one, `f16` only in `load`, `store`, `bitcast` and the
-conversions, R-199, or an index into `layouts` for an aggregate, never a
-`TypeId`. A compare's predicate is part of the opcode, and a conversion's source type, signedness included, is its
-operand's machine class, since two operand words leave no room for either. nya IR's hash, the R-017 key, never reads an
-id value: a `call`'s `InstanceId` hashes as its stable symbol plus canonical arguments and a layout as its canonical
-type key, the keys of Interned ids and arenas, so one function's IR hashes equal in every process. Interned ids are
-first come, first served, so a hash over them would miss the disk cache across processes and could let two different IRs
-hash equal and serve wrong code. A test builds one program in two processes at different thread counts and asserts equal
-IR hashes per function, from P3. An instruction is 16 bytes; variadic operands live in `extra`, never an enum with heap
-payloads or a box per instruction. Measured 2026-12-22 at 1M instructions: struct-of-arrays holds 17% less at the same
-speed on passes reading every field; a 32-byte Rust enum with a `Vec` per call costs 1.9 times the memory and 12 times
-the cycles to scan opcodes; a box per instruction 3 times the memory and 2 times the build (design repo:
-`experiments/bench-data/REPORT.md` 5). Every layout is resolved, every conversion explicit, every `defer` expanded into
-cleanup edges, every overload and operator resolved to one `InstanceId`, every default argument inlined at its call. It
-is the one input of LLVM and SPIR-V, and its hash is the R-017 cache key. The interpreter does not read it, and the cost
-is one more place that expands cleanup edges, which the differential tests cover. `crates/frontend/src/interpret.rs`
-compiles and runs the bytecode; its target is about a hundredth of debug executable speed, a target measured at P3 by
-`benches/compile_time_execution`, and the step and memory budgets are the real guard. The speed question is settled at
-P3 on real work, not at P11: `benches/compile_time_execution` runs a compile time corpus taken from nyangine, its books
-parsed through `serde`, its SoA tables, its tag sets and one shader, with a budget per item. Memory stays bytes plus
-masks, never a value per element, which is what made Zig's arrays slow. A function tiers up to ORC `-O0`, R-345, once
-its interpreted steps pass about 1 ms of work, twice the measured break-even; `-O1` for compile time code waits for a
-measured need. Measured 2026-12-22 on four kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per operation, 8 to 23
-times slower than ORC `-O0`; ORC `-O0` costs 0.25 to 0.45 ms of setup per function, so it wins after 100k to 160k
-interpreted operations; `-O1` costs 6 times that setup for 2 to 6 times the speed (design repo:
-`experiments/bench-pipeline/REPORT.md` 2). Measured again 2026-12-22 on a register bytecode with heap frames, over a
-Collatz kernel of 1.15 G steps (design repo: `experiments/mini-d/`): the interpreter took 2.32 s, 497 M steps/s, and
-244 to 309 M steps/s on generated programs; tier-up at 1 000, 100 000 or 1 000 000 steps took 0.25 s, 9.3 times
-faster, its compile 1.27 ms, 1.11 ms of it LLVM; native `-O0` 0.18 s and `-O2` 0.04 s. A salsa lookup of the callee's
-bytecode per call cost 16% of interpreter time, so the interpreter caches each callee's bytecode per instance.
+`u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one but `ptr`, or an index into `layouts` for an
+aggregate, never a `TypeId`. `f16` is only moved and converted, R-199: no arithmetic and no compare takes it. A row over
+vectors traps when any lane does, before any lane's result is used. A compare's predicate is part of the opcode, and a
+conversion's source type, signedness included, is its operand's machine class, since two operand words leave no room for
+either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s `InstanceId` hashes as its stable symbol plus
+canonical arguments and a layout as its canonical type key, the keys of Interned ids and arenas, so one function's IR
+hashes equal in every process. Interned ids are first come, first served, so a hash over them would miss the disk cache
+across processes and could let two different IRs hash equal and serve wrong code. A test builds one program in two
+processes at different thread counts and asserts equal IR hashes per function, from P3. An instruction is 16 bytes;
+variadic operands live in `extra`, never an enum with heap payloads or a box per instruction. Measured 2026-12-22 at 1M
+instructions: struct-of-arrays holds 17% less at the same speed on passes reading every field; a 32-byte Rust enum with
+a `Vec` per call costs 1.9 times the memory and 12 times the cycles to scan opcodes; a box per instruction 3 times the
+memory and 2 times the build (design repo: `experiments/bench-data/REPORT.md` 5). Every layout is resolved, every
+conversion explicit, every `defer` expanded into cleanup edges, every overload and operator resolved to one
+`InstanceId`, every default argument inlined at its call. It is the one input of LLVM and SPIR-V, and its hash is the
+R-017 cache key. The interpreter does not read it, and the cost is one more place that expands cleanup edges, which the
+differential tests cover. `crates/frontend/src/interpret.rs` compiles and runs the bytecode; its target is about a
+hundredth of debug executable speed, a target measured at P3 by `benches/compile_time_execution`, and the step and
+memory budgets are the real guard. The speed question is settled at P3 on real work, not at P11:
+`benches/compile_time_execution` runs a compile time corpus taken from nyangine, its books parsed through `serde`, its
+SoA tables, its tag sets and one shader, with a budget per item. Memory stays bytes plus masks, never a value per
+element, which is what made Zig's arrays slow. A function tiers up to ORC `-O0`, R-345, once its interpreted steps pass
+about 1 ms of work, twice the measured break-even; `-O1` for compile time code waits for a measured need. Measured
+2026-12-22 on four kernels and `fib(15)`: the bytecode runs at 3 to 5 ns per operation, 8 to 23 times slower than ORC
+`-O0`; ORC `-O0` costs 0.25 to 0.45 ms of setup per function, so it wins after 100k to 160k interpreted operations;
+`-O1` costs 6 times that setup for 2 to 6 times the speed (design repo: `experiments/bench-pipeline/REPORT.md` 2).
+Measured again 2026-12-22 on a register bytecode with heap frames, over a Collatz kernel of 1.15 G steps (design repo:
+`experiments/mini-d/`): the interpreter took 2.32 s, 497 M steps/s, and 244 to 309 M steps/s on generated programs;
+tier-up at 1 000, 100 000 or 1 000 000 steps took 0.25 s, 9.3 times faster, its compile 1.27 ms, 1.11 ms of it LLVM;
+native `-O0` 0.18 s and `-O2` 0.04 s. A salsa lookup of the callee's bytecode per call cost 16% of interpreter time, so
+the interpreter caches each callee's bytecode per instance.
+
+A `defer` begins a cleanup scope, R-056. Each block names the scope it lies in, and each scope the one around it. An
+edge keeps its block's scope, enters one begun in it, or is a cleanup edge: it leaves the scope for a block marked as
+that scope's deferred code, one expansion per exit, which lies in the scope around it. A `return` and a `tail_call`
+stand in no scope, and a `trap` runs no `defer`. The verifier checks this by the edges alone, so a dropped cleanup edge
+is an edge that leaves a scope for a block that is not its deferred code.
 
 Each opcode has one meaning, written once, here; lowering and the LLVM and SPIR-V emitters are checked against this
 table, not against each other. A scalar row's opcode, arithmetic, bitwise, comparison or float, and the intrinsic it
@@ -731,8 +738,8 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `bit_and`, `bit_or`, `bit_xor`, `bit_not` | integers, `b1` or vectors         | bitwise                                                   | none |
 | `equal`, `not_equal`, `compare_less`, `compare_less_equal`, `compare_greater`, `compare_greater_equal` | two values of one type | `b1`, per lane for vectors; floats compare as IEEE 754, NaN unordered | none |
 | `reduce_and`, `reduce_or`               | a `b1` vector                     | `b1`: every lane true, any lane true                      | none |
-| `float_add`, `float_subtract`, `float_multiply`, `float_divide`, `float_multiply_add` | floats of one type                | IEEE 754, round to nearest even, subnormals kept; `float_multiply_add` always fused | none |
-| `float_negate`                          | a float or float vector           | the sign bit flipped, NaN included, per lane              | none |
+| `float_add`, `float_subtract`, `float_multiply`, `float_divide`, `float_multiply_add` | `f32`, `f64` or vectors of one type | IEEE 754, round to nearest even, subnormals kept; `float_multiply_add` always fused, never by a libm | none |
+| `float_negate`                          | an `f32`, `f64` or vector of one  | the sign bit flipped, NaN included, per lane              | none |
 | `convert`                               | a value and a target type         | exact: widening, or narrowing, float to integer and integer to float whose value the target holds | `overflow` when it does not |
 | `convert_wrap`                          | an integer and a narrower integer type | the low bits                                         | none |
 | `convert_round`                         | a value and a float type, or a float and an integer type | to nearest, ties to even           | `overflow` on NaN, an infinity or a value past an integer target |
@@ -743,12 +750,12 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `field`, `element`                      | a place and an index              | the place of a field or element, same provenance          | none: a step is address arithmetic, and a load or store outside the provenance is illegal behaviour, R-325, R-327 |
 | `load`                                  | a type, a layout included, and a place | the bytes read, an aggregate's a value no later write to the place reaches; a `validated` load checks the valid patterns of R-329: `b8`, enum, tag, `char` and a declared niche | `tag`; `uninitialized`, removable |
 | `store`, `copy`                         | a place and a value, or two places and a size | bytes written                                 | none |
-| `atomic_load`, `atomic_store`, `atomic_rmw`, `compare_exchange`, `compare_exchange_weak`, `fence` | a place, values, orderings | R-297's model; `compare_exchange` takes a failure ordering | none |
+| `atomic_load`, `atomic_store`, `atomic_rmw`, `compare_exchange`, `compare_exchange_weak`, `fence` | a place, values, orderings | R-297's model over an integer or a `ptr`; `atomic_rmw` exchanges, adds, subtracts or takes `bit_and`, `bit_or`, `bit_xor` and gives the value held; `compare_exchange` takes a failure ordering and gives the value held and a `b1`; an atomic wider than the target's widest without a lock is an error, never a library call | none |
 | `check`                                 | a trap kind, a `b1`, a message    | traps when false; never an assumption, R-348              | its kind; `assert`, `predicate`, `alias`, `uninitialized`, `limit` removable |
 | `trap`                                  | a trap kind, a message            | ends the thread's run at the crash handler, R-242         | its kind |
 | `call`                                  | an `InstanceId`, arguments        | a direct call; under `nya run` and `nya watch` from P4, R-002, through its slot of R-019 | `stack` |
 | `call_value`                            | a `ptr` to a nya function, arguments | a call through a function value, by nya's convention: the context first, R-315, marked `notail` | `stack` |
-| `tail_call`                             | an `InstanceId`, arguments        | a call that replaces the frame, R-390; LLVM `musttail` then `ret` | none |
+| `tail_call`                             | an `InstanceId`, arguments        | a call that replaces the frame and gives the function its result, R-390, a terminator; LLVM `musttail` then `ret` | none |
 | `call_c`                                | a `c_fn` value, arguments         | a call by the C ABI of R-303                              | none |
 | `yield`                                 | a source site number              | a schedule point of R-314, R-350                          | none |
 | `asm`                                   | the block of R-241                | what the block declares                                   | none |
@@ -1220,15 +1227,18 @@ and divisions at `i32` and `i64` alone, narrow checked arithmetic and division r
 changes being the overflow. A shift's count is masked to the width after its trap check, since `aarch64`'s FastISel
 takes no constant count at or past the width, even in a block no run reaches.
 `every_scalar_row_selects_through_fastisel_without_a_fallback` runs every row over every class of 64 bits or fewer it
-takes through `llc`, with no fallback on either architecture, and `generated_ir_falls_back_only_on_the_listed_shapes`
-holds generated IR to the list below.
+takes, the rows and `f16` listed below apart, through `llc`, with no fallback on either architecture, and
+`generated_ir_falls_back_only_on_the_listed_shapes` holds generated IR to the list below.
 
 Four shapes this lowering emits still fall back, measured 2026-12-23 with the devenv's `llc` 23.1.7 at `-O0`: a function
 on `x86_64` whose integer and pointer parameters, the context and the result address among them, pass six, and one on
 `aarch64` whose pass eight, for its argument lowering; every row over a 128-bit class, its parameters, results, loads,
 stores, arithmetic and compares, the branch on such a compare and a jump passing one to a block, on every architecture;
-and on `wasm64` every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic. Whether they are counted apart
-or lowered another way is a question for the designer in `TODO.md`; until then they count as R-294 says.
+and on `wasm64` every overflow intrinsic, `llvm.trap` and all 8- and 16-bit arithmetic. The rows of P3 and P9 add five,
+on every architecture: a row over a vector, the branch on its lanes' mask among them; an atomic and a `fence`; an
+`f16`; `llvm.fma`; and a conversion between a float and an integer, of which `x86_64` selects only a signed one of 32 or
+64 bits. Whether they are counted apart or lowered another way is a question for the designer in `TODO.md`; until then
+they count as R-294 says.
 
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits,
 `codegen.fastisel_fallbacks`, the fallbacks of R-294 that are performance bugs, and `codegen.fastisel_fallbacks_apart`,
@@ -1262,16 +1272,16 @@ on a nya function, and the P10 differential compares `-O2` with the metadata aga
 
 A `tail` call, and a self call R-390 makes one without the word, lowers to an LLVM `musttail` call followed by `ret`;
 `body_check` records which self calls qualify, so the decision is the function's own and needs no call graph. Every
-other call is emitted `notail` and the `-O2` pipeline omits `tailcallelim`, so LLVM never drops a frame the crash report
-needs, R-208; a module test finds no `tail` marker on an ordinary call at `-O2`. Caller and callee have equal parameter
-and return types, R-390, so they share one LLVM prototype, context first, R-315, and the default convention; no `tailcc`
-and no thunk exist. Under `nya run` a call through the call table of R-016 is an indirect `musttail` of the same
-convention. `x86_64` and `aarch64` take every case, and `wasm64` sets the `tail-call` feature on each TargetMachine and
-emits `return_call`, which every browser with 64-bit memory ships, R-285. With equal prototypes the incoming argument
-area fits the outgoing arguments on every target, so a `musttail` LLVM refuses is a compiler bug, reported through the
-crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted
-apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC
-and in the interpreter.
+other call is emitted `notail` and every definition carries `disable-tail-calls`, which turns `tailcallelim` off in the
+`-O2` pipeline and leaves `musttail` alone, so LLVM never drops a frame the crash report needs, R-208; a module test
+finds no `tail` marker on an ordinary call at `-O2`. Caller and callee have equal parameter and return types, R-390, so
+they share one LLVM prototype, context first, R-315, and the default convention; no `tailcc` and no thunk exist. Under
+`nya run` a call through the call table of R-016 is an indirect `musttail` of the same convention. `x86_64` and
+`aarch64` take every case, and `wasm64` sets the `tail-call` feature on each TargetMachine and emits `return_call`,
+which every browser with 64-bit memory ships, R-285. With equal prototypes the incoming argument area fits the outgoing
+arguments on every target, so a `musttail` LLVM refuses is a compiler bug, reported through the crash funnel, never a
+diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted apart, as Windows' are,
+R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC and in the interpreter.
 
 LLVM is the only CPU backend through v1, with no gate for a second one; SPIR-V is the shader backend. The fallback if
 `benches/compile_cold` misses the 6 s gate of R-014 at P4 is decided now: TPDE's LLVM-IR backend compiles `debug` on

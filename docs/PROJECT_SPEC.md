@@ -175,6 +175,7 @@ crates/
     lower/scalars.rs        constants, scalar intrinsics and conversions
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
+    codegen_llvm/number.rs  the conversions of R-042 and the fused multiply-add of a target without one
     debug_info.rs           DWARF and CodeView through DIBuilder, R-162
     codegen_spirv.rs        @shader entries to SPIR-V through rspirv, R-090 to R-094
     c_import.rs             @c_import, C signatures classified through clang, R-057, R-303
@@ -7404,3 +7405,22 @@ confirmed it. Requirement ids point to where the rule lives now.
   that `close` waits for a `sample` of the object that runs. The tests at P7 and P9 are the requirement's. Rejected: one
   lock per entry for its numbers (two threads counting into one arena's entry would wait for each other). No golden
   case, since the list's text is no fixed output.
+- 2026-12-23, nya IR's remaining rows, decided by the agent under the principles of R-042 (one float result on every
+  machine), R-347, R-348 and R-294: a vector is a type word of its own, its lane's class and its lane count, and one
+  LLVM vector, across a nya call too; a third lane is followed in memory by a zero one. `f16` is moved by every row that
+  moves a value, block arguments and calls among them, and converted; "only in `load`, `store`, `bitcast` and the
+  conversions" left no way to pass one. `float_multiply_add` is LLVM's `llvm.fma` on `aarch64` and `riscv64`, whose
+  baseline has the instruction; on `x86_64` and `wasm64` LLVM would call the host's libm, so each module that needs it
+  holds its own, written in integers of 128 bits and compared with exact results over ties, cancellation and
+  subnormals. A conversion checks its operand before the LLVM instruction whose result would be poison;
+  `convert_saturate` clamps by compares and selects, and `convert_round` to an integer adds and subtracts two to the
+  precision less one, both without an intrinsic outside FastISel's list. A `validated` load carries the inclusive
+  ranges of its valid values, one form for `b8`, an enum, a tag, `char` and a niche; its `uninitialized` trap stays
+  P6's. An atomic wider than the target does without a lock is an error of code generation. `yield` calls
+  `__nya_yield(site: u32)` by nya's convention, a symbol codegen reserves with every other `__nya_` name; its
+  declaration is `noduplicate`, `nomerge`, `noinline` and `optnone`, so a definition in the same module stays opaque.
+  `defer`'s cleanup edges are a scope per block and a mark on the blocks of deferred code, not a kind of terminator.
+  `TrapKind` holds the kinds of R-121 whole, in its order. The opcode table's float rows take the full-word names of
+  the operators. Rejected: `llvm.fptosi.sat` and `llvm.roundeven` (the first off FastISel's list, the second a libm
+  call on the baseline), a fused multiply-add through `f64` for `f32` alone (two algorithms where one serves both),
+  and an `x86_64` baseline with FMA3 (R-012's targets are `generic`).
