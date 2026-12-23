@@ -959,7 +959,9 @@ fn is_unselected(line: &str, triple: &str) -> bool {
     };
     let is_wasm_float = triple.starts_with("wasm64")
         && ["fcmp one double ", "fpext float ", "fptrunc double "].iter().any(|shape| line.contains(shape));
+    let is_variadic_call = !triple.starts_with("x86_64") && line.contains(" (ptr, ...) ");
     is_vector
+        || is_variadic_call
         || is_conversion
         || is_wasm_float
         || UNSELECTED.iter().any(|shape| line.contains(shape))

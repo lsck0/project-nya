@@ -94,6 +94,8 @@ struct Generator<'random> {
     /// The aggregate each layout of the function being generated holds, by layout index.
     layouts: Vec<Aggregate>,
     write: SymbolIndex,
+    /// A variadic C function, `int printf(const char *, ...)`.
+    print: SymbolIndex,
     text: SymbolIndex,
     external_count: u32,
     /// Whether functions hold the rows of more than one block.
@@ -780,6 +782,7 @@ impl Generator<'_> {
             }
             8 => Some(self.aggregate_make(builder, pool, Aggregate::String)),
             10 | 11 => Some(self.place_read(builder, pool)),
+            9 if self.with_blocks && self.below(2) == 0 => Some(self.call_variadic(builder, pool)),
             9 => {
                 let descriptor = self.value_of(builder, pool, Class::S32);
                 let start = self.value_of(builder, pool, Class::Pointer);
@@ -792,6 +795,19 @@ impl Generator<'_> {
             }
             _ => self.call(builder, pool),
         }
+    }
+
+    /// A call of `printf` with up to three arguments past its own parameter, of classes C does not promote.
+    fn call_variadic(&mut self, builder: &mut FunctionBuilder, pool: &[Typed]) -> Typed {
+        const PASSED: &[Class] = &[Class::S32, Class::U32, Class::S64, Class::U64, Class::Pointer];
+        let mut arguments = vec![self.value_of(builder, pool, Class::Pointer)];
+        for _ in 0..self.below(4) {
+            let class = self.pick(PASSED);
+            arguments.push(self.value_of(builder, pool, class));
+        }
+        let print = builder.address(self.print);
+        let printed = Type::class(Class::S32);
+        (builder.call_c_variadic(print, printed, 1, &arguments), printed)
     }
 
     /// A call of an earlier function of the module, or of a function another module defines.
@@ -836,6 +852,7 @@ pub fn module_random_blocks(random: &mut Random, name: &str, function_count: u64
 fn module_generate(random: &mut Random, name: &str, function_count: u64, with_blocks: bool) -> Module {
     let mut symbols = Symbols::default();
     let write = symbols.add(SymbolKind::CFunction, b"write");
+    let print = symbols.add(SymbolKind::CFunction, b"printf");
     let text = symbols.add(SymbolKind::Text, "generated text, \u{e9}t\u{e9}\n".as_bytes());
     let mut generator = Generator {
         random,
@@ -843,6 +860,7 @@ fn module_generate(random: &mut Random, name: &str, function_count: u64, with_bl
         defined: Vec::new(),
         layouts: Vec::new(),
         write,
+        print,
         text,
         external_count: 0,
         with_blocks,

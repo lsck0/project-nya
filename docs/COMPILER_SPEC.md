@@ -1304,8 +1304,7 @@ same way, `c_values_fall_back_only_where_the_spec_says` holding the list:
   parameter.
 - On `aarch64` a struct passed as an array, `[2 x i64]` or `[2 x float]`; a result written to an address, `sret`; every
   variadic call; and in the wrapper an array parameter, a result in two registers and an `sret` parameter.
-- On `wasm64` a `byval` argument, every variadic call, and in the wrapper a `byval` parameter. `llvm.memcpy` falls back
-  there wherever it stands, also between nya's own aggregates.
+- On `wasm64` a `byval` argument, every variadic call, and in the wrapper a `byval` parameter.
 
 The codegen stage counts, once per build and zero included, `codegen.functions`, the functions it emits, C's `main`
 included,

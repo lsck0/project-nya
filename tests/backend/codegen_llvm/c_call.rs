@@ -300,11 +300,7 @@ fn c_values_fall_back_only_where_the_spec_says() {
     ];
     for (triple, expected) in expected {
         let mut found = BTreeSet::new();
-        for (remark, definition) in fastisel_fallbacks(&platform, triple, shapes_module()) {
-            if triple.starts_with("wasm64") && remark.contains("@llvm.memcpy") {
-                // Every copy of memory falls back there, one between nya's own aggregates too.
-                continue;
-            }
+        for (_, definition) in fastisel_fallbacks(&platform, triple, shapes_module()) {
             let name = definition.split_once('@').and_then(|(_, rest)| rest.split('(').next());
             found.insert(name.unwrap_or_default().trim_start_matches("unit.").to_owned());
         }
