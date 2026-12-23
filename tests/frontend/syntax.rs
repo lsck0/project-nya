@@ -1715,7 +1715,7 @@ const PATTERN_PLACES: &[&str] = &[
     "while let {} := next() { }",
     "for {} in sizes { }",
     "unroll for {} in sizes { }",
-    "let tested := size is {} and ready;",
+    "let tested := shape is {} and true;",
     "let area := fn({}: Size) -> u32 { return 1; };",
     "let ({}, rest) := pair;",
     "let area := fn({}) size;",

@@ -45,7 +45,7 @@ fn check_dump_shows_layouts_and_a_body_s_rows() {
 /// A form of a later phase in a program with an error ends no dump: its declaration alone has no event.
 #[test]
 fn a_dump_passes_over_a_form_of_a_later_phase_beside_an_error() {
-    let source = b"scope main;\n\nconst g := fn() -> u32 {\n    return 1 + 2 * 3;\n};\n\n\
+    let source = b"scope main;\n\nconst g := fn() -> u32 {\n    defer f();\n    return 1;\n};\n\n\
                    const f := fn() -> u32 {\n    return missing;\n};\n";
     for stage in ["check", "names"] {
         let platform = platform_with_std(Seed(0));

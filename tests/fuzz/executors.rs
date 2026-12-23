@@ -1130,7 +1130,8 @@ fn the_interpreter_runs_calls_of_a_checked_program() {
     let refused = calls_run(&platform, &path, &interpreter, &calls);
     assert!(matches!(refused, Err(ExecutionError::Diagnostics(_))), "{refused:?}");
     // An operator declared outside the prelude is a form of P2, refused only where the program has no error.
-    let later = "\nconst u64.(_ <+> _) := fn(left: u64, right: u64) -> u64 {\n    return left;\n};\n";
+    let later =
+        "\n@precedence(.add)\nconst u64.(_ <+> _) := fn(left: u64, right: u64) -> u64 {\n    return left;\n};\n";
     let path = source_write(&platform, "checked_later", &format!("{CHECKED_SOURCE}{later}"));
     let refused = calls_run(&platform, &path, &interpreter, &calls);
     assert!(matches!(&refused, Err(ExecutionError::Build(reason)) if reason.contains("P2")), "{refused:?}");
