@@ -953,7 +953,10 @@ impl<'shader> Emitter<'shader> {
         }
         let region = self.body.tree.nodes[node as usize].region;
         if region.merge == super::BLOCK_NONE {
-            self.close(Op::Unreachable, Vec::new());
+            match self.case_merge(around) {
+                Some(merge) if self.form == Form::Separate => self.jump(merge),
+                _ => self.close(Op::Unreachable, Vec::new()),
+            }
         } else if merge != self.body.labels[region.merge as usize] {
             // An outer region ends at the same block, which carries the label.
             let label = match self.body.tree.target(around, region.merge)? {
@@ -964,6 +967,13 @@ impl<'shader> Emitter<'shader> {
             self.jump(label);
         }
         Ok(())
+    }
+
+    /// The merge of `region` where it is written as a switch. naga takes a case that ends in a choice both of whose
+    /// arms leave for one that falls through, so the block after the choice, which nothing reaches, branches there.
+    fn case_merge(&self, region: u32) -> Option<u32> {
+        let node = self.body.tree.nodes.get(region as usize)?;
+        (node.breakable && node.region.kind != RegionKind::Loop).then(|| self.body.merges[region as usize])
     }
 
     /// The label an exit out of the current region to `target`'s merge, or its next iteration, branches to. Where
