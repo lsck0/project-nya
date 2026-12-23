@@ -7099,18 +7099,20 @@ ns 1 2 096b6a9c12d76735
       `.ns`, is a compile error at the call unless it passes `.redact` for `secrets`, `serde.json_write(&mut out, value,
       .{}, .redact)`, for what is shown, or `.write`, for what is read back: a save that silently lost a password would
       be as bad as a leak, so neither is the default, and a type without a secret needs nothing. What prints, logs,
-      dumps or lists a value, and `std/http`'s responses, pass `.redact` themselves. A type holds a secret where one is
-      reached through its fields, elements, payloads, options, pointers, `distinct`s and what it is written as. A map
-      whose key, or a set whose element, is or holds a secret is one secret as a whole, since its order and its keys
-      would tell of it, and so is a value that holds one and is written as another type or through `format`, unless the
-      type it is written as is or holds one itself, which then decides and so has to tag every secret it carries. Of a
-      secret's value nothing shows, no name, key, count, variant or position inside it, though its declared type may.
-      Redacted, it is `serde.REDACTED`, the string `"<redacted>"` in JSON and the bare word `<redacted>` in `.ns` text,
-      and reading the string where a secret belongs, or the word anywhere but in a value stepped over, is `redacted`, an
-      error that says the file was written without its secrets; `.write` of a secret whose own JSON is that very string
-      is `value_refused`, so the two are never confused. Input never traps, whatever its bytes. A `!` on such a failure
-      at compile time is an error at that offset of the file whose embedded bytes were read, R-143, no `source` needed,
-      and since the compiler reads such a file only through `file.embed`, R-105, it has no reader of its own for one.
+      dumps or lists a value passes `.redact` itself. What sends one makes no such choice for its caller: `std/http`'s
+      responses and its `client.post` take the same `$secrets`, `.refused` by default, so a handler that returns a type
+      with a secret does not compile until it says which it means. A type holds a secret where one is reached through
+      its fields, elements, payloads, options, pointers, `distinct`s and what it is written as. A map whose key, or a
+      set whose element, is or holds a secret is one secret as a whole, since its order and its keys would tell of it,
+      and so is a value that holds one and is written as another type or through `format`, unless the type it is written
+      as is or holds one itself, which then decides and so has to tag every secret it carries. Of a secret's value
+      nothing shows, no name, key, count, variant or position inside it, though its declared type may. Redacted, it is
+      `serde.REDACTED`, the string `"<redacted>"` in JSON and the bare word `<redacted>` in `.ns` text, and reading the
+      string where a secret belongs, or the word anywhere but in a value stepped over, is `redacted`, an error that says
+      the file was written without its secrets; `.write` of a secret whose own JSON is that very string is
+      `value_refused`, so the two are never confused. Input never traps, whatever its bytes. A `!` on such a failure at
+      compile time is an error at that offset of the file whose embedded bytes were read, R-143, no `source` needed, and
+      since the compiler reads such a file only through `file.embed`, R-105, it has no reader of its own for one.
       `serde.mend(T, bytes, memory, source, defaults: ?*T = .none)` reads JSON and `.ns` text past what is wrong, for a
       file a person edits, where one bad line must not lose the others: it returns `Result(serde.Mended(T),
       serde.Error)`, the value and its `faults`, a `Slice(*serde.Fault)`, each a `serde.Error` and the text of the value

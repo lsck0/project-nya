@@ -6389,20 +6389,22 @@ confirmed it. Requirement ids point to where the rule lives now.
   `@secret`, each gate test rehashed there: `tests/backend/debug_adapter.rs` and `tests/frontend/meta.rs` of
   `wip/p10-gate-assembly`, and `std/environment.nl`, `std/cli.nl` and `std/crypto/` of `wip/std-file`,
   `wip/std-lexer-cli` and `wip/std-test-crypto`.
-- 2026-12-23, secrets in documents, decided by the coordinator under the designer's word that `#secret` prints
-  `<redacted>` everywhere, R-177, R-208, R-408, R-409: writing a type that holds a secret is a compile error unless the
-  call passes `.redact` or `.write` for `secrets`, by position, R-063, and reading a redacted one is the error
-  `redacted`. Reverses "`serde` writes the value" of the entry before. Rejected: writing it silently (a leak), redacting
-  it silently (a save that loses a password, found at the next start), and a binary form that refuses secrets (a dump
-  for a bug report needs it). Decided by the agent under the same principles: `secrets` is a compile time parameter, so
-  the error stands at the call; a redacted value is one byte in the binary form, as a value of none would let a count
-  ask for work without bytes; sizes in a dump leave secrets out; a map with a secret in its key, or a set with one in
-  its element, is one secret, since its order and keys would tell of it, and so is a value whose written form loses the
-  tag; `.write` refuses a secret that is the string `<redacted>`, which would read as one left out; `std/http`'s
-  responses redact, as a response is shown; an error inside a secret tells the secret's place alone; the header's bit is
-  set only for a type that holds a secret, so any other value keeps one encoding; and `#secret` may stand on a variant
-  with a payload, so a variant is a place for tags as a field is, R-073, R-225, as `std/cli` and `std/validate` on their
-  branches use it already, and its tags reach the debug info. The refusal comes with the text writer, at P5.
+- 2026-12-23, secrets in documents, decided by the agent, under the principles of R-208, a secret reading `<redacted>`
+  wherever a value is shown, and of R-177, a file always holding every value, R-177, R-208, R-408, R-409: writing a type
+  that holds a secret is a compile error unless the call passes `.redact` or `.write` for `secrets`, by position, R-063,
+  and reading a redacted one is the error `redacted`. Reverses "`serde` writes the value" of the entry before. Rejected:
+  writing it silently (a leak), redacting it silently (a save that loses a password, found at the next start), and a
+  binary form that refuses secrets (a dump for a bug report needs it). Under the same principles: `secrets` is a compile
+  time parameter, so the error stands at the call; a redacted value is one byte in the binary form, as a value of none
+  would let a count ask for work without bytes; sizes in a dump leave secrets out; a map with a secret in its key, or a
+  set with one in its element, is one secret, since its order and keys would tell of it, and so is a value whose written
+  form loses the tag; `.write` refuses a secret that is the string `<redacted>`, which would read as one left out;
+  `std/http`'s responses and `client.post` take the same choice, `.refused` by default, since a token a client asked for
+  has to arrive and a password sent by mistake must not, and only the handler knows which it is; an error inside a
+  secret tells the secret's place alone; the header's bit is set only for a type that holds a secret, so any other value
+  keeps one encoding; and `#secret` may stand on a variant with a payload, so a variant is a place for tags as a field
+  is, R-073, R-225, as `std/cli` and `std/validate` on their branches use it already, and its tags reach the debug info.
+  The refusal comes with the text writer, at P5.
 - 2026-12-23, what `std/serde` adds, decided by the agent under the principles of R-177, each off unless asked for:
   `serde.mend` (a person's settings file with one bad line would otherwise start the program with none), `serde.Raw` (a
   program that passes JSON on need not know its shape) and `absent = .fill` (another program's JSON leaves out what is
@@ -6414,20 +6416,19 @@ confirmed it. Requirement ids point to where the rule lives now.
   variant it holds. Gap of the code, not of the text: R-409's and R-411's 128 levels stand, while `std/serde` on
   `wip/std-serde` ends a chain of `.nc` names earlier, near 64 to 127 links by its form, reckoned from an estimated
   stack frame; once its frames can be measured, one number that holds for every form is the bound.
-- 2026-12-23, the rest of `std/serde`'s public parts, asked for by the coordinator, written as built, under the
-  principles of R-177 and "extreme inspectability": R-430 for looking at documents and values, `check`, `findings`,
-  `differences` and `json_schema_write`; R-431 for the plain form, `plain_write` and `plain_read`; and in R-177
-  `pretty`, `unknown_fields = .skip` and `skipped`, the lenient reads off unless asked for. Decided by the coordinator:
-  an `@opaque` type is read and written only through its own `Serializable` or its own `parse` and `format`, and does
-  not compile without them, R-177; the plain form, which goes through neither, takes none but a set of `flags`, whose
-  names or bits the library checks itself. Decided by the agent under R-130: `wire`, which the code has as
-  `std/net/wire`, is `std/wire`, since it reaches no network, and a pure module that writes a document would otherwise
-  need the network's grant. Decided by the agent under R-409's "Hostile input costs no more than its size": `ns_dump`
-  stops past 256 bytes of text for each byte of the file and 65,536 more, since a small file can name a long field once
-  and hold very many values of it; `ns_parse` still reads such a file as its type. Rejected: an exemption for it in
-  R-130 (a list of exceptions to read before a grant can be trusted), one form for messages and files (a schema per
-  message costs more than most messages, and a file without one cannot be read after its type changes), and a redacted
-  plain form (a message is only ever read back).
+- 2026-12-23, the rest of `std/serde`'s public parts, decided by the agent, written as built, under the principles of
+  R-177 and "extreme inspectability": R-430 for looking at documents and values, `check`, `findings`, `differences` and
+  `json_schema_write`; R-431 for the plain form, `plain_write` and `plain_read`; and in R-177 `pretty`, `unknown_fields
+  = .skip` and `skipped`, the lenient reads off unless asked for. Under the principles of R-133, its module alone making
+  a value: an `@opaque` type is read and written only through its own `Serializable` or its own `parse` and `format`,
+  and does not compile without them, R-177; the plain form, which goes through neither, takes none but a set of `flags`,
+  whose names or bits the library checks itself. Under R-130: `wire`, which the code has as `std/net/wire`, is
+  `std/wire`, since it reaches no network, and a pure module that writes a document would otherwise need the network's
+  grant. Under R-409's "Hostile input costs no more than its size": `ns_dump` stops past 256 bytes of text for each byte
+  of the file and 65,536 more, since a small file can name a long field once and hold very many values of it; `ns_parse`
+  still reads such a file as its type. Rejected: an exemption for it in R-130 (a list of exceptions to read before a
+  grant can be trusted), one form for messages and files (a schema per message costs more than most messages, and a file
+  without one cannot be read after its type changes), and a redacted plain form (a message is only ever read back).
 - 2026-12-23, a `Keyed` in a document, decided by the agent under the principles of R-177 and R-408, found by the review
   of the engine's port: `std/keyed`'s table is written by the names of its keys, as a struct is, in all but the plain
   form, whose two ends run one build. By position, a value added to the enum in the middle would hand every later value
