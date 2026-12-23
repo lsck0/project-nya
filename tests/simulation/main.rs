@@ -834,8 +834,9 @@ fn fold_schedules() {
     });
 }
 
-/// Each name and type of every declaration under a schedule, one line each, or the crash.
-fn names_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
+/// Each name and type of every declaration under a schedule, one line each, and the paths of the files that failed to
+/// read, or the crash.
+fn names_outcome(platform: &Platform, schedule: Seed) -> Result<(Vec<String>, Vec<String>), String> {
     let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
@@ -858,7 +859,15 @@ fn names_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Str
             }),
         );
         assert!(asked.iter().all(Result::is_ok), "no job crashes");
-        names_dump(&loaded).into_iter().map(|(_, line)| line).collect()
+        let unread = loaded
+            .files
+            .iter()
+            .filter(|loaded_file| {
+                loaded.diagnostics(loaded_file.file).iter().any(|diagnostic| diagnostic.code == Code::ReadFailed)
+            })
+            .map(|loaded_file| loaded.database.path(loaded_file.file).display().to_string())
+            .collect();
+        (names_dump(&loaded).into_iter().map(|(_, line)| line).collect(), unread)
     }));
     session.end();
     outcome.map_err(|_| format!("the queries crashed under schedule {schedule:?}"))
@@ -871,16 +880,23 @@ fn query_schedules() {
     let reference_platform = std_write(Platform::simulated(Seed(0), Faults::NONE));
     reference_platform.files.write(Path::new(ROOT_PATH), CHECK_SOURCE.as_bytes()).expect("the file system writes");
     let reference = names_outcome(&reference_platform, Seed(0)).expect("the fault-free queries run");
-    assert!(reference.iter().any(|line| line.ends_with(" uses main.LIMIT")), "the constant's use: {reference:?}");
+    assert!(reference.0.iter().any(|line| line.ends_with(" uses main.LIMIT")), "the constant's use: {reference:?}");
     let test = SeededTest::new("simulation", "query_schedules", 100);
+    let mut failed = 0;
     seeded_run(&test, |seed| {
         if names_outcome(&reference_platform, seed)? != reference {
             return Err(format!("the names differ under schedule {seed:?}"));
         }
         let faulted = std_write(Platform::simulated(seed, Faults::STANDARD));
         faulted.files.write(Path::new(ROOT_PATH), CHECK_SOURCE.as_bytes()).expect("the file system writes");
-        names_outcome(&faulted, seed).map(drop)
+        let (lines, unread) = names_outcome(&faulted, seed)?;
+        failed += unread.len();
+        match lines.iter().find(|line| unread.iter().any(|path| line.starts_with(&format!("{path} ")))) {
+            Some(line) => Err(format!("a file that failed to read answers under {seed:?}: {line}")),
+            None => Ok(()),
+        }
     });
+    failed_reads_assert(&test, failed);
 }
 
 /// The rate of the write faults `nya fix` meets, in writes and renames per thousand: a run over three files makes
