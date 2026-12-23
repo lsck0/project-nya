@@ -27,9 +27,14 @@ use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, Type, TypeKey,
+    self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, SignatureKind, Type,
+    TypeKey,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::expand::{
+    self, Expanded, Expansion, Fault, Template, TemplateCopy, TemplateCycle, TemplateCycles, TemplateNeeds,
+    TemplateTable,
+};
 use crate::interpret::{self, Bytecode, Evaluation, Functions, Limits};
 use crate::lang::{self, Scalar};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
@@ -146,6 +151,32 @@ pub struct Declaration {
     pub ordinal: u32,
 }
 
+/// A template copy's id, the index of its interned key, as `DeclarationId` is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TemplateCopyIndex(u32);
+
+impl salsa::plumbing::AsId for TemplateCopyIndex {
+    fn as_id(&self) -> salsa::Id {
+        salsa::Id::from_index(self.0)
+    }
+}
+
+impl salsa::plumbing::FromId for TemplateCopyIndex {
+    fn from_id(id: salsa::Id) -> Self {
+        assert_eq!(id.generation(), 0, "an interner of `revisions = usize::MAX` reused a template copy's slot");
+        Self(id.index())
+    }
+}
+
+/// A template for operands of one shape, 2 bits per parameter, R-271: the uses of an equal key share one copy.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = TemplateCopyIndex, debug)]
+pub struct TemplateCopyId {
+    #[returns(copy)]
+    pub template: Declaration,
+    #[returns(copy)]
+    pub shape: u32,
+}
+
 /// The declaration's index in its interner: a key within one run, never an order, since ids differ between runs.
 pub fn declaration_index(declaration: Declaration) -> u32 {
     salsa::plumbing::AsId::as_id(&declaration).index()
@@ -171,6 +202,7 @@ pub fn declaration_file_id(declaration: Declaration) -> FileId {
 const _: () = assert!(size_of::<SourceText>() == 24);
 const _: () = assert!(size_of::<SourceFile>() == 8);
 const _: () = assert!(size_of::<Declaration>() == 4);
+const _: () = assert!(size_of::<TemplateCopyId>() == 4);
 
 /// The names every declaration's key holds, interned once per database, COMPILER_SPEC, Interned ids and arenas; set
 /// once by `Database::new` and never written again, so no query reading it ever re-executes for it.
@@ -416,6 +448,11 @@ pub(crate) fn language_items(db: &dyn salsa::Database) -> Arc<LanguageItems> {
 #[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
 pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
     let _span = harness::probe!("declaration_signature");
+    if is_template(db, declaration) {
+        // A template has no code of its own: a use's copy is what the checker types, R-268.
+        let diagnostics = expand::template_diagnostics(db, declaration);
+        return Arc::new(Signature { kind: SignatureKind::Skipped, item: None, diagnostics });
+    }
     Arc::new(check::signature_build(db, declaration))
 }
 
@@ -445,6 +482,101 @@ fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declara
 pub(crate) fn variant_order(db: &dyn salsa::Database, declaration: Declaration) -> Arc<[u32]> {
     let _span = harness::probe!("variant_order");
     check::variant_order_build(db, declaration)
+}
+
+/// The declaration as a template, R-268, `None` for any but a free operator's function.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn template(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<Template>> {
+    let _span = harness::probe!("template");
+    expand::template_read(db, declaration).map(Arc::new)
+}
+
+/// Whether the declaration is a template, or was to be one.
+pub(crate) fn is_template(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    template(db, declaration).is_some_and(|template| !matches!(template.fault, Some(Fault::Later(_))))
+}
+
+/// The templates a template's own quote expands through and what is wrong with its forms.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn template_needs(db: &dyn salsa::Database, declaration: Declaration) -> Arc<TemplateNeeds> {
+    let _span = harness::probe!("template_needs");
+    Arc::new(expand::template_needs_build(db, declaration))
+}
+
+/// The templates of the program that need themselves, R-198, or one that does.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn template_cycles(db: &dyn salsa::Database) -> Arc<TemplateCycles> {
+    let _span = harness::probe!("template_cycles");
+    Arc::new(expand::template_cycles_build(db))
+}
+
+/// Whether a template needs itself, apart from every other, so that an edit of one spares the uses of the rest.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn template_cycle(db: &dyn salsa::Database, declaration: Declaration) -> Arc<TemplateCycle> {
+    let _span = harness::probe!("template_cycle");
+    Arc::new(template_cycles(db).of(declaration))
+}
+
+/// The names the patterns of a file's declarations declare, sorted.
+#[salsa::tracked(returns(ref))]
+pub(crate) fn destructured_names(db: &dyn salsa::Database, file: SourceFile) -> Vec<Vec<u8>> {
+    let _span = harness::probe!("destructured_names");
+    expand::destructured_names_build(db, file)
+}
+
+/// The free operators of `std/core`, which every file sees.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn prelude_templates(db: &dyn salsa::Database) -> Arc<TemplateTable> {
+    let _span = harness::probe!("prelude_templates");
+    Arc::new(expand::prelude_templates_build(db))
+}
+
+/// The free operators a file sees, R-192.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn template_table(db: &dyn salsa::Database, file: SourceFile) -> Arc<TemplateTable> {
+    let _span = harness::probe!("template_table");
+    expand::template_table_build(db, file)
+}
+
+pub(crate) fn template_copy_id(db: &dyn salsa::Database, template: Declaration, shape: u32) -> TemplateCopyId {
+    TemplateCopyId::new(db, template, shape)
+}
+
+thread_local! {
+    /// The template copies this thread made, so `expansion` tells the copies it made from the ones it shared.
+    static COPIES_MADE: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The template's copy for one operand shape, made at its first use and shared by the others.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn template_copy(db: &dyn salsa::Database, copy: TemplateCopyId) -> Arc<TemplateCopy> {
+    let _span = harness::probe!("template_copy");
+    COPIES_MADE.with(|made| made.set(made.get() + 1));
+    let Some(template) = template(db, copy.template(db)) else {
+        panic!("a template copy is interned for a declaration that is a template");
+    };
+    let declaration = copy.template(db);
+    let needs = template.holds_uses.then(|| template_needs(db, declaration));
+    let patterns = needs.as_ref().map_or(&[][..], |needs| &needs.patterns);
+    Arc::new(expand::template_copy_build(declaration, &template, patterns, copy.shape(db)))
+}
+
+/// The uses of templates in a declaration and their diagnostics, COMPILER_SPEC, Expansion: what an expansion keeps,
+/// the core tree being written again for each reader by `expand::expanded_build`.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn expansion(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<Expansion>> {
+    let _span = harness::probe!("expansion");
+    let built = expand::expansion_build(db, declaration)?;
+    let before = COPIES_MADE.with(Cell::get);
+    for found in &built.uses {
+        template_copy(db, found.copy);
+    }
+    let copies = COPIES_MADE.with(Cell::get) - before;
+    let uses = built.uses.len() as u64;
+    harness::counter!("expand.expansions", uses);
+    harness::counter!("expand.copies", copies);
+    harness::counter!("expand.copy_hits", uses - copies);
+    Some(Arc::new(built))
 }
 
 /// The operator declarations of one file and their index: a use reads those of `std/core` and of the scopes declaring
@@ -886,6 +1018,16 @@ impl Database {
 
     pub fn type_layout(&self, written: Type) -> Arc<TypeLayout> {
         self.asked(|database| layout::type_layout(database, written))
+    }
+
+    /// The declaration's uses of templates and what is wrong with them.
+    pub fn expansion(&self, declaration: Declaration) -> Option<Arc<Expansion>> {
+        self.asked(|database| expansion(database, declaration))
+    }
+
+    /// The declaration in core forms, written anew for the caller.
+    pub fn expanded(&self, declaration: Declaration) -> Option<Expanded> {
+        expand::expanded_build(self, declaration)
     }
 
     /// The hash of the function's lowered code.
@@ -1514,6 +1656,8 @@ pub struct DeclarationEntry {
     /// error, which skips the body with them.
     pub has_constants: bool,
     pub fault: SyntaxFault,
+    /// Whether it is a free operator's function, `(if _ {_})`, the one shape a template has, R-268.
+    pub form: bool,
 }
 
 /// A declaration of a scope's `DeclarationTable`.
@@ -1531,6 +1675,8 @@ pub struct NameEntry {
     pub public: bool,
     /// Whether a syntax error stands outside its body, so `kind` may not be the one meant.
     pub faulty: bool,
+    /// As in `DeclarationEntry`.
+    pub form: bool,
 }
 
 /// A file scope's declarations in source order with their names, kinds and visibility, sorted by name so an overload
@@ -1560,6 +1706,7 @@ impl DeclarationTable {
                 kind: entry.kind,
                 public: entry.public,
                 faulty: entry.fault == SyntaxFault::Signature,
+                form: entry.form,
             });
         }
         // The summary's order goes by name first, so only each name's own run is left to sort.
@@ -2041,6 +2188,7 @@ fn entry_push<'source>(
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
     let fault = fault_within(faults, first, last, body_tokens(tree, body));
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
+    let names_operator = tree.slot(declaration, 0).is_some_and(|name| tree.kind(name) == NodeKind::OperatorName);
     let mut push =
         |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, has_constants| {
             let name = text_push(&mut summary.text, &name_text);
@@ -2058,6 +2206,7 @@ fn entry_push<'source>(
                 public,
                 has_constants,
                 fault,
+                form: kind == DeclarationKind::Function && names_operator,
             });
             *ordinal += 1;
         };
@@ -2463,8 +2612,9 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
     let last = tree.last_token(root).0;
     let skipped: Range<u32> = removed.map_or(0..0, |node| tree.main_token(node).0..tree.last_token(node).0 + 1);
     let kept_tokens = (last + 1 - first) as usize - skipped.len();
+    let bytes = tree.tokens.range(TokenIndex(first)).start..tree.tokens.range(TokenIndex(last)).end;
     let mut copy = DeclarationSyntax {
-        source: Vec::new(),
+        source: Vec::with_capacity(bytes.len()),
         tree: SyntaxTree {
             tokens: Tokens { kinds: Vec::with_capacity(kept_tokens + 1), starts: Vec::with_capacity(kept_tokens + 1) },
             ..SyntaxTree::default()

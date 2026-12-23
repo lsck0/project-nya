@@ -1846,6 +1846,8 @@ struct Parser<'source> {
     scope_line_reported: bool,
     /// Within an operator's name, whose holes and not its spacing place its operators, `(_ ..)`, R-192.
     in_operator_name: bool,
+    /// How many `quote`s are open, which alone take a `$` label or bound, R-268, R-284.
+    quotes_open: u32,
 }
 
 impl<'source> Parser<'source> {
@@ -1883,6 +1885,7 @@ impl<'source> Parser<'source> {
             recovery_pending: false,
             scope_line_reported: false,
             in_operator_name: false,
+            quotes_open: 0,
         }
     }
 
@@ -3122,8 +3125,9 @@ impl<'source> Parser<'source> {
     }
 
     /// `limit depth N and calls N`, `limit iterations N` or `limit none`, R-067: entries joined by `and`, each a word
-    /// before its bound, or a name alone. A `limit` that neither an entry
-    /// nor a bound follows, `return count limit;`, is misplaced; `limit 8` is a clause that lacks its word.
+    /// before its bound, or a name alone; inside a `quote` also `limit $bound`, the whole clause an operand, R-275. A
+    /// `limit` that neither an entry nor a bound follows, `return count limit;`, is misplaced; `limit 8` is a clause
+    /// that lacks its word.
     fn limit_read(&mut self) -> u32 {
         if !self.operand_starts(1, BINDING) {
             self.misplaced_limit_report();
@@ -3135,6 +3139,12 @@ impl<'source> Parser<'source> {
             self.diagnosed_at = self.position;
         }
         let children_start = self.stack.len();
+        if self.kind_here() == TokenKind::Dollar {
+            self.unquoted_splice_report("a bound");
+            let bound = self.primary_operand_read(BINDING);
+            self.stack.push(bound);
+            return self.list_node_add(NodeKind::Limit, first, children_start);
+        }
         loop {
             if self.kind_here() != TokenKind::Identifier {
                 self.expected_report("`depth`, `calls`, `iterations` or `none`");
@@ -3144,6 +3154,7 @@ impl<'source> Parser<'source> {
             let entry = self.leaf_add(if bounded { NodeKind::Word } else { NodeKind::Identifier });
             self.stack.push(entry);
             if bounded {
+                self.unquoted_splice_report("a bound");
                 let bound = self.expression_read(BINDING);
                 self.stack.push(bound);
             }
@@ -3711,11 +3722,13 @@ impl<'source> Parser<'source> {
     /// `quote { ... }`.
     fn quote_read(&mut self) -> u32 {
         let first = self.token_take();
+        self.quotes_open += 1;
         let block = if self.kind_here() == TokenKind::BraceOpen {
             self.block_read(StatementsOf::Quote)
         } else {
             self.required_block_read()
         };
+        self.quotes_open -= 1;
         self.node_add(NodeKind::Quote, first, [block, 0])
     }
 
@@ -3780,9 +3793,22 @@ impl<'source> Parser<'source> {
         self.node_add(NodeKind::CompileTime, first, [name, 0])
     }
 
-    /// `:name` touching a `loop`, `block` or form's word; a reserved word there is an error and passed over.
+    /// Reports a `$` here outside a `quote`, where a label or a bound splices no operand, R-268, R-284.
+    fn unquoted_splice_report(&mut self, what: &str) {
+        if self.kind_here() == TokenKind::Dollar && self.quotes_open == 0 {
+            self.expected_report(&format!("{what}, a `$` one standing only inside a `quote`"));
+        }
+    }
+
+    /// `:name` touching a `loop`, `block` or form's word, or `:$name` inside a `quote` alone, where it places the
+    /// label an operand names, R-284; a reserved word there is an error and passed over.
     fn label_read(&mut self) -> u32 {
         let touching = self.kind_here() == TokenKind::Colon && self.touches_previous(0) && self.touches_previous(1);
+        if touching && self.kind_ahead(1) == TokenKind::Dollar && self.is_name(2) && self.touches_previous(2) {
+            self.token_take();
+            self.unquoted_splice_report("a label");
+            return self.compile_time_name_read();
+        }
         if !touching || !(self.is_name(1) || self.kind_ahead(1).is_keyword()) {
             return 0;
         }
@@ -3831,16 +3857,25 @@ impl<'source> Parser<'source> {
         loop {
             match self.kind_ahead(position) {
                 TokenKind::ParenClose if depth == 0 => break,
-                TokenKind::Identifier => has_hole |= self.text_ahead(position) == b"_",
+                TokenKind::Identifier => {
+                    has_hole |= self.text_ahead(position) == b"_";
+                    // A leading word beside a hole, `(clamp _ to _)`, which no expression writes, R-192, R-270.
+                    has_more_than_names |= position > offset + 1
+                        && self.kind_ahead(position - 1) == TokenKind::Identifier
+                        && self.text_ahead(offset + 1) != b"_";
+                }
                 TokenKind::BraceOpen | TokenKind::BracketOpen => {
                     depth += 1;
                     has_more_than_names = true;
                 }
                 TokenKind::BraceClose | TokenKind::BracketClose if depth == 0 => return false,
                 TokenKind::BraceClose | TokenKind::BracketClose => depth -= 1,
+                TokenKind::ColonEqual if self.is_let_of_name(offset, position) => has_more_than_names = true,
+                TokenKind::Colon if self.is_label_of_name(position) => has_more_than_names = true,
                 // The words are those of `std/core`'s operators and forms, R-122.
                 TokenKind::Symbol
                 | TokenKind::Dot
+                | TokenKind::Let
                 | TokenKind::If
                 | TokenKind::Else
                 | TokenKind::While
@@ -3862,13 +3897,54 @@ impl<'source> Parser<'source> {
         (has_hole && has_more_than_names) || is_one_symbol
     }
 
+    /// Whether the `:=` at `position` is the one of `let _ := _` in the name opened at `offset`, which stands behind a
+    /// form's word, `(if let _ := _ {_})`, or is the whole of `(let _ := _ else {_})`.
+    fn is_let_of_name(&self, offset: usize, position: usize) -> bool {
+        if position <= offset + 2 || self.kind_ahead(position - 2) != TokenKind::Let {
+            return false;
+        }
+        if self.text_ahead(position - 1) != b"_" || self.text_ahead(position + 1) != b"_" {
+            return false;
+        }
+        let follows_word = position > offset + 3;
+        follows_word || self.is_else_of_name(position + 2)
+    }
+
+    /// Whether ` else {_})` from `position` ends the name `(let _ := _ else {_})`.
+    fn is_else_of_name(&self, position: usize) -> bool {
+        self.kind_ahead(position) == TokenKind::Else
+            && self.kind_ahead(position + 1) == TokenKind::BraceOpen
+            && self.text_ahead(position + 2) == b"_"
+            && self.kind_ahead(position + 3) == TokenKind::BraceClose
+            && self.kind_ahead(position + 4) == TokenKind::ParenClose
+    }
+
+    /// Whether the `:` at `position` opens the label of a form's word, `(for:_ _ in _ {_})`, touching on both sides,
+    /// never a field's `:`.
+    fn is_label_of_name(&self, position: usize) -> bool {
+        matches!(self.kind_ahead(position - 1), TokenKind::For | TokenKind::While)
+            && self.touches_previous(position)
+            && self.touches_previous(position + 1)
+            && self.text_ahead(position + 1) == b"_"
+    }
+
+    /// `let _ := _ else {_}`, the one operator name that is a statement, R-275, `is_let_of_name` having found it.
+    fn let_else_name_read(&mut self) -> u32 {
+        let binding = self.let_condition_read();
+        if self.token_take_if(TokenKind::Else) {
+            self.required_block_read();
+        }
+        binding
+    }
+
     /// An operator's name, the expression or assignment its use would be with holes for operands, `(_[_] = _)`, R-192:
     /// read as one, so what no use could match is reported, and kept as one leaf.
     fn operator_name_read(&mut self) -> u32 {
         let first = self.token_take();
         let start = self.tree_position();
         let outer = std::mem::replace(&mut self.in_operator_name, true);
-        let mut pattern = self.expression_read(NORMAL);
+        let mut pattern =
+            if self.kind_here() == TokenKind::Let { self.let_else_name_read() } else { self.expression_read(NORMAL) };
         let assigns = pattern != 0 && self.tree.kind(NodeIndex(pattern)) != NodeKind::Form;
         if assigns && self.symbol_take_if(b"=") {
             pattern = self.expression_read(NORMAL);
@@ -5454,6 +5530,55 @@ mod tests {
     }
 
     #[test]
+    fn a_splice_label_or_bound_stands_only_inside_a_quote() {
+        let quoted = "quote { loop:$name limit $bound { break; } while:$name a limit $bound { b(); } };";
+        assert_eq!(statements(quoted).1, []);
+        for text in [
+            "loop:$name { a(); }",
+            "block:$name { a(); }",
+            "while:$name a { b(); }",
+            "loop limit $bound { a(); }",
+            "loop limit iterations $bound { a(); }",
+            "while a limit iterations $bound { b(); }",
+            "let a := quote { b }; loop:$name { c(); }",
+        ] {
+            let source = format!("scope main;\nconst main := fn() {{ {text} }};\n");
+            let tree = parse(source.as_bytes(), FileId(0), "main");
+            assert_eq!(tree.diagnostics.len(), 1, "{text}: {:?}", tree.diagnostics);
+            let span = tree.diagnostics[0].primary().expect("a primary label").span;
+            assert_eq!(&source[span.start as usize..span.end as usize], "$", "{text}");
+        }
+    }
+
+    #[test]
+    fn a_limit_clause_joins_its_entries_with_and() {
+        assert_eq!(
+            expression("fn() limit depth 64 and calls 1 { }"),
+            "(function (parameter_list) (limit word:depth number:64 word:calls number:1) (block))"
+        );
+        assert_eq!(
+            statement("while a and b limit iterations 8 and calls 3 { }"),
+            "(expression_statement (form word:while (chain identifier:a infix:and identifier:b) \
+             (limit word:iterations number:8 word:calls number:3) (block)))"
+        );
+        assert_eq!(statements("loop limit depth 8 and { a(); }").1, [Code::UnexpectedToken]);
+        assert_eq!(statements("while a limit iterations 8 and { b(); }").1, [Code::UnexpectedToken]);
+    }
+
+    #[test]
+    fn a_let_or_a_label_in_an_operator_name_has_one_shape() {
+        for name in ["(let _ := _ else {_})", "(if let _ := _ and _ {_} else _)", "(for:_ _ in _ {_})"] {
+            assert_eq!(expression(name), "operator_name:(", "{name}");
+        }
+        for text in ["(let _ := found)", "(_ := found)", "(let _ := _)", "(for: _ in _ {_})", "(limit: _)"] {
+            let source = format!("scope main;\nconst x := {text};\n");
+            let tree = parse(source.as_bytes(), FileId(0), "main");
+            assert!(!tree.kinds.contains(&NodeKind::OperatorName), "{text}");
+            assert!(tree.has_errors(), "{text}");
+        }
+    }
+
+    #[test]
     fn operator_names_members_and_conversions() {
         assert_eq!(statement("pub const (_ + _) := f;"), "(declaration operator_name:( identifier:f)");
         assert_eq!(
@@ -5461,6 +5586,8 @@ mod tests {
             "(declaration (member_operator identifier:Price operator_name:() identifier:f)"
         );
         assert_eq!(statement("const (if _ {_} else _) := f;"), "(declaration operator_name:( identifier:f)");
+        assert_eq!(statement("const (clamp _ to _) := f;"), "(declaration operator_name:( identifier:f)");
+        assert_eq!(expression("(retry x)"), "(paren (form word:retry identifier:x))");
         assert_eq!(expression("T.(x)"), "(convert identifier:T identifier:x)");
         assert_eq!(expression("(..)"), "operator_name:(");
         assert_eq!(

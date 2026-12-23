@@ -20,9 +20,11 @@ use frontend::loader::Layout;
 use frontend::query::{definition, references, symbol_find};
 use frontend::syntax::{SyntaxTree, TokenKind, lex, number_fault, parse};
 use fuzz::checkout::{std_reached, std_write};
+use fuzz::evaluate::{LONG_RUN, Stop, USER_FORMS};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::grammar::{Agreement, parse_compare};
 use fuzz::model::first_light_case;
+use fuzz::targets::ExpandCounts;
 use harness::sim::{
     Faults, FileSystem, Platform, ProcessCommand, Random, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
     seeded_run,
@@ -1635,5 +1637,436 @@ fn language_server_edits_equal_a_fresh_open() {
         }
         fuzz::targets::language_server_edits(&texts, seed);
         Ok(())
+    });
+}
+
+/// A generator of bodies `fuzz::evaluate` runs: every control form, patterns with constants, `mut` ones, jumps out
+/// of loops and labelled blocks by name and without, and calls whose log is the order of evaluation.
+struct Forms<'random> {
+    random: &'random mut Random,
+    out: String,
+    /// The open loops and labelled blocks, `true` for a loop, by their number.
+    open: Vec<(u32, bool)>,
+    /// The integers in reach.
+    integers: Vec<String>,
+    count: u32,
+}
+
+/// The number of a loop without a name in `Forms::open`.
+const UNNAMED: u32 = 0;
+
+impl Forms<'_> {
+    fn number(&mut self) -> u32 {
+        self.count += 1;
+        self.count
+    }
+
+    fn integer(&mut self) -> String {
+        match self.random.below(4) {
+            0 => format!("n{}()", self.number()),
+            1 => self.random.below(5).to_string(),
+            2 => "LEVEL".to_owned(),
+            _ => self.integers[self.random.below(self.integers.len() as u64) as usize].clone(),
+        }
+    }
+
+    /// Conditions joined by one boolean operator, some negated, parentheses around the nested ones.
+    fn condition(&mut self, depth: u32) -> String {
+        let operator = [" and ", " or "][self.random.below(2) as usize];
+        let parts: Vec<String> = (0..=self.random.below(3))
+            .map(|_| {
+                let not = if self.random.below(4) == 0 { "not " } else { "" };
+                let part = match self.random.below(4) {
+                    0 if depth > 0 => format!("({})", self.condition(depth - 1)),
+                    1 => format!("{} < {}", self.integer(), self.integer()),
+                    2 => format!("{} == {}", self.integer(), self.integer()),
+                    _ => format!("b{}({})", self.number(), self.integer()),
+                };
+                format!("{not}{part}")
+            })
+            .collect();
+        parts.join(operator)
+    }
+
+    /// A pattern that may fail with the value it matches, and the names it binds.
+    fn matched(&mut self) -> (String, String, Vec<String>) {
+        let number = self.number();
+        let name = format!("v{number}");
+        let argument = self.integer();
+        match self.random.below(5) {
+            0 => (".some(LEVEL)".to_owned(), format!("o{number}({argument})"), Vec::new()),
+            1 => (".none".to_owned(), format!("o{number}({argument})"), Vec::new()),
+            2 => {
+                let pattern = format!(".{{ level, port = .some({name}) }}");
+                (pattern, format!("s{number}({argument})"), vec!["level".to_owned(), name])
+            }
+            3 => (format!("({name}, LEVEL)"), format!("t{number}({argument})"), vec![name]),
+            _ => (format!(".some({name})"), format!("o{number}({argument})"), vec![name]),
+        }
+    }
+
+    /// A block of statements with these integers more in reach, `value` its last expression.
+    fn block(&mut self, depth: u32, names: &[String], value: Option<&str>) {
+        let reach = self.integers.len();
+        self.integers.extend_from_slice(names);
+        self.out.push_str("{ ");
+        for _ in 0..=self.random.below(2) {
+            self.statement(depth);
+        }
+        self.out.push_str(value.unwrap_or_default());
+        self.out.push_str(" } ");
+        self.integers.truncate(reach);
+    }
+
+    /// `if`'s and `while`'s condition with the names its `let`s bind: a condition alone, or up to four entries, plain
+    /// ones and `let`s in any order, each reading the names of those before it; the first one plain where `is_plain`.
+    fn opened(&mut self, is_plain: bool) -> Vec<String> {
+        let entries: Vec<bool> = (0..=self.random.below(4)).map(|_| self.random.below(2) == 0).collect();
+        if !entries.contains(&true) || (is_plain && entries[0]) {
+            let condition = self.condition(2);
+            self.out.push_str(&format!("{condition} "));
+            return Vec::new();
+        }
+        let reach = self.integers.len();
+        let entries: Vec<String> = entries
+            .into_iter()
+            .map(|binds| {
+                if binds {
+                    let (pattern, value, names) = self.matched();
+                    self.integers.extend(names);
+                    return format!("let {pattern} := {value}");
+                }
+                match self.random.below(3) {
+                    0 => format!("not ({})", self.condition(1)),
+                    1 => format!("({})", self.condition(1)),
+                    _ => format!("{} < {}", self.integer(), self.integer()),
+                }
+            })
+            .collect();
+        self.out.push_str(&format!("{} ", entries.join(" and ")));
+        self.integers.split_off(reach)
+    }
+
+    fn statement(&mut self, depth: u32) {
+        self.statement_write(depth);
+        // A name on the line of a form's `}` would go on with it, R-270.
+        self.out.push('\n');
+    }
+
+    fn statement_write(&mut self, depth: u32) {
+        let choice = if depth == 0 { 6 + self.random.below(7) } else { self.random.below(28) };
+        let number = self.number();
+        match choice {
+            0 | 1 => {
+                self.out.push_str("if ");
+                let names = self.opened(false);
+                self.block(depth - 1, &names, None);
+                if self.random.below(2) == 0 {
+                    self.out.push_str("else if ");
+                    let names = self.opened(false);
+                    self.block(depth - 1, &names, None);
+                }
+                if self.random.below(2) == 0 {
+                    self.out.push_str("else ");
+                    self.block(depth - 1, &[], None);
+                }
+            }
+            2 => {
+                // `std/core` declares no labelled `while let`.
+                let is_labelled = self.random.below(2) == 0;
+                let label = if is_labelled { format!(":x{number}") } else { String::new() };
+                self.out.push_str(&format!("while{label} "));
+                let names = self.opened(is_labelled);
+                self.out.push_str("limit iterations 6 ");
+                self.open.push((if is_labelled { number } else { UNNAMED }, true));
+                self.block(depth - 1, &names, None);
+                self.open.pop();
+            }
+            3 => {
+                let end = self.integer();
+                self.out.push_str(&format!("for x{number} in 0..{end} "));
+                self.open.push((number, true));
+                self.block(depth - 1, &[format!("x{number}")], None);
+                self.open.pop();
+            }
+            4 => {
+                self.out.push_str(&format!("let y{number} := block:x{number} "));
+                self.open.push((number, false));
+                let value = self.integer();
+                self.block(depth - 1, &[], Some(&value));
+                self.open.pop();
+                self.out.push_str("; ");
+                self.integers.push(format!("y{number}"));
+            }
+            5 => {
+                let condition = self.condition(1);
+                self.out.push_str(&format!("let y{number} := if {condition} "));
+                let value = self.integer();
+                self.block(depth - 1, &[], Some(&value));
+                self.out.push_str("else ");
+                let value = self.integer();
+                self.block(depth - 1, &[], Some(&value));
+                self.out.push_str("; ");
+                self.integers.push(format!("y{number}"));
+            }
+            6 => {
+                self.out.push_str(&format!("let mut (y{number}, z{number}) := t{number}() else {{ return; }}; "));
+                let value = self.integer();
+                self.out.push_str(&format!("y{number} = {value}; z{number} = y{number} + 1; "));
+                self.integers.extend([format!("y{number}"), format!("z{number}")]);
+            }
+            7 => {
+                let (pattern, value, names) = self.matched();
+                let leaves = if self.open.iter().any(|&(_, is_loop)| is_loop) { "continue" } else { "return" };
+                if self.random.below(6) == 0 {
+                    // One that may go on, which the core marks.
+                    self.out.push_str(&format!("let {pattern} := {value} else "));
+                    self.block(depth.saturating_sub(1), &[], None);
+                    self.out.push_str("; ");
+                    self.integers.extend(names);
+                    return;
+                }
+                self.out.push_str(&format!("let {pattern} := {value} else {{ {leaves}; }}; "));
+                self.integers.extend(names);
+            }
+            8 | 9 if !self.open.is_empty() => {
+                let (target, is_loop) = self.open[self.random.below(self.open.len() as u64) as usize];
+                let condition = self.condition(0);
+                let jump = match (is_loop, self.random.below(3)) {
+                    (false, _) => format!("break x{target} {}", self.integer()),
+                    (true, 0) if target == UNNAMED => "continue".to_owned(),
+                    (true, _) if target == UNNAMED => "break".to_owned(),
+                    (true, 0) => format!("break x{target}"),
+                    (true, 1) => format!("continue x{target}"),
+                    (true, _) => "break".to_owned(),
+                };
+                self.out.push_str(&format!("if {condition} {{ {jump}; }} "));
+            }
+            10 => {
+                let condition = self.condition(2);
+                self.out.push_str(&format!("use({condition}); "));
+            }
+            11 => {
+                let [first, second] = [self.integer(), self.integer()];
+                // A bare name behind the form's word and before another name is a word of the form.
+                self.out.push_str(&format!("total = (weigh ({first}) against {second}); "));
+            }
+            12 if depth > 0 => {
+                let condition = self.condition(1);
+                self.out.push_str(&format!("unless {condition} "));
+                self.block(depth - 1, &[], None);
+            }
+            13 if depth > 0 => {
+                let condition = self.condition(1);
+                self.out.push_str(&format!("until {condition} "));
+                self.open.push((UNNAMED, true));
+                self.block(depth - 1, &[], None);
+                self.open.pop();
+            }
+            15 if depth > 0 => {
+                let value = self.integer();
+                self.out.push_str(&format!("drop ({value}) "));
+                self.block(depth - 1, &[], None);
+            }
+            16 => {
+                let (value, condition) = (self.integer(), self.condition(1));
+                self.out.push_str(&format!("total = (late ({value}) past ({condition})); "));
+            }
+            17 if depth > 0 => {
+                let (pattern, value, names) = self.matched();
+                let reach = self.integers.len();
+                self.integers.extend_from_slice(&names);
+                let guard = format!("{} < {} and not ({})", self.integer(), self.integer(), self.condition(1));
+                self.integers.truncate(reach);
+                self.out.push_str(&format!("when let {pattern} := {value} and {guard} "));
+                self.block(depth - 1, &names, None);
+            }
+            18 if depth > 0 => {
+                let condition = self.condition(1);
+                let (pattern, value, names) = self.matched();
+                self.out.push_str(&format!("when ({condition}) and let {pattern} := {value} "));
+                self.block(depth - 1, &names, None);
+            }
+            19 if depth > 0 => {
+                let condition = self.condition(1);
+                self.out.push_str(&format!("either ({condition}) "));
+                self.block(depth - 1, &[], None);
+                self.out.push_str("or_else ");
+                if self.random.below(2) == 0 {
+                    self.out.push_str("if ");
+                    let names = self.opened(false);
+                    self.block(depth - 1, &names, None);
+                } else {
+                    self.block(depth - 1, &[], None);
+                }
+            }
+            20 | 21 => {
+                let (pattern, value, _) = self.matched();
+                let form = if choice == 20 { "take" } else { "hand" };
+                self.out.push_str(&format!("{form} {pattern} from {value}; "));
+            }
+            22 => {
+                let value = self.integer();
+                self.out.push_str(&format!("pair (total) beside (block:x{number} {{ total = {value}; {value} }}); "));
+            }
+            23 => {
+                let value = self.integer();
+                self.out.push_str(&format!("tie (y{number}) to ({value}); "));
+                self.integers.push(format!("y{number}"));
+            }
+            24 => {
+                self.out.push_str(&format!("tie (y{number}, z{number}) to t{number}(); "));
+                self.integers.extend([format!("y{number}"), format!("z{number}")]);
+            }
+            // Blocks used as values whose last value a `;` discards.
+            25 => {
+                let [first, second] = [self.condition(1), self.condition(1)];
+                self.out.push_str(&format!("use(if {first} {{ {second}; }} else {{ {first}; }}); "));
+            }
+            26 if depth > 0 => {
+                let condition = self.condition(2);
+                self.out.push_str(&format!("use(block:x{number} "));
+                self.block(depth - 1, &[], Some(&format!("{condition};")));
+                self.out.push_str("); ");
+            }
+            27 if depth > 0 => {
+                let value = self.integer();
+                self.out.push_str("use((quiet ");
+                self.block(depth - 1, &[], Some(&value));
+                self.out.push_str(")); ");
+            }
+            14 if depth > 0 => {
+                self.out.push_str("twice ");
+                self.block(depth - 1, &[], None);
+            }
+            _ => {
+                let value = self.integer();
+                self.out.push_str(&format!("total = {value}; "));
+            }
+        }
+    }
+}
+
+/// Each form of a program's own, R-268, beside what it is there to catch, runs in its core as it was written: a shape
+/// the evaluator does not run fails, as one it runs otherwise does.
+#[test]
+fn expand_runs_every_form_of_a_program() {
+    let cases = [
+        ("unless", "unless b(1) or b(2) { use(1); }"),
+        ("until", "until b(1) { use(1); if b(2) { break; } }"),
+        ("twice", "twice { use(n()); }"),
+        ("weigh", "use(weigh (n(1)) against (n(2)));"),
+        ("drop", "drop n(1) { use(2); }"),
+        ("late", "use(late n(1) past b(2));"),
+        ("late", "for x in 0..3 { late n(x) past not b(2) and b(3); }"),
+        ("last", "use(last (n(1)));"),
+        ("when", "when let .some(x) := o() and x > 1 and b(2) { use(x); }"),
+        ("when", "when let .some(x) := o() and not b(x) and let .some(y) := o(x) and y < 4 { use(y); }"),
+        ("when", "when b(1) and let .some(x) := o() and x > 1 { use(x); }"),
+        ("either", "either b(1) { use(1); } or_else { use(2); }"),
+        ("either", "either b(1) { use(1); } or_else if b(2) { use(2); } else { use(3); }"),
+        ("either", "either b(1) { use(1); } or_else if let .some(x) := o() and x > 1 { use(x); }"),
+        ("take", "take .some(x) from o();"),
+        ("take", "take .none from o();"),
+        ("hand", "hand .some(x) from o();"),
+        ("hand", "hand (x, y) from t();"),
+        ("hand", "hand .none from o();"),
+        ("pair", "let mut x := 1; pair (x) beside (block:b { x = 2; 3 });"),
+        ("quiet", "use((quiet { 3 }));"),
+        ("quiet", "use(block:b { quiet { b(1) } });"),
+        ("tie", "tie (x) to n(); use(x);"),
+        ("tie", "tie (x, y) to t(); use(x, y);"),
+        // A `break` in a bound leaves the loop around the one it bounds.
+        (
+            "while",
+            "while:x b(1) limit iterations 5 { while b(2) limit iterations (if b(3) { break; } else { 2 }) { use(1); } }",
+        ),
+        (
+            "for",
+            "for y in 0..4 { loop limit iterations (if b(3) { continue; } else { 2 }) { use(y); break; } if b(1) {} }",
+        ),
+    ];
+    let failed = |(form, body): (&str, &str)| {
+        let source = format!("scope main;\n\n{USER_FORMS}const main := fn() {{ {body} }};\n");
+        match fuzz::targets::expand_compare(source.as_bytes()) {
+            Ok(ExpandCounts { unread: None, forms, .. }) if forms.contains(form) => None,
+            Ok(counts) => Some(format!("{body} does not run: {counts:?}")),
+            Err(broken) => Some(format!("{body}: {broken}")),
+        }
+    };
+    let failures: Vec<String> = cases.into_iter().filter_map(failed).collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A path through the end of a `let`'s `else`, R-212, is the program's error, which the core tree marks for the
+/// checker, whatever the pattern binds and whoever wrote the `let`.
+#[test]
+fn expand_marks_an_else_that_goes_on() {
+    let run = |body: &str| {
+        let source = format!("scope main;\n\n{USER_FORMS}const main := fn() {{ {body} }};\n");
+        fuzz::targets::expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"))
+    };
+    for body in [
+        "let .some(v) := o() else { 0 }; use(v);",
+        "let .none := o() else { log(); }; use(1);",
+        "let .some(v) := o() else { if b() { return; } }; use(v);",
+        "unless false { let .some(v) := o() else { b(2) and b(3); }; use(v); }",
+    ] {
+        let counts = run(body);
+        assert!(counts.else_ends > 0 && counts.unread.is_none(), "{body}: {counts:?}");
+    }
+    assert_eq!(run("let .some(v) := o() else { if b() { return; } else { return; } }; use(v);").else_ends, 0);
+}
+
+/// Every place a diagnostic of an expansion names, its edits among them, is in the user's text, `spans_hold`, R-272,
+/// whichever pass found it.
+#[test]
+fn expand_diagnostics_lie_in_the_file_they_name() {
+    let forms = "const (w _ {_}) := fn($c: meta.Code, $b: meta.Code) -> meta.Code {
+    return quote { if $c and let .some(x) := o() { $b } };
+};
+";
+    for body in ["w a and b or c { a(); }", "w (a) { a(); } break;", "if let .some(x) := o() or b { a(); }"] {
+        let source = format!("scope main;\n\n{USER_FORMS}{forms}const main := fn() {{ {body} }};\n");
+        fuzz::targets::expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{body}: {broken}"));
+    }
+}
+
+/// A chain nests one core level per operand, which the parser's own bound of 256 does not read back.
+#[test]
+fn expand_compare_holds_a_core_deeper_than_the_parser_reads() {
+    let chain = vec!["b(1)"; 300].join(" and ");
+    let source = format!("scope main;\n\nconst main := fn() -> b8 {{ {chain} }};\n");
+    let counts = fuzz::targets::expand_compare(source.as_bytes()).unwrap_or_else(|broken| panic!("{broken}"));
+    assert_eq!(counts.uses, 299);
+}
+
+/// Any nesting of the control forms expands to core forms alone, R-275, whose tree, origins and jumps hold, whose text
+/// parses to that tree and which run as they were written, `fuzz::targets::expand_compare`.
+#[test]
+fn expand_generated_forms_to_their_core() {
+    let test = SeededTest::new("properties", "expand_generated_forms_to_their_core", 500);
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        // `first` is also the name of a temporary of `weigh`, which never captures it.
+        let integers = vec!["total".to_owned(), "first".to_owned()];
+        let mut forms = Forms { random: &mut random, out: String::new(), open: Vec::new(), integers, count: 0 };
+        for _ in 0..4 {
+            forms.statement(4);
+        }
+        let body = forms.out;
+        let source = format!(
+            "scope main;\n\nconst LEVEL: u32 = 3;\n\n{USER_FORMS}const main := fn() {{ let mut total := 0; let first := 2; {body}}};\n"
+        );
+        let counts =
+            fuzz::targets::expand_compare(source.as_bytes()).map_err(|broken| format!("{source}: {broken}"))?;
+        let has_forms = ["if ", "while", "for ", "else ", " and ", " or "].iter().any(|word| body.contains(word));
+        match counts {
+            ExpandCounts { uses: 0, .. } if has_forms => Err(format!("no form of {source} expanded")),
+            ExpandCounts { unread: Some(stop), .. } if !matches!(stop, Stop::Unsupported(LONG_RUN)) => {
+                Err(format!("the evaluator does not run {source}: {stop:?}"))
+            }
+            _ => Ok(()),
+        }
     });
 }

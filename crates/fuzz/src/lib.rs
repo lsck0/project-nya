@@ -4,6 +4,7 @@
 
 pub mod checkout;
 pub mod differential;
+pub mod evaluate;
 #[cfg(feature = "backend")]
 pub mod executors;
 pub mod fuzz;

@@ -53,6 +53,17 @@ probes = ["file_precedence", "precedence_table", "expression_fold"]
 log = ["fold.table"]
 counters = ["fold.groups", "fold.chains", "fold.nodes"]
 dump = "fold"
+[stage.expand]
+sources = ["crates/frontend/src/expand.rs"]
+bench = "compile_frontend::expand"
+gate = "compile_frontend::expand"
+instructions = 25853378
+fuzz = "expand"
+tests = { unit = "crates/frontend/src/expand.rs", property = "tests/properties.rs::expand_generated_forms_to_their_core", simulation = "tests/simulation/main.rs::expand_schedules" }
+probes = ["template", "template_needs", "template_cycles", "template_cycle", "prelude_templates", "destructured_names", "template_table", "template_copy", "expansion", "expand.write"]
+log = ["expand.templates", "expand.declaration"]
+counters = ["expand.expansions", "expand.copies", "expand.copy_hits"]
+dump = "expand"
 
 [stage.check]
 sources = [
@@ -282,6 +293,11 @@ probes = ["bind", "bind.read", "bind.write"]
 log = ["bind.target", "bind.skipped"]
 counters = ["bind.targets", "bind.bytes", "bind.cache_hits", "bind.declarations", "bind.skipped"]
 dump = "bind"
+
+# The expansion of forms whose template's quote holds forms, beside the `expand` row, whose input holds `std/core`'s alone.
+[bench.expand_nested]
+bench = "compile_frontend::expand_nested"
+instructions = 37336709
 
 # The groups and operator heads of `std/core`, beside the `fold` row, whose bench has them read.
 [bench.precedence_table]
@@ -562,7 +578,7 @@ rename_candidate_rate = 0.0
 "tests/frontend/expand.rs::r271_while_runs_its_condition_every_iteration_as_its_loop_expansion" = "460aa2c60c23c2e368d57e4238de80be"
 "tests/frontend/expand.rs::r273_operand_tokens_keep_user_spans" = "a6dd001b5a4df3b43cab1678b1de0a3d" # gitleaks:allow, an xxh3 hash its key word trips
 "tests/frontend/expand.rs::r273_template_tokens_keep_definition_span_and_expansion" = "7f1ffbca41734051c06029b595c72f48"
-"tests/frontend/expand.rs::r275_an_expansion_that_needs_itself_is_one_cycle_error" = "6adf16349f05f399ec7f3e3015faae05"
+"tests/frontend/expand.rs::r275_an_expansion_that_needs_itself_is_one_cycle_error" = "39dc5d092dc729b6702dc1294c145b02"
 "tests/frontend/expand.rs::r275_for_over_a_constant_range_stays_one_run_time_loop" = "910d138c72e695b0eed6deedc90fa8e5"
 "tests/frontend/expand.rs::r275_for_walks_a_range_with_continue_and_break" = "9b6fbb16a5c404adc2078885bd8818b9"
 "tests/frontend/expand.rs::r275_if_else_if_and_else_branch_on_a_condition_run_once" = "dd6e569dece3a5da1af024f20c451ac4"

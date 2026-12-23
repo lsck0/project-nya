@@ -2,6 +2,7 @@
 
 mod checkout;
 mod differential;
+mod evaluate;
 mod executors;
 mod fuzz;
 mod generate;

@@ -298,6 +298,14 @@ operator whose declaration has a body, and for nothing the grammar already colou
   leaves it out; only `cargo xtask ci full` runs it.
 - `xtask/src/change.rs`, `change_parts_list`: a loosening that landed without a Decisions entry fails a later branch
   that merges the trunk; it fails closed.
+- `tests/properties.rs`, `expand_diagnostics_lie_in_the_file_they_name`: a property to write that applies each edit a
+  diagnostic of an expansion offers and parses the result again.
+- `crates/fuzz/src/evaluate.rs`, `USER_FORMS`: a form to add whose quote holds a `let ... else`.
+- `crates/frontend/src/query.rs`, `names_build`: a template's quote answers no `definition`, `type` or `references`, so
+  a declaration only a quote uses shows no use. The names of a quote belong to the template's scope, R-271.
+- Readability, Luca's order of 2026-12-23 for all of the compiler: a file opens with its steps and the function of each,
+  names say what they do, little is destructured. `crates/frontend/src/expand.rs` and
+  `crates/frontend/src/check/uses.rs`, which comes with the resolver, still owe that pass.
 
 Known wrong or unproven in the library of `std/`, found by reading:
 
@@ -739,21 +747,6 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   `meta.precedence_groups(` with `.{` on the next line, one level deeper, while the examples of LANGUAGE_SPEC, among
   them that literal and `thread.group(fn[low, high](workers) -> ... {`, keep the opener on the call's line and change
   under (a).
-
-
-- User templates at P1b. Three clauses of P1b's R-268 and R-271 show only through a template that splices an operand
-  twice or names a free name, and no prelude template of R-275 is known to: an eager operand spliced twice still runs
-  once, R-268; a template's free name resolves where it is defined, so a caller's local of that name never reaches it,
-  R-271; a lazy operand spliced twice outside a loop runs twice, R-271. A user's operator whose body is one `quote` is a
-  template, R-268, but user operators are R-192 and R-270 at P2 and `quote` R-267 (`quote`, macros) at P5, and P1b's
-  text writes the templates in the core `quote` form in `std/core` alone. Options: (a) bring user templates, an operator
-  a user scope declares whose body is one `quote`, forward to P1b through the same instantiator, user macros that run
-  code staying at P5; (b) move the three clauses to P5 as part of P5's `R-268 (rest but ...)` and `R-271 (rest)`, the
-  first phase where a user `quote` exists; (c) keep them at P1b over a `std/core` template written to splice twice, a
-  prelude form added only for a test. Recommendation: (a): the instantiator and the `quote` form already land at P1b for
-  `std/core`, and hygiene is the one P1b property a user's template exercises that the prelude's cannot. P1b's gate
-  holds no test of the three clauses meanwhile; the others are rebuilt over `if`, `if let`, `while`, `while let`, `let
-  ... else` and `for`.
 - P3's exit criteria name three spikes, `first_light` on `wasm64-web` under headless Chromium and Firefox, a compute
   shader through `spirv-val`, naga, SPIRV-Cross and lavapipe, R-090, and SDL3's `.ni` offsets against clang's, but the
   devenv pins none of the browsers, though `spirv-val`, SPIRV-Cross, lavapipe and SDL3 since the shader backend, and the

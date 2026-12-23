@@ -71,6 +71,8 @@ pub type Db<'database> = &'database dyn salsa::Database;
 
 /// The prelude's file under the toolchain's `std/`, R-258.
 pub const PRELUDE_FILE: &str = "core.nl";
+/// The file of `scope "std/meta"`.
+const META_FILE: &str = "meta.nl";
 
 /// The library a `@c_import` of a single file names, the platform's C library, R-057.
 const C_LIBRARY: &str = "c";
@@ -109,6 +111,11 @@ pub(crate) fn prelude_find(db: Db<'_>) -> Option<SourceFile> {
     file_at(db, &layout(db).std.join(PRELUDE_FILE))
 }
 
+/// Whether the file is `std/meta.nl`, whose names type a template's operands, R-268.
+pub(crate) fn is_meta(db: Db<'_>, file: SourceFile) -> bool {
+    *file.path(db) == layout(db).std.join(META_FILE)
+}
+
 /// Whether a file did not read or parse whole: no function of it is lowered and no chain of it folded, whose text a
 /// recovery may have guessed.
 pub fn file_broken(db: Db<'_>, file: SourceFile) -> bool {
@@ -117,7 +124,7 @@ pub fn file_broken(db: Db<'_>, file: SourceFile) -> bool {
 
 /// Whether a syntax error or a failed read could have lost a declaration of `name` in the file, `_` for an operator, or
 /// a pattern that waits for a later phase binds it: it is not missed aloud.
-fn name_lost(db: Db<'_>, file: SourceFile, name: &str) -> bool {
+pub(crate) fn name_lost(db: Db<'_>, file: SourceFile, name: &str) -> bool {
     queries::names_lost(db, file).holds(name)
 }
 

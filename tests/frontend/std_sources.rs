@@ -205,6 +205,8 @@ fn std_core_declares_integer_operators_and_widening_conversions_exactly() {
         .filter(|text| text.starts_with("@ precedence") || text.starts_with("@ intrinsic"))
         // A parameter list broken one per line, R-004, ends in a comma the same list on one line lacks.
         .map(|text| text.replace(" , )", " )"))
+        // `and`, `or` and `not` are templates over `b8`, R-101.
+        .filter(|text| !text.contains("-> meta . Code"))
         .collect();
     expected.sort();
     declared.sort();

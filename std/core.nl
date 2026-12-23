@@ -218,3 +218,355 @@ pub const PRECEDENCE := meta.precedence_groups(
 @intrinsic("s16.convert.s128") pub const s128.(_): fn(value: s16) -> s128;
 @intrinsic("s32.convert.s128") pub const s128.(_): fn(value: s32) -> s128;
 @intrinsic("s64.convert.s128") pub const s128.(_): fn(value: s64) -> s128;
+
+// The control forms, R-275: templates over the core `switch` and `loop`, R-267, each body one `quote` a use copies,
+// R-268. An operand of a plain type is evaluated once, where the quote places it; `meta.Code` is lazy, and
+// `meta.LoopBody` lazy code the template's own loop owns, so a bare `break` in it leaves that loop, R-271. An `else`
+// takes a block or another `if`, R-061.
+pub const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {
+    return quote {
+        switch $condition {
+            case true { $then }
+            case false {}
+        }
+    };
+};
+
+pub const (if _ {_} else _) := fn(condition: b8, $then: meta.Code, $otherwise: meta.Code) -> meta.Code {
+    return quote {
+        switch $condition {
+            case true { $then }
+            case false { $otherwise }
+        }
+    };
+};
+
+// `if let` is one arm, its let-chain the arm's guard, R-276.
+pub const (if let _ := _ {_}) := fn($binding: meta.Pattern, value: $T, $then: meta.Code) -> meta.Code {
+    return quote {
+        switch $value {
+            case $binding { $then }
+            case _ {}
+        }
+    };
+};
+
+pub const (if let _ := _ {_} else _) := fn(
+    $binding: meta.Pattern,
+    value: $T,
+    $then: meta.Code,
+    $otherwise: meta.Code,
+) -> meta.Code {
+    return quote {
+        switch $value {
+            case $binding { $then }
+            case _ { $otherwise }
+        }
+    };
+};
+
+pub const (if let _ := _ and _ {_}) := fn(
+    $binding: meta.Pattern,
+    value: $T,
+    $guard: meta.Code,
+    $then: meta.Code,
+) -> meta.Code {
+    return quote {
+        switch $value {
+            case $binding if $guard { $then }
+            case _ {}
+        }
+    };
+};
+
+pub const (if let _ := _ and _ {_} else _) := fn(
+    $binding: meta.Pattern,
+    value: $T,
+    $guard: meta.Code,
+    $then: meta.Code,
+    $otherwise: meta.Code,
+) -> meta.Code {
+    return quote {
+        switch $value {
+            case $binding if $guard { $then }
+            case _ { $otherwise }
+        }
+    };
+};
+
+// A condition before the first `let` is what the `switch` reads, and the entries after it are the guard, R-276.
+pub const (if _ and _ {_}) := fn(condition: b8, $guard: meta.Code, $then: meta.Code) -> meta.Code {
+    return quote {
+        switch $condition {
+            case true if $guard { $then }
+            case _ {}
+        }
+    };
+};
+
+pub const (if _ and _ {_} else _) := fn(
+    condition: b8,
+    $guard: meta.Code,
+    $then: meta.Code,
+    $otherwise: meta.Code,
+) -> meta.Code {
+    return quote {
+        switch $condition {
+            case true if $guard { $then }
+            case _ { $otherwise }
+        }
+    };
+};
+
+// The names the pattern binds are the statement's, so the statements after it read them.
+pub const (let _ := _ else {_}) := fn($binding: meta.Pattern, value: $T, $otherwise: meta.Code) -> meta.Code {
+    return quote {
+        let $binding := switch $value {
+            case $binding { $binding }
+            case _ { $otherwise }
+        };
+    };
+};
+
+// A `while`'s condition is lazy, so it runs on every iteration, and one without a `limit` hands `limit none` on, R-067.
+pub const (while _ {_}) := fn($condition: meta.Code, $body: meta.LoopBody) -> meta.Code {
+    return quote {
+        loop limit none {
+            switch $condition {
+                case true { $body }
+                case false { break; }
+            }
+        }
+    };
+};
+
+pub const (while _ limit _ {_}) := fn(
+    $condition: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop limit $bound {
+            switch $condition {
+                case true { $body }
+                case false { break; }
+            }
+        }
+    };
+};
+
+pub const (while:_ _ {_}) := fn($label: meta.Code, $condition: meta.Code, $body: meta.LoopBody) -> meta.Code {
+    return quote {
+        loop:$label limit none {
+            switch $condition {
+                case true { $body }
+                case false { break; }
+            }
+        }
+    };
+};
+
+pub const (while:_ _ limit _ {_}) := fn(
+    $label: meta.Code,
+    $condition: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop:$label limit $bound {
+            switch $condition {
+                case true { $body }
+                case false { break; }
+            }
+        }
+    };
+};
+
+pub const (while let _ := _ {_}) := fn(
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop limit none {
+            switch $value {
+                case $binding { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while let _ := _ limit _ {_}) := fn(
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop limit $bound {
+            switch $value {
+                case $binding { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while let _ := _ and _ {_}) := fn(
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $guard: meta.Code,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop limit none {
+            switch $value {
+                case $binding if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while let _ := _ and _ limit _ {_}) := fn(
+    $binding: meta.Pattern,
+    $value: meta.Code,
+    $guard: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop limit $bound {
+            switch $value {
+                case $binding if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while _ and _ {_}) := fn(
+    $condition: meta.Code,
+    $guard: meta.Code,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop limit none {
+            switch $condition {
+                case true if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while _ and _ limit _ {_}) := fn(
+    $condition: meta.Code,
+    $guard: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop limit $bound {
+            switch $condition {
+                case true if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while:_ _ and _ {_}) := fn(
+    $label: meta.Code,
+    $condition: meta.Code,
+    $guard: meta.Code,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop:$label limit none {
+            switch $condition {
+                case true if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+pub const (while:_ _ and _ limit _ {_}) := fn(
+    $label: meta.Code,
+    $condition: meta.Code,
+    $guard: meta.Code,
+    $bound: meta.Limit,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        loop:$label limit $bound {
+            switch $condition {
+                case true if $guard { $body }
+                case _ { break; }
+            }
+        }
+    };
+};
+
+// A `for` walks what its operand's `walk` returns, R-059, and answers to its loop variable as to a label, R-230.
+pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta.LoopBody) -> meta.Code {
+    return quote {
+        let mut walk := $walked.walk();
+        loop limit none {
+            switch walk.next() {
+                case .some($binding) { $body }
+                case .none { break; }
+            }
+        }
+    };
+};
+
+pub const (for:_ _ in _ {_}) := fn(
+    $label: meta.Code,
+    $binding: meta.Pattern,
+    walked: $T,
+    $body: meta.LoopBody,
+) -> meta.Code {
+    return quote {
+        let mut walk := $walked.walk();
+        loop:$label limit none {
+            switch walk.next() {
+                case .some($binding) { $body }
+                case .none { break; }
+            }
+        }
+    };
+};
+
+// The boolean operators, R-101: the left of `and` and `or` runs once and the right only when it decides.
+@precedence(.and)
+pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
+    return quote {
+        switch $left {
+            case true { $right }
+            case false { false }
+        }
+    };
+};
+
+@precedence(.or)
+pub const (_ or _) := fn(left: b8, $right: meta.Code) -> meta.Code {
+    return quote {
+        switch $left {
+            case true { true }
+            case false { $right }
+        }
+    };
+};
+
+@precedence(.not)
+pub const (not _) := fn(value: b8) -> meta.Code {
+    return quote {
+        switch $value {
+            case true { false }
+            case false { true }
+        }
+    };
+};

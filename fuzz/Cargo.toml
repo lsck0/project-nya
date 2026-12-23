@@ -132,3 +132,10 @@ path = "fuzz_targets/interpret_body.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "expand"
+path = "fuzz_targets/expand.rs"
+test = false
+doc = false
+bench = false

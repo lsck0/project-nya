@@ -545,8 +545,9 @@ let doubled := [items, mut total] {
       is `noreturn`, R-060; `break name value;` leaves only a labelled block, and with a value on a loop or its label is
       a compile error, so a loop that yields a value stands in a `block:name` and breaks out of it. A core `loop` takes
       its label as `block:name` does, touching the word and before the `limit` clause, R-067,
-      `loop:outer limit iterations N { ... }`. `break outer;` leaves that loop and `continue outer;` starts its next
-      iteration, from anywhere inside it but never out of a function.
+      `loop:outer limit iterations N { ... }`; `loop:$label { ... }`, the label an operand of the operator, is legal
+      inside a `quote` only and an error outside one. `break outer;` leaves that loop and `continue outer;` starts its
+      next iteration, from anywhere inside it but never out of a function.
 
 ## Values and types
 
@@ -962,7 +963,13 @@ let (width, height) := wheel.bounds();
       `case .some(entry) if let .some(port) := entry.port and port > 1024 { ... }`. That `and` is a word of the core
       `switch`'s guard grammar, never the `(_ and _)` template, R-275, which the guard's conditions may still use
       inside parentheses. The `std/core` forms lower onto it: `if let .some(port) := found and port > 1024 { ... }` is
-      one arm with a guard, as Rust's let-chains are. The value after `:=` ends at a top-level `and`, its operand's
+      one arm with a guard, as Rust's let-chains are. The entries of an `if`'s or a `while`'s condition stand in any
+      order, as `if ready and let .some(port) := found { ... }`, and run left to right up to the first that fails, so
+      a condition that fails leaves the value of a later `let` unevaluated. A name a `let` binds is seen by the
+      entries after it and by the body, never by the `else`. A `let` is a whole entry: under an `or` or a `not` its
+      names could be unbound, so either over it is an error, and an `or` in an entry beside it stands in parentheses.
+      Where a condition comes first, the `switch` reads it, `case true` with the rest as its guard, and the `else`
+      stands once, in the arm `case _`. The value after `:=` ends at a top-level `and`, its operand's
       precedence group lying above `and`, R-269, and `|>` binds tighter than `and`, so
       `if let .some(m) := xs |> iter.first() { ... }` matches the pipe's result. `if let true := (a and b)` matches on
       an `and` only in parentheses, and a top-level `or` after the value is a compile error that offers them. A guard
@@ -2373,7 +2380,9 @@ let nodes := root.walk() |> iter.count();
       label, `for:outer _ in 0..n`. A bare `break` and `continue` act on the innermost loop. A `while` has no loop
       variable and is named only by a label, `while:retry pending > 0`. The forms are the templates
       `(for:_ _ in _ {_})`, `(while:_ _ {_})` and `(while:_ _ limit _ {_})` over a labelled `loop`, R-284, R-275; a
-      tuple binding labels nothing.
+      tuple binding labels nothing. A template names its loop by the label it was given, `loop:$label { ... }`, the
+      operand after the `:` of its pattern, typed `meta.Code`, R-268; a `$` label stands only inside a `quote` and is
+      an error anywhere else.
 - [ ] **R-231** Containers offer `retain(fn(entry) -> b8)`, which drops the entries the predicate rejects in one pass,
       and the body of a walk over a handle pool, R-187, may free any value of it, the one the walk is on included: the
       free takes effect at once, and the slot is not reused before the walk moves on or ends. Removing from any other
@@ -2447,8 +2456,9 @@ let nodes := root.walk() |> iter.count();
 - [ ] **R-275** `if`, `while`, `for`, `unroll for`, `and` and `or` are `std/core` templates, R-268, over the core
       `switch` and `loop`, R-267, never compiler forms: `(if _ {_})`, `(if _ {_} else _)`, whose `else _` takes a block
       or another `if`, R-061, so `else if` is an `if` in the other arm; `if let` and its let-chain,
-      `(if let _ := _ and _ {_} else _)`, one `switch` arm with a guard, R-276, and `while let`, the same inside a
-      `loop`; `(while _ limit _ {_})` and `(while _ {_})`, which hands `limit none` on, R-067, each with a labelled
+      `(if let _ := _ and _ {_} else _)`, or `(if _ and _ {_} else _)` where a condition stands before the first
+      `let`, one `switch` arm with a guard, R-276, and `while let` and `(while _ and _ {_})`, the same inside a `loop`;
+      `(while _ limit _ {_})` and `(while _ {_})`, which hands `limit none` on, R-067, each with a labelled
       form, R-230, `(while _ {_})` being `fn($condition: meta.Code, $body: meta.LoopBody) -> meta.Code`, so its
       condition is lazy and runs on every iteration, unlike `if`'s; `(for _ in _ {_})` and `(for:_ _ in _ {_})` over
       `walk`, R-059, R-230, whose loop gets a fresh label and, for a binding of one name, that name as a second label;
@@ -3296,8 +3306,9 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
       operand is another type is free, attached to no type, `const (_ * _) := fn(count: s64, price: Price) -> Price`,
       and may be generic in that operand, `const (_ in _) := fn(value: $T, span: *Span(T)) -> b8` with
       `requires T: Ordered`. Each requires what its test uses, so `std`'s `in` over a slice requires only `Equatable`. A
-      free operator is seen like a foreign attachment, R-222, in its scope and the scopes that import it directly, an
-      import that counts as used, R-124; it serves calls and never makes a type meet a shape. `(for _ in _ {_})` is not
+      free operator, a template of R-268 from P1b among them, is seen like a foreign attachment, R-222, in its scope and
+      the scopes that import it directly, an import that counts as used, R-124; it serves calls and never makes a type
+      meet a shape. `(for _ in _ {_})` is not
       `(_ in _)`: its first `_` is the loop's binding, a pattern operand. Operators overload like any function, R-186,
       and an untyped literal operand takes the type of its parameter in the one overload that fits, so `3 * price`
       resolves to `fn(count: s64, price: Price)`. `(_ != _)` is `Equatable`'s default from `(_ == _)`, and `(_ < _)`,
@@ -3415,7 +3426,8 @@ let ready := (count > 0 and open) or forced;
       never a closure, so `return`, `?` and `!` in it leave the enclosing function, and a `defer` in it is scoped to its
       arm. An operator whose body is one `quote` is a template: a use copies the tree, R-271, and runs no code, and any
       other macro runs code, R-255, R-274. Prelude operators state what their operands need with `requires`, so a `for`
-      over a type with no `walk` is an error at the `for`, R-272.
+      over a type with no `walk` is an error at the `for`, R-272. A scope declares templates of its own from P1b, seen
+      as R-192 says; any other macro, and a `requires` on a template, comes with P5.
 - [ ] **R-270** A family is the names one scope declares under one symbol skeleton, `(_[_])`, `(_[_][_])` and so on.
       Within a family the longest name whose signature fits wins, judged by signature, never by body or `requires`, and
       otherwise the parts apply: `grid[row][column]` on an array of arrays is one call, and `grid[1..][0]` falls back to
@@ -3425,7 +3437,8 @@ let ready := (count > 0 and open) or forced;
       applies its
       own shape, unconditionally, to arguments of its own parameter types is a compile error whose fix adds parentheses.
       Two imported scopes that each declare a pattern of one shape, as two `(retry _ {_})`, are an error at the import,
-      never at a use, while overloads of one symbol, as `+`, choose by type, R-186. The keywords of the core and of
+      never at a use, from P2, P1b matching a template declared once, while overloads of one symbol, as `+`, choose by
+      type, R-186. The keywords of the core and of
       `std/core`, the core's `switch` and `loop`, R-267, and the prelude's `if`, `for`, `while`, R-275, and `tail`,
       R-390, are reserved, and a scope redefines a prelude one only after `@override_syntax` on the line after its scope
       line, R-073.
@@ -4663,12 +4676,14 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       check, R-246, warns. The compiler holds these semantics as rustc does, never as a set of scopes per name: each
       name carries one interned expansion context, a chain of marks, and resolves by stripping marks, which suffices
       because a template binds nothing its caller sees except through `meta.name` and the syntax parameters, which alone
-      may keep scope sets. Expansions of the prelude's templates are interned by template and operand shape, so one copy
-      is shared until the checker types it. Should the P1b frontend gate fail even so, a dated decision may let the
-      checker check the prelude's `if`, `and`, `or` and `while` through a built-in rule proven equal to the template by
-      the template expansion differential, a stated exception to R-236, decided then with the measured numbers.
-      `std/check` warns, R-144, where a template splices a lazy operand twice outside a loop, at the second splice of
-      it, with a note at the use; binding the operand once is the explicit form that silences it.
+      may keep scope sets. A template's free name, one its `quote` does not bind, is looked up in the scope that
+      declares the template, the prelude's or a user's alike. Expansions of templates are interned by template and
+      operand shape, so one copy is shared until the checker types it. Should the P1b frontend gate fail even so, a
+      dated decision may let the checker check the prelude's `if`, `and`, `or` and `while` through a built-in rule
+      proven equal to the template by the template expansion differential, a stated exception to R-236, decided then
+      with the measured numbers. `std/check` warns, R-144, where a template splices a lazy operand twice outside a loop,
+      at the second splice of it, with a note at the use; binding the operand once is the explicit form that silences
+      it.
 - [ ] **R-274** A user macro compiles once to native code, R-345 in `COMPILER_SPEC.md`, so a later build and the
       language server call the compiled code, and the interpreter, R-080, stays the reference: compiled and interpreted
       macros return the same tree, which a differential fuzz target checks. An expansion containing a macro call

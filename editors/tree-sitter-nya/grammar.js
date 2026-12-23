@@ -200,7 +200,12 @@ module.exports = grammar({
 
     requires_clause: ($) => seq("requires", field("condition", $._requirement_value)),
 
-    limit_clause: ($) => seq("limit", $.limit_entry, repeat(seq("and", $.limit_entry))),
+    /** Entries joined by `and`, or the `$bound` a template's quote places, R-268. */
+    limit_clause: ($) =>
+      seq(
+        "limit",
+        choice(field("bound", $.dollar_identifier), seq($.limit_entry, repeat(seq("and", $.limit_entry)))),
+      ),
 
     limit_entry: ($) => prec.right(
         seq(
@@ -468,7 +473,14 @@ module.exports = grammar({
 
     labeled_block: ($) => seq("block", $.label, field("body", $.block)),
 
-    label: ($) => seq(token.immediate(":"), field("name", alias(token.immediate(IDENTIFIER), $.identifier))),
+    label: ($) =>
+      seq(
+        token.immediate(":"),
+        field("name", choice(alias(token.immediate(IDENTIFIER), $.identifier), alias($._dollar_label, $.dollar_identifier))),
+      ),
+
+    /** `$label` where a template's quote places its loop's label, R-268. */
+    _dollar_label: ($) => seq(token.immediate("$"), field("name", alias(token.immediate(IDENTIFIER), $.identifier))),
 
     capture_block: ($) => seq(field("captures", $.captures), field("body", $.block)),
 
@@ -788,7 +800,13 @@ module.exports = grammar({
     _member_name: ($) => reserved("member", $.identifier),
 
     parenthesized_expression: ($) =>
-      prec.dynamic(-3, seq("(", choice($._value, alias($._inline_assignment, $.assignment)), ")")),
+      prec.dynamic(-3, seq("(", choice($._value, alias($._inline_assignment, $.assignment), $.let_else_pattern), ")")),
+
+    /** The name `(let _ := _ else {_})` of the operator behind `let ... else`, R-275. */
+    let_else_pattern: ($) =>
+      seq("let", $._hole, ":=", $._hole, "else", "{", $._hole, "}"),
+
+    _hole: ($) => alias("_", $.identifier),
 
     tuple_expression: ($) =>
       prec.dynamic(-3, seq("(", $._tuple_item, ",", optional(commaSeparated($._tuple_item)), ")")),

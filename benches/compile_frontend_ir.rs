@@ -36,6 +36,8 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::load(args = ("load"), setup = input_prepare)]
 #[bench::fold(args = ("fold"), setup = input_prepare)]
 #[bench::precedence_table(args = ("precedence_table"), setup = input_prepare)]
+#[bench::expand(args = ("expand"), setup = input_prepare)]
+#[bench::expand_nested(args = ("expand_nested"), setup = input_prepare)]
 #[bench::check(args = ("check"), setup = input_prepare)]
 #[bench::check_literal(args = ("check_literal"), setup = input_prepare)]
 #[bench::names(args = ("names"), setup = input_prepare)]

@@ -90,6 +90,13 @@ pub const INPUTS: &[Input] = &[
         prepare: Some(precedence_table_prepare),
         items: lines_count(STD_CORE),
     },
+    Input { name: "expand", run: expand, prepare: Some(expand_prepare), items: lines_count(&FORMS) },
+    Input {
+        name: "expand_nested",
+        run: expand_nested,
+        prepare: Some(expand_nested_prepare),
+        items: lines_count(&NESTED_FORMS),
+    },
     Input {
         name: "check",
         run: check,
@@ -199,6 +206,52 @@ const CHAIN_INPUT: Generated = Generated {
     ],
     lines: 2_100,
 };
+
+/// The expansion's input, a program of 1 200 body lines whose functions hold a form of each kind of `std/core`.
+const FORMS_INPUT: Generated = Generated {
+    header: b"scope main;\n\n",
+    templates: &[
+        b"const value_#### := fn(count: u32, ready: b8) -> u32 {\n",
+        b"    let mut total := count;\n",
+        b"    for index in 0..count {\n",
+        b"        if index == 1#### and ready { continue; } else if not ready { break index; }\n",
+        b"        while total > index limit iterations 1#### { total = total - 1; }\n",
+        b"        if let .some(level) := found(index) and level > 1#### { total = total + level; }\n",
+        b"    }\n",
+        b"    let .some(last) := found(total) else { return 1####; };\n",
+        b"    let far := last > 1#### or total < last;\n",
+        b"    return if far { last } else { total };\n",
+        b"};\n",
+        b"\n",
+    ],
+    lines: 1200,
+};
+
+/// The expansion's second input, 1 209 body lines whose functions each also hold a form of the program's own, whose
+/// quote holds forms.
+const NESTED_FORMS_INPUT: Generated = Generated {
+    header: b"scope main;\n\n\
+        const meta := scope \"std/meta\";\n\n\
+        const (unless _ {_}) := fn(condition: b8, $body: meta.Code) -> meta.Code {\n\
+        \x20   return quote { if not $condition { $body } };\n\
+        };\n\n",
+    templates: &[
+        b"const value_#### := fn(count: u32, ready: b8) -> u32 {\n",
+        b"    let mut total := count;\n",
+        b"    for index in 0..count {\n",
+        b"        if index == 1#### and ready { continue; } else if not ready { break index; }\n",
+        b"        while total > index limit iterations 1#### { total = total - 1; }\n",
+        b"        unless total < 1#### { total = total - 1; }\n",
+        b"        if let .some(level) := found(index) and level > 1#### { total = total + level; }\n",
+        b"    }\n",
+        b"    let .some(last) := found(total) else { return 1####; };\n",
+        b"    let far := last > 1#### or total < last;\n",
+        b"    return if far { last } else { total };\n",
+        b"};\n",
+        b"\n",
+    ],
+    lines: 1209,
+};
 const PLACEHOLDER: u8 = b'#';
 const PLACEHOLDER_DIGITS: [usize; 4] = [1000, 100, 10, 1];
 
@@ -241,6 +294,8 @@ const fn generated<const LENGTH: usize>(input: &Generated) -> [u8; LENGTH] {
 
 static GENERATED: [u8; generated_length(&LEX_INPUT)] = generated(&LEX_INPUT);
 static PROGRAM: [u8; generated_length(&PROGRAM_INPUT)] = generated(&PROGRAM_INPUT);
+static FORMS: [u8; generated_length(&FORMS_INPUT)] = generated(&FORMS_INPUT);
+static NESTED_FORMS: [u8; generated_length(&NESTED_FORMS_INPUT)] = generated(&NESTED_FORMS_INPUT);
 
 /// Lexes hello and the generated input.
 pub fn lex() {
@@ -839,6 +894,54 @@ fn precedence_table_prepare() -> Measured {
 /// `precedence_table_prepare` and its measured part, as `tests/checklist.rs` runs the input.
 pub fn precedence_table() {
     black_box(precedence_table_prepare()());
+}
+
+// ------------------------------------------------------------------------------------------------------------- expand
+
+/// Loads a program of forms over the checkout's `std/`; the measured part finds each declaration's uses and
+/// writes its core tree once, as a check of it does.
+fn forms_prepare(program: &'static [u8]) -> Measured {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let files = [(LOAD_ROOT, program), ("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/meta.nl", STD_META)];
+    for (path, bytes) in files {
+        if platform.files.write(Path::new(path), bytes).is_err() {
+            panic!("the simulated file system refused {path}");
+        }
+    }
+    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let loaded = frontend::loader::load(&platform, &ThreadExecutor::new(1), layout, Path::new(LOAD_ROOT));
+    Box::new(move || {
+        let database = &loaded.database;
+        let Some(file) = database.file(Path::new(LOAD_ROOT)) else { panic!("the load holds its root") };
+        assert!(database.file_diagnostics(file).is_empty(), "the expansion's input parses");
+        for &declaration in &database.file_summary(file).declarations {
+            // The program's own template expands at its uses alone.
+            let Some(expanded) = database.expanded(declaration) else { continue };
+            assert!(expanded.diagnostics.is_empty(), "every form expands: {:?}", expanded.diagnostics);
+            black_box(expanded);
+        }
+        Box::new(loaded)
+    })
+}
+
+fn expand_prepare() -> Measured {
+    forms_prepare(&FORMS)
+}
+
+fn expand_nested_prepare() -> Measured {
+    forms_prepare(&NESTED_FORMS)
+}
+
+/// Both inputs of the expansion whole, as `tests/checklist.rs` runs its stage: the second one alone reaches what a
+/// template whose quote holds forms needs. Each has a count of its own.
+pub fn expand() {
+    drop(expand_prepare()());
+    expand_nested();
+}
+
+/// `expand_nested_prepare` and its measured part.
+pub fn expand_nested() {
+    drop(expand_nested_prepare()());
 }
 
 // -------------------------------------------------------------------------------------------------------------- check

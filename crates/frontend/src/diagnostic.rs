@@ -251,7 +251,7 @@ pub enum Code {
     /// A block used as a value that control leaves at its end without one, R-061, or a value where a function's body
     /// ends, R-050.
     BlockValueInvalid = 40,
-    /// A constant, type or alias whose computation needs itself, once per cycle, R-198.
+    /// A constant, type, alias or template whose computation needs itself, once per cycle, R-198.
     NeedsItself = 41,
     /// A `let mut` from an untyped value that states no type, R-210.
     TypeUnstated = 42,

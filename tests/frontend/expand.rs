@@ -1261,8 +1261,9 @@ fn r275_an_expansion_that_needs_itself_is_one_cycle_error() {
     assert_eq!(diagnostics[0]["severity"], "error");
     let message = diagnostics[0]["message"].as_str().unwrap_or_default();
     assert!(message.contains("ping") && message.contains("pong"), "the cycle error names each step: {message}");
-    let line = diagnostics[0]["spans"][0]["line"].as_u64().unwrap_or_default();
-    assert!([5, 9].contains(&line), "the error starts at a definition on the cycle, line {line}");
+    let spans = diagnostics[0]["spans"].as_array().expect("the error has spans");
+    let lines: Vec<u64> = spans.iter().filter_map(|span| span["line"].as_u64()).collect();
+    assert_eq!(lines, [6, 10], "the error is at `ping`'s use of `pong`, then at `pong`'s of `ping`, R-198");
     for seed in 1..16 {
         let (_, code, scheduled) = check_run(&platform_with_std(Seed(seed)), cycle);
         assert_eq!((code, &scheduled), (1, &diagnostics), "schedule seed {seed} starts the cycle at the same step");

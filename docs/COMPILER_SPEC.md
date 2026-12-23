@@ -239,14 +239,15 @@ scalars and pointers, and an aggregate joining several paths is copied into one 
 template its definition's hash, so an edit of a macro or of any helper it reaches expands its uses again and any other
 edit expands again only its own uses. A template, a macro whose body is one `quote`, is one tree copy per use inside
 `body_check`, with no interpreter, R-268; `if`, `while` and `for` from `std/core` take this path. A desugaring tag on
-each expanded node reaches the IR and the diagnostics, so an error names the `if let` or `for` as written, R-272. An
-expansion that needs itself is salsa's `cycle_result`, R-198's error. Each expansion carries a span origin table,
-parallel arrays recording for every token whether it came from an operand, with the user's span, or from the template,
-with the definition's span and the expansion id; diagnostics, `DILocation.inlinedAt`, go to definition, rename and hover
-read it, R-273. Hygiene has the semantics of scope sets, R-271, held as rustc holds them: each identifier carries one
-interned `SyntaxContext`, a chain of expansion marks, and a name resolves by stripping marks to the binding it was
-written beside, which suffices because a template binds nothing its caller sees. Full scope sets stay only for
-`meta.name` and the syntax parameter map per expansion that binds `current_loop`, `break` and `continue`.
+each expanded node reaches the IR and the diagnostics, so an error names the `if let` or `for` as written, R-272. A
+template that needs itself is found over the templates its quote uses, `template_needs`, before any use of it expands,
+and any other expansion that does is salsa's `cycle_result`; both are R-198's error. Each expansion carries a span
+origin table, parallel arrays recording for every token whether it came from an operand, with the user's span, or from
+the template, with the definition's span and the expansion id; diagnostics, `DILocation.inlinedAt`, go to definition,
+rename and hover read it, R-273. Hygiene has the semantics of scope sets, R-271, held as rustc holds them: each
+identifier carries one interned `SyntaxContext`, a chain of expansion marks, and a name resolves by stripping marks to
+the binding it was written beside, which suffices because a template binds nothing its caller sees. Full scope sets stay
+only for `meta.name` and the syntax parameter map per expansion that binds `current_loop`, `break` and `continue`.
 Prelude expansions are interned by template and operand shape, so a copy is shared until the checker types it; the
 hygiene fuzz target compares the resolver with a reference scope-set resolver.
 
@@ -1969,6 +1970,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `language_server`            | a document's text before and after an edit | the session's answers equal a fresh open's, the formatting's edits give `nya format`'s text, never a panic, R-005, R-081 |
 | `fold`                       | chains over random group graphs | equals precedence climbing over the graph  |
 | `hygiene`                    | templates and callers         | alpha-equivalent under renames in the caller |
+| `expand`                     | bytes                         | no panic; the core tree's spans hold, a user's token stands at its origin, every jump has a target or a diagnostic, the core text parses to the core tree, and the reference evaluator runs the body as written and in core forms alike, R-268, R-271, R-273 |
 | `expansion`                  | generated program written with the templates | runs as its core `switch` and `loop` expansion does: one exit code, output and trap, R-268, R-271, R-275 |
 | `macro_native`               | generated macros, compile time functions, inputs, helper edits | native result equals the interpreter's |
 | `cross_target`               | generated terminating program | equal output on every target that runs it    |

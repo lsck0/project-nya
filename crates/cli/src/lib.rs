@@ -25,9 +25,10 @@ use backend::lower;
 use frontend::check::Implementation;
 use frontend::database::{self, Database, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
-    Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_render, span_json,
+    Code, Diagnostic, FileId, LineIndex, Position, Severity, SourceView, Span, diagnostic_render, span_json,
 };
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
+use frontend::expand::BodyLayout;
 use frontend::format::{self, Refusal};
 use frontend::interpret;
 use frontend::loader::{self, Layout, Loaded};
@@ -566,15 +567,28 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" => {
-            &["tokens", "syntax", "format", "load", "fold", "check", "names", "interpret", "codegen", "language_server"]
-        }
+        "check" => &[
+            "tokens",
+            "syntax",
+            "format",
+            "load",
+            "fold",
+            "expand",
+            "expansions",
+            "check",
+            "names",
+            "interpret",
+            "codegen",
+            "language_server",
+        ],
         "build" | "run" => &[
             "tokens",
             "syntax",
             "format",
             "load",
             "fold",
+            "expand",
+            "expansions",
             "check",
             "names",
             "interpret",
@@ -681,8 +695,9 @@ fn command_run(
 /// file's diagnostics in path order, its own, its imports' and the checker's, R-380, and lowers every function of a
 /// program that checked. For `build` and `run` a root without its entry is an error too. A program without an error
 /// that holds a value a later phase brings is refused last. `-compiler_dump format` also lays each file out as `nya
-/// format` would, writing nothing; `check` dumps each declaration's signature, `interpret` each function's bytecode and
-/// `codegen` each lowered function's instructions. The load is returned beside the exit code for `build`.
+/// format` would, writing nothing; `expand` and `expansions` dump the core forms and the tokens the templates gave;
+/// `check` dumps each declaration's signature, `interpret` each function's bytecode and `codegen` each lowered
+/// function's instructions. The load is returned beside the exit code for `build`.
 fn check(
     invocation: &Invocation,
     target: &Target,
@@ -709,6 +724,8 @@ fn check(
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
         Some("load") => load_dump(&loaded, output),
         Some("fold") => fold_dump(&loaded, output),
+        Some("expand") => expand_dump(&loaded, output),
+        Some("expansions") => expansions_dump(&loaded, root, output),
         Some("language_server") => {
             for (fields, line) in language_server::symbols_dump(&loaded) {
                 output.event(&dump_event("language_server", fields, &line));
@@ -1269,6 +1286,92 @@ fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
                 output.event(&dump_event("fold", fields, &line));
             }
         }
+    }
+}
+
+/// `-compiler_dump expand`: one event per function with a body, in load order, its body in core forms as `nya format`
+/// lays it out, R-275, and what the text does not say: the loop each `break` and `continue` leaves, R-271, and the
+/// `else` blocks no path may leave through their end, R-212, by line and column of that text.
+fn expand_dump(loaded: &Loaded, output: &Output<'_>) {
+    let database = &loaded.database;
+    for loaded_file in &loaded.files {
+        for &declaration in &database.file_summary(loaded_file.file).declarations {
+            let layout = database.expanded(declaration).and_then(|expanded| expanded.body_layout());
+            let Some(BodyLayout { text, jumps, let_elses }) = layout else { continue };
+            let function = database.function_symbol(declaration);
+            let place = |at: &Position| format!("{}:{}", at.line, at.column);
+            let mut line = format!("{function} {text}");
+            let mut left = Vec::new();
+            for jump in &jumps {
+                let target = jump.target.as_ref().map(place);
+                line.push_str(&format!(
+                    "\n  `{}` at {} leaves {}",
+                    jump.kind.name(),
+                    place(&jump.at),
+                    target.as_deref().map_or("no loop".to_owned(), |target| format!("the one at {target}"))
+                ));
+                let mut fields = Map::new();
+                fields.insert("word".to_owned(), jump.kind.name().into());
+                fields.insert("at".to_owned(), place(&jump.at).into());
+                fields.insert("leaves".to_owned(), target.into());
+                left.push(Value::Object(fields));
+            }
+            for block in &let_elses {
+                line.push_str(&format!("\n  the `else` of a `let` at {} must leave", place(block)));
+            }
+            let mut fields = Map::new();
+            fields.insert("jumps".to_owned(), left.into());
+            fields.insert("let_elses".to_owned(), let_elses.iter().map(place).collect::<Vec<_>>().into());
+            fields.insert("function".to_owned(), function.into());
+            fields.insert("text".to_owned(), text.into());
+            output.event(&dump_event("expand", fields, &line));
+        }
+    }
+}
+
+/// `-compiler_dump expansions`: one event per token of each expansion used in the root file, in order, with where it
+/// was written, R-273: an operand's token in the root file, a template's in `std/core` with the id of its expansion,
+/// one id per use over the whole dump.
+fn expansions_dump(loaded: &Loaded, root: &Path, output: &Output<'_>) {
+    let database = &loaded.database;
+    let Some(file) = database.file(root) else { return };
+    let mut line_indices: Vec<(SourceFile, LineIndex)> = Vec::new();
+    let mut expansions_before = 0;
+    for &declaration in &database.file_summary(file).declarations {
+        let Some(expanded) = database.expanded(declaration) else { continue };
+        let Some(start) = database.declaration_start(declaration) else { continue };
+        for (text, origin) in expanded.expansion_tokens() {
+            let used = expanded.expansions.get((origin.expansion as usize).wrapping_sub(1));
+            let written_in = used.map_or(file, |used| used.template.file(database));
+            let place = used.map_or(Some(start), |used| database.declaration_start(used.template));
+            let Some(start) = place else { continue };
+            let bytes = database.text(written_in).bytes();
+            let offset = start + origin.start;
+            if !bytes.get(offset as usize..).is_some_and(|rest| rest.starts_with(text)) {
+                // A parenthesis or comma the copy adds stands in no file.
+                continue;
+            }
+            let known = line_indices.iter().position(|(file, _)| *file == written_in).unwrap_or_else(|| {
+                line_indices.push((written_in, LineIndex::new(bytes)));
+                line_indices.len() - 1
+            });
+            let position = line_indices[known].1.position(offset);
+            let path = database.path(written_in).to_string_lossy();
+            let text = String::from_utf8_lossy(text);
+            let written_by = if used.is_some() { "template" } else { "operand" };
+            let line = format!("{path}:{}:{} {written_by} {}", position.line, position.column, text.escape_debug());
+            let mut fields = Map::new();
+            fields.insert("text".to_owned(), text.into());
+            fields.insert("origin".to_owned(), written_by.into());
+            fields.insert("path".to_owned(), path.into());
+            fields.insert("line".to_owned(), position.line.into());
+            fields.insert("column".to_owned(), position.column.into());
+            if used.is_some() {
+                fields.insert("expansion".to_owned(), (expansions_before + u64::from(origin.expansion)).into());
+            }
+            output.event(&dump_event("expansions", fields, &line));
+        }
+        expansions_before += expanded.expansions.len() as u64;
     }
 }
 

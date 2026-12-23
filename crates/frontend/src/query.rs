@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::check::{self, SignatureKind, Type};
 use crate::database::{
     Database, Declaration, DeclarationKind, FileSummary, SourceFile, alias_target, body_summary, declaration_name,
-    name_text, supported,
+    is_template, name_text, supported,
 };
 use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_json};
 use crate::loader::{Loaded, SOURCE_EXTENSION};
@@ -171,7 +171,8 @@ impl Seen<'_> {
 
 /// `declaration_names`'s body. The checker reads some nodes more than once, so an entry recorded twice is kept once.
 pub(crate) fn names_build(db: check::Db<'_>, declaration: Declaration) -> DeclarationNames {
-    if check::file_broken(db, declaration.file(db)) {
+    // A template has no code of its own: the checker reads no quote, only what a use of it became, R-268.
+    if check::file_broken(db, declaration.file(db)) || is_template(db, declaration) {
         return DeclarationNames::default();
     }
     let recording = RefCell::new(Recording { declaration, names: DeclarationNames::default() });

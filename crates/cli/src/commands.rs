@@ -100,6 +100,8 @@ pub const DUMP_STAGES: &[&str] = &[
     "format",
     "load",
     "fold",
+    "expand",
+    "expansions",
     "check",
     "names",
     "interpret",

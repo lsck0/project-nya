@@ -22,7 +22,7 @@ use editor::{
     MAIN_PATH, MAIN_URI, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session,
     platform_with, span_count,
 };
-use frontend::database::SourceText;
+use frontend::database::{Database, Declaration, SourceText};
 use frontend::diagnostic::{Code, FileId, Label, Severity};
 use frontend::format::{Refusal, format};
 use frontend::interpret::{Cause, Code as FunctionCode, Evaluation, arguments_join};
@@ -788,6 +788,77 @@ fn check_schedules() {
                 return Err(format!("a failed read gives more than its one diagnostic under {seed:?}: {line}"));
             }
         }
+        Ok(())
+    });
+    failed_reads_assert(&test, failed);
+}
+
+/// A program of the control forms over two files, so its expansions share copies across jobs.
+const EXPAND_SOURCES: [(&str, &str); 2] = [
+    (
+        "/project/main.nl",
+        "scope main;\n\nconst other := scope \"other\";\n\nconst main := fn() {\n    for row in 0..count {\n        \
+         if row == 2 and ready {\n            continue row;\n        }\n    }\n};\n\nconst drain := fn() {\n    while \
+         pending limit iterations 8 {\n        if ready {\n            break;\n        }\n    }\n};\n",
+    ),
+    (
+        "/project/other.nl",
+        "scope other;\n\nconst pick := fn() {\n    let .some(value) := found else {\n        return;\n    };\n    if \
+         let .some(level) := value and level > 1 {\n        use(level);\n    }\n};\n",
+    ),
+];
+
+/// Every declaration's core text and diagnostics, expanded as jobs of the schedule, by file and place; a file that
+/// failed to read has none.
+fn expand_outcome(platform: &Platform, schedule: Seed) -> Vec<String> {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    // The simulated files fail inside a trace session alone.
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
+    let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+    let database = &loaded.database;
+    let declarations: Vec<_> = EXPAND_SOURCES
+        .iter()
+        .filter_map(|(path, _)| database.file(Path::new(path)))
+        .filter(|&file| matches!(database.text(file), SourceText::Read(_)))
+        .flat_map(|file| database.file_summary(file).declarations.clone())
+        .collect();
+    let handles: Vec<_> = declarations.into_iter().map(|declaration| (database.clone(), declaration)).collect();
+    let work = Arc::new(|(database, declaration): (Database, Declaration)| {
+        let expanded = database.expanded(declaration);
+        let text = expanded.as_ref().and_then(|expanded| expanded.body_text()).unwrap_or_default();
+        let uses = database.expansion(declaration).map_or(0, |expansion| expansion.uses.len());
+        format!("{} {uses} {text}", database.function_symbol(declaration))
+    });
+    let results = map(&executor, handles, work);
+    session.end();
+    results.into_iter().map(|line| line.unwrap_or_else(|crash| panic!("an expansion crashed: {crash:?}"))).collect()
+}
+
+/// The expansion under seeded schedules gives one core text per function, whichever job makes a copy the others share,
+/// and under the standard faults it never crashes.
+#[test]
+fn expand_schedules() {
+    let written = |platform: Platform| {
+        for (path, text) in EXPAND_SOURCES {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("the file system writes");
+        }
+        platform
+    };
+    let reference_platform = written(std_write(Platform::simulated(Seed(0), Faults::NONE)));
+    let reference = expand_outcome(&reference_platform, Seed(0));
+    assert_eq!(reference.iter().filter(|line| line.contains("switch")).count(), 3, "three functions: {reference:?}");
+    let test = SeededTest::new("simulation", "expand_schedules", 100);
+    let mut failed = 0;
+    seeded_run(&test, |seed| {
+        let outcome = expand_outcome(&reference_platform, seed);
+        if outcome != reference {
+            return Err(format!("the expansion differs under schedule {seed:?}: {outcome:?}"));
+        }
+        // A file that failed to read has no line, and without `std/core` the forms stay as written.
+        let faulted = written(std_write(Platform::simulated(seed, Faults::STANDARD)));
+        failed += usize::from(expand_outcome(&faulted, seed) != reference);
         Ok(())
     });
     failed_reads_assert(&test, failed);

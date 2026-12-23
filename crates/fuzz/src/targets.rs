@@ -2,6 +2,8 @@
 //! property breaks. `fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`.
 
 use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
@@ -25,6 +27,7 @@ use frontend::interpret::{Object, Pointer, Value};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
 use frontend::query;
+use frontend::syntax::{self, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 use harness::crash::{NotSupported, not_supported};
 use harness::jobs::SimulatedExecutor;
 #[cfg(feature = "backend")]
@@ -34,6 +37,7 @@ use harness::sim::{Faults, Platform, Random, Seed};
 use crate::checkout::std_reached;
 use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, OperatorGroup, precedence_climb};
 
+use crate::evaluate::{self, Stop, USER_FORMS};
 #[cfg(feature = "backend")]
 use crate::executors::LoweringBug;
 use crate::generate_body::program_check;
@@ -810,6 +814,196 @@ pub fn language_server_edits<Text: AsRef<str>>(texts: &[Text], seed: Seed) {
         Err(_) => last.to_owned(),
     };
     assert_eq!(edits_apply(last, &edited.1[0]), formatted, "the formatting's edits give the formatter's text");
+}
+
+/// The expansion of the input as a file beside the checkout's `std/`: no panic but a later phase's not supported yet,
+/// and what `expand_compare` holds.
+pub fn expand(bytes: &[u8]) {
+    match std::panic::catch_unwind(|| expand_compare(bytes)) {
+        Ok(Ok(_)) => {}
+        Ok(Err(broken)) => panic!("{broken}"),
+        Err(payload) if payload.downcast_ref::<NotSupported>().is_some() => {}
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+/// The core tree of every declaration of `source` against what it was written as: the tree's spans hold, a token the
+/// user wrote has its text where its origin points, R-273, every `break` and `continue` has its target or a
+/// diagnostic, every place a diagnostic names is in the text it names, the core text parses to the core tree, and the
+/// body runs as it does as written, `evaluate`: one order of calls, branches and jumps for each seed, and one end, that
+/// of an `else` no path may leave through among them. What only the checker finds wrong runs in the core up to there.
+/// Gives how many uses and runs it covered, or what broke first.
+pub fn expand_compare(source: &[u8]) -> Result<ExpandCounts, String> {
+    let loaded = input_load(source);
+    let database = &loaded.database;
+    let file = database.file(Path::new(CHECK_PATH)).ok_or("the input is held")?;
+    let constants = integer_constants(database, file);
+    let user_forms = source.windows(USER_FORMS.len()).any(|text| text == USER_FORMS.as_bytes());
+    let mut uses = 0;
+    let mut runs = 0;
+    let mut else_ends = 0;
+    let mut forms = BTreeSet::new();
+    let mut unread = None;
+    for &declaration in &database.file_summary(file).declarations {
+        let (Some(expansion), Some(expanded)) = (database.expansion(declaration), database.expanded(declaration))
+        else {
+            continue;
+        };
+        uses += expansion.uses.len() as u64;
+        let written = database.declaration_syntax(declaration).ok_or("an expanded declaration has a copy")?;
+        let core = &expanded.syntax;
+        core.tree.spans_walk(|_| {})?;
+        if expanded.origins.len() != core.tree.tokens.count() as usize {
+            return Err("the origins and the tokens differ in number".to_owned());
+        }
+        for (index, origin) in expanded.origins.iter().enumerate().filter(|(_, origin)| origin.expansion == 0) {
+            let text = core.tree.tokens.text(TokenIndex(index as u32), &core.source);
+            if !written.source.get(origin.start as usize..).is_some_and(|rest| rest.starts_with(text)) {
+                return Err(format!("{:?} does not stand at its origin", String::from_utf8_lossy(text)));
+            }
+        }
+        for diagnostic in &expanded.diagnostics {
+            spans_hold(diagnostic, |file| (file == FileId(0)).then_some(written.source.len()))?;
+        }
+        let homeless = expanded.jumps.iter().any(|jump| jump.target == SyntaxTree::ROOT);
+        let quoted = core.tree.kinds.contains(&NodeKind::Quote);
+        if homeless && !quoted && expanded.diagnostics.is_empty() && !expanded.incomplete {
+            return Err("a jump has neither a target nor a diagnostic".to_owned());
+        }
+        if !expanded.diagnostics.is_empty() || expanded.incomplete {
+            continue;
+        }
+        let mut core_text = core.source.clone();
+        for discarded in (0..core.tree.count()).map(NodeIndex).filter_map(|node| discarded_block(&core.tree, node)) {
+            core_text[discarded.end as usize - 1] = b' ';
+        }
+        let text = [b"scope main;\n\n", core_text.as_slice(), b"\n"].concat();
+        if core.tree.kinds.contains(&NodeKind::Form) && !quoted {
+            return Err(format!("a form is left: {}", String::from_utf8_lossy(&text)));
+        }
+        // The core nests deeper than the parser reads, `expand::CORE_NESTING_MAX`.
+        let parsed = syntax::parse(&text, FileId(0), "main");
+        if !parsed.diagnostics.iter().any(|diagnostic| diagnostic.code == Code::NestingTooDeep) {
+            if parsed.has_errors() {
+                let first = parsed.diagnostics.first().and_then(|diagnostic| Some((diagnostic, diagnostic.primary()?)));
+                let first = first.map(|(diagnostic, label)| {
+                    let rest = &text[label.span.start as usize..];
+                    format!("{} at {:?}", diagnostic.message, String::from_utf8_lossy(&rest[..rest.len().min(60)]))
+                });
+                let first = first.unwrap_or_default();
+                return Err(format!("the core does not parse, {first}: {}", String::from_utf8_lossy(&text)));
+            }
+            let read = parsed.slot(SyntaxTree::ROOT, 1).unwrap_or(SyntaxTree::ROOT);
+            if let Some(problem) = subtrees_differ((&core.tree, SyntaxTree::ROOT), (&parsed, read)) {
+                return Err(format!("{problem}: {}", String::from_utf8_lossy(&text)));
+            }
+        }
+        for seed in 0..RUNS {
+            let as_written = evaluate::body_run(&written, None, &constants, user_forms, seed);
+            if matches!(as_written.end, Stop::Unsupported(_)) {
+                if as_written.end != Stop::Unsupported(evaluate::NO_BODY) {
+                    unread = Some(as_written.end);
+                }
+                break;
+            }
+            let in_core = evaluate::body_run(core, Some(&expanded), &constants, user_forms, seed);
+            if matches!(as_written.end, Stop::Wrong(_)) {
+                if !in_core.calls.starts_with(&as_written.calls) {
+                    let text = String::from_utf8_lossy(&text);
+                    return Err(format!("seed {seed}: as written {as_written:?}, in core {in_core:?}: {text}"));
+                }
+                unread = Some(as_written.end);
+                break;
+            }
+            if (&in_core.calls, &in_core.end) != (&as_written.calls, &as_written.end) {
+                let text = String::from_utf8_lossy(&text);
+                return Err(format!("seed {seed}: as written {as_written:?}, in core {in_core:?}: {text}"));
+            }
+            runs += 1;
+            else_ends += u64::from(as_written.end == Stop::ElseEnds);
+            forms.extend(as_written.forms);
+        }
+    }
+    Ok(ExpandCounts { uses, runs, else_ends, forms, unread })
+}
+
+/// How often `expand_compare` runs each body.
+const RUNS: u64 = 8;
+
+/// What `expand_compare` covered: the uses it expanded, the runs it compared, the leading words of the forms those ran,
+/// how many of them ended behind an `else` that a path may not leave through, and what ended a body the evaluator does
+/// not run or finds wrong, which is compared by its text and its calls up to there alone.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ExpandCounts {
+    pub uses: u64,
+    pub runs: u64,
+    pub else_ends: u64,
+    pub forms: BTreeSet<String>,
+    pub unread: Option<Stop>,
+}
+
+/// The bytes of a statement that ends in a block and keeps its `;`, which the core tree alone has: the value of what
+/// stood there is discarded, and nya writes no `;` behind a block, R-027.
+fn discarded_block(tree: &SyntaxTree, node: NodeIndex) -> Option<Range<u32>> {
+    let expression = match tree.kind(node) {
+        NodeKind::ExpressionStatement => tree.slot(node, 0),
+        NodeKind::Defer => tree.slot(node, 1),
+        _ => None,
+    };
+    let is_ended = tree.tokens.kind(tree.last_token(node)) == TokenKind::Semicolon;
+    expression.filter(|&it| is_ended && tree.ends_in_block(it)).map(|_| tree.byte_range(node))
+}
+
+/// Every label and edit of a diagnostic lies in the text of the file it names, whose length `length` gives.
+fn spans_hold(diagnostic: &Diagnostic, length: impl Fn(FileId) -> Option<usize>) -> Result<(), String> {
+    let edits = diagnostic.edits.iter().map(|edit| edit.span);
+    let holds =
+        |span: Span| span.start <= span.end && length(span.file).is_some_and(|length| span.end as usize <= length);
+    match diagnostic.labels.iter().map(|label| label.span).chain(edits).all(holds) {
+        true => Ok(()),
+        false => Err(format!("a place outside the text it names: {diagnostic:?}")),
+    }
+}
+
+/// The first place where two subtrees differ in a node's kind, its slots or the bytes it covers.
+fn subtrees_differ(left: (&SyntaxTree, NodeIndex), right: (&SyntaxTree, NodeIndex)) -> Option<String> {
+    let mut pairs = vec![(left.1, right.1)];
+    let origins = [left.0.byte_range(left.1).start, right.0.byte_range(right.1).start];
+    while let Some((one, other)) = pairs.pop() {
+        let (kind, read) = (left.0.kind(one), right.0.kind(other));
+        let slots: Vec<_> = left.0.slots(one).collect();
+        let slots_read: Vec<_> = right.0.slots(other).collect();
+        let same = slots.len() == slots_read.len()
+            && slots.iter().zip(&slots_read).all(|(slot, read)| slot.is_some() == read.is_some());
+        if kind != read || !same {
+            return Some(format!("a {} of the core reads as a {}", kind.name(), read.name()));
+        }
+        let place = |range: Range<u32>, origin: u32| [range.start.wrapping_sub(origin), range.end.wrapping_sub(origin)];
+        let mut range = left.0.byte_range(one);
+        if discarded_block(left.0, one).is_some() {
+            range.end = left.0.child_last(one).map_or(range.end, |block| left.0.byte_range(block).end);
+        }
+        let placed = place(range, origins[0]);
+        if placed != place(right.0.byte_range(other), origins[1]) {
+            return Some(format!("a {} of the core reads at other bytes than {placed:?}", kind.name()));
+        }
+        pairs.extend(slots.into_iter().flatten().zip(slots_read.into_iter().flatten()));
+    }
+    None
+}
+
+/// The integer constants a file declares, `const LEVEL := 3;`, by name.
+fn integer_constants(database: &Database, file: SourceFile) -> BTreeMap<String, i64> {
+    let integer = |declaration| {
+        let syntax = database.declaration_syntax(declaration)?;
+        let name = String::from_utf8_lossy(
+            syntax.tree.tokens.text(syntax.tree.main_token(syntax.tree.slot(SyntaxTree::ROOT, 0)?), &syntax.source),
+        );
+        let value = syntax.tree.slot(SyntaxTree::ROOT, 2).filter(|&it| syntax.tree.kind(it) == NodeKind::Number)?;
+        let text = syntax.tree.tokens.text(syntax.tree.main_token(value), &syntax.source);
+        Some((name.into_owned(), std::str::from_utf8(text).ok()?.parse().ok()?))
+    };
+    database.file_summary(file).declarations.iter().filter_map(|&declaration| integer(declaration)).collect()
 }
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving

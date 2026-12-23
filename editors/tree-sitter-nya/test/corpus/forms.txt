@@ -445,6 +445,37 @@ const f := fn() {
                   (arguments))))))))))
 
 ================================================================================
+conditions and lets in any order
+================================================================================
+
+scope t;
+const f := fn() {
+    while a and let b := c and d {
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (block
+        (form
+          (operator_chain
+            (identifier)
+            (word_operator)
+            (let_condition
+              (identifier)
+              (identifier))
+            (word_operator)
+            (identifier))
+          (block))))))
+
+================================================================================
 with nests no form and is a word inside one
 ================================================================================
 
@@ -508,3 +539,40 @@ const f := fn() {
               (call_expression
                 (identifier)
                 (arguments)))))))))
+
+
+================================================================================
+a template's label, bound and let else
+================================================================================
+
+scope t;
+const (let _ := _ else {_}) := f;
+const g := quote {
+    loop:$label limit $bound {
+    }
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (parenthesized_expression
+      (let_else_pattern
+        (identifier)
+        (identifier)
+        (identifier)))
+    (identifier))
+  (const_declaration
+    (identifier)
+    (quote_expression
+      (block
+        (loop_expression
+          (label
+            (dollar_identifier
+              (identifier)))
+          (limit_clause
+            (dollar_identifier
+              (identifier)))
+          (block))))))

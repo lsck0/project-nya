@@ -177,6 +177,7 @@ const RULES: &[(&str, Rule)] = &[
     ("field_initializer", Rule::Class(Class::Assignment)),
     ("field_rename", Rule::Class(Class::Rename)),
     ("parenthesized_expression", Rule::Class(Class::Parenthesized)),
+    ("let_else_pattern", Rule::Open),
     ("tuple_expression", Rule::Class(Class::Tuple)),
     ("tuple_field", Rule::Class(Class::Named)),
     ("dollar_identifier", Rule::Class(Class::CompileTime)),
@@ -759,8 +760,18 @@ impl GrammarTree {
                         .then(|| format!("the struct literal at {at} takes another value's fields, R-118"))
                 }
                 "limit_entry" => {
+                    let bound = self.children(index).nth(1).map_or(&[][..], |bound| self.text(bound, source));
+                    if bound.starts_with(b"$") && !self.in_quote(index, &parents) {
+                        return Some(format!("the bound after {at} splices outside a `quote`, R-268"));
+                    }
                     let touches = self.touches_string(index, source);
                     touches.then(|| format!("the limit at {at} touches its bound, R-067"))
+                }
+                "dollar_identifier"
+                    if matches!(self.name(parents[index]), "label" | "limit_clause")
+                        && !self.in_quote(index, &parents) =>
+                {
+                    Some(format!("the label or bound at {at} splices outside a `quote`, R-268"))
                 }
                 "const_declaration" | "let_declaration" | "let_condition" => {
                     let name = self.declared_name(index);
@@ -808,6 +819,18 @@ impl GrammarTree {
                 _ => None,
             }
         })
+    }
+
+    /// Whether a `quote` is around the node at `index`, where alone a label or a bound splices, R-268, R-284.
+    fn in_quote(&self, index: usize, parents: &[usize]) -> bool {
+        let mut around = index;
+        while around != 0 {
+            around = parents[around];
+            if self.name(around) == "quote_expression" {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether a string touches the name before it in the node at `index`, `break a"x"`, one prefixed literal to the
@@ -947,7 +970,8 @@ fn is_operator_name(text: &[u8]) -> bool {
     let named = inner.iter().enumerate().all(|(at, byte)| {
         let next = inner.get(at + 1);
         match byte {
-            b':' => next.is_some_and(is_symbol),
+            b':' if next == Some(&b'=') && !inner.get(at + 2).is_some_and(is_symbol) => let_stands(inner, at),
+            b':' => next.is_some_and(is_symbol) || label_stands(inner, at),
             b'$' => next.is_some_and(is_symbol) && at > 0 && is_symbol(&inner[at - 1]),
             _ => is_word(byte) || is_symbol(byte) || is_blank(*byte) || b"{}[].".contains(byte),
         }
@@ -962,11 +986,51 @@ fn is_operator_name(text: &[u8]) -> bool {
     let other =
         inner.iter().any(|byte| !is_word(byte) && !is_blank(*byte)) || words.iter().any(|word| is_operator(word));
     let symbol_alone = !inner.is_empty() && inner.iter().all(|byte| is_symbol(byte) || b".:$".contains(byte));
-    (other && words.contains(&b"_".as_slice())) || (symbol_alone && inner != b".")
+    // Two names side by side are a word beside a hole, `(clamp _ to _)`, where a word leads.
+    let is_name = |word: &[u8]| !word.is_empty() && !is_reserved(word);
+    let beside = after_hole(inner).is_none()
+        && inner.iter().enumerate().any(|(at, byte)| {
+            let before = inner[..at].trim_ascii_end();
+            is_word(byte) && before.len() < at && is_name(last_word(before).1) && {
+                let after = &inner[at..];
+                is_name(&after[..after.iter().position(|byte| !is_word(byte)).unwrap_or(after.len())])
+            }
+        });
+    ((other || beside) && words.contains(&b"_".as_slice())) || (symbol_alone && inner != b".")
+}
+
+/// The word that ends `text`, which may be empty, and what stands before it.
+fn last_word(text: &[u8]) -> (&[u8], &[u8]) {
+    let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    text.split_at(text.iter().rposition(|byte| !is_word(byte)).map_or(0, |at| at + 1))
+}
+
+/// Whether `text` starts with the hole `_`, and what follows it.
+fn after_hole(text: &[u8]) -> Option<&[u8]> {
+    let rest = text.trim_ascii_start().strip_prefix(b"_")?;
+    (!rest.first().is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).then_some(rest)
+}
+
+/// Whether the `:=` at `at` of an operator's name is `let _ := _`, behind a form's word or before an `else {_}` that
+/// ends the name, R-275.
+fn let_stands(inner: &[u8], at: usize) -> bool {
+    let (before, hole) = last_word(inner[..at].trim_ascii_end());
+    let (opening, word) = last_word(before.trim_ascii_end());
+    let Some(rest) = after_hole(&inner[at + 2..]).filter(|_| hole == b"_" && word == b"let") else { return false };
+    let otherwise = rest.trim_ascii_start().strip_prefix(b"else").map(<[u8]>::trim_ascii_start);
+    let block = otherwise.and_then(|rest| after_hole(rest.strip_prefix(b"{")?));
+    !opening.is_empty() || block.is_some_and(|rest| rest.trim_ascii() == b"}")
+}
+
+/// Whether the `:` at `at` of an operator's name is a form's label, `(for:_ _ in _ {_})`, R-275.
+fn label_stands(inner: &[u8], at: usize) -> bool {
+    matches!(last_word(&inner[..at]).1, b"for" | b"while")
+        && inner.get(at + 1) == Some(&b'_')
+        && after_hole(&inner[at + 1..]).is_some()
 }
 
 /// The reserved words that stand in an operator's name, those of `std/core`'s operators and forms.
-const OPERATOR_NAME_WORDS: &str = "limit if else while for in unroll and or not is with tail";
+const OPERATOR_NAME_WORDS: &str = "let limit if else while for in unroll and or not is with tail";
 
 /// R-122's reserved words.
 const RESERVED_WORDS: &str = "scope const let mut pub fn struct union distinct switch case loop limit break continue \

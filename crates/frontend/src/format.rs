@@ -1,6 +1,7 @@
 //! `nya format`, R-004: the syntax tree back to text, in the one fixed style.
 //!
-//! `format` parses a file and formats its tree; `tree_format` formats a parsed one, by the steps of `tree_layout`:
+//! `format` parses a file and formats its tree; `tree_format` formats a parsed one, by the steps of `tree_layout`,
+//! the first five of them in `tree_text`:
 //!
 //! 1. `Layout::brackets_pair` finds each bracket's partner.
 //! 2. `Layout::spacings_from_kinds` gives each token the space its kind asks for, `spacings_from_tree` what its place
@@ -112,15 +113,21 @@ pub fn tree_format(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u
     formatted
 }
 
-/// The steps behind `tree_format`, without its probe.
-fn tree_layout(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u8>, Refusal> {
+/// The layout of a tree the parser did not give, a declaration's in core forms, R-275, which may nest deeper than the
+/// parser reads and so is not compared with a parse of its output.
+pub(crate) fn tree_text(tree: &SyntaxTree, source: &[u8]) -> Vec<u8> {
     let mut layout = Layout::new(tree, source);
     layout.brackets_pair();
     layout.spacings_from_kinds();
     layout.spacings_from_tree();
     layout.broken_statements_keep();
     layout.breakables_order();
-    let output = layout.tokens_write();
+    layout.tokens_write()
+}
+
+/// The steps behind `tree_format`, without its probe.
+fn tree_layout(tree: &SyntaxTree, source: &[u8], stem: &str) -> Result<Vec<u8>, Refusal> {
+    let output = tree_text(tree, source);
     let output_tree = parse(&output, FileId(0), stem);
     if let Some(problem) = trees_differ(tree, source, &output_tree, &output) {
         return Err(Refusal::Unstable(problem));
