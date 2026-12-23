@@ -6717,16 +6717,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   meaning there, so no loop calls a function its walk's author did not write for it; R-390's rule for when a `defer` is
   live, read from the checked instance and never from what an optimizer finds, so that every executor decides it alike,
   for `tail` and for a self call without it, without which every `return tail f();` inside a `for` would stop compiling,
-  while over a walk with `end` the error is right, since the end has to run after the call; and `free(handle)` as the
-  one name for a value, `destroy()` for the pool. The cost at compile time is not measured yet. Every `for` expands to
-  one statement more, also where it does nothing. P1b's expansion gate, `benches/compile_body`, measures `for` apart;
-  the statement lands with R-194 at P6 and is held against that number, and if it costs too much it is written only once
-  the walk's type is known. Phases stay: R-194 and R-231 at P6, R-187 at P9; R-390, P3, gets that rule at P6. The golden
-  case `s12_handle_pool_destroy_during_walk`, P9, calls `enemies.free(id)` in place of `enemies.destroy(id)` and keeps
-  its output; new: `s12_walk_end_runs_on_every_exit`, `s12_tail_inside_for_run`,
-  `s12_tail_inside_for_over_walk_with_end_error` and `s12_handle_pool_free_then_break_reuses_slot`. No frozen hash
-  changes. Rejected: at most 16 waiting slots and a forced reuse (a full pool of 4 would refuse the next `insert` for
-  good after a `break`), and a closure given to the pool, `pool.each(fn ...)` (a `break` or `return` cannot leave it).
+  while over a walk with `end` the error is right, since the end has to run after the call; `free(handle)` as the one
+  name for a value, `destroy()` for the pool; the trap of kind `assert` where both copies of a walk of a handle pool
+  move on or end, R-187, since two would give one slot back twice; and, as a consequence of an adapter's `end`, that
+  `return tail` inside a `for` over an adapter of `std/iter` that holds another walk is an error even over a plain
+  slice, while `iter.reverse`, `iter.chunks` and `iter.windows`, which hold none, allow it. The cost at compile time is
+  not measured yet. Every `for` expands to one statement more, also where it does nothing. P1b's expansion gate,
+  `benches/compile_body`, measures `for` apart; the statement lands with R-194 at P6 and is held against that number,
+  and if it costs too much it is written only once the walk's type is known. Phases stay: R-194 and R-231 at P6, R-187
+  at P9; R-390, P3, gets that rule at P6. The golden case `s12_handle_pool_destroy_during_walk`, P9, calls
+  `enemies.free(id)` in place of `enemies.destroy(id)` and keeps its output; new: `s12_walk_end_runs_on_every_exit`,
+  `s12_tail_inside_for_run`, `s12_tail_inside_for_over_walk_with_end_error` and
+  `s12_handle_pool_free_then_break_reuses_slot`. No frozen hash changes. Rejected: at most 16 waiting slots and a forced
+  reuse (a full pool of 4 would refuse the next `insert` for good after a `break`), and a closure given to the pool,
+  `pool.each(fn ...)` (a `break` or `return` cannot leave it).
 - 2026-12-23, the allocator of a new thread, decided by the designer: a thread gets an arena of its own as
   `context.allocator`, `join` hands it to the thread that joins, and sharing one is asked for by name. R-200, R-250,
   R-188; P9 as before, with the per-thread split. Reverses S1, K9's clause that `context.for_thread` gives a thread its
@@ -6736,9 +6740,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   could, three replaced it by hand and seven pushed nothing. The container a worker grows first, for which K9 kept the
   parent's, stays valid through the hand-over. The cost: address space and one written page per thread, given back with
   the joining thread's arena, so a program that starts and joins threads for ever resets that arena. Taken with it by
-  the agent, under R-297's race detector and R-121: pools and servers follow the same rule and refuse one named
-  `allocator` for several workers. No golden case and no frozen hash changes. Rejected: a lock in every arena (each push
-  of every program would pay for it), and no allocator until the call names one (every start would write the same line).
+  the agent, under R-297's race detector and R-121: `child()` and `adopt()` of R-188, the two calls that make such an
+  arena and hand it over; pools and servers follow the same rule and refuse one named `allocator` for several workers.
+  No golden case and no frozen hash changes. Rejected: a lock in every arena (each push of every program would pay for
+  it), and no allocator until the call names one (every start would write the same line).
 - 2026-12-23, every command's output and exit code, decided by the agent under the principles of R-336, R-337, R-001,
   R-140 and COMPILER_SPEC's Failure modes: `-help` is a `help` event carrying its `text` and ends in the summary as
   every line does, and R-336 names the `version` and `dump` events beside it. A build that fails past the program's

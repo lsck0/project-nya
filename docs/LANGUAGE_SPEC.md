@@ -2053,28 +2053,29 @@ while remaining > 0 limit iterations QUEUE_COUNT_MAX {
       the reason: an operand that is not a call; a callee of another convention, a `@c_import`, `@c_export` or
       `@interrupt` function, R-315; a `defer` or `with` live at the `return`, R-056, a `defer` counting as live unless
       its statement is a call whose arguments call nothing and whose instance has an empty body once R-197 has dropped
-      the sides that are constantly false, so the one a `for` writes over a walk without `end`, R-194, is not; a
-      `requires` entry on the caller's named return, R-319, which runs after the call; a callee whose parameter types
-      and return type differ from the caller's, so no conversion of R-279 runs at the return; or an argument expression
-      that takes `&` or `&mut` of a local or parameter of the caller, slices an array the frame holds, a by-value array
-      local or parameter, while slicing a `Slice` or a pointer is allowed, decided from the operand's type, passes one
-      as a `*T` operand or receiver, R-185, R-192, or reads a `mut` capture. The check reads the argument expressions
-      alone; a pointer into the caller's frame that reaches the callee another way, a local holding `&x` or a struct
-      field, is a pointer whose target's lifetime ended, R-325, R-327, which AddressSanitizer and the reference mode
-      find. These rules hold on every target, so `tail` compiles everywhere or nowhere. An aggregate argument is copied
-      into the callee's incoming argument area before the caller's frame is released, so it never points into that
-      frame, and equal signatures give LLVM's `musttail` equal `byval` arguments. A function's call to itself standing
-      as a `return` operand without `tail` is a tail call too when it meets every rule above, in every build mode and
-      executor, so `debug` and `release` use the same stack; `tail` makes it a promise that fails the build, and a call
-      through other functions needs `tail` to reuse its frame, since whether a call closes a cycle is the whole
-      program's, not its function's. A cycle of the call graph every edge of which is a tail call needs no `limit
-      depth`, R-054, and the stack report counts it as one frame, its largest; a cycle with one ordinary edge still
-      states its depth, so a self call that stops meeting a rule, by a new `defer`, a `&local` argument or a changed
-      signature, falls under R-054's warning, which names the call and the rule it breaks. The interpreter and the
-      bytecode replace the frame too, so compile time code recurses through `tail` in constant stack, R-070, and a crash
-      report, R-208, shows the cycle as its current frame, marked as one that replaced its callers on the cycle. No
-      other call reuses its frame: the backend makes no tail call of its own, so every live call keeps its frame for the
-      crash report.
+      the sides that are constantly false, so the one a `for` writes over a walk without `end`, R-194, is not, while the
+      one over an adapter of `std/iter` that holds another walk, R-217, is, also where that walk has no `end`, since the
+      adapter has one to pass on; a `requires` entry on the caller's named return, R-319, which runs after the call; a
+      callee whose parameter types and return type differ from the caller's, so no conversion of R-279 runs at the
+      return; or an argument expression that takes `&` or `&mut` of a local or parameter of the caller, slices an array
+      the frame holds, a by-value array local or parameter, while slicing a `Slice` or a pointer is allowed, decided
+      from the operand's type, passes one as a `*T` operand or receiver, R-185, R-192, or reads a `mut` capture. The
+      check reads the argument expressions alone; a pointer into the caller's frame that reaches the callee another way,
+      a local holding `&x` or a struct field, is a pointer whose target's lifetime ended, R-325, R-327, which
+      AddressSanitizer and the reference mode find. These rules hold on every target, so `tail` compiles everywhere or
+      nowhere. An aggregate argument is copied into the callee's incoming argument area before the caller's frame is
+      released, so it never points into that frame, and equal signatures give LLVM's `musttail` equal `byval` arguments.
+      A function's call to itself standing as a `return` operand without `tail` is a tail call too when it meets every
+      rule above, in every build mode and executor, so `debug` and `release` use the same stack; `tail` makes it a
+      promise that fails the build, and a call through other functions needs `tail` to reuse its frame, since whether a
+      call closes a cycle is the whole program's, not its function's. A cycle of the call graph every edge of which is a
+      tail call needs no `limit depth`, R-054, and the stack report counts it as one frame, its largest; a cycle with
+      one ordinary edge still states its depth, so a self call that stops meeting a rule, by a new `defer`, a `&local`
+      argument or a changed signature, falls under R-054's warning, which names the call and the rule it breaks. The
+      interpreter and the bytecode replace the frame too, so compile time code recurses through `tail` in constant
+      stack, R-070, and a crash report, R-208, shows the cycle as its current frame, marked as one that replaced its
+      callers on the cycle. No other call reuses its frame: the backend makes no tail call of its own, so every live
+      call keeps its frame for the crash report.
 - [ ] ~~**R-055** `requires` and `ensures` clauses in a signature are proven at compile time, R-152, and cost nothing at
       run time.~~ Dropped with the proofs, R-150: a function checks what it needs with `assert`, R-121, and since
       2026-12-22 what it returns with a `requires` entry naming its return, R-319.
