@@ -6598,3 +6598,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   `r141_missing_semicolon_gets_a_certain_insert` deleting a `;` at a line's end. Rejected: `certain` everywhere (`nya
   fix` would write a program nobody meant), and by the agent leaving such mutations out of the suite (its rate would
   then say nothing about them).
+- 2026-12-23, the hash of `Map` and `Set`, decided by the designer: SipHash-1-3 with a key drawn once per process, in
+  place of wyhash. R-226, R-200, R-227; P7 as before. Reverses S2, K10 of the entry that seeded wyhash from the creation
+  site and `context.entropy`: a word and its complement collide under wyhash 11, 23 and 51 times as often as chance in
+  models of 6, 8 and 10 bits, so a server's maps could be made slow from outside. The cost, measured in C with `clang
+  -O2` on a loaded Ryzen 9 9950X3D, an operation under wyhash against SipHash-1-3: at 1,000 entries 6.6 ns against 9.6
+  ns with keys of 8 bytes and 8.4 ns against 12.8 ns with 32; at 1,000,000 entries 10.6 ns against 18.7 ns and 15.5 ns
+  against 31.2 ns. Taken with it by the agent, under R-079's compile time code without entropy and R-224's replay: the
+  key is a field of the context, fixed under simulation, in a test and at compile time; a map built at compile time
+  takes the process's key at its first growth; a system without entropy gets a key made from the clock, the process id
+  and an address, and a warning; and `hash.of` stays as it is, the hash that may be stored. No golden case and no frozen
+  hash changes. Rejected: wyhash with secret constants (the same models still collide), and by the agent a key drawn for
+  each map (each creation would draw entropy).

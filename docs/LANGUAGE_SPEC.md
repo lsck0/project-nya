@@ -3607,9 +3607,16 @@ const value_describe := fn(value: meta.Any) {
       does, R-277, so the prelude of R-258 stays unchanged; a `Map` has `put(key, value) -> Result(void,
       arena.OutOfMemory)`, `get(key) -> ?V`, as `m[key]` gives it, R-193, `contains(key) -> b8`, `remove(key) -> ?V` and
       `walk`, and iterates as a tuple of pointers, `for (key, value) in table`, the key a `*K` and the value a `*V`,
-      R-278. A `Map` seeds its hasher from its creation site mixed with `context.entropy`, a fixed key at compile time,
-      never from `context.random`, so adding a map shifts no draw and a map built at compile time, R-070, needs no
-      context; `hash.of` is unseeded and stable. That it needs nothing more is the acceptance test of R-223 and R-237.
+      R-278. A `Map` or `Set` hashes with SipHash-1-3 under a key of 128 bits, `context.hash_key`, R-200, its creation
+      site mixed in, so whoever chooses the keys of a request cannot choose where they collide. `std/start` draws the
+      key once per process from `context.entropy`, before `main`; where the system gives none it hashes the clock, the
+      process id and an address into one and logs a warning that the key may be guessed. A simulated context, a test's
+      and that of compile time code hold the constant `hash.KEY_FIXED`, so a run replays, no map draws from
+      `context.random`, and adding one shifts no draw. A map compares its key with the context's at every growth and
+      files its entries again where they differ, so one built at compile time, R-070, is read as it is and takes the
+      process's key when it first grows. The order of iteration never depends on the key. `hash.of` is unseeded and
+      stable, the same on every run, so it is the one hash a program stores or sends; it does not withstand chosen keys,
+      and a map's own hash is never handed out. That it needs nothing more is the acceptance test of R-223 and R-237.
 
 ### Context
 
@@ -3654,31 +3661,32 @@ with context.allocator = memory {
       holds the worker's memory, gives the thread a fresh `temporary`, gives `random` a child generator split from the
       parent's by the new thread's index, so the streams differ and are fixed by the seed, never by start order, keeps
       the parent's `environment`, so a thread started in a simulation sees the simulated platform, keeps the parent's
-      `logger`, so a chosen sink and level, R-265, hold on every thread, starts every other field from its defaults,
-      carries none of the parent's other `with` replacements, and sets only what the call names, such as `state`, the
-      struct the program tags `#context.State`, passed as a value that must be `Sendable`, R-250, usually a struct of
-      `Mutex` handles, or the call is a compile error. Mutable data both threads write lives in a `thread.Mutex(T)`
-      handle, R-235, that the creator passes. A pool, a job system or a server's workers take one such context in their
-      options, `.{ context = context.for_thread(.{ ... }) }`, and each worker starts from a copy of it with its own
-      `temporary` arena. A worker of `thread.group`, and so of `iter`'s parallel folds, gets a child arena of the
-      parent's `allocator` as its own, which the parent takes over at the join, so no arena is written from two threads.
-      A test or a simulation gives its own. Before `main` and before each test, every field starts from its struct's
-      defaults, R-117, and the environment from the process, or from the test's own. Context fields lay out ordered by
-      the stable key of their declaring scope, R-025, so entry from C and the crash capture read them by offset, and a
-      patch that adds or removes a field reruns `main` under `nya watch`, R-029. The context is the one state not passed
-      as a parameter, and every function reaches it without naming it: no signature lists it and nothing propagates
-      through callers. The language server shows on each function the context fields it and its callees read and write,
-      and `nya check +context` lists them, so the dependency is seen without being written. The field list is a library,
-      `std/context`, not the language: `context.environment` is the program's start: `program`, the name it was started
-      under, argv's first entry; `arguments`, the rest of argv; `variables`, the environment variables; `executable`,
-      the path of the running file; `working_directory`; `process_id`; and `platform`, the operating system,
-      architecture, CPU features, page size and processor count, R-232. Beside it stand `context.allocator`, the default
-      arena, and `context.temporary`, a scratch arena reset per frame or request; the observers `context.logger` and
-      `context.profiler`, while the crash handler is only the one `@crash_handler` function, R-121, never a context
-      field; `context.random`, the seeded generator, and `context.entropy`; the effect tables of R-224 and the
-      registries of R-263; `context.thread`, its index and name; and `context.state`, the one struct the program tags
-      `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere else, so a test
-      runs `main` with any command line.
+      `logger`, so a chosen sink and level, R-265, hold on every thread, keeps the parent's `hash_key`, so a map crosses
+      threads as it is, R-226, starts every other field from its defaults, carries none of the parent's other `with`
+      replacements, and sets only what the call names, such as `state`, the struct the program tags `#context.State`,
+      passed as a value that must be `Sendable`, R-250, usually a struct of `Mutex` handles, or the call is a compile
+      error. Mutable data both threads write lives in a `thread.Mutex(T)` handle, R-235, that the creator passes. A
+      pool, a job system or a server's workers take one such context in their options, `.{ context =
+      context.for_thread(.{ ... }) }`, and each worker starts from a copy of it with its own `temporary` arena. A worker
+      of `thread.group`, and so of `iter`'s parallel folds, gets a child arena of the parent's `allocator` as its own,
+      which the parent takes over at the join, so no arena is written from two threads. A test or a simulation gives its
+      own. Before `main` and before each test, every field starts from its struct's defaults, R-117, and the environment
+      from the process, or from the test's own. Context fields lay out ordered by the stable key of their declaring
+      scope, R-025, so entry from C and the crash capture read them by offset, and a patch that adds or removes a field
+      reruns `main` under `nya watch`, R-029. The context is the one state not passed as a parameter, and every function
+      reaches it without naming it: no signature lists it and nothing propagates through callers. The language server
+      shows on each function the context fields it and its callees read and write, and `nya check +context` lists them,
+      so the dependency is seen without being written. The field list is a library, `std/context`, not the language:
+      `context.environment` is the program's start: `program`, the name it was started under, argv's first entry;
+      `arguments`, the rest of argv; `variables`, the environment variables; `executable`, the path of the running file;
+      `working_directory`; `process_id`; and `platform`, the operating system, architecture, CPU features, page size and
+      processor count, R-232. Beside it stand `context.allocator`, the default arena, and `context.temporary`, a scratch
+      arena reset per frame or request; the observers `context.logger` and `context.profiler`, while the crash handler
+      is only the one `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator,
+      and `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the effect tables
+      of R-224 and the registries of R-263; `context.thread`, its index and name; and `context.state`, the one struct
+      the program tags `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere
+      else, so a test runs `main` with any command line.
 - [ ] **R-315** nya's calling convention passes `context` to every nya function as an implicit first parameter in a
       register, as Odin does, and no signature shows it, R-200. A `@c_import` call passes none. One thread-local slot
       per thread holds the pointer only for entry from C, a `@c_export` function or a callback trampoline, R-227, and
@@ -3745,9 +3753,9 @@ pub const version_get := fn() -> Version {
       pointer, before the nya body runs, so an audio callback registered inside a simulated block stays simulated. A
       `@c_export` function called on a thread that has a context, R-315, runs with it. On a thread with none, one C
       started, it gets the program's foreign-thread template, which `main` or a `#program.Startup` function sets and a
-      simulation replaces, carrying the effect tables of the context that set it and no other `with` replacement, R-200;
-      the context is built once per thread, with the guard page and signal stack of R-316, and destroyed by a
-      thread-exit destructor. C's calls are roots of the call graph, R-201.
+      simulation replaces, carrying the effect tables and the `hash_key`, R-226, of the context that set it and no other
+      `with` replacement, R-200; the context is built once per thread, with the guard page and signal stack of R-316,
+      and destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
       `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend,
