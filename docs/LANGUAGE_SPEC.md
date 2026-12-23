@@ -6591,6 +6591,12 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       than that one, it ends the session as before. The test: over seeded requests, replacements and clocks, a session
       whose requests all come from one device within that time never ends by a replaced token, and one whose replaced
       token comes from a second device always does.
+- [ ] **R-435** A library, `std/permission`, not the language: a role gives or denies permissions on a resource, a room
+      or a channel, and `@everyone` is the role each member has. Only the owner of a resource may deny its `@everyone`,
+      since that closes it to all; anybody else who may edit its permissions, a moderator, denies only roles below their
+      own, and is refused otherwise with an error that says so. The program itself, acting for no person, may do both.
+      The test: over seeded members, roles and edits, no edit by anybody but the owner or the program takes a permission
+      away from a member whose role is not below the editor's.
 
 ## Proofs, dropped
 

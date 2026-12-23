@@ -7311,3 +7311,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   `std/accounts` has: only the token just replaced, never an older one; the device told by the hash of its id; and
   nothing new opened by the old token. Its test stands in the requirement; no golden case, since it needs a database.
   Rejected: the 10 seconds on any device (a stolen token would have them too).
+- 2026-12-23, who closes a room, decided by the designer: "Only the owner can close a room to everyone." R-435, new,
+  with `std/permission`, last of `std`, P11. Taken with it by the agent, under the principles of least authority, R-130:
+  the program itself may too, and a moderator denies only roles below their own. Its test stands in the requirement; no
+  golden case, since `std/permission` checks it at run time. Rejected: a moderator's right to it (one could shut out
+  every member at once).
