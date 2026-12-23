@@ -7108,24 +7108,25 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       none other could reach it; an atomic does its step. `gpu.Texture3D(T)` is a struct of `texels`, layer by layer,
       `width`, `height` and `depth`, whose reads mix the eight nearest texels. A sampler's filter, wrapping and levels
       are the program's and the device's, so the GPU run is compared with the CPU run, R-090, for `load`, `store` and
-      `size`, within the filter's tolerance for `sample`, `sample_level` and `gather`, and never for what `ddx`, `ddy`
-      and `fwidth` give. `std` tells the two runs apart with `meta.in_shader()`, a `b8` that is true in the code the
-      SPIR-V backend writes and false in every other, the CPU run of an entry among them. It is private to `std`, and a
-      call elsewhere is an error at the name: a shader that asked would differ from the run that tests it. Shader code
-      is outside R-042, since GPUs may flush denormals and round transcendental functions loosely: its GPU run is
-      compared with its CPU run as R-090 states, bit for bit only for the operations and on the devices it names, and
-      within the stated bound elsewhere. `std/math`'s functions over `f32` compute through `f64` on the CPU, so their
-      results repeat on every machine, and are the GPU's own instruction in a shader, within its bound, or an `f32` body
-      where it has none; each function's source chooses, by an `if` over `meta.in_shader()`, and the branch not taken is
-      dropped before R-091 is checked. There the GPU run differs from the CPU run by that bound, R-090. Shader code is
-      outside R-032 too, since a GPU has no trap: its integer arithmetic wraps, and its division follows WGSL, a signed
-      division by zero or of the minimum by `-1` giving the left operand and the remainder there `0`, so `a + b` on two
-      `s32` in a shader wraps. Its CPU and compile time runs compile the code the entry reaches under these rules, so
-      they equal the GPU run; a function an entry reaches that host code also calls compiles twice, under these rules
-      inside the entry's runs and under R-032 and R-042 at the host calls, where `a + b` traps, and a `std/check` check,
-      R-246, flags overflow-sensitive code in `@shader` bodies. `std/check` warns, R-144, at each `+`, `-` or `*` on
-      signed integers in code an entry reaches whose operands are not compile time constants, at the operator, with a
-      `suggested` help writing `+%`, `-%` or `*%`, the explicit form that silences it.
+      `size`; under a linear sampler clamped to the edge for `gather` and, within the bound COMPILER_SPEC, The SPIR-V
+      backend, gives, for `sample` and `sample_level`; and never for what `ddx`, `ddy` and `fwidth` give. `std` tells
+      the two runs apart with `meta.in_shader()`, a `b8` that is true in the code the SPIR-V backend writes and false in
+      every other, the CPU run of an entry among them. It is private to `std`, and a call elsewhere is an error at the
+      name: a shader that asked would differ from the run that tests it. Shader code is outside R-042, since GPUs may
+      flush denormals and round transcendental functions loosely: its GPU run is compared with its CPU run as R-090
+      states, bit for bit only for the operations and on the devices it names, and within the stated bound elsewhere.
+      `std/math`'s functions over `f32` compute through `f64` on the CPU, so their results repeat on every machine, and
+      are the GPU's own instruction in a shader, within its bound, or an `f32` body where it has none; each function's
+      source chooses, by an `if` over `meta.in_shader()`, and the branch not taken is dropped before R-091 is checked.
+      There the GPU run differs from the CPU run by that bound, R-090. Shader code is outside R-032 too, since a GPU has
+      no trap: its integer arithmetic wraps, and its division follows WGSL, a signed division by zero or of the minimum
+      by `-1` giving the left operand and the remainder there `0`, so `a + b` on two `s32` in a shader wraps. Its CPU
+      and compile time runs compile the code the entry reaches under these rules, so they equal the GPU run; a function
+      an entry reaches that host code also calls compiles twice, under these rules inside the entry's runs and under
+      R-032 and R-042 at the host calls, where `a + b` traps, and a `std/check` check, R-246, flags overflow-sensitive
+      code in `@shader` bodies. `std/check` warns, R-144, at each `+`, `-` or `*` on signed integers in code an entry
+      reaches whose operands are not compile time constants, at the operator, with a `suggested` help writing `+%`, `-%`
+      or `*%`, the explicit form that silences it.
 - [ ] **R-096** `gpu.shader_info(entry)` returns the entry's resource counts and bindings at compile time, the values
       SDL_GPU's shader create info needs, from nya's own typed program. Its result holds `stage`, `entry_name`,
       `sampler_count`, `storage_texture_count`, `storage_buffer_count` and `uniform_buffer_count`, each count a `u32`,

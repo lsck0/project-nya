@@ -7818,7 +7818,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   9. Rejected: keeping that rule (tens of instructions per pixel for a single `sin`). Taken with it by the agent, under
   R-090's rule that a conforming device never fails: the device must also round to the nearest, ties to even, since
   Vulkan leaves the rounding mode of `+`, `-` and `*` to the device where a shader requests none, and on any other
-  device either neighbour of the exact result passes.
+  device either neighbour of the exact result passes. Where the device does not preserve denormals, a subnormal operand
+  or result may count as zero too, in every row, since zero is no neighbour of most subnormal numbers.
+- 2026-12-23, how a texture's reads are compared, a ruling by the agent that coordinates the work, under the principles
+  of R-090 (each operation has a stated bound) and R-095 (a shader is tested against its CPU run): `sample` and
+  `sample_level` are compared under the sampler whose reads the CPU run makes, linear and clamped to the edge, within
+  the bound COMPILER_SPEC, The SPIR-V backend, gives, and `gather` exactly; what `ddx`, `ddy` and `fwidth` give is never
+  compared, since a pixel has no neighbour on the CPU. R-095 compared none of them, which left the reads without a test
+  on a device. Rejected: comparing them under any sampler, since filter, wrapping and levels are the program's.
 - 2026-12-23, what the shader backend reads, decided by the designer: it lowers from nya IR with a table of the control
   flow regions beside it, sharing arithmetic, layouts and traps with LLVM. R-090, COMPILER_SPEC, The SPIR-V backend.
   Reverses "The GPU backend lowers from the checked tree's regions" of 2026-12-20, backend and target research.

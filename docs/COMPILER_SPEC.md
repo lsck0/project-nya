@@ -1462,9 +1462,14 @@ An operation `std/math` writes in nya over these instructions takes the bound th
 neighbour of the exact result a correctly rounded one is where a shader requests no rounding mode, R-090. So `+`, `-`
 and `*`, each decorated `NoContraction`, give the CPU run's bits on a device that preserves denormals and rounds to the
 nearest, ties to even, and either neighbour passes on another; `/`, `math.sqrt` and every other row are held to their
-bound on every device. The golden document has no device, so `tests/shaders.rs` holds these comparisons: it first asks
-the device for ties and denormals, `1.0 + 0x1p-24`, `0x1.000002p0 + 0x1p-24` and `0x1p-149 * 1.0`, and reports which
-rule it applied.
+bound on every device. On a device that does not preserve denormals a subnormal operand or result of any row may also
+count as zero. The golden document has no device, so `tests/shaders.rs` holds these comparisons: it first asks the
+device for ties and denormals, `1.0 + 0x1p-24`, `0x1.000002p0 + 0x1p-24` and `0x1p-149 * 1.0`, and reports which rule it
+applied.
+
+`sample` and `sample_level` are compared under a linear sampler clamped to the edge, the reads the CPU run makes, R-095.
+A device may hold the share each texel has in 8 bits, so they are held to a 256th of the range the texels span for each
+axis mixed, two for `gpu.Texture2D` and three for `gpu.Texture3D`. `gather` mixes nothing and is exact.
 
 SPIR-V is the one format the compiler writes, R-094. Vulkan takes it as it is on `linux`, `windows` and `android`, and
 `gpu.wgsl` translates it for the browser through the `naga` crate, reached from `std/gpu` as a compiler intrinsic. Users
@@ -1509,8 +1514,8 @@ may be left, whose merge block tests it.
 among them, through `spirv-val --target-env vulkan1.0`, SPIRV-Cross and naga, and generated compute entries dispatched
 through SDL's GPU API on lavapipe with Vulkan's validation layer on, SDL's `offscreen` video driver opening no window,
 each result equal to the same IR through LLVM and each trap reported where that run traps. There too the functions of
-`std/gpu` run against their CPU half, `sample`, `sample_level` and `gather` within the filter's tolerance and the
-derivatives not at all, and every field of a std140 and a std430 struct travels both ways, R-092, R-095.
+`std/gpu` run against their CPU half, the reads of a texture as said above and the derivatives not at all, and every
+field of a std140 and a std430 struct travels both ways, R-092, R-095.
 
 ## Hot reload (compiler side)
 
