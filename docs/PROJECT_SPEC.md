@@ -7578,7 +7578,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   Its scan now passes an `i1 false` where the module declares the intrinsic's parameter `immarg`, and nothing else: a
   flag in a register, one given to another function and an immediate `true` stay violations. `llc` 23.1.7 at `-O0` with
   `-fast-isel-abort=3` selects the call with `false` for 8 bytes to 2^33 on `x86_64` and `aarch64` and refuses it with
-  `true`, a volatile copy. The test's own text and hash are as they were, the scan being a helper beside it. Rejected:
+  `true`, a volatile copy. The test's own text and hash are as they were, the scan being a helper beside it. Reverses,
+  in the entry on C calls, the scan's rule for the last argument of `llvm.memcpy` and `llvm.memset` by name. Rejected:
   passing every argument of an intrinsic (a volatile copy would pass), and a call of C's `memcpy` for each copy (LLVM
   could not open a small one).
 

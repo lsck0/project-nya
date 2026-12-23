@@ -2780,6 +2780,41 @@ fn llvm_dumps_order_the_modules_of_several_files() {
     }
 }
 
+/// Each event names the file its functions stand in, where the paths of two files differ in a separator alone and where
+/// a path is too long to name an object by all of it.
+#[test]
+fn llvm_dumps_name_the_file_of_each_module() {
+    let (platform, console) = platform_real_captured();
+    let deep = format!("{}deep", "directory_of_many_letters/".repeat(12));
+    let files = ["a/b", "a-b", &format!("{deep}/one"), &format!("{deep}/two")];
+    let directory = Path::new(PROGRAM_DIRECTORY).join("llvm_dumps_names");
+    let mut main = "scope main;\n\n".to_owned();
+    let mut calls = String::new();
+    for (index, file) in files.iter().enumerate() {
+        main.push_str(&format!("const file{index} := scope \"{file}\";\n"));
+        calls.push_str(&format!("    let value{index} := file{index}.answer{index}();\n"));
+        let source =
+            format!("scope file{index};\n\npub const answer{index} := fn() -> s32 {{\n    return {index};\n}};\n");
+        platform.files.write(&directory.join(format!("{file}.nl")), source.as_bytes()).expect("the file writes");
+    }
+    main.push_str(&format!("\nconst main := fn() {{\n{calls}}};\n"));
+    let path = source_write(&platform, "llvm_dumps_names", main.as_bytes());
+    let (code, dumps) = llvm_dump(&platform, &console, &path, &[]);
+    assert_eq!(code, 0, "nya build dumps llvm");
+    for (index, file) in files.iter().enumerate() {
+        let defines = |dump: &&serde_json::Value| {
+            let text = dump["text"].as_str().expect("the module's IR");
+            text.lines().any(|line| line.starts_with("define ") && line.contains(&format!("answer{index}")))
+        };
+        let named: Vec<&str> = dumps.iter().filter(defines).filter_map(|dump| dump["file"].as_str()).collect();
+        assert_eq!(named.len(), 1, "one module defines answer{index}");
+        assert!(
+            named[0].ends_with(&format!("llvm_dumps_names/{file}.nl")),
+            "answer{index} stands in {file}: {named:?}"
+        );
+    }
+}
+
 /// Asking for both sides of the passes changes no object, and at `-O2` the sides differ.
 #[test]
 fn keeping_both_sides_of_the_passes_leaves_the_object_alone() {
@@ -3172,7 +3207,7 @@ fn a_shape_scan_passes_an_immediate_flag_and_no_other() {
 }
 
 /// The copies of the core program's structs are calls of `llvm.memcpy`, and FastISel selects its whole module, where
-/// `llc` ends at the first function FastISel hands on, as the control's volatile copies are.
+/// the control's volatile copies fall back.
 #[test]
 fn fastisel_selects_the_copies_of_aggregates() {
     const COPY_END: &str = ", i1 false)";
@@ -3182,25 +3217,15 @@ fn fastisel_selects_the_copies_of_aggregates() {
     assert_eq!(code, 0, "the core program builds in debug");
     let text = &module_texts(&dumps)[0];
     assert!(text.contains("call void @llvm.memcpy.") && text.contains(COPY_END), "the core program copies a struct");
-    let prefix = platform.environment.variable("LLVM_SYS_231_PREFIX").expect("the devenv exports LLVM's prefix");
-    let selected = |name: &str, text: &str| {
+    let fallbacks = |name: &str, text: &str| {
         let module = Path::new(PROGRAM_DIRECTORY).join("core_copies").join(name);
         platform.files.write(&module, text.as_bytes()).expect("the module is written");
-        let command = ProcessCommand {
-            program: Path::new(&prefix).join("bin/llc"),
-            arguments: ["-O0", "-fast-isel-abort=3", "-filetype=null", &module.to_string_lossy()]
-                .map(str::to_owned)
-                .to_vec(),
-            directory: None,
-            environment: Vec::new(),
-        };
-        let output = platform.processes.run(&command).expect("llc runs");
-        (output.code == Some(0), String::from_utf8_lossy(&output.stderr).into_owned())
+        let module = module.to_string_lossy();
+        let line = ["-O0", "-fast-isel", "-pass-remarks-missed=sdagisel", "-filetype=null", &module];
+        llc_run(&platform, arguments(&line)).lines().filter(|remark| remark.contains("FastISel")).count()
     };
-    let (every, errors) = selected("copies.ll", text);
-    assert!(every, "{errors}");
-    let (every, errors) = selected("volatile.ll", &text.replace(COPY_END, ", i1 true)"));
-    assert!(!every && errors.contains("FastISel"), "{errors}");
+    assert_eq!(fallbacks("copies.ll", text), 0, "FastISel selects the copies");
+    assert_ne!(fallbacks("volatile.ll", &text.replace(COPY_END, ", i1 true)")), 0, "a volatile copy falls back");
 }
 
 #[test]
