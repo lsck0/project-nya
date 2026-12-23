@@ -2,7 +2,7 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{assert_one_edit, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{assert_one_edit, check_error_text, check_run, codes_and_lines, platform_with_std};
 
 /// The exit code and diagnostics of a function holding `statement` on its line 5, over integers and vectors.
 fn statement_run(statement: &str) -> (u8, Vec<serde_json::Value>) {
@@ -119,6 +119,33 @@ fn a_vector_shifts_by_a_count_for_each_lane_or_one_for_all() {
     ]);
 }
 
+/// R-116: a count is an unsigned integer. A struct with the operators of the shape `Unsigned` meets the shape and is
+/// none, alone, behind a pointer and beside a vector.
+#[test]
+fn a_struct_with_the_operators_of_an_unsigned_type_counts_no_shift() {
+    let operators: String = ["/", "%", "&", "|", "^"]
+        .iter()
+        .map(|symbol| {
+            format!("const Mask.(_ {symbol} _) := fn(left: Mask, right: Mask) -> Mask {{\n    return left;\n}};\n\n")
+        })
+        .collect();
+    for (value, count, shift) in [
+        ("u32", "Mask", "word << mask"),
+        ("u32", "Mask", "word >> mask"),
+        ("u32", "*Mask", "word << mask"),
+        ("u32x4", "Mask", "word << mask"),
+    ] {
+        let source = format!(
+            "scope main;\n\nconst Mask := struct {{\n    bits: u32;\n}};\n\n{operators}\
+             const f := fn(word: {value}, mask: {count}) -> {value} {{\n    return {shift};\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{shift} of {value} by {count}: {diagnostics:?}");
+        let text = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(text.contains("a count is of any unsigned type"), "{shift} of {value} by {count}: {text}");
+    }
+}
+
 /// The shifts of a constant with a type are its type's, R-116, which a count of an array folds where nothing is lost.
 #[test]
 fn a_constant_shifts() {
@@ -126,4 +153,17 @@ fn a_constant_shifts() {
         const f := fn(row: u32[SIZE << 1]) -> u32[8] {\n    return row;\n};\n";
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
     assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
+/// A constant's shift that drops bits or traps is the interpreter's, R-116, whatever size the count has: no bound of the
+/// untyped numbers is reported for it.
+#[test]
+fn a_constant_shift_past_the_width_is_left_to_the_interpreter() {
+    for count in ["ONE << 64", "ONE << 70000", "3 * ONE << 63"] {
+        let source = format!(
+            "scope main;\n\nconst ONE: u64 = 1;\nconst f := fn(row: u8[{count}]) -> u8 {{\n    return 1;\n}};\n"
+        );
+        let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "{count}");
+    }
 }

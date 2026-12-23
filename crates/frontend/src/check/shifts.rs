@@ -12,7 +12,7 @@ use super::operators::operators_find;
 use super::{BodyChecker, Implementation, Type, prelude_broken};
 use crate::database::{self as queries, Declaration};
 use crate::diagnostic::{Applicability, Code, Diagnostic, Span};
-use crate::exact::{FoldValue, Form};
+use crate::exact::Form;
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -100,10 +100,10 @@ impl BodyChecker<'_> {
     fn awaits_type(&self, operand: Operand) -> bool {
         match operand {
             Operand::Open(_) => true,
-            operand => matches!(
-                self.operand_untyped_value(operand),
-                Ok(FoldValue::Number(number)) if number.form == Form::Integer
-            ),
+            operand => {
+                let Ok(value) = self.operand_untyped_value(operand) else { return false };
+                value.number().is_some_and(|number| number.form == Form::Integer)
+            }
         }
     }
 
@@ -171,8 +171,8 @@ impl BodyChecker<'_> {
 
     /// Where an untyped number stands and `u64.(number)` in its place; `None` for one that no `u64` holds.
     fn number_typed(&self, operand: Operand) -> Option<(Span, String)> {
-        let Ok(FoldValue::Number(number)) = self.operand_untyped_value(operand) else { return None };
-        number.integer(Scalar::U64).ok()?;
+        let value = self.operand_untyped_value(operand).ok()?;
+        value.number()?.integer(Scalar::U64).ok()?;
         let (span, written) = self.untyped_written(operand)?;
         Some((span, format!("u64.({written})")))
     }
@@ -211,8 +211,9 @@ impl BodyChecker<'_> {
         })
     }
 
-    /// The type a count stands as: one that meets what the shift requires, R-116, or for a vector of values a vector of
-    /// as many such counts.
+    /// The type a count stands as: an unsigned integer that meets what the shift requires, R-116, or for a vector of
+    /// values a vector of as many such counts. The shape `Unsigned` alone does not say so, since a program attaches its
+    /// operators to a type of its own.
     fn count_find(&self, count_type: Type, value_type: Type, shift: Declaration) -> Option<Type> {
         let signature = queries::declaration_signature(self.db, shift);
         let files = [self.scope.file, shift.file(self.db)];
@@ -223,7 +224,10 @@ impl BodyChecker<'_> {
                 (Some(_), None) => false,
             };
             let counted = self.lane_type(read);
-            is_shaped && requirement_missed(self.db, files, &signature.requirements, &[counted]).is_none()
+            let is_unsigned = counted.as_scalar().is_some_and(|scalar| scalar.is_integer() && !scalar.is_signed());
+            is_shaped
+                && is_unsigned
+                && requirement_missed(self.db, files, &signature.requirements, &[counted]).is_none()
         })
     }
 

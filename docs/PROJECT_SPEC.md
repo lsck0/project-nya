@@ -4519,6 +4519,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     and the shifts, joins it with the phase that brings each to shapes.
   - The counts of a vector of values are one unsigned integer or a vector of as many lanes, of any unsigned lane type,
     since R-116 never joins a count to its value. The first failing lane is the one a trap is about.
+    A program's own type with the operators of `Unsigned` meets the shape and counts no shift: the checker also asks for
+    an unsigned integer, since the intrinsic reads one.
   - `1 << n` with a typed `n` waits for a type: its place gives it one, or the operand beside it, through parentheses
     and through the operators whose operands and result are one type, so `flags | (1 << n)` and
     `let mask: u64 = (1 << n) - 1` need no conversion. With nothing expected the error stands at the shift and its

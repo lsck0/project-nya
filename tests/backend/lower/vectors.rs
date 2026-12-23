@@ -1,6 +1,6 @@
 //! Vectors and matrices, R-045: every way to build, read, write and combine lanes, run natively, and their traps.
 
-use super::source_run;
+use super::{assert_prints, assert_traps, source_run};
 
 const VECTORS: &str = r#"scope main;
 
@@ -122,6 +122,67 @@ fn vectors_and_matrices_compute_lane_by_lane_and_an_index_past_them_traps() {
         "at the index's `[`: {}",
         run.stderr
     );
+}
+
+/// R-045, R-116: a vector shifts by a count for each lane, narrower or wider than the lanes, or by one for all.
+const SHIFTS: &str = r#"scope main;
+
+const io := scope "std/io";
+
+const show := fn(holds: b8, name: String) {
+    if holds { io.println(name); }
+    if not holds { io.println("WRONG"); io.println(name); }
+};
+
+const narrow_left := fn(words: u32x4, counts: u8x4) -> u32x4 {
+    return words << counts;
+};
+
+const narrow_right := fn(words: u32x4, counts: u8x4) -> u32x4 {
+    return words >> counts;
+};
+
+const wide_left := fn(halves: u16x3, count: u128) -> u16x3 {
+    return halves << count;
+};
+
+const wide_right := fn(halves: u16x3, count: u128) -> u16x3 {
+    return halves >> count;
+};
+
+const main := fn() {
+    let words := u32x4.{ 1, 3, 0x80000001, 0xffffffff };
+    let counts := u8x4.{ 0, 31, 1, 16 };
+    show(narrow_left(words, counts) == .{ 1, 0x80000000, 2, 0xffff0000 }, "narrow left");
+    show(narrow_right(words, counts) == .{ 1, 0, 0x40000000, 0xffff }, "narrow right");
+    let halves := u16x3.{ 1, 0x8001, 0xffff };
+    show(wide_left(halves, 15) == .{ 0x8000, 0x8000, 0x8000 }, "wide left");
+    show(wide_right(halves, 15) == .{ 0, 1, 1 }, "wide right");
+};
+"#;
+
+#[test]
+fn a_vector_shifts_each_lane_by_a_count_of_another_width() {
+    let run = source_run("vector_shifts", SHIFTS.as_bytes());
+    assert_prints(&run, "narrow left\nnarrow right\nwide left\nwide right\n");
+}
+
+/// R-045, R-121: one lane whose count is the width, and a wide count whose low bits alone are below it, trap at the
+/// operator.
+#[test]
+fn a_lane_whose_count_is_past_the_width_traps() {
+    for (name, value, count, counts) in
+        [("lane", "u32x4", "u8x4", ".{ 0, 31, 32, 1 }"), ("wide", "u16x3", "u128", "0x10000000000000001")]
+    {
+        let source = format!(
+            "scope main;\n\nconst shifted := fn(value: {value}, count: {count}) -> {value} {{\n    \
+             return value << count;\n}};\n\nconst main := fn() {{\n    \
+             let value := {value}.{{ {} }};\n    let result := shifted(value, {counts});\n}};\n",
+            if value == "u32x4" { "1, 1, 1, 1" } else { "1, 1, 1" }
+        );
+        let run = source_run(&format!("vector_shift_trap_{name}"), source.as_bytes());
+        assert_traps(&run, source.as_bytes(), "shift", "return value << count", "<< ");
+    }
 }
 
 /// Writes the 16 bytes of a three-lane vector, stored each way a program stores one.
