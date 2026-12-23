@@ -68,7 +68,7 @@ fn a_c_import_of_an_aggregate_waits_for_the_c_classification() {
     let platform = platform_with_std(Seed(0));
     let source = b"scope main;\n\nconst Pair := struct {\n    left: u32;\n    right: u32;\n};\n\n@c_import(.{ library = \"c\" })\nconst take: fn(pair: Pair);\n";
     let (code, errors) = check_error_text(&platform, source);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P8\n"), "R-303's classification is P8's");
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "R-303's classification is P3's");
 }
 
 #[test]
