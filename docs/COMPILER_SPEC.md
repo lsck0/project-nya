@@ -1261,7 +1261,7 @@ stores, arithmetic and compares, the branch on such a compare and a jump passing
 Whether R-294 allows them and counts them apart is a question for the designer in `TODO.md`; until then they count as
 R-294 says.
 
-The rows of P3 and P9 add six shapes to that question, measured the same way, `wasm64` with nya's own features:
+The rows of P3 and P9 add seven shapes to that question, measured the same way, `wasm64` with nya's own features:
 
 - A vector's rows and the branch on its lanes' mask, on every architecture. `x86_64` alone selects some, over 128 bits:
   a load, a store, a wrapping add, a wrapping subtract, a bitwise operator, float arithmetic and a wrapping multiply of
@@ -1272,8 +1272,12 @@ The rows of P3 and P9 add six shapes to that question, measured the same way, `w
 - The ordered `!=` of two `f64`, on `wasm64` alone.
 - Atomics. On `x86_64` every one and `fence`. On `aarch64` every load, `fence`, an `atomic_rmw` and a compare exchange
   of 8 or 16 bits and a compare exchange of a `ptr`; every store and the others of 32 and 64 bits are selected. On
-  `wasm64` every compare exchange and an 8- or 16-bit `atomic_rmw` that adds, subtracts or is bitwise; with the
-  `atomics` feature, which nya does not set yet, every atomic and `fence`.
+  `wasm64` every compare exchange, which LLVM writes there as a load, a compare and a store: the `insertvalue`s that
+  build its pair and, of an 8- or 16-bit one, the `extractvalue` that takes the value found out of it. There too an 8-
+  or 16-bit `atomic_rmw` that adds, subtracts or is bitwise; with the `atomics` feature, which nya does not set yet,
+  every atomic and `fence`.
+- A `call_value` whose callee LLVM folds to an offset from a global, on `wasm64` alone; generated IR writes one, no
+  program does.
 - A conversion between an `f32` or `f64` and a number, by the class of that number:
 
 | architecture | float to integer falls back | integer to float falls back | between `f32` and `f64` |
@@ -1326,13 +1330,15 @@ they share one LLVM prototype, context first, R-315, and the default convention;
 `aarch64` take every case, and `wasm64` sets the `tail-call` feature on each TargetMachine and emits `return_call`,
 which every browser with 64-bit memory ships, R-285. With equal prototypes the incoming argument area fits the outgoing
 arguments on every target. An aggregate argument is the address of bytes the callee owns: a `call` or `call_value`
-copies the aggregate to a slot of the caller's frame and passes that, and a `tail_call` writes each new aggregate over
-its own parameter's bytes, which lie in the frame of the last ordinary caller, and passes the address on. It copies each
-parameter it passes at another position to a temporary first, and only then writes. No `byval` is emitted, which
-FastISel hands to SelectionDAG, R-294. So a `musttail` LLVM refuses is a compiler bug, reported through the crash
-funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted apart, as
-Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC and in the
-interpreter.
+copies the aggregate to a slot of the caller's frame and passes that, but passes the slot the aggregate lies in when it
+is the result of a `load`, `call` or `call_value` of the same block and no other operand of the function names it, so
+nothing else reads those bytes and a loop fills them again before it calls again. A `tail_call` writes each new
+aggregate over its own parameter's bytes, which lie in the frame of the last ordinary caller, and passes the address on.
+It copies each parameter it passes at another position to a temporary first, and only then writes. No `byval` is
+emitted, which FastISel hands to SelectionDAG, R-294. So a `musttail` LLVM refuses is a compiler bug, reported through
+the crash funnel, never a diagnostic. FastISel hands each `musttail` block to SelectionDAG; those fallbacks are counted
+apart, as Windows' are, R-294. A test runs a tail cycle of 10⁸ calls on a 64 KiB thread stack in every mode, under ORC
+and in the interpreter.
 
 LLVM is the only CPU backend through v1, with no gate for a second one; SPIR-V is the shader backend. The fallback if
 `benches/compile_cold` misses the 6 s gate of R-014 at P4 is decided now: TPDE's LLVM-IR backend compiles `debug` on

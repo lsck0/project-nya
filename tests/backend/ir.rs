@@ -1057,3 +1057,22 @@ fn a_frame_counts_the_copy_of_each_aggregate_passed_and_a_vector_result() {
     assert_eq!(module_verify(&module), Ok(()));
     assert_eq!(module.functions[0].frame_bytes(), 16 + 24 + 24);
 }
+
+#[test]
+fn a_frame_counts_no_copy_of_an_aggregate_only_the_call_reads() {
+    let word = Type::class(Class::U64);
+    let frame_of = |passed_twice: bool| {
+        let module = function_module(&[Type::class(Class::Pointer)], Type::VOID, |builder, symbols| {
+            let layout = builder.layout_add(24, 8, &[(0, word), (8, word), (16, word)]);
+            let callee = symbols.add(SymbolKind::Function, b"unit.other");
+            let loaded = builder.load(layout, builder.parameter(0));
+            let arguments = [loaded; 2];
+            builder.call(callee, Type::VOID, &arguments[..if passed_twice { 2 } else { 1 }]);
+            None
+        });
+        assert_eq!(module_verify(&module), Ok(()));
+        module.functions[0].frame_bytes()
+    };
+    assert_eq!(frame_of(false), 24, "the slot of the load alone");
+    assert_eq!(frame_of(true), 24 * 3, "a copy for each argument beside it");
+}

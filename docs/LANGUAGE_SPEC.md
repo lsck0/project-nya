@@ -2090,18 +2090,18 @@ while remaining > 0 limit iterations QUEUE_COUNT_MAX {
       AddressSanitizer and the reference mode find. These rules hold on every target, so `tail` compiles everywhere or
       nowhere. An aggregate argument is written over the bytes of the parameter at its position, once all arguments are
       evaluated and read, so `return tail step(b, a);` swaps the two and no argument points into the released frame;
-      those bytes are the callee's to write, since every other call passes a copy, and equal parameter types make them
-      large enough. A function's call to itself standing as a `return` operand without `tail` is a tail call too when it
-      meets every rule above, in every build mode and executor, so `debug` and `release` use the same stack; `tail`
-      makes it a promise that fails the build, and a call through other functions needs `tail` to reuse its frame, since
-      whether a call closes a cycle is the whole program's, not its function's. A cycle of the call graph every edge of
-      which is a tail call needs no `limit depth`, R-054, and the stack report counts it as one frame, its largest; a
-      cycle with one ordinary edge still states its depth, so a self call that stops meeting a rule, by a new `defer`, a
-      `&local` argument or a changed signature, falls under R-054's warning, which names the call and the rule it
-      breaks. The interpreter and the bytecode replace the frame too, so compile time code recurses through `tail` in
-      constant stack, R-070, and a crash report, R-208, shows the cycle as its current frame, marked as one that
-      replaced its callers on the cycle. No other call reuses its frame: the backend makes no tail call of its own, so
-      every live call keeps its frame for the crash report.
+      those bytes are the callee's to write, since every other call passes bytes that nothing else reads, and equal
+      parameter types make them large enough. A function's call to itself standing as a `return` operand without `tail`
+      is a tail call too when it meets every rule above, in every build mode and executor, so `debug` and `release` use
+      the same stack; `tail` makes it a promise that fails the build, and a call through other functions needs `tail` to
+      reuse its frame, since whether a call closes a cycle is the whole program's, not its function's. A cycle of the
+      call graph every edge of which is a tail call needs no `limit depth`, R-054, and the stack report counts it as one
+      frame, its largest; a cycle with one ordinary edge still states its depth, so a self call that stops meeting a
+      rule, by a new `defer`, a `&local` argument or a changed signature, falls under R-054's warning, which names the
+      call and the rule it breaks. The interpreter and the bytecode replace the frame too, so compile time code recurses
+      through `tail` in constant stack, R-070, and a crash report, R-208, shows the cycle as its current frame, marked
+      as one that replaced its callers on the cycle. No other call reuses its frame: the backend makes no tail call of
+      its own, so every live call keeps its frame for the crash report.
 - [ ] ~~**R-055** `requires` and `ensures` clauses in a signature are proven at compile time, R-152, and cost nothing at
       run time.~~ Dropped with the proofs, R-150: a function checks what it needs with `assert`, R-121, and since
       2026-12-22 what it returns with a `requires` entry naming its return, R-319.

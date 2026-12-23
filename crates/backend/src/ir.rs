@@ -688,9 +688,12 @@ impl IrFunction {
     }
 
     /// The bytes of the stack slots codegen gives the function: each `local`, the aggregate a `load`, a call or a
-    /// flagged row gives, a call's vector and the copy of each aggregate a call passes; `u64::MAX` for more than a
-    /// `u64` counts.
+    /// flagged row gives, a call's vector and the copy of each aggregate a call passes and is not given; `u64::MAX` for
+    /// more than a `u64` counts. A `tail_call` may take fewer.
     pub fn frame_bytes(&self) -> u64 {
+        let given = self.aggregates_given();
+        let is_given =
+            |argument: Value| argument.as_instruction().is_some_and(|index| given.binary_search(&index).is_ok());
         let mut end = 0u64;
         let mut slot = |slot_type: Type| {
             if let Some((size, align)) = self.size_align(slot_type) {
@@ -707,7 +710,8 @@ impl IrFunction {
             if opcode == Opcode::Local || is_result {
                 slot(type_word);
             }
-            for argument in self.list(list).filter(|_| is_call).unwrap_or_default() {
+            let arguments = self.list(list).filter(|_| is_call).unwrap_or_default();
+            for argument in arguments.iter().filter(|argument| !is_given(Value(**argument))) {
                 if let Some(passed) = self.value_type(Value(*argument)).filter(|passed| passed.as_layout().is_some()) {
                     slot(passed);
                 }
@@ -2367,10 +2371,10 @@ impl IrFunction {
         }
     }
 
-    /// Per instruction, whether it is an aggregate whose one operand in the function is an argument of a later call of
-    /// its own block, and it lies in a slot of its own, a `load`'s or a call's result: the callee may write those bytes,
-    /// which the block fills again before it calls again. Empty when no call passes such a result.
-    pub fn aggregates_given(&self) -> Vec<bool> {
+    /// The instructions, in order, whose aggregate a call passes without a copy: one that lies in a slot of its own, a
+    /// `load`'s or a call's result, and that no operand of the function names but one argument of a later call of its
+    /// own block. The callee may write those bytes, R-390, which the block fills again before it calls again.
+    pub fn aggregates_given(&self) -> Vec<u32> {
         let mut candidates = Vec::new();
         for block in &self.blocks {
             let range = block.instructions_start..block.instructions_start + block.instruction_count;
@@ -2391,7 +2395,7 @@ impl IrFunction {
             }
         }
         if candidates.is_empty() {
-            return Vec::new();
+            return candidates;
         }
         let mut uses = vec![0u32; self.instructions.len()];
         let mut count = |values: &[u32]| {
@@ -2409,9 +2413,9 @@ impl IrFunction {
                 _ => {}
             });
         }
-        let mut given = vec![false; self.instructions.len()];
-        candidates.into_iter().for_each(|index| given[index as usize] = uses[index as usize] == 1);
-        given
+        candidates.retain(|index| uses[*index as usize] == 1);
+        candidates.sort_unstable();
+        candidates
     }
 
     /// The types of a block's arguments, none when they lie outside `extra`.

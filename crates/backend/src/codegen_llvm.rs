@@ -644,7 +644,7 @@ struct Body<'module> {
     arguments: Vec<(ValueId, Option<ArgumentId>)>,
     instructions: Vec<Option<(ValueId, Type)>>,
     /// `IrFunction::aggregates_given`.
-    given: Vec<bool>,
+    given: Vec<u32>,
 }
 
 impl Body<'_> {
@@ -668,7 +668,7 @@ impl Body<'_> {
 
     /// Whether the one call that names the aggregate `value` gets the slot it lies in and no copy.
     fn gives(&self, value: Value) -> bool {
-        value.as_instruction().and_then(|index| self.given.get(index as usize)).is_some_and(|given| *given)
+        value.as_instruction().is_some_and(|index| self.given.binary_search(&index).is_ok())
     }
 
     /// Where the edges into `block` pass its arguments.

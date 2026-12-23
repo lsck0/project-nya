@@ -7761,3 +7761,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   list to keep true at each LLVM release), LLVM's `unreachable` alone as the trap, setting `wasm64`'s fallbacks apart as
   Windows' are (each has a form that selects), and passing the parameters past the registers in a stack slot of the
   caller (LLVM passes them well in `release`, and `debug` and `release` would call differently).
+- 2026-12-23, an aggregate argument nothing else reads, decided by the agent under the principles of R-390 (the callee
+  owns the bytes of its aggregate parameters) and R-014 (instruction budgets): an ordinary call passes the slot the
+  aggregate already lies in, and no copy, when it is the result of a `load` or a call of the same block and that
+  argument is the one operand that names it. The rule reads the caller's IR alone. A constant, a parameter, a value
+  named twice and one of another block are still copied. `IrFunction::frame_bytes` counts by the same rule. Narrows the
+  entry above on an aggregate argument of a tail call, where every ordinary call passes a copy. Rejected: a copy only
+  where the callee writes its parameter (the caller would depend on the callee's body, against R-003), and the last of
+  several uses (it needs liveness over the blocks).

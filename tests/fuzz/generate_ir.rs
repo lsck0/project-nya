@@ -63,8 +63,8 @@ fn generated_blocks_verify_and_repeat_from_their_seed() {
     });
 }
 
-/// Every landed row of the opcode table comes out of the generator, so the property tests and the fuzz target over it reach
-/// each one's code.
+/// Every landed row of the opcode table comes out of the generator, so the property tests and the fuzz target over it
+/// reach each one's code.
 #[test]
 fn generated_blocks_reach_every_opcode() {
     let mut reached = BTreeSet::new();

@@ -804,8 +804,7 @@ fn scalar_rows_module() -> Module {
                 Opcode::CompareExchange | Opcode::CompareExchangeWeak => {}
                 // `every_float_conversion_falls_back_only_where_the_spec_says` and `number.rs` hold these.
                 Opcode::ConvertRound | Opcode::ConvertTruncate => {}
-                // Not supported before P8.
-                Opcode::Asm => {}
+                Opcode::Asm => assert!(opcode.phase().is_some(), "`{opcode}` is built, so its rows belong here"),
             }
         }
     }
@@ -970,14 +969,32 @@ fn definition<'text>(function: &'text str, name: &str) -> Option<&'text str> {
     function.lines().find(|line| line.starts_with(&start))
 }
 
-/// Whether `remark` names an `extractvalue` out of the pair an unselected compare exchange gives.
-fn extracts_unselected(remark: &str, function: &str, triple: &str) -> bool {
-    let Some((before, _)) = remark.split_once(" = extractvalue ") else { return false };
+/// Whether `remark` names the `extractvalue` that takes the value found out of an 8- or 16-bit compare exchange's pair,
+/// which `wasm64`'s FastISel selects at no width under 32 bits.
+fn extracts_narrow_exchange(remark: &str, function: &str, triple: &str) -> bool {
+    let Some((before, after)) = remark.split_once(" = extractvalue ") else { return false };
+    let is_narrow = after.starts_with("{ i8, i1 } ") || after.starts_with("{ i16, i1 } ");
+    if !triple.starts_with("wasm64") || !is_narrow || !after.contains(", 0") {
+        return false;
+    }
     // The pass that writes the exchange as a loop renames the pair in the remark, so its name is read in the text.
     let name = before.rsplit(' ').next().unwrap_or_default();
     let Some((_, pair)) = definition(function, name).and_then(|line| line.rsplit_once("} ")) else { return false };
     let pair = pair.split(',').next().unwrap_or_default();
-    definition(function, pair).is_some_and(|line| line.contains("cmpxchg ") && is_unselected(line, triple))
+    definition(function, pair).is_some_and(|line| line.contains("cmpxchg "))
+}
+
+/// Whether `remark` names an `insertvalue` of the plain load, compare and store that LLVM writes for a compare exchange
+/// on `wasm64` without its `atomics` feature, building the exchange's pair; codegen writes no `insertvalue` itself.
+fn builds_exchange_pair(remark: &str, function: &str, triple: &str) -> bool {
+    let is_pair = remark.split_once(" = insertvalue { i").is_some_and(|(_, pair)| pair.contains(", i1 } "));
+    triple.starts_with("wasm64") && is_pair && function.contains("cmpxchg ") && !function.contains("insertvalue ")
+}
+
+/// Whether `remark` names a call whose callee LLVM folded to an offset from a global, which `wasm64` selects none of.
+fn calls_folded_address(remark: &str, triple: &str) -> bool {
+    triple.starts_with("wasm64")
+        && remark.split_once("missed call:").is_some_and(|(_, call)| call.contains(" getelementptr ("))
 }
 
 /// The triples FastISel selects for whose every argument it can lower, each with the integers it passes in registers;
@@ -1035,6 +1052,7 @@ fn every_float_conversion_falls_back_only_where_the_spec_says() {
 fn generated_ir_falls_back_only_on_the_listed_shapes() {
     let platform = Platform::real();
     let mut random = Random::from_seed(GENERATED_SEED);
+    let mut unlisted = Vec::new();
     for index in 0..FASTISEL_MODULES {
         let generate = if index.is_multiple_of(2) { module_random } else { module_random_blocks };
         let module = generate(&mut random, &format!("generated{index}"), FUNCTIONS_PER_MODULE_MAX);
@@ -1047,14 +1065,19 @@ fn generated_ir_falls_back_only_on_the_listed_shapes() {
                     || enters_wide_block(&remark, &function, triple)
                     || (remark.contains("lower all arguments")
                         && (parameters > registers || is_unselected(header, triple)))
-                    || extracts_unselected(&remark, &function, triple)
+                    || extracts_narrow_exchange(&remark, &function, triple)
+                    || builds_exchange_pair(&remark, &function, triple)
+                    || calls_folded_address(&remark, triple)
                     || condition
                         .and_then(|name| definition(&function, name))
                         .is_some_and(|line| is_unselected(line, triple));
-                assert!(listed, "an unlisted fallback on {triple}: {remark}\n{function}");
+                if !listed {
+                    unlisted.push(format!("{triple}: {remark}"));
+                }
             }
         }
     }
+    assert!(unlisted.is_empty(), "{} unlisted fallbacks: {unlisted:#?}", unlisted.len());
 }
 
 fn target_object(triple: &str, module: Module) -> Result<Object, CodegenError> {
@@ -1470,7 +1493,7 @@ fn every_nya_function_takes_the_context_first_and_passes_it_on() {
 #[test]
 fn a_call_copies_an_aggregate_only_when_something_else_reads_it() {
     type Write = fn(&mut FunctionBuilder, SymbolIndex, Type, Value);
-    let cases: [(&str, usize, Write); 6] = [
+    let cases: [(&str, usize, Write); 9] = [
         ("read by the call alone", 1, |builder, callee, layout, place| {
             let loaded = builder.load(layout, place);
             builder.call(callee, layout, &[loaded]);
@@ -1479,6 +1502,21 @@ fn a_call_copies_an_aggregate_only_when_something_else_reads_it() {
             let loaded = builder.load(layout, place);
             let first = builder.call(callee, layout, &[loaded]);
             builder.call(callee, layout, &[first]);
+        }),
+        ("read by the call of a function value alone", 1, |builder, callee, layout, place| {
+            let function = builder.constant(Type::class(Class::Pointer), &[0; 8], &[(0, callee)]);
+            let loaded = builder.load(layout, place);
+            builder.call_value(function, layout, &[loaded]);
+        }),
+        ("read by the call of a function value and by the next", 3, |builder, callee, layout, place| {
+            let function = builder.constant(Type::class(Class::Pointer), &[0; 8], &[(0, callee)]);
+            let loaded = builder.load(layout, place);
+            builder.call_value(function, layout, &[loaded]);
+            builder.call_value(function, layout, &[loaded]);
+        }),
+        ("a parameter", 1, |builder, callee, layout, _| {
+            let parameter = builder.parameter(1);
+            builder.call(callee, layout, &[parameter]);
         }),
         ("passed twice", 3, |builder, callee, layout, place| {
             let loaded = builder.load(layout, place);
@@ -1508,7 +1546,8 @@ fn a_call_copies_an_aggregate_only_when_something_else_reads_it() {
         let mut symbols = Symbols::default();
         let symbol = symbols.add(SymbolKind::Function, b"unit.passes");
         let callee = symbols.add(SymbolKind::Function, b"other.takes");
-        let mut builder = FunctionBuilder::new(symbol, &[Type::class(Class::Pointer)], Type::VOID);
+        let parameters = [Type::class(Class::Pointer), Type::layout(0)];
+        let mut builder = FunctionBuilder::new(symbol, &parameters, Type::VOID);
         let layout = string_layout(&mut builder);
         let place = builder.parameter(0);
         write(&mut builder, callee, layout, place);
