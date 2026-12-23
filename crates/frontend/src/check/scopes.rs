@@ -215,6 +215,11 @@ fn outer_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<D
     prelude_error(db, file, name, span).or_else(|| scalar_error(name, span))
 }
 
+/// Whether a declaration of `name` at `file`'s top is refused because the prelude or the language gives it already.
+pub(crate) fn is_name_of_every_file(db: Db<'_>, file: SourceFile, name: &str) -> bool {
+    outer_error(db, file, name, Span::new(FileId(0), 0, 0)).is_some()
+}
+
 fn prelude_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<Diagnostic> {
     let core = prelude(db).filter(|&core| core != file)?;
     let first = Named::find(db, core, name, true).filter(|named| !named.first_entry().faulty)?.first();

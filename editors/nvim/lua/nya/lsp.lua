@@ -1,5 +1,6 @@
---- `nya lsp` through `vim.lsp.config`, R-402: semantic tokens on, format on save as the server's
---- `textDocument/formatting`.
+--- `nya lsp` through `vim.lsp.config`, R-402: semantic tokens on, inlay hints on, format on save as the server's
+--- `textDocument/formatting`. `vim.g.nya_hints`, read when the server starts, is the one setting for hints: `false`
+--- switches them off and `{ types = false }` or `{ arguments = false }` one kind, R-437.
 local M = {}
 
 local nya = require('nya')
@@ -174,8 +175,13 @@ function M.setup()
     cmd = server_start,
     filetypes = { 'nya' },
     root_markers = { 'build.nl', '.git' },
+    before_init = function(params, config)
+      config.init_options = { nya = { hints = vim.g.nya_hints } }
+      params.initializationOptions = config.init_options
+    end,
     on_attach = function(client, buffer)
       vim.lsp.semantic_tokens.enable(true, { bufnr = buffer, client_id = client.id })
+      vim.lsp.inlay_hint.enable(vim.g.nya_hints ~= false, { bufnr = buffer })
     end,
   })
   vim.lsp.enable('nya')

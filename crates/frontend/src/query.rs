@@ -9,7 +9,8 @@
 //! A place in a file that did not read or parse has no answer, the file's own diagnostics saying why.
 //!
 //! An answer stops short of `nya check`: only the declarations a question reaches are checked, and one of those that
-//! the checker does not support yet ends the run as there. It leaves out the errors of a name a scope binds twice,
+//! the checker does not support yet ends the run as there, unless what the checker resolved before it stopped holds the
+//! answer. It leaves out the errors of a name a scope binds twice,
 //! R-210, and of a duplicated function, R-186, so a program refused there still answers, a use meaning the first of the
 //! declarations it cannot tell apart; and it leaves out the lowering, with the size of a function's frame. A checker's
 //! error is no part of an answer.
@@ -18,16 +19,18 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
 
+use harness::crash::NotSupported;
 use harness::log::Level;
 use serde_json::{Map, Value, json};
 
 use crate::check::{self, SignatureKind, Type};
 use crate::database::{
-    Database, Declaration, DeclarationKind, FileSummary, SourceFile, alias_target, body_summary, declaration_name,
-    is_template, name_text, supported,
+    Database, Declaration, DeclarationKind, EditedDeclaration, FileSummary, ScopeTarget, SourceFile, alias_target,
+    body_summary, declaration_edited, declaration_name, is_template, name_text, supported,
 };
 use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_json};
 use crate::loader::{Loaded, SOURCE_EXTENSION};
+use crate::syntax::{TokenIndex, TokenKind, tokens_scan};
 
 /// What a name, an operator or an import's path means.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -70,11 +73,13 @@ const _: () = assert!(size_of::<Name>() == 24);
 const _: () = assert!(size_of::<Typed>() == 12);
 
 /// Every name a declaration writes and every expression it types, each list by position and an outer span before the
-/// spans inside it.
+/// spans inside it. Where the checker reached what a later phase brings, `waits_for` names the phase and the lists hold
+/// what it resolved before: true each, but not all there is.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct DeclarationNames {
     pub names: Vec<Name>,
     pub types: Vec<Typed>,
+    pub waits_for: Option<&'static str>,
 }
 
 impl DeclarationNames {
@@ -97,13 +102,46 @@ impl DeclarationNames {
     fn declared(&self, target: Target) -> Option<&Name> {
         self.names.iter().find(|name| name.declares && name.target == target)
     }
+
+    /// Ends the run at the phase the lists wait for, for an answer that needs all of them or did not find its place.
+    fn whole_require(&self) {
+        if let Some(phase) = self.waits_for {
+            harness::not_supported(phase);
+        }
+    }
+
+    /// `found`, or the phase that may bring it.
+    fn found_require<Found>(&self, found: Option<Found>) -> Option<Found> {
+        if found.is_none() {
+            self.whole_require();
+        }
+        found
+    }
 }
 
 /// A declaration's recording while the checker runs over it.
 struct Recording {
     declaration: Declaration,
     names: DeclarationNames,
+    placeholder: PlaceholderChecked,
 }
+
+/// What the checker knows where a value is being written.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct PlaceholderChecked {
+    /// The type the place wants, when it wants one.
+    pub wanted: Option<Type>,
+    /// The parameters and `let`s in scope, the innermost first.
+    pub locals: Vec<LocalInScope>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LocalInScope {
+    pub name: String,
+    pub written: Type,
+}
+
+const _: () = assert!(size_of::<LocalInScope>() == 32);
 
 /// The checker's hooks: what it resolves goes into a recording, or on the checking path nowhere, one branch each.
 #[derive(Clone, Copy)]
@@ -158,6 +196,19 @@ impl Seen<'_> {
         self.typed(|| span, written);
     }
 
+    /// That `name` is checked where `wanted` is, with `locals` in scope. Only the placeholder of `placeholder_check` is
+    /// recorded, and of several checks of it the first that wants a type.
+    pub(crate) fn wanted(self, name: &str, wanted: Option<Type>, locals: impl FnOnce() -> Vec<LocalInScope>) {
+        if let Some(recording) = self.0
+            && name == PLACEHOLDER
+        {
+            let mut recording = recording.borrow_mut();
+            if recording.placeholder.wanted.is_none() {
+                recording.placeholder = PlaceholderChecked { wanted, locals: locals() };
+            }
+        }
+    }
+
     /// The type of what stands at a span; the error type is the type of nothing.
     pub(crate) fn typed(self, span: impl FnOnce() -> Span, written: Type) {
         if let Some(recording) = self.0
@@ -169,15 +220,38 @@ impl Seen<'_> {
     }
 }
 
+/// What stands for the phase where an earlier asker met the form and this one only its echo.
+const PHASE_ECHOED: &str = "a later phase";
+
+/// What `read` records of a declaration, up to what a later phase brings; `read` returns the phase of a value it left
+/// out on the way.
+fn declaration_record(declaration: Declaration, read: impl FnOnce(Seen<'_>) -> Option<&'static str>) -> Recording {
+    let recording = RefCell::new(Recording {
+        declaration,
+        names: DeclarationNames::default(),
+        placeholder: PlaceholderChecked::default(),
+    });
+    let ran = supported(|| read(Seen(Some(&recording))));
+    let mut recording = recording.into_inner();
+    recording.names.waits_for = match ran {
+        Ok(phase) => phase,
+        Err(Some(NotSupported(phase))) => Some(phase),
+        Err(None) => Some(PHASE_ECHOED),
+    };
+    recording
+}
+
 /// `declaration_names`'s body. The checker reads some nodes more than once, so an entry recorded twice is kept once.
 pub(crate) fn names_build(db: check::Db<'_>, declaration: Declaration) -> DeclarationNames {
     // A template has no code of its own: the checker reads no quote, only what a use of it became, R-268.
     if check::file_broken(db, declaration.file(db)) || is_template(db, declaration) {
         return DeclarationNames::default();
     }
-    let recording = RefCell::new(Recording { declaration, names: DeclarationNames::default() });
-    check::declaration_read(db, declaration, Seen(Some(&recording)));
-    let mut names = recording.into_inner().names;
+    let mut names = declaration_record(declaration, |seen| check::declaration_read(db, declaration, seen)).names;
+    if names.waits_for.is_some() {
+        // What stopped the checker is no dependency of this query: the query it stopped in gave no result.
+        db.report_untracked_read();
+    }
     names.names.sort_by_key(|name| (name.start, std::cmp::Reverse(name.end)));
     // What an alias names comes before the alias itself, both used where the alias is written.
     let is_alias = |name: &Name| {
@@ -209,12 +283,6 @@ pub struct Location {
 
 const _: () = assert!(size_of::<Location>() == 16);
 
-impl Location {
-    fn moved(file: SourceFile, by: u32, start: u32, end: u32) -> Self {
-        Self { file, start: start + by, end: end + by }
-    }
-}
-
 /// What stands at a place: the checked type, where, and the function a call, an operator or a conversion there chose,
 /// whose result the type then is; a function's declared name names the function itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -226,11 +294,11 @@ pub struct TypeAnswer {
 
 /// A declaration of a file or of a function's body in it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Placed {
-    declaration: Declaration,
+pub(crate) struct Placed {
+    pub declaration: Declaration,
     /// Where its copy starts in the file.
-    start: u32,
-    kind: DeclarationKind,
+    pub start: u32,
+    pub kind: DeclarationKind,
     /// Whether it is an alias whose path starts from an import, `scope "std".io`.
     imports: bool,
     has_constants: bool,
@@ -254,10 +322,17 @@ impl Placed {
 
 /// Every declaration of a file in source order, a function's before those of its body, R-050.
 fn declarations(database: &Database, file: SourceFile) -> Vec<Placed> {
+    declarations_within(database, file, [0, u32::MAX])
+}
+
+/// Those of the file's own declarations that reach into `range` of it, each before those of its body.
+pub(crate) fn declarations_within(database: &Database, file: SourceFile, range: [u32; 2]) -> Vec<Placed> {
     let summary = database.file_summary(file);
-    let mut found = Vec::with_capacity(summary.entries.len());
+    let first = summary.declaration_at(range[0]).unwrap_or(0);
+    let end = summary.entries.partition_point(|entry| entry.start < range[1]);
+    let mut found = Vec::with_capacity(end.saturating_sub(first));
     let mut open: Vec<Placed> = Vec::new();
-    for index in 0..summary.entries.len() {
+    for index in first..end {
         open.push(Placed::of(&summary, index, 0));
         while let Some(placed) = open.pop() {
             found.push(placed);
@@ -269,21 +344,6 @@ fn declarations(database: &Database, file: SourceFile) -> Vec<Placed> {
         }
     }
     found
-}
-
-/// The innermost declaration whose bytes hold `offset` of a file, with where its copy starts.
-fn declaration_at(database: &Database, file: SourceFile, offset: u32) -> Option<(Declaration, u32)> {
-    let mut found = placed_before(database, &database.file_summary(file), 0, offset)?;
-    while found.has_constants {
-        let body = body_summary(database, found.declaration);
-        let Some(inner) = placed_before(database, &body.names, found.start, offset) else { break };
-        let length = database.declaration_syntax(inner.declaration)?.source.len() as u32;
-        if offset >= inner.start + length {
-            break;
-        }
-        found = inner;
-    }
-    Some((found.declaration, found.start))
 }
 
 /// The last declaration of a summary that starts at or before `offset`; of a scope pattern's, which share one copy, the
@@ -302,70 +362,266 @@ fn placed_before(database: &Database, summary: &FileSummary, base: u32, offset: 
     Some(Placed::of(summary, named.unwrap_or(last), base))
 }
 
-/// What the name at `offset` of a file means, and the name's bytes.
-pub fn target_at(database: &Database, file: SourceFile, offset: u32) -> Option<(Target, Location)> {
+/// A declaration and where its copy starts in its file.
+#[derive(Clone, Copy)]
+pub(crate) struct Holder {
+    pub declaration: Declaration,
+    pub file: SourceFile,
+    pub start: u32,
+}
+
+impl Holder {
+    /// The innermost declaration whose bytes hold `offset` of a file.
+    fn at(database: &Database, file: SourceFile, offset: u32) -> Option<Self> {
+        let mut found = placed_before(database, &database.file_summary(file), 0, offset)?;
+        while found.has_constants {
+            let body = body_summary(database, found.declaration);
+            let Some(inner) = placed_before(database, &body.names, found.start, offset) else { break };
+            let length = database.declaration_syntax(inner.declaration)?.source.len() as u32;
+            if offset >= inner.start + length {
+                break;
+            }
+            found = inner;
+        }
+        Some(Self { declaration: found.declaration, file, start: found.start })
+    }
+
+    /// Where the bytes `start..end` of the copy stand in the file.
+    pub fn location(self, start: u32, end: u32) -> Location {
+        Location { file: self.file, start: self.start + start, end: self.start + end }
+    }
+}
+
+/// The scope a declaration names, an import or an alias of one; `None` for any other declaration.
+pub(crate) fn scope_named(database: &Database, declaration: Declaration) -> Option<ScopeTarget> {
+    match database.declaration_signature(declaration).kind {
+        SignatureKind::Import(scope) => scope,
+        SignatureKind::Alias(_) => alias_target(database, declaration).scope(database).flatten(),
+        _ => None,
+    }
+}
+
+/// A name's meaning and the name's bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TargetAnswer {
+    pub target: Target,
+    pub location: Location,
+}
+
+/// What the name at `offset` of a file means, which a later phase may be the first to say.
+pub fn target_at(database: &Database, file: SourceFile, offset: u32) -> Option<TargetAnswer> {
     let _span = harness::probe!("query.target");
-    let (declaration, start) = declaration_at(database, file, offset)?;
-    let names = database.declaration_names(declaration);
-    let name = names.name_at(offset - start)?;
-    Some((name.target, Location::moved(file, start, name.start, name.end)))
+    let found = name_at(database, file, offset);
+    if found.is_none() {
+        let holder = Holder::at(database, file, offset)?;
+        database.declaration_names(holder.declaration).whole_require();
+    }
+    found
+}
+
+/// What the name at `offset` of a file means, as far as the checker resolved it.
+pub fn name_at(database: &Database, file: SourceFile, offset: u32) -> Option<TargetAnswer> {
+    let holder = Holder::at(database, file, offset)?;
+    let names = database.declaration_names(holder.declaration);
+    let name = names.name_at(offset - holder.start)?;
+    Some(TargetAnswer { target: name.target, location: holder.location(name.start, name.end) })
+}
+
+/// What a name alone says about its type.
+enum NameType {
+    /// It has none: a scope's name.
+    Nothing,
+    /// The type of what it names, and the function when it names one.
+    Known { written: Type, overload: Option<Declaration> },
+    /// What the checker recorded where it stands.
+    Recorded,
+}
+
+fn name_type(database: &Database, name: &Name) -> NameType {
+    let named = match name.target {
+        Target::Scope(_) => return NameType::Nothing,
+        Target::Field { .. } | Target::Local { .. } => return NameType::Recorded,
+        Target::Declaration(named) => named,
+    };
+    let signature = database.declaration_signature(named);
+    if let Some(function) = signature.function() {
+        return NameType::Known { written: function.result, overload: Some(named) };
+    }
+    match signature.kind {
+        SignatureKind::Import(_) => NameType::Nothing,
+        SignatureKind::Integer { declared: Some(written), .. }
+        | SignatureKind::Float { declared: Some(written), .. }
+            if name.declares =>
+        {
+            NameType::Known { written, overload: None }
+        }
+        SignatureKind::Struct(_) | SignatureKind::Union(_) if name.declares => {
+            NameType::Known { written: Type::named(database, named), overload: None }
+        }
+        _ => NameType::Recorded,
+    }
 }
 
 /// The checked type of what stands at `offset` of a file, R-340: of a name, else of the innermost expression there.
 /// `None` for an import, an untyped constant's declaration, a mark, punctuation outside every expression and space.
 pub fn type_at(database: &Database, file: SourceFile, offset: u32) -> Option<TypeAnswer> {
     let _span = harness::probe!("query.type");
-    let (declaration, start) = declaration_at(database, file, offset)?;
-    let names = database.declaration_names(declaration);
-    let offset = offset - start;
+    let holder = Holder::at(database, file, offset)?;
+    let names = database.declaration_names(holder.declaration);
+    let offset = offset - holder.start;
     if let Some(name) = names.name_at(offset) {
-        let location = Location::moved(file, start, name.start, name.end);
-        match name.target {
-            Target::Scope(_) => return None,
-            Target::Declaration(named) => {
-                let signature = database.declaration_signature(named);
-                if let Some(function) = signature.function() {
-                    return Some(TypeAnswer { written: function.result, location, overload: Some(named) });
-                }
-                match signature.kind {
-                    SignatureKind::Import(_) => return None,
-                    SignatureKind::Integer { declared: Some(written), .. }
-                    | SignatureKind::Float { declared: Some(written), .. }
-                        if name.declares =>
-                    {
-                        return Some(TypeAnswer { written, location, overload: None });
-                    }
-                    SignatureKind::Struct(_) | SignatureKind::Union(_) if name.declares => {
-                        return Some(TypeAnswer { written: Type::named(database, named), location, overload: None });
-                    }
-                    _ => {}
-                }
+        match name_type(database, name) {
+            NameType::Nothing => return None,
+            NameType::Known { written, overload } => {
+                return Some(TypeAnswer { written, location: holder.location(name.start, name.end), overload });
             }
-            Target::Field { .. } | Target::Local { .. } => {}
+            NameType::Recorded => {}
         }
     }
-    let typed = names.typed_at(offset)?;
-    let location = Location::moved(file, start, typed.start, typed.end);
-    Some(TypeAnswer { written: typed.written, location, overload: None })
+    let typed = names.found_require(names.typed_at(offset))?;
+    Some(TypeAnswer { written: typed.written, location: holder.location(typed.start, typed.end), overload: None })
+}
+
+/// A member of a value: what its name means and its type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Member {
+    pub target: Target,
+    pub written: Type,
+}
+
+const _: () = assert!(size_of::<Member>() == 16);
+
+/// The name a place is checked with, since the one being written there is incomplete or missing.
+const PLACEHOLDER: &str = "completion_placeholder";
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+/// A file's text around the name at a place, which may be empty or half written.
+pub(crate) struct NameGap<'text> {
+    pub before: &'text [u8],
+    pub after: &'text [u8],
+}
+
+impl<'text> NameGap<'text> {
+    pub fn at(text: &'text [u8], offset: u32) -> Option<Self> {
+        let (left, right) = text.split_at_checked(offset as usize)?;
+        let written_left = left.iter().rev().take_while(|&&byte| is_name_byte(byte)).count();
+        let written_right = right.iter().take_while(|&&byte| is_name_byte(byte)).count();
+        Some(Self { before: &left[..left.len() - written_left], after: &right[written_right..] })
+    }
+
+    /// The text with `name` in the gap.
+    pub fn filled(&self, name: &str) -> Vec<u8> {
+        [self.before, name.as_bytes(), self.after].concat()
+    }
+}
+
+/// The fields of the value before the `.` that the name at `offset` of a file follows, R-146, in their order. None
+/// where the checker does not reach the value.
+pub fn members_at(database: &Database, file: SourceFile, offset: u32) -> Vec<Member> {
+    let _span = harness::probe!("query.members");
+    let Some(gap) = NameGap::at(database.text(file).bytes(), offset) else { return Vec::new() };
+    if !gap.before.ends_with(b".") {
+        return Vec::new();
+    }
+    let Some(copy) = function_with_placeholder(database, file, &gap) else { return Vec::new() };
+    let dot = gap.before.len() as u32 - 1;
+    let recording = function_copy_record(database, &copy);
+    let value = recording.names.types.iter().find(|typed| copy.start + typed.end == dot);
+    value.map_or(Vec::new(), |value| fields(database, value.written))
+}
+
+/// What the checker knows where the name at `offset` of a file stands as a value, R-439. Nothing where it does not
+/// reach the place.
+pub fn placeholder_check(database: &Database, file: SourceFile, offset: u32) -> PlaceholderChecked {
+    let _span = harness::probe!("query.placeholder");
+    let Some(gap) = NameGap::at(database.text(file).bytes(), offset) else { return PlaceholderChecked::default() };
+    let Some(copy) = function_with_placeholder(database, file, &gap) else { return PlaceholderChecked::default() };
+    function_copy_record(database, &copy).placeholder
+}
+
+fn function_copy_record(database: &Database, copy: &EditedDeclaration) -> Recording {
+    declaration_record(copy.declaration, |seen| {
+        check::declaration_copy_read(database, copy.declaration, &copy.syntax, copy.constants.clone(), seen)
+    })
+}
+
+/// A copy of the function around `gap` that parses, with `PLACEHOLDER` as the name. What is being written seldom
+/// parses, so the first of these that does is taken: the text as it is, a `;` after the name, the open brackets closed
+/// with a `;` after them, and the last without the rest of the function.
+fn function_with_placeholder(database: &Database, file: SourceFile, gap: &NameGap<'_>) -> Option<EditedDeclaration> {
+    let closers = brackets_closing(gap.before);
+    let statement_ended = format!("{PLACEHOLDER}{};", closers.expression);
+    let function_ended = [gap.before, statement_ended.as_bytes(), closers.blocks.as_bytes()].concat();
+    let start = gap.before.len() as u32;
+    let copy = |text: Vec<u8>| declaration_edited(database, file, text, start);
+    copy(gap.filled(PLACEHOLDER))
+        .or_else(|| copy(gap.filled(&format!("{PLACEHOLDER};"))))
+        .or_else(|| copy(gap.filled(&statement_ended)))
+        .or_else(|| copy(function_ended))
+}
+
+/// What closes the brackets open at a text's end.
+struct BracketsClosing {
+    /// Those of the statement being written, `)` and `]`.
+    expression: String,
+    /// Those of the blocks around it, each `}`, and the declaration's `;`.
+    blocks: String,
+}
+
+fn brackets_closing(text: &[u8]) -> BracketsClosing {
+    let tokens = tokens_scan(text);
+    let mut open = Vec::new();
+    for index in 0..tokens.count() {
+        match tokens.kind(TokenIndex(index)) {
+            TokenKind::ParenOpen => open.push(')'),
+            TokenKind::BracketOpen => open.push(']'),
+            TokenKind::BraceOpen => open.push('}'),
+            TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => drop(open.pop()),
+            _ => {}
+        }
+    }
+    open.reverse();
+    let block = open.iter().position(|&closer| closer == '}').unwrap_or(open.len());
+    let (expression, blocks) = open.split_at(block);
+    BracketsClosing { expression: expression.iter().collect(), blocks: format!("{};", String::from_iter(blocks)) }
+}
+
+/// The fields of a struct's value or of a pointer to one.
+fn fields(database: &Database, written: Type) -> Vec<Member> {
+    let value = written.pointee(database).map_or(written, |(pointee, _)| pointee);
+    let Some(owner) = value.as_named(database) else { return Vec::new() };
+    let SignatureKind::Struct(fields) = &database.declaration_signature(owner).kind else { return Vec::new() };
+    let members = fields.iter().enumerate();
+    members
+        .map(|(index, field)| Member {
+            target: Target::Field { owner, index: index as u32 },
+            written: field.field_type,
+        })
+        .collect()
 }
 
 /// Where a target is declared: its name there, or the start of the file a scope is.
 pub fn definition(database: &Database, target: Target) -> Option<Location> {
     let _span = harness::probe!("query.definition");
-    let holder = match target {
+    let declaration = match target {
         Target::Scope(file) => return Some(Location { file, start: 0, end: 0 }),
-        // From its syntax alone, so a declaration whose body does not check yet still has a place.
-        Target::Declaration(declaration) => {
-            let span = check::declaration_name_span(database, declaration)?;
-            let start = database.declaration_start(declaration)?;
-            return Some(Location::moved(declaration.file(database), start, span.start, span.end));
-        }
+        Target::Declaration(declaration) => declaration,
         Target::Field { owner, .. } => owner,
         Target::Local { function, .. } => function,
     };
-    let names = database.declaration_names(holder);
-    let name = names.declared(target)?;
-    Some(Location::moved(holder.file(database), database.declaration_start(holder)?, name.start, name.end))
+    let holder =
+        Holder { declaration, file: declaration.file(database), start: database.declaration_start(declaration)? };
+    if target == Target::Declaration(declaration) {
+        // From its syntax alone, so a declaration whose body does not check yet still has a place.
+        let name = check::declaration_name_span(database, declaration)?;
+        return Some(holder.location(name.start, name.end));
+    }
+    let names = database.declaration_names(declaration);
+    let name = names.found_require(names.declared(target))?;
+    Some(holder.location(name.start, name.end))
 }
 
 /// Every use of a target in the program, its declaration left out, by file and position. A declaration that writes
@@ -425,10 +681,11 @@ fn written_names(database: &Database, declaration: Declaration) -> Vec<String> {
 
 fn declaration_uses(database: &Database, declaration: Declaration, target: Target, found: &mut Vec<Location>) {
     let Some(start) = database.declaration_start(declaration) else { return };
-    let file = declaration.file(database);
+    let holder = Holder { declaration, file: declaration.file(database), start };
     let names = database.declaration_names(declaration);
+    names.whole_require();
     let uses = names.names.iter().filter(|name| !name.declares && name.target == target);
-    found.extend(uses.map(|name| Location::moved(file, start, name.start, name.end)));
+    found.extend(uses.map(|name| holder.location(name.start, name.end)));
 }
 
 /// Whether `source` holds `written`, compared only where its first byte stands.
@@ -593,11 +850,12 @@ pub fn type_answer(database: &Database, file: SourceFile, offset: u32) -> Answer
 
 /// `definition`: `{symbol, name, span}`, `symbol` `null` for a local; `null` where no name stands.
 pub fn definition_answer(database: &Database, file: SourceFile, offset: u32) -> Answer {
-    let found = target_at(database, file, offset)
-        .and_then(|(target, _)| definition(database, target).map(|location| (target, location)));
-    let Some((target, location)) = found else { return Answer { value: Value::Null, lines: Vec::new() } };
+    let nothing = Answer { value: Value::Null, lines: Vec::new() };
+    let Some(TargetAnswer { target, .. }) = target_at(database, file, offset) else { return nothing };
+    let Some(location) = definition(database, target) else { return nothing };
     let (span, place) = Places::default().show(database, location);
-    let (symbol, name) = (target_symbol(database, target), target_name(database, target));
+    let symbol = target_symbol(database, target);
+    let name = target_name(database, target);
     let line = format!("{place}: {}", symbol.as_ref().unwrap_or(&name));
     Answer { value: json!({ "symbol": symbol, "name": name, "span": span }), lines: vec![line] }
 }
@@ -650,7 +908,12 @@ pub fn names_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
         let file = loaded_file.file;
         let path = database.path(file).to_string_lossy();
         for Placed { declaration, start, .. } in declarations(database, file) {
-            let Ok(names) = supported(|| database.declaration_names(declaration)) else { continue };
+            let whole = || {
+                let names = database.declaration_names(declaration);
+                names.whole_require();
+                names
+            };
+            let Ok(names) = supported(whole) else { continue };
             let mut push = |what: &str, from: u32, to: u32, text: String| {
                 let (from, to) = (from + start, to + start);
                 let line = format!("{path} {from}..{to} {what} {text}");

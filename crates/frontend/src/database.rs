@@ -2200,11 +2200,20 @@ impl FileSummary {
 
     /// The entry of a stable key, by binary search over `order`.
     pub fn find(&self, name: &str, signature: u128, ordinal: u32) -> Option<&DeclarationEntry> {
+        self.entries.get(self.position(name, signature, ordinal)?)
+    }
+
+    fn position(&self, name: &str, signature: u128, ordinal: u32) -> Option<usize> {
         let index = self
             .order
             .binary_search_by(|&index| self.key(&self.entries[index as usize]).cmp(&(name, signature, ordinal)))
             .ok()?;
-        self.entries.get(self.order[index] as usize)
+        Some(self.order[index] as usize)
+    }
+
+    /// The index of the declaration whose bytes hold `offset` of the file.
+    pub fn declaration_at(&self, offset: u32) -> Option<usize> {
+        self.entries.partition_point(|entry| entry.start <= offset).checked_sub(1)
     }
 }
 
@@ -2214,6 +2223,62 @@ fn signature_split(signature: u128) -> [u64; 2] {
 
 fn signature_join(signature: [u64; 2]) -> u128 {
     (u128::from(signature[0]) << 64) | u128::from(signature[1])
+}
+
+/// A declaration of a text the database does not hold, for an answer no revision keeps.
+pub(crate) struct EditedDeclaration {
+    /// The held file's.
+    pub declaration: Declaration,
+    /// Where the copy starts in the edited text.
+    pub start: u32,
+    pub syntax: DeclarationSyntax,
+    /// The constants the copy's body declares, when they are the held function's: a name finds them by the held one's
+    /// table, so the edit may move them but not add or remove one.
+    pub constants: Option<Arc<BodySummary>>,
+}
+
+/// The declaration at `offset` of `text`, `file`'s with an edit at `offset`; `None` where the held file has no
+/// declaration of that name at the same start or its copy does not parse. The start decides, since the edit may have
+/// closed a body whose open bracket made the held header another one.
+pub(crate) fn declaration_edited(
+    db: &dyn salsa::Database,
+    file: SourceFile,
+    text: Vec<u8>,
+    offset: u32,
+) -> Option<EditedDeclaration> {
+    let text = SourceText::read(text);
+    let tree = tree_of(file.path(db), &text);
+    let edited = summary_build(&tree, text.bytes());
+    let edited_index = edited.declaration_at(offset)?;
+    let entry = &edited.entries[edited_index];
+    // An error before the edit was there already; one behind it says that the edit does not fit there.
+    let end = edited.entries.get(edited_index + 1).map_or(u32::MAX, |next| next.start);
+    let is_behind_edit =
+        |diagnostic: &Diagnostic| diagnostic.primary().is_some_and(|label| (offset..end).contains(&label.span.start));
+    if tree.diagnostics.iter().any(is_behind_edit) {
+        return None;
+    }
+    let held = file_summary(db, file);
+    let index = held.declaration_at(entry.start)?;
+    let held_entry = &held.entries[index];
+    if held_entry.start != entry.start || held.text_of(held_entry.name) != edited.text_of(entry.name) {
+        return None;
+    }
+    if entry.fault != SyntaxFault::None {
+        return None;
+    }
+    let declaration = held.declarations[index];
+    let syntax = subtree_copy(&tree, text.bytes(), entry.node, None);
+    let constants = body_summary_build(&syntax);
+    let is_as_held = constants.entry_blocks == body_summary(db, declaration).entry_blocks;
+    let constants = (entry.has_constants && is_as_held).then(|| Arc::new(constants));
+    Some(EditedDeclaration { declaration, start: entry.start, syntax, constants })
+}
+
+/// The summary of a text the database does not hold, its declarations not interned.
+pub(crate) fn text_summary(path: &Path, text: Vec<u8>) -> FileSummary {
+    let text = SourceText::read(text);
+    summary_build(&tree_of(path, &text), text.bytes())
 }
 
 /// The tree of a file's text; a file that did not read is an empty file without diagnostics, R-380.

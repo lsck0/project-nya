@@ -16,7 +16,8 @@ use super::{
     file_is_std, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, ScopeTarget, SyntaxFault, declaration_name, name_intern, name_text,
+    self as queries, Declaration, DeclarationKind, DeclarationSyntax, ScopeTarget, SyntaxFault, declaration_name,
+    name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, Operation, Primitive, Scalar};
@@ -860,8 +861,18 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
 
 pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) -> Signature {
     let Some(syntax) = queries::signature_syntax(db, declaration) else { return Signature::error() };
+    signature_copy_read(db, declaration, &syntax, seen)
+}
+
+/// The signature of a copy of the declaration, which the database need not hold.
+pub(super) fn signature_copy_read<'read>(
+    db: Db<'read>,
+    declaration: Declaration,
+    syntax: &DeclarationSyntax,
+    seen: Seen<'read>,
+) -> Signature {
     let file = declaration.file(db);
-    let view = View::new(&syntax);
+    let view = View::new(syntax);
     let Some(node) = view.declaration() else { return Signature::error() };
     if view.fault == SyntaxFault::Signature {
         return Signature::error();

@@ -5264,7 +5264,8 @@ const main := fn() {
       with its declaration and `if` for its body between its braces, in visual and operator-pending mode, all four in
       `editors/nvim/queries/nya/`, the one copy: `editors/tree-sitter-nya/tree-sitter.json` points its `highlights` at
       `../nvim/queries/nya/highlights.scm`, and `editors/tree-sitter-nya/queries/` is removed in week 2, with no indent
-      or locals query, indentation being `nya format`'s; `nya lsp` started through `vim.lsp.config`, semantic tokens on;
+      or locals query, indentation being `nya format`'s; `nya lsp` started through `vim.lsp.config`, semantic tokens on
+      and inlay hints, R-437, on unless `vim.g.nya_hints` is `false`, or a table that switches off one kind;
       format on save as the server's `textDocument/formatting`, never a second run of the CLI; and commands over the
       `nya` CLI, `:Nya build`, `run`, `test`, `check` and `watch`, each on the current buffer's file, whose path is its
       argument, which run with `-format json`, R-336, and fill the quickfix list from its `diagnostic` events, `:Nya
@@ -5880,6 +5881,36 @@ help: a function with a similar name exists
 - [ ] **R-146** After `value.` the language server completes the fields of the value's type, a distinct type's being its
       base's, R-033, then every function attached to it, R-185, whose receiver takes that value, one value or a batch,
       R-186, inherited ones included, R-033.
+- [ ] **R-437** The language server shows inlay type hints: after the name of a `let` without a written type, `let x :=
+      ...`, of a name a pattern binds and of a loop's variable, its type, `: u64`. There is none where the text names
+      the type already: a value written `T.{ ... }`, `T.(value)` or as a string or boolean literal. A second kind stands
+      before a call's argument, the parameter's name, `amount:`, but where the argument is written with it, `amount =
+      3`, or is a name or a member of that name, or the parameter has none. Each kind is on by default and switched off
+      by itself, `types` and `arguments` under `nya.hints` in the client's settings. A type is written as that file
+      would write it; a hint leads to the declaration of the type, and one after a `let` is usable as an edit that
+      writes the type, `let x: u64 = ...`, with the import that needs, R-438, and carries no edit where the file cannot
+      name the type. Only the range the client shows is answered. A type or a call the checker cannot tell yet has no
+      hint, never a guess.
+- [ ] **R-438** The language server imports by itself. Completion offers the public names of scopes the file does not
+      import, each naming its scope beside its label, and accepting one writes `scope.name` and adds the scope's import;
+      the prelude's names, which every file sees, R-258, are offered as they are and never with an import. The same is a
+      code action on a name nothing declares, one action per scope that has it. The scopes are the project's files and
+      `std`'s; a name that is not `pub` is never offered, nor a scope the file imports already, whose names are written
+      through that import. The import, `const list := scope "std/list";`, takes its place by path among the imports at
+      the top of the file, or stands under the scope line; its name is the one the scope states, R-238, with its
+      directory's before it where the file has that name or cannot declare it, a directory left out whose name makes no
+      identifier. While the index of these names is still being filled, a completion says that it is incomplete, and a
+      client asks again as the name grows.
+- [ ] **R-439** What the server says of a place. Hover shows a declaration as it is written, without a function's body,
+      its `///` text, a constant's value, a type's size and alignment, and where it is declared; of any other expression
+      its type. Completion offers, where a value goes, the names in scope, the keywords and the prelude's forms; after
+      `scope.` that scope's public names; in an import's path the directories and files there; after a `.` before which
+      no value stands the variants of the type the place wants; in a call its named arguments and in a literal the
+      fields not yet written. What gives a value of the type the place wants, a function by its result, comes first, but
+      that after `value.` the fields stand before the functions, R-146, and it orders each of the two. Signature help
+      shows each overload of the call around the cursor, the parameter being written marked. Completion and signature
+      help answer in a file whose text at the cursor does not parse. What needs a part of the checker that is not there
+      yet is left out, never guessed.
 - [ ] **R-272** An expansion keeps the identity of the form it came from. An error inside one names the form as written,
       `if let`, `for` or the user's operator, at the use, with a note showing the expansion for a user operator or macro
       and none for the prelude's. An arm, a binding or a temporary a template generates never warns, and a `std/check`
@@ -5960,11 +5991,12 @@ const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
 };
 ```
 
-- [ ] **R-312** The language server answers completion and hover at a p99 under 50 ms, and publishes diagnostics for the
-      open file at a p99 under 50 ms after a body edit and under 200 ms after an edit that changes a summary, on the
-      1M-line corpus, measured in the simulated session suite. `nya check` attached to a warm database, R-351, reports a
-      one-file body edit's diagnostics under 200 ms from the command's start; cold, it reports its time against the
-      frontend budget of R-014.
+- [ ] **R-312** The language server answers completion, hover, signature help and the inlay hints of the range shown at
+      a p99 under 50 ms, a completion that reads the index of public names, R-438, among them, and publishes diagnostics
+      for the open file at a p99 under 50 ms after a body edit and under 200 ms after an edit that changes a summary, on
+      the 1M-line corpus, measured in the simulated session suite. `nya check` attached to a warm database, R-351,
+      reports a one-file body edit's diagnostics under 200 ms from the command's start; cold, it reports its time
+      against the frontend budget of R-014.
 - [ ] **R-016** An edit to one function body that keeps its summary, its signature, the values of the constants it
       defines and the layouts it uses, is rebuilt in under 8 ms, ending when the changed function's object, compiled
       alone as its revision's ORC module, is handed to the agent, and is pending in the hot reload agent under 10 ms

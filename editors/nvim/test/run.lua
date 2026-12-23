@@ -188,6 +188,7 @@ wait('lsp server request answered', function()
 end)
 if client then
   check('lsp semantic tokens', vim.lsp.semantic_tokens.is_enabled({ bufnr = first_buffer, client_id = client.id }))
+  check('lsp inlay hints', vim.lsp.inlay_hint.is_enabled({ bufnr = first_buffer }))
 end
 vim.cmd('silent write')
 check_equal('format on save', vim.fn.readfile(first), { '// formatted', 'scope first;' })

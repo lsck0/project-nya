@@ -4,14 +4,13 @@
 //! leaves every file as it was or formatted whole. A file with syntax errors is left as it is and its diagnostics name
 //! it, exit 1, COMPILER_SPEC, Failure modes; its imports are never read.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use frontend::diagnostic::{Diagnostic, Event, FileId, LineIndex, Position, SourceView};
 use frontend::format::{Refusal, tree_format};
-use frontend::loader::{SOURCE_EXTENSION, VENDOR_DIRECTORY};
+use frontend::loader::{SOURCE_EXTENSION, Sources, sources_walk};
 use frontend::syntax::parse;
 use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
@@ -31,33 +30,8 @@ const INPUT_PATH: &str = "-";
 const INPUT_SHOWN: &str = "<stdin>";
 const INPUT_STEM: &str = "main";
 const INPUT_CHUNK_BYTES: usize = 64 * 1024;
-/// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
-const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
 /// The count of the files that were formatted, or under `+check` would be.
 const CHANGED: &str = "changed";
-/// The file kinds of LANGUAGE_SPEC, The nya command, that a later phase brings, R-086, R-410 and R-408.
-const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8"), ("ns", "P8")];
-
-/// The files to format, in path order, each once, by its canonical path, with the path that reached it first, which
-/// messages show and whose stem and extension count.
-pub(crate) type Sources = BTreeMap<PathBuf, PathBuf>;
-
-/// What a file is by its path's extension.
-pub(crate) enum FileKind {
-    Source,
-    /// Of nya's, but not before its phase.
-    Later(&'static str),
-    Other,
-}
-
-pub(crate) fn file_kind(path: &Path) -> FileKind {
-    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
-    match EXTENSIONS_LATER.iter().find(|(known, _)| *known == extension) {
-        Some((_, phase)) => FileKind::Later(phase),
-        None if extension == SOURCE_EXTENSION => FileKind::Source,
-        None => FileKind::Other,
-    }
-}
 
 /// What one file's job did.
 enum Formatted {
@@ -158,47 +132,6 @@ fn sources_find(platform: &Platform, paths: &[String], output: &Output<'_>) -> R
         exit_code = exit_code.max(EXIT_USAGE);
     }
     if exit_code == EXIT_SUCCESS { Ok(sources) } else { Err(exit_code) }
-}
-
-/// Adds the source file at the canonical `path`, or each one under it in path order, and to `later` each file of a kind
-/// a later phase brings; `false` for a file of no kind of nya's. A walk enters no `out/`, no `vendor/`, no hidden entry
-/// and no symbolic link, though a path given names any of them.
-pub(crate) fn sources_walk(
-    files: &dyn FileSystem,
-    path: &Path,
-    shown: &Path,
-    sources: &mut Sources,
-    later: &mut Vec<(PathBuf, &'static str)>,
-) -> Result<bool, (PathBuf, io::Error)> {
-    let entries = match files.read_dir(path) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
-            match file_kind(shown) {
-                FileKind::Source => {
-                    sources.entry(path.to_path_buf()).or_insert_with(|| shown.to_path_buf());
-                }
-                FileKind::Later(phase) => later.push((shown.to_path_buf(), phase)),
-                FileKind::Other => return Ok(false),
-            }
-            return Ok(true);
-        }
-        Err(error) => return Err((shown.to_path_buf(), error)),
-    };
-    for entry in entries {
-        let Some(name) = entry.file_name() else { continue };
-        let text = name.to_string_lossy();
-        if text.starts_with('.') || DIRECTORIES_SKIPPED.contains(&text.as_ref()) || files.is_symlink(&entry) {
-            continue;
-        }
-        match sources_walk(files, &entry, &shown.join(name), sources, later) {
-            // An entry removed since its directory was listed is no file of the walk.
-            Err((_, error)) if error.kind() == io::ErrorKind::NotFound => {}
-            result => {
-                result?;
-            }
-        }
-    }
-    Ok(true)
 }
 
 /// One file's job.

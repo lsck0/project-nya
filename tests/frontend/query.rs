@@ -7,7 +7,8 @@ use frontend::check::type_symbol;
 use frontend::database::SourceFile;
 use frontend::loader::{self, Layout, Loaded};
 use frontend::query::{
-    self, Location, Target, definition, references, symbol_find, symbols, target_at, target_symbol, type_at,
+    self, Location, Target, TargetAnswer, definition, references, symbol_find, symbols, target_at, target_symbol,
+    type_at,
 };
 use harness::jobs::SimulatedExecutor;
 use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed};
@@ -53,7 +54,7 @@ pub const twice := fn(value: u64) -> u64 {
 };
 ";
 
-fn program(files: &[(&str, &str)]) -> Loaded {
+pub fn program(files: &[(&str, &str)]) -> Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     for name in ["core", "io", "meta"] {
         let text = RealFileSystem::new().read(Path::new(&format!("std/{name}.nl"))).expect("a std file reads");
@@ -132,7 +133,8 @@ fn definition_is_the_declared_name_in_its_file() {
     let loaded = shapes_program();
     let database = &loaded.database;
     let of = |context: &str, inside: &str| {
-        let (target, _) = target_at(database, file(&loaded, MAIN), offset(MAIN_SOURCE, context, inside))?;
+        let TargetAnswer { target, .. } =
+            target_at(database, file(&loaded, MAIN), offset(MAIN_SOURCE, context, inside))?;
         let location = definition(database, target)?;
         Some((database.path(location.file).to_path_buf(), location.start))
     };
@@ -147,7 +149,7 @@ fn definition_is_the_declared_name_in_its_file() {
     assert_eq!(of("scope \"shapes\"", "\"shapes"), Some((PathBuf::from(SHAPES), 0)), "an import's path is the file");
     assert_eq!(of("shapes.twice", "twice"), shapes("twice := fn", "twice"));
     assert_eq!(of("+ LIMIT", "LIMIT"), main("LIMIT := 7", "LIMIT"));
-    let (operator, _) =
+    let TargetAnswer { target: operator, .. } =
         target_at(database, file(&loaded, MAIN), offset(MAIN_SOURCE, "picked * shapes", "*")).expect("an operator");
     let location = definition(database, operator).expect("the operator is declared");
     assert_eq!(text(&loaded, location), "u64.(_ * _)", "an operator's name is its whole form");
@@ -174,7 +176,8 @@ fn references_are_the_uses_of_the_one_declaration() {
     assert_eq!(uses("shapes.Box.height"), [shapes("box.height", "height")]);
     assert_eq!(uses("main.shapes"), [main("fn(box: shapes", "shapes"), main("* shapes.twice", "shapes")]);
     assert_eq!(uses("shapes"), [main("scope \"shapes\"", "\"shapes")], "a scope is used by its imports");
-    let (local, _) = target_at(database, file(&loaded, MAIN), offset(MAIN_SOURCE, "let wide", "wide")).expect("wide");
+    let TargetAnswer { target: local, .. } =
+        target_at(database, file(&loaded, MAIN), offset(MAIN_SOURCE, "let wide", "wide")).expect("wide");
     let found: Vec<u32> = references(database, local).iter().map(|location| location.start).collect();
     assert_eq!(found, [offset(MAIN_SOURCE, "pick(wide)", "wide"), offset(MAIN_SOURCE, "twice(wide)", "wide")]);
     assert_eq!(symbol_find(database, "main.pick"), [], "a function's symbol holds its types, R-025");
@@ -192,6 +195,30 @@ fn symbols_match_scope_paths_and_names_alone() {
     assert_eq!(found("shapes."), ["shapes.Box", "shapes.height_of(shapes.Box) -> u64", "shapes.twice(u64) -> u64"]);
     assert_eq!(found("u8.(_ + _)").len(), 1, "an operator is found by its form");
     assert_eq!(found("nothing_named_so"), Vec::<String>::new());
+}
+
+/// The members offered at the end of `written`, which stands in `area` in place of its first statement.
+fn members_after(written: &str) -> Vec<(String, String)> {
+    let source = MAIN_SOURCE.replace("let wide := u64.(box.width);", written);
+    let loaded = program(&[(MAIN, &source), (SHAPES, SHAPES_SOURCE)]);
+    let database = &loaded.database;
+    let end = source.find(written).expect("it stands") + written.trim_end_matches([')', ';']).len();
+    let members = query::members_at(database, file(&loaded, MAIN), end as u32);
+    let shown =
+        |member: &query::Member| (target_symbol(database, member.target), type_symbol(database, member.written));
+    members.iter().map(shown).map(|(symbol, written)| (symbol.expect("a field has a symbol"), written)).collect()
+}
+
+#[test]
+fn members_are_the_fields_of_the_value_before_the_dot_complete_or_not() {
+    let fields = [("shapes.Box.width", "u32"), ("shapes.Box.height", "u64")];
+    let fields = fields.map(|(symbol, written)| (symbol.to_owned(), written.to_owned()));
+    for written in ["let wide := box.width;", "let wide := box.", "box.", "box.wi", "let wide := u64.(box.);"] {
+        assert_eq!(members_after(written), fields, "after `{written}`");
+    }
+    for written in ["let wide := 1;", "let wide := box.width.", "let wide := box", "let wide := shapes.", "missing."] {
+        assert_eq!(members_after(written), [], "after `{written}`");
+    }
 }
 
 /// A file that does not parse answers nothing and names why; the others answer still.
@@ -220,7 +247,8 @@ fn a_parameter_of_a_function_type_has_a_type_and_is_no_local() {
     let found = type_at(database, main, named).expect("the name has its parameter's type");
     assert_eq!((type_symbol(database, found.written), text(&loaded, found.location)), ("u32".into(), "size".into()));
     assert_eq!(target_at(database, main, named), None, "nothing can use the name");
-    let (target, _) = target_at(database, main, offset(source, "return size", "size")).expect("a use of the parameter");
+    let TargetAnswer { target, .. } =
+        target_at(database, main, offset(source, "return size", "size")).expect("a use of the parameter");
     let declared = definition(database, target).expect("the parameter is declared");
     assert_eq!(declared.start, offset(source, ", size: u64", "size"), "the function's own parameter");
 }
@@ -247,7 +275,7 @@ fn uses_in_main(loaded: &Loaded, symbol: &str) -> Vec<u32> {
 
 /// The symbol of what the name at a place of main means.
 fn meant(loaded: &Loaded, source: &str, context: &str, inside: &str) -> Option<String> {
-    let (target, _) = target_at(&loaded.database, file(loaded, MAIN), offset(source, context, inside))?;
+    let TargetAnswer { target, .. } = target_at(&loaded.database, file(loaded, MAIN), offset(source, context, inside))?;
     target_symbol(&loaded.database, target)
 }
 
@@ -284,7 +312,8 @@ const outer := fn(x: u32) -> u32 {
     let typed =
         type_at(database, main, at("helper(z)", "z")).expect("a parameter of the innermost function has a type");
     assert_eq!((type_symbol(database, typed.written), typed.location.start), ("u32".into(), at("helper(z)", "z")));
-    let (after, _) = target_at(database, main, at("(inner(x))", "x")).expect("a use past the inner functions");
+    let TargetAnswer { target: after, .. } =
+        target_at(database, main, at("(inner(x))", "x")).expect("a use past the inner functions");
     assert_eq!(definition(database, after).map(|found| found.start), Some(at("outer := fn(x", "x")));
 }
 

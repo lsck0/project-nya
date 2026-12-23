@@ -789,7 +789,7 @@ fn query_run(loaded: &loader::Loaded, bytes: &[u8]) {
             let held = found.location.file == file && (found.location.start..found.location.end).contains(&offset);
             assert!(held, "{found:?} does not hold {offset}");
         }
-        if let Some((target, location)) = query::target_at(database, file, offset) {
+        if let Some(query::TargetAnswer { target, location }) = query::target_at(database, file, offset) {
             within(location);
             assert!((location.start..location.end).contains(&offset), "{location:?} does not hold {offset}");
             if places.last() != Some(&(target, location)) {
@@ -808,10 +808,13 @@ fn query_run(loaded: &loader::Loaded, bytes: &[u8]) {
 
 const LANGUAGE_SERVER_URI: &str = "file:///project/main.nl";
 
+/// The places of the last text a session asks about, as shares of its length.
+const LANGUAGE_SERVER_PLACES: [[usize; 2]; 3] = [[1, 3], [1, 2], [4, 5]];
+
 /// An edited document answers as a fresh one, R-081: the first byte splits the rest into a document's text before and
 /// after an edit, invalid UTF-8 replaced, since a client sends text. A session that opens the first and changes it by
-/// the ranged change between them publishes, formats, lists symbols and offers edits as one that opens the second; no
-/// job panics; and the formatting's edits give `nya format`'s text.
+/// the ranged change between them publishes, formats, lists symbols, gives hints and offers edits as one that opens the
+/// second; no job panics; and the formatting's edits give `nya format`'s text.
 pub fn language_server(bytes: &[u8]) {
     let Some((&split, rest)) = bytes.split_first() else { return };
     let (before, after) = rest.split_at(usize::from(split) * rest.len() / usize::from(u8::MAX));
@@ -837,13 +840,22 @@ pub fn language_server_edits<Text: AsRef<str>>(texts: &[Text], seed: Seed) {
             script.formatting(LANGUAGE_SERVER_URI),
             script.symbols(LANGUAGE_SERVER_URI),
             script.actions(LANGUAGE_SERVER_URI),
+            script.hints(LANGUAGE_SERVER_URI),
         ];
+        let places = LANGUAGE_SERVER_PLACES.map(|[numerator, denominator]| {
+            let near = last.len() * numerator / denominator;
+            let place = last.floor_char_boundary(near);
+            let [hover, completion, definition, references] = script.place(LANGUAGE_SERVER_URI, last, place);
+            [hover, completion, definition, references, script.signature_help(LANGUAGE_SERVER_URI, last, place)]
+        });
         let transcript = script.run(&platform, seed);
         transcript.crash_free();
         let published: Vec<_> = transcript.publishes().filter(|params| params["uri"] == LANGUAGE_SERVER_URI).collect();
         assert_eq!(published.len(), texts.len(), "one publish a version: {published:?}");
         assert_eq!(published[texts.len() - 1]["version"], texts.len(), "the last publish is the last version's");
-        (transcript.diagnostics(LANGUAGE_SERVER_URI), requests.map(|id| transcript.result(id).clone()))
+        // A place in a declaration of a later phase refuses with its name, the same after an edit as after an open.
+        let placed = places.map(|ids| ids.map(|id| transcript.response(id).cloned().map_err(str::to_owned)));
+        (transcript.diagnostics(LANGUAGE_SERVER_URI), requests.map(|id| transcript.result(id).clone()), placed)
     };
     let texts: Vec<&str> = texts.iter().map(AsRef::as_ref).collect();
     let edited = answers(&texts);

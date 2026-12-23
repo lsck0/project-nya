@@ -356,6 +356,20 @@ probe.run(function()
 end)
 "##;
 
+/// Whether hints are on in a nya buffer, and what the server was told of them, `NYA_TEST_HINTS` being the setting.
+const HINTS_BODY: &str = r##"
+probe.run(function()
+  vim.g.nya_hints = vim.json.decode(vim.env.NYA_TEST_HINTS)
+  vim.cmd.edit(probe.root .. '/examples/hello/main.nl')
+  local buffer = vim.api.nvim_get_current_buf()
+  local client = probe.client(buffer)
+  return {
+    enabled = vim.lsp.inlay_hint.is_enabled({ bufnr = buffer }),
+    told = client.config.init_options or vim.NIL,
+  }
+end)
+"##;
+
 const LSP_BODY: &str = r##"
 probe.run(function()
   vim.cmd.edit(probe.root .. '/examples/hello/main.nl')
@@ -940,6 +954,18 @@ fn r402_lsp_started_through_vim_lsp_config_with_semantic_tokens() {
     assert_eq!(strings(&result["configured"]), command, "the client's command is the one vim.lsp.config holds");
     assert_eq!(result["semantic_tokens"], true, "semantic tokens are on");
     assert_eq!(result["spawned"].as_array().map(Vec::len), Some(1), "one nya lsp process: {}", result["spawned"]);
+}
+
+#[test]
+fn r402_inlay_hints_are_on_and_switched_off_by_the_one_setting() {
+    parser_built();
+    let platform = Platform::real();
+    let hints = |setting: &str| neovim_run(&platform, "hints", HINTS_BODY, &[("NYA_TEST_HINTS", setting.to_owned())]);
+    assert_eq!(hints("null")["enabled"], true, "on without a setting");
+    assert_eq!(hints("false")["enabled"], false);
+    let types_alone = hints(r#"{ "arguments": false }"#);
+    assert_eq!(types_alone["enabled"], true);
+    assert_eq!(types_alone["told"]["nya"]["hints"]["arguments"], false, "the server gives types alone");
 }
 
 #[test]

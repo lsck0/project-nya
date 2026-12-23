@@ -16,6 +16,7 @@ use crate::database::{
     ScopeTarget, SourceFile, declaration_index, declaration_name, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::expand::Expansion;
 use crate::lang::Scalar;
 use crate::query::{Seen, Target};
 use crate::syntax::{NodeIndex, NodeKind, TokenIndex, TokenKind};
@@ -135,7 +136,7 @@ impl Named {
         self.names.ordered(first)
     }
 
-    pub(super) fn entries(&self) -> impl Iterator<Item = &NameEntry> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &NameEntry> {
         let public_only = self.public_only;
         self.positions
             .iter()
@@ -190,7 +191,7 @@ impl Found {
 
     /// The scope this names, its target `None` when a diagnostic elsewhere says why it has none; `None` for what is no
     /// scope.
-    pub(super) fn scope(&self, db: Db<'_>) -> Option<Option<ScopeTarget>> {
+    pub(crate) fn scope(&self, db: Db<'_>) -> Option<Option<ScopeTarget>> {
         match self {
             Self::Scope(target) => Some(Some(*target)),
             Self::Nothing { silent: true } => Some(None),
@@ -500,8 +501,13 @@ pub(crate) fn macro_at_build(db: Db<'_>, file: SourceFile, path: &str) -> Option
 }
 
 /// Records the macros a declaration calls, whose callees its core tree no longer holds, R-340.
-pub(super) fn macros_seen(db: Db<'_>, declaration: Declaration, written: &View<'_>, seen: Seen<'_>) {
-    let Some(expansion) = queries::expansion(db, declaration) else { return };
+pub(super) fn macros_seen(
+    db: Db<'_>,
+    declaration: Declaration,
+    expansion: &Expansion,
+    written: &View<'_>,
+    seen: Seen<'_>,
+) {
     for call in expansion.uses.iter().map(|used| used.piece.node).filter(|&it| written.kind(it) == NodeKind::Call) {
         let Some(path) = written.slot(call, 0).and_then(|callee| path_names(written, callee)) else { continue };
         let names: Vec<&str> = path.iter().map(|&(name, _)| name).collect();
@@ -705,6 +711,16 @@ pub(super) struct Bound<'checker> {
     mark: u32,
     binding: Binding,
     pub(super) span: Span,
+}
+
+impl<'checker> Bound<'checker> {
+    /// The name and its local, when the user wrote it and it is no template's operand.
+    pub(super) fn written_local(&self) -> Option<(&'checker str, u32)> {
+        match self.binding {
+            Binding::Local(local) if self.mark == 0 => Some((self.text, local)),
+            _ => None,
+        }
+    }
 }
 
 /// The local that a name written by the expansion `mark` means in a scope, `None` when none has it or when its binding

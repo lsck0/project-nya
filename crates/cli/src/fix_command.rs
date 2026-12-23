@@ -17,14 +17,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use backend::codegen_llvm;
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, LineIndex, Severity, SourceView, Span};
-use frontend::loader::{self, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY};
+use frontend::loader::{self, FileKind, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY, file_kind};
 use harness::crash::{self, NotSupported};
 use harness::jobs::Executor;
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replace};
 
 use crate::commands::Invocation;
-use crate::format_command::{FileKind, file_kind};
 use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, program_report, std_directory};
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching

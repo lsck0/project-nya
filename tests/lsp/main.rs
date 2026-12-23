@@ -5,18 +5,23 @@
 //! while it serves, which makes this target full tier. The sessions over the language server's corpus build their
 //! projects with the bench inputs' functions, so a test and the bench it gates share one project.
 
+mod answers;
+mod completion;
 mod document;
+mod hints;
 #[path = "../../benches/inputs.rs"]
 #[allow(dead_code, reason = "the sessions build their projects with a few of the bench inputs' functions")]
 mod inputs;
 mod language_server;
+mod public_names;
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use fuzz::checkout::std_write;
-use harness::sim::{Faults, Platform, Seed, SimulatedConsole, SimulatedEnvironment};
+use fuzz::session::SESSION_STD_PATH;
+use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
 use lsp_server::{Connection, Message, Notification, Request};
 use serde_json::{Value, json};
 
@@ -38,6 +43,22 @@ pub fn platform_with_std_faulted(seed: Seed, faults: Faults) -> Platform {
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };
     std_write(platform.files.as_ref(), Path::new(STD_PATH));
+    platform
+}
+
+/// A simulated platform for `fuzz::session::Script`: three files of the checkout's `std/` where its sessions expect it,
+/// so few that the first completion reads the names of all, and `files`, by their paths under the project directory.
+pub fn script_platform(files: &[(&str, &str)]) -> Platform {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    for name in ["core.nl", "io.nl", "meta.nl"] {
+        let bytes = RealFileSystem::new().read(&Path::new(STD_SOURCE_DIRECTORY).join(name)).expect("a std file reads");
+        let written = platform.files.write(&Path::new(SESSION_STD_PATH).join(name), &bytes);
+        written.expect("the simulated file system writes");
+    }
+    for (path, text) in files {
+        let written = platform.files.write(&Path::new("/project").join(path), text.as_bytes());
+        written.expect("the simulated file system writes");
+    }
     platform
 }
 

@@ -137,14 +137,44 @@ into the integers and, checked alone until P3 lowers them, into `f32` and `f64`.
 The first `nya lsp`, P2's item begun early, landed on 2026-12-23 from `wip/p2-lsp`: `crates/lsp` with documents as
 overlay files, diagnostics of open files and what they import, cancelled by the next edit, formatting, document symbols
 and code actions, the `[stage.language_server]` row, the `language_server` fuzz target and `crates/fuzz/src/session.rs`,
-the scripted client its tests share. Open of R-005: hover, completion, definition, references, rename and semantic
-tokens, none advertised, with `crates/cli/src/queries.rs`'s requests, R-351. A panic while a load runs on the server's
-thread ends that program alone; a load itself is not cancelled by the next edit, and it may run an open file's queued
-check or a request while it waits for its own jobs. The dump shows a file's symbols and not the server's own state, its
-documents, programs and missing imports, which the log names alone, `lsp.program` and `lsp.program_files`. Of two open
-files that import each other, the one opened first is the root of their program, so what the server shows of a program
-can depend on the order of opening. That it does not hold the precedence of its programs yet is an open point below,
-`Database::precedence_hold`.
+the scripted client its tests share. Hover, definition, references, inlay hints, completion with auto import and
+signature help are computed in `editor.rs`, `completion.rs` and `query.rs` of `crates/frontend`; the gate tests of R-437
+to R-439 pass but the three named here.
+
+What the four editor features lack, with what each waits for. The checker brings, and the server shows it once it does:
+
+- In a generic body, so in most of `std`: every hint, a local's type on hover, fields after `value.` and the wanted type
+  first. P5's generics.
+- The hint of the variable of a `for`, whose template in `std/core` calls `walk` and `next`: P5's member calls.
+  `r437_patterns_and_loops_show_the_types_of_their_names` waits for it. The name a `switch`'s `.value(name)` binds has
+  its hint, and so has what stands in an `if` or a `while`; a pattern inside a pattern is P6's.
+- No hint before an argument written with its name, and none lost in the rest of such a call: named arguments, P2.
+  `r437_an_argument_written_with_its_name_has_no_hint` waits for them.
+- A hover on an expansion, R-272: P5's macros.
+
+The server alone could do, after this landed and in this order:
+
+- Attached functions after `value.`, R-146: those a type's own scope declares are read from their declarations; one of
+  another scope's type waits for P1b's attachment, a call of one for P5's member calls.
+- Variants after a bare `.` and, in the same change, the fields a literal has not written yet, R-439: `member_context`
+  of `completion.rs` answers nothing there. The checker knows the wanted type of both already.
+  `r439_variants_arguments_and_fields_stand_where_they_go` waits for it.
+- Locals and the wanted type inside a function declared in another function's body: `declaration_edited` checks a copy
+  of the outer one alone.
+- The first completions before `std` is read: its 309 files, 6.3 MB, are more than the 256 KiB a request reads, so the
+  first requests miss names until the background reading is done.
+- A file changed on disk by another program, for a client that registers no watcher, Neovim on Linux among them: a save
+  looks again at the files some program holds, `files_on_disk`, but the index of public names, R-438, lists a directory
+  once, so a file no program holds keeps its old names, and a new one has none, until the server starts again. Reading
+  every file at each save is too slow for a large project; `FileSystem` has no modification time to ask instead.
+- Rename and semantic tokens, neither advertised, R-005, and the `nya/*` requests of `crates/cli/src/queries.rs`, R-351.
+
+A panic while a load runs on the server's thread ends that program alone; a load itself is not cancelled by the next
+edit, and it may run an open file's queued check or a request while it waits for its own jobs. The dump shows a file's
+symbols and not the server's own state, its documents, programs and missing imports, which the log names alone,
+`lsp.program` and `lsp.program_files`. Of two open files that import each other, the one opened first is the root of
+their program, so what the server shows of a program can depend on the order of opening. That it does not hold the
+precedence of its programs yet is an open point below, `Database::precedence_hold`.
 `r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check`, P4, stays open until `std/` checks without
 `not supported yet`. That is no fault of the server: it shows the error at its declaration, where `nya check` writes it
 to standard error, R-336. The diagnostics with a code are equal, which
@@ -152,14 +182,10 @@ to standard error, R-336. The diagnostics with a code are equal, which
 The time from an edit of an import to its diagnostics on the 1M-line corpus, R-312, was not measured since
 `Loaded::refresh` asks for each held file whether it still stands on disk; it needs the machine without other load.
 
-The designer on what the server owes next, 2026-12-23: "Important for me also inlay type hints. As well as hovers. Auto
-import, auto completion, and things like that. From LSP." The same day the designer moved full completion and auto import
-from P5 to P2; completion inside macro arguments stays in P5. `wip/p2-lsp-features` holds the requirements, the Plan rows
-and their Decisions entries, and the code of inlay hints, hover, completion with auto import and signature help. Rename
-and semantic tokens, R-005, are not built. What a rename has to know: `query::references` also finds the places where an
-alias stands for its target, whose text is the alias's name and has to stay; a rename whose uses the checker cannot all
-reach, or whose new name is taken there, has to be refused with the reason. A semantic token is wanted for a use of an
-operator whose declaration has a body, and for nothing the grammar already colours.
+What a rename has to know: `query::references` also finds the places where an alias stands for its target, whose text is
+the alias's name and has to stay; a rename whose uses the checker cannot all reach, or whose new name is taken there, has
+to be refused with the reason. A semantic token is wanted for a use of an operator whose declaration has a body, and for
+nothing the grammar already colours.
 
 ## Next
 

@@ -1,6 +1,7 @@
 //! The language server, R-005, COMPILER_SPEC, LSP and the tool surface: diagnostics of the open files and of what they
-//! import, formatting, document symbols and the edits of a diagnostic as code actions, R-141, over the database `nya
-//! check` reads, so both report the same, R-081.
+//! import, formatting, document symbols, the edits of a diagnostic as code actions, R-141, hover, completion,
+//! definition and references, over the database `nya check` reads and the answers `nya query` gives,
+//! `frontend::query`, so each pair says the same, R-081, R-351.
 //!
 //! The server holds one `Program` per open file that no other open file's program reaches: what `nya check` on that
 //! file loads, with the open documents' texts over the files on disk. A message is handled on one thread, which alone
@@ -16,11 +17,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read as _};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use frontend::completion::{Outside, OutsideScope};
 use frontend::database::{Database, FileSummary, ReadStop, ReadToken, SourceFile, SourceText};
-use frontend::diagnostic::{self, Applicability, Diagnostic, FileId, Severity};
+use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
+use frontend::editor::HintKinds;
 use frontend::format::tree_format;
 use frontend::loader::{self, ImportPath, Layout, Loaded};
 use frontend::syntax::{NodeIndex, NodeKind, SyntaxTree, parse};
@@ -30,15 +33,20 @@ use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
-    ClientCapabilities, CodeAction, CodeActionKind, CodeActionOptions, CodeActionProviderCapability,
+    ClientCapabilities, CodeAction, CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CompletionOptions,
     DiagnosticRelatedInformation, DiagnosticSeverity, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
-    DocumentSymbol, DocumentSymbolResponse, Location, NumberOrString, OneOf, PublishDiagnosticsParams, SaveOptions,
-    ServerCapabilities, SymbolInformation, SymbolKind, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit, notification, request,
+    DocumentSymbol, DocumentSymbolResponse, HoverProviderCapability, Location, MarkupKind, NumberOrString, OneOf,
+    PublishDiagnosticsParams, SaveOptions, ServerCapabilities, SignatureHelpOptions, SymbolInformation, SymbolKind,
+    TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions, TextEdit, Uri, WorkspaceEdit, notification, request,
 };
 use serde_json::{Map, Value, json};
 
+use crate::answers::{self, Places};
+use crate::completion::{self, UnknownName};
 use crate::document::{Document, Documents, Encoding, Lines, Overlay, path_uri, uri_path};
+use crate::hints;
+use crate::public_names::{self, Filling, PublicNames};
 
 const EXIT_SUCCESS: u8 = 0;
 /// How often a read that another job's crash ended is asked again.
@@ -50,6 +58,7 @@ const EXIT_INTERNAL: u8 = 4;
 
 /// The id of the one request the server sends, which registers its file watcher.
 const WATCH_REGISTRATION_ID: &str = "nya/watch";
+const HINT_REFRESH_ID: &str = "nya/hints";
 const WATCH_GLOB: &str = "**/*.nl";
 /// The `source` of every diagnostic, which an editor shows beside its code.
 const DIAGNOSTIC_SOURCE: &str = "nya";
@@ -200,6 +209,8 @@ struct Client {
     related_information: bool,
     hierarchical_symbols: bool,
     watch_registration: bool,
+    hover_markdown: bool,
+    hint_refresh: bool,
 }
 
 impl Client {
@@ -208,7 +219,10 @@ impl Client {
         let encodings = capabilities.general.as_ref().and_then(|general| general.position_encodings.as_deref());
         let publish = text_document.and_then(|text_document| text_document.publish_diagnostics.as_ref());
         let symbols = text_document.and_then(|text_document| text_document.document_symbol.as_ref());
-        let watched = capabilities.workspace.as_ref().and_then(|workspace| workspace.did_change_watched_files);
+        let hover = text_document.and_then(|text_document| text_document.hover.as_ref());
+        let workspace = capabilities.workspace.as_ref();
+        let watched = workspace.and_then(|workspace| workspace.did_change_watched_files);
+        let hints = workspace.and_then(|workspace| workspace.inlay_hint.as_ref());
         Self {
             encoding: Encoding::negotiate(encodings),
             related_information: publish.and_then(|publish| publish.related_information).unwrap_or(false),
@@ -216,6 +230,10 @@ impl Client {
                 .and_then(|symbols| symbols.hierarchical_document_symbol_support)
                 .unwrap_or(false),
             watch_registration: watched.and_then(|watched| watched.dynamic_registration).unwrap_or(false),
+            hover_markdown: hover
+                .and_then(|hover| hover.content_format.as_ref())
+                .is_some_and(|formats| formats.first() == Some(&MarkupKind::Markdown)),
+            hint_refresh: hints.and_then(|hints| hints.refresh_support).unwrap_or(false),
         }
     }
 }
@@ -242,7 +260,19 @@ struct Shared {
     /// By path; the server's thread alone adds, replaces and removes entries, a job marks its own `shown`.
     checked: Mutex<BTreeMap<PathBuf, Checked>>,
     /// The running requests, for `$/cancelRequest`.
-    requests: Mutex<BTreeMap<RequestId, ReadToken>>,
+    requests: Mutex<BTreeMap<RequestId, Running>>,
+    /// Counts the changes of texts, for a job over a database of its own, which no write unwinds.
+    revision: AtomicU64,
+    /// What completion and code actions offer to import.
+    public_names: Arc<PublicNames>,
+}
+
+/// A running request.
+struct Running {
+    /// Stops the queries it runs.
+    token: ReadToken,
+    /// Whether they run over a database of the request's own.
+    project: bool,
 }
 
 /// Why a job gives no answer.
@@ -251,21 +281,47 @@ enum Stop {
     Cancelled,
     /// A newer edit ended its revision.
     Edited,
-    /// It met something a later phase brings, or panicked.
+    /// It met something this later phase brings.
+    Later(&'static str),
+    /// It panicked.
     Failed(String),
 }
 
+impl Stop {
+    /// What to say of work that failed; `None` when a client or an edit ended it.
+    fn failure(&self) -> Option<String> {
+        match self {
+            Self::Later(phase) => Some(later_message(phase)),
+            Self::Failed(message) => Some(message.clone()),
+            Self::Cancelled | Self::Edited => None,
+        }
+    }
+}
+
 impl Shared {
+    /// Stops a request and forgets it, which its job reads as its cancellation.
+    fn request_cancel(&self, id: &RequestId) {
+        if let Some(running) = lock(&self.requests).remove(id) {
+            running.token.cancel();
+        }
+    }
+
+    /// Stops the requests over databases of their own, whose texts are outdated.
+    fn projects_outdate(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        lock(&self.requests).values().filter(|running| running.project).for_each(|running| running.token.cancel());
+    }
+
     /// Runs `work` in the crash funnel, COMPILER_SPEC, The crash funnel.
     fn catch<Answer>(&self, work: impl FnOnce() -> Answer) -> Result<Answer, Stop> {
         crash::catch_once(&self.context, &self.platform, &self.crashes, AssertUnwindSafe(work)).map_err(|crash| {
-            Stop::Failed(match crash {
-                Crash::NotSupported(phase) => format!("not supported yet: {phase}"),
+            match crash {
+                Crash::NotSupported(phase) => Stop::Later(phase),
                 Crash::Internal { message, report } => {
                     harness::log!(Level::Error, "lsp.crash", text = &message);
-                    format!("internal error: {message}, the crash report: {}", report.display())
+                    Stop::Failed(format!("internal error: {message}, the crash report: {}", report.display()))
                 }
-            })
+            }
         })
     }
 
@@ -287,6 +343,15 @@ impl Shared {
             }
         }
         Err(Stop::Failed(ECHO_MESSAGE.to_owned()))
+    }
+
+    /// The public names of a file; none of one that makes the parser panic, whose diagnostics say so once it is open.
+    fn scope_read(&self, path: &Path, text: Vec<u8>) -> OutsideScope {
+        self.catch(|| OutsideScope::read(path, text)).unwrap_or_else(|_| OutsideScope {
+            path: path.to_path_buf(),
+            stated: String::new(),
+            names: Vec::new(),
+        })
     }
 
     /// Sends a message; a client that closed its end reads no more.
@@ -356,10 +421,12 @@ impl Check {
         });
         let diagnostics = match found {
             Ok(diagnostics) => diagnostics,
-            Err(Stop::Failed(message)) => vec![failure_published(lsp_types::Range::default(), message)],
-            Err(Stop::Cancelled | Stop::Edited) => {
-                harness::log!(Level::Debug, "lsp.check_cancelled", self.generation, 0);
-                return;
+            Err(stop) => {
+                let Some(message) = stop.failure() else {
+                    harness::log!(Level::Debug, "lsp.check_cancelled", self.generation, 0);
+                    return;
+                };
+                vec![failure_published(lsp_types::Range::default(), message)]
             }
         };
         self.shared.publish(&target, self.generation, diagnostics);
@@ -377,6 +444,7 @@ struct LanguageServer {
     version: String,
     phase: Phase,
     client: Client,
+    hint_kinds: HintKinds,
     documents: Documents,
     /// By root, the order in which a file takes its diagnostics from the first program that holds it.
     programs: BTreeMap<PathBuf, Program>,
@@ -396,11 +464,14 @@ impl LanguageServer {
                 connection,
                 checked: Mutex::default(),
                 requests: Mutex::default(),
+                revision: AtomicU64::new(0),
+                public_names: Arc::default(),
             }),
             executor,
             version: settings.version,
             phase: Phase::Started,
             client: Client::new(&ClientCapabilities::default()),
+            hint_kinds: hints::kinds_of(&Value::Null),
             documents: Documents::new(),
             programs: BTreeMap::new(),
             generation: 0,
@@ -413,6 +484,8 @@ impl LanguageServer {
 
     /// Stops every job and gives the exit code: a client that initialized the server shuts it down before it leaves.
     fn finish(&mut self) -> u8 {
+        self.shared.projects_outdate();
+        self.shared.public_names.close();
         for program in self.programs.values_mut() {
             program.close();
         }
@@ -443,10 +516,13 @@ impl LanguageServer {
                 harness::log!(Level::Debug, "lsp.message", text = &notification.method);
                 shared.catch(|| self.notification(notification)).unwrap_or_default()
             }
-            // The one request the server sends registers its watcher: a client that refuses it reports no change on
+            // The server's request with this id registers its watcher: a client that refuses it reports no change on
             // disk, so its saves stand for them again.
             Message::Response(response) => {
-                if let Err(error) = &response.response_result {
+                let watcher = RequestId::from(WATCH_REGISTRATION_ID.to_owned());
+                if let Err(error) = &response.response_result
+                    && response.id == watcher
+                {
                     harness::log!(Level::Warn, "lsp.watch_refused", text = &error.message);
                     self.client.watch_registration = false;
                 }
@@ -481,6 +557,12 @@ impl LanguageServer {
             "textDocument/formatting" => self.formatting(id.clone(), params).map(Some),
             "textDocument/documentSymbol" => self.document_symbols(id.clone(), params).map(Some),
             "textDocument/codeAction" => self.code_actions(id.clone(), params).map(Some),
+            "textDocument/hover" => self.hover(id.clone(), params).map(Some),
+            "textDocument/completion" => self.completion(id.clone(), params).map(Some),
+            "textDocument/signatureHelp" => self.signature_help(id.clone(), params).map(Some),
+            "textDocument/definition" => self.definition(id.clone(), params).map(Some),
+            "textDocument/references" => self.references(id.clone(), params).map(Some),
+            "textDocument/inlayHint" => self.inlay_hints(id.clone(), params).map(Some),
             _ => Err((ErrorCode::MethodNotFound, format!("`{method}` is no request this server answers"))),
         };
         match started {
@@ -495,6 +577,7 @@ impl LanguageServer {
     fn initialize(&mut self, params: Value) -> Result<Value, (ErrorCode, String)> {
         let params = request_params::<request::Initialize>(params)?;
         self.client = Client::new(&params.capabilities);
+        self.hint_kinds = hints::kinds_of(&params.initialization_options.unwrap_or_default());
         self.phase = Phase::Running;
         let capabilities = ServerCapabilities {
             position_encoding: Some(self.client.encoding.kind()),
@@ -506,6 +589,18 @@ impl LanguageServer {
             })),
             document_formatting_provider: Some(OneOf::Left(true)),
             document_symbol_provider: Some(OneOf::Left(true)),
+            hover_provider: Some(HoverProviderCapability::Simple(true)),
+            completion_provider: Some(CompletionOptions {
+                trigger_characters: Some([".", "\"", "/"].map(str::to_owned).to_vec()),
+                ..CompletionOptions::default()
+            }),
+            signature_help_provider: Some(SignatureHelpOptions {
+                trigger_characters: Some(["(", ","].map(str::to_owned).to_vec()),
+                ..SignatureHelpOptions::default()
+            }),
+            definition_provider: Some(OneOf::Left(true)),
+            references_provider: Some(OneOf::Left(true)),
+            inlay_hint_provider: Some(OneOf::Left(true)),
             code_action_provider: Some(CodeActionProviderCapability::Options(CodeActionOptions {
                 code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
                 ..CodeActionOptions::default()
@@ -535,11 +630,14 @@ impl LanguageServer {
                     NumberOrString::Number(number) => RequestId::from(number),
                     NumberOrString::String(text) => RequestId::from(text),
                 };
-                if let Some(token) = lock(&self.shared.requests).get(&id) {
-                    token.cancel();
-                }
+                self.shared.request_cancel(&id);
                 BTreeSet::new()
             }),
+            "workspace/didChangeConfiguration" => notification_params::<notification::DidChangeConfiguration>(params)
+                .map(|params| {
+                    self.hint_kinds_set(hints::kinds_of(&params.settings));
+                    BTreeSet::new()
+                }),
             "textDocument/didOpen" => notification_params::<notification::DidOpenTextDocument>(params)
                 .map(|params| self.document_open(params)),
             "textDocument/didChange" => notification_params::<notification::DidChangeTextDocument>(params)
@@ -562,6 +660,7 @@ impl LanguageServer {
         match changed {
             Ok(changed) if changed.is_empty() => Vec::new(),
             Ok(changed) => {
+                self.shared.public_names.files_changed(&changed);
                 let updated = self.programs_update(&changed);
                 self.checks_start(&updated)
             }
@@ -570,6 +669,15 @@ impl LanguageServer {
                 Vec::new()
             }
         }
+    }
+
+    /// Takes the client's setting and has a client that can ask for its hints again.
+    fn hint_kinds_set(&mut self, kinds: HintKinds) {
+        if self.hint_kinds != kinds && self.client.hint_refresh {
+            let id = RequestId::from(HINT_REFRESH_ID.to_owned());
+            self.shared.send(Request::new(id, "workspace/inlayHint/refresh".to_owned(), Value::Null).into());
+        }
+        self.hint_kinds = kinds;
     }
 
     /// Asks a client that can to report changes of the project's files on disk.
@@ -634,8 +742,22 @@ impl LanguageServer {
     /// roots of the programs that changed or whose open documents did.
     fn programs_update(&mut self, changed: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
         let _span = harness::probe!("lsp.update");
-        let files = Arc::new(Overlay::new(self.shared.platform.files.clone(), &self.documents));
-        let platform = Platform { files, ..self.shared.platform.clone() };
+        let platform = self.platform_overlaid();
+        let texts: Texts = changed
+            .iter()
+            .map(|path| {
+                let text = match platform.files.read(path) {
+                    Ok(bytes) => Some(SourceText::read(bytes)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) => Some(SourceText::Failed(error.to_string())),
+                };
+                (path.clone(), text)
+            })
+            .collect();
+        // Before the writes below, which wait for the jobs queued behind an outdated one.
+        if texts.iter().any(|(path, text)| !self.programs.values().any(|program| program.read(path, text))) {
+            self.shared.projects_outdate();
+        }
         let mut updated = BTreeSet::new();
         for (root, mut program) in std::mem::take(&mut self.programs) {
             if !self.documents.contains_key(&root) {
@@ -643,7 +765,7 @@ impl LanguageServer {
                 continue;
             }
             if program.changed_by(changed) {
-                let edited = program.edit(&self.shared, &platform, self.executor.as_ref(), changed);
+                let edited = program.edit(&self.shared, &platform, self.executor.as_ref(), &texts);
                 // A document's version is published whether its text changed or not.
                 let has_new_version =
                     changed.iter().any(|path| self.documents.contains_key(path) && program.holds(path));
@@ -678,6 +800,12 @@ impl LanguageServer {
             }
         }
         updated
+    }
+
+    /// The platform whose files hold the open documents' texts.
+    fn platform_overlaid(&self) -> Platform {
+        let files = Arc::new(Overlay::new(self.shared.platform.files.clone(), &self.documents));
+        Platform { files, ..self.shared.platform.clone() }
     }
 
     /// Starts the checks an update asks for: a job for each open document, and in the background, COMPILER_SPEC, LSP
@@ -773,15 +901,16 @@ impl LanguageServer {
     /// The job that answers one request over `reader`, cancelled by `$/cancelRequest` and by the next edit.
     fn request_job<Answer>(&self, id: RequestId, reader: Reader, answer: Answer) -> Job
     where
-        Answer: FnOnce(&Shared, &Reader) -> Result<Value, Stop> + Send + 'static,
+        Answer: FnOnce(&Shared, Reader) -> Result<Value, Stop> + Send + 'static,
     {
         let shared = self.shared.clone();
         if let Reader::Loaded(loaded) = &reader {
-            lock(&shared.requests).insert(id.clone(), loaded.database.read_token());
+            let running = Running { token: loaded.database.read_token(), project: false };
+            lock(&shared.requests).insert(id.clone(), running);
         }
         Box::new(move |_| {
             let _span = harness::probe!("lsp.request");
-            let answer = shared.catch_job(|| answer(&shared, &reader)).map_err(stop_error);
+            let answer = shared.catch_job(|| answer(&shared, reader)).map_err(stop_error);
             lock(&shared.requests).remove(&id);
             shared.respond(id, answer);
         })
@@ -827,13 +956,14 @@ impl LanguageServer {
         }))
     }
 
-    /// The edits of the diagnostics in the range, every certain fix first, R-141. The
-    /// diagnostics are the server's own, whatever the client sends back.
+    /// The edits of the diagnostics in the range, every certain fix first, R-141, then the imports of the unknown
+    /// names there, R-438. The diagnostics are the server's own, whatever the client sends back.
     fn code_actions(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
         let params = request_params::<request::CodeActionRequest>(params)?;
         let uri = params.text_document.uri;
         let (path, reader) = self.document_reader(&uri)?;
         let client = self.client;
+        let reading = self.names_reading();
         let wanted = params.context.only.is_none_or(|kinds| {
             kinds.iter().any(|kind| [CodeActionKind::EMPTY, CodeActionKind::QUICKFIX].contains(kind))
         });
@@ -842,9 +972,252 @@ impl LanguageServer {
                 return Ok(json!([]));
             }
             let report = reader.report(shared, &path)?;
-            Ok(json!(report.actions(&uri, params.range, client)))
+            let mut actions = report.actions(&uri, params.range, client);
+            let unknown_names = report.unknown_names(&uri, params.range, client);
+            if let Reader::Loaded(loaded) = &reader
+                && !unknown_names.is_empty()
+            {
+                actions.extend(shared.read(&loaded.database, |database| {
+                    let file = file_held(database, &path);
+                    let outside = reading.scopes(database);
+                    let imports = unknown_names.iter().flat_map(|unknown| {
+                        completion::import_actions(database, file, unknown, &outside, &uri, client.encoding)
+                    });
+                    imports.collect::<Vec<CodeAction>>()
+                })?);
+            }
+            Ok(json!(actions))
         }))
     }
+
+    /// The job that answers a request about an open document from its program, `null` for a program that did not load
+    /// and for an answer that waits for a later phase, whose diagnostics say why.
+    fn document_job<Answer>(&self, id: RequestId, uri: &Uri, answer: Answer) -> Result<Job, (ErrorCode, String)>
+    where
+        Answer: Fn(&Database, SourceFile) -> Value + Send + 'static,
+    {
+        let (path, reader) = self.document_reader(uri)?;
+        Ok(self.request_job(id, reader, move |shared, reader| {
+            let Reader::Loaded(loaded) = reader else { return Ok(Value::Null) };
+            match shared.read(&loaded.database, |database| answer(database, file_held(database, &path))) {
+                // The diagnostic at the declaration says so; a place is asked for at every move of the cursor.
+                Err(Stop::Later(_)) => Ok(Value::Null),
+                answered => answered,
+            }
+        }))
+    }
+
+    /// `document_job` for a request about one place, given as a byte offset.
+    fn place_job<Answer>(
+        &self,
+        id: RequestId,
+        place: TextDocumentPositionParams,
+        answer: Answer,
+    ) -> Result<Job, (ErrorCode, String)>
+    where
+        Answer: Fn(&Database, SourceFile, u32) -> Value + Send + 'static,
+    {
+        let encoding = self.client.encoding;
+        self.document_job(id, &place.text_document.uri, move |database, file| {
+            answer(database, file, answers::offset(database, file, place.position, encoding))
+        })
+    }
+
+    fn inlay_hints(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::InlayHintRequest>(params)?;
+        let places = self.places();
+        let kinds = self.hint_kinds;
+        self.document_job(id, &params.text_document.uri, move |database, file| {
+            json!(hints::hints(database, file, params.range, kinds, &places))
+        })
+    }
+
+    fn hover(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::HoverRequest>(params)?;
+        let client = self.client;
+        self.place_job(id, params.text_document_position_params, move |database, file, offset| {
+            json!(answers::hover(database, file, offset, client.encoding, client.hover_markdown))
+        })
+    }
+
+    fn completion(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::Completion>(params)?;
+        let encoding = self.client.encoding;
+        let reading = self.names_reading();
+        let answer = self.place_job(id, params.text_document_position, move |database, file, offset| {
+            let outside =
+                Outside { paths_list: &|| reading.paths(database), scopes_read: &|| reading.scopes(database) };
+            json!(completion::completion(database, file, offset, outside, encoding))
+        })?;
+        Ok(self.names_filled_after(answer))
+    }
+
+    fn signature_help(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::SignatureHelpRequest>(params)?;
+        self.place_job(id, params.text_document_position_params, |database, file, offset| {
+            json!(completion::signature_help(database, file, offset))
+        })
+    }
+
+    fn names_reading(&self) -> NamesReading {
+        NamesReading { shared: self.shared.clone(), files: self.platform_overlaid().files }
+    }
+
+    /// `answer`, then the reading of the public names it had no time for, in the background.
+    fn names_filled_after(&self, answer: Job) -> Job {
+        let NamesReading { shared, files } = self.names_reading();
+        Box::new(move |spawner| {
+            answer(spawner);
+            let names = shared.public_names.clone();
+            let filling = Filling { names, files, scope_read: move |path: &Path, text| shared.scope_read(path, text) };
+            filling.start(spawner);
+        })
+    }
+
+    fn definition(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::GotoDefinition>(params)?;
+        let places = self.places();
+        self.place_job(id, params.text_document_position_params, move |database, file, offset| {
+            json!(answers::definition(database, file, offset, &places))
+        })
+    }
+
+    /// Every use in the project directory the document's program is checked in, as `nya query references` finds them
+    /// there: the importers of the document need not be open, so the project's files load into a database of this
+    /// request's own. The job lets go of the server's database first, and an edit or a cancel ends its search at once
+    /// and its load when that is done.
+    fn references(&self, id: RequestId, params: Value) -> Result<Job, (ErrorCode, String)> {
+        let params = request_params::<request::References>(params)?;
+        let place = params.text_document_position;
+        let (path, reader) = self.document_reader(&place.text_document.uri)?;
+        let search = ProjectSearch {
+            request: id.clone(),
+            path,
+            position: place.position,
+            places: self.places(),
+            platform: self.platform_overlaid(),
+            executor: self.executor.clone(),
+            revision: self.shared.revision.load(Ordering::Acquire),
+        };
+        Ok(self.request_job(id, reader, move |shared, reader| {
+            let Reader::Loaded(Loaded { database, .. }) = reader else { return Ok(Value::Null) };
+            let layout = database.layout().clone();
+            drop(database);
+            let found = search.run(shared, layout, |database, file, offset| {
+                answers::references(database, file, offset, params.context.include_declaration, &search.places)
+            })?;
+            Ok(json!(found))
+        }))
+    }
+
+    fn places(&self) -> Places {
+        let uris = self.documents.iter().map(|(path, document)| (path.clone(), document.uri.clone())).collect();
+        Places { uris, encoding: self.client.encoding }
+    }
+}
+
+/// The public names a request offers to import, read as it needs them.
+struct NamesReading {
+    shared: Arc<Shared>,
+    /// They hold the open documents' texts.
+    files: Arc<dyn FileSystem>,
+}
+
+impl NamesReading {
+    /// Every file of the project and of `std`.
+    fn paths(&self, database: &Database) -> Vec<PathBuf> {
+        self.shared.public_names.paths(&self.directories_listed(database))
+    }
+
+    /// The names of those files that are read, after reading as many of the others as a request has time for.
+    fn scopes(&self, database: &Database) -> Vec<Arc<OutsideScope>> {
+        let directories = self.directories_listed(database);
+        let names = &self.shared.public_names;
+        let scope_read = |path: &Path, text| self.shared.scope_read(path, text);
+        names.files_read(self.files.as_ref(), scope_read, public_names::REQUEST_BYTES_MAX);
+        names.scopes(&directories)
+    }
+
+    /// The project's directory and `std`'s, their files listed.
+    fn directories_listed<'database>(&self, database: &'database Database) -> [&'database Path; 2] {
+        let layout = database.layout();
+        let directories = [layout.project.as_path(), layout.std.as_path()];
+        for directory in directories {
+            self.shared.public_names.directory_list(self.files.as_ref(), directory);
+        }
+        directories
+    }
+}
+
+/// A question about the whole project, asked at one place of an open document.
+struct ProjectSearch {
+    request: RequestId,
+    path: PathBuf,
+    position: lsp_types::Position,
+    places: Places,
+    /// Its files hold the open documents' texts.
+    platform: Platform,
+    executor: Arc<dyn Executor>,
+    /// `Shared::revision` when it was asked.
+    revision: u64,
+}
+
+impl ProjectSearch {
+    /// `answer` over a database of every file of the project.
+    fn run<Answer>(
+        &self,
+        shared: &Shared,
+        layout: Layout,
+        answer: impl Fn(&Database, SourceFile, u32) -> Answer,
+    ) -> Result<Answer, Stop> {
+        let found = shared.catch_job(|| {
+            self.wanted(shared)?;
+            let roots = self.roots(shared, &layout.project)?;
+            self.wanted(shared)?;
+            let project = loader::load_roots(&self.platform, self.executor.as_ref(), layout, &roots).database;
+            if let Some(running) = lock(&shared.requests).get_mut(&self.request) {
+                *running = Running { token: project.read_token(), project: true };
+            }
+            self.wanted(shared)?;
+            shared.read(&project, |database| {
+                let file = file_held(database, &self.path);
+                answer(database, file, answers::offset(database, file, self.position, self.places.encoding))
+            })
+        });
+        // Why the client no longer wants the answer comes before what the job met.
+        self.wanted(shared)?;
+        found
+    }
+
+    /// Whether the client still waits and no text changed since it asked.
+    fn wanted(&self, shared: &Shared) -> Result<(), Stop> {
+        if !lock(&shared.requests).contains_key(&self.request) {
+            return Err(Stop::Cancelled);
+        }
+        if shared.revision.load(Ordering::Acquire) != self.revision {
+            return Err(Stop::Edited);
+        }
+        Ok(())
+    }
+
+    /// The project's files, the documents never saved, which are in no directory, and the document asked about, which
+    /// may lie where no walk goes.
+    fn roots(&self, shared: &Shared, project: &Path) -> Result<Vec<PathBuf>, Stop> {
+        let mut roots = loader::project_sources(self.platform.files.as_ref(), project)
+            .map_err(|(path, error)| Stop::Failed(format!("`{}` cannot be read: {error}", path.display())))?;
+        for open in self.places.uris.keys() {
+            if open.starts_with(project) && !shared.platform.files.exists(open) {
+                roots.push(open.clone());
+            }
+        }
+        roots.push(self.path.clone());
+        Ok(roots)
+    }
+}
+
+/// What `nya check` says of something `phase` brings.
+fn later_message(phase: &str) -> String {
+    format!("not supported yet: {phase}")
 }
 
 /// A request's error for why its job stopped.
@@ -852,6 +1225,7 @@ fn stop_error(stop: Stop) -> (ErrorCode, String) {
     match stop {
         Stop::Cancelled => (ErrorCode::RequestCanceled, "cancelled by the client".to_owned()),
         Stop::Edited => (ErrorCode::ContentModified, "the document changed".to_owned()),
+        Stop::Later(phase) => (ErrorCode::InternalError, later_message(phase)),
         Stop::Failed(message) => (ErrorCode::InternalError, message),
     }
 }
@@ -872,6 +1246,9 @@ fn stem(path: &Path) -> String {
 }
 
 // --------------------------------------------------------------------------------------------------------- programs
+
+/// The changed files' texts, `None` for a file that does not exist.
+type Texts = BTreeMap<PathBuf, Option<SourceText>>;
 
 /// The program of one open file.
 struct Program {
@@ -944,6 +1321,14 @@ impl Program {
         }
     }
 
+    /// Whether it read exactly this of the file at `path`.
+    fn read(&self, path: &Path, text: &Option<SourceText>) -> bool {
+        match self.loaded.database.file(path) {
+            Some(file) => text.as_ref() == Some(self.loaded.database.text(file)),
+            None => text.is_none() && self.may_name(path),
+        }
+    }
+
     fn paths_read(&self) -> impl Iterator<Item = &PathBuf> {
         self.loaded.database.files().iter().map(|file| file.path(&self.loaded.database))
     }
@@ -979,33 +1364,23 @@ impl Program {
     /// Writes the changed files it holds into its database, which ends the readers of the revision before, and
     /// follows its imports again when a file names others, one it missed or of its directories appeared or one it held
     /// went, COMPILER_SPEC, Packages and the loader. False when no text it holds changed.
-    fn edit(
-        &mut self,
-        shared: &Shared,
-        platform: &Platform,
-        executor: &dyn Executor,
-        changed: &BTreeSet<PathBuf>,
-    ) -> bool {
+    fn edit(&mut self, shared: &Shared, platform: &Platform, executor: &dyn Executor, changed: &Texts) -> bool {
         let is_new = |path: &PathBuf| self.would_read(platform.files.as_ref(), path);
-        let mut follow = self.failure.is_some() || changed.iter().any(is_new);
+        let mut follow = self.failure.is_some() || changed.keys().any(is_new);
         let database = &mut self.loaded.database;
         let mut files = Vec::new();
         let mut paths = Vec::new();
         let mut texts = Vec::new();
-        for path in changed {
+        for (path, text) in changed {
             let Some(file) = database.file(path) else { continue };
-            let text = match platform.files.read(path) {
-                Ok(bytes) => SourceText::read(bytes),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    follow = true;
-                    continue;
-                }
-                Err(error) => SourceText::Failed(error.to_string()),
+            let Some(text) = text else {
+                follow = true;
+                continue;
             };
-            if *database.text(file) != text {
+            if database.text(file) != text {
                 files.push(file);
                 paths.push(path.clone());
-                texts.push(text);
+                texts.push(text.clone());
             }
         }
         if !follow && paths.is_empty() {
@@ -1131,7 +1506,7 @@ impl Reader {
                 match self.tree(shared, path, |tree, _| tree.diagnostics.clone()) {
                     Ok(diagnostics) => report.diagnostics = diagnostics,
                     // The parser's own crash, which ended the load too: `message` names it.
-                    Err(Stop::Failed(_)) => {}
+                    Err(stop) if stop.failure().is_some() => {}
                     Err(stop) => return Err(stop),
                 }
                 report.fail(0, message.clone());
@@ -1148,15 +1523,15 @@ impl Reader {
             Ok(found) => {
                 // `nya check` refuses the program for the first of these, R-081.
                 if let Some(phase) = found.waits_for {
-                    report.fail(at, format!("not supported yet: {phase}"));
+                    report.fail(at, later_message(phase));
                 }
                 Ok(Some(found))
             }
-            Err(Stop::Failed(message)) => {
+            Err(stop) => {
+                let Some(message) = stop.failure() else { return Err(stop) };
                 report.fail(at, message);
                 Ok(None)
             }
-            Err(stop) => Err(stop),
         })?;
         for diagnostic in &mut report.diagnostics {
             diagnostic.spans_map(|span| match database.diagnostic_file(file, span.file) {
@@ -1280,6 +1655,22 @@ impl Report {
             related_information: (!related.is_empty()).then_some(related),
             ..lsp_types::Diagnostic::default()
         }
+    }
+
+    /// The names on the lines of `range` that nothing declares; one behind a `.` belongs to what stands before it.
+    fn unknown_names(&self, uri: &Uri, range: lsp_types::Range, client: Client) -> Vec<UnknownName> {
+        let start = self.lines.content(&self.text, range.start.line).start;
+        let end = self.lines.content(&self.text, range.end.line).end.max(start);
+        let mut names = Vec::new();
+        for diagnostic in self.diagnostics.iter().filter(|diagnostic| diagnostic.code == Code::NameUnknown) {
+            let Some(span) = diagnostic.primary().map(|label| label.span) else { continue };
+            let is_member = self.text[..span.start as usize].ends_with(b".");
+            if span.start <= end && start <= span.end && !is_member {
+                let diagnostic = self.diagnostic(diagnostic, uri, client);
+                names.push(UnknownName { bytes: [span.start, span.end], diagnostic });
+            }
+        }
+        names
     }
 
     /// The fixes of the diagnostics that lie on a line of `range`, or have an edit there, so a cursor anywhere on the
@@ -1550,6 +1941,8 @@ mod tests {
     const OTHER: &str = "file:///project/other.nl";
     const CLEAN: &str = "scope main;\n\nconst one := fn() -> u8 {\n    return 1;\n};\n";
     const WRONG: &str = "scope main;\n\nconst one := fn() -> u8 {\n    return 300;\n};\n";
+    const PUBLIC: &str = "scope main;\n\npub const one := fn() -> u8 {\n    return 1;\n};\n";
+    const USER: &str = "/project/user.nl";
     const IMPORTER: &str = "scope main;\n\nconst other := scope \"other\";\n";
 
     fn platform(files: &[(&str, &str)]) -> Platform {
@@ -1728,7 +2121,7 @@ mod tests {
         let early = vec![ask(5, "textDocument/documentSymbol", document.clone())];
         let running = vec![
             ask(6, "initialize", json!({ "capabilities": {} })),
-            ask(7, "textDocument/hover", document.clone()),
+            ask(7, "textDocument/implementation", document.clone()),
             ask(8, "textDocument/documentSymbol", document),
             ask(9, "textDocument/documentSymbol", json!({})),
         ];
@@ -1754,9 +2147,15 @@ mod tests {
         let names: Vec<&String> = capabilities.as_object().expect("an object").keys().collect();
         let expected = [
             "codeActionProvider",
+            "completionProvider",
+            "definitionProvider",
             "documentFormattingProvider",
             "documentSymbolProvider",
+            "hoverProvider",
+            "inlayHintProvider",
             "positionEncoding",
+            "referencesProvider",
+            "signatureHelpProvider",
             "textDocumentSync",
         ];
         assert_eq!(names, expected);
@@ -2147,6 +2546,106 @@ mod tests {
         );
     }
 
+    /// Files that run `at_read` when `USER` is read, which only the load of a references request does.
+    struct WatchedFiles {
+        files: Arc<dyn FileSystem>,
+        at_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl FileSystem for WatchedFiles {
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            if path == Path::new(USER)
+                && let Some(act) = lock(&self.at_read).take()
+            {
+                act();
+            }
+            self.files.read(path)
+        }
+
+        fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+            self.files.write(path, bytes)
+        }
+
+        fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            self.files.read_dir(path)
+        }
+
+        fn exists(&self, path: &Path) -> bool {
+            self.files.exists(path)
+        }
+
+        fn remove_file(&self, path: &Path) -> io::Result<()> {
+            self.files.remove_file(path)
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.files.rename(from, to)
+        }
+    }
+
+    /// The answer to a references request on `one` when `act` runs in the middle of its load.
+    fn references_during(act: impl FnOnce(&Arc<Shared>) + Send + 'static) -> Result<Value, i32> {
+        let user =
+            "scope user;\n\nconst main := scope \"main\";\n\nconst two := fn() -> u8 {\n    return main.one();\n};\n";
+        let plain = platform(&[("/project/main.nl", PUBLIC), (USER, user)]);
+        let files = Arc::new(WatchedFiles { files: plain.files.clone(), at_read: Mutex::new(None) });
+        let watched = Platform { files: files.clone(), ..plain };
+        let (connection, client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(Arc::new(connection), &watched, executor.clone(), settings());
+        let place = json!({
+            "textDocument": { "uri": MAIN }, "position": { "line": 2, "character": 11 },
+            "context": { "includeDeclaration": false },
+        });
+        for message in [initialize(json!({})), vec![open(MAIN, PUBLIC)]].concat() {
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+        }
+        let jobs = server.handle(ask(1, "textDocument/references", place));
+        let shared = server.shared.clone();
+        *lock(&files.at_read) = Some(Box::new(move || act(&shared)));
+        executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+        assert!(lock(&files.at_read).is_none(), "the load reads the file that is not open");
+        assert!(lock(&server.shared.requests).is_empty(), "an ended request is forgotten");
+        response(&client.receiver.try_iter().collect::<Vec<_>>(), 1)
+    }
+
+    #[test]
+    fn references_end_with_the_cancel_or_the_edit_that_came_during_their_load() {
+        let found = references_during(|_| {}).expect("nothing stops it");
+        assert_eq!(found.as_array().map(Vec::len), Some(1), "the use in the file that is not open: {found}");
+        assert_eq!(
+            references_during(|shared| shared.request_cancel(&1.into())),
+            Err(ErrorCode::RequestCanceled as i32)
+        );
+        assert_eq!(references_during(|shared| shared.projects_outdate()), Err(ErrorCode::ContentModified as i32));
+    }
+
+    /// A save and an open that change no text leave the project's answers current; an edit, and a change on disk of a
+    /// file no program holds, do not.
+    #[test]
+    fn only_a_changed_text_outdates_a_projects_answers() {
+        let platform = platform(&[("/project/main.nl", IMPORTER), ("/project/alone.nl", "scope alone;\n")]);
+        let (server, _client) = Connection::memory();
+        let executor: Arc<dyn Executor> = Arc::new(SimulatedExecutor::new(Seed(0)));
+        let mut server = LanguageServer::new(Arc::new(server), &platform, executor.clone(), settings());
+        let mut outdates = |message| {
+            let before = server.shared.revision.load(Ordering::Acquire);
+            let jobs = server.handle(message);
+            executor.run(Box::new(move |spawner| jobs.into_iter().for_each(|job| spawner.spawn(job))));
+            server.shared.revision.load(Ordering::Acquire) != before
+        };
+        for message in [initialize(json!({})), vec![open(MAIN, IMPORTER)]].concat() {
+            outdates(message);
+        }
+        let saved = || notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN } }));
+        assert!(!outdates(saved()), "the import that is missing still is");
+        assert!(!outdates(open(MAIN, IMPORTER)));
+        assert!(outdates(replace(MAIN, 2, CLEAN)));
+        let changes = json!([{ "uri": "file:///project/alone.nl", "type": 2 }]);
+        assert!(outdates(notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }))));
+    }
+
     /// Edits sent faster than their checks end, on threads: the versions published never go back, the last one is the
     /// last text's, and each request is answered once, by a result, its cancellation or a newer edit.
     #[test]
@@ -2166,6 +2665,17 @@ mod tests {
                 "textDocument/documentSymbol",
                 json!({ "textDocument": { "uri": MAIN } }),
             ));
+            messages.push(ask(
+                2000 + version,
+                "textDocument/references",
+                json!({
+                    "textDocument": { "uri": MAIN }, "position": { "line": 2, "character": 7 },
+                    "context": { "includeDeclaration": true },
+                }),
+            ));
+            if version % 5 == 0 {
+                messages.push(notify("$/cancelRequest", json!({ "id": 2000 + version })));
+            }
             if version % 3 == 0 {
                 messages.push(notify("$/cancelRequest", json!({ "id": 1000 + version })));
             }
@@ -2206,8 +2716,10 @@ mod tests {
             let answered = response(&sent, 1000 + version);
             let stopped = [ErrorCode::ContentModified as i32, ErrorCode::RequestCanceled as i32];
             assert!(answered.as_ref().map_or_else(|code| stopped.contains(code), Value::is_array), "{answered:?}");
+            let answered = response(&sent, 2000 + version);
+            assert!(answered.as_ref().map_or_else(|code| stopped.contains(code), Value::is_array), "{answered:?}");
         }
         let count = sent.iter().filter(|message| matches!(message, Message::Response(_))).count();
-        assert_eq!(count, EDITS as usize - 1 + 2, "each request is answered once");
+        assert_eq!(count, 2 * (EDITS as usize - 1) + 2, "each request is answered once");
     }
 }

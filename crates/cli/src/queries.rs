@@ -18,7 +18,6 @@ use harness::sim::Platform;
 use serde_json::Map;
 
 use crate::commands::Invocation;
-use crate::format_command::{Sources, sources_walk};
 use crate::{
     EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, program_report, std_directory,
 };
@@ -207,22 +206,13 @@ fn program_load(platform: &Platform, executor: &dyn Executor, project: PathBuf, 
 fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<(PathBuf, Vec<PathBuf>), u8> {
     let current = platform.environment.current_directory().and_then(|current| platform.files.canonicalize(&current));
     let found = current.map_err(|error| (PathBuf::from("."), error)).and_then(|current| {
-        let mut sources = Sources::new();
-        let mut later = Vec::new();
-        sources_walk(platform.files.as_ref(), &current, Path::new(""), &mut sources, &mut later)?;
-        Ok((current, sources.into_keys().collect::<Vec<PathBuf>>(), later))
+        let sources = loader::project_sources(platform.files.as_ref(), &current)?;
+        Ok((current, sources))
     });
-    let (current, sources, later) = found.map_err(|(path, error)| {
+    let (current, sources) = found.map_err(|(path, error)| {
         output.error(&format!("nya query: `{}` cannot be read: {error}", path.display()));
         EXIT_ENVIRONMENT
     })?;
-    // A program of `build.nl` is what its loop builds, R-008, and an interface file's declarations are its own, R-086.
-    if let Some((_, phase)) = later.first() {
-        harness::not_supported(phase);
-    }
-    if platform.files.exists(&current.join("build.nl")) {
-        harness::not_supported("P5");
-    }
     if sources.is_empty() {
         output.error("nya query: no source file stands under the current directory");
         return Err(EXIT_USAGE);

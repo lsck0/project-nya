@@ -1,0 +1,387 @@
+//! Completion through the scripted client: the names in scope and what a place wants, R-439, and the names of scopes
+//! not imported yet with the import they add, R-438, there and as code actions on an unknown name.
+
+use std::path::Path;
+
+use fuzz::checkout::std_write;
+use fuzz::session::{SESSION_STD_PATH, Script, edits_apply, position};
+use harness::sim::Seed;
+use serde_json::{Value, json};
+
+use crate::script_platform;
+
+const MAIN_URI: &str = "file:///project/main.nl";
+const MAIN: &str = "scope main;
+
+const alpha := scope \"alpha\";
+const omega := scope \"omega\";
+
+const LIMIT: u64 = 7;
+
+const narrow := fn() -> u8 {
+    return 1;
+};
+
+const wide := fn(first: u8, second: u64) -> u64 {
+    return second;
+};
+";
+const ALPHA: &str = "scope alpha;
+
+pub const alpha_make := fn() -> u64 {
+    return 1;
+};
+
+const alpha_hidden := fn() -> u64 {
+    return 1;
+};
+";
+const MIDDLE: &str = "scope middle;
+
+pub const shared := fn() -> u64 {
+    return 1;
+};
+
+const middle_hidden := fn() -> u64 {
+    return 1;
+};
+";
+const OTHER: &str = "scope shapes;
+
+pub const shared := fn() -> u64 {
+    return 2;
+};
+";
+const FILES: &[(&str, &str)] = &[
+    ("alpha.nl", ALPHA),
+    ("middle.nl", MIDDLE),
+    ("omega.nl", "scope omega;\n\npub const omega_make := fn() -> u64 {\n    return 1;\n};\n"),
+    ("inner/shapes.nl", OTHER),
+];
+
+/// A project whose `panels/` has an `index.nl`, so the directory's path names that file's scope.
+const DIRECTORY_FILES: &[(&str, &str)] = &[
+    ("alpha.nl", ALPHA),
+    ("omega.nl", "scope omega;\n"),
+    ("panels/index.nl", "scope panels;\n\npub const panel_make := fn() -> u64 {\n    return 1;\n};\n"),
+    ("panels/buttons.nl", "scope buttons;\n"),
+];
+
+/// The document with `marked` in place of `return second;` and the items at its `|`, in the order an editor shows
+/// them.
+fn completed(marked: &str) -> (String, Vec<Value>) {
+    completed_among(FILES, marked)
+}
+
+/// `completed` in a project of `files`.
+fn completed_among(files: &[(&str, &str)], marked: &str) -> (String, Vec<Value>) {
+    let marked = MAIN.replace("return second;", marked);
+    let at = marked.find('|').expect("the cursor is marked");
+    let text = marked.replace('|', "");
+    let platform = script_platform(&[files, &[("main.nl", MAIN)]].concat());
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, MAIN);
+    script.edit(MAIN_URI, 2, MAIN, &text);
+    let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(&text, at) });
+    let asked = script.request("textDocument/completion", place);
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    let mut items = transcript.result(asked)["items"].as_array().expect("a completion list").clone();
+    items.sort_by_key(|item| item["sortText"].as_str().unwrap_or_default().to_owned());
+    (text, items)
+}
+
+/// The labels offered in an import whose path is written as far as `path`, in a project of `files`.
+fn paths_offered(files: &[(&str, &str)], path: &str) -> Vec<String> {
+    let line = format!("const new := scope \"{path}");
+    let text = MAIN.replace("const alpha := scope \"alpha\";", &format!("{line}\";"));
+    let platform = script_platform(&[files, &[("main.nl", MAIN)]].concat());
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &text);
+    let at = text.find(&line).expect("it stands") + line.len();
+    let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(&text, at) });
+    let asked = script.request("textDocument/completion", place);
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    let items = transcript.result(asked)["items"].as_array().expect("a completion list").clone();
+    labels(&items).into_iter().map(str::to_owned).collect()
+}
+
+fn labels(items: &[Value]) -> Vec<&str> {
+    items.iter().filter_map(|item| item["label"].as_str()).collect()
+}
+
+fn item<'items>(items: &'items [Value], label: &str) -> &'items Value {
+    let found = items.iter().find(|item| item["label"] == label);
+    found.unwrap_or_else(|| panic!("`{label}` is offered: {:?}", labels(items)))
+}
+
+/// Whether `item` is the name `label` of the scope at `path`, named beside the label.
+fn is_from(item: &Value, label: &str, path: &str) -> bool {
+    item["label"] == label && item["labelDetails"]["description"] == path
+}
+
+/// The document once `item` is accepted.
+fn accepted(text: &str, item: &Value) -> String {
+    let mut edits = item["additionalTextEdits"].as_array().cloned().unwrap_or_default();
+    edits.push(item["textEdit"].clone());
+    edits_apply(text, &json!(edits))
+}
+
+#[test]
+fn r438_an_accepted_name_adds_its_import_in_its_place() {
+    let (text, items) = completed("return sha|");
+    let middle = items.iter().find(|item| is_from(item, "shared", "middle"));
+    let expected = text
+        .replace("return sha", "return middle.shared")
+        .replace("const omega :=", "const middle := scope \"middle\";\nconst omega :=");
+    assert_eq!(accepted(&text, middle.expect("`middle` has the name")), expected);
+}
+
+#[test]
+fn r438_every_scope_with_the_name_is_offered_and_no_private_name() {
+    let (_, items) = completed("return sha|");
+    let shared: Vec<&Value> = items.iter().filter(|item| item["label"] == "shared").collect();
+    assert_eq!(shared.len(), 2, "`middle` and `inner/shapes` have the name");
+    let (_, items) = completed("return mid|");
+    assert!(!labels(&items).contains(&"middle_hidden"), "a private name is never offered: {:?}", labels(&items));
+}
+
+#[test]
+fn r438_an_imported_scopes_names_are_written_through_its_import() {
+    let (text, items) = completed("return alph|");
+    let made = item(&items, "alpha_make");
+    assert_eq!(labels(&items).iter().filter(|label| **label == "alpha_make").count(), 1, "one way to write it");
+    assert!(made.get("additionalTextEdits").is_none(), "the file has the import");
+    assert_eq!(accepted(&text, made), text.replace("return alph", "return alpha.alpha_make"));
+    assert!(!labels(&items).contains(&"alpha_hidden"));
+}
+
+#[test]
+fn r438_stds_scopes_are_offered_with_their_import() {
+    let (text, items) = completed("return println|");
+    let printed = items.iter().find(|item| is_from(item, "println", "std/io"));
+    let expected = text
+        .replace("return println", "return io.println")
+        .replace("scope \"omega\";", "scope \"omega\";\nconst io := scope \"std/io\";");
+    assert_eq!(accepted(&text, printed.expect("`std/io` has the name")), expected);
+}
+
+/// The whole `std` is more than one request reads, so the first answers lack names and the index grows with each.
+#[test]
+fn a_client_that_asks_again_is_offered_all_of_std() {
+    const REQUESTS: usize = 40;
+    let text = MAIN.replace("return second;", "return println;");
+    let at = text.find("println").expect("it stands") + "println".len();
+    let platform = script_platform(&[FILES, &[("main.nl", MAIN)]].concat());
+    std_write(platform.files.as_ref(), Path::new(SESSION_STD_PATH));
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &text);
+    let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(&text, at) });
+    let asked: Vec<i32> = (0..REQUESTS).map(|_| script.request("textDocument/completion", place.clone())).collect();
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    let offers = |asked: i32| {
+        let items = transcript.result(asked)["items"].as_array().expect("a completion list");
+        items.iter().any(|item| is_from(item, "println", "std/io"))
+    };
+    assert!(offers(asked[REQUESTS - 1]), "`std/io` has the name");
+    assert!(asked.iter().all(|&asked| transcript.result(asked)["isIncomplete"] == true), "each says so");
+}
+
+#[test]
+fn r438_the_preludes_names_need_no_import() {
+    let (text, items) = completed("let shown: Stri|");
+    let strings: Vec<&Value> = items.iter().filter(|item| item["label"] == "String").collect();
+    assert_eq!(strings.len(), 1, "every file sees the prelude's name as it is: {:?}", labels(&items));
+    assert_eq!(accepted(&text, strings[0]), text.replace("Stri", "String"));
+}
+
+#[test]
+fn r438_the_first_import_stands_under_the_scope_line() {
+    let text = "scope main;\n\nconst read := fn() -> u64 {\n    return sha\n};\n";
+    let platform = script_platform(&[FILES, &[("main.nl", text)]].concat());
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, text);
+    let at = text.find("sha").expect("it stands") + "sha".len();
+    let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(text, at) });
+    let asked = script.request("textDocument/completion", place);
+    let transcript = script.run(&platform, Seed(0));
+    let list = transcript.result(asked);
+    assert_eq!(list["isIncomplete"], true, "a client asks again as the name grows");
+    let items = list["items"].as_array().expect("a completion list");
+    let middle = items.iter().find(|item| is_from(item, "shared", "middle")).expect("`middle` has the name");
+    let expected = text
+        .replace("scope main;", "scope main;\n\nconst middle := scope \"middle\";")
+        .replace("return sha", "return middle.shared");
+    assert_eq!(accepted(text, middle), expected);
+}
+
+/// `asm`, P8's, is the last part of a body to land. The checker says nothing of a name behind it, so nothing is
+/// offered to import for it, neither a guess nor an error.
+#[test]
+fn r438_a_name_behind_a_later_phase_is_not_called_unknown() {
+    let waiting = "asm(.x86_64)[out low: u32 = eax] { \"rdtsc\" }\n    return shared();";
+    let text = MAIN.replace("return second;", waiting);
+    let platform = script_platform(&[FILES, &[("main.nl", &text)]].concat());
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &text);
+    let asked = script.actions(MAIN_URI);
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    assert_eq!(transcript.result(asked), &json!([]));
+}
+
+#[test]
+fn r438_a_taken_name_takes_its_directorys_before_it() {
+    let text = MAIN.replace("LIMIT", "shapes").replace("return second;", "return sha");
+    let platform = script_platform(&[FILES, &[("main.nl", &text)]].concat());
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &text);
+    let at = text.find("return sha").expect("it stands") + "return sha".len();
+    let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(&text, at) });
+    let asked = script.request("textDocument/completion", place);
+    let transcript = script.run(&platform, Seed(0));
+    let items = transcript.result(asked)["items"].as_array().expect("a completion list");
+    let inner = items.iter().find(|item| is_from(item, "shared", "inner/shapes"));
+    let written = accepted(&text, inner.expect("`inner/shapes` has the name"));
+    assert!(written.contains("const inner_shapes := scope \"inner/shapes\";"), "{written}");
+    assert!(written.contains("return inner_shapes.shared"), "{written}");
+}
+
+#[test]
+fn r438_an_unknown_name_offers_each_scope_that_has_it() {
+    let text = MAIN.replace("return second;", "return shared() + alpha.alpha_make() + omega.omega_make();");
+    let platform = script_platform(&[FILES, &[("main.nl", &text)]].concat());
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &text);
+    let asked = script.actions(MAIN_URI);
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    let actions = transcript.result(asked).as_array().expect("actions are an array").clone();
+    let fixed: Vec<String> =
+        actions.iter().map(|action| edits_apply(&text, &action["edit"]["changes"][MAIN_URI])).collect();
+    let through = |name: &str, path: &str, before: &str| {
+        let import = format!("const {name} := scope \"{path}\";\nconst {before} :=");
+        text.replace("return shared()", &format!("return {name}.shared()"))
+            .replace(&format!("const {before} :="), &import)
+    };
+    assert_eq!(fixed, [through("shapes", "inner/shapes", "omega"), through("middle", "middle", "omega")]);
+}
+
+#[test]
+fn a_name_of_a_directorys_index_is_imported_by_the_directorys_path() {
+    let (text, items) = completed_among(DIRECTORY_FILES, "return panel_m|");
+    let made = item(&items, "panel_make");
+    assert!(is_from(made, "panel_make", "panels"), "the scope is the directory's: {made}");
+    let expected = text
+        .replace("return panel_m", "return panels.panel_make")
+        .replace("scope \"omega\";", "scope \"omega\";\nconst panels := scope \"panels\";");
+    assert_eq!(accepted(&text, made), expected);
+}
+
+#[test]
+fn a_code_action_imports_a_directorys_index_by_the_directorys_path() {
+    let text = MAIN.replace("return second;", "return panel_make();");
+    let platform = script_platform(&[DIRECTORY_FILES, &[("main.nl", &text)]].concat());
+    let mut script = Script::new();
+    script.open(MAIN_URI, 1, &text);
+    let asked = script.actions(MAIN_URI);
+    let transcript = script.run(&platform, Seed(0));
+    transcript.crash_free();
+    let actions = transcript.result(asked).as_array().expect("actions are an array").clone();
+    let fixed: Vec<String> =
+        actions.iter().map(|action| edits_apply(&text, &action["edit"]["changes"][MAIN_URI])).collect();
+    let expected = text
+        .replace("return panel_make()", "return panels.panel_make()")
+        .replace("scope \"omega\";", "scope \"omega\";\nconst panels := scope \"panels\";");
+    assert_eq!(fixed, [expected]);
+}
+
+#[test]
+fn an_imports_path_offers_a_directory_with_an_index_and_never_the_index() {
+    let offered = |path: &str| paths_offered(DIRECTORY_FILES, path);
+    assert_eq!(offered("pan"), ["panels", "panels/"]);
+    assert_eq!(offered("panels/"), ["buttons"]);
+}
+
+#[test]
+fn r439_the_names_in_scope_come_with_the_wanted_type_first() {
+    let (_, items) = completed("let third := second;\n    return |");
+    let labels = labels(&items);
+    let place = |label: &str| {
+        labels.iter().position(|found| *found == label).unwrap_or_else(|| panic!("`{label}` is offered: {labels:?}"))
+    };
+    for wanted in ["second", "third", "LIMIT", "wide"] {
+        for other in ["first", "narrow", "alpha", "switch"] {
+            assert!(place(wanted) < place(other), "`{wanted}` gives a `u64` and `{other}` does not: {labels:?}");
+        }
+    }
+}
+
+#[test]
+fn r439_the_preludes_forms_are_offered() {
+    let (_, items) = completed("|");
+    for form in ["if", "for", "while"] {
+        assert!(labels(&items).contains(&form), "`{form}` is offered: {:?}", labels(&items));
+    }
+}
+
+#[test]
+fn r439_a_later_name_is_not_in_scope() {
+    let (_, items) = completed("let early := second;\n    let middle := |;\n    let late := second;\n    return late;");
+    let labels = labels(&items);
+    assert!(labels.contains(&"early"), "{labels:?}");
+    assert!(!labels.contains(&"late") && !labels.contains(&"middle"), "{labels:?}");
+}
+
+#[test]
+fn r439_a_scopes_public_names_stand_after_its_dot() {
+    let (text, items) = completed("return alpha.|");
+    assert_eq!(labels(&items), ["alpha_make"]);
+    assert_eq!(accepted(&text, &items[0]), text.replace("return alpha.", "return alpha.alpha_make"));
+}
+
+#[test]
+fn r439_an_imports_path_offers_directories_and_files() {
+    let offered = |path: &str| paths_offered(FILES, path);
+    assert_eq!(offered(""), ["alpha", "inner/", "middle", "omega", "std/"]);
+    assert_eq!(offered("inner/"), ["shapes"]);
+    assert_eq!(offered("std/i"), ["io"]);
+}
+
+#[test]
+fn r439_variants_arguments_and_fields_stand_where_they_go() {
+    let source = "scope main;
+
+const Shape := union { round: u64; flat; };
+
+const Size := struct {
+    width: u64;
+    height: u64;
+};
+
+const draw := fn(shape: Shape, size: Size, times: u64 = 1) -> u64 {
+    return 1;
+};
+
+const main := fn() -> u64 {
+    return draw(WRITTEN);
+};
+";
+    let offered = |written: &str| {
+        let text = source.replace("WRITTEN", written);
+        let platform = script_platform(&[("main.nl", &text)]);
+        let mut script = Script::new();
+        script.open(MAIN_URI, 1, &text);
+        let at = text.find(&format!("draw({written}")).expect("it stands") + "draw(".len() + written.len();
+        let place = json!({ "textDocument": { "uri": MAIN_URI }, "position": position(&text, at) });
+        let asked = script.request("textDocument/completion", place);
+        let transcript = script.run(&platform, Seed(0));
+        let items = transcript.result(asked)["items"].as_array().expect("a completion list").clone();
+        labels(&items).into_iter().map(str::to_owned).collect::<Vec<String>>()
+    };
+    assert_eq!(offered("."), ["round", "flat"]);
+    assert_eq!(offered(".flat, .{ width = 1, "), ["height"]);
+    assert!(offered(".flat, .{ width = 1, height = 2 }, ").contains(&"times = ".to_owned()));
+}

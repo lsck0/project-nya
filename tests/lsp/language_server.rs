@@ -1521,6 +1521,9 @@ fn p99(samples: &mut [u64]) -> u64 {
 
 const RECORD_LINE_OFFSET: usize = 2;
 const RECORD_COLUMN: usize = "    let doubled := record.".len();
+const FOLDED_LINES_AFTER: usize = 2;
+/// Behind the `(` of the shortest call, `step_0(`; a longer name's parenthesis stands further right.
+const FOLDED_CALL_COLUMN: usize = "    let folded := shifted + step_100(".len();
 const DOUBLED_COLUMN: usize = "    let ".len();
 
 fn header_lines(unit: usize) -> usize {
@@ -1531,20 +1534,28 @@ fn header_lines(unit: usize) -> usize {
 #[derive(Default)]
 struct Latencies {
     completion: Vec<u64>,
+    /// Of a completion that offers names of scopes not imported, R-438.
+    completion_outside: Vec<u64>,
+    signature_help: Vec<u64>,
+    hints: Vec<u64>,
     hover: Vec<u64>,
     body_edit: Vec<u64>,
     summary_edit: Vec<u64>,
 }
 
 const SESSION_SEED: Seed = Seed(0x0072_3331_3200);
-const SESSION_STEPS: usize = 400;
-const COMPLETION_HOVER_P99_MS: u64 = 50;
+const SESSION_STEPS: usize = 700;
+const SESSION_STEP_KINDS: usize = 7;
+/// The lines a client shows, whose hints it asks for.
+const SHOWN_LINES: usize = 60;
+const ANSWER_P99_MS: u64 = 50;
 const BODY_EDIT_P99_MS: u64 = 50;
 const SUMMARY_EDIT_P99_MS: u64 = 200;
 
-/// Completion and hover answer at a p99 under 50 ms, and the open file's diagnostics arrive at a p99 under 50 ms
-/// after a body edit and under 200 ms after a summary change, on the 1M-line corpus in a seeded session; every answer
-/// is the right one whatever the machine, and the times are held on the reference machine, R-312.
+/// Completion, hover, signature help and the hints of the lines shown answer at a p99 under 50 ms, and the open file's
+/// diagnostics arrive at a p99 under 50 ms after a body edit and under 200 ms after a summary change, on the 1M-line
+/// corpus in a seeded session; every answer is the right one whatever the machine, and the times are held on the
+/// reference machine, R-312.
 #[test]
 fn r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus() {
     let platform = platform_with(&inputs::corpus_files(false), Arc::new(RealClock::new()));
@@ -1561,7 +1572,7 @@ fn r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus() {
         for step in 0..SESSION_STEPS {
             let function = random.below(inputs::CORPUS_FUNCTIONS as u64) as usize;
             let record_line = header + function * inputs::FUNCTION_LINES + RECORD_LINE_OFFSET;
-            match step % 4 {
+            match step % SESSION_STEP_KINDS {
                 0 => {
                     let (fields, elapsed) = client.completion_fields(&path, record_line, RECORD_COLUMN);
                     assert_eq!(fields, ["left", "right"], "completion after `record.` in step_{function}");
@@ -1574,6 +1585,36 @@ fn r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus() {
                     latencies.hover.push(elapsed);
                 }
                 2 => {
+                    // `record`, half written: every scope's public names are asked for that start as it does.
+                    let place = Client::position(&path, record_line, RECORD_COLUMN - "cord.".len());
+                    let (found, elapsed) = client.request("textDocument/completion", place);
+                    let labels = completion_labels_in_order(&found);
+                    assert!(
+                        labels.contains(&"record".to_owned()),
+                        "the local is offered in step_{function}: {labels:?}"
+                    );
+                    latencies.completion_outside.push(elapsed);
+                }
+                3 => {
+                    let place = Client::position(&path, record_line + FOLDED_LINES_AFTER, FOLDED_CALL_COLUMN);
+                    let (help, elapsed) = client.request("textDocument/signatureHelp", place);
+                    let label = help["signatures"][0]["label"].as_str().unwrap_or_default();
+                    // The call of `step_0` stands at another column.
+                    assert!(function == 0 || label.contains("value: u64"), "help in step_{function} gives {help}");
+                    latencies.signature_help.push(elapsed);
+                }
+                4 => {
+                    let first = record_line.saturating_sub(SHOWN_LINES / 2);
+                    let range = json!({
+                        "start": { "line": first, "character": 0 },
+                        "end": { "line": first + SHOWN_LINES, "character": 0 },
+                    });
+                    let asked = json!({ "textDocument": { "uri": uri(&path) }, "range": range });
+                    let (hints, elapsed) = client.request("textDocument/inlayHint", asked);
+                    assert!(hints.as_array().is_some_and(|hints| !hints.is_empty()), "the `let`s have hints: {hints}");
+                    latencies.hints.push(elapsed);
+                }
+                5 => {
                     extras[function] = random.below(1000) + 1;
                     version += 1;
                     client.change(&path, version, &inputs::unit_text(inputs::OPEN_UNIT, &extras, &added));
@@ -1594,18 +1635,20 @@ fn r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus() {
         }
         latencies
     });
-    let Latencies { mut completion, mut hover, mut body_edit, mut summary_edit } = latencies;
-    assert_eq!(
-        [completion.len(), hover.len(), body_edit.len(), summary_edit.len()],
-        [SESSION_STEPS / 4; 4],
-        "every step was answered"
-    );
+    let Latencies { completion, completion_outside, hover, signature_help, hints, mut body_edit, mut summary_edit } =
+        latencies;
+    let mut answers = [completion, completion_outside, hover, signature_help, hints];
+    let steps = answers.iter().chain([&body_edit, &summary_edit]).map(Vec::len);
+    assert_eq!(steps.collect::<Vec<usize>>(), [SESSION_STEPS / SESSION_STEP_KINDS; SESSION_STEP_KINDS]);
     if !wall_time_clause_runs("r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus", &Platform::real()) {
         return;
     }
     let milliseconds = |samples: &mut Vec<u64>| p99(samples) / NANOSECONDS_PER_MILLISECOND;
-    let completion_hover = [milliseconds(&mut completion), milliseconds(&mut hover)];
-    assert!(completion_hover.iter().all(|p99| *p99 < COMPLETION_HOVER_P99_MS), "p99 {completion_hover:?} ms");
+    let answered = answers.each_mut().map(milliseconds);
+    assert!(
+        answered.iter().all(|p99| *p99 < ANSWER_P99_MS),
+        "p99 {answered:?} ms of fields, names, hover, signature help and hints"
+    );
     let body = milliseconds(&mut body_edit);
     assert!(body < BODY_EDIT_P99_MS, "diagnostics after a body edit at p99 {body} ms");
     let summary = milliseconds(&mut summary_edit);

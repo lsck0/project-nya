@@ -1,8 +1,10 @@
 //! Source to the checked program and compile time execution.
 
 pub mod check;
+pub mod completion;
 pub mod database;
 pub mod diagnostic;
+pub mod editor;
 pub mod exact;
 pub mod expand;
 pub mod format;

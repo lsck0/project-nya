@@ -3234,7 +3234,14 @@ fn lsp_schedule(platform: &Platform, seed: Seed) -> (Transcript, String, bool) {
             }
         }
     }
+    let at = main.floor_char_boundary(random.below(main.len() as u64) as usize);
+    let places = script.place(MAIN_URI, &main, at);
     let transcript = script.run(platform, seed);
+    for id in places {
+        if let Err(error) = transcript.response(id) {
+            panic!("byte {at} of {main:?} has no answer under {seed:?}: {error}");
+        }
+    }
     // The server reads an open document's text before the disk's, so the check after it reads the texts saved.
     if platform.files.write(Path::new(MAIN_PATH), main.as_bytes()).is_err()
         || helper.is_some_and(|text| platform.files.write(Path::new(LSP_HELPER_PATH), text.as_bytes()).is_err())
@@ -3291,6 +3298,7 @@ fn language_server_schedules() {
         script.open(MAIN_URI, 1, LSP_MAIN_TEXTS[0]);
         script.edit(MAIN_URI, 2, LSP_MAIN_TEXTS[0], LSP_MAIN_TEXTS[2]);
         script.notify("textDocument/didSave", json!({ "textDocument": { "uri": MAIN_URI } }));
+        script.place(MAIN_URI, LSP_MAIN_TEXTS[2], LSP_MAIN_TEXTS[2].len() / 2);
         script.run(&faulted, seed).crash_free();
         Ok(())
     });

@@ -189,7 +189,7 @@ enum TypePart {
 
 /// The type as it is written, a declared type as `declared` writes it, and `...` for what stands under `depth_max`
 /// others: a body infers a pointer to a pointer deeper than a program writes one, so nothing here recurses.
-fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dyn Fn(Declaration) -> String) -> String {
+pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dyn Fn(Declaration) -> String) -> String {
     let mut text = String::new();
     let mut parts = vec![TypePart::Type(written, 0)];
     while let Some(part) = parts.pop() {

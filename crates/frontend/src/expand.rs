@@ -1572,15 +1572,20 @@ pub(crate) fn expansion_build(db: Db<'_>, declaration: Declaration) -> Option<Ex
         return None;
     }
     let syntax = queries::declaration_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None)?;
-    if queries::prelude_templates(db).entries.is_empty() {
-        // `std/core` did not load, which is its one diagnostic, R-380.
-        return Some(Expansion { incomplete: true, ..Expansion::default() });
-    }
-    let mut finder = UseFinder::new(db, file, &syntax, Reading::Written);
-    finder.uses_find();
-    let expansion = finder.finish();
+    let expansion = copy_expansion_build(db, file, &syntax);
     harness::log!(Level::Debug, "expand.declaration", expansion.uses.len() as u64, expansion.operands.len() as u64);
     Some(expansion)
+}
+
+/// The uses in a copy without a syntax error of a declaration of `file`, one the database need not hold.
+pub(crate) fn copy_expansion_build(db: Db<'_>, file: SourceFile, syntax: &DeclarationSyntax) -> Expansion {
+    if queries::prelude_templates(db).entries.is_empty() {
+        // `std/core` did not load, which is its one diagnostic, R-380.
+        return Expansion { incomplete: true, ..Expansion::default() };
+    }
+    let mut finder = UseFinder::new(db, file, syntax, Reading::Written);
+    finder.uses_find();
+    finder.finish()
 }
 
 impl<'syntax, 'db> UseFinder<'syntax, 'db> {
@@ -2702,23 +2707,34 @@ struct Writer<'syntax> {
 /// that each splice an operand twice double it at every step, and a chain of templates takes one pass for each.
 const TOKENS_MAX: u32 = 1 << 20;
 
-/// The declaration in core forms, `None` where it has no `Expansion`. The one function the checker calls.
+/// The declaration in core forms, `None` where it has no `Expansion`.
 pub fn expanded_build(db: Db<'_>, declaration: Declaration) -> Option<Expanded> {
-    let _span = harness::probe!("expand.write");
     let expansion = queries::expansion(db, declaration)?;
     let syntax = queries::declaration_syntax(db, declaration)?;
+    Some(copy_expanded_build(db, declaration.file(db), &syntax, &expansion))
+}
+
+/// A copy of a declaration of `file` in core forms, by the uses `expansion` found in it. The one function the checker
+/// calls.
+pub(crate) fn copy_expanded_build(
+    db: Db<'_>,
+    file: SourceFile,
+    syntax: &DeclarationSyntax,
+    expansion: &Expansion,
+) -> Expanded {
+    let _span = harness::probe!("expand.write");
     let copies = |expansion: &Expansion| -> Vec<Arc<TemplateCopy>> {
         expansion.uses.iter().map(|found| queries::template_copy(db, found.copy)).collect()
     };
     let holds_uses = |copies: &[Arc<TemplateCopy>]| copies.iter().any(|copy| copy.template.holds_uses);
-    let mut used = copies(&expansion);
+    let mut used = copies(expansion);
     let tokens_max = TOKENS_MAX.max(syntax.tree.tokens.count().saturating_mul(16));
-    let mut core = expanded_write(&syntax, None, &expansion, &used, [tokens_max, tokens_max]);
+    let mut core = expanded_write(syntax, None, expansion, &used, [tokens_max, tokens_max]);
     let mut tokens_left = tokens_max;
     let mut before = 0;
     // The forms the last pass's templates wrote, a step nearer to the core each time.
     while holds_uses(&used) && !core.too_large() {
-        let mut finder = UseFinder::new(db, declaration.file(db), &core.syntax, Reading::Again(&core, before));
+        let mut finder = UseFinder::new(db, file, &core.syntax, Reading::Again(&core, before));
         finder.uses_find();
         let expansion = finder.finish();
         before = core.expansions.len() as u32;
@@ -2731,12 +2747,12 @@ pub fn expanded_build(db: Db<'_>, declaration: Declaration) -> Option<Expanded> 
         core = expanded_write(&core.syntax, Some((&core, expansions, variables)), &expansion, &used, bound);
     }
     if core.is_cut {
-        return Some(core);
+        return core;
     }
     let mut scratch = SCRATCH.take();
     core.jumps_resolve(&mut scratch.runs);
     SCRATCH.set(scratch);
-    Some(core)
+    core
 }
 
 fn expanded_write(

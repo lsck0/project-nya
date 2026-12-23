@@ -1039,7 +1039,7 @@ fn is_scope_mark(name: &[u8]) -> bool {
 }
 
 /// Whether a file stem can be a scope's name: an identifier and no keyword.
-fn stem_is_identifier(stem: &str) -> bool {
+pub(crate) fn stem_is_identifier(stem: &str) -> bool {
     stem.bytes().next().is_some_and(is_identifier_start)
         && stem.bytes().all(is_identifier_continue)
         && TokenKind::keyword(stem.as_bytes()).is_none()

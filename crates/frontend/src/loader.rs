@@ -8,6 +8,7 @@
 //! there, to a directory, whose `index.nl` or whose files and directories the load then adds; git paths arrive at P5.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -228,6 +229,30 @@ pub fn import_files(files: &dyn FileSystem, path: ImportPath) -> Vec<PathBuf> {
         return vec![binding];
     }
     directory_list(files, &path.directory).map(|listed| listed.files).unwrap_or_default()
+}
+
+/// The path an import names the file at `path` by, `import_resolve`'s inverse; `None` for a file no import reaches: one
+/// outside the project and `std/`, or below a directory whose name is no segment. An `index.nl` goes by its directory's
+/// path, which names nothing else, since a file beside the directory under its name is R-021's error; the project
+/// root's own directory has no path, so its `index.nl` goes by its own.
+pub fn import_text(layout: &Layout, path: &Path) -> Option<String> {
+    if path.extension()? != SOURCE_EXTENSION {
+        return None;
+    }
+    let is_directory_scope = path.file_name()? == INDEX_FILE && path.parent()? != layout.project;
+    let path = if is_directory_scope { path.parent()?.to_path_buf() } else { path.with_extension("") };
+    let (prefix, relative) = match path.strip_prefix(&layout.std) {
+        Ok(relative) => (Some(STD_DIRECTORY), relative),
+        Err(_) => (None, path.strip_prefix(&layout.project).ok()?),
+    };
+    let mut segments: Vec<&str> = prefix.into_iter().collect();
+    for segment in relative {
+        segments.push(segment.to_str().filter(|segment| !segment.contains('.'))?);
+    }
+    if prefix.is_none() && segments.first() == Some(&VENDOR_DIRECTORY) {
+        return None;
+    }
+    Some(segments.join("/"))
 }
 
 /// The one diagnostic of an import that names no file, at its path literal, R-143.
@@ -501,6 +526,107 @@ impl Loaded {
 /// The first import that named a pending file: its importing file, the import, its text and the directory it names when
 /// the file does not exist.
 type Importer = (SourceFile, Import, String, PathBuf);
+
+/// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
+const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
+/// The file kinds of LANGUAGE_SPEC, The nya command, that a later phase brings, R-086, R-410 and R-408.
+const EXTENSIONS_LATER: &[(&str, &str)] = &[("ni", "P5"), ("nc", "P8"), ("ns", "P8")];
+
+/// The files of a walk, in path order, each once, by its canonical path, with the path that reached it first, which
+/// messages show and whose stem and extension count.
+pub type Sources = BTreeMap<PathBuf, PathBuf>;
+
+/// What a file is by its path's extension.
+pub enum FileKind {
+    Source,
+    /// Of nya's, but not before its phase.
+    Later(&'static str),
+    Other,
+}
+
+pub fn file_kind(path: &Path) -> FileKind {
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or_default();
+    match EXTENSIONS_LATER.iter().find(|(known, _)| *known == extension) {
+        Some((_, phase)) => FileKind::Later(phase),
+        None if extension == SOURCE_EXTENSION => FileKind::Source,
+        None => FileKind::Other,
+    }
+}
+
+/// Adds the source file at the canonical `path`, or each one under it in path order, and to `later` each file of a kind
+/// a later phase brings; `false` for a file of no kind of nya's. A walk enters no `out/`, no `vendor/`, no hidden entry
+/// and no symbolic link, though a path given names any of them.
+pub fn sources_walk(
+    files: &dyn FileSystem,
+    path: &Path,
+    shown: &Path,
+    sources: &mut Sources,
+    later: &mut Vec<(PathBuf, &'static str)>,
+) -> Result<bool, (PathBuf, io::Error)> {
+    let entries = match files.read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
+            match file_kind(shown) {
+                FileKind::Source => {
+                    sources.entry(path.to_path_buf()).or_insert_with(|| shown.to_path_buf());
+                }
+                FileKind::Later(phase) => later.push((shown.to_path_buf(), phase)),
+                FileKind::Other => return Ok(false),
+            }
+            return Ok(true);
+        }
+        Err(error) => return Err((shown.to_path_buf(), error)),
+    };
+    for entry in entries {
+        let Some(name) = entry.file_name() else { continue };
+        if !walk_enters(name) || files.is_symlink(&entry) {
+            continue;
+        }
+        match sources_walk(files, &entry, &shown.join(name), sources, later) {
+            // An entry removed since its directory was listed is no file of the walk.
+            Err((_, error)) if error.kind() == io::ErrorKind::NotFound => {}
+            result => {
+                result?;
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Whether a walk enters an entry of this name.
+fn walk_enters(name: &OsStr) -> bool {
+    let text = name.to_string_lossy();
+    !text.starts_with('.') && !DIRECTORIES_SKIPPED.contains(&text.as_ref())
+}
+
+/// Whether `source_files` of `directory` lists the file at `path` once it is there, symbolic links aside.
+pub fn is_source_file_of(directory: &Path, path: &Path) -> bool {
+    let relative = path.strip_prefix(directory);
+    relative.is_ok_and(|relative| relative.iter().all(walk_enters)) && matches!(file_kind(path), FileKind::Source)
+}
+
+/// Every source file in `directory` and below it, in path order, whatever phase builds them.
+pub fn source_files(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+    let mut sources = Sources::new();
+    sources_walk(files, directory, Path::new(""), &mut sources, &mut Vec::new())?;
+    Ok(sources.into_keys().collect())
+}
+
+/// Every source file of the project in `directory`, in path order: what a query of the whole program and the language
+/// server's references read. A project with a `build.nl` is what its loop builds, R-008, and an interface file's
+/// declarations are its own, R-086, both later phases'. The error names the path that does not list.
+pub fn project_sources(files: &dyn FileSystem, directory: &Path) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+    let mut sources = Sources::new();
+    let mut later = Vec::new();
+    sources_walk(files, directory, Path::new(""), &mut sources, &mut later)?;
+    if let Some((_, phase)) = later.first() {
+        harness::not_supported(phase);
+    }
+    if files.exists(&directory.join("build.nl")) {
+        harness::not_supported("P5");
+    }
+    Ok(sources.into_keys().collect())
+}
 
 /// Loads the program of one root file, `load_roots` with that file alone.
 pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: &Path) -> Loaded {

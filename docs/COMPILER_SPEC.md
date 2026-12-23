@@ -1746,6 +1746,11 @@ for a body edit at 110k lines. A generated test replays a seeded edit sequence i
 diagnostics and the checked type of every declaration with what `nya check` computes from the same files, from P2. User
 operators are highlighted by semantic tokens, never by the tree-sitter grammar, R-007.
 
+Hints, R-437, are read from `declaration_names` of the declarations the asked range meets. Completion and signature help
+check a copy of the function around the cursor with the name being written replaced, which writes no revision. The index
+of public names, R-438, holds one entry per file of the project and `std`, made from the file's summary alone by a job at
+priority one and again for a file that changed.
+
 The formatter and the server read the tree as written, never an expansion, R-004, R-272; a hover shows the expansion
 of the form under the cursor, and `nya query expand -at <file:line:column>` prints it. Completion inside a macro
 operand, `timed("x", { player. })`, expands the call once speculatively with a placeholder identifier at the cursor and
@@ -2190,7 +2195,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | debug info: the origin policy, inlined frames | `crates/backend/src/debug_info.rs` | 2.5k | unmeasured |
 | debug adapter, record and replay | `crates/backend/src/debug_adapter.rs` | 4k | unmeasured; reset at P10 |
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
-| language server | `crates/lsp/src/**` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
+| language server | `crates/lsp/src/**`, frontend `completion.rs`, `editor.rs` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
 | generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
 | total, Rust and C++ | | 147.72k | |

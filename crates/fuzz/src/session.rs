@@ -29,8 +29,12 @@ pub struct Script {
 impl Script {
     /// A client without a capability, so it counts in UTF-16.
     pub fn new() -> Self {
+        Self::with_capabilities(json!({}))
+    }
+
+    pub fn with_capabilities(capabilities: Value) -> Self {
         let mut script = Self { messages: Vec::new(), request_next: INITIALIZE_ID };
-        script.request("initialize", json!({ "processId": null, "rootUri": null, "capabilities": {} }));
+        script.request("initialize", json!({ "processId": null, "rootUri": null, "capabilities": capabilities }));
         script.notify("initialized", json!({}));
         script
     }
@@ -78,6 +82,29 @@ impl Script {
         let context = json!({ "diagnostics": [] });
         let params = json!({ "textDocument": { "uri": uri }, "range": range, "context": context });
         self.request("textDocument/codeAction", params)
+    }
+
+    /// The inlay hints of the whole document.
+    pub fn hints(&mut self, uri: &str) -> i32 {
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": u32::MAX, "character": 0 } });
+        self.request("textDocument/inlayHint", json!({ "textDocument": { "uri": uri }, "range": range }))
+    }
+
+    /// Signature help at the byte `at` of `text`, the document's last.
+    pub fn signature_help(&mut self, uri: &str, text: &str, at: usize) -> i32 {
+        let place = json!({ "textDocument": { "uri": uri }, "position": position(text, at) });
+        self.request("textDocument/signatureHelp", place)
+    }
+
+    /// Asks for hover, completion, definition and references at the byte `at` of `text`, the document's last.
+    pub fn place(&mut self, uri: &str, text: &str, at: usize) -> [i32; 4] {
+        ["hover", "completion", "definition", "references"].map(|asked| {
+            let mut params = json!({ "textDocument": { "uri": uri }, "position": position(text, at) });
+            if asked == "references" {
+                params["context"] = json!({ "includeDeclaration": true });
+            }
+            self.request(&format!("textDocument/{asked}"), params)
+        })
     }
 
     /// Runs the session to its `shutdown` and `exit`, the server's jobs in the order `seed` draws.
@@ -133,17 +160,22 @@ impl Transcript {
         last.and_then(|params| params["diagnostics"].as_array()).cloned().unwrap_or_default()
     }
 
-    /// The answer to request `id`; a request without a result panics with its error.
-    pub fn result(&self, id: i32) -> &Value {
+    /// The answer to request `id`, its error's message for one refused.
+    pub fn response(&self, id: i32) -> Result<&Value, &str> {
         let id = id.into();
         let response = self.messages.iter().find_map(|message| match message {
             Message::Response(Response { id: answered, response_result }) if *answered == id => Some(response_result),
             _ => None,
         });
         match response {
-            Some(Ok(result)) => result,
-            other => panic!("request {id} has no result: {other:?}"),
+            Some(response) => response.as_ref().map_err(|error| error.message.as_str()),
+            None => panic!("request {id} has no answer"),
         }
+    }
+
+    /// The answer to request `id`; a request without a result panics with its error.
+    pub fn result(&self, id: i32) -> &Value {
+        self.response(id).unwrap_or_else(|error| panic!("request {id} has no result: {error}"))
     }
 
     /// Panics when a job of the session panicked.

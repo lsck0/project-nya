@@ -170,6 +170,12 @@ impl BodyChecker<'_> {
         let span = self.callee_span(callee);
         if let [(declaration, function)] = signatures.as_slice() {
             self.seen_at(callee).uses(span, Target::Declaration(*declaration));
+            if self.seen.is_recording() {
+                // A call being written may lack arguments still, and is then checked without its parameters' types.
+                for (&argument, &parameter) in arguments.iter().zip(&function.parameters) {
+                    self.wanted_record(argument, Some(parameter));
+                }
+            }
             if function.parameters.len() != arguments.len() {
                 if self.overload_lost(callee, *declaration) {
                     return self.arguments_alone(&arguments, true);

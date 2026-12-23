@@ -2067,6 +2067,7 @@ tests = [
     { test = "tests/editors.rs::r402_format_on_save_is_the_servers_formatting", phase = "P4" },
     { test = "tests/editors.rs::r402_headless_every_example_and_std_file_parses_and_diagnostics_equal_check", phase = "P4" },
     { test = "tests/editors.rs::r402_injections_reach_holes_asm_and_literals_only_where_installed", phase = "P4" },
+    { test = "tests/editors.rs::r402_inlay_hints_are_on_and_switched_off_by_the_one_setting", phase = "P4" },
     { test = "tests/editors.rs::r402_lsp_started_through_vim_lsp_config_with_semantic_tokens", phase = "P4" },
     { test = "tests/editors.rs::r402_neovim_0_13_is_the_tools_pin_and_on_path", phase = "P4" },
     { test = "tests/editors.rs::r402_nya_build_fills_quickfix_from_diagnostic_events", phase = "P4" },
@@ -2095,4 +2096,49 @@ tests = [
 tests = [
     { test = "tests/shaders.rs::r406_a_pipeline_draws_on_a_device_what_its_cpu_run_gives", phase = "P10" },
     { test = "tests/shaders.rs::r406_sdl_creates_every_example_shader_from_its_spirv_and_its_info", phase = "P10" },
+]
+
+[R-437]
+tests = [
+    { test = "tests/lsp/hints.rs::r437_a_hint_leads_to_the_declaration_of_its_type", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_a_let_shows_its_type_after_its_name", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_a_literal_of_a_named_type_has_no_hint", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_a_type_the_file_cannot_name_has_no_edit", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_an_argument_that_says_its_parameter_has_no_hint", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_an_argument_written_with_its_name_has_no_hint", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_an_edit_brings_the_import_its_type_needs", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_arguments_show_the_names_of_their_parameters", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_each_kind_is_switched_off_by_itself", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_no_hint_where_the_text_names_the_type", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_only_the_asked_range_is_answered", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_patterns_and_loops_show_the_types_of_their_names", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_the_edits_write_the_types", phase = "P2" },
+    { test = "tests/lsp/hints.rs::r437_what_waits_for_a_later_phase_has_no_hint", phase = "P2" },
+]
+
+[R-438]
+tests = [
+    { test = "tests/lsp/completion.rs::r438_a_taken_name_takes_its_directorys_before_it", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_a_name_behind_a_later_phase_is_not_called_unknown", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_an_accepted_name_adds_its_import_in_its_place", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_an_imported_scopes_names_are_written_through_its_import", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_an_unknown_name_offers_each_scope_that_has_it", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_every_scope_with_the_name_is_offered_and_no_private_name", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_stds_scopes_are_offered_with_their_import", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_the_first_import_stands_under_the_scope_line", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r438_the_preludes_names_need_no_import", phase = "P2" },
+]
+
+[R-439]
+tests = [
+    { test = "tests/lsp/answers.rs::r439_hover_shows_a_declaration_with_its_text_and_place", phase = "P2" },
+    { test = "tests/lsp/answers.rs::r439_hover_shows_a_types_size_and_a_fields_text", phase = "P2" },
+    { test = "tests/lsp/answers.rs::r439_signature_help_marks_the_parameter_being_written", phase = "P2" },
+    { test = "tests/lsp/answers.rs::r439_what_waits_for_a_later_phase_is_left_out", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r439_a_later_name_is_not_in_scope", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r439_a_scopes_public_names_stand_after_its_dot", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r439_an_imports_path_offers_directories_and_files", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r439_the_names_in_scope_come_with_the_wanted_type_first", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r439_the_preludes_forms_are_offered", phase = "P2" },
+    { test = "tests/lsp/completion.rs::r439_variants_arguments_and_fields_stand_where_they_go", phase = "P2" },
 ]

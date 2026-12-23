@@ -81,6 +81,18 @@ pub const INPUTS: &[Input] = &[
         items: SERVER_EDITS
             * (lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META)),
     },
+    Input {
+        name: "language_server_place",
+        run: language_server_place,
+        prepare: None,
+        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
+    },
+    Input {
+        name: "editor",
+        run: editor,
+        prepare: None,
+        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
+    },
     Input { name: "generate", run: generate, prepare: None, items: GENERATED_PROGRAMS },
     Input { name: "load", run: load, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
     Input { name: "fold", run: fold, prepare: Some(fold_prepare), items: lines_count(&CHAINS) },
@@ -1010,6 +1022,68 @@ pub fn language_server() {
     black_box(transcript);
 }
 
+/// A session asking for hover, completion, definition and references once each at hello's call of `print_line`, cold:
+/// the open, then the project's load for the references.
+pub fn language_server_place() {
+    let platform = hello_platform();
+    let hello = String::from_utf8_lossy(HELLO);
+    let Some(call) = hello.find("println") else { panic!("hello prints") };
+    let mut script = Script::new();
+    script.open(SERVER_URI, 0, &hello);
+    let [hover, _, definition, references] = script.place(SERVER_URI, &hello, call);
+    let transcript = black_box(script).run(&platform, Seed(0));
+    for id in [hover, definition] {
+        assert!(transcript.result(id).is_object(), "the call has an answer");
+    }
+    assert_eq!(transcript.result(references).as_array().map(Vec::len), Some(2), "its declaration and the call");
+    black_box(transcript);
+}
+
+/// What an editor asks of hello while a call is written into it, cold, over the queries alone: the hints of the file, a
+/// hover, the fields of a value, a value's completion with the names of the scopes not imported, and the call's
+/// signatures.
+pub fn editor() {
+    use frontend::completion::{Outside, OutsideScope, call_help, complete};
+    use frontend::editor::{HintKinds, describe, hints};
+
+    const WRITTEN: &str = "
+const Pair := struct {
+    left: u64;
+    right: u64;
+};
+
+const sum := fn(pair: Pair, scale: u64) -> u64 {
+    let total := pair.left;
+    let scaled := sum(pair, total);
+    return sum(pair, scaled);
+};
+";
+    let platform = hello_platform();
+    let source = [HELLO, WRITTEN.as_bytes()].concat();
+    platform.files.write(Path::new(LOAD_ROOT), &source).expect("the simulated file system writes");
+    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let executor = ThreadExecutor::new(1);
+    let loaded = frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)));
+    let database = &loaded.database;
+    let Some(main) = database.file(Path::new(LOAD_ROOT)) else { panic!("hello is loaded") };
+    let text = String::from_utf8_lossy(&source);
+    let behind = |context: &str| match text.find(context) {
+        Some(at) => (at + context.len()) as u32,
+        None => panic!("the file holds {context:?}"),
+    };
+    let scopes_read = || {
+        let core = platform.files.read(&Path::new(LOAD_STD).join("core.nl")).expect("std/core reads");
+        vec![Arc::new(OutsideScope::read(Path::new("/project/copy.nl"), core))]
+    };
+    let outside = Outside { paths_list: &Vec::new, scopes_read: &scopes_read };
+    let kinds = HintKinds { types: true, arguments: true };
+    assert_eq!(hints(database, main, [0, source.len() as u32], kinds).len(), 5, "two types and three arguments");
+    assert!(describe(database, main, behind("return su")).is_some(), "the function has a description");
+    assert_eq!(complete(database, main, behind("total := pair."), outside).items.len(), 2, "its fields");
+    assert!(!black_box(complete(database, main, behind("return s"), outside)).items.is_empty());
+    assert!(call_help(database, main, behind("return sum(pair, ")).is_some(), "the call has a signature");
+}
+
 /// Hello over the checkout's `std/` on the simulated file system, loaded on one thread.
 fn hello_load() -> frontend::loader::Loaded {
     std_load(&Platform::simulated(Seed(0), Faults::NONE), &ThreadExecutor::new(1), &[(LOAD_ROOT, HELLO)])
@@ -1035,7 +1109,9 @@ pub fn query() {
     };
     let call = call as u32;
     assert!(query::type_at(database, main, call).is_some_and(|found| found.overload.is_some()));
-    let Some((target, place)) = query::target_at(database, main, call) else { panic!("the call names a function") };
+    let Some(query::TargetAnswer { target, location: place }) = query::target_at(database, main, call) else {
+        panic!("the call names a function")
+    };
     assert!(query::definition(database, target).is_some());
     let symbol = query::target_symbol(database, target).unwrap_or_default();
     assert_eq!(query::symbol_find(database, &symbol), [target]);

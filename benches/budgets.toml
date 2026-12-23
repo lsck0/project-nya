@@ -121,8 +121,20 @@ log = ["interpret"]
 counters = ["interpret.steps", "interpret.bytes_peak", "interpret.frames_peak", "interpret.memo_hits", "interpret.instructions"]
 dump = "interpret"
 
+[stage.editor]
+sources = ["crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs"]
+bench = "compile_frontend::editor"
+gate = "compile_frontend::editor"
+instructions = 13112489
+fuzz = "language_server"
+tests = { unit = "crates/frontend/src/completion.rs", property = "tests/properties.rs::hint_edits_write_the_types_the_checker_found", simulation = "tests/simulation/main.rs::language_server_schedules" }
+probes = ["editor.describe", "editor.hints", "completion.complete", "completion.call_help", "query.members", "query.placeholder"]
+log = ["completion.items"]
+counters = ["editor.hints", "completion.items"]
+dump = "names"
+
 [stage.language_server]
-sources = ["crates/lsp/src/document.rs", "crates/lsp/src/language_server.rs"]
+sources = ["crates/lsp/src/**"]
 bench = "compile_frontend::language_server"
 gate = "compile_frontend::language_server"
 instructions = 49134577
@@ -240,7 +252,7 @@ lines = 2500
 paths = ["crates/backend/src/hot.rs"]
 [component.language_server]     # Line budgets: language server
 lines = 7000
-paths = ["crates/lsp/src/**"]
+paths = ["crates/lsp/src/**", "crates/frontend/src/completion.rs", "crates/frontend/src/editor.rs"]
 [component.documentation]       # Line budgets: nya doc
 lines = 1500
 paths = ["crates/documentation/src/**"]
@@ -312,6 +324,11 @@ instructions = 1317187797
 [bench.names_layers]
 bench = "compile_frontend::names_layers"
 instructions = 252675129
+# hover, completion, definition and references of one place, the last over the project's files loaded cold
+[bench.language_server_place]
+bench = "compile_frontend::language_server_place"
+instructions = 23415858
+
 [bench.hot_reload]
 bench = "hot_reload::session"
 instructions = 0
@@ -621,6 +638,39 @@ rename_candidate_rate = 0.0
 "tests/fuzz/targets.rs::r271_hygiene_target_finds_a_planted_capture_of_a_caller_name" = "3572aad1ea09be35e8719cfb1ccf38e6"
 
 [gate.P2.tests]
+"tests/lsp/hints.rs::r437_what_waits_for_a_later_phase_has_no_hint" = "07a196fedecf8d5eca6bbb2d9bb176f7"
+"tests/lsp/hints.rs::r437_an_edit_brings_the_import_its_type_needs" = "70574d81729a219b46e925996bfb499d"
+"tests/lsp/hints.rs::r437_an_argument_written_with_its_name_has_no_hint" = "f17f04175a5d5eba0d74b3fc49673225"
+"tests/lsp/hints.rs::r437_an_argument_that_says_its_parameter_has_no_hint" = "ee68b86901a1b628bcc61807f4b332a2"
+"tests/lsp/hints.rs::r437_a_type_the_file_cannot_name_has_no_edit" = "f5acf9d779437b2fd607e7e54c72e042"
+"tests/lsp/hints.rs::r437_a_literal_of_a_named_type_has_no_hint" = "b0ea69875c4b8116d92b07116e24dfd0"
+"tests/lsp/completion.rs::r439_the_preludes_forms_are_offered" = "93838c5ed413ee4e63a582a34c44474f"
+"tests/lsp/completion.rs::r438_the_preludes_names_need_no_import" = "13ffaf8017c8db99a8dfb0689507461d"
+"tests/lsp/completion.rs::r438_the_first_import_stands_under_the_scope_line" = "dc0b4fb9c0a704c4c6b6e6007e8096ff"
+"tests/lsp/completion.rs::r438_stds_scopes_are_offered_with_their_import" = "ab2ca6231e395cfaf8de56732341f261"
+"tests/lsp/completion.rs::r438_a_name_behind_a_later_phase_is_not_called_unknown" = "69e555ff3bfb982b9af411424a439bdf"
+"tests/lsp/answers.rs::r439_what_waits_for_a_later_phase_is_left_out" = "2a2dfea3f1306ea7b7657640794abe24"
+"tests/lsp/hints.rs::r437_the_edits_write_the_types" = "e00b1397615f5b44ec8099187a32b97d"
+"tests/lsp/hints.rs::r437_patterns_and_loops_show_the_types_of_their_names" = "d78e0f98f8b836be51d4f668e1f0f4e3"
+"tests/lsp/hints.rs::r437_only_the_asked_range_is_answered" = "d4277c39d2b1861e9a5f3c4953c0733b"
+"tests/lsp/hints.rs::r437_no_hint_where_the_text_names_the_type" = "46b0b3049a32086e2e10b711e90ba04c"
+"tests/lsp/hints.rs::r437_each_kind_is_switched_off_by_itself" = "5de9b016e766da6fc068c71828053624"
+"tests/lsp/hints.rs::r437_arguments_show_the_names_of_their_parameters" = "4f2c61bc40fb82b654f22fef49d2f716"
+"tests/lsp/hints.rs::r437_a_let_shows_its_type_after_its_name" = "aa4bb170735dd647fe3612c1318b20c9"
+"tests/lsp/hints.rs::r437_a_hint_leads_to_the_declaration_of_its_type" = "f49fc2527bc8f802b8c3b81493b3d888"
+"tests/lsp/completion.rs::r439_variants_arguments_and_fields_stand_where_they_go" = "792e800a53af8ed4cd9ae53a814b44f5"
+"tests/lsp/completion.rs::r439_the_names_in_scope_come_with_the_wanted_type_first" = "c47133bda0bb674b2433c456aac0f92f"
+"tests/lsp/completion.rs::r439_an_imports_path_offers_directories_and_files" = "e52fb45f4fbd221596a937e3110b3cfb"
+"tests/lsp/completion.rs::r439_a_scopes_public_names_stand_after_its_dot" = "00c13190f7ccfba607945b025ce0c8b0"
+"tests/lsp/completion.rs::r439_a_later_name_is_not_in_scope" = "deb6aaa73d506ee64a06ab4eaba86fd3"
+"tests/lsp/completion.rs::r438_every_scope_with_the_name_is_offered_and_no_private_name" = "41c29196de4266c3dd570b4fb291e932"
+"tests/lsp/completion.rs::r438_an_unknown_name_offers_each_scope_that_has_it" = "49cb181b6b0625667debfe83ae9f5c72"
+"tests/lsp/completion.rs::r438_an_imported_scopes_names_are_written_through_its_import" = "569abc7e4a1c36b215f2a4f5e3999878"
+"tests/lsp/completion.rs::r438_an_accepted_name_adds_its_import_in_its_place" = "31e161a188611bc197789f45951abea1"
+"tests/lsp/completion.rs::r438_a_taken_name_takes_its_directorys_before_it" = "2972f231b5db1a3921e2c151f9c3948a"
+"tests/lsp/answers.rs::r439_signature_help_marks_the_parameter_being_written" = "46a18f1460f717be13768d354b599242"
+"tests/lsp/answers.rs::r439_hover_shows_a_types_size_and_a_fields_text" = "e2712c29304dbcefd6e767fad387d003"
+"tests/lsp/answers.rs::r439_hover_shows_a_declaration_with_its_text_and_place" = "55554ebb61c68685eb46dc92a479aa24"
 "tests/frontend/check.rs::r033_distinct_of_a_struct_keeps_every_field" = "ac47d2ee9694cce91dec078623aa99a2"
 "tests/frontend/resolve.rs::r222_query_symbols_lists_every_attachment_of_a_type" = "67703e780f897f4017311848d6e5e487"
 "tests/simulation/session.rs::r381_query_counters_count_executions_never_memo_hits" = "d247f500ed385db352cc0ce61a7aa0a4"
@@ -939,6 +989,7 @@ rename_candidate_rate = 0.0
 "tests/backend/codegen_llvm.rs::r069_release_inlines_range_next_and_emits_it_linkonce_odr" = "5d43a4f0c9ce891d68a6451e3d5b0fa1"
 
 [gate.P4.tests]
+"tests/editors.rs::r402_inlay_hints_are_on_and_switched_off_by_the_one_setting" = "b6ed4c7402902b6acea33f380af874ca"
 "tests/simulation/main.rs::r353_simulated_connection_without_token_is_closed_and_logged" = "7e097cb0287770a0ff7c636676648cd8"
 "tests/simulation/main.rs::r353_simulated_agent_link_injects_tokenless_connections_closed_and_logged" = "5ee4f88a2662f3b5ba8d1580dd7b5c04"
 "tests/simulation/main.rs::r019_simulated_thread_without_safe_point_holds_the_patch_and_watch_names_it_after_one_second" = "89850d5df7a1bc0961dcf5e8f87b4278"
@@ -1045,7 +1096,7 @@ rename_candidate_rate = 0.0
 "tests/lsp/language_server.rs::r351_attached_check_reports_a_body_edit_under_200_ms_on_the_corpus" = "3b89e9e76f238565f8c7eaf9dffb3ad6"
 "tests/lsp/language_server.rs::r345_trapping_native_macro_in_the_language_server_is_a_diagnostic_and_it_answers_on" = "960b893d93a6b191496adb409f3f250b"
 "tests/lsp/language_server.rs::r345_endless_native_macro_in_the_language_server_is_a_diagnostic_and_it_answers_on" = "98a81a96e1544c9875e1efdeeb7735c1"
-"tests/lsp/language_server.rs::r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus" = "290ff65bc94cd914a02f6102336fdb19"
+"tests/lsp/language_server.rs::r312_completion_hover_and_diagnostics_p99_on_the_1m_corpus" = "e219df96335598af95ed64e3894d3bea"
 "tests/lsp/language_server.rs::r312_body_edit_with_build_loop_subscribed_to_every_declaration_under_50_ms" = "3c90262ea927aa05346f8b3e7a7ce24d"
 "tests/lsp/language_server.rs::r286_the_language_server_never_fetches_and_offers_nya_build_at_the_import" = "33bb04c367eb4448c18c6b6fa558f342"
 "tests/lsp/language_server.rs::r274_edit_expands_again_only_its_own_use_and_a_helper_edit_every_use" = "b97f3f283bf655f739391975901036b4"

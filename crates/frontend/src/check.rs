@@ -26,12 +26,12 @@ use crate::database::{
     SourceFile, SyntaxFault, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
-use crate::expand::{self, Expanded};
+use crate::expand::{self, Expanded, Expansion};
 use crate::lang::{self, Intrinsic, Scalar};
 use crate::layout::{self, LayoutKind};
 use crate::loader::{self, Layout};
 use crate::precedence::{self, FoldedChains};
-use crate::query::Seen;
+use crate::query::{LocalInScope, Seen};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 mod calls;
@@ -61,13 +61,14 @@ pub use operators::{OperatorEntry, OperatorMatches, Operators};
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build, import_scope,
-    import_scope_find, imported_files, needs_past_build, needs_too_long_build, scope_diagnostics_build,
-    scope_path_diagnostics, scope_paths_build,
+    import_scope_find, imported_files, is_name_of_every_file, needs_past_build, needs_too_long_build,
+    scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
 };
 pub use signatures::{
     FieldSignature, FunctionSignature, Implementation, OperatorSignature, Signature, SignatureKind, VariantSignature,
 };
 pub(crate) use signatures::{import_literal_error, signature_build};
+pub(crate) use types::type_text;
 pub use types::{Type, TypeKey, TypeList, type_name, type_pool_new, type_symbol};
 
 /// The database a query body reads.
@@ -813,11 +814,11 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     body_read(db, declaration, Seen::NOTHING)
 }
 
-/// The checker over a declaration for what `seen` records of it, its results dropped: the signature's spans are the
-/// body's too, since a signature copy lacks only the body at its end.
-pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) {
+/// The checker over a declaration for what `seen` records of it, its results dropped but for the phase the body waits
+/// for: the signature's spans are the body's too, since a signature copy lacks only the body at its end.
+pub(crate) fn declaration_read(db: Db<'_>, declaration: Declaration, seen: Seen<'_>) -> Option<&'static str> {
     signatures::signature_read(db, declaration, seen);
-    body_read(db, declaration, seen);
+    body_read(db, declaration, seen).waits_for
 }
 
 fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) -> CheckedBody {
@@ -835,14 +836,48 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     if function.implementation != Implementation::Body {
         return CheckedBody::default();
     }
-    let (Some(syntax), Some(expanded)) =
-        (queries::declaration_syntax(db, declaration), expand::expanded_build(db, declaration))
+    let (Some(syntax), Some(expansion)) =
+        (queries::declaration_syntax(db, declaration), queries::expansion(db, declaration))
     else {
         return CheckedBody::refused(Vec::new());
     };
     if seen.is_recording() {
-        names::macros_seen(db, declaration, &View::new(&syntax), seen);
+        names::macros_seen(db, declaration, &expansion, &View::new(&syntax), seen);
     }
+    let constants = || Some(queries::body_summary(db, declaration));
+    body_copy_read(db, declaration, function, &syntax, &expansion, constants, seen)
+}
+
+/// The checker over a copy of the function's declaration, which the database need not hold, for what `seen` records of
+/// its body, and the phase the body waits for. The signature is the copy's too, since the bracket being written can hide
+/// the held one's. `constants` are those the copy's body declares.
+pub(crate) fn declaration_copy_read(
+    db: Db<'_>,
+    declaration: Declaration,
+    syntax: &DeclarationSyntax,
+    constants: Option<Arc<BodySummary>>,
+    seen: Seen<'_>,
+) -> Option<&'static str> {
+    // A template or a macro has no body of its own to check.
+    if queries::is_template(db, declaration) || queries::is_macro(db, declaration) {
+        return None;
+    }
+    let signature = signatures::signature_copy_read(db, declaration, syntax, Seen::NOTHING);
+    let expansion = expand::copy_expansion_build(db, declaration.file(db), syntax);
+    body_copy_read(db, declaration, signature.function()?, syntax, &expansion, || constants, seen).waits_for
+}
+
+/// Checks the body of the copy `syntax` in core forms; `constants` gives those the copy's body declares.
+fn body_copy_read<'read>(
+    db: Db<'read>,
+    declaration: Declaration,
+    function: &FunctionSignature,
+    syntax: &DeclarationSyntax,
+    expansion: &Expansion,
+    constants: impl FnOnce() -> Option<Arc<BodySummary>>,
+    seen: Seen<'read>,
+) -> CheckedBody {
+    let expanded = expand::copy_expanded_build(db, declaration.file(db), syntax, expansion);
     if expanded.is_cut {
         return CheckedBody::refused(expanded.diagnostics);
     }
@@ -859,9 +894,8 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     if view.kind(block) != NodeKind::Block {
         harness::not_supported("P6");
     }
-    let constants = queries::constants_within(view.tree, block).then(|| {
-        let summary = queries::body_summary(db, declaration);
-        let written = View::new(&syntax);
+    let constants = queries::constants_within(view.tree, block).then(constants).flatten().map(|summary| {
+        let written = View::new(syntax);
         let block_starts = summary.blocks.iter().map(|declaring| written.start(declaring.node)).collect();
         BodyConstants { function: declaration, summary, block_starts }
     });
@@ -984,6 +1018,9 @@ impl BodyChecker<'_> {
         {
             return self.expression_check(inner, expected);
         }
+        if self.seen.is_recording() {
+            self.wanted_record(node, expected);
+        }
         if self.is_literal(node) {
             return self.literal_check(node, expected);
         }
@@ -1044,6 +1081,22 @@ impl BodyChecker<'_> {
             self.coerce_at(checked, span, expected);
         }
         checked
+    }
+
+    /// Records what an editor asks of a name being written, R-439. A name a template binds is none the user sees.
+    fn wanted_record(&self, node: NodeIndex, expected: Option<Type>) {
+        if self.view.kind(node) != NodeKind::Identifier {
+            return;
+        }
+        self.seen.wanted(self.view.token_text(node), expected, || {
+            let written = self.names.iter().rev().filter_map(|bound| bound.written_local());
+            written
+                .map(|(name, local)| LocalInScope {
+                    name: name.to_owned(),
+                    written: self.body.locals[local as usize].local_type,
+                })
+                .collect()
+        });
     }
 
     /// A value of `expected` where it is wanted, the one place an implicit conversion is chosen; the error type, a

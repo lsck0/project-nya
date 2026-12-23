@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, FileId};
+use frontend::editor::{HintKinds, HintShown, hints};
 use frontend::exact::{Form, Number, NumberFault};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
@@ -1618,6 +1619,47 @@ const EDIT_PIECES: &[&str] =
     &["x", "\u{e4}", "\u{20ac}", "\u{1d11e}", "\n", "\r\n", "\r", "// ", "\"", ";", " := 1;\n", "{", "}"];
 const EDIT_COUNT_MAX: u64 = 6;
 const EDIT_REMOVED_MAX: u64 = 12;
+
+/// The edits of a generated program's type hints, all taken, give a program that checks as before and has no type hint
+/// left, R-437.
+#[test]
+fn hint_edits_write_the_types_the_checker_found() {
+    let test = SeededTest::new("properties", "hint_edits_write_the_types_the_checker_found", 200);
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let mut source = calls_generate(&mut random).0;
+        source.push_str("\nconst holds := fn(value: u32, wide: u64) -> u64 {\n");
+        let mut values = vec![("value".to_owned(), "u32"), ("wide".to_owned(), "u64")];
+        for index in 0..=random.below(CALLS_MAX) {
+            let (copied, written) = values[random.below(values.len() as u64) as usize].clone();
+            let value = if random.below(2) == 0 { copied.clone() } else { format!("{copied} + {copied}") };
+            source.push_str(&format!("    let v{index} := {value};\n"));
+            values.push((format!("v{index}"), written));
+        }
+        source.push_str("    return wide;\n};\n");
+        let types_of = |source: &str| {
+            let database = database_with(source);
+            let file = database.file(Path::new(SOURCE_PATH)).expect("the database holds the source");
+            let kinds = HintKinds { types: true, arguments: false };
+            (database.file_check_diagnostics(file).len(), hints(&database, file, [0, source.len() as u32], kinds))
+        };
+        let (diagnostics, found) = types_of(&source);
+        if found.len() != values.len() - 2 {
+            return Err(format!("{found:?} is no hint for each `let` of {source:?}"));
+        }
+        let mut written = source.clone();
+        for hint in found.iter().rev() {
+            let HintShown::Type { edit: Some(edit), .. } = &hint.shown else {
+                return Err(format!("{hint:?} has no edit in {source:?}"));
+            };
+            written.replace_range(edit.replaced[0] as usize..edit.replaced[1] as usize, &edit.text);
+        }
+        match types_of(&written) {
+            (after, left) if after == diagnostics && left.is_empty() => Ok(()),
+            after => Err(format!("{written:?} gives {after:?}, {source:?} gave {diagnostics} diagnostics")),
+        }
+    });
+}
 
 /// A document changed by random ranged changes, positions in UTF-16 over characters of every width, answers as one
 /// opened with the last text, and its formatting's edits give the formatter's text, R-005, R-081.
