@@ -1260,6 +1260,12 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   measured. Recommendation: (c), since one slice without its model is too little to extrapolate from, and the row's 8k
   holds today.
 
+- 2026-12-23, a pointer to a three-lane field with another field in its tail, R-045 and R-092. A store of three lanes
+  writes a zero fourth lane, R-045, and `@gpu.layout` may put a scalar there, R-092. A store that names the field keeps
+  the scalar, `IrFunction::shares_tail`. A function that takes `&mut settings.position` as a `*mut f32x3` cannot tell
+  and writes the zero over the scalar. Options: (a) the address of such a field is an error at the `&`, with the advice
+  to copy the vector out and assign it back; (b) no store writes the fourth lane, which leaves unset bytes in a struct
+  R-045 calls `Plain`. Recommendation: (a).
 - 2026-12-23, R-294 against FastISel's own limits. R-294 has the lowering emit only what fast instruction selection
   handles, names `x86_64`, `aarch64` and `wasm64`, calls every fallback in `debug` a performance bug and exempts Windows
   alone. The devenv's `llc` 23.1.7 at `-O0` still falls back on four shapes the lowering emits: more than six integer

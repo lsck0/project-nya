@@ -1242,8 +1242,8 @@ or lowered another way is a question for the designer in `TODO.md`; until then t
 The rows of P3 and P9 add five shapes to that question, measured the same way, `wasm64` with nya's own features:
 
 - A vector's rows and the branch on its lanes' mask, on every architecture. `x86_64` alone selects some, over 128 bits:
-  a load, a store, a wrapping add, a bitwise `and` and a float add; a multiply, a compare and every other width measured
-  fall back there too.
+  a load, a store, a wrapping add, a wrapping subtract, a bitwise operator, float arithmetic and a wrapping multiply of
+  16-bit lanes; another multiply, a compare and every other width measured fall back there too.
 - Every row over an `f16`, a move included, on every architecture.
 - A call of `llvm.fma`, on every architecture.
 - Atomics. On `x86_64` every one and `fence`. On `aarch64` every load, `fence`, an `atomic_rmw` and a compare exchange

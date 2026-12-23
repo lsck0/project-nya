@@ -14,7 +14,8 @@
 //! `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every call is `notail` but a `tail_call`, R-390.
 //!
 //! A vector is one LLVM vector, an argument too, and its row traps when any lane does. In memory its lanes lie in
-//! order, a `b1` as a byte and a third lane followed by a zero one, R-045; as a value a vector of `b1` is one of `i1`.
+//! order, a `b1` as a byte and a third lane followed by a zero one, R-045, unless another field stands there, R-092; as
+//! a value a vector of `b1` is one of `i1`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -1037,14 +1038,21 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         self.writer.integer_resize(bytes, 1, false)
     }
 
-    /// Stores a scalar or vector at `place`, each `b1` as a byte and a zero after a third lane, R-045.
-    fn place_store(&mut self, stored_type: Type, value: ValueId, place: ValueId) -> Result<(), NativeError> {
+    /// Stores a scalar or vector at `place`, each `b1` as a byte and a zero after a third lane, R-045, but where
+    /// another field `shares_tail`.
+    fn place_store(
+        &mut self,
+        stored_type: Type,
+        value: ValueId,
+        place: ValueId,
+        shares_tail: bool,
+    ) -> Result<(), NativeError> {
         let (lane, lanes) = Self::lanes_of(stored_type)?;
         let mut value = value;
         if lane == Class::B1 {
             value = self.writer.integer_resize(value, Class::B8.bits(), false)?;
         }
-        if !lanes.is_power_of_two() {
+        if !lanes.is_power_of_two() && !shares_tail {
             value = self.writer.lanes_widen(value, lanes.next_power_of_two())?;
         }
         self.writer.store(value, place, lane.bytes() * lanes.next_power_of_two())
@@ -1092,7 +1100,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         for (index, value) in [value, flag].into_iter().enumerate() {
             let field = function.field(layout, index as u32).ok_or_else(|| invalid("a tuple without its fields"))?;
             let place = self.writer.offset_address(slot, field.offset)?;
-            self.place_store(field.field_type, value, place)?;
+            self.place_store(field.field_type, value, place, false)?;
         }
         Ok(slot)
     }
@@ -1334,7 +1342,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.writer.element_address(operand(first)?.0, operand(second)?.0, size)?
             }
             Opcode::Store => {
-                self.place_store(instruction.type_word, operand(second)?.0, operand(first)?.0)?;
+                let shares_tail = function.shares_tail(Value(first));
+                self.place_store(instruction.type_word, operand(second)?.0, operand(first)?.0, shares_tail)?;
                 return Ok(None);
             }
             Opcode::Copy => {
@@ -1407,7 +1416,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                             Some(layout) => {
                                 self.writer.memory_copy(result_address, returned, layout.size, layout.align)?;
                             }
-                            None => self.place_store(returned_type, returned, result_address)?,
+                            None => self.place_store(returned_type, returned, result_address, false)?,
                         }
                         self.writer.return_value(None)?;
                     }

@@ -882,6 +882,41 @@ fn mark_function(symbols: &mut Symbols, name: &str) -> IrFunction {
     builder.finish()
 }
 
+/// A store of three lanes writes a zero fourth one, R-045, and nothing past the third where a `@gpu.layout` packs
+/// another field there, R-092.
+#[test]
+fn a_store_of_three_lanes_keeps_the_field_in_its_tail() {
+    let (scalar, lanes) = (Type::class(Class::F32), Type::vector(Class::F32, 3));
+    let word = Type::class(Class::U32);
+    for (name, field_offset, kept) in [("packed_tail", 12, 0x4110_0000), ("zero_tail", 16, 0)] {
+        let module = exit_module(name, |builder, _| {
+            let size = (field_offset + 4u64).next_multiple_of(16);
+            let layout = builder.layout_add(size, 16, &[(0, lanes), (field_offset, scalar)]);
+            let words = builder.layout_add(size, 16, &[(0, lanes), (12, word)]);
+            let place = builder.local(layout);
+            let tail = builder.field(words, place, 1);
+            // 9.0, which the vector's store keeps or writes over.
+            let nine = builder.integer(Class::U32, 0x4110_0000);
+            builder.store(word, tail, nine);
+            let vector = builder.constant(lanes, &[[0x3f; 12].as_slice(), &[0; 4]].concat(), &[]);
+            let vector_place = builder.field(layout, place, 0);
+            builder.store(lanes, vector_place, vector);
+            let after = builder.load(word, tail);
+            let expected = builder.integer(Class::U32, kept);
+            let same = builder.compare(Opcode::Equal, after, expected);
+            builder.check(same, TrapKind::Assert, None);
+            let loaded = builder.load(lanes, vector_place);
+            let equal = builder.compare(Opcode::Equal, loaded, vector);
+            let whole = builder.unary(Opcode::ReduceAnd, Type::class(Class::B1), equal);
+            builder.check(whole, TrapKind::Assert, None);
+            builder.integer(Class::S32, 42)
+        });
+        for (level, output) in module_levels_run(module) {
+            assert_eq!(output.code, Some(42), "{name} at {level}");
+        }
+    }
+}
+
 #[test]
 fn yields_reach_the_scheduler_with_their_sites_in_order() {
     let mut scheduler = None;

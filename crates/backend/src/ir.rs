@@ -515,6 +515,21 @@ impl IrFunction {
         Some(Field { offset: u64::from(words[0]) | (u64::from(words[1]) << 32), field_type: Type(words[2]) })
     }
 
+    /// Whether `place` is a field of three lanes with another field where a fourth would lie, which only a
+    /// `@gpu.layout` packs, R-092.
+    pub fn shares_tail(&self, place: Value) -> bool {
+        let field_of = |place: Value| {
+            let instruction = self.instruction(place.as_instruction()?)?;
+            let layout = self.layout(instruction.type_word).filter(|_| instruction.opcode == Opcode::Field)?;
+            Some((layout, self.field(layout, instruction.operands[1])?))
+        };
+        let Some((layout, field)) = field_of(place) else { return false };
+        let Some((class, 3)) = field.field_type.as_lanes() else { return false };
+        let lane = u64::from(class.bytes());
+        let tail = field.offset + 3 * lane..field.offset + 4 * lane;
+        (0..layout.field_count).filter_map(|index| self.field(layout, index)).any(|other| tail.contains(&other.offset))
+    }
+
     /// The type of a value, `None` for an instruction that gives none or an operand out of range.
     pub fn value_type(&self, value: Value) -> Option<Type> {
         if let Some(extra_index) = value.as_argument() {
