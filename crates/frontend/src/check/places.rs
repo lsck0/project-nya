@@ -2,7 +2,6 @@
 //! and the place an expression names, which it reads, writes or points to, R-047, R-113. The item "structs and places"
 //! of P1a is this file's.
 
-use super::names::member_find;
 use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Code, FileId, Span};
@@ -23,8 +22,7 @@ impl BodyChecker<'_> {
     pub(super) fn member_check(&mut self, node: NodeIndex) -> u32 {
         let Some(object) = self.view.slot(node, 0) else { return self.error_expression() };
         let (name, span) = self.member_name(node);
-        if let Some(target) = self.scope_of(object) {
-            let found = member_find(self.db, target, name);
+        if let Some(found) = self.member_named(node) {
             return self.declaration_value(found, name, node);
         }
         let checked = self.expression_check(object, None);

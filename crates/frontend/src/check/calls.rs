@@ -1,7 +1,7 @@
 //! Functions and calls: what a callee names, the choice of an overload, R-186, and the call itself. The item "functions
 //! and calls" of P1a is this file's.
 
-use super::names::{Found, member_find, name_find};
+use super::names::{Found, name_find};
 use super::{BodyChecker, Expression, FunctionSignature, Implementation, Place, SignatureKind, Type};
 use crate::database::{self as queries, Declaration, DeclarationKind};
 use crate::diagnostic::{Code, Span};
@@ -41,10 +41,9 @@ impl BodyChecker<'_> {
                 (name_find(self.db, self.scope, name), name, self.view.token_span(callee))
             }
             NodeKind::Member => {
-                let Some(object) = self.view.slot(callee, 0) else { return Callees::Silent };
                 let (name, span) = self.member_name(callee);
-                match self.scope_of(object) {
-                    Some(target) => (member_find(self.db, target, name), name, span),
+                match self.member_named(callee) {
+                    Some(found) => (found, name, span),
                     None => harness::not_supported("P5"),
                 }
             }

@@ -719,8 +719,15 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return type_body_build(db, declaration);
     }
-    // A constant or an alias in error is on a cycle, names one that is, or has said what is wrong with it.
-    if signature.kind == SignatureKind::Error {
+    // A constant in error is on a cycle, names one that is, or has said what is wrong with it; so does an alias of one,
+    // which finds the constant though it stands on its cycle.
+    let is_in_error = match signature.kind {
+        SignatureKind::Alias(_) => queries::alias_target(db, declaration)
+            .declaration()
+            .is_some_and(|target| queries::declaration_signature(db, target).kind == SignatureKind::Error),
+        _ => signature.kind == SignatureKind::Error,
+    };
+    if is_in_error {
         let diagnostics = scopes::cycle_diagnostics(db, declaration);
         return if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) };
     }

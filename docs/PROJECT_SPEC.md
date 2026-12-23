@@ -6439,6 +6439,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   other file is an error at its stated name. A cycle is reported at the step with the smallest file path, name, signature
   and ordinal, along the shortest way back from each of that step's uses, so no query order changes it. A constant in an
   inner block shadowing any local is an error, a read-only one included: R-210 lets only a `let` or a pattern shadow one,
-  and a constant is visible before the line that declares it. Rejected: a pattern copied into one constant per name with
+  and a constant is visible before the line that declares it. A
+  type's member, `const Counter.doubled := ...`, is a declaration named `Counter.doubled` in the scope that declares
+  the type, reached through the type alone; one on another scope's type reports P1b, with attached functions. Only a
+  file of `-` or non-ASCII characters in its path gets its path's hash after its module's name, so two paths never
+  share an object, and a stable symbol writes `void` and `noreturn` bare, as R-210 names them. Rejected: a pattern copied into one constant per name with
   a value of its own (an overload set has none), and reporting a cycle where the query that met it stood (it depends on
   the schedule).

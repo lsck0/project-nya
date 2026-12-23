@@ -167,6 +167,33 @@ fn a_constant_of_a_literal_has_its_type_or_one_error() {
 }
 
 #[test]
+fn a_type_s_member_is_named_through_it() {
+    let platform = platform_with_std(Seed(0));
+    let counters = b"scope counters;\n\npub const Counter := struct { clicks: u32; };\n\
+        pub const Counter.LIMIT: u32 = 9;\npub const Counter.twice := fn(value: u32) -> u32 { return value + value; };\n\
+        const Counter.hidden := 1;\n";
+    platform.files.write(Path::new("/project/counters.nl"), counters).expect("a write");
+    let source = |value: &str| {
+        format!(
+            "scope main;\n\nconst counters := scope \"counters\";\nconst .{{ Counter }} := counters;\n\
+             const f := fn() -> u32 {{\n    return {value};\n}};\n"
+        )
+    };
+    let clean = source("Counter.twice(counters.Counter.LIMIT)");
+    let (_, code, diagnostics) = check_run(&platform, clean.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    for name in ["hidden", "missing"] {
+        let (_, code, diagnostics) = check_run(&platform, source(&format!("Counter.{name}")).as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{name}: {diagnostics:?}");
+        assert_eq!(places(&diagnostics[0])[0], (6, name.to_owned()));
+    }
+    let twice = "scope main;\n\nconst A := struct { };\nconst A.x := 1;\nconst A.x := 2;\nconst x := 3;\n";
+    assert_eq!(one_error(twice), ("N0027".to_owned(), vec![(5, "A.x".to_owned()), (4, "A.x".to_owned())]));
+    let nowhere = "scope main;\n\nconst Gone.x := 1;\n";
+    assert_eq!(one_error(nowhere), ("N0008".to_owned(), vec![(3, "Gone".to_owned())]));
+}
+
+#[test]
 fn a_cycle_through_files_is_one_error_at_its_smallest_key() {
     let platform = platform_with_std(Seed(0));
     let left = b"scope left;\n\nconst main := scope \"main\";\npub const L: u8 = main.M;\n";

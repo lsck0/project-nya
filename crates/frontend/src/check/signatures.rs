@@ -11,7 +11,7 @@ use super::{
     path_scope, prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, ScopeTarget, declaration_name, name_intern, name_text,
+    self as queries, Declaration, DeclarationKind, NameEntry, ScopeTarget, declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Primitive, Scalar};
@@ -870,6 +870,7 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
         Some((name, NodeKind::MemberOperator | NodeKind::Convert)) => {
             reader.operator_read(name, kind, marks.precedence.as_deref().map(|group| name_intern(db, group)))
         }
+        Some((name, NodeKind::Member)) => reader.member_owner_check(declaration, name, kind),
         _ => harness::not_supported("P6"),
     };
     let kind = match marks.intrinsic {
@@ -895,6 +896,24 @@ impl SignatureReader<'_> {
             self.error(Code::NameTaken, message, span, "named twice");
         }
         name
+    }
+
+    /// `Counter.doubled`: a member of a type its own scope declares, R-210, whatever its kind is.
+    fn member_owner_check(&mut self, declaration: Declaration, name: NodeIndex, kind: SignatureKind) -> SignatureKind {
+        let Some(names) = path_names(&self.view, name) else { harness::not_supported("P5") };
+        let (owner, span) = names[0];
+        let owners = declaration_table(self.db, declaration);
+        let is_type = |entry: &NameEntry| entry.kind == DeclarationKind::Type;
+        if names.len() == 2 && owners.named(owner).any(|position| is_type(owners.ordered(position))) {
+            return kind;
+        }
+        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).take(names.len() - 1).collect();
+        match path_walk(self.db, self.scope, &texts).found.missing(self.db, "type", owner, span) {
+            Some(error) => self.diagnostics.push(error),
+            // A member of another scope's type comes with P1b's attached functions.
+            None => harness::not_supported("P1b"),
+        }
+        SignatureKind::Error
     }
 
     /// `Owner.(_ + _)` or `Owner.(_)`: the owner's type and the operator over the declared function.

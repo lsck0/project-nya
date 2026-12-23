@@ -1020,7 +1020,8 @@ impl DeclarationKind {
 pub struct DeclarationEntry {
     /// Its node in the summary's tree, the `Annotated` node when it carries marks.
     pub node: NodeIndex,
-    /// Its name in `FileSummary::text`, empty for an operator's or a member's and for a pattern over a value, whose
+    /// Its name in `FileSummary::text`, a type's member's as `Counter.doubled`, empty for an
+    /// operator's and for a pattern over a value, whose
     /// names R-212 binds at P6.
     pub name: [u32; 2],
     /// An alias's path in `FileSummary::text`, as `NameEntry::target` holds it, else empty.
@@ -1502,10 +1503,17 @@ fn entry_push<'source>(
         return;
     }
     let (kind, body) = declaration_shape(tree, declaration);
-    let name = tree.slot(declaration, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier);
+    // A type's member, `Counter.doubled`, is a name of the type's scope that no identifier equals.
+    let name = tree.slot(declaration, 0).and_then(|name| path_tokens(tree, name)).map(|names| match names.as_slice() {
+        &[name] => String::from_utf8_lossy(tree.tokens.text(name, source)),
+        names => {
+            let texts = names.iter().map(|&name| String::from_utf8_lossy(tree.tokens.text(name, source)));
+            Cow::Owned(texts.collect::<Vec<_>>().join("."))
+        }
+    });
     let signature = if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
     let has_constants = body.is_some_and(|body| constants_within(tree, body));
-    push(name.map(name_of).unwrap_or_default(), "", kind, signature, has_constants);
+    push(name.unwrap_or_default(), "", kind, signature, has_constants);
 }
 
 /// Whether a `const` stands among a node's tokens.

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use frontend::database::{Database, SourceText};
-use frontend::diagnostic::FileId;
+use frontend::diagnostic::{Diagnostic, FileId};
 use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
@@ -856,6 +856,110 @@ fn load_declarations_position_free() {
         }
         if copies(&database) != before {
             return Err(format!("the copies of {input:?} moved with their file"));
+        }
+        Ok(())
+    });
+}
+
+/// The files of a generated program of constants, in path order.
+const CYCLE_FILES: usize = 3;
+const CYCLE_CONSTANTS_MAX: u64 = 12;
+
+/// Constants of several files, each a number or another's name, aliases and typed ones mixed: every cycle among them is
+/// one error, at its member with the smallest key and naming each member's use, every other constant checks clean, and
+/// an edit of one file leaves the database as a fresh one of the same texts, R-198, R-380, R-381.
+#[test]
+fn check_reports_each_cycle_of_constants_once() {
+    let test =
+        SeededTest { target: "properties", name: "check_reports_each_cycle_of_constants_once", seeds_full: 1_000 };
+    let paths: Vec<PathBuf> = (0..CYCLE_FILES).map(|file| PathBuf::from(format!("/project/f{file}.nl"))).collect();
+    let texts_write = |uses: &[Option<usize>], typed: &[bool]| -> Vec<String> {
+        let mut texts: Vec<String> = (0..CYCLE_FILES)
+            .map(|file| {
+                let imports = (0..CYCLE_FILES).map(|other| format!("const f{other} := scope \"f{other}\";\n"));
+                format!("scope f{file};\n{}", imports.collect::<String>())
+            })
+            .collect();
+        for (constant, used) in uses.iter().enumerate() {
+            let file = constant % CYCLE_FILES;
+            let value = match used {
+                None => "7".to_owned(),
+                Some(used) if used % CYCLE_FILES == file => format!("C{used:02}"),
+                Some(used) => format!("f{}.C{used:02}", used % CYCLE_FILES),
+            };
+            let form = if typed[constant] { ": u8 =" } else { " :=" };
+            texts[file].push_str(&format!("pub const C{constant:02}{form} {value};\n"));
+        }
+        texts
+    };
+    let reports = |database: &Database| -> Vec<(PathBuf, Vec<Diagnostic>)> {
+        let files = database.files().iter();
+        files.map(|&file| (database.path(file).to_path_buf(), database.file_check_diagnostics(file))).collect()
+    };
+    let database_new =
+        || Database::new(Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") }, 1);
+    let sources = |texts: &[String]| texts.iter().map(|text| SourceText::read(text.clone().into_bytes())).collect();
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let count = 1 + random.below(CYCLE_CONSTANTS_MAX) as usize;
+        let mut uses: Vec<Option<usize>> =
+            (0..count).map(|_| (random.below(5) > 0).then(|| random.below(count as u64) as usize)).collect();
+        let typed: Vec<bool> = (0..count).map(|_| random.below(2) == 0).collect();
+        let mut database = database_new();
+        for round in 0..2 {
+            let texts = texts_write(&uses, &typed);
+            database.apply_edit(&paths, sources(&texts));
+            // Each constant names one other at most, so walking on from it as often as there are constants ends on a
+            // cycle or at a number.
+            let on_cycle = |constant: usize| {
+                let mut at = constant;
+                let mut length = 0;
+                while let Some(next) = uses[at] {
+                    (at, length) = (next, length + 1);
+                    if at == constant {
+                        return Some(length);
+                    }
+                    if length > count {
+                        break;
+                    }
+                }
+                None
+            };
+            let mut wanted: Vec<(PathBuf, String, usize)> = Vec::new();
+            for constant in 0..count {
+                let Some(length) = on_cycle(constant) else { continue };
+                let mut members = vec![constant];
+                while members.len() < length {
+                    members.extend(uses[members[members.len() - 1]]);
+                }
+                if members.iter().all(|&member| (constant % CYCLE_FILES, constant) <= (member % CYCLE_FILES, member)) {
+                    wanted.push((
+                        paths[constant % CYCLE_FILES].clone(),
+                        format!("`C{constant:02}` needs itself"),
+                        length,
+                    ));
+                }
+            }
+            wanted.sort();
+            let reported = reports(&database);
+            let mut found: Vec<(PathBuf, String, usize)> = Vec::new();
+            for (path, diagnostics) in &reported {
+                for diagnostic in diagnostics {
+                    let message: String = diagnostic.message.chars().take("`C00` needs itself".len()).collect();
+                    found.push((path.clone(), message, diagnostic.labels.len()));
+                }
+            }
+            found.sort();
+            if found != wanted {
+                return Err(format!("round {round}: {found:?} for the cycles {wanted:?} of {texts:#?}"));
+            }
+            let mut fresh = database_new();
+            fresh.apply_edit(&paths, sources(&texts));
+            if reports(&fresh) != reported {
+                return Err(format!("the edited database differs from a fresh one of {texts:#?}"));
+            }
+            let edited = random.below(count as u64) as usize;
+            uses[edited] = (random.below(3) > 0).then(|| random.below(count as u64) as usize);
         }
         Ok(())
     });

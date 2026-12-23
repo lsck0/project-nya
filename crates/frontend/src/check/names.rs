@@ -105,6 +105,14 @@ pub(crate) enum Found {
 }
 
 impl Found {
+    /// The declaration this means as a type, a value or a scope.
+    pub(super) fn declaration(&self) -> Option<Declaration> {
+        match self {
+            Self::Declarations(named) => Some(named.first()),
+            _ => None,
+        }
+    }
+
     /// The scope this names, its target `None` when a diagnostic elsewhere says why it has none; `None` for what is no
     /// scope.
     pub(super) fn scope(&self, db: Db<'_>) -> Option<Option<ScopeTarget>> {
@@ -201,11 +209,6 @@ pub(crate) fn overloads_unique_check(db: Db<'_>, file: SourceFile) {
 
 /// A name of an imported scope: a file's public declarations or a directory's scopes; nothing to say when the import
 /// names no scope of the program.
-pub(super) fn member_find(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found {
-    alias_follow(db, member_declared(db, target, name))
-}
-
-/// `member_find` before an alias it finds is followed.
 fn member_declared(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found {
     match target {
         None => Found::Nothing { silent: true },
@@ -248,27 +251,51 @@ pub(super) struct Walk {
 }
 
 impl Walk {
-    fn over<'name>(db: Db<'_>, mut found: Found, names: impl Iterator<Item = &'name str>, whole: bool) -> Self {
-        let declared = |found: &Found| match found {
-            Found::Declarations(named) => Some(named.first()),
-            _ => None,
-        };
-        let mut steps = if whole { vec![declared(&found)] } else { Vec::new() };
+    /// Follows `names` from what `found` is, for a file, and counts `found`'s own step when `whole`.
+    fn over<'name>(
+        db: Db<'_>,
+        file: SourceFile,
+        mut found: Found,
+        names: impl Iterator<Item = &'name str>,
+        whole: bool,
+    ) -> Self {
+        let mut steps = if whole { vec![found.declaration()] } else { Vec::new() };
         found = alias_follow(db, found);
         for name in names {
-            let Some(target) = found.scope(db) else { break };
-            found = member_declared(db, target, name);
-            steps.push(declared(&found));
+            found = match (found.scope(db), &found) {
+                (Some(target), _) => member_declared(db, target, name),
+                (None, Found::Declarations(named)) if named.kind() == DeclarationKind::Type => {
+                    type_member(db, file, named.first(), name)
+                }
+                _ => break,
+            };
+            steps.push(found.declaration());
             found = alias_follow(db, found);
         }
         Self { steps, found }
     }
 }
 
+/// A member of a declared type, `const Counter.doubled := ...`, R-210, which stands in the type's own scope; seen from
+/// another file when it is `pub`, R-022.
+fn type_member(db: Db<'_>, file: SourceFile, owner: Declaration, name: &str) -> Found {
+    let member = format!("{}.{name}", declaration_name(db, owner));
+    let scope = Scope::of(db, owner);
+    let find = |public_only| match scope.block {
+        Some(_) => scope.constants_find(db, &member),
+        None => Named::find(db, scope.file, &member, public_only),
+    };
+    match (find(scope.file != file), find(false)) {
+        (Some(named), _) => Found::Declarations(named),
+        (None, Some(private)) => Found::Private(private.first()),
+        (None, None) => Found::Nothing { silent: file_broken(db, scope.file) },
+    }
+}
+
 /// The names of a path from a scope, its first found as `name_find` finds one.
 pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
     let first = names.first().map_or(Found::Nothing { silent: true }, |name| name_declared(db, scope, name));
-    Walk::over(db, first, names.iter().copied().skip(1), true)
+    Walk::over(db, scope.file, first, names.iter().copied().skip(1), true)
 }
 
 /// The path an alias states, `NameEntry::target`, from its scope: after an import's quoted path, the names in it.
@@ -278,7 +305,7 @@ pub(super) fn target_walk(db: Db<'_>, scope: Scope, target: &str) -> Walk {
     }
     let (path, names) = target[1..].rsplit_once('"').unwrap_or_default();
     let import = scopes::import_scope(db, path).map_or(Found::Nothing { silent: true }, Found::Scope);
-    Walk::over(db, import, names.split('.').skip(1), false)
+    Walk::over(db, scope.file, import, names.split('.').skip(1), false)
 }
 
 /// `alias_target`'s body.
@@ -482,16 +509,17 @@ impl<'checker> BodyChecker<'checker> {
         Some((names, walk))
     }
 
-    /// The scope an object names, for a member of it, `Some(None)` when a diagnostic says why it has none, a name of
-    /// its path that finds nothing reported here; `None` when it is a value or a type.
-    pub(super) fn scope_of(&mut self, object: NodeIndex) -> Option<Option<ScopeTarget>> {
-        let (names, walk) = self.path_find(object)?;
-        let (name, span) = names[walk.steps.len().saturating_sub(1)];
-        if let Some(error) = walk.found.missing(self.db, "scope or value", name, span) {
-            self.body.diagnostics.push(error);
-            return Some(None);
+    /// What `scope.name` or `Type.name` finds; a name before the last that finds nothing is reported here, and `None`
+    /// is a member of a value.
+    pub(super) fn member_named(&mut self, member: NodeIndex) -> Option<Found> {
+        let (names, walk) = self.path_find(member)?;
+        if walk.steps.len() == names.len() {
+            return Some(walk.found);
         }
-        walk.found.scope(self.db).filter(|target| target.is_none() || walk.steps.len() == names.len())
+        let (name, span) = names[walk.steps.len().saturating_sub(1)];
+        let error = walk.found.missing(self.db, "scope or value", name, span)?;
+        self.body.diagnostics.push(error);
+        Some(Found::Nothing { silent: true })
     }
 
     /// The name after a member's `.`, which R-143 points at, or any other node's last token, and its span.
