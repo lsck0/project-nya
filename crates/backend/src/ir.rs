@@ -2524,8 +2524,9 @@ impl IrFunction {
             state.update(&layout.field_count.to_le_bytes());
             for index in 0..layout.field_count {
                 let Some(field) = self.field(layout, index) else {
+                    // A corrupt count of fields may be any `u32`; none after the first missing one says more.
                     state.update(&u32::MAX.to_le_bytes());
-                    continue;
+                    break;
                 };
                 state.update(&field.offset.to_le_bytes());
                 match (field.field_type.as_lanes(), field.field_type.as_layout()) {

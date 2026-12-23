@@ -679,6 +679,18 @@ fn field_past_the_index_space_is_none() {
     assert!(rule_broken(&module).contains("outside extra"));
 }
 
+/// The verifier hashes every layout before it checks one, so a corrupt count of fields ends at the first field `extra`
+/// does not hold: walking all of them took over a minute.
+#[test]
+fn a_layouts_missing_fields_are_read_once() {
+    let module = function_module(&[], Type::VOID, |_, _| None);
+    let mut function = module.functions[0].clone();
+    let layout = Layout { size: 16, align: 8, fields_start: u32::MAX - 1, field_count: u32::MAX };
+    function.layouts.extend([layout; 256]);
+    let module = one_function(module.symbols, function);
+    assert!(rule_broken(&module).contains("outside extra"));
+}
+
 #[test]
 fn hash_is_total_over_ir_the_verifier_rejects() {
     let mut module = function_module(&[Type::class(Class::U8)], Type::VOID, |builder, _| {
