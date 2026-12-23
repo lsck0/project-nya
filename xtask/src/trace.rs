@@ -447,7 +447,7 @@ fn file_tests_find(
     if let Err(error) = syn::parse_file(text) {
         return Err(FileUnread::Parse(format!("its file does not parse: {error}")));
     }
-    Ok(tests_found(targets, &[(path.to_owned(), text.to_owned())]))
+    Ok(tests_found(targets, &[RustFile { path: path.to_owned(), text: text.to_owned() }]))
 }
 
 /// Why a listed test is none of the `#[test]` functions `found` in its file under its target's module path, if it is
@@ -467,14 +467,18 @@ fn listed_test_missing(
     }
 }
 
-pub fn binary_users_tier_check(targets: &[TestTarget], files: &[(String, String)], failures: &mut Failures) {
-    for (path, text) in files {
-        let Some(target) = target_owning(targets, path) else { continue };
+pub fn binary_users_tier_check(targets: &[TestTarget], files: &[RustFile], failures: &mut Failures) {
+    for file in files {
+        let Some(target) = target_owning(targets, &file.path) else { continue };
         if target.full {
             continue;
         }
-        for binary in SPAWNED_BINARIES.iter().filter(|binary| text.contains(*binary)) {
-            failures.push("tiers", path, format!("names {binary} in {}, a target outside the full tier", target.name));
+        for binary in SPAWNED_BINARIES.iter().filter(|binary| file.text.contains(*binary)) {
+            failures.push(
+                "tiers",
+                &file.path,
+                format!("names {binary} in {}, a target outside the full tier", target.name),
+            );
         }
     }
 }
@@ -521,22 +525,17 @@ pub fn test_targets() -> Result<Vec<TestTarget>, Failures> {
 
 pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Failures> {
     let full = manifest_names(manifest, "full");
-    let alone = manifest_names(manifest, "alone");
     let mut failures = Failures::default();
     let mut targets = Vec::new();
     for entry in manifest.get("test").and_then(toml::Value::as_array).into_iter().flatten() {
-        let name = entry.get("name").and_then(toml::Value::as_str);
-        let path = entry.get("path").and_then(toml::Value::as_str);
-        let (Some(name), Some(path)) = (name, path) else {
-            failures.push("trace", MANIFEST_PATH, "a [[test]] target lacks its name or path");
-            continue;
-        };
-        let is_full = full.iter().any(|full| full == name);
-        targets.push(TestTarget { name: name.to_owned(), path: path.to_owned(), full: is_full });
+        match test_target_parse(entry, &full) {
+            Some(target) => targets.push(target),
+            None => failures.push("trace", MANIFEST_PATH, "a [[test]] target lacks its name or path"),
+        }
     }
-    for (key, names) in [("full", &full), ("alone", &alone)] {
-        for name in names {
-            if !targets.iter().any(|target| target.name == *name) {
+    for key in ["full", "alone"] {
+        for name in manifest_names(manifest, key) {
+            if !targets.iter().any(|target| target.name == name) {
                 let message = format!("[package.metadata.ci] {key} names {name}, no test target");
                 failures.push("trace", MANIFEST_PATH, message);
             }
@@ -544,6 +543,13 @@ pub fn test_targets_parse(manifest: &toml::Table) -> Result<Vec<TestTarget>, Fai
     }
     failures.into_result()?;
     Ok(targets)
+}
+
+fn test_target_parse(entry: &toml::Value, full: &[String]) -> Option<TestTarget> {
+    let name = entry.get("name")?.as_str()?.to_owned();
+    let path = entry.get("path")?.as_str()?.to_owned();
+    let is_full = full.contains(&name);
+    Some(TestTarget { name, path, full: is_full })
 }
 
 /// The names `[package.metadata.ci] <key>` lists.
@@ -568,15 +574,21 @@ pub fn test_paths(step: &str) -> Result<Vec<String>, Failures> {
     Ok(listing.split('\0').filter(|path| !path.is_empty() && Path::new(path).is_file()).map(str::to_owned).collect())
 }
 
-/// The `(path, text)` of each Rust file among the paths that `read` gives a text for.
-pub fn rust_files<Read>(paths: &[String], read: Read) -> Vec<(String, String)>
+/// A Rust file's path and text.
+pub struct RustFile {
+    pub path: String,
+    pub text: String,
+}
+
+/// Each Rust file among the paths that `read` gives a text for.
+pub fn rust_files<Read>(paths: &[String], read: Read) -> Vec<RustFile>
 where
     Read: Fn(&str) -> Option<String>,
 {
     let mut files = Vec::new();
     for path in paths.iter().filter(|path| path.ends_with(".rs")) {
         if let Some(text) = read(path) {
-            files.push((path.clone(), text));
+            files.push(RustFile { path: path.clone(), text });
         }
     }
     files
@@ -605,34 +617,40 @@ pub fn listed_function(targets: &[TestTarget], test: &ListedTest) -> Result<Test
     Ok(TestFunction { target: target.name.clone(), name: name.join("::") })
 }
 
-/// Every test function of the given `(path, text)` files that a target owns, with its body hash; a file that does not
+/// Every test function of the given files that a target owns, with its body hash; a file that does not
 /// parse holds none.
-pub fn tests_found(targets: &[TestTarget], files: &[(String, String)]) -> BTreeMap<TestFunction, String> {
+pub fn tests_found(targets: &[TestTarget], files: &[RustFile]) -> BTreeMap<TestFunction, String> {
     let mut found = BTreeMap::new();
-    for (path, text) in files {
-        let Some(target) = target_owning(targets, path) else { continue };
-        let Ok(file) = syn::parse_file(text) else { continue };
-        let Some(source) = text_parsed(text, &file) else { continue };
+    for file in files {
+        let Some(target) = target_owning(targets, &file.path) else { continue };
+        let Ok(syntax) = syn::parse_file(&file.text) else { continue };
+        let Some(source) = text_parsed(&file.text, &syntax) else { continue };
         let mut bodies = Vec::new();
-        if test_bodies(source, &file.items, &target.module_path(path), &mut bodies).is_none() {
+        if test_bodies(source, &syntax.items, &target.module_path(&file.path), &mut bodies).is_none() {
             continue;
         }
-        for (name, hash) in bodies {
-            found.insert(TestFunction { target: target.name.clone(), name }, hash);
+        for body in bodies {
+            found.insert(TestFunction { target: target.name.clone(), name: body.name }, body.hash);
         }
     }
     found
 }
 
-/// The `#[test]` functions of a file's items, the name of each under `modules` and the inline modules around it, and
-/// its body's hash; none when a span does not index `source`.
-fn test_bodies(source: &str, items: &[syn::Item], modules: &[String], found: &mut Vec<(String, String)>) -> Option<()> {
+/// A `#[test]` function of a file: its path from the crate root and the hash of its body.
+struct TestBody {
+    name: String,
+    hash: String,
+}
+
+/// The `#[test]` functions of a file's items, each named under `modules` and the inline modules around it; none when a
+/// span does not index `source`.
+fn test_bodies(source: &str, items: &[syn::Item], modules: &[String], found: &mut Vec<TestBody>) -> Option<()> {
     let path_of = |name: &syn::Ident| [modules, &[name.to_string()]].concat();
     for item in items {
         match item {
             syn::Item::Fn(function) if item_is_test(&function.attrs) => {
                 let name = path_of(&function.sig.ident).join("::");
-                found.push((name, body_hash(source, function)?));
+                found.push(TestBody { name, hash: body_hash(source, function)? });
             }
             syn::Item::Mod(module) => {
                 if let Some((_, inner)) = &module.content {
@@ -715,11 +733,14 @@ mod tests {
         assert!(function("tests/client/commands.rs::r010_a").is_err());
     }
 
+    fn rust_file(path: &str, text: &str) -> RustFile {
+        RustFile { path: path.to_owned(), text: text.to_owned() }
+    }
+
     #[test]
     fn tests_found_walks_inline_modules_and_skips_non_tests() {
         let text = "#[test]\nfn a() {}\nfn helper() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn b() {}\n}\n";
-        let files =
-            [("tests/cli/commands.rs".to_owned(), text.to_owned()), ("tests/examples.rs".to_owned(), text.to_owned())];
+        let files = [rust_file("tests/cli/commands.rs", text), rust_file("tests/examples.rs", text)];
         let found = tests_found(&targets(), &files);
         let names: Vec<&str> = found.keys().map(|test| test.name.as_str()).collect();
         assert_eq!(names, ["commands::a", "commands::tests::b"]);
@@ -976,7 +997,7 @@ mod tests {
     fn tests_found_hashes_bodies_so_a_renamed_test_keeps_its_hash() {
         let before = "#[test]\nfn a() { assert_eq!(1, 1); }\n#[test]\nfn b() { assert!(true); }\n";
         let after = "#[test]\nfn renamed() {\n    // a comment\n    assert_eq!(1,  1);\n}\n";
-        let found = |text: &str| tests_found(&targets(), &[("tests/checklist.rs".to_owned(), text.to_owned())]);
+        let found = |text: &str| tests_found(&targets(), &[rust_file("tests/checklist.rs", text)]);
         let (before, after) = (found(before), found(after));
         let hash = |found: &BTreeMap<TestFunction, String>, name: &str| {
             found[&TestFunction { target: "checklist".into(), name: name.into() }].clone()
@@ -989,7 +1010,7 @@ mod tests {
     fn tests_found_hashes_the_same_body_behind_a_byte_order_mark_or_shebang() {
         let body = "#[test]\nfn a() { assert_eq!(\"\u{e9}\u{e9}\", \"\u{e9}\u{e9}\"); }\n";
         let hash = |text: String| {
-            tests_found(&targets(), &[("tests/checklist.rs".to_owned(), text)])
+            tests_found(&targets(), &[rust_file("tests/checklist.rs", &text)])
                 [&TestFunction { target: "checklist".into(), name: "a".into() }]
                 .clone()
         };
@@ -1024,10 +1045,10 @@ mod tests {
     #[test]
     fn binary_users_tier_check_fails_a_fast_target_naming_a_spawned_binary() {
         let files = [
-            ("tests/cli/commands.rs".to_owned(), "env(\"NYA_BIN\"); Command::new(\"nya-sim\")".to_owned()),
-            ("tests/simulation/main.rs".to_owned(), "env(\"NYA_BIN\")".to_owned()),
-            ("tests/checklist.rs".to_owned(), "fn plain() {}".to_owned()),
-            ("tests/examples.rs".to_owned(), "env(\"NYA_BIN\")".to_owned()),
+            rust_file("tests/cli/commands.rs", "env(\"NYA_BIN\"); Command::new(\"nya-sim\")"),
+            rust_file("tests/simulation/main.rs", "env(\"NYA_BIN\")"),
+            rust_file("tests/checklist.rs", "fn plain() {}"),
+            rust_file("tests/examples.rs", "env(\"NYA_BIN\")"),
         ];
         let mut failures = Failures::default();
         binary_users_tier_check(&targets(), &files, &mut failures);

@@ -61,46 +61,50 @@ struct Source {
 /// `lines [--parent <sha|none>]` counts each component's code lines, fails each one past its budget and reports each
 /// change against the parent.
 pub fn lines_run(arguments: &[String]) -> Result<(), Failures> {
-    let (change, rest) = Change::from_arguments(STEP, arguments, Path::new("."))?;
-    arguments_end(STEP, &rest)?;
-    let (parent, parent_failures) = match change.parent.as_deref().map(commit_sources_read).transpose() {
-        Ok(parent) => (parent, Failures::default()),
-        Err(failures) => (None, failures),
-    };
-    let (report, mut failures) = lines_check(Path::new("."), parent.as_deref());
-    failures.lines.extend(parent_failures.lines);
+    let arguments = Change::from_arguments(STEP, arguments, Path::new("."))?;
+    arguments_end(STEP, &arguments.rest)?;
+    let parent = arguments.change.parent.as_deref().map(commit_sources_read).transpose();
+    let parent_sources = parent.as_ref().ok().and_then(Option::as_deref);
+    let mut failures = Failures::default();
+    let report = lines_check(Path::new("."), parent_sources, &mut failures);
+    if let Err(parent_failures) = parent {
+        failures.lines.extend(parent_failures.lines);
+    }
     stdout_write("xtask", &report)?;
     failures.into_result()
 }
 
-/// The report and failures of the tree at `root` against its `benches/budgets.toml`, the counts compared with
-/// `parent`'s.
-fn lines_check(root: &Path, parent: Option<&[Source]>) -> (String, Failures) {
+/// The report of the tree at `root` against its `benches/budgets.toml`, the counts compared with `parent`'s.
+fn lines_check(root: &Path, parent: Option<&[Source]>, failures: &mut Failures) -> String {
     let components = fs::read_to_string(root.join(BUDGETS_PATH))
         .map_err(|error| Failures::one(STEP, BUDGETS_PATH, error))
         .and_then(|text| components_parse(&text));
     let components = match components {
         Ok(components) => components,
-        Err(failures) => return (String::new(), failures),
+        Err(components_failures) => {
+            failures.lines.extend(components_failures.lines);
+            return String::new();
+        }
     };
-    let (sources, mut failures) = tree_sources_read(root);
-    let (report, report_failures) = lines_report(&components, &sources, parent);
-    failures.lines.extend(report_failures.lines);
-    (report, failures)
+    let sources = tree_sources_read(root, failures);
+    lines_report(&components, &sources, parent, failures)
 }
 
 /// The report of `cargo xtask lines`: a line per component, and a `ci: lines` line for each component whose count
 /// differs from `parent`'s; with a failure for each component past its budget.
-fn lines_report(components: &[Component], sources: &[Source], parent: Option<&[Source]>) -> (String, Failures) {
-    let (counts, mut failures) = component_lines_count(components, sources);
+fn lines_report(
+    components: &[Component],
+    sources: &[Source],
+    parent: Option<&[Source]>,
+    failures: &mut Failures,
+) -> String {
+    let counts = component_lines_count(components, sources, failures);
     // What fails to count on the parent is the parent's gate's to report.
-    let parent_counts = parent.map(|parent| {
-        let (counts, _failures) = component_lines_count(components, parent);
-        counts
-    });
+    let parent_counts = parent.map(|parent| component_lines_count(components, parent, &mut Failures::default()));
     let mut report = String::new();
     for (index, component) in components.iter().enumerate() {
-        let (name, budget) = (&component.name, component.budget);
+        let name = &component.name;
+        let budget = component.budget;
         let count = counts[index];
         // Writing to a String cannot fail.
         let _ = writeln!(report, "lines {name} {count} of {budget}");
@@ -113,14 +117,13 @@ fn lines_report(components: &[Component], sources: &[Source], parent: Option<&[S
             failures.push(STEP, name, format!("{count} over {budget}"));
         }
     }
-    (report, failures)
+    report
 }
 
 /// Each component's code lines over `sources`, with a failure for each source that does not parse or belongs to no
 /// one component.
-fn component_lines_count(components: &[Component], sources: &[Source]) -> (Vec<usize>, Failures) {
-    let mut failures = Failures::default();
-    let parsed = rust_sources_parse(sources, &mut failures);
+fn component_lines_count(components: &[Component], sources: &[Source], failures: &mut Failures) -> Vec<usize> {
+    let parsed = rust_sources_parse(sources, failures);
     let test_modules = test_only_modules_find(sources, &parsed);
     let mut counts = vec![0; components.len()];
     for (index, source) in sources.iter().enumerate() {
@@ -141,7 +144,7 @@ fn component_lines_count(components: &[Component], sources: &[Source]) -> (Vec<u
             Err(message) => failures.push(STEP, &source.path, message),
         }
     }
-    (counts, failures)
+    counts
 }
 
 // ---------------------------------------------------------------------------------------------------------- components
@@ -277,16 +280,15 @@ fn path_is_under(path: &str, root: &str) -> bool {
 }
 
 /// Every counted source under `root`, sorted by path.
-fn tree_sources_read(root: &Path) -> (Vec<Source>, Failures) {
+fn tree_sources_read(root: &Path, failures: &mut Failures) -> Vec<Source> {
     let mut sources = Vec::new();
-    let mut failures = Failures::default();
     for counted_root in COUNTED_ROOTS {
         if root.join(counted_root.path).is_dir() {
-            directory_sources_read(root, counted_root.path, &mut sources, &mut failures);
+            directory_sources_read(root, counted_root.path, &mut sources, failures);
         }
     }
     sources.sort_by(|left, right| left.path.cmp(&right.path));
-    (sources, failures)
+    sources
 }
 
 fn directory_sources_read(root: &Path, relative: &str, sources: &mut Vec<Source>, failures: &mut Failures) {
@@ -374,7 +376,8 @@ fn commit_objects_read(commit: &str, paths: &[String]) -> Result<Vec<u8>, Failur
         .spawn()
         .map_err(|error| failure(error.to_string()))?;
     let requests: String = paths.iter().map(|path| format!("{commit}:{path}\n")).collect();
-    let (input, stdout) = (batch.stdin.take(), batch.stdout.take());
+    let input = batch.stdin.take();
+    let stdout = batch.stdout.take();
     let mut output = Vec::new();
     // The requests are written while the objects are read, so neither pipe fills and stalls the other; the input
     // closes when its writer ends, which ends the output.
@@ -462,14 +465,14 @@ fn test_only_modules_find(sources: &[Source], parsed: &[Option<ParsedSource>]) -
     }
     let mut test_modules = BTreeSet::new();
     while let Some(module) = pending.pop() {
-        let loaded = module.candidates.into_iter().find(|(path, _)| index_of.contains_key(path.as_str()));
+        let loaded = module.candidates.into_iter().find(|file| index_of.contains_key(file.path.as_str()));
         // A module file outside the counted sources holds nothing to leave out.
-        let Some((path, directory)) = loaded else { continue };
-        let index = index_of[path.as_str()];
+        let Some(file) = loaded else { continue };
+        let index = index_of[file.path.as_str()];
         if test_modules.insert(index)
             && let Some(source) = &parsed[index]
         {
-            pending.extend(RustItems::collect(&source.file, directory, true).modules);
+            pending.extend(RustItems::collect(&source.file, file.directory, true).modules);
         }
     }
     test_modules
@@ -493,11 +496,18 @@ struct LineRange {
     last: usize,
 }
 
-/// An out-of-line module a file declares: the files it may load, each with its own module directory, in the order rustc
-/// tries them, and whether it is compiled only under `cfg(test)`.
+/// A file an out-of-line module may load, with its own module directory.
+#[derive(Clone)]
+struct ModuleFile {
+    path: String,
+    directory: ModuleDirectory,
+}
+
+/// An out-of-line module a file declares: the files it may load, in the order rustc tries them, and whether it is
+/// compiled only under `cfg(test)`.
 #[derive(Clone)]
 struct ModuleDeclaration {
-    candidates: Vec<(String, ModuleDirectory)>,
+    candidates: Vec<ModuleFile>,
     test_only: bool,
 }
 
@@ -533,19 +543,19 @@ impl RustItems {
     }
 
     /// The files an out-of-line module `name` may load, its `#[path]` alone when it has one.
-    fn module_candidates(&self, name: String, path: Option<&str>) -> Vec<(String, ModuleDirectory)> {
+    fn module_candidates(&self, name: String, path: Option<&str>) -> Vec<ModuleFile> {
         if let Some(path) = path {
             let file = path_join(&self.directory.directory, path);
             let directory = file.rsplit_once('/').map_or("", |(directory, _)| directory).to_owned();
-            return vec![(file, ModuleDirectory { directory, relative: None })];
+            return vec![ModuleFile { path: file, directory: ModuleDirectory { directory, relative: None } }];
         }
         let parent = self.directory.modules_directory();
         let own_directory = path_join(&parent, &name);
         let named_file = path_join(&parent, &format!("{name}.rs"));
         let mod_file = path_join(&own_directory, "mod.rs");
         vec![
-            (named_file, ModuleDirectory { directory: parent, relative: Some(name) }),
-            (mod_file, ModuleDirectory { directory: own_directory, relative: None }),
+            ModuleFile { path: named_file, directory: ModuleDirectory { directory: parent, relative: Some(name) } },
+            ModuleFile { path: mod_file, directory: ModuleDirectory { directory: own_directory, relative: None } },
         ]
     }
 }
@@ -1002,7 +1012,8 @@ mod tests {
                 ("crates/harness/src/sim.rs", "/// One.\npub fn one() {\n}\n// two\npub fn two() {}\n"),
             ],
         );
-        let (report, failures) = lines_check(&root, None);
+        let mut failures = Failures::default();
+        let report = lines_check(&root, None, &mut failures);
         assert_eq!(report, "lines harness 4 of 3\n");
         assert_eq!(failures.lines, ["ci: FAIL lines harness 4 over 3"]);
         fs::remove_dir_all(root).expect("the fixture is removed");
@@ -1018,7 +1029,8 @@ mod tests {
                 ("crates/harness/Cargo.toml", "[package]\nname = \"harness\"\n"),
             ],
         );
-        let (report, failures) = lines_check(&root, None);
+        let mut failures = Failures::default();
+        let report = lines_check(&root, None, &mut failures);
         assert_eq!(report, "lines harness 3 of 3\n");
         assert!(failures.lines.is_empty(), "{:?}", failures.lines);
         fs::remove_dir_all(root).expect("the fixture is removed");
@@ -1055,7 +1067,8 @@ mod tests {
     fn rust_that_does_not_parse_fails() {
         let rows = components(BUDGETS);
         let sources = [Source { path: "crates/harness/src/sim.rs".to_owned(), text: "fn (".to_owned() }];
-        let (report, failures) = lines_report(&rows, &sources, None);
+        let mut failures = Failures::default();
+        let report = lines_report(&rows, &sources, None, &mut failures);
         assert_eq!(report, "lines harness 0 of 3\n");
         assert_eq!(failures.lines.len(), 1);
         assert!(failures.lines[0].starts_with("ci: FAIL lines crates/harness/src/sim.rs does not parse"));
@@ -1082,7 +1095,8 @@ mod tests {
                 ("crates/harness/src/root_tests/deep.rs", "fn g() {}\n"),
             ],
         );
-        let (report, failures) = lines_check(&root, None);
+        let mut failures = Failures::default();
+        let report = lines_check(&root, None, &mut failures);
         // `pub mod sim;` of lib.rs, `pub mod kept;`, `mod inline {` and its `}` of sim.rs, and kept.rs's one line.
         assert_eq!(report, "lines harness 5 of 3\n");
         assert_eq!(failures.lines, ["ci: FAIL lines harness 5 over 3"]);
@@ -1100,7 +1114,8 @@ mod tests {
                 ("crates/other/src/kept.rs", "#![cfg(not(test))]\nfn c() {}\n"),
             ],
         );
-        let (report, failures) = lines_check(&root, None);
+        let mut failures = Failures::default();
+        let report = lines_check(&root, None, &mut failures);
         assert_eq!(report, "lines harness 0 of 3\n");
         assert_eq!(failures.lines, ["ci: FAIL lines crates/other/src/kept.rs belongs to no component"]);
         fs::remove_dir_all(root).expect("the fixture is removed");
@@ -1111,7 +1126,7 @@ mod tests {
         let modules = |path: &str, text: &str| {
             let file = syn::parse_file(text).expect("the fixture parses");
             let items = RustItems::collect(&file, ModuleDirectory::of_path(path), false);
-            items.modules.into_iter().map(|module| module.candidates[0].0.clone()).collect::<Vec<_>>()
+            items.modules.into_iter().map(|module| module.candidates[0].path.clone()).collect::<Vec<_>>()
         };
         assert_eq!(modules("crates/a/src/lib.rs", "mod b;"), ["crates/a/src/b.rs"]);
         assert_eq!(modules("crates/a/src/b.rs", "mod c;"), ["crates/a/src/b/c.rs"]);
@@ -1180,7 +1195,8 @@ mod tests {
                 ("std/a.nl", "a := 1;\n"),
             ],
         );
-        let (sources, failures) = tree_sources_read(&root);
+        let mut failures = Failures::default();
+        let sources = tree_sources_read(&root, &mut failures);
         let paths: Vec<&str> = sources.iter().map(|source| source.path.as_str()).collect();
         assert_eq!(paths, ["crates/a/src/lib.rs", "editors/nvim/lua/nya.lua"]);
         assert!(failures.lines.is_empty());
@@ -1203,7 +1219,8 @@ mod tests {
         link("a", "crates/linked_crate");
         link("Cargo.toml", "crates/a/Cargo.linked.toml");
         link("missing.rs", "crates/a/src/broken.rs");
-        let (sources, failures) = tree_sources_read(&root);
+        let mut failures = Failures::default();
+        let sources = tree_sources_read(&root, &mut failures);
         let paths: Vec<&str> = sources.iter().map(|source| source.path.as_str()).collect();
         assert_eq!(paths, ["crates/a/src/lib.rs"]);
         let link_failure = |path: &str| {
@@ -1291,7 +1308,8 @@ mod tests {
              [component.b]\nlines = 9\npaths = [\"crates/a/src/x.rs\"]\n",
         );
         let sources = [Source { path: "crates/a/src/x.rs".to_owned(), text: "fn x() {}\n".to_owned() }];
-        let (_, failures) = lines_report(&rows, &sources, None);
+        let mut failures = Failures::default();
+        lines_report(&rows, &sources, None, &mut failures);
         assert_eq!(failures.lines, ["ci: FAIL lines crates/a/src/x.rs is in components a and b"]);
     }
 
@@ -1329,10 +1347,12 @@ mod tests {
         let rows = components(BUDGETS);
         let source = |text: &str| Source { path: "crates/harness/src/sim.rs".to_owned(), text: text.to_owned() };
         let parent = [source("fn a() {}\n")];
-        let (report, failures) = lines_report(&rows, &[source("fn a() {}\nfn b() {}\n")], Some(&parent));
+        let mut failures = Failures::default();
+        let sources = [source("fn a() {}\nfn b() {}\n")];
+        let report = lines_report(&rows, &sources, Some(&parent), &mut failures);
         assert_eq!(report, "lines harness 2 of 3\nci: lines harness 1 to 2 of 3\n");
         assert!(failures.lines.is_empty());
-        let (unchanged, _) = lines_report(&rows, &parent, Some(&parent));
+        let unchanged = lines_report(&rows, &parent, Some(&parent), &mut failures);
         assert_eq!(unchanged, "lines harness 1 of 3\n");
     }
 

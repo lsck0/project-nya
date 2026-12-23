@@ -79,28 +79,34 @@ struct ChangePart {
     after: Option<String>,
 }
 
+/// The change a command line names, with the arguments left.
+pub struct ChangeArguments {
+    pub change: Change,
+    pub rest: Vec<String>,
+}
+
 impl Change {
     /// Takes `--parent <sha|none>` out of `arguments` and gives the change against it, resolving the parent when the
-    /// line does not name it, with the arguments left.
-    pub fn from_arguments(step: &str, arguments: &[String], root: &Path) -> Result<(Self, Vec<String>), Failures> {
+    /// line does not name it.
+    pub fn from_arguments(step: &str, arguments: &[String], root: &Path) -> Result<ChangeArguments, Failures> {
         let mut rest = arguments.to_vec();
         let Some(index) = rest.iter().position(|argument| argument == "--parent") else {
             let parent = parent_commit(step, root)?;
             if parent.remote_missing {
                 line_print(REMOTE_MISSING_LINE);
             }
-            return Ok((Self::since_parent(step, parent.commit, root)?, rest));
+            return Ok(ChangeArguments { change: Self::since_parent(step, parent.commit, root)?, rest });
         };
         let named: Vec<String> = rest.drain(index..(index + 2).min(rest.len())).collect();
         let [_, revision] = named.as_slice() else {
             return Err(Failures::one("xtask", step, "--parent needs a commit or none"));
         };
         if revision == PARENT_NONE {
-            return Ok((Self::since_parent(step, None, root)?, rest));
+            return Ok(ChangeArguments { change: Self::since_parent(step, None, root)?, rest });
         }
         let parent = commit_resolve(step, root, revision)?
             .ok_or_else(|| Failures::one("xtask", step, format!("--parent {revision} is no commit")))?;
-        Ok((Self::since_parent(step, Some(parent), root)?, rest))
+        Ok(ChangeArguments { change: Self::since_parent(step, Some(parent), root)?, rest })
     }
 
     fn since_parent(step: &str, parent: Option<String>, root: &Path) -> Result<Self, Failures> {
@@ -159,7 +165,8 @@ impl Change {
         let mut decided_so_far = Vec::new();
         let mut hidden = Vec::new();
         for part in &self.parts {
-            let (before, after) = (part.before.as_str(), part.after.as_deref());
+            let before = part.before.as_str();
+            let after = part.after.as_deref();
             let entries_before = entries_at(Some(before))?;
             let decisions = Decisions::between(&self.step, root, before, after)?;
             decided_so_far.push(PartDecisions { decisions, entries_before });
@@ -372,9 +379,9 @@ fn word_count_in_text(text: &str, name: &str) -> usize {
 /// `budgets [--parent <sha|none>]`.
 pub fn budgets_run(arguments: &[String]) -> Result<(), Failures> {
     let root = Path::new(".");
-    let (change, rest) = Change::from_arguments("budgets", arguments, root)?;
-    arguments_end("budgets", &rest)?;
-    if budgets_change_check(&change, root)? {
+    let arguments = Change::from_arguments("budgets", arguments, root)?;
+    arguments_end("budgets", &arguments.rest)?;
+    if budgets_change_check(&arguments.change, root)? {
         line_print(NOTHING_LINE);
     }
     Ok(())
@@ -653,10 +660,13 @@ mod tests {
         // A step of the gate writes to a tracked file: the parent resolved before it still judges the commit.
         write(root, BUDGETS_PATH, "\n\n");
         let arguments = ["--check", "--parent", &first].map(str::to_owned);
-        let Ok((given, rest)) = Change::from_arguments("hash", &arguments, root) else { panic!("the parent is given") };
+        let Ok(ChangeArguments { change: given, rest }) = Change::from_arguments("hash", &arguments, root) else {
+            panic!("the parent is given")
+        };
         assert_eq!((given.parent.as_deref(), rest), (Some(first.as_str()), vec!["--check".to_owned()]));
         assert_eq!((given.base.as_deref(), given.parts.len()), (Some(first.as_str()), 2), "the commit and the edit");
-        let Ok((resolved, _)) = Change::from_arguments("hash", &[], root) else { panic!("the parent resolves") };
+        let Ok(resolved) = Change::from_arguments("hash", &[], root) else { panic!("the parent resolves") };
+        let resolved = resolved.change;
         assert_eq!((resolved.parent.as_deref(), resolved.parts.len()), (Some(second.as_str()), 0));
 
         for (arguments, message) in [
@@ -669,9 +679,10 @@ mod tests {
             };
             assert_eq!(failures.lines, [message]);
         }
-        let Ok((none, _)) = Change::from_arguments("hash", &["--parent".to_owned(), "none".to_owned()], root) else {
+        let Ok(none) = Change::from_arguments("hash", &["--parent".to_owned(), "none".to_owned()], root) else {
             panic!("none is a parent")
         };
+        let none = none.change;
         assert!(none.parent.is_none() && none.base.is_none() && none.parts.is_empty());
     }
 
@@ -812,9 +823,9 @@ mod tests {
 
     /// What `cargo xtask budgets` says of the tree, each line without what all share.
     fn loosened(root: &Path) -> Vec<String> {
-        let (change, _) =
+        let arguments =
             Change::from_arguments("budgets", &[], root).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
-        let said = match budgets_change_check(&change, root) {
+        let said = match budgets_change_check(&arguments.change, root) {
             Ok(nothing) => {
                 if nothing {
                     vec![NOTHING_LINE.to_owned()]

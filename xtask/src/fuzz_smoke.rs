@@ -95,11 +95,10 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
 /// `fuzz <target> [input]`: fuzzes one wrapper under `fence` until it finds an input or is interrupted, or runs it over
 /// the one input, the replay a `fuzz-smoke` finding prints.
 pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
-    let (target, input) = match arguments {
-        [target] => (target, None),
-        [target, input] => (target, Some(input)),
-        _ => return Err(Failures::one("xtask", "fuzz", "usage: cargo xtask fuzz <target> [input]")),
-    };
+    let [target, inputs @ ..] = arguments else { return Err(fuzz_usage()) };
+    if inputs.len() > 1 {
+        return Err(fuzz_usage());
+    }
     let wrappers = wrapper_names_list()?;
     if !wrappers.contains(target) {
         return Err(Failures::one("fuzz", target, format!("is no wrapper, one of {}", wrappers.join(", "))));
@@ -114,7 +113,7 @@ pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let failure = |message: String| Failures::one("fuzz", target, message);
     let wrapper = wrappers.iter().find(|wrapper| wrapper.name == *target);
     let wrapper = wrapper.ok_or_else(|| failure(format!("has no [[bin]] in {MANIFEST_PATH}")))?;
-    let mut command = match input {
+    let mut command = match inputs.first() {
         Some(input) => {
             let mut command = cargo_fuzz_command("run", wrapper, &toolchain, &directory);
             command.arg(input);
@@ -125,6 +124,10 @@ pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let status = command.status().map_err(|error| failure(format!("cargo fuzz run does not start: {error}")))?;
     artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), target).map_err(failure)?;
     if status.success() { Ok(ExitCode::SUCCESS) } else { Err(failure(format!("cargo fuzz run exited with {status}"))) }
+}
+
+fn fuzz_usage() -> Failures {
+    Failures::one("xtask", "fuzz", "usage: cargo xtask fuzz <target> [input]")
 }
 
 // ------------------------------------------------------------------------------------------------------------ wrappers

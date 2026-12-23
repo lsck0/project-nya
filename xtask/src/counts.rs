@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 
-use crate::{BENCH_PACKAGE, RowBench, cargo_run, target_directory};
+use crate::{BENCH_PACKAGE, RowBench, cargo_stdout, target_directory};
 
 /// The kept counts, one JSON object of bench id to its key and count.
 const KEPT_FILE: &str = "bench_counts.json";
@@ -56,7 +56,7 @@ pub fn counts_measure(benches: &[&RowBench], runner: &Path) -> Result<Counts, St
 
 /// Builds `benches/<gate>.rs` and returns its executable.
 fn executable_build(gate: &str) -> Result<PathBuf, String> {
-    let messages = cargo_run(&["bench", "--locked", "--bench", gate, "--no-run", "--message-format", "json"])?;
+    let messages = cargo_stdout(&["bench", "--locked", "--bench", gate, "--no-run", "--message-format", "json"])?;
     for line in messages.lines() {
         let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         if message["target"]["name"] == gate
@@ -93,8 +93,8 @@ fn counts_reuse_or_measure(
             }
         };
         match kept.get(&id) {
-            Some((key, count)) if *key == job.key => {
-                counts.by_id.insert(id, Ok(*count));
+            Some(kept) if kept.key == job.key => {
+                counts.by_id.insert(id, Ok(kept.count));
                 counts.reused += 1;
             }
             _ => jobs.push(job),
@@ -112,7 +112,7 @@ fn counts_reuse_or_measure(
     });
     for (job, counted) in jobs.into_iter().zip(measured) {
         if let Ok(count) = counted {
-            kept.insert(job.id.clone(), (job.key, count));
+            kept.insert(job.id.clone(), KeptCount { key: job.key, count });
         }
         counts.by_id.insert(job.id, counted);
     }
@@ -308,28 +308,35 @@ fn summary_count(path: &Path) -> Counted {
 
 // --------------------------------------------------------------------------------------------------------- kept counts
 
+/// A count an earlier run took and the key it was taken under.
+#[derive(Debug, PartialEq, Eq)]
+struct KeptCount {
+    key: String,
+    count: u64,
+}
+
 /// The kept counts, none when the file is missing or is not what `kept_write` writes: they are then measured.
-fn kept_read(path: &Path) -> BTreeMap<String, (String, u64)> {
+fn kept_read(path: &Path) -> BTreeMap<String, KeptCount> {
     let Ok(text) = fs::read_to_string(path) else { return BTreeMap::new() };
     kept_parse(&text).unwrap_or_default()
 }
 
-/// Each count and the key it was taken under, by bench id.
-fn kept_parse(text: &str) -> Option<BTreeMap<String, (String, u64)>> {
+/// Each count by bench id.
+fn kept_parse(text: &str) -> Option<BTreeMap<String, KeptCount>> {
     let entries: serde_json::Value = serde_json::from_str(text).ok()?;
     let mut kept = BTreeMap::new();
     for (id, entry) in entries.as_object()? {
         let key = entry[0].as_str()?.to_owned();
         let count = entry[1].as_u64()?;
-        kept.insert(id.clone(), (key, count));
+        kept.insert(id.clone(), KeptCount { key, count });
     }
     Some(kept)
 }
 
 /// Writes the counts beside the file and renames them onto it, so no run reads half of them.
-fn kept_write(path: &Path, kept: &BTreeMap<String, (String, u64)>) -> Result<(), String> {
+fn kept_write(path: &Path, kept: &BTreeMap<String, KeptCount>) -> Result<(), String> {
     let entries: serde_json::Map<String, serde_json::Value> =
-        kept.iter().map(|(id, (key, count))| (id.clone(), serde_json::json!([key, count]))).collect();
+        kept.iter().map(|(id, kept)| (id.clone(), serde_json::json!([kept.key, kept.count]))).collect();
     let written = path.with_extension(format!("json.{}", std::process::id()));
     fs::write(&written, serde_json::Value::from(entries).to_string())
         .and_then(|()| fs::rename(&written, path))
@@ -439,7 +446,7 @@ mod tests {
     #[test]
     fn kept_counts_read_back_and_anything_else_reads_as_none() {
         let path = std::env::temp_dir().join(format!("nya-xtask-kept-{}.json", std::process::id()));
-        let kept = BTreeMap::from([("lex".to_owned(), ("00ff".to_owned(), u64::MAX))]);
+        let kept = BTreeMap::from([("lex".to_owned(), KeptCount { key: "00ff".to_owned(), count: u64::MAX })]);
         assert_eq!(kept_write(&path, &kept), Ok(()));
         assert_eq!(kept_read(&path), kept);
         for damaged in ["", "[]", "{\"lex\": 5}", "{\"lex\": [\"00ff\", -1]}"] {
