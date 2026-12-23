@@ -820,7 +820,7 @@ pub fn check() {
 }
 
 /// The constants of the check's cycle, more than `frontend::check::NEEDS_MAX`, so the search for it is measured.
-const CHECK_RING: usize = 1000;
+const CHECK_RING: usize = 300;
 
 /// Checks a program whose constants form one cycle, R-198: one search finds it, however long it is.
 fn check_ring(platform: &Platform, executor: &ThreadExecutor) {
