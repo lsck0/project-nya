@@ -761,8 +761,23 @@ impl GrammarTree {
                         self.children(index).find(|&child| self.name(child) != "mark" && self.name(child) != "tag");
                     let word = name.map(|name| self.text(name, source)).unwrap_or_default();
                     let word = word.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_').next();
+                    // `true` is a value that a `let` with `:=` alone matches, R-276.
+                    if let Some(name) = name
+                        && self.name(name) == "boolean"
+                    {
+                        let is_matched = source[self.ends[name] as usize..].trim_ascii_start().starts_with(b":=");
+                        let is_mutable = source[..self.starts[name] as usize].trim_ascii_end().ends_with(b"mut");
+                        return (is_mutable || !is_matched)
+                            .then(|| format!("a reserved word names the binding at {at}, R-122"));
+                    }
                     matches!(word, Some(b"scope" | b"struct" | b"union" | b"enum" | b"pub" | b"distinct"))
                         .then(|| format!("the binding at {at} names a type's own word, R-122"))
+                }
+                "parameter" => {
+                    let pattern = self.children(index).find(|&child| !matches!(self.name(child), "mark" | "tag"));
+                    let word = pattern.map(|pattern| self.text(pattern, source)).unwrap_or_default();
+                    let is_reserved = RESERVED_WORDS.split(' ').any(|reserved| reserved.as_bytes() == word);
+                    is_reserved.then(|| format!("a reserved word names the parameter at {at}, R-122"))
                 }
                 "break_statement" => {
                     let touches = self.touches_string(index, source);
@@ -1397,13 +1412,16 @@ fn structure_errors(tree: &SyntaxTree) -> impl Iterator<Item = &Diagnostic> {
 pub fn parse_compare(source: &[u8]) -> Result<Agreement, String> {
     let tree = parse(source, FileId(0), "main");
     trees_compare(&tree_sitter_parse(source)?, &tree, source).or_else(|disagreement| {
-        let mut errors = structure_errors(&tree).peekable();
-        if let Some(&first) = errors.peek()
-            && matches!(first.code, Code::NestingTooDeep | Code::LiteralInvalid)
-            && errors.all(|error| error.code == first.code)
-        {
-            let nesting = first.code == Code::NestingTooDeep;
-            return Ok(if nesting { Agreement::SkippedNesting } else { Agreement::SkippedNumberDot });
+        if !tree.diagnostics.is_empty() && tree.diagnostics.iter().all(|error| error.code == Code::NestingTooDeep) {
+            return Ok(Agreement::SkippedNesting);
+        }
+        // Past such a `.` the two read different programs, the grammar a member's name, so no later error is compared.
+        let bare_dot = structure_errors(&tree).next().is_some_and(|error| {
+            let at = error.primary().map_or(0, |label| label.span.start as usize);
+            error.code == Code::LiteralInvalid && source.get(at) == Some(&b'.')
+        });
+        if bare_dot {
+            return Ok(Agreement::SkippedNumberDot);
         }
         let Some(settled) = question_settle(&tree, source) else { return Err(disagreement) };
         let Settled { question, source: settled, breaks } = settled;

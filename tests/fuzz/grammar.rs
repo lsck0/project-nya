@@ -510,9 +510,28 @@ fn a_malformed_number_is_compared_and_a_bare_dot_skipped() {
     for number in ["0755", "12km", "0x1.8", "0b12", "1__0"] {
         assert_eq!(agreement(&format!("let x := {number};")), Agreement::Accepted, "{number}");
     }
-    assert_eq!(agreement("let x := 5. y;"), Agreement::SkippedNumberDot);
+    for dot in ["let x := 5. y;", "let x := 5.\ny();"] {
+        assert_eq!(agreement(dot), Agreement::SkippedNumberDot, "{dot}");
+    }
+    assert!(parse_compare(b"scope main;\nlet x := 0755;\n").is_ok_and(|agreement| agreement == Agreement::Refused));
     // Another error beside the number refuses the source.
     assert_eq!(agreement("let x := 0755 );"), Agreement::Refused);
+}
+
+#[test]
+fn a_reserved_value_names_no_parameter_or_binding() {
+    for source in [
+        "const f := fn(true) { };",
+        "const f := fn(scope) { };",
+        "const f := fn(a: u8, @noalias false: b8) { };",
+        "let true: b8 = x;",
+        "let mut true := x;",
+    ] {
+        assert_eq!(agreement(source), Agreement::Refused, "{source}");
+    }
+    for source in ["const f := fn(a: b8 = true) { };", "let true := f() else { return; };"] {
+        assert_eq!(agreement(source), Agreement::Accepted, "{source}");
+    }
 }
 
 #[test]

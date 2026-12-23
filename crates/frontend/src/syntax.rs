@@ -2511,7 +2511,8 @@ impl Parser<'_> {
     }
 
     /// A statement of a scope, which holds `const` declarations alone, R-210: any other is parsed whole and is one error
-    /// at its first token, unless it reported one of its own or the lexer reported one of its tokens or the next.
+    /// at its first token, unless it reported one of its own or the lexer reported one of its tokens or the next. A
+    /// malformed number in it is another mistake, which hides none, R-142.
     fn scope_statement(&mut self, mode: Statements) -> u32 {
         let start = self.position;
         let reported = self.tree.diagnostics.len();
@@ -2525,7 +2526,7 @@ impl Parser<'_> {
             Some(NodeKind::Declaration) => self.tree.tokens.kind(TokenIndex(self.first_token(item))) != TokenKind::Let,
             _ => false,
         };
-        let silent = self.tree.diagnostics.len() == reported
+        let silent = self.tree.diagnostics[reported..].iter().all(|error| error.code == Code::LiteralInvalid)
             && !(start..=self.position).any(|position| {
                 self.significant.get(position).is_some_and(|&token| self.tree.tokens.kind(TokenIndex(token)).is_error())
             });
@@ -5298,7 +5299,7 @@ mod tests {
         for body in ["let a := 5. y;", "let a := f(5. y);", "let a := 5. u8.(3);"] {
             assert_eq!(codes_of(&body_source(body)), [Code::LiteralInvalid], "{body}");
         }
-        for source in ["scope main;\nlet a := 5.", "scope main;\nconst f := fn() { let a := 5. };\n"] {
+        for source in ["scope main;\nconst a := 5.", "scope main;\nconst f := fn() { let a := 5. };\n"] {
             assert_eq!(
                 codes_of(source),
                 [Code::LiteralInvalid, Code::UnexpectedToken],
@@ -5319,6 +5320,10 @@ mod tests {
             assert_eq!(found, applicabilities, "{body:?}");
         }
         assert_eq!(codes_of(&body_source("let a := 5. );")), [Code::LiteralInvalid, Code::UnexpectedToken]);
+        for statement in ["let a := 0755;", "0755 = b;"] {
+            let codes = codes_of(&format!("scope main;\n{statement}\n"));
+            assert_eq!(codes, [Code::LiteralInvalid, Code::UnexpectedToken], "a scope holds no {statement}");
+        }
         for body in ["const x := 5.abs();", "const x := 0..5;", "const x := pair.1.2;", "const x := s[5..];"] {
             assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [], "{body}");
         }
@@ -5349,7 +5354,7 @@ mod tests {
         "while x { }",
         "switch x { case 1 { } }",
         "loop { }",
-        "block { }",
+        "block:a { }",
         "return x;",
         "defer f();",
     ];
@@ -5360,6 +5365,7 @@ mod tests {
             let source = body_source(&format!("let y: u32 = 1 {next}"));
             let after = source.find("= 1").expect("the value") + 3;
             let fixed = source.replacen("= 1", "= 1;", 1);
+            assert_eq!(codes_of(&fixed), [], "the fix of {source:?} parses");
             assert_eq!(one_fix(&source), (Code::UnexpectedToken, after, vec![Applicability::Suggested], fixed));
         }
     }
