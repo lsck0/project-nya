@@ -642,6 +642,9 @@ impl<'checker> BodyChecker<'checker> {
     /// `left op right` through the one operator declaration over the operands' types, a literal taking the other
     /// operand's type, R-261.
     pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
+        let symbol = self.view.token_text(operator);
+        // The ranges come to `std/core` with the types they build, R-278.
+        let is_range = matches!(symbol, ".." | "..=");
         if left.is_literal() && right.is_literal() {
             // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float's
             // fold is P3's.
@@ -652,6 +655,9 @@ impl<'checker> BodyChecker<'checker> {
                 Operand::Literal(node) | Operand::Negated { number: node, .. } => self.is_float_literal(node),
                 Operand::Node(_) | Operand::Checked(_) => false,
             });
+            if is_range {
+                return self.value_waits("P1b");
+            }
             return self.value_waits(if is_float { "P3" } else { "P2" });
         }
         let literal_first = left.is_literal() && !right.is_literal();
@@ -668,7 +674,6 @@ impl<'checker> BodyChecker<'checker> {
         if left_type.is_error() || right_type.is_error() {
             return self.error_expression();
         }
-        let symbol = self.view.token_text(operator);
         let (mut found, lost) = self.operators_find(symbol, left_type, right_type);
         let reads = match found.count {
             0 if !lost => self.operands_read(symbol, left_type, right_type),
@@ -691,6 +696,7 @@ impl<'checker> BodyChecker<'checker> {
                 self.operator_call(entry.declaration, vec![left, right], self.view.start(operator))
             }
             (None, _) if lost => self.error_expression(),
+            (None, _) if is_range => self.value_waits("P1b"),
             // An operand of `noreturn` leaves the choice to the other, R-282's, and the floats' operators are P3's.
             (None, _) if left_type.is_never(self.db) || right_type.is_never(self.db) => harness::not_supported("P2"),
             (None, _)

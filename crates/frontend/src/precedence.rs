@@ -39,6 +39,10 @@ const GROUP_MARK: &str = "precedence";
 const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
 /// The prefixes the language itself reads, never declared, R-192.
 const BUILT_IN_PREFIXES: &[&str] = &["&", "*"];
+/// The infixes that build ranges, R-278, and the group of `std/core` they join. `std/core` declares them with the types
+/// they build, P1b; until then a chain with one folds by this group, and the checker reports the phase.
+const RANGES: &[&str] = &["..", "..="];
+const RANGE_GROUP: &str = "range";
 
 // ------------------------------------------------------------------------------------------------ what a file declares
 
@@ -1264,6 +1268,14 @@ impl<'files> TableBuilder<'files> {
         }
         for &symbol in BUILT_IN_PREFIXES {
             entries.push(SymbolEntry { symbol, fixity: Fixity::Prefix, group: GroupId::TIGHTEST });
+        }
+        if self.has_prelude
+            && let Some(&group) = self.by_name.get(&(0, RANGE_GROUP))
+        {
+            let undeclared = |symbol: &&&str| !self.symbols.contains_key(&(Fixity::Infix as u32, **symbol));
+            for &symbol in RANGES.iter().filter(undeclared) {
+                entries.push(SymbolEntry { symbol, fixity: Fixity::Infix, group: GroupId::declared(group) });
+            }
         }
         for ((_, symbol), joined) in std::mem::take(&mut self.symbols) {
             let fixity = joined.first.fixity;
