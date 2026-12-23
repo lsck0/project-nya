@@ -9573,7 +9573,7 @@ const main := fn() {
     let pair := (4, 1);
     report(pair.0 == 4 and pair.1 == 1, "a tuple is read by .0 and .1");
     report(width(bounds()) == 5, "two tuples of the same types are one type");
-    let .{ low = start, high = end } := extent();
+    let .{ low as start, high as end } := extent();
     report(end - start == 6, "an anonymous struct return type is built and destructured");
     let box: Box = .{ size = .{ width = 4, height = 5 } };
     report(box.size.width * box.size.height == 20, "an anonymous struct field is built and read");
@@ -11652,7 +11652,7 @@ fn r212_a_slice_is_never_taken_apart_by_a_pattern() {
 
 const SHAPE_PATTERNS: &str = r#"scope main;
 
-const .{ println = say } := scope "std/io";
+const .{ println as say } := scope "std/io";
 
 const Circle := struct {
     radius: f32;
@@ -11687,7 +11687,7 @@ const has_area := fn(shape: Shape) -> b8 {
 const column := fn(point: Point) -> s32 {
     return switch point {
         case .{ x = 0, y } { y }
-        case .{ x = across, .. } { across }
+        case .{ x as across, .. } { across }
     };
 };
 
@@ -11708,10 +11708,10 @@ const greet := fn() {
 #[test]
 fn r212_variant_struct_scope_and_tuple_patterns_bind_names() {
     assert_program_checks(SHAPE_PATTERNS, ".variant, .variant(pattern), .{ } over a struct and a scope, and (a, b)");
-    let unnamed = variant(SHAPE_PATTERNS, "case .{ x = across, .. }", "case .{ x = across }");
-    program_one_error_at(&unnamed, "case .{ x = across }", "a struct pattern without `..` names every field");
-    let rest = variant(SHAPE_PATTERNS, "const .{ println = say } :=", "const .{ println = say, .. } :=");
-    program_one_error_at(&rest, "println = say, ..", "a scope pattern takes no `..`");
+    let unnamed = variant(SHAPE_PATTERNS, "case .{ x as across, .. }", "case .{ x as across }");
+    program_one_error_at(&unnamed, "case .{ x as across }", "a struct pattern without `..` names every field");
+    let rest = variant(SHAPE_PATTERNS, "const .{ println as say } :=", "const .{ println as say, .. } :=");
+    program_one_error_at(&rest, "println as say, ..", "a scope pattern takes no `..`");
     let payload = variant(SHAPE_PATTERNS, "case .circle(.{ radius }) { radius }", "case .circle(whole) { whole }");
     program_one_error_at(
         &payload,

@@ -201,6 +201,8 @@ pub enum Code {
     NameTaken = 30,
     /// A `const _` without a tag, which nothing can reach, R-064.
     TagMissing = 31,
+    /// A new name in a pattern without `as`, or an `as` that gives none, its fix the one spelling, R-212.
+    PatternNameInvalid = 32,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -241,6 +243,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::LinkRefused, summary: "the linker refused the program" },
     CodeEntry { code: Code::NameTaken, summary: "name taken" },
     CodeEntry { code: Code::TagMissing, summary: "missing tag" },
+    CodeEntry { code: Code::PatternNameInvalid, summary: "invalid pattern name" },
 ];
 
 impl Code {

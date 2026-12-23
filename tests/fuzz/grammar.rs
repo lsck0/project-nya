@@ -282,6 +282,11 @@ const ACCEPTED: &[&str] = &[
     "let y := not *p;",
     "let y := a and not -p;",
     "const g := fn() -> @must_use u8 { return 1; };",
+    "let .{ width as w, height, inner = .{ depth as d, .. } } := size;",
+    "const .{ println as say } := scope \"std/io\";",
+    "switch shape { case .circle(.{ radius as r }) { r } }",
+    "for .{ key as k, value } in map { }",
+    "x.as(y);",
 ];
 
 const REFUSED: &[&str] = &[
@@ -317,6 +322,15 @@ const REFUSED: &[&str] = &[
     "let x := .{ a + b = c };",
     "let x := (a = b);",
     "let limit := 1;",
+    "let as := 1;",
+    "let x := width as w;",
+    "let (width as w, height) := size;",
+    "let .{ width as mut w } := size;",
+    "let .{ inner as .{ depth } } := size;",
+    "let .{ inner as i = .{ depth } } := size;",
+    "let .{ inner.depth as d } := size;",
+    "let .{ .width as w } := size;",
+    "f a as b { }",
     "limit = 1;",
     "let x := fn(a) limit depth 3 requires r > 0 { return a; };",
     "x[1, 2];",

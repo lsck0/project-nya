@@ -1,0 +1,14 @@
+error[N0032]: `=` gives no new name
+ --> /project/tests/diagnostics/N0032.nl:9:12
+  |
+9 |     let .{ width = w, height } := size;
+  |            ^^^^^^^^^ binds the field `width` as `w`
+  |
+  = note: in a pattern `as` gives a field its new name and `=` matches what is inside it
+help: write `as` before the new name
+  |
+9 |     let .{ width as w, height } := size;
+  |                 ~~~~
+  |
+
+check: errors 1

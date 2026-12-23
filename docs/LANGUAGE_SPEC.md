@@ -311,9 +311,9 @@ const main := fn() {
       graph is read from syntax alone, R-024, except the edges into a generated scope, R-260, which resolve after the
       handler that adds it runs. A constant binds it, `const io := scope "std/io";`, so the name in the importing file
       is that file's choice like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several
-      of a scope's declarations at once, a directory's modules or a file's symbols, each under its own name or renamed,
-      `const .{ println = say } := scope "std/io";`, and nested, `const .{ io = .{ println } } := scope "std";`,
-      with the scope pattern of R-212, so a file's imports are one line.
+      of a scope's declarations at once, a directory's modules or a file's symbols, each under its own name or, with
+      `as`, a new one, `const .{ println as say } := scope "std/io";`, and nested, `const .{ io = .{ println } }
+      := scope "std";`, with the scope pattern of R-212, so a file's imports are one line.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
       names a tag or commit, `scope "gitlab.com/group/sub/engine@v2.1.0"`, and without one the shortest prefix of the
@@ -895,30 +895,42 @@ let (width, height) := wheel.bounds();
 - [ ] **R-212** A pattern matches a value's shape and binds names. The forms: a literal or a constant, a constant of an
       integer, `b8`, `char`, enum or `String` type, matched by value, a `String` by its bytes, R-111, any other constant
       being a compile error offering a guard, `case p if p == ORIGIN`, `a..b` and `a..=b` over integers and characters,
-      `_`, a name that binds, `.variant`, which matches whatever the payload, and `.variant(pattern)`,
-      `.{ field = pattern, other }` over a struct where a bare field name binds that field and `..` stands for the
-      fields not named, without which every field is named, the same `.{ }` over a scope, which names any subset of its
-      declarations and takes no `..`, `.{ name = local }` binding `name` as `local`, R-021, `(pattern, pattern)` over a
-      tuple; an array or slice is taken apart by `slice.split_first(values) -> ?(*T, Slice(*T))`, R-372, never by a
-      pattern, since `Array` and `Slice` are `std` types the pattern grammar does not know. No float literal, constant
-      or range is a pattern: `case 0.0` is an error, since `-0.0` and NaN would make it ambiguous, and a float matches
-      through a guard. `case p1, p2` takes either and binds only names both bind, each of one type in both, its
-      mutability included, so `case .a(x), .b(x)` where one binds a `*T` and the other a `*mut T` is an error naming
-      both. `case pattern if condition` adds a guard, R-276, ignored by the coverage check. Patterns stand in
-      `for pattern in`, `switch`, `if let pattern := value { } else { }`, `while let`, `let pattern := value;` for a
-      pattern that cannot fail, and `let pattern := value else { ... };` whose `else` ends its path; a `let ... else`
-      value ends in `}` only inside parentheses, R-270, and its `else` block splices as any block operand does, R-268,
-      so a `continue`, `break` or `return` in it acts on the enclosing loop or function. `value is pattern` is a `b8`
-      test that binds nothing. `if let`, `while let`, `let ... else` and `is` are `std/core` templates over `switch`,
-      R-275, and a pattern operand is parsed as an expression that admits pattern forms, read as a pattern once
-      resolved, R-270. Matching through a pointer binds pointers of the same mutability, and a payload that is a pointer
-      binds as itself, never as a pointer to a pointer: `switch &mut shape { case .circle(c) { c.radius *= 2; } }`, and
-      a pattern looks through a `*T` payload, so nested patterns walk a tree. Reading a union field by name,
+      `_`, a name that binds, `.variant`, which matches whatever the payload, and `.variant(pattern)`, `.{ field =
+      pattern, other, third as name }` over a struct, where a bare field name binds that field, `third as name` binds
+      the field `third` under the new name `name`, and `..` stands for the fields not named, without which every field
+      is named, the same `.{ }` over a scope, which names any subset of its declarations and takes no `..`, R-021,
+      `(pattern, pattern)` over a tuple; an array or slice is taken apart by `slice.split_first(values) -> ?(*T,
+      Slice(*T))`, R-372, never by a pattern, since `Array` and `Slice` are `std` types the pattern grammar does not
+      know. No float literal, constant or range is a pattern: `case 0.0` is an error, since `-0.0` and NaN would make it
+      ambiguous, and a float matches through a guard. `case p1, p2` takes either and binds only names both bind, each of
+      one type in both, its mutability included, so `case .a(x), .b(x)` where one binds a `*T` and the other a `*mut T`
+      is an error naming both. `case pattern if condition` adds a guard, R-276, ignored by the coverage check. Patterns
+      stand in `for pattern in`, `switch`, `if let pattern := value { } else { }`, `while let`, `let pattern := value;`
+      for a pattern that cannot fail, and `let pattern := value else { ... };` whose `else` ends its path; a `let ...
+      else` value ends in `}` only inside parentheses, R-270, and its `else` block splices as any block operand does,
+      R-268, so a `continue`, `break` or `return` in it acts on the enclosing loop or function. `value is pattern` is a
+      `b8` test that binds nothing. `if let`, `while let`, `let ... else` and `is` are `std/core` templates over
+      `switch`, R-275, and a pattern operand is parsed as an expression that admits pattern forms, read as a pattern
+      once resolved, R-270. Matching through a pointer binds pointers of the same mutability, and a payload that is a
+      pointer binds as itself, never as a pointer to a pointer: `switch &mut shape { case .circle(c) { c.radius *= 2; }
+      }`, and a pattern looks through a `*T` payload, so nested patterns walk a tree. Reading a union field by name,
       `shape.circle`, does not exist. Destructuring by name has this one shape, `.{ }`, for a struct and for any scope
-      alike, R-021, R-238, and a tuple destructures by position, `(a, b)`, R-213. `a..b` and `a..=b` over integer and
-      character constants are pattern forms of the language, never calls of `(_ .. _)` or `(_ ..= _)`, which build range
-      values outside patterns, R-236. A library type matches a range only through a guard, `case n if n in span`. A rest
-      `..` where a pattern refuses it is an error at that `..`.
+      alike, R-021, R-238, and a tuple destructures by position, `(a, b)`, R-213. In every such pattern `as` alone gives
+      a new name, the field on its left and the name on its right as in `const .{ println as say } := scope
+      "std/io";`, `let .{ width as w, height as h } := size;` and `case .circle(.{ radius as r })`, and `=` matches what
+      is inside the field with another pattern: `.{ io = .{ println } }`, `.{ x = 3 }`, `.{ state = .open(name) }`,
+      `.{ ends = (first, last) }`, `.{ width = _ }`, or a constant's value, `.{ width = LIMIT }`. So a plain name after
+      `=` that names no constant the pattern sees, and in a `const` pattern, which cannot fail, any plain name, is an
+      error whose `certain` fix writes `as`, R-141, `suggested` where the name is a compile time parameter's or an
+      `unroll for`'s, since its value may be meant and only a constant's is matched. After `as` stands one name. `width
+      as _` is an error whose `certain` fix writes `width = _`, since `_` is no name, and `width as width` and `width =
+      width` are errors whose `certain` fix writes `width`. No mark stands after `as`: a `let mut` makes every name its
+      pattern binds mutable, `let mut .{ width as w } := size;`. A field is renamed or taken apart, never both, since no
+      pattern binds a value beside its parts. A literal builds and binds nothing, so `.{ width = w }` there is the field
+      `width` with the value `w`, R-102, and an `as` in one is an error. `a..b` and `a..=b` over integer and character
+      constants are pattern forms of the language, never calls of `(_ .. _)` or `(_ ..= _)`, which build range values
+      outside patterns, R-236. A library type matches a range only through a guard, `case n if n in span`. A rest `..`
+      where a pattern refuses it is an error at that `..`.
 - [ ] **R-046** `switch value { case <pattern> { ... } }`, R-212, with no fallthrough and no arrow. The arms are tried
       in order. A switch over a closed enum, a union or a `b8` covers every value, which the compiler checks through
       nested patterns, and an arm no value can reach is an error. A switch over an open enum, an integer, a `char` or a
@@ -1769,7 +1781,7 @@ const main: fn() -> Result(void, error.Error);
       end, `///` documenting the declaration below and `//!` the file, standing above its scope line; there is no block
       comment. The reserved words are the core's `scope`, `const`, `let`, `mut`, `pub`, `fn`, `struct`, `union`,
       `distinct`, `switch`, `case`, `loop`, `limit`, `break`, `continue`, `return`, `defer`, `asm`, `quote`, `requires`,
-      `block` and `enum`, and `std/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`,
+      `block`, `enum` and `as`, and `std/core`'s `if`, `else`, `while`, `for`, `in`, `unroll`, `and`, `or`, `not`, `is`,
       `with`, `tail`, `true` and `false`, R-270; a word after `limit`, as `iterations` and `calls`, is a word of that
       form, never reserved. `limit` itself is reserved everywhere, so it names no declaration, parameter, field or
       label, and stands elsewhere only after a `.`, R-257; one that neither a word of a clause nor a bound follows,
@@ -2531,9 +2543,9 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       void)` is a set with no more code, R-226; `(A, void)` is a type of its own, isomorphic to `A`, R-377.
 
 - [ ] **R-102** `.{ ... }` is the one literal for structs, arrays, slices and vectors, and its type comes from where it
-      stands: a declared type, a parameter, a return type or a field, whose `(.{ _ })` hook builds it, R-280. In a
-      `.{ }` whose type builds from named fields, or given to a `$T` parameter, a bare name `x` is the field `x = x`,
-      the pattern rule of R-212 read backwards, `.{ width, height }`, and `nya format` writes that short form wherever
+      stands: a declared type, a parameter, a return type or a field, whose `(.{ _ })` hook builds it, R-280. In a `.{
+      }` whose type builds from named fields, or given to a `$T` parameter, a bare name `x` is the field `x = x`, as in
+      a pattern it binds the field `x`, R-212, `.{ width, height }`, and `nya format` writes that short form wherever
       name and field agree. Where no type is expected, a `.{ ... }` is an error whose fix writes `T.{ ... }`, never an
       anonymous struct that converts later, except as the argument of a `$T` parameter, which a function reads through
       reflection, `io.print_fields("label", .{ small, rounded })` and `log.info(.{ ... })`: there it makes an anonymous

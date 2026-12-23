@@ -285,3 +285,27 @@ const b := (1,);
     (identifier)
     (tuple_expression
       (number))))
+
+================================================================================
+new names of a pattern's fields
+================================================================================
+
+scope t;
+const .{ println as say, io = .{ print } } := scope "std";
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (struct_literal
+      (field_rename
+        (identifier)
+        (identifier))
+      (field_initializer
+        (identifier)
+        (struct_literal
+          (identifier))))
+    (import_expression
+      (string))))

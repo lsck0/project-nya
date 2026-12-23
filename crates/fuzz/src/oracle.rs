@@ -155,7 +155,8 @@ pub enum Pattern {
     Variant { name: String, payload: PatternId },
     /// `(pattern, pattern, ...)`.
     Tuple(Vec<PatternId>),
-    /// `.{ field = pattern, ... }`, a bare field name being `Binding` of that name; `rest` writes `..`.
+    /// `.{ field = pattern, ... }`, a field with a `Binding` written `field`, or `field as name` under another name,
+    /// never `field = name`; `rest` writes `..`.
     Struct { fields: Vec<(String, PatternId)>, rest: bool },
 }
 

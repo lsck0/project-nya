@@ -6,9 +6,11 @@
 
 use std::path::Path;
 
-use frontend::diagnostic::{Applicability, Code, FileId, Span};
+use frontend::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 use frontend::format::print;
-use frontend::syntax::{NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, lex, parse, scope_line_missing};
+use frontend::syntax::{
+    NodeKind, SyntaxTree, TokenIndex, TokenKind, Tokens, lex, parse, pattern_names_check, scope_line_missing,
+};
 use harness::sim::Seed;
 
 use crate::check::{
@@ -171,8 +173,8 @@ const main := fn() {
 /// `r122_limit_is_no_name_anywhere`.
 const RESERVED_WORDS: &[&str] = &[
     "scope", "const", "let", "mut", "pub", "fn", "struct", "union", "distinct", "switch", "case", "loop", "break",
-    "continue", "return", "defer", "asm", "quote", "requires", "block", "enum", "if", "else", "while", "for", "in",
-    "unroll", "and", "or", "not", "is", "with", "tail", "true", "false",
+    "continue", "return", "defer", "asm", "quote", "requires", "block", "enum", "as", "if", "else", "while", "for",
+    "in", "unroll", "and", "or", "not", "is", "with", "tail", "true", "false",
 ];
 
 /// Asserts a check that exits 1 with its every error on `line`, one of them at `column` when one is given.
@@ -1660,4 +1662,185 @@ fn parse_reports_an_assignment_on_the_line_of_a_form_s_block_once() {
         assert_eq!(found.len(), 1, "{text:?}: {found:?}");
         assert!(found[0].2.iter().all(|edit| edit.0 != Applicability::Certain), "{text:?}: {found:?}");
     }
+}
+
+/// The certain edits of every error of `source` applied, each error `PatternNameInvalid` on its own.
+fn pattern_names_fixed(source: &str) -> String {
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(code, 1, "{source} reports its names: {diagnostics:?}");
+    let mut text = source.as_bytes().to_vec();
+    for diagnostic in diagnostics.iter().rev() {
+        assert_eq!(diagnostic["code"], Code::PatternNameInvalid.to_string(), "{source}: {diagnostic}");
+        assert!(diagnostic_edits(diagnostic).iter().all(|edit| edit.3 == "certain"), "{source}: {diagnostic}");
+        text = edits_apply(&text, diagnostic);
+    }
+    String::from_utf8(text).expect("a fix keeps UTF-8")
+}
+
+/// The syntax errors of `source`, the pattern names among them; what a later phase checks is not asked.
+fn pattern_name_errors(source: &str) -> Vec<Code> {
+    let tree = parse(source.as_bytes(), FileId(0), "main");
+    let names = pattern_names_check(&tree, source.as_bytes(), FileId(0));
+    tree.diagnostics.iter().chain(&names).map(|diagnostic| diagnostic.code).collect()
+}
+
+/// What `pattern_names_check` says of `source`, which parses.
+fn pattern_name_diagnostics(source: &str) -> Vec<Diagnostic> {
+    let tree = parse(source.as_bytes(), FileId(0), "main");
+    assert_eq!(tree.diagnostics.len(), 0, "{source}: {:?}", tree.diagnostics);
+    pattern_names_check(&tree, source.as_bytes(), FileId(0))
+}
+
+/// Every place a pattern stands in, R-212, as a function's statement around `{}`.
+const PATTERN_PLACES: &[&str] = &[
+    "let {} := size;",
+    "let mut {} := size;",
+    "let {} := size else { return; };",
+    "const {} := geometry;",
+    "switch shape { case {} { } case .point { } }",
+    "switch shape { case .circle({}), .disc({}) { } case .point { } }",
+    "switch shape { case .some(entry) if let {} := entry.port and ready { } case _ { } }",
+    "if let {} := next() { }",
+    "while let {} := next() { }",
+    "for {} in sizes { }",
+    "unroll for {} in sizes { }",
+    "let tested := size is {} and ready;",
+    "let area := fn({}: Size) -> u32 { return 1; };",
+    "let ({}, rest) := pair;",
+    "let area := fn({}) size;",
+    "run(fn() { let {} := size; });",
+    "let .some(.some({})) := size else { return; };",
+];
+
+#[test]
+fn a_new_name_in_a_pattern_is_written_with_as() {
+    for place in PATTERN_PLACES {
+        let program = |pattern: &str| {
+            format!("scope main;\n\nconst main := fn() {{\n    {}\n}};\n", place.replace("{}", pattern))
+        };
+        let renamed = program(".{ width as w, height, inner = .{ depth as d, .. } }");
+        assert_eq!(pattern_name_errors(&renamed), [], "{renamed}");
+        let old = program(".{ width = w, height = height, inner = .{ depth=d, .. } }");
+        assert_eq!(pattern_names_fixed(&old), renamed, "{place}");
+    }
+}
+
+#[test]
+fn an_equal_sign_in_a_pattern_matches_what_is_inside_the_field() {
+    let source = r#"scope main(depth: u32 = 3);
+
+const LIMIT: u32 = 4;
+const .{ println as say, HOME } := scope "std/io";
+
+const main := fn() {
+    const near: u32 = 1;
+    switch point {
+        case .{ x = 3, y = _ } { }
+        case .{ x = LIMIT, y = near } { }
+        case .{ x = HOME, y = depth } { }
+        case .{ x = 0..LIMIT, y = .open(name) } { }
+        case .{ x = (left, right), y = geometry.ORIGIN } { }
+        case .{ x = true, y = -1 } { }
+    }
+    let built := Point.{ x = near, y = other };
+    let moved := move(.{ x = other, y = other });
+};
+"#;
+    assert_eq!(pattern_name_errors(source), []);
+}
+
+#[test]
+fn a_constant_matches_after_the_equal_sign_only_where_it_is_seen() {
+    let source = "scope main;\n\nconst first := fn() {\n    const near: u32 = 1;\n};\n\nconst second := fn() {\n    \
+                  switch point { case .{ x = near } { } }\n    const .{ area = near } := geometry;\n};\n";
+    // `near` is `first`'s constant, and `second`'s only once its own pattern binds it, which no `=` does.
+    let fixed = pattern_names_fixed(source);
+    assert!(fixed.contains("const .{ area as near } := geometry;"), "{fixed}");
+}
+
+#[test]
+fn as_names_nothing_but_a_new_name() {
+    let program = |statement: &str| format!("scope main;\n\nconst main := fn() {{\n    {statement}\n}};\n");
+    let fixes = [
+        ("let .{ width as _, height } := size;", "let .{ width = _, height } := size;"),
+        ("let .{ width as width, height } := size;", "let .{ width, height } := size;"),
+        ("let .{ width = // wide\n        w } := size;", "let .{ width as // wide\n        w } := size;"),
+    ];
+    for (old, new) in fixes {
+        assert_eq!(pattern_names_fixed(&program(old)), program(new), "{old}");
+    }
+    // No mark, pattern or path stands after `as`, a field is renamed or taken apart, and `as` is no name.
+    for statement in [
+        "let .{ width as mut w } := size;",
+        "let .{ inner as .{ depth } } := size;",
+        "let .{ inner as i = .{ depth } } := size;",
+        "let .{ inner.depth as d } := size;",
+        "let (width as w, height) := size;",
+        "let as: u32 = 1;",
+        "let x := width as w;",
+    ] {
+        assert!(pattern_name_errors(&program(statement)).contains(&Code::UnexpectedToken), "{statement}");
+    }
+    assert_eq!(pattern_name_errors(&program("let number := meta.Number.as(u32);")), [], "a word after `.` is a name");
+}
+
+#[test]
+fn a_literal_builds_its_fields_and_renames_none() {
+    for statement in [
+        "let size := Size.{ width as w };",
+        "let size := .some(.{ width as w });",
+        "run(fn() { let size := Size.{ width as w }; });",
+        "run(fn(size: Size = .{ width as w }) { });",
+        "run(struct { size: Size = .{ width as w }; });",
+        "with context { let size := Size.{ width as w }; }",
+    ] {
+        let source = format!("scope main;\n\nconst main := fn() {{\n    {statement}\n}};\n");
+        let diagnostics = pattern_name_diagnostics(&source);
+        assert_eq!(diagnostics.len(), 1, "{statement}: {diagnostics:?}");
+        assert_eq!(diagnostics[0].edits[0].applicability, Applicability::Suggested, "{statement}");
+    }
+}
+
+/// A type call's arguments build a type wherever the type stands, a parameter without a name included, R-050.
+#[test]
+fn a_literal_in_a_type_is_no_pattern() {
+    for statement in [
+        "const Handler := fn(Table(.{ key = u32, name = String })) -> void;",
+        "const Handler := fn((Table(.{ key = u32 }), u32)) -> void;",
+        "const Handler := fn(table: Table(.{ key = u32 })) -> void;",
+        "const run := fn(callback: fn(Ring(.{ size = count })) -> void) { return; };",
+        "const Table(.{ key = u32 }).find := fn() { return; };",
+        "const Rows[.{ key = u32 }].find := fn() { return; };",
+    ] {
+        assert_eq!(pattern_name_diagnostics(&format!("scope main;\n\n{statement}\n")).len(), 0, "{statement}");
+    }
+}
+
+/// A compile time parameter's or an `unroll for`'s name after `=` may be meant as a value, so `nya fix` leaves it
+/// alone.
+#[test]
+fn a_compile_time_name_after_the_equal_sign_gets_a_suggested_fix() {
+    let applicabilities = |body: &str| {
+        let source = format!("scope main;\n\nconst f := fn($count: u64, p: Point) {{\n    {body}\n}};\n");
+        let diagnostics = pattern_name_diagnostics(&source);
+        diagnostics.iter().map(|diagnostic| diagnostic.edits[0].applicability).collect::<Vec<_>>()
+    };
+    let (certain, suggested) = (Applicability::Certain, Applicability::Suggested);
+    assert_eq!(applicabilities("switch p { case .{ x = count, .. } { } }"), [suggested]);
+    assert_eq!(applicabilities("unroll for i in 0..3 { switch p { case .{ x = i, .. } { } } }"), [suggested]);
+    assert_eq!(applicabilities("unroll for i in 0..3 { } switch p { case .{ x = i, .. } { } }"), [certain]);
+    for declaration in [
+        "const f := fn(s: *mut Stack($T, $capacity), p: P) { switch p { case .{ x = capacity, .. } { } } };",
+        "const f := fn(s: Array($T, $n)) -> b8 { return s is .{ len = n }; };",
+        "const S := struct(count: u64) { x: u32; } requires q is .{ a = count };",
+        "const S := struct(count: u64) { x: u32 = switch q { case .{ a = count } { 1 } case _ { 2 } }; };",
+        "const U := union(count: u64) { x: u32; } requires q is .{ a = count };",
+        "const D := distinct(minimum: P) P requires value is .{ a = minimum };",
+    ] {
+        let diagnostics = pattern_name_diagnostics(&format!("scope main;\n\n{declaration}\n"));
+        assert_eq!(diagnostics.len(), 1, "{declaration}: {diagnostics:?}");
+        assert_eq!(diagnostics[0].edits[0].applicability, suggested, "{declaration}");
+    }
+    assert_eq!(applicabilities("const g := fn(s: Array($T, $n)) { }; switch p { case .{ x = n, .. } { } }"), [certain]);
+    assert_eq!(applicabilities("for i in 0..3 { switch p { case .{ x = i, .. } { } } }"), [certain]);
 }

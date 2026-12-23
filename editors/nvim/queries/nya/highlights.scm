@@ -23,6 +23,7 @@
   "quote"
   "block"
   "case"
+  "as"
   "in"
   "out"
   "inout"
@@ -112,6 +113,9 @@
   name: (identifier) @constant)
 
 (field_initializer
+  name: (identifier) @variable.member)
+
+(field_rename
   name: (identifier) @variable.member)
 
 (member_expression

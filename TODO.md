@@ -1311,6 +1311,11 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Last stop
 
+2026-12-23: a new name in a pattern is written `field as name`, the designer's decision, PROJECT_SPEC, Decisions: `as`
+is reserved, `=` matches what is inside a field, and `PatternNameInvalid` with its fix moves the old form over. `parse`
+reads both, and `pattern_names_check` in `syntax.rs` judges a whole file. Left to the checker: an `as` in a user's form
+or in a call that is no variant, and `.width = w` or `width = (w)` in a pattern.
+
 2026-12-23: renamed `io.print_line` to `io.println` and the specs' `io.error_line` to `io.eprintln`, and added
 `io.print` to `std/io.nl`, the designer's answer, PROJECT_SPEC, Decisions, 2026-12-23; `io.eprint` and `io.eprintln`
 come at P8 with the rest of R-317.

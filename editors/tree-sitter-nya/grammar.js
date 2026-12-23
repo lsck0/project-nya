@@ -51,7 +51,7 @@ const COMPOUND_ASSIGNMENTS = ["+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<
 /** The reserved words of R-122, never a name; the words after `limit`, as `iterations`, are its clause's own. */
 const RESERVED_WORDS = [
   "scope", "const", "let", "mut", "pub", "fn", "struct", "union", "distinct", "switch", "case", "loop", "limit",
-  "break", "continue", "return", "defer", "asm", "quote", "requires", "block", "enum",
+  "break", "continue", "return", "defer", "asm", "quote", "requires", "block", "enum", "as",
   "if", "else", "while", "for", "in", "unroll", "and", "or", "not", "is", "with", "tail", "true", "false",
 ];
 
@@ -773,7 +773,10 @@ module.exports = grammar({
     // Where a name before a `.`, a `(` or a `"` could be a word, what touches it is its own suffix, `f a b.c`.
     struct_literal: ($) => prec.dynamic(-3, seq(".", "{", optional(commaSeparated($._literal_item)), "}")),
 
-    _literal_item: ($) => choice($.field_initializer, $._value),
+    _literal_item: ($) => choice($.field_initializer, $.field_rename, $._value),
+
+    /** A pattern's `println as say`, R-212; in a literal, which this grammar reads the same, the checker refuses it. */
+    field_rename: ($) => seq(field("name", $.identifier), "as", field("new_name", $.identifier)),
 
     field_initializer: ($) =>
       seq(field("name", choice($.identifier, $.implicit_member)), "=", field("value", $._value)),

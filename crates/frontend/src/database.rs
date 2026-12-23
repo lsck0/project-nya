@@ -27,7 +27,9 @@ use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
 use crate::query::{self, DeclarationNames};
-use crate::syntax::{NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse};
+use crate::syntax::{
+    NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse, pattern_names_check,
+};
 
 // ----------------------------------------------------------------------------------------------------------- inputs
 
@@ -432,7 +434,8 @@ fn tree_bytes(tree: &SyntaxTree) -> u64 {
         + owned(&tree.last_token)
         + owned(&tree.data)
         + owned(&tree.extra)
-        + owned(&tree.diagnostics);
+        + owned(&tree.diagnostics)
+        + owned(&tree.named_items);
     bytes as u64
 }
 
@@ -1167,7 +1170,9 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
     }
     imports.sort_by_key(|(start, _)| *start);
     summary.imports = imports.into_iter().map(|(_, import)| import).collect();
-    summary.diagnostics = Arc::new(tree.diagnostics.clone());
+    let mut diagnostics = tree.diagnostics.clone();
+    diagnostics.extend(pattern_names_check(tree, source, FileId(0)));
+    summary.diagnostics = Arc::new(diagnostics);
     summary
 }
 

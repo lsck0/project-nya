@@ -932,7 +932,7 @@ const main := fn() {
             return 2 * (width + height);
         };
     };
-    const .{ area, perimeter = fence } := geometry;
+    const .{ area, perimeter as fence } := geometry;
     io.println(f"area {area(4, 3)} fence {fence(4, 3)}");
 };
 ```
@@ -5728,13 +5728,13 @@ diagnostics:
 
 ### Symbol renamed by a scope pattern
 
-`.{ println = say }` binds `println` under the name `say`.
+`.{ println as say }` binds `println` under the name `say`.
 
 <!-- case: s02_scope_pattern_rename | requires: R-021, R-212 | phase: P6 | kind: run -->
 ```nya path=main.nl
 scope main;
 
-const .{ println = say } := scope "std/io";
+const .{ println as say } := scope "std/io";
 
 const main := fn() {
     say("renamed");
@@ -5779,7 +5779,7 @@ A pattern takes files out of a project directory as it does out of `std`.
 scope main;
 
 const .{ io } := scope "std";
-const .{ circle, square = box } := scope "shapes";
+const .{ circle, square as box } := scope "shapes";
 
 const main := fn() {
     io.println(circle.name());
@@ -15177,7 +15177,7 @@ diagnostics:
 
 ### Struct patterns bind, rename and skip fields
 
-`.{ health = 0, .. }` tests a field, a bare name binds one, `name = label` renames, and without `..` every field is named.
+`.{ health = 0, .. }` tests a field, a bare name binds one, `name as label` renames, and without `..` every field is named.
 
 <!-- case: s04_r212_struct_patterns | requires: R-212, R-046, R-276 | phase: P6 | kind: run -->
 ```nya path=main.nl
@@ -15195,7 +15195,7 @@ const status := fn(entity: Entity) -> String {
     return switch entity {
         case .{ health = 0, .. } { "dead" }
         case .{ health, armor = 0, .. } if health < 10 { "fragile" }
-        case .{ name = label, health, armor } if health > 100 and armor > 0 { label }
+        case .{ name as label, health, armor } if health > 100 and armor > 0 { label }
         case _ { "fine" }
     };
 };
@@ -15753,7 +15753,7 @@ diagnostics:
 
 ### The scope pattern takes declarations by name
 
-`.{ area = surface }` takes one declaration out of a scope under a new name.
+`.{ area as surface }` takes one declaration out of a scope under a new name.
 
 <!-- case: s04_r212_scope_pattern | requires: R-212, R-238, R-021, R-121 | phase: P7 | kind: run -->
 ```nya path=main.nl
@@ -15771,7 +15771,7 @@ const geometry := scope {
 };
 
 const main := fn() {
-    const .{ area = surface, perimeter } := geometry;
+    const .{ area as surface, perimeter } := geometry;
     assert surface(3, 4) == 12;
     assert perimeter(3, 4) == 14;
     io.println("ok");

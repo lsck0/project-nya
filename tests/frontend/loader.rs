@@ -582,7 +582,7 @@ fn scope_checks_clean(files: &[(&str, &str)], why: &str) {
 const PATTERNS: &str = r#"scope main;
 
 const .{ io, text } := scope "std";
-const .{ println = say } := scope "std/io";
+const .{ println as say } := scope "std/io";
 const .{ io = .{ println } } := scope "std";
 
 const main := fn() {
@@ -802,7 +802,7 @@ const OWN_MAIN: &[u8] = br#"scope main;
 
 const geometry := scope "geometry";
 const .{ area } := geometry.own;
-const .{ area = inner_area } := geometry.inner.own;
+const .{ area as inner_area } := geometry.inner.own;
 
 const main := fn() {
     let size := area(2, 3) + inner_area(4, 5);
@@ -820,7 +820,7 @@ fn r238_meta_module_names_the_file_s_own_scope() {
         "both `own`s are geometry.nl's scope, holding `area`: {diagnostics:?}"
     );
     let text =
-        std::str::from_utf8(OWN_MAIN).expect("UTF-8").replace("const .{ area = inner_area }", "const .{ volume }");
+        std::str::from_utf8(OWN_MAIN).expect("UTF-8").replace("const .{ area as inner_area }", "const .{ volume }");
     let absent = text.replace("inner_area(4, 5)", "volume(4)");
     check_one_error(&platform, absent.as_bytes(), "const .{ volume }", "the file's scope declares no `volume`");
 }

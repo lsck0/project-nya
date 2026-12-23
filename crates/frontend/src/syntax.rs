@@ -3,6 +3,7 @@
 //! the parser writes nodes of a kind, a first and last token and two data words, children in `extra`, chains flat and
 //! forms by the leading-word rule, R-269, R-270, and never fails.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use harness::log::Level;
@@ -115,6 +116,7 @@ token_kinds! {
         Requires = "requires",
         Block = "block",
         Enum = "enum",
+        As = "as",
         If = "if",
         Else = "else",
         While = "while",
@@ -681,6 +683,166 @@ pub fn doc_comment_above_scope_line(tokens: &Tokens, file: FileId) -> Option<Dia
     Some(diagnostic)
 }
 
+/// `PatternNameInvalid`, R-212: `as` gives a field its new name and `=` matches what is inside it, so a plain name
+/// after `=` is an error, but for a constant's, which a pattern that may fail matches by value. A name of the file is a
+/// constant when a `const` or the scope line's parameters declare it around the pattern; the prelude declares no value
+/// a pattern matches, R-258. A name only a compile time parameter or an `unroll for` gives around the pattern may be
+/// meant either way, so its fix is `suggested`. `field as _` and `field as field` are written shorter, and a literal
+/// names nothing. Judged over a whole file, for the constants, and apart from `parse`, whose tree holds either
+/// spelling.
+pub fn pattern_names_check(tree: &SyntaxTree, source: &[u8], file: FileId) -> Vec<Diagnostic> {
+    if tree.named_items.is_empty() {
+        return Vec::new();
+    }
+    let assigned = |item: &NamedItem| tree.kind(item.node) == NodeKind::Chain && item.place == ItemPlace::Pattern;
+    let constants = if tree.named_items.iter().any(assigned) { constants_find(tree, source) } else { BTreeMap::new() };
+    tree.named_items.iter().filter_map(|&item| pattern_name_check(tree, source, file, item, &constants)).collect()
+}
+
+/// The names of a file known at compile time, each with where it is seen and by what.
+type ConstantScopes<'source> = BTreeMap<&'source [u8], Vec<(Range<u32>, ConstantKind)>>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstantKind {
+    /// A `const` or a scope line's parameter.
+    Declared,
+    /// A compile time parameter or a name of an `unroll for`.
+    Expanded,
+}
+
+fn pattern_name_check(
+    tree: &SyntaxTree,
+    source: &[u8],
+    file: FileId,
+    item: NamedItem,
+    constants: &ConstantScopes<'_>,
+) -> Option<Diagnostic> {
+    let renames = tree.kind(item.node) == NodeKind::Rename;
+    let (field, name) = if renames {
+        (tree.slot(item.node, 0)?, tree.slot(item.node, 1)?)
+    } else {
+        tree.field_named(item.node, source)?
+    };
+    let text = |node: NodeIndex| tree.tokens.text(tree.main_token(node), source);
+    let (field_text, name_text) = (String::from_utf8_lossy(text(field)), String::from_utf8_lossy(text(name)));
+    let (field_range, name_range) = (tree.byte_range(field), tree.byte_range(name));
+    let is_seen = |kind: ConstantKind| {
+        let scopes = constants.get(text(name)).filter(|_| item.place == ItemPlace::Pattern);
+        scopes.is_some_and(|scopes| scopes.iter().any(|scope| scope.1 == kind && scope.0.contains(&name_range.start)))
+    };
+    // The word that belongs between the two, none where the field alone says it.
+    let (message, label, help, word) = if item.place == ItemPlace::Literal {
+        let label = format!("`{field_text}` is a field to build");
+        ("a literal gives no new name", label, "write `=` before the field's value", Some("="))
+    } else if name_text == "_" {
+        if !renames {
+            return None;
+        }
+        ("`_` is no name", "binds nothing".to_owned(), "match the field with `= _`", Some("="))
+    } else if !renames && is_seen(ConstantKind::Declared) {
+        return None;
+    } else if field_text == name_text {
+        let label = format!("`{field_text}` alone binds the field under its own name");
+        ("a field renamed to its own name", label, "write the field alone", None)
+    } else if renames {
+        return None;
+    } else {
+        let label = format!("binds the field `{field_text}` as `{name_text}`");
+        ("`=` gives no new name", label, "write `as` before the new name", Some("as"))
+    };
+    let is_unsure = item.place == ItemPlace::Literal || (!renames && is_seen(ConstantKind::Expanded));
+    let applicability = if is_unsure { Applicability::Suggested } else { Applicability::Certain };
+    // With a comment between the two only the word itself changes, and the comment stays where it is.
+    let between = source.get(field_range.end as usize..name_range.start as usize)?;
+    let word_range = tree.tokens.range(tree.tokens.significant(TokenIndex(tree.main_token(field).0 + 1)));
+    let commented = between.trim_ascii().len() > (word_range.end - word_range.start) as usize;
+    let edits = match word {
+        Some(word) if commented => {
+            let blank = |at: Option<usize>| at.and_then(|at| source.get(at)).is_some_and(u8::is_ascii_whitespace);
+            let before = if blank((word_range.start as usize).checked_sub(1)) { "" } else { " " };
+            let after = if blank(Some(word_range.end as usize)) { "" } else { " " };
+            vec![(word_range, format!("{before}{word}{after}"))]
+        }
+        Some(word) => vec![(field_range.end..name_range.start, format!(" {word} "))],
+        None if commented => vec![(word_range, String::new()), (name_range.clone(), String::new())],
+        None => vec![(field_range.end..name_range.end, String::new())],
+    };
+    let diagnostic = Diagnostic::error(Code::PatternNameInvalid, message)
+        .with_primary(Span::new(file, field_range.start, name_range.end), label)
+        .with_note("in a pattern `as` gives a field its new name and `=` matches what is inside it")
+        .with_help(help);
+    Some(edits.into_iter().fold(diagnostic, |diagnostic, (range, text)| {
+        diagnostic.with_edit(applicability, Span::new(file, range.start, range.end), text)
+    }))
+}
+
+/// Every name a `const` of the file, its scope line's parameters, a compile time parameter or an `unroll for` gives,
+/// with the scope that sees it.
+fn constants_find<'source>(tree: &SyntaxTree, source: &'source [u8]) -> ConstantScopes<'source> {
+    let mut constants = ConstantScopes::new();
+    let mut open = vec![(SyntaxTree::ROOT, SyntaxTree::ROOT, SyntaxTree::ROOT)];
+    let mut names = Vec::new();
+    // `scope` sees a `const`, and `holder` its own parameters.
+    while let Some((node, scope, holder)) = open.pop() {
+        let scope = if tree.kind(node) == NodeKind::Block { node } else { scope };
+        let holds =
+            matches!(tree.kind(node), NodeKind::Function | NodeKind::Struct | NodeKind::Union | NodeKind::Distinct);
+        let holder = if holds { node } else { holder };
+        let (mut seen, mut kind) = (tree.byte_range(scope), ConstantKind::Declared);
+        match tree.kind(node) {
+            NodeKind::Declaration => {
+                let first = tree.main_token(node);
+                let keyword = if tree.tokens.kind(first) == TokenKind::Pub {
+                    tree.tokens.significant(TokenIndex(first.0 + 1))
+                } else {
+                    first
+                };
+                if tree.tokens.kind(keyword) == TokenKind::Const {
+                    names.extend(tree.slot(node, 0));
+                }
+            }
+            NodeKind::ScopeLine => {
+                let parameters = tree.slot(node, 1).into_iter().flat_map(|list| tree.children(list));
+                names.extend(parameters.filter_map(|parameter| tree.slot(parameter, 0)));
+            }
+            // A type's parameters are known at compile time without a `$`, R-051.
+            NodeKind::Parameter if tree.kind(holder) != NodeKind::Function => {
+                names.extend(tree.slot(node, 0));
+                (seen, kind) = (tree.byte_range(holder), ConstantKind::Expanded);
+            }
+            // `$name`, a parameter's or one its type binds, `Stack($T, $capacity)`.
+            NodeKind::CompileTime => {
+                names.extend(tree.slot(node, 0));
+                (seen, kind) = (tree.byte_range(holder), ConstantKind::Expanded);
+            }
+            // `unroll for pattern in ...`: the pattern stands after the two words, and what follows it sees its names.
+            NodeKind::Form if tree.tokens.kind(tree.main_token(node)) == TokenKind::Unroll => {
+                if let Some(pattern) = tree.children(node).nth(2) {
+                    names.push(pattern);
+                    (seen, kind) = (tree.byte_range(pattern).end..tree.byte_range(node).end, ConstantKind::Expanded);
+                }
+            }
+            _ => {}
+        }
+        // What the pattern binds: a name, a new name, and the names of what is inside a field.
+        while let Some(name) = names.pop() {
+            match tree.kind(name) {
+                NodeKind::Identifier => {
+                    let text = tree.tokens.text(tree.main_token(name), source);
+                    constants.entry(text).or_default().push((seen.clone(), kind));
+                }
+                NodeKind::CompileTime => names.extend(tree.slot(name, 0)),
+                NodeKind::Rename | NodeKind::Literal => names.extend(tree.slot(name, 1)),
+                NodeKind::Chain => names.extend(tree.child_last(name)),
+                NodeKind::ItemList | NodeKind::Tuple | NodeKind::Paren => names.extend(tree.children(name)),
+                _ => {}
+            }
+        }
+        open.extend(tree.children(node).map(|child| (child, scope, holder)));
+    }
+    constants
+}
+
 /// Nesting deeper than this is an error node, so the parser's recursion and every recursive walk of the tree are
 /// bounded. A level is an operand that holds others, `(`, `[`, `{`, `.{`, `fn`, a form and the like, or a suffix, a
 /// call, an index, a member or a literal after its type.
@@ -810,8 +972,10 @@ node_kinds! {
     ParameterList = "parameter_list" Range,
     // `[a, mut b]`.
     CaptureList = "capture_list" Range,
-    // `{ a, b = c }` of a literal.
+    // `{ a, b = c }` of a literal or a pattern.
     ItemList = "item_list" Range,
+    // `field as name` of a pattern, R-212: the field, its new name.
+    Rename = "rename" Pair,
     // `{ fields; declarations; }` of a struct, union or enum.
     Members = "members" Range,
     // `name: T = default`: name, type, default.
@@ -899,7 +1063,34 @@ pub struct SyntaxTree {
     pub data: Vec<[u32; 2]>,
     pub extra: Vec<u32>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The items `pattern_names_check` judges, in source order: every `field = name` and `field as name` of a pattern,
+    /// and every `field as name` of a literal.
+    pub named_items: Vec<NamedItem>,
 }
+
+/// Where a `field = name` or `field as name` stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ItemPlace {
+    /// A literal so far, whose holder may still turn out to be a pattern.
+    Value,
+    /// A literal, which builds.
+    Literal,
+    /// An operand of a user's form or an argument but a variant's, a pattern or a value only once resolved, R-270.
+    Unresolved,
+    /// A pattern that may fail, where a constant's name after `=` matches its value.
+    Pattern,
+    /// A `const` pattern, which binds every name in it.
+    Constant,
+}
+
+/// A `field = name` or `field as name` with its place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NamedItem {
+    pub node: NodeIndex,
+    pub place: ItemPlace,
+}
+
+const _: () = assert!(size_of::<NamedItem>() == 8);
 
 impl SyntaxTree {
     pub const ROOT: NodeIndex = NodeIndex(0);
@@ -988,6 +1179,17 @@ impl SyntaxTree {
     /// The bytes from the node's first token to the end of its last.
     pub fn byte_range(&self, node: NodeIndex) -> Range<u32> {
         self.tokens.range(self.main_token(node)).start..self.tokens.range(self.last_token(node)).end
+    }
+
+    /// The field and the name of a `field = name` item, `None` for any other node.
+    fn field_named(&self, node: NodeIndex, source: &[u8]) -> Option<(NodeIndex, NodeIndex)> {
+        let (field, operator, name) = (self.slot(node, 0)?, self.slot(node, 1)?, self.slot(node, 2)?);
+        let named = self.kind(node) == NodeKind::Chain
+            && self.kind(field) == NodeKind::Identifier
+            && self.kind(name) == NodeKind::Identifier
+            && self.tokens.text(self.main_token(operator), source) == b"="
+            && self.slot_word(node, 3).is_none();
+        named.then_some((field, name))
     }
 
     pub fn has_errors(&self) -> bool {
@@ -1202,6 +1404,7 @@ fn tree_build(tokens: Tokens, source: &[u8], file: FileId, stem: &str) -> Syntax
             data: Vec::with_capacity(nodes),
             extra: Vec::with_capacity(extra),
             diagnostics: Vec::new(),
+            named_items: Vec::new(),
         },
         stack: std::mem::take(&mut scratch.stack),
         depth: 0,
@@ -1218,6 +1421,7 @@ fn tree_build(tokens: Tokens, source: &[u8], file: FileId, stem: &str) -> Syntax
     parser.tree.diagnostics.extend(doc_comment_problem);
     parser.lex_errors_report();
     parser.file_parse();
+    parser.items_settle(0);
     scratch.significant = std::mem::take(&mut parser.significant);
     scratch.stack = std::mem::take(&mut parser.stack);
     SCRATCH.with(|cell| cell.replace(scratch));
@@ -1791,6 +1995,8 @@ impl Parser<'_> {
         self.tree.kinds.truncate(start.nodes);
         self.tree.data.truncate(start.nodes);
         self.tree.extra.truncate(start.extra);
+        let kept = self.tree.named_items.partition_point(|item| (item.node.0 as usize) < start.nodes);
+        self.tree.named_items.truncate(kept);
     }
 
     // The file and statements.
@@ -2087,9 +2293,72 @@ impl Parser<'_> {
         if unnamed {
             self.expected(what);
         }
+        let items = self.tree.named_items.len();
         let node = self.operand(OPERAND);
         if node == 0 {
             self.expected(what);
+        }
+        self.items_place(items, if is_let { ItemPlace::Pattern } else { ItemPlace::Constant });
+        node
+    }
+
+    /// Gives the literals since `from` their place, once what holds them is known: a variant's payload is what the
+    /// variant is, `.circle(.{ radius as r })`.
+    fn items_place(&mut self, from: usize, place: ItemPlace) {
+        for item in &mut self.tree.named_items[from..] {
+            if item.place == ItemPlace::Value {
+                item.place = place;
+            }
+        }
+    }
+
+    /// Ends the open places since `from` where no pattern reaches out: a function, a block, a type's members and the
+    /// file. What is a literal still is one, and `pattern_names_check` has nothing to say about its `field = value`,
+    /// nor about what only resolution reads.
+    fn items_settle(&mut self, from: usize) {
+        if self.tree.named_items.len() == from {
+            return;
+        }
+        self.items_place(from, ItemPlace::Literal);
+        let tree = &mut self.tree;
+        let mut kept = from;
+        for index in from..tree.named_items.len() {
+            let item = tree.named_items[index];
+            let is_dropped = match item.place {
+                ItemPlace::Unresolved => true,
+                ItemPlace::Literal => tree.kinds[item.node.0 as usize] != NodeKind::Rename,
+                ItemPlace::Value | ItemPlace::Pattern | ItemPlace::Constant => false,
+            };
+            if !is_dropped {
+                tree.named_items[kept] = item;
+                kept += 1;
+            }
+        }
+        tree.named_items.truncate(kept);
+    }
+
+    /// An item of a `.{ }`: a value, `field = value`, or a pattern's `field as name`, R-212. One that gives a field a
+    /// plain name is kept in `named_items`.
+    fn initializer(&mut self) -> u32 {
+        let node = self.chain(FIELD);
+        let kind = self.tree.kinds.get(node as usize).copied();
+        if kind == Some(NodeKind::Identifier) && self.peek() == TokenKind::As {
+            let first = self.first_token(node);
+            self.advance();
+            let name = if self.peek() == TokenKind::Identifier {
+                self.leaf(NodeKind::Identifier)
+            } else {
+                self.expected("a new name after `as`");
+                0
+            };
+            let rename = self.node(NodeKind::Rename, first, [node, name]);
+            if name != 0 {
+                self.tree.named_items.push(NamedItem { node: NodeIndex(rename), place: ItemPlace::Value });
+            }
+            return rename;
+        }
+        if kind == Some(NodeKind::Chain) && self.tree.field_named(NodeIndex(node), self.source).is_some() {
+            self.tree.named_items.push(NamedItem { node: NodeIndex(node), place: ItemPlace::Value });
         }
         node
     }
@@ -2266,6 +2535,8 @@ impl Parser<'_> {
         let mut place = context;
         let is_type = matches!(context.whole, Whole::Function | Whole::FunctionType);
         let functions = is_type || context.whole == Whole::All;
+        // The named items before the pattern after an `is`.
+        let mut tested = None;
         loop {
             if place.whole != Whole::None && self.whole_starts(0, place) {
                 let context = Context { statement: place.statement, ..context };
@@ -2292,6 +2563,9 @@ impl Parser<'_> {
                 break;
             } else if self.operand_starts(0, place) || self.mutable_starts(mark) {
                 let operand = self.chain_operand(place);
+                if let Some(items) = tested.take() {
+                    self.items_place(items, ItemPlace::Pattern);
+                }
                 if operand == 0 {
                     break;
                 }
@@ -2331,6 +2605,9 @@ impl Parser<'_> {
                 if !infix {
                     break;
                 }
+            }
+            if self.peek() == TokenKind::Is {
+                tested = Some(self.tree.named_items.len());
             }
             let operator = self.operator(Fixity::Infix);
             self.stack.push(operator);
@@ -2644,11 +2921,17 @@ impl Parser<'_> {
                     }
                 },
                 TokenKind::ParenOpen => {
+                    let items = self.tree.named_items.len();
                     let arguments = self.list(NodeKind::ArgumentList, TokenKind::ParenClose, Item::Argument).0;
+                    if self.tree.kind(NodeIndex(node)) != NodeKind::EnumLiteral {
+                        self.items_place(items, ItemPlace::Unresolved);
+                    }
                     node = self.node(NodeKind::Call, first, [node, arguments]);
                 }
                 TokenKind::BracketOpen => {
+                    let items = self.tree.named_items.len();
                     let arguments = self.list(NodeKind::ArgumentList, TokenKind::BracketClose, Item::Index).0;
+                    self.items_place(items, ItemPlace::Unresolved);
                     node = self.node(NodeKind::Index, first, [node, arguments]);
                 }
                 _ => {
@@ -2908,7 +3191,7 @@ impl Parser<'_> {
             let node = match item {
                 Item::Argument | Item::Index => self.chain(NORMAL),
                 Item::Element => self.element(commas),
-                Item::Initializer => self.chain(FIELD),
+                Item::Initializer => self.initializer(),
                 Item::Parameter => self.parameter(),
                 Item::Capture => self.capture(),
                 Item::AsmOperand => self.asm_operand(),
@@ -3020,7 +3303,9 @@ impl Parser<'_> {
             return self.node(NodeKind::Annotated, first, [annotations, item]);
         }
         let mark = self.stack.len();
+        let items = self.tree.named_items.len();
         let name = self.chain(OPERAND);
+        self.items_place(items, ItemPlace::Pattern);
         if name == 0 {
             self.expected("a parameter");
             return 0;
@@ -3063,7 +3348,9 @@ impl Parser<'_> {
     fn block(&mut self, mode: Statements) -> u32 {
         let first = self.advance();
         let mark = self.stack.len();
+        let items = self.tree.named_items.len();
         self.statements(mode);
+        self.items_settle(items);
         self.close_expect(TokenKind::BraceClose, "`}`");
         self.list_node(NodeKind::Block, first, mark)
     }
@@ -3073,6 +3360,7 @@ impl Parser<'_> {
     /// no `literal`: the clauses and the body after it are the outer function's.
     fn function(&mut self, literal: bool) -> u32 {
         let first = self.advance();
+        let items = self.tree.named_items.len();
         let mark = self.stack.len();
         let captures = if self.peek() == TokenKind::BracketOpen && self.adjacent(0) {
             self.list(NodeKind::CaptureList, TokenKind::BracketClose, Item::Capture).0
@@ -3101,6 +3389,7 @@ impl Parser<'_> {
             0
         };
         self.stack.push(body);
+        self.items_settle(items);
         self.list_node(NodeKind::Function, first, mark)
     }
 
@@ -3136,6 +3425,7 @@ impl Parser<'_> {
             _ => NodeKind::Enum,
         };
         let first = self.advance();
+        let items = self.tree.named_items.len();
         let mark = self.stack.len();
         // An enum takes no parameters, so a `(` there is no `{`.
         let parameters = if kind != NodeKind::Enum && self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
@@ -3173,6 +3463,7 @@ impl Parser<'_> {
         let (requires, limit) = if context.clauses { self.clauses() } else { (0, 0) };
         self.stack.push(requires);
         self.stack.push(limit);
+        self.items_settle(items);
         self.list_node(kind, first, mark)
     }
 
@@ -3275,7 +3566,9 @@ impl Parser<'_> {
         let first = self.advance();
         let mark = self.stack.len();
         loop {
+            let items = self.tree.named_items.len();
             let pattern = self.chain(RESTRICTED);
+            self.items_place(items, ItemPlace::Pattern);
             if pattern == 0 {
                 self.expected("a pattern");
                 break;
@@ -3366,6 +3659,8 @@ impl Parser<'_> {
         let first = self.token(0);
         let mark = self.stack.len();
         let unrolls = self.peek() == TokenKind::Unroll;
+        let walks = unrolls || self.peek() == TokenKind::For;
+        let user_word = self.peek() == TokenKind::Identifier;
         let word = self.word(true);
         self.stack.push(word);
         if unrolls && self.peek() == TokenKind::For {
@@ -3375,6 +3670,8 @@ impl Parser<'_> {
         let opening = self.stack.len();
         let mut previous = Element::Word;
         let mut assigns = false;
+        // The named items before the last operand.
+        let mut items = self.tree.named_items.len();
         loop {
             let after_word = previous == Element::Word;
             let (element, next) = match self.peek() {
@@ -3386,7 +3683,12 @@ impl Parser<'_> {
                     continue;
                 }
                 _ if previous == Element::Block && self.newline_before(0) => break,
-                TokenKind::In | TokenKind::Else | TokenKind::With => (self.word(false), Element::Word),
+                TokenKind::In | TokenKind::Else | TokenKind::With => {
+                    if walks && self.peek() == TokenKind::In {
+                        self.items_place(items, ItemPlace::Pattern);
+                    }
+                    (self.word(false), Element::Word)
+                }
                 // `if a { } c = 1;`: a form that assigns itself, `with x = 1 { }`, may have meant another assignment.
                 TokenKind::Identifier if previous == Element::Block && !assigns && self.assignment_follows() => {
                     if context.statement {
@@ -3431,7 +3733,12 @@ impl Parser<'_> {
                     if word_is_name && self.adjacent(0) {
                         self.expected("a space between the form's word and its operand");
                     }
-                    (self.chain(FORM), Element::Operand)
+                    items = self.tree.named_items.len();
+                    let operand = self.chain(FORM);
+                    if user_word {
+                        self.items_place(items, ItemPlace::Unresolved);
+                    }
+                    (operand, Element::Operand)
                 }
                 _ => break,
             };
@@ -3552,11 +3859,11 @@ mod tests {
     #[test]
     fn scan_reserves_every_word_of_r122() {
         let words = "scope const let mut pub fn struct union distinct switch case loop limit break continue \
-                     return defer asm quote requires block enum if else while for in unroll and or not is with \
-                     tail true false";
+                     return defer asm quote requires block enum as if else while for in unroll and or not is \
+                     with tail true false";
         let scanned = kinds(words);
-        assert_eq!(scanned.len(), 37);
-        assert!(scanned[..36].iter().all(|kind| kind.is_keyword()), "{scanned:?}");
+        assert_eq!(scanned.len(), 38);
+        assert!(scanned[..37].iter().all(|kind| kind.is_keyword()), "{scanned:?}");
         assert_eq!(
             kinds("iterations calls _x x1"),
             vec![TokenKind::Identifier; 4].into_iter().chain([TokenKind::Eof]).collect::<Vec<_>>()

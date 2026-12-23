@@ -87,6 +87,7 @@ pub enum Class {
     Attached,
     TypedLiteral,
     StructLiteral,
+    Rename,
     Parenthesized,
     Tuple,
     CompileTime,
@@ -174,6 +175,7 @@ const RULES: &[(&str, Rule)] = &[
     ("typed_literal", Rule::Class(Class::TypedLiteral)),
     ("struct_literal", Rule::Class(Class::StructLiteral)),
     ("field_initializer", Rule::Class(Class::Assignment)),
+    ("field_rename", Rule::Class(Class::Rename)),
     ("parenthesized_expression", Rule::Class(Class::Parenthesized)),
     ("tuple_expression", Rule::Class(Class::Tuple)),
     ("tuple_field", Rule::Class(Class::Named)),
@@ -943,7 +945,7 @@ const OPERATOR_NAME_WORDS: &str = "limit if else while for in unroll and or not 
 
 /// R-122's reserved words.
 const RESERVED_WORDS: &str = "scope const let mut pub fn struct union distinct switch case loop limit break continue \
-                              return defer asm quote requires block enum if else while for in unroll and or not is \
+                              return defer asm quote requires block enum as if else while for in unroll and or not is \
                               with tail true false";
 
 // ------------------------------------------------------------------------------------------------- the hand parser
@@ -1251,6 +1253,7 @@ impl HandOutline<'_> {
                     self.assigning(item, &[b"="]);
                 }
             }
+            NodeKind::Rename => self.whole(Class::Rename, node),
             NodeKind::Paren => {
                 self.outline.push(Class::Parenthesized, range);
                 if let Some(inner) = tree.slot(node, 0) {

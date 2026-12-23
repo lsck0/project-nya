@@ -7067,3 +7067,29 @@ confirmed it. Requirement ids point to where the rule lives now.
   R-224: the calling thread's own `context.logger` stays what it is when the record changes, since a `with` may hold it;
   a test and a simulation put a record of their own in place; and a call may still name a logger. New golden case:
   `s28_log_captures_what_a_thread_logs`.
+- 2026-12-23, a new name in a pattern is given with `as`, decided by the designer: `const .{ println = say } := scope
+  "std/io";` read as if `println` were the new name, so it is written `const .{ println as say } := scope
+  "std/io";`, in every pattern that takes fields by name. `=` in a pattern matches what is inside a field, a plain name
+  after it is an error whose `certain` fix writes `as`, and `as` is reserved. R-021, R-102, R-122, R-212. Reverses `.{ a
+  = b }` as the rename, 2026-12-22, the coherence round. `const Player := Entity;` stays, being no pattern, and so do a
+  literal's fields, which build and bind nothing.
+  - What follows, decided by the agent under one way to write a thing: after `=` a constant's name still matches its
+    value, as R-212 has it, so the error is for a name that no `const` around the pattern and no parameter of the scope
+    line declares, and for every plain name of a `const` pattern, which cannot fail. Its fix is only `suggested` where a
+    compile time parameter or an `unroll for` around the pattern has that name, which R-212 does not match by value but
+    a reader may mean so. `width as _` is `width = _`, and `width as width` is `width`, each an error with a `certain`
+    fix. No mark stands after `as`, since `let mut` is the pattern's, and a field is not renamed and taken apart at
+    once, since no pattern binds a value beside its parts. `meta.Integer.as` keeps its name, a word after a `.` being
+    one, R-257.
+  - `parse` reads both spellings, so `nya format` and the grammar of R-007 do too, and the check over the file's
+    constants reports `PatternNameInvalid` among the file's own diagnostics. An operand of a user's form and an argument
+    of a call that is no `.variant` are a pattern or a value only once resolved, R-270, so an `as` there is the
+    checker's to judge.
+  - Gate tests changed because they wrote the old form: `r212_variant_struct_scope_and_tuple_patterns_bind_names`,
+    `r213_tuple_is_a_structural_product_built_read_and_destructured` and
+    `r238_meta_module_names_the_file_s_own_scope`, rehashed; `r021_scope_pattern_binds_several_renames_and_nests`, whose
+    program is a constant outside its function's tokens; and `r122_reserved_words_are_no_names_and_limit_words_are`,
+    whose list of words, outside its tokens too, gains `as`. The golden cases
+    `s01_scope_destructuring_binds_by_name`, `s02_scope_pattern_rename`, `s02_scope_pattern_project_directory`,
+    `s04_r212_scope_pattern` and `s04_r212_struct_patterns` write `as`.
+  - Rejected: `=` kept beside `as` with a warning, two ways to write one thing.

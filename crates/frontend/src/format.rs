@@ -1280,6 +1280,8 @@ mod tests {
         assert_eq!(stable("scope main;\nconst y := x!.bytes( ) ;\n"), "scope main;\nconst y := x!.bytes();\n");
         assert_eq!(stable("scope main;\nconst s := t[ .. ] ;\n"), "scope main;\nconst s := t[..];\n");
         assert_eq!(stable("scope main;\nconst p := .{x=1,y = 2};\n"), "scope main;\nconst p := .{ x = 1, y = 2 };\n");
+        let renamed = "scope main;\nconst .{ println as say, io = .{ x as y } } := s;\n";
+        assert_eq!(stable("scope main;\nconst .{println  as\tsay,io=.{x as y}}:=s;\n"), renamed);
         assert_eq!(stable("scope main;\nconst e := .{};\n"), "scope main;\nconst e := .{};\n");
         assert_eq!(stable("scope main;\nconst t := (a,);\n"), "scope main;\nconst t := (a,);\n");
         assert_eq!(
