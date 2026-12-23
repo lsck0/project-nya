@@ -1121,8 +1121,8 @@ impl Database {
         }
         let mut lowered = 0;
         for &file in self.files() {
-            for declaration in self.declarations(file) {
-                lowered += u64::from(self.function_code(declaration).is_some());
+            for placed in self.declarations_placed(file).into_iter().filter(|placed| !placed.is_bodiless) {
+                lowered += u64::from(self.function_code(placed.declaration).is_some());
             }
         }
         harness::counter!("check.functions_lowered", lowered);
@@ -1203,7 +1203,10 @@ impl Database {
     /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
     pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        for PlacedDeclaration { declaration, start, .. } in self.declarations_placed(file) {
+        for PlacedDeclaration { declaration, start, is_bodiless, .. } in self.declarations_placed(file) {
+            if is_bodiless {
+                continue;
+            }
             let code = self.asked(|database| function_code(database, declaration));
             let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
             let error = check::frame_diagnostic(self, declaration, code.frame_bytes);

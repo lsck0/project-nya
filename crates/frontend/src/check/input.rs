@@ -152,7 +152,15 @@ pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Opti
     let is_unnameable = around.any(|outer| declaration_name(db, outer) == "_");
     // The diagnostics and not the scope's names, so another declaration's new name executes no `function_code`.
     let is_broken = !queries::file_diagnostics(db, declaration.file(db)).is_empty();
-    if is_unnameable || is_broken || !queries::declaration_lowers(db, declaration) {
+    if is_unnameable || is_broken {
+        return None;
+    }
+    // Most declarations of `std/` end here, before what only a function with a body needs is asked.
+    let signature = queries::declaration_signature(db, declaration);
+    if signature.function().is_none_or(|function| function.implementation != Implementation::Body) {
+        return None;
+    }
+    if !queries::declaration_lowers(db, declaration) {
         return None;
     }
     function_input_of(db, declaration, queries::body_check(db, declaration))
