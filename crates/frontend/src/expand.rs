@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use harness::log::Level;
 
-use crate::check;
+use crate::check::{self, MacroNames};
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationSyntax, Expands, Program, ScopeTarget, SourceFile,
     SyntaxFault, TemplateCopyId,
@@ -384,7 +384,13 @@ fn meta_type<'syntax>(
 
 /// The macro a call of a file expands, R-255, by the path its callee writes, in parentheses or not, one of the file's
 /// own scope: a local takes no name of it, R-210.
-fn macro_called(db: Db<'_>, file: SourceFile, syntax: &DeclarationSyntax, call: NodeIndex) -> Option<Declaration> {
+fn macro_called(
+    db: Db<'_>,
+    file: SourceFile,
+    macros: &MacroNames,
+    syntax: &DeclarationSyntax,
+    call: NodeIndex,
+) -> Option<Declaration> {
     let tree = &syntax.tree;
     let mut callee = tree.slot(call, 0)?;
     while let (NodeKind::Paren, Some(inner)) = (tree.kind(callee), tree.slot(callee, 0)) {
@@ -392,7 +398,6 @@ fn macro_called(db: Db<'_>, file: SourceFile, syntax: &DeclarationSyntax, call: 
     }
     let object = tree.slot(callee, 0).filter(|_| tree.kind(callee) == NodeKind::Member);
     let is_long = object.is_some_and(|object| tree.kind(object) == NodeKind::Member);
-    let macros = queries::macro_names(db, file);
     // Most calls end here, before their path is spelled.
     if macros.is_empty() && !is_long {
         return None;
@@ -506,7 +511,8 @@ impl Template {
                 NodeKind::Form => self.holds_uses = true,
                 NodeKind::Call => {
                     let is_spliced = tree.slot(node, 0).is_some_and(|it| tree.kind(it) == NodeKind::CompileTime);
-                    self.holds_uses |= is_spliced || macro_called(db, file, &syntax, node).is_some();
+                    self.holds_uses |=
+                        is_spliced || macro_called(db, file, &queries::macro_names(db, file), &syntax, node).is_some();
                 }
                 NodeKind::Declaration => self.holds_uses |= tree.slot(node, 4).is_some(),
                 NodeKind::Operator => self.holds_uses |= boolean_word(tree, node).is_some(),
@@ -1534,6 +1540,8 @@ struct UseFinder<'syntax, 'db> {
     reading: Reading<'syntax>,
     /// The table last asked and the scope it is of.
     table: (SourceFile, Arc<TemplateTable>),
+    /// The macros last asked for and the scope that sees them, `None` before the first call.
+    macros: Option<(SourceFile, Arc<MacroNames>)>,
     expansion: Expansion,
     needs: Vec<Need>,
     /// `TemplateNeeds::patterns`.
@@ -1583,6 +1591,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             syntax,
             reading,
             table: (file, queries::template_table(db, file)),
+            macros: None,
             expansion: Expansion::default(),
             needs: Vec::new(),
             patterns: Vec::new(),
@@ -2124,9 +2133,12 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
     }
 
     /// The macro a call expands, looked up in the scope that wrote its callee.
-    fn macro_of(&self, call: NodeIndex) -> Option<Declaration> {
+    fn macro_of(&mut self, call: NodeIndex) -> Option<Declaration> {
         let callee = self.syntax.tree.slot(call, 0)?;
-        macro_called(self.db, self.scope_of(self.syntax.tree.main_token(callee)), self.syntax, call)
+        let scope = self.scope_of(self.syntax.tree.main_token(callee));
+        let known = self.macros.take().filter(|known| known.0 == scope);
+        let (_, macros) = self.macros.insert(known.unwrap_or_else(|| (scope, queries::macro_names(self.db, scope))));
+        macro_called(self.db, scope, macros, self.syntax, call)
     }
 
     /// `twice(part)` of a macro called by its name, R-255; any other call is the checker's.
