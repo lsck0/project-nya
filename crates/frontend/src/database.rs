@@ -2340,7 +2340,9 @@ fn declaration_expands(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex)
 fn signature_hash(tree: &SyntaxTree, source: &[u8], statement: NodeIndex, body: Option<NodeIndex>) -> u128 {
     let skipped = body.map_or(0..0, |body| tree.main_token(body).0..tree.last_token(body).0 + 1);
     // One run of bytes hashed at once, which costs a fraction of a hasher fed three pieces for each token.
-    let mut significant: Vec<u8> = Vec::new();
+    let text_bytes = tree.byte_range(statement).len() - body.map_or(0, |body| tree.byte_range(body).len());
+    let token_count = (tree.last_token(statement).0 + 1 - tree.main_token(statement).0) as usize - skipped.len();
+    let mut significant: Vec<u8> = Vec::with_capacity(text_bytes + 5 * token_count);
     for index in tree.main_token(statement).0..=tree.last_token(statement).0 {
         let kind = tree.tokens.kind(TokenIndex(index));
         if skipped.contains(&index) || kind.is_trivia() {
@@ -2881,7 +2883,8 @@ fn subtree_copy(tree: &SyntaxTree, source: &[u8], root: NodeIndex, removed: Opti
         stack.extend(kept_children(node));
     }
     // A subtree's nodes stand close together, so a table from the lowest to the highest puts them in their stored
-    // order and gives each its place in the copy, 0 for a node that is not kept.
+    // order and gives each its place in the copy, 0 for a node that is not kept. A kept node holds 1 until the walk
+    // over the table reaches it.
     let lowest = nodes.iter().copied().min().unwrap_or_default();
     let highest = nodes.iter().copied().max().unwrap_or_default();
     let mut places = vec![0_u32; (highest - lowest) as usize + 1];
