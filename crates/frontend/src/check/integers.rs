@@ -165,10 +165,25 @@ impl<'checker> BodyChecker<'checker> {
                     matches!(view.kind(child), NodeKind::Operator | NodeKind::Boolean) || self.is_untyped(child)
                 })
             }
+            NodeKind::Switch => self.is_untyped_logic(node),
             // A string literal has its type, R-106, though a place may ask it for a `*u8`.
             NodeKind::String => false,
             _ => self.is_literal(node),
         }
+    }
+
+    /// Whether the `switch` is what an `and`, an `or` or a `not` over untyped booleans became: its operands are the
+    /// scrutinee and the value of an arm.
+    fn is_untyped_logic(&self, switch: NodeIndex) -> bool {
+        let view = &self.view;
+        if !view.expanded.is_some_and(|expanded| expanded.is_logic(switch)) {
+            return false;
+        }
+        let is_operand_untyped = |node: NodeIndex| view.kind(node) == NodeKind::Boolean || self.is_untyped(node);
+        let nodes = view.children(switch);
+        let Some((&scrutinee, cases)) = nodes.split_first() else { return false };
+        let arm_value = |&case: &NodeIndex| self.block_value(*view.children(case).last()?);
+        is_operand_untyped(scrutinee) && cases.iter().all(|case| arm_value(case).is_some_and(is_operand_untyped))
     }
 
     /// The scalar a value `is_untyped` holds of takes where nothing gives it one: `b8` for a comparison or a logic
@@ -179,7 +194,7 @@ impl<'checker> BodyChecker<'checker> {
         let view = &self.view;
         match view.kind(node) {
             NodeKind::Paren => return self.untyped_scalar(view.slot(node, 0)?),
-            NodeKind::Boolean => return Some(Scalar::B8),
+            NodeKind::Boolean | NodeKind::Switch => return Some(Scalar::B8),
             NodeKind::Chain => {
                 let is_truth = |child: NodeIndex| {
                     view.kind(child) == NodeKind::Operator && TRUTHS.contains(&view.token_text(child))

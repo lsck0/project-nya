@@ -115,6 +115,12 @@ impl Skeleton {
         self.parts.first().map_or(&[], |&part| self.word_of(part))
     }
 
+    /// Whether its one word is `and`, `or` or `not`.
+    fn is_logic(&self) -> bool {
+        let mut words = self.parts.iter().filter(|part| part.kind == PartKind::Word).map(|&part| self.word_of(part));
+        words.next().is_some_and(|word| matches!(word, b"and" | b"or" | b"not")) && words.next().is_none()
+    }
+
     /// The order of what `fit` compares but the `{_}`s: skeletons of one leading word stand together, and one alone is
     /// equal to those that may fit it.
     fn shape_order(&self, other: &Self) -> Ordering {
@@ -2447,6 +2453,8 @@ pub struct ExpandedUse {
     starts: [u32; 2],
     /// Whether the use is an `if`, which an `else` takes, R-061.
     is_if: bool,
+    /// Whether the use is an `and`, an `or` or a `not`, which folds over untyped booleans, R-261.
+    is_logic: bool,
 }
 
 const _: () = assert!(size_of::<ExpandedUse>() == 52);
@@ -2488,6 +2496,11 @@ impl Expanded {
 
     fn expansion(&self, id: u32) -> Option<&ExpandedUse> {
         self.expansions.get((id as usize).checked_sub(1)?)
+    }
+
+    /// Whether a use of `and`, `or` or `not` wrote the node's first token.
+    pub fn is_logic(&self, node: NodeIndex) -> bool {
+        self.expansion(self.mark(node)).is_some_and(|used| used.is_logic)
     }
 
     /// The template that wrote the node's first token, whose scope a name without a binding is of, R-271; `None` for
@@ -2752,6 +2765,7 @@ fn expanded_write(
             },
             starts: starts.map(|node| quoted.byte_range(node.unwrap_or(copy.template.quote)).start),
             is_if: copy.template.skeleton.leading() == b"if",
+            is_logic: copy.template.skeleton.is_logic(),
             template: copy.declaration,
             word: around.unwrap_or_else(|| place(found.word)),
             written: around.unwrap_or_else(|| {

@@ -330,13 +330,18 @@ fn a_mutable_local_s_help_names_the_type_operators_give() {
         ("LIMIT * 5000000000", Some("s64")),
         ("9223372036854775807 + 1", Some("u64")),
         ("0 - 9223372036854775807 - 2", Some("s128")),
-        ("1 << 40", None),
         ("2147483647 + 2 * 3", None),
+        ("1 << 40", None),
     ];
     for (value, wanted) in values {
         let source = format!("scope main;\nconst LIMIT := 5;\nconst f := fn() {{ let mut c := {value}; }};\n");
         let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
-        assert_eq!(codes_and_lines(&diagnostics), [("N0042".to_owned(), 3)], "{value}: {diagnostics:?}");
+        let mut codes = vec![("N0042".to_owned(), 3)];
+        if value.contains("<<") {
+            // `std/core` declares no shift yet, so the chain's operator is an error of its own.
+            codes.push(("N0015".to_owned(), 3));
+        }
+        assert_eq!(codes_and_lines(&diagnostics), codes, "{value}: {diagnostics:?}");
         let notes = diagnostics[0]["notes"].to_string();
         match wanted {
             Some(wanted) => assert!(notes.contains(&format!("`let mut c: {wanted} = ...`")), "{value}: {notes}"),

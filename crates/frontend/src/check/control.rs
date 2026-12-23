@@ -179,7 +179,7 @@ impl BodyChecker<'_> {
     }
 
     /// The expression a block ends in without a `;`, its value when it is used as one, R-061: any but an assignment.
-    fn block_value(&self, block: NodeIndex) -> Option<NodeIndex> {
+    pub(super) fn block_value(&self, block: NodeIndex) -> Option<NodeIndex> {
         let tree = self.view.tree;
         let last = tree.child_last(block).filter(|&last| self.view.kind(last) == NodeKind::ExpressionStatement)?;
         let ended = tree.tokens.kind(tree.last_token(last)) == TokenKind::Semicolon;
