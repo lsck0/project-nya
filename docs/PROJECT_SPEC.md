@@ -8432,3 +8432,10 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-24, where `TODO.md` lies, decided by the designer: it moves from the root into `docs/`, beside the specs. The
   gate, the golden document's runner and the checklist read `docs/TODO.md`; the specs, the comments and the entries above
   go on naming it `TODO.md`, the only file of that name.
+- 2026-12-24, typed literals at a `let`, decided by the designer: `let a := Type.{ ... };` is preferred over `let a:
+  Type = .{ ... };`, to keep things greppable. It reverses that part of the typed literals entry of 2026-12-22. By the
+  agent under it: a `const` follows the same form, `nya format` writes it and `std/check` finds the other form, in `.nl`
+  source alone since an `.nc` file has no `T.{ ... }`, R-410, a type that cannot stand before the `.{` as written, as
+  `?Velocity`, keeps the old one, and an argument, a field, a return and a nested literal keep `.{ ... }`, R-102, R-138.
+  The gate test `tests/frontend/check.rs::r102_format_writes_the_placed_literal_and_the_short_field_form` expects the
+  new form and is rehashed. `std`, `engine`, the examples and the golden document follow in one mechanical change.

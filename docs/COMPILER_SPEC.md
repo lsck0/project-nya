@@ -2585,7 +2585,7 @@ scope build;
 
 const .{ build, iter, meta } := scope "std";
 
-const LAYERS: String[_] = .{ "std", "base", "simulation", "game" };
+const LAYERS := String[_].{ "std", "base", "simulation", "game" };
 
 const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });

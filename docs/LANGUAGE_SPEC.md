@@ -466,7 +466,7 @@ const origin := fn() -> Transform {
 };
 
 // The instance's symbol is overview.Stack(u32, 8).
-const STACK_EMPTY: Stack(u32, 8) = .{};
+const STACK_EMPTY := Stack(u32, 8).{};
 ```
 
 - [ ] **R-025** Every function has a stable symbol, identical across builds, so a reloaded image resolves the same
@@ -660,9 +660,9 @@ Vectors and matrices are scalars of the language, not library structs, so the ba
 read them unchanged. One set of lane names covers positions and colors alike.
 
 ```nya
-let velocity: f32x3 = .{ 3, 4, 0 };
+let velocity := f32x3.{ 3, 4, 0 };
 let ground: f32x2 = velocity.xy;
-let flipped: f32x3 = .{ ground.yx, velocity.z };
+let flipped := f32x3.{ ground.yx, velocity.z };
 player.transform.position += .{ 0, 0, 1 };
 let doubled := velocity * 2;
 ```
@@ -718,7 +718,7 @@ const values_sum := fn(values: Slice(*u32)) -> u64 {
     return total;
 };
 
-let mut fixed: u32[5] = .{ 5, 3, 9, 1, 7 };
+let mut fixed := u32[5].{ 5, 3, 9, 1, 7 };
 for value in &mut fixed {
     *value *= 2;
 }
@@ -1168,7 +1168,7 @@ else in them needs it.
 ```nya
 #test
 const damage_saturates_at_zero := fn() {
-    let mut rat: Entity = .{ transform = .{ position = .{ 0, 0, 0 } }, health = 5, name = "rat" };
+    let mut rat := Entity.{ transform = .{ position = .{ 0, 0, 0 } }, health = 5, name = "rat" };
     rat.damage(30);
     assert rat.health == 0;
 };
@@ -1615,7 +1615,7 @@ const threads_tour := fn() -> Result(void, error.Error) {
     let tally := thread.Mutex.create(u64, 0)!;
     defer tally.destroy();
 
-    let mut squares: u64[64] = .{};
+    let mut squares := u64[64].{};
     let (low, high) := slice.split_at_mut(squares[..], 32);
     thread.group(fn[low, high, tally](workers) -> Result(void, error.Error) {
         workers.spawn(.{ name = "low", context = context.for_thread(.{}) }, fn[low, tally]() {
@@ -2178,7 +2178,7 @@ The type names are shorthands `std/core` declares, read in index order.
 
 ```nya
 // Three rows of four, through `type.(_[_][_])`: sizes in index order, read `GRID[row][column]`.
-const GRID: u8[3][4] = .{
+const GRID := u8[3][4].{
     .{ '.', '.', '.', '.' },
     .{ '.', '#', '.', '.' },
     .{ '.', '.', '.', '.' },
@@ -2192,7 +2192,7 @@ const values_sum := fn(values: Slice(*u32)) -> u64 {
     return total;
 };
 
-let mut fixed: u32[5] = .{ 5, 3, 9, 1, 7 };
+let mut fixed := u32[5].{ 5, 3, 9, 1, 7 };
 for index in 0..fixed.count {
     fixed[index] += 1;
 }
@@ -2359,7 +2359,7 @@ pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta
 };
 
 const TreeNode.walk := fn(root: *TreeNode) -> NodeWalk {
-    let mut walk: NodeWalk = .{ count = 1 };
+    let mut walk := NodeWalk.{ count = 1 };
     walk.pending[0] = root;
     return walk;
 };
@@ -2485,8 +2485,8 @@ the expected type, which builds it through its literal hook. Where no type is ex
 time literal hands its raw text to a library function or macro, which finds its own holes.
 
 ```nya
-let velocity: f32x3 = .{ 3, 4, 0 };
-let mut player: Entity = .{ transform = .{ position = .{ 0, 1, 0 } }, health = HEALTH_MAX, name = "player" };
+let velocity := f32x3.{ 3, 4, 0 };
+let mut player := Entity.{ transform = .{ position = .{ 0, 1, 0 } }, health = HEALTH_MAX, name = "player" };
 let grunt := spawn(.{});
 let heading: Direction = .north;
 let weight := Velocity.{ 1, 1, 1 }.weight();
@@ -2586,15 +2586,17 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       callee, and it never converts to a nominal type. A positional `.{ 1, 2 }` where no type is expected is an error
       that offers the tuple `(1, 2)`. `.name` is an enum value whose enum comes from where it stands the same way. `T.{
       ... }` is the same literal with `T` as its expected type, as C's `(T){ ... }`, built by `T`'s hook, R-280, under
-      the same clause checks, R-240. It is written only where no type is expected: a receiver, `Velocity.{ 1, 1, 1
-      }.weight()`, an operand, or a generic argument. Where one is, `nya format` writes `.{ ... }`, so a `let` states
-      its type, `let v: Velocity = .{ 3, 4, 0 };`, and `let v := Velocity.{ 3, 4, 0 };` and a redundant `T.{ ... }` are
-      rewritten to that form; `T.(x)` is the conversion operator of R-044. A `.{ ... }` where a distinct type is
-      expected builds through its base's hook and converts as an untyped literal does, R-033, R-044, its clause checked
-      while compiling, R-154, when its elements are untyped literals or constants. One that names the fields of a
-      `distinct` struct may hold run time values in any scope, since those fields can be written in any scope too, its
-      clause checked then as R-240 checks a struct's; one of an array, a slice, a vector or a tuple that holds a run
-      time value converts only where R-044 lets a run time value in.
+      the same clause checks, R-240. It is written where no type is expected, a receiver, `Velocity.{ 1, 1, 1
+      }.weight()`, an operand, or a generic argument, and at a `let` or a `const`, `let v := Velocity.{ 3, 4, 0 };`, so
+      that a search for `Velocity.{` finds each one built there. In `.nl` source `nya format` rewrites `let v: Velocity
+      = .{ 3, 4, 0 };` and `let v: Velocity = Velocity.{ 3, 4, 0 };` to that form, except where the type cannot stand
+      before the `.{` as written, as `?Velocity`, and a `T.{ ... }` anywhere else a type is expected to `.{ ... }`; an
+      `.nc` file keeps `const v: T = .{ ... };`, R-410; `T.(x)` is the conversion operator of R-044. A `.{ ... }` where
+      a distinct type is expected builds through its base's hook and converts as an untyped literal does, R-033, R-044,
+      its clause checked while compiling, R-154, when its elements are untyped literals or constants. One that names the
+      fields of a `distinct` struct may hold run time values in any scope, since those fields can be written in any
+      scope too, its clause checked then as R-240 checks a struct's; one of an array, a slice, a vector or a tuple that
+      holds a run time value converts only where R-044 lets a run time value in.
 - [ ] **R-118** Positional `.{ a, b }` builds only arrays, slices, vectors and a type whose `(.{ _ })` hook takes a
       list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. A struct
       literal may take the fields it does not name from another value of its type, `.{ volume = 0.0, ..options }`:
@@ -2986,7 +2988,7 @@ Everything evaluates left to right as written, so a seed draws in one order on e
 
 ```nya
 grid[pick()] = roll();                           // grid, then pick(), then roll()
-let point: Point = .{ y = draw(), x = draw() };  // y draws first: written order
+let point := Point.{ y = draw(), x = draw() };  // y draws first: written order
 ```
 
 - [ ] **R-326** Evaluation is strictly left to right in source order, stated once for the core, R-267: a call evaluates
@@ -3608,7 +3610,7 @@ const Permissions := flags(Permission);
 - [ ] **R-199** `u128` and `s128` follow the integer rules of R-030 to R-032. `f16` is a storage type, alone and in
       vectors such as `f16x4`: it converts to and from `f32` through `std/convert` and has no arithmetic. It is a float
       type for literals and constants only: `std/core` attaches `FloatLiteral` and `IntegerLiteral` to it, R-310, so
-      `let half: f16x4 = .{ 0.5, 0.5, 0.5, 0.5 };` compiles, the narrowing done at compile time by R-262's rules, so a
+      `let half := f16x4.{ 0.5, 0.5, 0.5, 0.5 };` compiles, the narrowing done at compile time by R-262's rules, so a
       decimal float rounds to nearest even and an integer literal `f16` cannot hold exactly, `2049`, is `.inexact`, and
       `Float` holds every float type but `f16`.
 - [ ] **R-232** `@align(64)` on a type or a field sets its alignment, honoured by the arenas and by `meta.type_info`,
@@ -4046,7 +4048,7 @@ effects but `Builder` requests. Types are ordinary values there, and an `unroll 
 const SINE_TABLE := sine_table_make(256);
 
 const sine_table_make := fn($count: u64) -> f32[count] {
-    let mut table: f32[count] = .{};
+    let mut table := f32[count].{};
     for index in 0..count {
         table[index] = math.sin(math.tau * convert.exact(f32, index) / convert.exact(f32, count));
     }
@@ -4723,7 +4725,7 @@ scope build;
 
 const .{ build, iter, meta } := scope "std";
 
-const LAYERS: String[_] = .{ "std", "base", "simulation", "game" };
+const LAYERS := String[_].{ "std", "base", "simulation", "game" };
 
 const main := fn(builder: *mut build.Builder) {
     let game := build.add_executable(builder, .{ name = "game", root = "src/main.nl" });
@@ -4844,7 +4846,7 @@ const squares_fill := fn(squares: Slice(*mut u64), first: u64, tally: thread.Mut
     tally.locked(fn[squares](total) { *total += squares.count; });
 };
 
-let started: atomic.Atomic(u32) = .{};
+let started := atomic.Atomic(u32).{};
 started.add(1, .relaxed);
 ```
 
@@ -5404,7 +5406,7 @@ const main := fn(builder: *mut build.Builder) {
     build.grant(builder, "src/game", .{ "std/file", "std/thread" });
     build.grant(builder, "src/simulation", .{});
         let mut phases := list.DynamicArray(String).create(meta.arena());
-    let wanted: build.Subscription = .{ kinds = .{ .file, .declaration, .checked, .linked }, tags = .{ System } };
+    let wanted := build.Subscription.{ kinds = .{ .file, .declaration, .checked, .linked }, tags = .{ System } };
     for message in build.messages(builder, game, wanted) {
         switch message {
             case .file(file) {
@@ -5919,7 +5921,7 @@ const SQUARE_CONFIG := serde.nc_parse(SquareConfig, file.embed("square.nc"), met
 
 const square_update := fn(view: *mut window.Window, delta_time_s: f32) {
     let square := &mut context.state.square;
-    let direction: f32x2 = .{ input.axis(.left, .right), input.axis(.up, .down) };
+    let direction := f32x2.{ input.axis(.left, .right), input.axis(.up, .down) };
     square.position += direction * SQUARE_CONFIG.speed_pps * delta_time_s;
 };
 ```
@@ -6080,7 +6082,7 @@ the phase that needs it, not at P11.
 
 ```nya
 // A callback looked up by name becomes a registry: a name read from a save file or the console picks the function.
-const EFFECTS: registry.Entry(fn(entity: *mut Entity))[_] = .{
+const EFFECTS := registry.Entry(fn(entity: *mut Entity))[_].{
     .{ name = "heal", function = heal },
     .{ name = "poison", function = poison },
 };
@@ -6268,7 +6270,7 @@ runs after every step; a seed fixes the whole run, and a digest of the state aft
 Faults stop before the end, so the last steps test that the system recovers.
 
 ```nya
-const MAILBOX_MODEL: sim.Model(Wire) = .{
+const MAILBOX_MODEL := sim.Model(Wire).{
     actions = .{
         .{ name = "send", weight = 5, function = message_send },
         .{ name = "receive", weight = 5, function = message_receive },
@@ -6280,7 +6282,7 @@ const MAILBOX_MODEL: sim.Model(Wire) = .{
 #test
 const mailbox_loses_nothing_under_stalls := fn() {
     for seed in sim.seeds(16) {
-        let options: sim.Options = .{ seed, step_count = 2000, heal_steps = 200 };
+        let options := sim.Options.{ seed, step_count = 2000, heal_steps = 200 };
         let first := sim.run(MAILBOX_MODEL, options);
         let again := sim.run(MAILBOX_MODEL, options);
         assert first.failures == 0;
@@ -6433,7 +6435,7 @@ const number_parse_reads_digits := fn() {
 #test
 #traps(.bounds)
 const indexing_past_the_end_traps := fn() {
-    let values: u32[2] = .{ 1, 2 };
+    let values := u32[2].{ 1, 2 };
     let index: u64 = 2;
     _ = values[index];
 };
@@ -6504,8 +6506,8 @@ separate fuzz tag. The clauses that bound an input also bound its generation.
 ```nya
 #test(.{ cases = 2000, seed = 0x6D61696C626F78 })
 const mailbox_is_a_bounded_queue := fn(operations: Operation[OPERATIONS]) {
-    let mut queue: Mailbox(u64, MAILBOX_CAPACITY) = .{};
-    let mut model: u64[OPERATIONS] = .{};
+    let mut queue := Mailbox(u64, MAILBOX_CAPACITY).{};
+    let mut model := u64[OPERATIONS].{};
     let mut model_head: u64 = 0;
     let mut model_count: u64 = 0;
     for operation in operations {
@@ -6821,15 +6823,16 @@ const no_print_in_rules := fn(checked: *meta.Program) -> Slice(*meta.Diagnostic)
       struck on 2026-12-20. Where two spellings mean one thing, one is canonical and a check with a `nya fix` edit, or
       `nya format`, writes it: `T[N]` and `T[_]`, never `Array(T, N)` outside `std/core`; `v in xs`, never
       `slice.contains`; `==` on an enum and `is` on a union; a loop label only where the loop has no single-name
-      binding, R-230; a bare literal where a type is expected, `T.(literal)` only where none is; `.{ ... }` where a type
-      is expected, `T.{ ... }` only where none is, R-280; `for x in xs` without `&`, `&mut` only to write; the pattern
-      form of an operator for a trailing block; and `.{ x }` where name and field agree, R-102. `std/slice`'s algorithms
-      are free calls and attach nothing to `Slice`, R-185. A function takes as many parameters as it needs. It reads
-      bodies through R-244 and layering and the file tree through R-248. That it needs nothing more is the acceptance
-      test of R-244, R-246 and R-248. `std/core` imports `std/check`, so its checks run in every build by R-246's rule,
-      the prelude counting as an import. A finding is a warning, R-144, at the first byte of the spelling or construct
-      it names, carrying a `certain` `nya fix` edit where a canonical form is named; an allowlist entry is the explicit
-      form that silences it.
+      binding, R-230; a bare literal where a type is expected, `T.(literal)` only where none is; a literal at a `let` or
+      a `const` as `T.{ ... }` and one anywhere else a type is expected as `.{ ... }`, both as R-102 says and with its
+      exceptions; `for x in xs` without `&`, `&mut` only to write; the pattern form of an operator for a trailing block;
+      and `.{ x }` where name and field agree, R-102. `std/slice`'s algorithms are free calls and attach nothing to
+      `Slice`, R-185. A function takes as many parameters as it needs. It reads bodies through R-244 and layering and
+      the file tree through R-248. That it needs nothing more is the acceptance test of R-244, R-246 and R-248.
+      `std/core` imports `std/check`, so its checks run in every build by R-246's rule, the prelude counting as an
+      import. A finding is a warning, R-144, at the first byte of the spelling or construct it names, carrying a
+      `certain` `nya fix` edit where a canonical form is named; an allowlist entry is the explicit form that silences
+      it.
 - [ ] **R-433** A library check, `std/check`, not the language: `#realtime`, a `std/core` tag beside `#pure`, R-391,
       marks a function that runs where nothing may stop it, a sound device's callback. Nothing it reaches through the
       call graph, R-053, allocates, locks or waits, what the compiler inserts among it: a span, a `defer`, a closure. So
@@ -7020,7 +7023,7 @@ const Camera := struct {
 
 @shader(.vertex)
 const mesh_vertex := fn(vertex: Vertex, @gpu.uniform(0) camera: *Camera) -> VertexOut {
-    let position: f32x4 = .{ vertex.position, 1 };
+    let position := f32x4.{ vertex.position, 1 };
     return .{ position = camera.view_projection * position, normal = vertex.normal, color = vertex.color };
 };
 

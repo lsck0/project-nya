@@ -6421,8 +6421,13 @@ const Size := struct {
 
 const area := fn(width: u32, height: u32) -> u32 {
     let size := Size.{ width = width, height = height };
-    let copy: Size = Size.{ width = size.width, height = 1 };
-    return copy.width * size.height;
+    let copy: Size = .{ width = size.width, height = 1 };
+    let twice: Size = Size.{ width = size.width, height = 2 };
+    return copy.width * size.height * twice.height;
+};
+
+const unit := fn() -> Size {
+    return Size.{ width = 1, height = 1 };
 };
 ";
     let after = "scope main;
@@ -6433,9 +6438,14 @@ const Size := struct {
 };
 
 const area := fn(width: u32, height: u32) -> u32 {
-    let size: Size = .{ width, height };
-    let copy: Size = .{ width = size.width, height = 1 };
-    return copy.width * size.height;
+    let size := Size.{ width, height };
+    let copy := Size.{ width = size.width, height = 1 };
+    let twice := Size.{ width = size.width, height = 2 };
+    return copy.width * size.height * twice.height;
+};
+
+const unit := fn() -> Size {
+    return .{ width = 1, height = 1 };
 };
 ";
     platform.files.write(Path::new(SOURCE_PATH), before.as_bytes()).expect("the simulated file system writes");
