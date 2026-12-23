@@ -3770,9 +3770,10 @@ with context.allocator = memory {
       trace and open, and which ends only once those threads have, while the crash handler is only the one
       `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator, and
       `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the effect tables of
-      R-224 and the registries of R-263; `context.thread`, its index and name; and `context.state`, the one struct the
-      program tags `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere else,
-      so a test runs `main` with any command line.
+      R-224 and the registries of R-263; `context.thread`, the index and the name of the thread that owns this context,
+      `main`'s and each started thread's from its first instruction; and `context.state`, the one struct the program
+      tags `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere else, so a
+      test runs `main` with any command line.
 - [ ] **R-315** nya's calling convention passes `context` to every nya function as an implicit first parameter in a
       register, as Odin does, and no signature shows it, R-200. A `@c_import` call passes none. One thread-local slot
       per thread holds the pointer only for entry from C, a `@c_export` function or a callback trampoline, R-227, and
@@ -3857,13 +3858,14 @@ pub const version_get := fn() -> Version {
       a `temporary`, an `allocator`, random numbers and log lines of its own, whose memory ends with the call; the
       thread keeps only the emptied arenas for its next call, so a call every few milliseconds asks the system for
       nothing. So C may run one callback on several threads at once. `meta.callback` does so at each entry: it compares
-      the calling thread with the owner the registered context names, installs that context or a fresh one, and on every
-      way out puts back what the thread's slot, R-315, held before. A `@c_export` function called on a thread that has a
-      context, R-315, runs with it. On a thread with none, one C started, it gets the program's foreign-thread template,
-      which `main` or a `#program.Startup` function sets and a simulation replaces, carrying the effect tables, the
-      `hash_key`, R-226, and `live`, R-432, of the context that set it and no other `with` replacement, R-200; the
-      context is built once per thread, with the guard page and signal stack of R-316, and destroyed by a thread-exit
-      destructor. C's calls are roots of the call graph, R-201.
+      `context.thread` of the registered context with that of the context in the calling thread's slot, R-315, which is
+      empty on a thread C started, installs that context or a fresh one, and on every way out puts back what the
+      thread's slot, R-315, held before. A `@c_export` function called on a thread that has a context, R-315, runs with
+      it. On a thread with none, one C started, it gets the program's foreign-thread template, which `main` or a
+      `#program.Startup` function sets and a simulation replaces, carrying the effect tables, the `hash_key`, R-226, and
+      `live`, R-432, of the context that set it and no other `with` replacement, R-200; the context is built once per
+      thread, with the guard page and signal stack of R-316, and destroyed by a thread-exit destructor. C's calls are
+      roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
       `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend, indirect,
@@ -6548,53 +6550,54 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       `failed` say what became of it. `KIND` is a `live.Kind`, a constant of that module: the kind's name; its numbers,
       each with a unit and with what reaching its capacity means, `.refuses`, `.evicts` or `.overwrites`; its states;
       the names of its links to other objects, a lock `held by` a thread; its texts; and `sample`, a function for the
-      numbers only the system knows, which gets the `key` the object was opened with. An entry holds its name, the site
-      and the thread that made it, when that was, its sequence number, by which a person names it, `#12`, each number
-      with its value, its peak and its capacity, its state, links and texts, and its last failure with how many there
-      were. A number that nothing knows is listed as unknown, never as 0. A `live.Object` left at its default stands for
-      one that is not listed, and every call takes it. The registry also holds what `log.count`, `log.gauge` and
-      `log.histogram`, R-265, add up to, the double releases of R-318 and the notes for the crash report:
-      `crash.note(name, words)` of `std/crash` leaves a line there, what the program is at or which file it reads, a
-      second one of the same name replacing the first and an empty one taking it away. Every build lists, `release`
-      included, so a shipped program can be asked too. What each build holds: the objects, their names, sites, states,
-      links, texts, failures and every number that moves off a hot path in all of them; the numbers of a hot path, as
-      each push into an arena, kept behind the constant `live.IS_MEASURING`, only in the measuring builds of R-259, but
-      for what a crash report of a shipped program needs: an arena's capacity and the bytes it took from the system,
-      which move only when it grows, and a cache's entries and evictions, one atomic addition for each eviction, stand
-      in `release` too; the stacks that made and released an object, which a leak and a double release are printed with,
-      in `debug`, `dev`, `test` and `fuzz`. The cost: opening an object is a clock read, a short lock and a copy of its
-      name, closing one the lock and the wait for a `sample` of it that runs, and both a stack where the build keeps
-      stacks; `rename` and `failed` take the lock too; moving a number takes none, two atomic additions around the
-      store, and `set_all` moves many for the same two; nothing allocates, and the memory is zeros the system gives only
-      for as many objects as were open at once, 65 536 at most in the program's own registry. Every bound is a constant
-      of `std/live`: past the last object, metric or note the program goes on and the registry counts what it left out,
-      and a name or a text too long keeps its end. One walk serves every reader, `context.live.walk(.{ kind, since })`,
-      which allocates nothing and may miss an object opened or closed meanwhile. An entry never mixes two objects, a
-      name, a failure and a text are never half of one, a text that keeps changing reading as unknown, and each number,
-      the state and each link is what it was at some moment of the read, though not all at the same one; `read(object)`
-      reads one, `metric_read(index)` a metric, and `write(out)` writes the whole list as text, first how much is
-      missing from it. The readers are these. The program itself, for an overlay or a health page. The console,
-      `std/console`: its commands list what is open, whole or of one kind, count it by kind, show one object with its
-      links and the calls that made it, start the peaks again, list the double releases and the metrics, and follow an
-      object or a metric as it changes. The control socket, R-265, R-353, and `std/mcp`, which run those console
-      commands with the rights the program gave the peer, so they read the list no other way. The crash report, R-208:
-      the capture takes no lock and calls no `sample`, skips an object that was being opened, and writes the notes and
-      the whole list. The checker of R-318, which prints as a leak each object opened since a test, or `main`, began and
-      still listed at its end; arenas, heaps and threads, whose own modules report what is left of them, it leaves to
-      those. A name, a text, a failure or a note is plain text that all of these show, so whoever writes one leaves a
-      secret out, and a `#secret` value in a hole reads `<redacted>`, R-208. Order and sequence numbers follow from the
-      calls alone, never from an address or a real clock, so a seed lists the same twice; a test and each `sim.run` get
-      a registry of their own, `with context.live = &mut registry`, from `live.Registry.create(memory, objects_max)`. An
-      object is moved and closed in the registry it was opened in, since another one may hold an entry of the same place
-      and generation. So whatever may outlive a change of `context.live` keeps a `live.Listed`, which
-      `live.Listed.open(&KIND, name, site)` returns and which holds the registry beside the object, with the same calls,
-      its `close` returning nothing; the registry must outlive the entry, so what is made inside a simulation is closed
-      there. The registry's type is `@synchronizes`, R-250, and a new thread takes that of `context.defaults`, R-200,
-      which a test and each `sim.run` replace with the registry of their own. The tests: at P7, over a seeded sequence
-      of opening, moving and closing on one thread, the walk equals a model of the list at every step and one seed lists
-      the same twice; at P9, with threads that do so under a seeded schedule, a walk returns no value that its object
-      never had and no entry that mixes two objects, and every object open at the end is listed once; at P10 a capture
-      made at any step ends without waiting. That it needs nothing more is the acceptance test of R-200 and R-259.
+      numbers only the system knows, which gets the `key` the object was opened with, a `u64`, 0 where none is stated.
+      An entry holds its name, the site and the thread that made it, when that was, its sequence number, by which a
+      person names it, `#12`, each number with its value, its peak and its capacity, its state, links and texts, and its
+      last failure with how many there were. A number that nothing knows is listed as unknown, never as 0. A
+      `live.Object` left at its default stands for one that is not listed, and every call takes it. The registry also
+      holds what `log.count`, `log.gauge` and `log.histogram`, R-265, add up to, the double releases of R-318 and the
+      notes for the crash report: `crash.note(name, words)` of `std/crash` leaves a line there, what the program is at
+      or which file it reads, a second one of the same name replacing the first and an empty one taking it away. Every
+      build lists, `release` included, so a shipped program can be asked too. What each build holds: the objects, their
+      names, sites, states, links, texts, failures and every number that moves off a hot path in all of them; the
+      numbers of a hot path, as each push into an arena, kept behind the constant `live.IS_MEASURING`, only in the
+      measuring builds of R-259, but for what a crash report of a shipped program needs: an arena's capacity and the
+      bytes it took from the system, which move only when it grows, and a cache's entries and evictions, one atomic
+      addition for each eviction, stand in `release` too; the stacks that made and released an object, which a leak and
+      a double release are printed with, in `debug`, `dev`, `test` and `fuzz`. The cost: opening an object is a clock
+      read, a short lock and a copy of its name, closing one the lock and the wait for a `sample` of it that runs, and
+      both a stack where the build keeps stacks; `rename` and `failed` take the lock too; moving a number takes none,
+      two atomic additions around the store, and `set_all` moves many for the same two; nothing allocates, and the
+      memory is zeros the system gives only for as many objects as were open at once, 65 536 at most in the program's
+      own registry. Every bound is a constant of `std/live`: past the last object, metric or note the program goes on
+      and the registry counts what it left out, and a name or a text too long keeps its end. One walk serves every
+      reader, `context.live.walk(.{ kind, since })`, which allocates nothing and may miss an object opened or closed
+      meanwhile. An entry never mixes two objects, a name, a failure and a text are never half of one, a text that keeps
+      changing reading as unknown, and each number, the state and each link is what it was at some moment of the read,
+      though not all at the same one; `read(object)` reads one, `metric_read(index)` a metric, and `write(out)` writes
+      the whole list as text, first how much is missing from it. The readers are these. The program itself, for an
+      overlay or a health page. The console, `std/console`: its commands list what is open, whole or of one kind, count
+      it by kind, show one object with its links and the calls that made it, start the peaks again, list the double
+      releases and the metrics, and follow an object or a metric as it changes. The control socket, R-265, R-353, and
+      `std/mcp`, which run those console commands with the rights the program gave the peer, so they read the list no
+      other way. The crash report, R-208: the capture takes no lock and calls no `sample`, skips an object that was
+      being opened, and writes the notes and the whole list. The checker of R-318, which prints as a leak each object
+      opened since a test, or `main`, began and still listed at its end; arenas, heaps and threads, whose own modules
+      report what is left of them, it leaves to those. A name, a text, a failure or a note is plain text that all of
+      these show, so whoever writes one leaves a secret out, and a `#secret` value in a hole reads `<redacted>`, R-208.
+      Order and sequence numbers follow from the calls alone, never from an address or a real clock, so a seed lists the
+      same twice; a test and each `sim.run` get a registry of their own, `with context.live = &mut registry`, from
+      `live.Registry.create(memory, objects_max)`. An object is moved and closed in the registry it was opened in, since
+      another one may hold an entry of the same place and generation. So whatever may outlive a change of `context.live`
+      keeps a `live.Listed`, which `live.Listed.open(&KIND, name, site, key)` returns and which holds the registry
+      beside the object, with the same calls, its `close` returning nothing; the registry must outlive the entry, so
+      what is made inside a simulation is closed there. The registry's type is `@synchronizes`, R-250, and a new thread
+      takes that of `context.defaults`, R-200, which a test and each `sim.run` replace with the registry of their own.
+      The tests: at P7, over a seeded sequence of opening, moving and closing on one thread, the walk equals a model of
+      the list at every step and one seed lists the same twice; at P9, with threads that do so under a seeded schedule,
+      a walk returns no value that its object never had and no entry that mixes two objects, and every object open at
+      the end is listed once; at P10 a capture made at any step ends without waiting. That it needs nothing more is the
+      acceptance test of R-200 and R-259.
 - [ ] **R-434** A library, `std/accounts`, not the language: a session's token is replaced as the session goes on, so
       that a stolen one is soon worth nothing, and a replaced token that comes back tells of a theft and ends the
       session. But two requests of one page may be under way when the token changes. So for `accounts.TOKEN_GRACE`, 10
@@ -7025,12 +7028,14 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       undefined until it writes them. `gpu.atomic_add(target: *mut T, value: T) -> T`, `gpu.atomic_max`,
       `gpu.atomic_min` and `gpu.atomic_exchange` alike, and `gpu.atomic_compare_exchange(target, expected, value)`
       change one `u32` or `s32` of a read-write storage buffer or of shared memory as one step among all invocations,
-      and return what it held before; `atomic_add` wraps. `gpu.workgroup_barrier()` waits until every invocation of the
-      workgroup has reached it and lets each see what the others wrote to shared memory, `gpu.storage_barrier()` what
-      they wrote to storage buffers. All of these stand only in code a compute entry reaches, with the error of
-      `sample`, and a barrier that only some invocations of a workgroup reach is undefined. In a branch that
-      neighbouring pixels may take differently the level `sample` picks is undefined, and a browser refuses the shader,
-      so `sample_level` is the form there.
+      and return what it held before; `atomic_add` wraps, and `atomic_compare_exchange` stores `value` exactly where
+      what it returns equals `expected`. `gpu.wgsl` of an entry that reaches it is an error at that call naming the
+      exchange, since WGSL has only the weak form, which may leave an equal value unchanged. `gpu.workgroup_barrier()`
+      waits until every invocation of the workgroup has reached it and lets each see what the others wrote to shared
+      memory, `gpu.storage_barrier()` what they wrote to storage buffers. All of these stand only in code a compute
+      entry reaches, with the error of `sample`, and a barrier that only some invocations of a workgroup reach is
+      undefined. In a branch that neighbouring pixels may take differently the level `sample` picks is undefined, and a
+      browser refuses the shader, so `sample_level` is the form there.
 - [ ] **R-093** `gpu.spirv(entry)` is a compile time function returning the entry's SPIR-V as `Slice(*u8)`, its 32-bit
       words in little-endian byte order, the order of every v1 target, so the slice starts with the magic number's bytes
       `0x03 0x02 0x23 0x07`, so a program embeds its shaders as constants with no build step.
@@ -7054,12 +7059,13 @@ const MESH_VERTEX_INFO := gpu.shader_info(mesh_vertex);
       device SDL creates, with no extension, the `GLSL450` memory model, the `Shader` capability, with `Int64` and
       `Float64` only under `requires gpu.int64`, logical addressing, no `PhysicalStorageBuffer64`, column-major matrices
       only; the `ImageQuery` capability only in a shader that calls `load`, `store` or `size`, R-092; a capability
-      enters it only with a test in `spirv-val`, naga and SPIRV-Cross. `gpu.wgsl` translates a second module of the same
-      entry, which differs only in holding each sampled texture and its sampler apart, since WGSL has no combined one;
-      naga is tested on that module, `spirv-val` on both, and SDL and SPIRV-Cross on `gpu.spirv`'s. `nya` does not ship
-      DXC: `gpu.dxil(entry)` works only where DXC is installed and fails elsewhere with an error at the call naming it,
-      `nya` exiting 3 as for a missing runner, R-337; the simulated platform has no DXC. SDL takes the SPIR-V on Windows
-      through Vulkan, and Direct3D 12 is the program's choice, which then needs DXC on the build host.
+      enters it only with a test in `spirv-val`, naga and SPIRV-Cross, naga's left out for what R-092 keeps from WGSL.
+      `gpu.wgsl` translates a second module of the same entry, which differs only in holding each sampled texture and
+      its sampler apart, since WGSL has no combined one; naga is tested on that module, `spirv-val` on both, and SDL and
+      SPIRV-Cross on `gpu.spirv`'s. `nya` does not ship DXC: `gpu.dxil(entry)` works only where DXC is installed and
+      fails elsewhere with an error at the call naming it, `nya` exiting 3 as for a missing runner, R-337; the simulated
+      platform has no DXC. SDL takes the SPIR-V on Windows through Vulkan, and Direct3D 12 is the program's choice,
+      which then needs DXC on the build host.
 - [ ] **R-095** A shader function also runs on the CPU and at compile time, where GPU builtins come from arguments, so a
       shader is unit tested deterministically. A texture is an argument too: on the CPU `gpu.Texture2D(T)` is a struct
       of `texels: Slice(*mut T)`, row by row from the top, `width: u32` and `height: u32`, one level. There `sample` and

@@ -1360,11 +1360,12 @@ or the `OpImageQuerySize`. `gpu.ddx`, `gpu.ddy`, `gpu.fwidth` and `gpu.discard` 
 `OpKill`, which need no capability beyond `Shader`.
 
 The atomics of R-092 are `OpAtomicIAdd`, `OpAtomicUMax` or `OpAtomicSMax`, `OpAtomicUMin` or `OpAtomicSMin`,
-`OpAtomicExchange` and `OpAtomicCompareExchange`, relaxed, of `Device` scope on a storage buffer and `Workgroup` scope on
-shared memory, a variable of the `Workgroup` storage class. In an entry that uses one on an array, each plain read and
-write of that array is an atomic one too, since WGSL asks for it. Both barriers are an `OpControlBarrier` of `Workgroup`
-scope, over workgroup memory and over uniform memory. `@gpu.local_invocation` is `BuiltIn LocalInvocationId`. None needs
-a capability beyond `Shader`; each enters the subset with R-094's three tests.
+`OpAtomicExchange` and `OpAtomicCompareExchange`, the last kept from naga, which would make it the weak form, all
+relaxed, of `Device` scope on a storage buffer and `Workgroup` scope on shared memory, a variable of the `Workgroup`
+storage class. In an entry that uses one on an array, each plain read and write of that array is an atomic one too,
+since WGSL asks for it. Both barriers are an `OpControlBarrier` of `Workgroup` scope, with `AcquireRelease` over
+workgroup memory and over uniform memory. `@gpu.local_invocation` is `BuiltIn LocalInvocationId`. None needs a
+capability beyond `Shader`; each enters the subset with R-094's three tests, the compare exchange without naga's.
 
 A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation of
 SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:

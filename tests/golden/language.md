@@ -47986,7 +47986,7 @@ diagnostics:
 
 A line break in a string literal is a line break of the text, the next line's indentation kept.
 
-<!-- case: s13_string_over_several_lines | requires: R-106, R-209 | phase: P3 | kind: run -->
+<!-- case: s13_string_over_several_lines | requires: R-106 | phase: P3 | kind: run -->
 ```nya path=main.nl
 scope main;
 
@@ -88906,7 +88906,25 @@ const log := scope "std/log";
 const main := fn() {
     log.info(
         "many",
-        .{ a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, g = 7, h = 8, i = 9, j = 0, k = 1, l = 2, m = 3, n = 4, o = 5, p = 6, q = 7 },
+        .{
+            a = 0,
+            b = 1,
+            c = 2,
+            d = 3,
+            e = 4,
+            f = 5,
+            g = 6,
+            h = 7,
+            i = 8,
+            j = 9,
+            k = 10,
+            l = 11,
+            m = 12,
+            n = 13,
+            o = 14,
+            p = 15,
+            q = 16,
+        },
     );
 };
 ```
@@ -96548,6 +96566,34 @@ stderr:
 diagnostics:
 ```
 
+### WGSL has no strong compare exchange
+
+The error stands at the translation, and the SPIR-V of the same entry is fine.
+
+<!-- case: s31_wgsl_of_a_compare_exchange_error | requires: R-092, R-094 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+@shader(.compute) @gpu.workgroup(1)
+const claim_compute := fn(@gpu.storage(0) owners: Slice(*mut u32)) {
+    _ = gpu.atomic_compare_exchange(&mut owners[0], 0, 1);
+};
+
+const CLAIM_SPIRV := gpu.spirv(claim_compute);
+const CLAIM_WGSL := gpu.wgsl(claim_compute);
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:11:21
+```
+
 ## Every kind of program
 
 ### Tagged commands dispatch by name
@@ -99373,11 +99419,11 @@ scope main;
 
 const .{ error, workflow } := scope "std";
 
-const Order := struct { id: u32; };
+const Purchase := struct { id: u32; };
 
 #workflow.Workflow.{ version = 1 }
-const order_fill := fn(run: *mut workflow.Run, order: Order) -> Result(u32, error.Error) {
-    return .value(order.id);
+const purchase_fill := fn(run: *mut workflow.Run, purchase: Purchase) -> Result(u32, error.Error) {
+    return .value(purchase.id);
 };
 
 const main := fn() {};
@@ -99395,12 +99441,10 @@ The older form `fn(run: *mut workflow.Run)` is an error at the tag.
 ```nya path=main.nl
 scope main;
 
-const .{ error, workflow } := scope "std";
-
-const Order := struct { id: u32; };
+const workflow := scope "std/workflow";
 
 #workflow.Workflow.{ version = 1 }
-const order_fill := fn(run: *mut workflow.Run) {};
+const purchase_fill := fn(run: *mut workflow.Run) {};
 
 const main := fn() {};
 ```
@@ -99409,7 +99453,7 @@ exit: 1
 stdout:
 stderr:
 diagnostics:
-- error main.nl:7:1
+- error main.nl:5:1
 ```
 
 ### A command states what it does to the program
