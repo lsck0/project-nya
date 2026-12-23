@@ -98,12 +98,82 @@ impl BodyChecker<'_> {
             NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_untyped(inner)),
             NodeKind::Chain => {
                 let children = view.children(node);
-                children.iter().all(|&child| view.kind(child) == NodeKind::Operator || self.is_untyped(child))
+                children.iter().all(|&child| {
+                    matches!(view.kind(child), NodeKind::Operator | NodeKind::Boolean) || self.is_untyped(child)
+                })
             }
             // A string literal has its type, R-106, though a place may ask it for a `*u8`.
             NodeKind::String => false,
             _ => self.is_literal(node),
         }
+    }
+
+    /// The scalar a value `is_untyped` holds of takes where nothing gives it one: `b8` for a comparison or a logic
+    /// operator, whatever its operands are, and for an integer the first of `s32`, `s64`, `u64`, `s128` and `u128` that
+    /// holds it. `None` where only the fold of several operators tells, R-261, or no type is certain.
+    pub(super) fn untyped_scalar(&self, node: NodeIndex) -> Option<Scalar> {
+        const TRUTHS: &[&str] = &["==", "!=", "<", "<=", ">", ">=", "and", "or", "not"];
+        let view = &self.view;
+        match view.kind(node) {
+            NodeKind::Paren => return self.untyped_scalar(view.slot(node, 0)?),
+            NodeKind::Boolean => return Some(Scalar::B8),
+            NodeKind::Chain => {
+                let is_truth = |child: NodeIndex| {
+                    view.kind(child) == NodeKind::Operator && TRUTHS.contains(&view.token_text(child))
+                };
+                if view.children(node).into_iter().any(is_truth) {
+                    return Some(Scalar::B8);
+                }
+            }
+            _ => {}
+        }
+        let value = self.untyped_integer(node)?;
+        let scalars = [Scalar::S32, Scalar::S64, Scalar::U64, Scalar::S128, Scalar::U128];
+        scalars.into_iter().find(|&scalar| lang::integer_literal(scalar, value).is_ok())
+    }
+
+    /// The exact value of an untyped integer: a literal, a constant, or one operator of `+ - * / %` over such values,
+    /// from the left, R-261. `None` for any other, one past what is computed here among them.
+    fn untyped_integer(&self, node: NodeIndex) -> Option<Integer> {
+        let view = &self.view;
+        match view.kind(node) {
+            NodeKind::Paren => return self.untyped_integer(view.slot(node, 0)?),
+            NodeKind::Number => return lang::integer_parse(view.token_bytes(node)).ok(),
+            NodeKind::Identifier | NodeKind::Member => return self.untyped_constant(node),
+            NodeKind::Chain => {}
+            _ => return None,
+        }
+        let signed = |node: NodeIndex| {
+            let value = self.untyped_integer(node)?;
+            let magnitude = i128::try_from(value.magnitude).ok()?;
+            Some(if value.negative { -magnitude } else { magnitude })
+        };
+        let children = view.children(node);
+        let value = match children.as_slice() {
+            [operator, operand] if view.token_text(*operator) == "-" => {
+                let value = self.untyped_integer(*operand)?;
+                let magnitude = value.magnitude;
+                return Some(if value.negative { Integer::positive(magnitude) } else { Integer::negative(magnitude) });
+            }
+            [first, rest @ ..] if rest.len() % 2 == 0 => {
+                let symbol = view.token_text(*rest.first()?);
+                rest.as_chunks().0.iter().try_fold(signed(*first)?, |left, &[operator, operand]| {
+                    let right = signed(operand)?;
+                    match view.token_text(operator) {
+                        other if other != symbol => None,
+                        "+" => left.checked_add(right),
+                        "-" => left.checked_sub(right),
+                        "*" => left.checked_mul(right),
+                        "/" => left.checked_div(right),
+                        "%" => left.checked_rem(right),
+                        _ => None,
+                    }
+                })?
+            }
+            _ => return None,
+        };
+        let magnitude = value.unsigned_abs();
+        Some(if value < 0 { Integer::negative(magnitude) } else { Integer::positive(magnitude) })
     }
 
     /// The value of the integer constant declared without a type that `name` or `scope.name` names, R-261; `None`

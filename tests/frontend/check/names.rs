@@ -303,6 +303,41 @@ fn a_mutable_local_s_help_names_a_type_its_value_fits() {
     assert_eq!(errors(too_wide), [("N0010".to_owned(), 2)]);
 }
 
+/// Operators over untyped values name the type of what they give: a truth's, the first that holds an integer, or none
+/// where the value is not told.
+#[test]
+fn a_mutable_local_s_help_names_the_type_operators_give() {
+    let platform = platform_with_std(Seed(0));
+    let values = [
+        ("2 < 3", Some("b8")),
+        ("(2 < 3)", Some("b8")),
+        ("(2 < 3) and true", Some("b8")),
+        ("true or (LIMIT == 4)", Some("b8")),
+        ("not (2 < 3)", Some("b8")),
+        ("2 + 3", Some("s32")),
+        ("-(LIMIT + 1)", Some("s32")),
+        ("7 / 0", None),
+        ("2147483647 + 1", Some("s64")),
+        ("LIMIT * 5000000000", Some("s64")),
+        ("9223372036854775807 + 1", Some("u64")),
+        ("0 - 9223372036854775807 - 2", Some("s128")),
+        ("1 << 40", None),
+        ("2147483647 + 2 * 3", None),
+    ];
+    for (value, wanted) in values {
+        let source = format!("scope main;\nconst LIMIT := 5;\nconst f := fn() {{ let mut c := {value}; }};\n");
+        let (_, _, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), [("N0042".to_owned(), 3)], "{value}: {diagnostics:?}");
+        let notes = diagnostics[0]["notes"].to_string();
+        match wanted {
+            Some(wanted) => assert!(notes.contains(&format!("`let mut c: {wanted} = ...`")), "{value}: {notes}"),
+            None => assert!(!notes.contains("state it"), "{value} names no type: {notes}"),
+        }
+    }
+    let truth = "scope main;\nconst f := fn() { let mut c := true; c = false; };\n";
+    assert_eq!(errors(truth), [], "a truth alone has one type to take");
+}
+
 #[test]
 fn a_cycle_hides_no_other_error_of_its_steps() {
     let source = "scope main;\nconst A: Missing = A;\n";
@@ -323,6 +358,19 @@ fn a_constant_of_a_local_says_that_it_is_one() {
     assert_eq!(one_error(parameter), ("N0017".to_owned(), vec![(3, "p".to_owned()), (2, "p".to_owned())]));
     let gone = "scope main;\nconst f := fn() {\n    const d: u32 = gone;\n    const e := gone;\n};\n";
     assert_eq!(errors(gone), [("N0008".to_owned(), 3), ("N0008".to_owned(), 4)]);
+}
+
+/// A type's member says what its value does not find as any constant does.
+#[test]
+fn a_member_of_a_local_or_of_nothing_says_so() {
+    for (value, code, name) in [("x", "N0017", "x"), ("x.y", "N0017", "x"), ("nope", "N0008", "nope")] {
+        let source = format!(
+            "scope main;\nconst f := fn(x: u32) {{\n    const R := struct {{ }};\n    const R.k := {value};\n}};\n"
+        );
+        let (found, places) = one_error(&source);
+        assert_eq!((found.as_str(), &places[0]), (code, &(4, name.to_owned())), "{value}");
+    }
+    assert_eq!(one_error("scope main;\nconst R := struct { };\nconst R.k := nope;\n").0, "N0008");
 }
 
 /// What a local is to a constant depends on where its name stands: a value known too late, or no type.

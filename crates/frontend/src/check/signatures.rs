@@ -402,7 +402,7 @@ impl SignatureReader<'_> {
         let (name, span) = names[walk.steps.len() - 1];
         match walk.found.missing(self.db, "scope", name, span) {
             Some(error) => self.diagnostics.push(error),
-            None if walk.found.is_faulty() => return None,
+            None if walk.found.is_faulty() || walk.found == (Found::Nothing { silent: true }) => return None,
             None if what == "constant" => harness::not_supported("P3"),
             None => {
                 // A scope literal is a constant until its phase, which its own signature names.
@@ -483,6 +483,15 @@ impl SignatureReader<'_> {
             self.seen.uses(self.view.span(path), Target::Scope(file));
         }
         target
+    }
+
+    /// Whether a constant's value, a path, names something; what it does not find is reported here or, a local, by the
+    /// body around it.
+    fn constant_found(&mut self, names: &[(&str, Span)]) -> bool {
+        let Some(found) = self.path_find(names, "constant") else { return false };
+        let (name, span) = names[names.len() - 1];
+        self.diagnostics.extend(found.missing(self.db, "constant", name, span));
+        !matches!(found, Found::Private(_) | Found::Nothing { .. })
     }
 
     /// A constant with a type whose value is another constant's, R-198: an untyped one takes the type as a literal
@@ -1002,6 +1011,10 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
         (Some(_), Some((_, NodeKind::Function))) => harness::not_supported("P1a"),
         (None, Some(_)) if let (Some(names), Some(declared)) = (&named_value, declared_type) => {
             reader.constant_read(declaration, names, declared)
+        }
+        // A member that names nothing says so before its value waits for the interpreter.
+        (None, Some(_)) if named_value.as_ref().is_some_and(|names| !reader.constant_found(names)) => {
+            SignatureKind::Error
         }
         (_, Some((_, NodeKind::Enum | NodeKind::Tuple))) => harness::not_supported("P6"),
         (_, Some((_, NodeKind::Distinct))) => harness::not_supported("P2"),
