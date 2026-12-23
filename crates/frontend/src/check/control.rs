@@ -1,7 +1,7 @@
 //! Blocks and the statements that leave them, R-050, R-060, R-061, R-284: `loop`, `break`, `continue`, labels and blocks
 //! used as values. The item "control flow" of P1a is this file's and `patterns.rs`'s, which holds `switch`.
 
-use super::{Block, BodyChecker, Expression, Statement, Target, Type};
+use super::{Block, BodyChecker, CheckedBody, Expression, Guard, Place, Statement, Target, Type, View};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind, TokenKind};
@@ -75,6 +75,16 @@ impl<'checker> BodyChecker<'checker> {
             NodeKind::Loop => self.loop_check(node),
             _ => self.switch_check(node, wanted),
         }
+    }
+
+    /// The node inside any parentheses around it.
+    pub(super) fn unwrapped(&self, mut node: NodeIndex) -> NodeIndex {
+        while self.view.kind(node) == NodeKind::Paren
+            && let Some(inner) = self.view.slot(node, 0)
+        {
+            node = inner;
+        }
+        node
     }
 
     pub(super) fn is_control(&self, node: NodeIndex) -> bool {
@@ -250,7 +260,8 @@ impl<'checker> BodyChecker<'checker> {
             ("none", [_]) => None,
             ("iterations", &[_, bound]) => {
                 let count = Type::scalar(Scalar::U64);
-                if self.is_literal(bound) {
+                // A block or `switch` gives the place's type to each value in it, R-061.
+                if self.is_literal(bound) || self.is_control(self.unwrapped(bound)) {
                     return Some(self.expression_check(bound, Some(count)));
                 }
                 let checked = self.expression_check(bound, None);
@@ -303,23 +314,18 @@ impl<'checker> BodyChecker<'checker> {
                 self.path_ended = true;
                 jump
             }
-            NodeKind::Declaration if self.view.token_text(statement) == "let" => Some(self.let_check(statement)),
             NodeKind::Defer => harness::not_supported("P3"),
-            // A constant is a declaration of its own, which its queries check, and runs nothing where it stands.
-            NodeKind::Declaration => {
-                self.constant_locals_check(statement);
-                None
-            }
-            NodeKind::Annotated
-                if self.view.slot(statement, 1).is_some_and(|item| {
-                    self.view.kind(item) == NodeKind::Declaration && self.view.token_text(item) != "let"
-                }) =>
-            {
-                if let Some(item) = self.view.slot(statement, 1) {
+            _ if self.view.is_constant(statement) => {
+                let item = match self.view.kind(statement) {
+                    NodeKind::Annotated => self.view.slot(statement, 1),
+                    _ => Some(statement),
+                };
+                if let Some(item) = item {
                     self.constant_locals_check(item);
                 }
                 None
             }
+            NodeKind::Declaration => Some(self.let_check(statement)),
             _ => harness::not_supported("P1a"),
         }
     }
@@ -368,11 +374,15 @@ impl<'checker> BodyChecker<'checker> {
                     "a `break` hands a value only to a labelled block, `block:name { ... }`, R-284".to_owned();
                 self.error(Code::JumpInvalid, message, self.view.token_span(value), "a loop has no value");
                 self.expression_check(value, None);
+                // The value the loop lacks is this error, so the loop's place does not miss it too, R-380.
                 self.joins[target.join].reached = true;
+                self.joins[target.join].reported = true;
                 return None;
             }
+            // The value may end the path below its top, `break a id(exit(1))`, and then nothing arrives.
+            self.path_ended = false;
             let checked = self.join_value(target.join, value);
-            self.joins[target.join].reached |= !self.type_of(checked).is_never(self.db);
+            self.joins[target.join].reached |= !self.path_ended;
             return Some(Statement::Break { target: target.target, value: Some(checked) });
         }
         self.joins[target.join].reached = true;
@@ -411,5 +421,158 @@ impl<'checker> BodyChecker<'checker> {
             }
             None => None,
         }
+    }
+}
+
+// The checker's own check.
+
+/// How many rows a clean body has of what each node of its syntax gives one of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct RowCount {
+    blocks: usize,
+    /// The statements that run, a block's value among them.
+    statements: usize,
+    arms: usize,
+    patterns: usize,
+    guards: usize,
+    targets: usize,
+}
+
+impl BodyChecker<'_> {
+    /// Panics when a body without a diagnostic lacks a row: a row, an arm or an expression is dropped only for a
+    /// diagnostic, so what the syntax holds and what the rows hold agree, and each expression is the operand of one row.
+    pub(super) fn rows_complete_assert(&self, block: NodeIndex) {
+        let body = &self.body;
+        let held = RowCount {
+            blocks: body.blocks.len(),
+            statements: body.statements.len() + body.blocks.iter().filter(|block| block.value.is_some()).count(),
+            arms: body.arms.len(),
+            patterns: body.patterns.len(),
+            guards: body.guards.len(),
+            targets: body.targets.len(),
+        };
+        assert_eq!(held, self.view.rows_written(block), "the rows of `{}`", self.view.text(block));
+        let mut uses = body.expression_uses();
+        for &expression in &self.unreached {
+            uses[expression as usize] += 1;
+        }
+        for (index, (&uses, expression)) in uses.iter().zip(&body.expressions).enumerate() {
+            assert_eq!(uses, 1, "the uses of expression {index}, {expression:?}, of `{}`", self.view.text(block));
+        }
+    }
+}
+
+impl CheckedBody {
+    /// How many rows each expression is the operand of. One read as a place, `x` in `x = 1` or `&x`, is used by the
+    /// place's other rows and counts as used once.
+    fn expression_uses(&self) -> Vec<u32> {
+        let mut uses = vec![0u32; self.expressions.len()];
+        let mut place_uses = vec![0u32; self.places.len()];
+        let mut used = |expression: u32| uses[expression as usize] += 1;
+        for &expression in &self.expressions {
+            match expression {
+                Expression::Error
+                | Expression::Integer(_)
+                | Expression::Float(_)
+                | Expression::Boolean(_)
+                | Expression::Text { .. }
+                | Expression::Function(_)
+                | Expression::Loop { .. }
+                | Expression::Block { .. } => {}
+                Expression::Read(place) | Expression::Address(place) => place_uses[place as usize] += 1,
+                Expression::Struct { fields } => {
+                    self.list(fields).iter().skip(1).step_by(2).for_each(|&value| used(value))
+                }
+                Expression::Variant { payload, .. } => payload.into_iter().for_each(&mut used),
+                Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
+                    self.list(arguments).iter().for_each(|&argument| used(argument));
+                }
+                Expression::CallValue { callee, arguments } => {
+                    used(callee);
+                    self.list(arguments).iter().for_each(|&argument| used(argument));
+                }
+                Expression::Element { place, index } => {
+                    place_uses[place as usize] += 1;
+                    used(index);
+                }
+                Expression::Switch { scrutinee, .. } => used(scrutinee),
+            }
+        }
+        for &place in &self.places {
+            match place {
+                Place::Pointee(expression) | Place::Value(expression) => used(expression),
+                Place::Field { place, .. } => place_uses[place as usize] += 1,
+                Place::Local(_) | Place::Constant(_) => {}
+            }
+        }
+        for &statement in &self.statements {
+            match statement {
+                Statement::Let { value, .. } | Statement::Expression(value) => used(value),
+                Statement::Assign { place, value } => {
+                    place_uses[place as usize] += 1;
+                    used(value);
+                }
+                Statement::Return(value) | Statement::Break { value, .. } => value.into_iter().for_each(&mut used),
+                Statement::Continue { .. } => {}
+            }
+        }
+        self.blocks.iter().filter_map(|block| block.value).for_each(&mut used);
+        for &guard in &self.guards {
+            match guard {
+                Guard::Condition(value) | Guard::Let { value, .. } => used(value),
+            }
+        }
+        for &target in &self.targets {
+            if let Target::Loop { limit: Some(limit) } = target {
+                used(limit);
+            }
+        }
+        for (uses, &expression) in uses.iter_mut().zip(&self.expressions) {
+            if let Expression::Read(place) = expression
+                && place_uses[place as usize] > 1
+            {
+                *uses = (*uses).max(1);
+            }
+        }
+        uses
+    }
+}
+
+impl View<'_> {
+    /// The rows a block's syntax asks for: a constant in it is a declaration of its own.
+    fn rows_written(&self, block: NodeIndex) -> RowCount {
+        let mut count = RowCount::default();
+        let mut stack = vec![block];
+        while let Some(node) = stack.pop() {
+            let mut children = self.children(node);
+            match self.kind(node) {
+                NodeKind::Block => {
+                    children.retain(|&statement| !self.is_constant(statement));
+                    count.blocks += 1;
+                    count.statements += children.len();
+                }
+                NodeKind::Loop | NodeKind::LabeledBlock => count.targets += 1,
+                NodeKind::Case => {
+                    count.arms += 1;
+                    count.patterns += children.len() - 1;
+                }
+                NodeKind::Guard => {
+                    count.patterns -= 1;
+                    count.guards += children.len();
+                }
+                _ => {}
+            }
+            stack.extend(children);
+        }
+        count
+    }
+
+    /// Whether a statement declares a constant, which its own queries check and nothing runs where it stands.
+    fn is_constant(&self, statement: NodeIndex) -> bool {
+        let item = match self.kind(statement) {
+            NodeKind::Annotated => self.slot(statement, 1),
+            _ => Some(statement),
+        };
+        item.is_some_and(|item| self.kind(item) == NodeKind::Declaration && self.token_text(item) != "let")
     }
 }

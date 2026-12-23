@@ -2013,7 +2013,7 @@ impl Parser<'_> {
             self.expected("`const`");
             self.eat(TokenKind::Let);
         }
-        let name = self.pattern("a name", is_let);
+        let name = self.pattern("a name", is_let, |parser| parser.operand(OPERAND));
         self.stack.push(name);
         let declared_type = if self.eat(TokenKind::Colon) { self.type_expect() } else { 0 };
         self.stack.push(declared_type);
@@ -2037,7 +2037,7 @@ impl Parser<'_> {
 
     /// What a declaration names or takes apart: an operand, but no type's own expression, whose word is no name, R-122.
     /// A `const` names what it declares, so no literal stands there as one does in a `let` that takes a value apart.
-    fn pattern(&mut self, what: &str, is_let: bool) -> u32 {
+    fn pattern(&mut self, what: &str, is_let: bool, read: fn(&mut Self) -> u32) -> u32 {
         let unnamed = match self.peek() {
             TokenKind::Scope | TokenKind::Struct | TokenKind::Union | TokenKind::Enum => true,
             TokenKind::Pub | TokenKind::Distinct => self.distinct_starts(0),
@@ -2057,11 +2057,16 @@ impl Parser<'_> {
         if unnamed {
             self.expected(what);
         }
-        let node = self.operand(OPERAND);
+        let node = read(self);
         if node == 0 {
             self.expected(what);
         }
         node
+    }
+
+    /// A chain of operands, as `-1` is one in `let -1 := value`.
+    fn operand_chain(&mut self) -> u32 {
+        self.chain(OPERAND)
     }
 
     fn symbol_eat(&mut self, text: &[u8]) -> bool {
@@ -3332,7 +3337,7 @@ impl Parser<'_> {
     /// `let pattern := value`, an entry of a form or a guard, R-276, its value ending at the `and` that joins the next.
     fn binding(&mut self) -> u32 {
         let first = self.advance();
-        let pattern = self.pattern("a pattern", true);
+        let pattern = self.pattern("a pattern", true, Self::operand_chain);
         if !self.eat(TokenKind::ColonEqual) {
             self.expected("`:=`");
         }

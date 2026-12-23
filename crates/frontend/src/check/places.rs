@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use super::patterns::variant_find;
 use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
 use crate::database::{self as queries, name_text};
 use crate::diagnostic::{Code, FileId, Span};
@@ -95,7 +96,10 @@ impl BodyChecker<'_> {
         let value = self.run_check(value, Some(place_type));
         Some(match place {
             Some(place) if writable => Statement::Assign { place, value },
-            None if self.type_of(written).is_never(self.db) => Statement::Expression(written),
+            None if self.type_of(written).is_never(self.db) => {
+                self.unreached.push(value);
+                Statement::Expression(written)
+            }
             _ => Statement::Expression(self.error_expression()),
         })
     }
@@ -273,7 +277,7 @@ impl BodyChecker<'_> {
             written.as_named(self.db).map(|declaration| queries::declaration_signature(self.db, declaration));
         let found = match signature.as_deref().map(|signature| &signature.kind) {
             Some(SignatureKind::Union(variants)) => {
-                let index = variants.iter().position(|variant| name_text(self.db, variant.name) == name);
+                let index = written.as_named(self.db).and_then(|union| variant_find(self.db, union, name));
                 if index.is_none() {
                     let message = format!("`{}` has no variant `{name}`", self.name(written));
                     self.error(Code::FieldUnknown, message, span, "no such variant");

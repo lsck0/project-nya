@@ -181,3 +181,68 @@ fn patterns_of_a_later_phase_report_it() {
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P6\n"), "{parameter}: {arm}");
     }
 }
+
+/// A pointer reads as its pointee where a value stands, R-283, and a pattern is no such place: it is an error wherever
+/// it stands, and never an arm that vanishes.
+#[test]
+fn a_pointer_to_the_scrutinee_s_type_is_no_pattern() {
+    let head = "    let flags := flag;\n    let at := &flags;\n";
+    for (body, line) in [
+        ("    switch flag {\n        case (at) { return 1; }\n        case true, false {}\n    }\n    return 2;\n", 4),
+        ("    return switch flag {\n        case (at) { 1 }\n    };\n", 4),
+        (
+            "    return switch flag {\n        case true { 1 }\n        case ((at)) { 2 }\n        case false { 3 }\n    };\n",
+            5,
+        ),
+        (
+            "    switch count {\n        case _ if let (at) := flag { return 1; }\n        case _ {}\n    }\n    return 2;\n",
+            4,
+        ),
+    ] {
+        body_error(&format!("{head}{body}"), "N0032", line);
+    }
+    let source = "scope main;\n\nconst P := struct { at: *u8; to: *mut u8; };\n\nconst same := fn(at: *u8) -> *u8 {\n    \
+                  return at;\n};\n\nconst f := fn(p: P, value: u8) {\n    switch value {\n        case PATTERN {}\n        \
+                  case _ {}\n    }\n};\n";
+    for pattern in ["p.at", "(p.to)", "(same(p.at))"] {
+        let source = source.replace("PATTERN", pattern);
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!(codes_and_lines(&diagnostics), [("N0032".to_owned(), 11)], "{pattern}: {diagnostics:?}");
+    }
+}
+
+#[test]
+fn an_unknown_name_in_a_pattern_is_reported_once() {
+    body_error("    return switch count {\n        case (n) { n + n }\n        case _ { 1 }\n    };\n", "N0008", 2);
+    body_error("    return switch count {\n        case (n), 3 { n }\n        case _ { 1 }\n    };\n", "N0008", 2);
+}
+
+#[test]
+fn a_guard_s_let_matches_what_a_case_does() {
+    let source = "scope main;\n\nconst f := fn(value: s32) -> s32 {\n    return switch value {\n        \
+                  case _ if let -1 := value { 1 }\n        case _ if let (-2) := value and let 3 := value { 2 }\n        \
+                  case _ { 3 }\n    };\n};\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}
+
+/// Each variant found by its name among many, the first and last in order of name and of declaration among them.
+#[test]
+fn a_switch_finds_each_variant_of_a_wide_union() {
+    let names: Vec<String> = (0..300).map(|index| format!("v{}", (index * 7) % 300)).collect();
+    let variants: String = names.iter().map(|name| format!("    {name}: u32;\n")).collect();
+    let arms: String = names.iter().rev().map(|name| format!("        case .{name}(n) {{ n }}\n")).collect();
+    let source = |extra: &str| {
+        format!(
+            "scope main;\n\nconst Wide := union {{\n{variants}}};\n\nconst f := fn(wide: Wide) -> u32 {{\n    \
+             return switch wide {{\n{arms}{extra}    }};\n}};\n\nconst g := fn() -> u32 {{\n    return f(.v299(1));\n}};\n"
+        )
+    };
+    for (extra, expected) in
+        [("", None), ("        case .v300 { 1 }\n", Some("N0032")), ("        case .a { 1 }\n", Some("N0032"))]
+    {
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source(extra).as_bytes());
+        let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+        assert_eq!(codes, expected.into_iter().collect::<Vec<_>>(), "{extra}: {diagnostics:?}");
+    }
+}

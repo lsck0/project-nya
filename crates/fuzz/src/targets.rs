@@ -10,7 +10,6 @@ use std::sync::{Arc, Once, OnceLock};
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
-use frontend::check::Expression;
 use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
@@ -391,8 +390,9 @@ pub fn not_supported_unwinds() {
 }
 
 /// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
-/// yet; every label of a diagnostic points inside the file it names; and every function that checks clean lowers to IR
-/// nya's verifier accepts and LLVM's too, one module per file, COMPILER_SPEC, Fuzzing.
+/// yet; every label of a diagnostic points inside the file it names; a program without one has every row of its bodies;
+/// and every function that checks clean lowers to IR nya's verifier accepts and LLVM's too, one module per file,
+/// COMPILER_SPEC, Fuzzing.
 pub fn check(bytes: &[u8]) {
     supported_run(|| check_run(bytes));
 }
@@ -435,8 +435,11 @@ fn check_run(bytes: &[u8]) {
     let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
     let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH));
     let database = &loaded.database;
+    let mut reported = false;
     for &file in database.files() {
+        reported |= !database.file_diagnostics(file).is_empty();
         for diagnostic in database.file_check_diagnostics(file) {
+            reported = true;
             for label in &diagnostic.labels {
                 let shown = database.diagnostic_file(file, label.span.file);
                 let length = database.text(shown).bytes().len() as u32;
@@ -444,14 +447,8 @@ fn check_run(bytes: &[u8]) {
             }
         }
     }
-    let reports = |&file: &SourceFile| {
-        !database.file_diagnostics(file).is_empty() || !database.file_check_diagnostics(file).is_empty()
-    };
-    if !database.files().iter().any(reports) {
-        for declaration in database.files().iter().flat_map(|&file| database.declarations(file)) {
-            let body = database.body_check(declaration);
-            assert!(!body.expressions.contains(&Expression::Error), "a body gives up on a value and nothing says why");
-        }
+    if !reported {
+        database.bodies_clean_assert();
     }
     // A file with a syntax error is not checked, so nothing asks its functions' inputs.
     #[cfg(feature = "backend")]

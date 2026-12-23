@@ -166,6 +166,21 @@ fn a_value_of_an_empty_type_runs_its_parts_and_ends_the_path() {
     }
 }
 
+/// The operand of a call ends the path before the value a `break` hands on is made, and no path joins there.
+#[test]
+fn a_break_whose_value_never_arrives_leaves_nothing_to_join() {
+    let program = "const same := fn(x: u32) -> u32 {\n    return x;\n};\n\n\
+                   const kept := fn(done: b8) -> u32 {\n    let x: u32 = block:a {\n        \
+                   switch done {\n            case true { break a 3; }\n            case false { break a same({ exit(7); }); }\n        \
+                   }\n    };\n    return x;\n};\n\nconst never := fn() -> u32 {\n    \
+                   let x: u32 = block:a { break a same({ exit(7); }); };\n};\n\n";
+    let answer =
+        |call: &str| format!("{program}const answer := fn() -> s32 {{\n    let x := {call};\n    return 1;\n}};\n");
+    assert_eq!(answer_run(&answer("kept(1 < 2)"), "lower_break_kept"), Some(1));
+    assert_eq!(answer_run(&answer("kept(2 < 1)"), "lower_break_dies"), Some(7));
+    assert_eq!(answer_run(&answer("never()"), "lower_break_never"), Some(7));
+}
+
 /// The bound is the count of back edges, so `limit iterations 3` runs its block at most four times, R-067.
 #[test]
 fn a_loop_past_its_limit_traps_at_its_word() {

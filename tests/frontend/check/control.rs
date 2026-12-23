@@ -142,3 +142,36 @@ fn a_loop_and_a_labelled_block_give_what_leaves_them() {
         body_error(body, code, line);
     }
 }
+
+#[test]
+fn a_value_handed_to_a_loop_is_one_error() {
+    body_error("    let found: u32 = loop:a { break a 4; };\n    return found;\n", "N0033", 1);
+    body_error("    let found := loop:a { break a 4; };\n    return found;\n", "N0033", 1);
+}
+
+/// No path reaches a labelled block's end when each value a `break` hands it never arrives, R-060.
+#[test]
+fn a_break_whose_value_ends_the_path_below_its_top_reaches_nothing() {
+    let codes = |body: &str| {
+        let source = format!(
+            "scope main;\n\n@c_import const leave: fn() -> noreturn;\n\nconst same := fn(value: u32) -> u32 {{\n    \
+             return value;\n}};\n\nconst f := fn(flag: b8) -> u32 {{\n{body}}};\n"
+        );
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        codes_and_lines(&diagnostics)
+    };
+    assert_eq!(codes("    let found: u32 = block:a { break a same(leave()); };\n"), []);
+    assert_eq!(codes("    let found := block:a { break a same(same(leave())); };\n"), []);
+    let arrives = "    let found: u32 = block:a {\n        switch flag {\n            case true { break a same(leave()); }\n            \
+                   case false { break a 1; }\n        }\n    };\n";
+    assert_eq!(codes(arrives), [("N0016".to_owned(), 16)]);
+}
+
+#[test]
+fn a_limit_gives_its_type_to_each_value_of_a_block() {
+    for bound in ["({ 3 })", "(switch flag { case true { 3 } case false { 4 } })", "(block:a { break a 3; })", "small"]
+    {
+        body_checks(&format!("    loop limit iterations {bound} {{ break; }}\n    return 1;\n"));
+    }
+    body_error("    loop limit iterations ({ -3 }) { break; }\n    return 1;\n", "N0010", 1);
+}

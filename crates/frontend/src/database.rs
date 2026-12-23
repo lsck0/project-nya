@@ -415,6 +415,13 @@ fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declara
     Arc::new(TypeLayout::cyclic())
 }
 
+/// The indices of a union's variants in the order of their names, for `check::variant_find`.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn variant_order(db: &dyn salsa::Database, declaration: Declaration) -> Arc<[u32]> {
+    let _span = harness::probe!("variant_order");
+    check::variant_order_build(db, declaration)
+}
+
 /// Every operator declaration of the program and its index, for the choice of operators and conversions.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn operators(db: &dyn salsa::Database) -> Arc<Operators> {
@@ -450,6 +457,11 @@ pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> 
     let _span = harness::probe!("body_check");
     let body = check::body_build(db, declaration);
     harness::counter!("check.expressions", body.expressions.len() as u64);
+    harness::counter!("check.blocks", body.blocks.len() as u64);
+    harness::counter!("check.arms", body.arms.len() as u64);
+    harness::counter!("check.patterns", body.patterns.len() as u64);
+    harness::counter!("check.guards", body.guards.len() as u64);
+    harness::counter!("check.targets", body.targets.len() as u64);
     Arc::new(body)
 }
 
@@ -698,10 +710,27 @@ impl Database {
         self.asked(|database| function_code(database, declaration)).map(|code| code.hash)
     }
 
+    /// Panics when a program no diagnostic reports holds a body that did not check, which a declaration in error
+    /// elsewhere would explain and nothing here does.
+    pub fn bodies_clean_assert(&self) {
+        for &file in self.files() {
+            for declaration in self.declarations(file) {
+                let name = self.declaration_key(declaration).name;
+                assert!(
+                    self.body_check(declaration).is_clean(),
+                    "the body of `{name}` is in error and none is reported"
+                );
+            }
+        }
+    }
+
     /// Asks every declaration's `function_code`, which lowers each function of a program that checked to nya IR and
     /// hashes it, PROJECT_SPEC, Week 4; returns how many lowered.
     pub fn functions_lower(&self) -> u64 {
         let _span = harness::probe!("functions_lower");
+        if cfg!(debug_assertions) {
+            self.bodies_clean_assert();
+        }
         let mut lowered = 0;
         for &file in self.files() {
             for declaration in self.declarations(file) {

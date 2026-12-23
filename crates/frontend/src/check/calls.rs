@@ -231,6 +231,7 @@ impl BodyChecker<'_> {
         let index = self.expression_check(index, Some(Type::scalar(Scalar::U64)));
         let written = self.type_of(pointer);
         if written.is_never(self.db) {
+            self.unreached.push(index);
             return pointer;
         }
         let Some((pointee, _)) = written.pointee(self.db) else {

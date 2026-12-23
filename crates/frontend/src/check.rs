@@ -49,6 +49,7 @@ pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, 
 pub(crate) use names::{Found, alias_target_build};
 pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
+pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
     import_scope, needs_ahead_build, needs_too_long_build, scope_diagnostics_build, scope_path_diagnostics,
@@ -658,9 +659,9 @@ impl CheckedBody {
         }
     }
 
-    /// Whether every expression checked, so the body lowers.
+    /// Whether every expression checked and has a type, so the body lowers.
     pub fn is_clean(&self) -> bool {
-        self.diagnostics.is_empty() && !self.expressions.contains(&Expression::Error)
+        self.diagnostics.is_empty() && !self.types.contains(&Type::ERROR)
     }
 }
 
@@ -683,6 +684,8 @@ struct BodyChecker<'checker> {
     open_targets: Vec<control::OpenTarget<'checker>>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     path_ended: bool,
+    /// The checked expressions no row uses, since an operand before them never returns.
+    unreached: Vec<u32>,
     /// Each callee's index in `CheckedBody::callees`, by its declaration's index.
     callee_indices: BTreeMap<u32, u32>,
 }
@@ -769,6 +772,7 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
         joins: Vec::new(),
         open_targets: Vec::new(),
         path_ended: false,
+        unreached: Vec::new(),
         callee_indices: BTreeMap::new(),
     };
     let parameter_nodes = checker.view.slot(literal, 1).map(|list| checker.view.children(list)).unwrap_or_default();
@@ -780,6 +784,9 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
         }
     }
     checker.function_block_check(block);
+    if cfg!(debug_assertions) && checker.body.is_clean() {
+        checker.rows_complete_assert(block);
+    }
     checker.body
 }
 

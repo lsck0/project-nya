@@ -10,7 +10,7 @@ use super::names::{Found, name_find};
 use super::{
     Arm, BodyChecker, Db, Expression, Guard, Local, Pattern, Signature, SignatureKind, Type, VariantSignature,
 };
-use crate::database::{self as queries, name_text};
+use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{Integer, Scalar};
 use crate::layout::{LayoutKind, type_layout};
@@ -128,6 +128,26 @@ fn value_first(db: Db<'_>, written: Type) -> String {
         variant.payload.is_none_or(|payload| type_layout(db, payload).kind != LayoutKind::Never)
     };
     variants.iter().find(built).map_or("_".to_owned(), |variant| variant_first(db, variant))
+}
+
+/// `variant_order`'s body: by text and, between two of one name, which is an error, in declaration order.
+pub(crate) fn variant_order_build(db: Db<'_>, declaration: Declaration) -> Arc<[u32]> {
+    let signature = queries::declaration_signature(db, declaration);
+    let SignatureKind::Union(variants) = &signature.kind else { return Arc::default() };
+    let mut order: Vec<u32> = (0..variants.len() as u32).collect();
+    order.sort_by_key(|&index| name_text(db, variants[index as usize].name));
+    order.into()
+}
+
+/// The index of the first variant of the declared type of that name, found by a binary search, so a `switch` with an
+/// arm for each variant grows with them and not with their square.
+pub(super) fn variant_find(db: Db<'_>, declaration: Declaration, name: &str) -> Option<usize> {
+    let signature = queries::declaration_signature(db, declaration);
+    let SignatureKind::Union(variants) = &signature.kind else { return None };
+    let order = queries::variant_order(db, declaration);
+    let named = |index: u32| name_text(db, variants[index as usize].name);
+    let first = *order.get(order.partition_point(|&index| named(index) < name))?;
+    (named(first) == name).then_some(first as usize)
 }
 
 /// A variant with the first value of its payload.
@@ -249,12 +269,17 @@ impl BodyChecker<'_> {
 
     /// The local of the one name an arm's patterns bind: each of them binds it, of one type, R-212.
     fn alternatives_bind(&mut self, nodes: &[NodeIndex], read: &[PatternRead]) -> Option<u32> {
-        let (first_node, first) = nodes.iter().zip(read).find(|(_, pattern)| pattern.bound.is_some())?;
+        // A refused pattern's name has no type, so another's stands before it.
+        let mut binders = nodes.iter().zip(read).filter(|(_, pattern)| pattern.bound.is_some());
+        let refused = binders.clone().next();
+        let (first_node, first) = binders.find(|(_, pattern)| pattern.row.is_some()).or(refused)?;
         let (name_node, bound) = first.bound?;
         let name = self.view.token_text(name_node);
         for (&node, pattern) in nodes.iter().zip(read).filter(|(node, _)| *node != first_node) {
+            if first.row.is_none() || pattern.row.is_none() {
+                continue;
+            }
             let message = match pattern.bound {
-                None if pattern.row.is_none() => continue,
                 None => format!("this pattern binds no `{name}`, which another of its `case` binds"),
                 Some((other, _)) if self.view.token_text(other) != name => {
                     format!("this pattern binds `{}` and not `{name}`", self.view.token_text(other))
@@ -373,7 +398,7 @@ impl BodyChecker<'_> {
             return refused;
         }
         let variants = matched.variants();
-        let Some(index) = variants.iter().position(|variant| name_text(self.db, variant.name) == name) else {
+        let Some(index) = scrutinee.as_named(self.db).and_then(|union| variant_find(self.db, union, name)) else {
             let message = format!("`{}` has no variant `{name}`", self.name(scrutinee));
             self.error(Code::PatternInvalid, message, span, "no such variant");
             return refused;
@@ -406,13 +431,23 @@ impl BodyChecker<'_> {
             return PatternRead { row: None, bound: None };
         }
         let ended_before = self.path_ended;
+        let reported = self.body.diagnostics.len();
         let checked = self.expression_check(node, Some(scrutinee));
         self.path_ended = ended_before;
+        let has_type = self.type_of(checked) == scrutinee;
         let row = match self.body.expressions[checked as usize] {
-            Expression::Error => None,
-            _ if !self.type_of(checked).is_never(self.db) && self.type_of(checked) != scrutinee => None,
-            Expression::Integer(index) => Some(Pattern::Integer(index)),
-            Expression::Boolean(value) => Some(Pattern::Boolean(value)),
+            Expression::Error => {
+                // An unknown name in parentheses stands for its block as a refused pattern's does.
+                let name = self.unwrapped(node);
+                let unknown = self.view.kind(name) == NodeKind::Identifier
+                    && self.local_find(self.view.token_text(name)).is_none();
+                let bound = unknown.then_some((name, Type::ERROR));
+                return PatternRead { row: None, bound };
+            }
+            Expression::Integer(index) if has_type => Some(Pattern::Integer(index)),
+            Expression::Boolean(value) if has_type => Some(Pattern::Boolean(value)),
+            // Its type or a part of it is the error; without one, as for a pointer to the type, the value is.
+            _ if self.body.diagnostics.len() > reported => None,
             _ => {
                 let message =
                     "a pattern is a constant; compare any other value in a guard, `case value if value == ...`";

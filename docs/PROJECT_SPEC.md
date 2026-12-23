@@ -6469,3 +6469,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   holds is what its listing gave, never what else an import loads, and no link, a linked `index.nl` included. A name
   another follows on a path needs the type it names, not that type's layout. All cycles are found by one search over the
   program, run only when some declaration cannot be computed.
+- 2026-12-23, no row dropped in silence, decided by the agent under the principles of R-380 and R-378: the checker drops
+  a row, an arm or an expression only for a diagnostic. The debug build holds each body to it once the body is checked:
+  without a diagnostic its rows are as many as the blocks, statements, arms, patterns, guard entries and jump targets
+  its syntax writes, and each expression is the operand of one row, but for one no path reaches. A body in error with no
+  diagnostic of its own is explained by another declaration's, so the debug build asks for none of those once a whole
+  program reports nothing. A pattern is a constant of the scrutinee's type and no place that reads a pointer as its
+  pointee, R-283, so a pointer there is the error of R-212 that offers a guard. The pattern of a `let` entry of a guard
+  or a form is a chain of operands, as `case`'s is, so `let -1 := value` reads. The bound of `limit iterations` gives
+  its type to each value of a block or `switch` that stands there, R-061. Rejected: the check in the fuzz target alone
+  (no other test would meet it), and a count of drops at each place that drops one (a new place would forget it).

@@ -374,8 +374,8 @@ fn check(
     (outcome, Some((loaded, root)))
 }
 
-/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature, a
-/// declared type's layout and its body's rows.
+/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature,
+/// a type's layout and its body's rows.
 fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
     for loaded_file in &loaded.files {
