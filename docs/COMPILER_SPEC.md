@@ -1246,12 +1246,12 @@ its sign at the call or the return and truncated on the other side, since FastIS
 `x86_64` and no narrower result on `aarch64`. On `aarch64`, whose FastISel takes the overflow intrinsics and divisions
 at `i32` and `i64` alone, and on `wasm64`, narrow checked arithmetic and division run at `i32`, a result that truncation
 changes being the overflow. `wasm64`'s FastISel selects no arithmetic under 32 bits and no intrinsic, so there the
-facade runs every narrower scalar operation at `i32`, checks overflow by plain arithmetic and a compare, a product by
-its high half from the products of its halves, copies memory at `-O0` by loads and stores of its words, in a loop past
-16 of them, and traps by the instruction `unreachable` as inline assembly, which no pass removes as it may LLVM's own
-`unreachable`; its code is not position-independent, that mode being dynamic linking's there and reaching each address
-through imported globals. A shift's count is masked to the width after its trap check, since `aarch64`'s FastISel takes
-no constant count at or past the width, even in a block no run reaches.
+facade runs every narrower scalar operation at `i32` and traps by the instruction `unreachable` as inline assembly,
+which no pass removes as it may LLVM's own `unreachable`, and the backend checks overflow by plain arithmetic and a
+compare, a product by its high half from the products of its halves, and copies memory at `-O0` by loads and stores of
+its words, in a loop past 16 of them. The code is not position-independent, that mode being dynamic linking's there
+and reaching each address through imported globals. A shift's count is masked to the width after its trap check, since
+`aarch64`'s FastISel takes no constant count at or past the width, even in a block no run reaches.
 `every_scalar_row_selects_through_fastisel_without_a_fallback` runs every row over every class of 64 bits or fewer it
 takes, the rows and `f16` listed below apart, through `llc`, with no fallback on any of the three architectures,
 `every_float_conversion_falls_back_only_where_the_spec_says` holds each conversion to the table below,

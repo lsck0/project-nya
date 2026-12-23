@@ -14,6 +14,7 @@
 //! and no unaliased-pointer attribute, R-087; and the kinds `checks = .off` removes, never as an assumption, R-121.
 
 mod number;
+mod wasm;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

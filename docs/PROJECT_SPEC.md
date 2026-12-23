@@ -181,6 +181,7 @@ crates/
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
     codegen_llvm/number.rs  the conversions of R-042 and the fused multiply-add of a target without one
+    codegen_llvm/wasm.rs    copies and checked arithmetic without the intrinsics `wasm64`'s FastISel lacks, R-294
     debug_info.rs           DWARF and CodeView through DIBuilder, R-162
     codegen_spirv.rs        @shader entries to SPIR-V through rspirv, their bindings and pipelines, R-090 to R-096
     codegen_spirv/regions.rs  the tree of a function's regions and what each branch leaves
@@ -8075,3 +8076,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   wants every command of the table checked, and `bind` now has to exit 0 with JSON lines that end in one summary.
   Rejected: leaving `bind` with the commands that have not landed (it would pass there only on a header that is
   missing, under a text that says it has not landed).
+- 2026-12-23, `wasm64`'s copies and checked arithmetic without an intrinsic, decided by the agent under the principles
+  of R-294 and COMPILER_SPEC, Source layout: `crates/backend/src/codegen_llvm/wasm.rs` writes them over the facade's own
+  calls, since neither names an LLVM type, and `crates/nya_native`, whose budget is 3,500 lines, keeps what needs one:
+  the narrow operations at `i32` and the trap. The code emitted is the same. Rejected: a higher budget for the facade.

@@ -122,8 +122,6 @@ mod llvm {
 
     /// The widest integer a value may have, R-347's `u128` and `s128`.
     pub const INTEGER_BITS_MAX: u32 = 128;
-    /// The most words a copy on `wasm64` writes one after the other at `-O0`; a longer one is a loop over its words.
-    const WASM_COPY_WORDS_MAX: u64 = 16;
     /// The narrowest integer `wasm64` computes on, and the narrowest its FastISel selects arithmetic of, R-294.
     const WASM_BITS_MIN: u32 = 32;
     /// Every target is 64-bit, R-012.
@@ -745,7 +743,6 @@ mod llvm {
             slot_builder: context.create_builder(),
             module,
             architecture,
-            optimization: options.optimization,
             tail_calls: 0,
             intrinsics: Vec::new(),
             functions: Vec::new(),
@@ -862,7 +859,6 @@ mod llvm {
         slot_builder: Builder<'context>,
         module: Module<'context>,
         architecture: Architecture,
-        optimization: Optimization,
         /// The tail calls written so far.
         tail_calls: u32,
         /// The intrinsics declared so far, each with the type it is overloaded on: LLVM finds one by its name's text and
@@ -950,7 +946,7 @@ mod llvm {
         }
 
         /// The type of a value of the table, read back from LLVM.
-        fn value_type(&self, value: ValueId) -> Result<ValueType, NativeError> {
+        pub fn value_type(&self, value: ValueId) -> Result<ValueType, NativeError> {
             let lane = |element: BasicTypeEnum<'context>| match element {
                 BasicTypeEnum::IntType(integer) => Ok(Lane::Integer(integer.get_bit_width())),
                 BasicTypeEnum::FloatType(float) => Ok(Lane::Float(float.get_bit_width())),
@@ -1181,17 +1177,6 @@ mod llvm {
             }
         }
 
-        /// A vector whose `lanes` lanes are all `value`.
-        pub fn splat(&mut self, value: ValueId, lanes: u32) -> Result<ValueId, NativeError> {
-            let value_type = self.value_type(value)?;
-            let lane = value_type.lane().ok_or_else(|| NativeError::new("a vector of pointers"))?;
-            let mut vector = self.splat_constant(ValueType::Vector(lane, lanes), 0)?;
-            for index in 0..lanes {
-                vector = self.lane_insert(vector, value, index)?;
-            }
-            Ok(vector)
-        }
-
         /// The vector's lane at `index`.
         pub fn lane_extract(&mut self, vector: ValueId, index: u32) -> Result<ValueId, NativeError> {
             let index = self.context.i32_type().const_int(u64::from(index), false);
@@ -1267,50 +1252,11 @@ mod llvm {
         }
 
         /// Copies `size` bytes from one place to another, the two equal or apart, both at `align`, by `llvm.memcpy`,
-        /// which FastISel selects, R-294, but on `wasm64`, where it selects no intrinsic: there `-O0` copies by words.
+        /// which FastISel selects, R-294, but on `wasm64`, where it selects no intrinsic.
         pub fn memory_copy(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
-            if self.architecture == Architecture::Wasm64 && self.optimization == Optimization::None {
-                return self.memory_copy_words(to, from, size, align);
-            }
             let (to, from) = (self.pointer(to)?, self.pointer(from)?);
             let size = self.context.i64_type().const_int(size, false);
             self.builder.build_memcpy(to, align, from, align, size).map_err(builder_error).map(|_| ())
-        }
-
-        /// `memory_copy` by loads and stores: its words, in a loop when they are many, then the bytes after the last
-        /// one.
-        fn memory_copy_words(&mut self, to: ValueId, from: ValueId, size: u64, align: u32) -> Result<(), NativeError> {
-            let words = size / 8;
-            let mut offset = 0;
-            if words > WASM_COPY_WORDS_MAX {
-                let (body, done) = (self.block_create()?, self.block_create()?);
-                let (argument, index) = self.block_argument(body, ValueType::Integer(64))?;
-                let (zero, one) = (self.integer_constant(64, 0)?, self.integer_constant(64, 1)?);
-                let bound = self.integer_constant(64, u128::from(words))?;
-                self.argument_pass(argument, zero)?;
-                self.jump(body)?;
-                self.block_begin(body)?;
-                let (source, target) = (self.element_address(from, index, 8)?, self.element_address(to, index, 8)?);
-                let word = self.load(ValueType::Integer(64), source, align.min(8))?;
-                self.store(word, target, align.min(8))?;
-                let next = self.integer_binary(IntegerOperation::Add, index, one)?;
-                let more = self.compare(Predicate::LessUnsigned, next, bound)?;
-                self.argument_pass(argument, next)?;
-                self.branch(more, body, done)?;
-                self.block_begin(done)?;
-                offset = words * 8;
-            }
-            while offset < size {
-                let bytes = [8, 4, 2, 1].into_iter().find(|bytes| *bytes <= size - offset).unwrap_or(1);
-                // Every piece starts at a multiple of its own size, so it is aligned to that or to the places' own
-                // alignment.
-                let align = align.min(bytes as u32);
-                let (source, target) = (self.offset_address(from, offset)?, self.offset_address(to, offset)?);
-                let piece = self.load(ValueType::Integer(bytes as u32 * 8), source, align)?;
-                self.store(piece, target, align)?;
-                offset += bytes;
-            }
-            Ok(())
         }
 
         pub fn load(&mut self, value_type: ValueType, place: ValueId, align: u32) -> Result<ValueId, NativeError> {
@@ -1449,8 +1395,7 @@ mod llvm {
         }
 
         /// The wrapped result and the `i1`, one per lane, that is true when the exact result does not fit, through
-        /// LLVM's intrinsic, or for a scalar on `wasm64`, whose FastISel selects no intrinsic, R-294, through plain
-        /// arithmetic.
+        /// LLVM's intrinsic, which FastISel selects for a scalar, R-294, but on `wasm64`, where it selects none.
         pub fn integer_overflow(
             &mut self,
             operation: OverflowOperation,
@@ -1458,95 +1403,11 @@ mod llvm {
             right: ValueId,
         ) -> Result<(ValueId, ValueId), NativeError> {
             let operand_type = self.value(left)?.get_type();
-            if self.architecture == Architecture::Wasm64 && matches!(operand_type, BasicTypeEnum::IntType(_)) {
-                return self.integer_overflow_plain(operation, left, right);
-            }
             let pair =
                 self.intrinsic_call(operation.intrinsic_name(), operand_type, &[left, right])?.into_struct_value();
             let wrapped = self.builder.build_extract_value(pair, 0, "").map_err(builder_error)?;
             let overflowed = self.builder.build_extract_value(pair, 1, "").map_err(builder_error)?;
             Ok((self.value_push(wrapped), self.value_push(overflowed)))
-        }
-
-        /// `integer_overflow` without an intrinsic or a branch.
-        fn integer_overflow_plain(
-            &mut self,
-            operation: OverflowOperation,
-            left: ValueId,
-            right: ValueId,
-        ) -> Result<(ValueId, ValueId), NativeError> {
-            use IntegerOperation::{Add, And, ShiftRightArithmetic, Subtract, Xor};
-            let bits = self.integer(left)?.get_type().get_bit_width();
-            let zero = self.integer_constant(bits, 0)?;
-            let sign_shift = self.integer_constant(bits, u128::from(bits) - 1)?;
-            match operation {
-                OverflowOperation::AddUnsigned => {
-                    let sum = self.integer_binary(Add, left, right)?;
-                    Ok((sum, self.compare(Predicate::LessUnsigned, sum, left)?))
-                }
-                OverflowOperation::SubtractUnsigned => {
-                    let difference = self.integer_binary(Subtract, left, right)?;
-                    Ok((difference, self.compare(Predicate::LessUnsigned, left, right)?))
-                }
-                OverflowOperation::AddSigned | OverflowOperation::SubtractSigned => {
-                    // The result's sign differs from the left operand's, and, of a sum, from the right one's, or, of a
-                    // difference, the operands' signs differ.
-                    let (result, other) = if operation == OverflowOperation::AddSigned {
-                        let sum = self.integer_binary(Add, left, right)?;
-                        (sum, self.integer_binary(Xor, sum, right)?)
-                    } else {
-                        (self.integer_binary(Subtract, left, right)?, self.integer_binary(Xor, left, right)?)
-                    };
-                    let changed = self.integer_binary(Xor, result, left)?;
-                    let signs = self.integer_binary(And, changed, other)?;
-                    Ok((result, self.compare(Predicate::LessSigned, signs, zero)?))
-                }
-                OverflowOperation::MultiplyUnsigned => {
-                    let (product, high) = self.multiply_whole(left, right, bits)?;
-                    Ok((product, self.compare(Predicate::NotEqual, high, zero)?))
-                }
-                OverflowOperation::MultiplySigned => {
-                    // The signed high half is the unsigned one less each operand whose other is negative, and the
-                    // product fits when that half is only its sign.
-                    let (product, mut high) = self.multiply_whole(left, right, bits)?;
-                    for (sign_of, operand) in [(left, right), (right, left)] {
-                        let sign = self.integer_binary(ShiftRightArithmetic, sign_of, sign_shift)?;
-                        let correction = self.integer_binary(And, sign, operand)?;
-                        high = self.integer_binary(Subtract, high, correction)?;
-                    }
-                    let sign = self.integer_binary(ShiftRightArithmetic, product, sign_shift)?;
-                    Ok((product, self.compare(Predicate::NotEqual, high, sign)?))
-                }
-            }
-        }
-
-        /// The low and the high half of the unsigned product of two integers of `bits`, from the products of their
-        /// halves, none of which leaves `bits`, nor does either sum.
-        fn multiply_whole(
-            &mut self,
-            left: ValueId,
-            right: ValueId,
-            bits: u32,
-        ) -> Result<(ValueId, ValueId), NativeError> {
-            use IntegerOperation::{Add, And, Multiply, ShiftRightLogical};
-            let half = self.integer_constant(bits, u128::from(bits / 2))?;
-            let mask = self.integer_constant(bits, (1 << (bits / 2)) - 1)?;
-            let (left_low, right_low) = (self.integer_binary(And, left, mask)?, self.integer_binary(And, right, mask)?);
-            let left_high = self.integer_binary(ShiftRightLogical, left, half)?;
-            let right_high = self.integer_binary(ShiftRightLogical, right, half)?;
-            let low = self.integer_binary(Multiply, left_low, right_low)?;
-            let carry = self.integer_binary(ShiftRightLogical, low, half)?;
-            let cross = self.integer_binary(Multiply, left_high, right_low)?;
-            let first = self.integer_binary(Add, cross, carry)?;
-            let first_low = self.integer_binary(And, first, mask)?;
-            let first_high = self.integer_binary(ShiftRightLogical, first, half)?;
-            let cross = self.integer_binary(Multiply, left_low, right_high)?;
-            let second = self.integer_binary(Add, cross, first_low)?;
-            let second_high = self.integer_binary(ShiftRightLogical, second, half)?;
-            let high = self.integer_binary(Multiply, left_high, right_high)?;
-            let high = self.integer_binary(Add, high, first_high)?;
-            let high = self.integer_binary(Add, high, second_high)?;
-            Ok((self.integer_binary(Multiply, left, right)?, high))
         }
 
         /// An `i1`, one per lane, true when the predicate holds.
@@ -1596,23 +1457,6 @@ mod llvm {
             }
             .map_err(builder_error)?;
             Ok(self.value_push(selected))
-        }
-
-        /// An `i1` true when any lane of a vector of `i1` is; a scalar `i1` itself.
-        pub fn any_lane(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
-            self.lanes_reduce(value, Predicate::NotEqual, 0)
-        }
-
-        /// An `i1` true when every lane of a vector of `i1` is; a scalar `i1` itself.
-        pub fn every_lane(&mut self, value: ValueId) -> Result<ValueId, NativeError> {
-            self.lanes_reduce(value, Predicate::Equal, u128::MAX)
-        }
-
-        fn lanes_reduce(&mut self, value: ValueId, predicate: Predicate, with: u128) -> Result<ValueId, NativeError> {
-            let ValueType::Vector(Lane::Integer(1), lanes) = self.value_type(value)? else { return Ok(value) };
-            let mask = self.bit_cast(value, ValueType::Integer(lanes))?;
-            let with = self.integer_constant(lanes, with)?;
-            self.compare(predicate, mask, with)
         }
 
         /// The value's bits as another type of as many; between a pointer and an integer of 64 bits, its address.
@@ -2157,35 +2001,6 @@ mod llvm {
             }
         }
 
-        /// Copies on both sides of the longest one written without a loop, each with bytes after its last word.
-        #[test]
-        fn copies_on_wasm64_select_without_a_fallback() {
-            let target = TargetOptions { triple: "wasm64-unknown-unknown".to_owned() };
-            let options = EmitOptions { verify: true, text: true, ..EmitOptions::default() };
-            let emitted = object_emit("facade_test", &target, options, |writer| {
-                let copy = writer.function_declare("copy", &[ValueType::Pointer, ValueType::Pointer], None)?;
-                writer.body_begin(copy)?;
-                let (to, from) = (writer.parameter(0)?, writer.parameter(1)?);
-                for size in [0, 1, 15, WASM_COPY_WORDS_MAX * 8 + 7, WASM_COPY_WORDS_MAX * 8 + 15] {
-                    writer.memory_copy(to, from, size, 4)?;
-                }
-                writer.return_value(None)
-            })
-            .expect("the module emits");
-            let text = emitted.text.expect("text was asked");
-            assert_eq!(emitted.fallbacks, Fallbacks::default(), "{text}");
-            assert_eq!(text.matches(" phi ").count(), 1, "one copy loops: {text}");
-            // 0, 1 and 4 pieces, 16 words and 3 pieces, and the loop's word and 3 pieces.
-            assert_eq!(text.matches(" store ").count(), 1 + 4 + 19 + 4, "{text}");
-            // The loop ends after word 17, and the pieces after the last word of the two long copies start where it
-            // ends.
-            assert!(text.lines().any(|line| line.contains(" = icmp ult i64 %") && line.ends_with(", 17")), "{text}");
-            for offset in [128, 132, 134, 136, 140, 142] {
-                let piece = format!(", i64 {offset}\n");
-                assert_eq!(text.matches(&piece).count(), 2, "a load and a store at {offset}: {text}");
-            }
-        }
-
         #[test]
         fn diagnostics_keep_the_first_error_and_count_only_fallback_remarks() {
             let mut diagnostics =
@@ -2216,61 +2031,6 @@ mod llvm {
             let error = object_emit("facade_test", &target, EmitOptions::default(), |_| Ok(())).expect_err("refused");
             assert!(error.message.contains("mips64-unknown-linux-gnu"), "{error}");
             assert!(error.message.contains("outside x86_64, aarch64, riscv64 and wasm64"), "{error}");
-        }
-
-        /// `wasm64`'s forms against exact arithmetic over every pair of `s8` and `u8` and the edges of 32 and 64 bits;
-        /// the builder folds each operation on constants, so the value it returns is the form's own result.
-        #[test]
-        fn plain_overflow_forms_match_exact_arithmetic() {
-            use OverflowOperation::{
-                AddSigned, AddUnsigned, MultiplySigned, MultiplyUnsigned, SubtractSigned, SubtractUnsigned,
-            };
-            let constant = |writer: &ModuleWriter<'_>, value: ValueId| {
-                writer.integer(value).ok().and_then(IntValue::get_zero_extended_constant).expect("a folded constant")
-            };
-            host_emit(|writer| {
-                let function = writer.function_declare("forms", &[], None)?;
-                writer.body_begin(function)?;
-                for bits in [8u32, 32, 64] {
-                    let (sign, half) = (1u64 << (bits - 1), 1u64 << (bits / 2));
-                    let mask = u64::MAX >> (64 - bits);
-                    let edges =
-                        [0, 1, 2, 3, half - 1, half, half + 1, sign - 1, sign, sign + 1, mask - half, mask - 1, mask];
-                    let operands: Vec<u64> = if bits == 8 { (0..=mask).collect() } else { edges.to_vec() };
-                    for left in operands.iter().copied() {
-                        for right in operands.iter().copied() {
-                            for operation in [
-                                AddUnsigned,
-                                AddSigned,
-                                SubtractUnsigned,
-                                SubtractSigned,
-                                MultiplyUnsigned,
-                                MultiplySigned,
-                            ] {
-                                let signed = matches!(operation, AddSigned | SubtractSigned | MultiplySigned);
-                                let read = |value: u64| match signed && value & sign != 0 {
-                                    true => i128::from(value) - (1i128 << bits),
-                                    false => i128::from(value),
-                                };
-                                let (a, b) = (read(left), read(right));
-                                let exact = match operation {
-                                    AddUnsigned | AddSigned => Some(a + b),
-                                    SubtractUnsigned | SubtractSigned => Some(a - b),
-                                    MultiplyUnsigned | MultiplySigned => a.checked_mul(b),
-                                };
-                                let wrapped = exact.unwrap_or_else(|| a.wrapping_mul(b)) as u64 & mask;
-                                let overflows = exact != Some(read(wrapped));
-                                let x = writer.integer_constant(bits, u128::from(left))?;
-                                let y = writer.integer_constant(bits, u128::from(right))?;
-                                let (result, flag) = writer.integer_overflow_plain(operation, x, y)?;
-                                let found = (constant(writer, result), constant(writer, flag) == 1);
-                                assert_eq!(found, (wrapped, overflows), "{operation:?} {left} {right} at {bits} bits");
-                            }
-                        }
-                    }
-                }
-                writer.return_value(None)
-            });
         }
 
         #[test]

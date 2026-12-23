@@ -504,6 +504,39 @@ pub(super) fn float_multiply_add_write(
     Ok(result)
 }
 
+/// A vector whose `lanes` lanes are all `value`.
+pub(super) fn splat(writer: &mut ModuleWriter<'_>, value: ValueId, lanes: u32) -> Result<ValueId, NativeError> {
+    let value_type = writer.value_type(value)?;
+    let lane = value_type.lane().ok_or_else(|| invalid("a vector of pointers"))?;
+    let mut vector = writer.splat_constant(ValueType::Vector(lane, lanes), 0)?;
+    for index in 0..lanes {
+        vector = writer.lane_insert(vector, value, index)?;
+    }
+    Ok(vector)
+}
+
+/// An `i1` true when any lane of a vector of `i1` is; a scalar `i1` itself.
+pub(super) fn any_lane(writer: &mut ModuleWriter<'_>, value: ValueId) -> Result<ValueId, NativeError> {
+    lanes_reduce(writer, value, Predicate::NotEqual, 0)
+}
+
+/// An `i1` true when every lane of a vector of `i1` is; a scalar `i1` itself.
+pub(super) fn every_lane(writer: &mut ModuleWriter<'_>, value: ValueId) -> Result<ValueId, NativeError> {
+    lanes_reduce(writer, value, Predicate::Equal, u128::MAX)
+}
+
+fn lanes_reduce(
+    writer: &mut ModuleWriter<'_>,
+    value: ValueId,
+    predicate: Predicate,
+    with: u128,
+) -> Result<ValueId, NativeError> {
+    let ValueType::Vector(Lane::Integer(1), lanes) = writer.value_type(value)? else { return Ok(value) };
+    let mask = writer.bit_cast(value, ValueType::Integer(lanes))?;
+    let with = writer.integer_constant(lanes, with)?;
+    writer.compare(predicate, mask, with)
+}
+
 /// The facade's lane of a class, `None` for a `ptr` and for `void`.
 pub(super) fn lane(class: Class) -> Option<Lane> {
     match class {

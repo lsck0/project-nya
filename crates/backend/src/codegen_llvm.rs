@@ -23,6 +23,7 @@ use std::fmt;
 use std::sync::Arc;
 
 mod number;
+mod wasm;
 
 use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
@@ -514,7 +515,7 @@ fn part_generate(part: &ModulePart, options: &CodegenOptions) -> Result<Generate
         optimization: options.optimization,
     };
     let emitted = nya_native::object_emit(&part.name, &options.target, emit_options, |writer| {
-        PartWriter::new(part, writer, &options.target)?.write()
+        PartWriter::new(part, writer, options)?.write()
     })
     .map_err(|error| CodegenError::Native { module: part.name.clone(), error })?;
     let bytes = emitted.object.len() as u64;
@@ -702,6 +703,7 @@ struct PartWriter<'part, 'writer, 'context> {
     writer: &'writer mut ModuleWriter<'context>,
     target: &'part TargetOptions,
     architecture: Architecture,
+    optimization: Optimization,
     /// Each declared function by its symbol's bytes, so one name is declared once.
     functions: BTreeMap<&'part [u8], FunctionId>,
     /// Each string literal's global by its bytes, so equal literals share one copy.
@@ -714,15 +716,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
     fn new(
         part: &'part ModulePart,
         writer: &'writer mut ModuleWriter<'context>,
-        target: &'part TargetOptions,
+        options: &'part CodegenOptions,
     ) -> Result<Self, NativeError> {
         Ok(Self {
             module: &part.module.module,
             ordered: &part.module,
             part,
             writer,
-            target,
-            architecture: target.architecture()?,
+            target: &options.target,
+            architecture: options.target.architecture()?,
+            optimization: options.optimization,
             functions: BTreeMap::new(),
             texts: BTreeMap::new(),
             multiply_adds: BTreeMap::new(),
@@ -845,11 +848,20 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         }
     }
 
+    /// Copies an aggregate of `layout`, on `wasm64` at `-O0` by its words, since FastISel selects no `llvm.memcpy` there,
+    /// R-294.
+    fn layout_copy(&mut self, to: ValueId, from: ValueId, layout: &Layout) -> Result<(), NativeError> {
+        if self.architecture == Architecture::Wasm64 && self.optimization == Optimization::None {
+            return wasm::memory_copy_words(self.writer, to, from, layout.size, layout.align);
+        }
+        self.writer.memory_copy(to, from, layout.size, layout.align)
+    }
+
     /// The address of a copy of the aggregate at `from` in a stack slot of its own. A callee owns the bytes of its
     /// aggregate parameters, R-390, so a call passes a copy, but where `Body::gives` it the value itself.
     fn aggregate_copy(&mut self, from: ValueId, layout: &Layout) -> Result<ValueId, NativeError> {
         let slot = self.writer.stack_slot(layout.size, layout.align)?;
-        self.writer.memory_copy(slot, from, layout.size, layout.align)?;
+        self.layout_copy(slot, from, layout)?;
         Ok(slot)
     }
 
@@ -878,7 +890,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
         }
         for (to, from, layout) in writes {
-            self.writer.memory_copy(to, from, layout.size, layout.align)?;
+            self.layout_copy(to, from, layout)?;
         }
         let signature = Self::call_signature(body, instruction.type_word, list)?;
         let function = self.nya_function_declare(SymbolIndex(callee), &signature)?;
@@ -1049,7 +1061,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let (lane, _) = Self::lanes_of(computed)?;
         let signed = lane.is_signed();
         if !self.computes_widened(computed) {
-            return self.writer.integer_overflow(overflow_operation(opcode, signed), left, right);
+            let operation = overflow_operation(opcode, signed);
+            if self.architecture == Architecture::Wasm64 && computed.as_vector().is_none() {
+                return wasm::integer_overflow_plain(self.writer, operation, left, right, value_bits(lane));
+            }
+            return self.writer.integer_overflow(operation, left, right);
         }
         let operation = match opcode {
             Opcode::Add | Opcode::AddOverflow => IntegerOperation::Add,
@@ -1076,7 +1092,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         // temporary(trap_without_report): until P1a
         match condition {
             Some(condition) => {
-                let condition = writer.any_lane(condition)?;
+                let condition = number::any_lane(writer, condition)?;
                 writer.trap_when(condition)
             }
             None => writer.trap(),
@@ -1406,7 +1422,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 Self::trap_write(writer, Some(past_width), TrapKind::Shift, site)?;
                 let mut count = writer.integer_resize(count, lane.bits(), false)?;
                 if lanes > 1 && count_type.as_class().is_some() {
-                    count = writer.splat(count, lanes)?;
+                    count = number::splat(writer, count, lanes)?;
                 }
                 // The trap leaves no count past the width, but a constant one still stands in the block after it, and
                 // `aarch64`'s FastISel takes a constant count only below the width.
@@ -1439,11 +1455,11 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.truth_leave(truth, instruction.type_word)?
             }
             Opcode::ReduceAnd => {
-                let truth = self.writer.every_lane(operand(first)?.0)?;
+                let truth = number::every_lane(self.writer, operand(first)?.0)?;
                 self.truth_leave(truth, instruction.type_word)?
             }
             Opcode::ReduceOr => {
-                let truth = self.writer.any_lane(operand(first)?.0)?;
+                let truth = number::any_lane(self.writer, operand(first)?.0)?;
                 self.truth_leave(truth, instruction.type_word)?
             }
             Opcode::FloatAdd | Opcode::FloatSubtract | Opcode::FloatMultiply | Opcode::FloatDivide => {
@@ -1522,7 +1538,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             }
             Opcode::Copy => {
                 let layout = function.layout(instruction.type_word).ok_or_else(|| invalid("a copy of no layout"))?;
-                self.writer.memory_copy(operand(first)?.0, operand(second)?.0, layout.size, layout.align)?;
+                self.layout_copy(operand(first)?.0, operand(second)?.0, layout)?;
                 return Ok(None);
             }
             Opcode::Check => {
@@ -1546,7 +1562,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let place = operand(first)?.0;
                 if let Some(layout) = function.layout(instruction.type_word) {
                     let slot = self.writer.stack_slot(layout.size, layout.align)?;
-                    self.writer.memory_copy(slot, place, layout.size, layout.align)?;
+                    self.layout_copy(slot, place, layout)?;
                     return Ok(Some(slot));
                 }
                 let loaded = self.place_load(instruction.type_word, place)?;
@@ -1588,7 +1604,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                         // Whole, not by field, since a union's variants overlap.
                         match function.layout(returned_type) {
                             Some(layout) => {
-                                self.writer.memory_copy(result_address, returned, layout.size, layout.align)?;
+                                self.layout_copy(result_address, returned, layout)?;
                             }
                             None => self.place_store(returned_type, returned, result_address, false)?,
                         }
