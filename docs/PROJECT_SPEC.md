@@ -359,8 +359,9 @@ std/
   c/                                               what a call into C needs beside its declarations
   keyed/ wire/                                     a value for each value of an enum, R-177; integers and bytes in a
                                                    slice, R-431
-  index/ share/                                    `Index(T)` into data-oriented storage; what each holder may take of a
-                                                   bounded table
+  index/ share/                                    `Index(T)` into data-oriented storage; how the holders of a bounded
+                                                   table share it, a full one giving up the oldest entry of whoever
+                                                   holds most
   allocation/ heap/                                who holds how much memory; the freeing allocator, R-318
   handle/ schedule/ job/                           handles into arenas, R-187; the thread schedule, R-314; the pool
   list/ map/ set/ slice/ hash/ random/ bits/       DynamicArray and Fixed, Map and Set, slice algorithms and sorting,
@@ -373,7 +374,9 @@ std/
                                                    what a field's value has to keep to
   serde/                                           JSON, `.ns` and the `.nc` evaluator, R-177, R-408 to R-411,
                                                    R-430, R-431
-  platform/ crypto/ console/ permission/ trace/ crash/
+  console/                                         commands and variables of a running program, and values followed as
+                                                   they change, those of R-432 among them
+  platform/ crypto/ permission/ trace/ crash/
   nn/ template/ mcp/ control/
   html/ sql/ shell/ url/                           injection-safe text, R-172
   cli/ flags/ config/                              command lines, R-178; feature flags, R-204; predicated config,
