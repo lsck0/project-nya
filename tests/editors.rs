@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use harness::sim::{Platform, ProcessCommand, ProcessOutput};
+use harness::sim::{Platform, ProcessCommand, ProcessOutput, files_remove};
 
 const NEOVIM_VERSION: &str = "0.13.0";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
@@ -587,7 +587,11 @@ fn neovim_run_from(
     if platform.files.exists(&result_path) {
         platform.files.remove_file(&result_path).expect("the last result is removed");
     }
+    // Several cases open one file at once, and in one state directory they would fight over its swap file.
+    let state_directory = directory.join("state");
+    files_remove(&*platform.files, &state_directory).expect("the last run's state is removed");
     let mut environment = tool_environment(platform);
+    environment.push(("XDG_STATE_HOME".to_owned(), state_directory.display().to_string()));
     environment.push(("NYA_TEST_ROOT".to_owned(), checkout(platform).display().to_string()));
     environment.push(("NYA_TEST_CASE".to_owned(), directory.display().to_string()));
     environment.push(("NYA_TEST_RESULT".to_owned(), result_path.display().to_string()));
