@@ -142,6 +142,10 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
   Open around it: FastISel fallbacks counted, R-294; the trap kind reaching the crash handler, R-158.
+- The backend's aggregate arguments, `crates/backend`. `call_write` copies every aggregate a call passes; a `load`'s or
+  call's result no later instruction uses already lies in a slot of its own, which the callee may write, so that copy can
+  go. `IrFunction::frame_bytes` counts one slot for each aggregate a `tail_call` passes, where codegen gives one only to a
+  parameter passed at another position, so the frame it reports can be too large, never too small.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.
