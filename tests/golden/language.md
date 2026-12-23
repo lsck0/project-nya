@@ -47929,6 +47929,80 @@ stderr:
 diagnostics:
 ```
 
+### A string over several lines
+
+A line break in a string literal is a line break of the text, the next line's indentation kept.
+
+<!-- case: s13_string_over_several_lines | requires: R-106, R-209 | phase: P3 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const HELP := "usage: copy <from> <to>
+  Copies one file.";
+
+const main := fn() {
+    io.println(HELP);
+};
+```
+```expected
+exit: 0
+stdout:
+| usage: copy <from> <to>
+|   Copies one file.
+stderr:
+diagnostics:
+```
+
+### A backslash at a line's end joins it with the next
+
+The backslash, the line break and the next line's indentation are no part of the text.
+
+<!-- case: s13_string_line_join | requires: R-106, R-209, R-281 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const main := fn() {
+    let count: u32 = 3;
+    io.println("one long line \
+        in two parts");
+    io.println(f"{count} files \
+        copied");
+};
+```
+```expected
+exit: 0
+stdout:
+| one long line in two parts
+| 3 files copied
+stderr:
+diagnostics:
+```
+
+### A blank behind the joining backslash
+
+Nobody sees the space, so it is an error at the backslash.
+
+<!-- case: s13_string_blank_after_join_error | requires: R-106 | phase: P3 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const LINE := "one \ 
+    two";
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:3:20
+```
+
 ## Methods and overloading
 
 ### Method call on a writing receiver

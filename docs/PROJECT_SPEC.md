@@ -7218,3 +7218,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   left out, or a target of the parent's own that does not build: read as red it let a regression pass unseen. Rejected:
   running the regressions with the change's `tests/` laid over the parent (one test that needs the change's code would
   leave its whole target unbuilt, and so red).
+- 2026-12-23, strings over several lines, decided by the designer: "Strings may span several lines; `\` at the end of a
+  line joins it with the next." R-106, P3 with the rest of it. Taken with it by the agent, under the principles of
+  R-106's one literal and R-004: a line break reads as `\n` whatever the file's line ends, so a checkout does not change
+  a program; the joined line loses its indentation, as in Rust, since a split line is indented like the code around it;
+  blanks behind the `\` are an error, since nobody sees them; and `f"..."` follows, being the form most texts have. New
+  golden cases: `s13_string_over_several_lines`, `s13_string_line_join`, `s13_string_blank_after_join_error`. Rejected:
+  keeping the indentation of a joined line (each split would put its blanks into the text), and a raw string of its own
+  (a second literal for one type).

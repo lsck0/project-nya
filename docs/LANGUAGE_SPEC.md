@@ -2629,7 +2629,13 @@ let line := text.join(memory, parts);
       UTF-8, stores them read-only in the executable, and puts a zero byte after them, outside the count, so a string
       literal, and only a literal, also takes the type `*u8` where one is expected, as an untyped literal takes its
       place's type, R-261; a `String` value passes through `.bytes().start`. The escapes are `\n`, `\t`, `\0`, `\\`,
-      `\"`, `\'` and `\u{...}`.
+      `\"`, `\'`, `\u{...}` and a `\` that ends its line. A literal may span several lines: a line break in it is a `\n`
+      of the text, also in a file whose lines end in `\r\n`, and the next line's indentation belongs to the text as
+      written. A `\` at the end of a line joins it with the next: the `\`, the line break and the spaces and tabs the
+      next line starts with are no part of the text, so a space between two words stands before the `\`. A `\` with only
+      spaces or tabs between it and the line's end is an error at the `\`, whose fix deletes them. `f"..."` reads its
+      text as this literal does, these two rules among them; any other prefixed literal gets it raw, R-195. `nya format`
+      changes nothing between the quotes, R-004, and the grammar of R-007 needs no new token.
 - [ ] **R-107** `String` is the one text type, a read-only view of bytes that are always valid UTF-8; it holds
       `start: *u8` and `count: u64`, the byte count. A literal is a `String` in read-only memory. Text is built in a
       `text.Buffer`, which writes a whole `char` at a time, never by index, so the encoding holds, and whose `view()` is
