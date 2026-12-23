@@ -766,7 +766,7 @@ const CALL_SOURCES: &[&str] = &[
      const LIMIT: u32 = 2;\n        return h(value + LIMIT);\n    };\n    const h := fn(value: u32) -> u32 {\n        \
      return g(value);\n    };\n    return f(g(value), text);\n};\n",
     "scope main;\nconst E := struct {};\nconst P := struct { left: E; right: u8; };\nconst f := fn(a: E, p: P) -> P {\n    \
-     { const f := fn(p: P) -> E { return p.left; }; let e := f(p); }\n    return f(p.left, p);\n};\n",
+     { const g := fn(p: P) -> E { return p.left; }; let e := g(p); }\n    return f(p.left, p);\n};\n",
     "scope main;\n@c_import const exit: fn(status: s32) -> noreturn;\nconst f := fn() -> noreturn {\n    (exit)(1);\n};\n\
      const main := fn() { f(); };\n",
 ];
