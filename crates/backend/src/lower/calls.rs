@@ -8,7 +8,7 @@ use crate::ir::{SymbolKind, Value};
 
 impl Lowerer<'_, '_> {
     /// A call of a nya or C function by its symbol, its arguments evaluated in written order, R-326, each scalar and
-    /// pointer passed as itself and each aggregate as a value of its layout; one without bytes is evaluated and passes
+    /// pointer passed as itself and each aggregate as a value of its layout; one of `void` is evaluated and passes
     /// nothing.
     pub(super) fn call(&mut self, callee: u32, arguments: [u32; 2]) -> Option<Value> {
         let mut values = self.list(arguments)?;

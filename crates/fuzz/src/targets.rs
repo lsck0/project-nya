@@ -70,6 +70,26 @@ fn declarations_seen(database: &Database, file: SourceFile) -> Vec<DeclarationSe
     seen
 }
 
+/// A constant of a body as two databases can compare it: the names and signatures of the functions that hold it, itself
+/// last, and both its copies.
+type BodyConstantSeen = (Vec<(String, u128, u32)>, Option<Arc<DeclarationSyntax>>, Option<Arc<DeclarationSyntax>>);
+
+fn body_constants_seen(database: &Database, file: SourceFile) -> Vec<BodyConstantSeen> {
+    let mut seen = Vec::new();
+    for declaration in database.declarations(file).into_iter().filter(|one| one.owner(database).is_some()) {
+        let mut keys = Vec::new();
+        let mut holder = Some(declaration);
+        while let Some(held) = holder {
+            let key = database.declaration_key(held);
+            keys.push((key.name.to_owned(), key.signature, key.ordinal));
+            holder = held.owner(database);
+        }
+        keys.reverse();
+        seen.push((keys, database.declaration_syntax(declaration), database.signature_syntax(declaration)));
+    }
+    seen
+}
+
 fn database_fresh(text: &[u8]) -> (Database, SourceFile) {
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
@@ -85,11 +105,14 @@ pub fn incremental_edit(bytes: &[u8]) {
     let (before, after) = rest.split_at(usize::from(split) * rest.len() / usize::from(u8::MAX));
     let (mut edited, file) = database_fresh(before);
     let old = declarations_seen(&edited, file);
+    body_constants_seen(&edited, file);
     let edit = edited.apply_edit(&[PathBuf::from(INCREMENTAL_PATH)], vec![SourceText::read(after.to_vec())]);
     assert!(edit.added.is_empty(), "an edit of a held path adds no file");
     let (fresh, fresh_file) = database_fresh(after);
     let new = declarations_seen(&fresh, fresh_file);
     assert_eq!(declarations_seen(&edited, file), new, "the edited database's declarations are the fresh ones");
+    let constants = body_constants_seen(&fresh, fresh_file);
+    assert_eq!(body_constants_seen(&edited, file), constants, "the constants of bodies are the fresh ones");
     assert_eq!(edited.file_diagnostics(file), fresh.file_diagnostics(fresh_file), "the diagnostics are the fresh ones");
     let summary_of = |database: &Database, file| {
         let summary = database.file_summary(file);

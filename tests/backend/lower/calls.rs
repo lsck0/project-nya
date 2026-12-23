@@ -68,8 +68,8 @@ fn functions_of_a_body_run_and_have_symbols_of_their_own() {
         const twice := fn(value: s32) -> s32 {\n        const add := fn(left: s32, right: s32) -> s32 {\n            \
         return left + right;\n        };\n        return add(value, value);\n    };\n    {\n        \
         const next := fn(value: s32) -> s32 {\n            return value + 1;\n        };\n        \
-        digit_print(next(twice(2)));\n    }\n    {\n        const next := fn(value: s32) -> s32 {\n            \
-        return value + 2;\n        };\n        digit_print(next(twice(2)));\n    }\n};\n";
+        digit_print(next(twice(2)));\n    }\n    {\n        const next := fn(other: s32) -> s32 {\n            \
+        return other + 2;\n        };\n        digit_print(next(twice(2)));\n    }\n};\n";
     assert_eq!(printed("calls_body_functions", source), "56");
     let module = program_module(&database_with(&printing(source)), "lower_body_functions");
     assert_eq!(module_verify(&module), Ok(()));
@@ -198,4 +198,84 @@ fn generated_calls_evaluate_in_order_and_pass_every_argument() {
         }
         Ok(())
     });
+}
+
+/// Recursion, mutual recursion, aggregates of three words and with a string and another aggregate inside, passed and
+/// given back through calls of calls, and C calls taking a pointer and giving a scalar.
+const RECURSION_SOURCE: &str = r#"scope main;
+
+@c_import(.{ symbol = "write" }) const code_write: fn(descriptor: s32, code: *u64, count: u64) -> s64;
+@c_import(.{ symbol = "labs" }) const magnitude: fn(value: s64) -> u64;
+@c_import const strlen: fn(bytes: *u8) -> u64;
+
+const Vector := struct { x: s64; y: s64; z: s64; };
+const Named := struct { name: String; at: Vector; tag: u8; };
+
+const code_put := fn(code: u64) {
+    let written := code_write(1, &code, 1);
+};
+
+const decimal_put := fn(value: u64) {
+    switch value < 10 { case true {} case false { decimal_put(value / 10); } }
+    code_put((value % 10) + 48);
+};
+
+const line_put := fn(value: s64) {
+    switch value < 0 { case true { code_put(45); } case false {} }
+    decimal_put(magnitude(value));
+    code_put(10);
+};
+
+const factorial := fn(n: s64) -> s64 {
+    return switch n < 2 { case true { 1 } case false { n * factorial(n - 1) } };
+};
+
+const fibonacci := fn(n: s64) -> s64 {
+    return switch n < 2 { case true { n } case false { fibonacci(n - 1) + fibonacci(n - 2) } };
+};
+
+const is_even := fn(n: u64) -> b8 {
+    return switch n == 0 { case true { true } case false { is_odd(n - 1) } };
+};
+
+const is_odd := fn(n: u64) -> b8 {
+    return switch n == 0 { case true { false } case false { is_even(n - 1) } };
+};
+
+const add := fn(left: Vector, right: Vector) -> Vector {
+    return .{ x = left.x + right.x, y = left.y + right.y, z = left.z + right.z };
+};
+
+const times := fn(vector: Vector, count: u64) -> Vector {
+    return switch count == 0 {
+        case true { Vector.{ x = 0, y = 0, z = 0 } }
+        case false { add(vector, times(vector, count - 1)) }
+    };
+};
+
+const moved := fn(named: Named, by: Vector) -> Named {
+    return .{ name = named.name, at = add(named.at, by), tag = named.tag + 1 };
+};
+
+const main := fn() {
+    line_put(factorial(20));
+    line_put(fibonacci(20));
+    line_put(switch is_even(1001) { case true { 1 } case false { 0 } });
+    let zero: s64 = 0;
+    let start: Named = .{ name = "origin", at = .{ x = 1, y = 2, z = zero - 3 }, tag = 7 };
+    let end := moved(moved(start, .{ x = 10, y = 20, z = 30 }), times(start.at, 5));
+    line_put(end.at.x);
+    line_put(end.at.y);
+    line_put(end.at.z);
+    line_put(start.at.x);
+    line_put(s64.(end.tag));
+    line_put(switch strlen("counted by c") == 12 { case true { 12 } case false { 0 } });
+};
+"#;
+
+#[test]
+fn recursive_functions_and_aggregates_through_calls_give_their_values() {
+    let run = source_run("calls_recursion", RECURSION_SOURCE.as_bytes());
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""), "{}", run.stdout);
+    assert_eq!(run.stdout, "2432902008176640000\n6765\n0\n16\n32\n12\n1\n9\n12\n");
 }

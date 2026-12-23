@@ -95,7 +95,7 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
     let symbol = table.add(SymbolKind::Function, input.symbol.as_bytes());
     let _span = harness::probe!("lower", u64::from(symbol.0));
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter)).collect();
-    // A parameter without bytes is no parameter of the lowered function, as its argument is none of the call.
+    // A parameter of `void` is no parameter of the lowered function, as its argument is none of the call.
     let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
     let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result));
     for layout in &input.aggregates {

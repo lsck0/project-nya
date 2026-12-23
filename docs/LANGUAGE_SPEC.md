@@ -472,9 +472,9 @@ const STACK_EMPTY: Stack(u32, 8) = .{};
       the encoding passes 64 bytes.
 - [ ] **R-065** A generic instance's symbol appends its compile time arguments, and a function literal is named after
       the constant or the call that holds it, so both stay stable across builds too. A constant of a function's body has
-      that function's symbol as its scope path, `main.outer(u32) -> u32.inner() -> u32`; of several with one name and
-      signature in different blocks of one body, each after the first has `#` and its place among them in source order
-      after its name, `inner#1` the second.
+      that function's symbol as its scope path, `main.outer(u32) -> u32.inner() -> u32`; of several with one
+      name in one body, overloads and those of different blocks alike, each after the first has `#` and its place among
+      them after its name, `inner#1` the second, in the order of their blocks and in each the order written.
 
 ## Declarations and blocks
 

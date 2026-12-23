@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use super::{BodyChecker, Db, Expression, Local, Place, SignatureKind, Statement, Type, file_broken, prelude};
 use crate::database::{
-    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, NameEntry, SourceFile, declaration_name,
-};
+    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, NameEntry, SourceFile, declaration_name, };
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::Scalar;
 use crate::syntax::{NodeIndex, NodeKind};
@@ -25,9 +24,9 @@ impl Scope {
     pub(super) fn of(db: Db<'_>, declaration: Declaration) -> Self {
         let block = declaration.owner(db).and_then(|owner| {
             let table = queries::body_declarations(db, owner);
-            let entries = &table.names.entries;
-            let index = entries.iter().position(|entry| entry.declaration == declaration)?;
-            Some((owner, table.entry_blocks[index]))
+            let mut positions = table.names.named(declaration_name(db, declaration));
+            let position = positions.find(|&position| table.names.ordered(position).declaration == declaration)?;
+            Some((owner, table.entry_blocks[table.names.order[position] as usize]))
         });
         Self { file: declaration.file(db), block }
     }

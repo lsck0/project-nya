@@ -117,12 +117,17 @@ pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
 }
 
 /// A declaration's own path, R-025: its scope path and name or, for a constant of a body, the symbol of the function
-/// that holds it and its name, with its ordinal when the body declares its equal more than once, R-065.
+/// that holds it and its name, with its place among the body's of that name when it is not the first, R-065.
 fn declaration_path(db: Db<'_>, declaration: Declaration, name: &str) -> String {
-    match (declaration.owner(db), declaration.ordinal(db)) {
-        (None, _) => format!("{}.{name}", scope_path(db, declaration.file(db))),
-        (Some(owner), 0) => format!("{}.{name}", function_symbol(db, owner)),
-        (Some(owner), ordinal) => format!("{}.{name}#{ordinal}", function_symbol(db, owner)),
+    let Some(owner) = declaration.owner(db) else {
+        return format!("{}.{name}", scope_path(db, declaration.file(db)));
+    };
+    let path = format!("{}.{name}", function_symbol(db, owner));
+    let names = queries::body_declarations(db, owner).names.clone();
+    let mut named = names.named(declaration_name(db, declaration));
+    match named.position(|position| names.ordered(position).declaration == declaration) {
+        None | Some(0) => path,
+        Some(place) => format!("{path}#{place}"),
     }
 }
 

@@ -418,7 +418,8 @@ per line, a 2.2 GB peak to about 1.7 GB.
       `declaration_syntax` holds the copy and `signature_syntax` the copy with its body removed;
       `declaration_signature` reads only `signature_syntax`, which a body edit leaves equal, so salsa backdates it.
       The query-counter live invariant of the simulated session suite, Live invariants, is its test: a body edit
-      executes `body_check` and `function_code` once each and `declaration_signature` never, and an inserted line above
+      executes `body_check` and `function_code` once each, and once more for each function whose body holds the edited
+      one, whose text it is part of, and `declaration_signature` never, and an inserted line above
       a declaration executes none of its queries past `declaration_syntax`. P0 for the counters, week 4 for the
       invariant over `declaration_syntax`, P2 for every query. Measured 2026-12-22 (design repo: `experiments/mini-b/`):
       absolute token ranges in a declaration's syntax made one inserted line re-run 60 of 60 bodies, and only the query

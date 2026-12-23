@@ -6380,6 +6380,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   type would have to carry where its value came from). Still to change on their branches from `@secret`, each gate test
   rehashed there: `tests/backend/debug_adapter.rs` and `tests/frontend/meta.rs` of `wip/p10-gate-assembly`, and
   `std/environment.nl`, `std/cli.nl` and `std/crypto/` of `wip/std-file`, `wip/std-lexer-cli` and `wip/std-test-crypto`.
+
 - 2026-12-23, structs, places and `meta.element` in P1a, decided by the agent under the principles of R-113, R-047,
   R-283 and R-380 (one diagnostic for one mistake): `N0027` is a name a type or a literal has already, `N0028` a literal
   that leaves a field out, and `N0029` a write or a `&mut` no `mut` marks and one of a value that is no place, so R-047's
@@ -6401,10 +6402,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   code and its diagnostics are the same queries'. `body_summary` lists a body's constants with their blocks and
   `body_declarations` the same without positions; a name is looked up in the blocks around it, innermost first, then in
   the file. A block's constants are visible in the whole block, and a function sees those around it and no local. Its
-  symbol is R-065's, whose text gains it. An operator or conversion declared in a body reports P2, with user operators.
-  Rejected: a body checked as part of the function around it (one edit would check and generate both, and a function in
-  a body would need a second way through every query), and a symbol of the scope and the two names alone (two overloads
-  holding one name would collide).
+  symbol is R-065's, whose text gains it, numbered by name and not by signature, since two signatures that differ in a
+  parameter's name alone have one symbol. An operator or conversion declared in a body reports P2, with user operators.
+  The function around holds the text of those in it, so an edit of one checks and may generate both, R-381's one body
+  each, and no other function of the body. Rejected: a body checked as part of the function around it (an edit would
+  check every function of the body, and one in a body would need a second way through every query), and a symbol of the
+  scope and the two names alone (two overloads holding one name would collide).
 
 - 2026-12-23, control flow in P1a, decided by the agent under the principles of R-046, R-061, R-067, R-121, R-284 and
   R-380 (one diagnostic for one mistake). `N0030` is a `switch` that leaves a value to no arm, at the `switch`, `N0031`

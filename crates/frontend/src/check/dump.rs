@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{CheckedBody, Db, SITE_NONE, SignatureKind, Target, Type, type_name};
+use super::{CheckedBody, Db, SITE_NONE, SignatureKind, Target, Type, function_symbol, type_name};
 use crate::database::{self as queries, Declaration, declaration_name};
 use crate::layout::{LayoutKind, TypeLayout, type_layout};
 
@@ -87,10 +87,13 @@ pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<Str
     let name = declaration_name(db, declaration);
     let described = signature.describe(db);
     let (statements, expressions) = (body.statements.len(), body.expressions.len());
-    let mut line = format!("{name} {described} statements {statements} expressions {expressions}");
+    let holder = declaration.owner(db).map(|owner| function_symbol(db, owner));
+    let within = holder.as_ref().map(|holder| format!("{holder}.")).unwrap_or_default();
+    let mut line = format!("{within}{name} {described} statements {statements} expressions {expressions}");
     let mut fields = Map::new();
     fields.insert("name".to_owned(), name.into());
     fields.insert("ordinal".to_owned(), declaration.ordinal(db).into());
+    fields.insert("holder".to_owned(), holder.into());
     fields.insert("signature".to_owned(), described.into());
     fields.insert("statements".to_owned(), statements.into());
     fields.insert("expressions".to_owned(), expressions.into());

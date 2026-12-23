@@ -77,6 +77,10 @@ const INCREMENTAL_EDITS: &[(&[u8], &[u8])] = &[
     (b"scope main;\nconst f := fn(a: u8) {};\n", b"scope main;\nconst f := fn(a: u16) {};\n"),
     (b"scope main;\nconst x := 1;\nconst x := 2;\n", b"scope main;\nconst x := 2;\n"),
     (b"scope main;\nconst f := fn() {\n", b"scope main;\nconst f := fn() {\n};\n"),
+    (
+        b"scope main;\nconst f := fn() { const g := fn() { return 1; }; { const g := fn() {}; } };\n",
+        b"scope main;\nconst f := fn() { const g := fn() { return 2; };\n{ const h := 1; const g := fn() {}; } };\n",
+    ),
     (b"\xff\xfe", b"scope main;\n@c_import(.{})\nconst g: fn() -> s32;\n"),
 ];
 
