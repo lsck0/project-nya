@@ -986,10 +986,33 @@ impl BodyChecker<'_> {
     fn operand_check(&mut self, node: NodeIndex, declared: Type) -> u32 {
         let checked = self.expression_check(node, Some(declared));
         let found = self.type_of(checked);
-        if !found.is_error() && !found.is_never(self.db) && !found.narrows_to(self.db, declared) {
-            self.body.types[checked as usize] = declared;
+        if found.is_error() || found.is_never(self.db) {
+            return checked;
         }
+        if self.body.converted[checked as usize] != found {
+            return self.converted_read(checked);
+        }
+        self.body.types[checked as usize] = declared;
+        self.body.converted[checked as usize] = declared;
         checked
+    }
+
+    /// A value converted into the type its place wants, R-283, as a row of that type, for a quote that reads it again:
+    /// the pointee's place for a pointer read as what it points to. The value itself when nothing converts it.
+    fn converted_read(&mut self, checked: u32) -> u32 {
+        let (found, wanted) = (self.type_of(checked), self.body.converted[checked as usize]);
+        if found == wanted {
+            return checked;
+        }
+        let place = if found.pointee(self.db).is_some_and(|(pointee, _)| pointee == wanted) {
+            // The read through the place converts it.
+            self.body.converted[checked as usize] = found;
+            Place::Pointee(checked)
+        } else {
+            Place::Value(checked)
+        };
+        let place = self.place_push(place, wanted);
+        self.push(Expression::Read(place), wanted)
     }
 
     /// A checked value where it stands: a `noreturn` one ends the path, and any other passes as `expected`.

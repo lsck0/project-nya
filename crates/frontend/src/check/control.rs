@@ -581,13 +581,14 @@ impl CheckedBody {
             }
         }
         for (index, &expression) in self.expressions.iter().enumerate() {
-            if let Expression::Read(mut place) = expression {
+            if let Expression::Read(read) = expression {
+                let mut place = read;
                 while let Place::Field { place: object, .. } = self.places[place as usize] {
                     place = object;
                 }
                 let stands = match self.places[place as usize] {
                     Place::Pointee(value) | Place::Value(value) => uses[value as usize] > 0,
-                    Place::Local(_) | Place::Constant(_) | Place::Field { .. } => true,
+                    Place::Local(_) | Place::Constant(_) | Place::Field { .. } => places_met[read as usize],
                 };
                 uses[index] = uses[index].max(u32::from(stands));
             }

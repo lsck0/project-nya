@@ -194,6 +194,20 @@ fn a_limit_gives_its_type_to_each_value_of_a_block() {
     body_error("    loop limit iterations ({ -3 }) { break; }\n    return 1;\n", "N0010", 1);
 }
 
+/// A condition that never returns stands where a `b8` does, R-060, and no error speaks of the quote's own `case`.
+#[test]
+fn a_condition_that_never_returns_ends_the_path() {
+    for body in [
+        "if leave() {}",
+        "if leave() { return 1; } else {}",
+        "let found := leave() and flag;",
+        "let found := not leave();",
+    ] {
+        body_checks(&format!("    {body}\n"));
+    }
+    body_checks("    while leave() {}\n    return 1;\n");
+}
+
 /// The condition of each form is a `b8`, said at the operand and never of the `switch` a template wrote around it.
 #[test]
 fn a_condition_that_is_no_b8_is_the_one_error_of_its_form() {

@@ -275,6 +275,45 @@ const main := fn() {
     assert_eq!(program_run("lower_prelude_forms", source), (0, "78 164 9 60 42 266 ".to_owned()));
 }
 
+/// A pointer read as its pointee, R-283, is a condition, and an eager operand is of the type its parameter declares, so
+/// what a quote keeps of it is the value and not the pointer.
+#[test]
+fn an_operand_read_through_a_pointer_has_the_type_its_template_asks() {
+    let source = "scope main;
+
+const meta := scope \"std/meta\";
+
+const (two _ also _ after _) := fn(first: u64, second: u64, $then: meta.Code) -> meta.Code {
+    return quote { { let saved := $first; let other := $second; $then; saved * 10 + other } };
+};
+
+const kept := fn() -> u64 {
+    let mut count: u64 = 3;
+    let pointer := &mut count;
+    return two pointer also count after { count = 7; };
+};
+
+const conditions := fn(flag: b8) -> u64 {
+    let pointer := &flag;
+    let mut total: u64 = 0;
+    if pointer { total = total + 1; }
+    if not pointer { total = total + 10; }
+    if pointer and flag { total = total + 100; }
+    while pointer { total = total + 1000; break; }
+    return total;
+};
+
+const show := fn(value: u64) { decimal_put(value); byte_put(32); };
+
+const main := fn() {
+    show(kept());
+    show(conditions(true));
+    show(conditions(false));
+};
+";
+    assert_eq!(program_run("lower_converted_operands", source), (0, "33 1101 10 ".to_owned()));
+}
+
 const GENERATED_DEPTH_MAX: u32 = 4;
 const GENERATED_STEPS_MAX: u32 = 20_000;
 

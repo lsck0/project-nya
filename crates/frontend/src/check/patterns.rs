@@ -186,11 +186,15 @@ impl BodyChecker<'_> {
     /// `switch value { case ... }`, by what its place takes of it, R-061.
     pub(super) fn switch_check(&mut self, node: NodeIndex, wanted: Wanted) -> u32 {
         let Some(scrutinee) = self.view.slot(node, 0) else { return self.error_expression() };
-        let scrutinee = match self.condition_type(node, scrutinee) {
+        let condition_type = self.condition_type(node, scrutinee);
+        let scrutinee = match condition_type {
             Some(boolean) => self.operand_check(scrutinee, boolean),
             None => self.expression_check(scrutinee, None),
         };
-        let scrutinee_type = self.type_of(scrutinee);
+        let found = self.type_of(scrutinee);
+        // A condition that never returns passes as the `b8` the template's own patterns match, R-272.
+        let condition_type = condition_type.filter(|_| found.is_never(self.db));
+        let (scrutinee_type, is_entered) = (condition_type.unwrap_or(found), condition_type.is_none());
         let matched = self.matched(scrutinee_type);
         let mut coverage = Coverage::new(self.db, &matched);
         let mut judged = !matches!(matched, Matched::Unknown);
@@ -200,7 +204,7 @@ impl BodyChecker<'_> {
             if self.view.kind(case) != NodeKind::Case {
                 continue;
             }
-            let Some(arm) = self.case_check(case, scrutinee_type, &matched, join) else {
+            let Some(arm) = self.case_check(case, scrutinee_type, &matched, is_entered, join) else {
                 judged = false;
                 continue;
             };
@@ -261,7 +265,15 @@ impl BodyChecker<'_> {
 
     /// `case pattern, pattern if guard { ... }`, its bindings the names of its own block; `None` once a pattern of it
     /// or of its guard has no row.
-    fn case_check(&mut self, case: NodeIndex, scrutinee: Type, matched: &Matched, join: usize) -> Option<Arm> {
+    /// `is_entered` says whether a path reaches the arms.
+    fn case_check(
+        &mut self,
+        case: NodeIndex,
+        scrutinee: Type,
+        matched: &Matched,
+        is_entered: bool,
+        join: usize,
+    ) -> Option<Arm> {
         let children = self.view.children(case);
         let (block, patterns) = children.split_last()?;
         let (guard, patterns) = match patterns.split_last() {
@@ -279,8 +291,8 @@ impl BodyChecker<'_> {
         let ended_before = std::mem::replace(&mut self.path_ended, false);
         let guards = guard.map_or(Some([0, 0]), |guard| self.guard_check(guard));
         let guard_ended = std::mem::replace(&mut self.path_ended, ended_before);
-        let block = if guard_ended {
-            // No path enters the block of an arm whose guard never gives an answer, R-060.
+        let block = if guard_ended || !is_entered {
+            // No path enters the block of an arm whose guard or scrutinee never gives an answer, R-060.
             self.block_apart(*block, join)
         } else {
             self.block_statements(*block, join)

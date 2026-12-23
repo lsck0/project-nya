@@ -688,6 +688,10 @@ impl<'checker> BodyChecker<'checker> {
     /// one shadowing an outer `let mut`, one shadowing a constant. A name of the prelude it may take.
     pub(super) fn name_bind(&mut self, name: NodeIndex, binding: Binding) {
         let (text, mark) = (self.view.token_text(name), self.view.mark(name));
+        // The discard binds nothing, R-061.
+        if text == "_" {
+            return;
+        }
         let span = self.view.token_span(name);
         let outer = self.names.iter().rposition(|bound| bound.text == text && bound.mark == mark);
         let refused = outer.and_then(|position| {
@@ -750,6 +754,8 @@ impl<'checker> BodyChecker<'checker> {
         };
         let is_operand =
             self.view.expanded.is_some_and(|expanded| expanded.temporaries.binary_search(&statement).is_ok());
+        // The place an operand's name stands for has the type its parameter declares.
+        let checked = if is_operand { self.converted_read(checked) } else { checked };
         if let (true, Expression::Read(place)) = (is_operand, self.body.expressions[checked as usize])
             && let Some((place, pointer)) = self.place_held(place)
         {
