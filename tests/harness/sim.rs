@@ -2,14 +2,14 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use harness::log::Level;
 use harness::sim::{
     Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random,
-    RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, directory_files, files_remove, seeded_run,
-    seeds_pick, splitmix64_next, wall_time_clause_runs,
+    RealEnvironment, RealFileSystem, SIMULATED_CURRENT_DIRECTORY, Seed, SeededTest, SimulatedConsole,
+    SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate, directory_copy, directory_files,
+    files_remove, seeded_run, seeded_run_parallel, seeds_pick, splitmix64_next, wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -527,6 +527,40 @@ fn seeded_run_panics_with_the_replay_line() {
     assert!(message.contains("fails"), "{message}");
     assert!(message.contains("cargo test --test harness seeded_run_case"), "{message}");
     assert!(message.contains("NYA_SEED="), "{message}");
+}
+
+/// Late seeds fail first and one ends without a message, yet the lowest failing seed is the one told, as one by one.
+#[test]
+fn seeded_run_parallel_tells_the_lowest_failing_seed() {
+    let test = SeededTest { target: "harness", name: "seeded_run_case", seeds_full: 200 };
+    let case = |seed: Seed| match seed.0 {
+        150 => harness::not_supported("P9"),
+        170 => panic!("case 170 panics"),
+        40 | 41 | 199 => Err(format!("case {} fails", seed.0)),
+        _ => Ok(()),
+    };
+    for _ in 0..20 {
+        let one_by_one = std::panic::catch_unwind(|| seeded_run(&test, case)).expect_err("seed 40 fails");
+        let parallel = std::panic::catch_unwind(|| seeded_run_parallel(&test, case)).expect_err("seed 40 fails");
+        let told = parallel.downcast_ref::<String>().expect("the panic carries its message");
+        assert_eq!(one_by_one.downcast_ref::<String>(), Some(told));
+        assert!(told.starts_with("seed 40 failed: case 40 fails\nNYA_SEED=40 "), "{told}");
+    }
+}
+
+#[test]
+fn seeded_run_parallel_runs_every_seed_once() {
+    let test = SeededTest { target: "harness", name: "seeded_run_case", seeds_full: 200 };
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let case_seen = seen.clone();
+    seeded_run_parallel(&test, move |seed| {
+        case_seen.lock().expect("no case panics").push(seed.0);
+        Ok(())
+    });
+    let mut seen = seen.lock().expect("no case panics").clone();
+    seen.sort_unstable();
+    let seeds: Vec<u64> = seeds_pick(&test, &RealEnvironment::new()).into_iter().map(|seed| seed.0).collect();
+    assert_eq!(seen, seeds);
 }
 
 #[test]

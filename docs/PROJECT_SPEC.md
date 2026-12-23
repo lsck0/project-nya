@@ -8080,3 +8080,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   of R-294 and COMPILER_SPEC, Source layout: `crates/backend/src/codegen_llvm/wasm.rs` writes them over the facade's own
   calls, since neither names an LLVM type, and `crates/nya_native`, whose budget is 3,500 lines, keeps what needs one:
   the narrow operations at `i32` and the trap. The code emitted is the same. Rejected: a higher budget for the facade.
+- 2026-12-23, the scalar C differential runs its seeds side by side, decided by the agent under the principle that a gate
+  runs before every commit: `harness::sim::seeded_run_parallel` gives each seed a job of its own on the
+  `ThreadExecutor` and tells the lowest failing seed, as `seeded_run` does.
+  `r057_scalar_c_signatures_agree_with_clang_built_c_both_ways` runs its thousand seeds through it, each in a directory
+  of its own. Only the schedule of the frozen test changed: every seed and comparison stays, so it is rehashed. At most
+  16 cases run at once, and no more than the process has cores, since the gate's `fence` holds 16 GB. Rejected: fewer
+  seeds; one program for many seeds, whose failure names none.

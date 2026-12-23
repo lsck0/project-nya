@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use fuzz::differential::{clang_link, clang_version_check, object_build, process_run};
-use harness::sim::{Platform, Random, Seed, SeededTest, seeded_run};
+use harness::sim::{Platform, Random, Seed, SeededTest, files_remove, seeded_run_parallel};
 
 const SOURCE_NAME: &str = "main.nl";
 const OBJECT_NAME: &str = "main.o";
@@ -324,5 +324,10 @@ fn r057_scalar_c_signatures_agree_with_clang_built_c_both_ways() {
         name: "r057_scalar_c_signatures_agree_with_clang_built_c_both_ways",
         seeds_full: 1000,
     };
-    seeded_run(&test, |seed| scalar_case(&platform, &directory, seed));
+    seeded_run_parallel(&test, move |seed| {
+        let case_directory = directory.join(format!("seed_{}", seed.0));
+        scalar_case(&platform, &case_directory, seed)?;
+        // A failing seed's files stay for whoever looks into it.
+        files_remove(platform.files.as_ref(), &case_directory).map_err(|error| format!("its files stay: {error}"))
+    });
 }

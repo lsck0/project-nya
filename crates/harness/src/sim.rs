@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::crash::PanicRecord;
-use crate::jobs::lock;
+use crate::jobs::{ThreadExecutor, lock, map};
 
 // ------------------------------------------------------------------------------------------------------------ seeds
 
@@ -1907,17 +1907,72 @@ pub fn seeded_run<Case>(test: &SeededTest, mut case: Case)
 where
     Case: FnMut(Seed) -> Result<(), String>,
 {
-    let environment = RealEnvironment::new();
-    for seed in seeds_pick(test, &environment) {
-        let replay = format!("NYA_SEED={} cargo test --test {} {}", seed.0, test.target, test.name);
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(seed))) {
-            Ok(Ok(())) => {}
-            Ok(Err(message)) => panic!("seed {} failed: {message}\n{replay}", seed.0),
-            Err(payload) => match panic_message(payload.as_ref()) {
-                Some(message) => panic!("seed {} panicked: {message}\n{replay}", seed.0),
-                None => std::panic::resume_unwind(payload),
-            },
+    for seed in seeds_pick(test, &RealEnvironment::new()) {
+        if let Err(failure) = seed_judge(seed, &mut case) {
+            seed_failure_raise(test, seed, failure);
         }
+    }
+}
+
+/// The most cases `seeded_run_parallel` runs at once: a case that builds with clang and runs what it built holds some
+/// hundred megabytes, and the gate's `fence` gives everything that runs beside it 16 GB.
+pub const SEEDED_WORKERS_MAX: usize = 16;
+
+/// `seeded_run` for cases that take long and share nothing: one job per seed, on as many threads as the machine gives
+/// the process, `SEEDED_WORKERS_MAX` at most. The failure raised is the lowest failing seed's, as `seeded_run` raises
+/// it, whichever case ends first; once a seed has failed, no case of a higher one starts.
+pub fn seeded_run_parallel<Case>(test: &SeededTest, case: Case)
+where
+    Case: Fn(Seed) -> Result<(), String> + Send + Sync + 'static,
+{
+    let environment = RealEnvironment::new();
+    let seeds = seeds_pick(test, &environment);
+    let executor = ThreadExecutor::new(environment.thread_count().min(SEEDED_WORKERS_MAX).min(seeds.len()));
+    let failed_first = AtomicU64::new(u64::MAX);
+    let judge = move |seed: Seed| {
+        if seed.0 > failed_first.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let judged = seed_judge(seed, &case);
+        if judged.is_err() {
+            failed_first.fetch_min(seed.0, Ordering::Relaxed);
+        }
+        judged
+    };
+    let judged = map(&executor, seeds.clone(), Arc::new(judge));
+    for (seed, judged) in seeds.into_iter().zip(judged) {
+        let judged = judged.unwrap_or_else(|record| Err(SeedFailure::Message(record.message)));
+        if let Err(failure) = judged {
+            seed_failure_raise(test, seed, failure);
+        }
+    }
+}
+
+/// Why a seed's case did not pass.
+enum SeedFailure {
+    Message(String),
+    /// A panic without a message, `harness::not_supported`'s among them.
+    Panic(Box<dyn std::any::Any + Send>),
+}
+
+fn seed_judge(seed: Seed, mut case: impl FnMut(Seed) -> Result<(), String>) -> Result<(), SeedFailure> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| case(seed))) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(message)) => Err(SeedFailure::Message(format!("failed: {message}"))),
+        Err(payload) => match panic_message(payload.as_ref()) {
+            Some(message) => Err(SeedFailure::Message(format!("panicked: {message}"))),
+            None => Err(SeedFailure::Panic(payload)),
+        },
+    }
+}
+
+fn seed_failure_raise(test: &SeededTest, seed: Seed, failure: SeedFailure) -> ! {
+    match failure {
+        SeedFailure::Message(message) => {
+            let replay = format!("NYA_SEED={} cargo test --test {} {}", seed.0, test.target, test.name);
+            panic!("seed {} {message}\n{replay}", seed.0)
+        }
+        SeedFailure::Panic(payload) => std::panic::resume_unwind(payload),
     }
 }
 
