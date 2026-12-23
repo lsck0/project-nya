@@ -6524,8 +6524,9 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       it. A test reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the
       capture being the `logger` of the test's own `context.defaults`, R-200, which its own `context.logger` is too, so
       what its threads log is among them. The last 64 records of each thread stay in a ring the crash report prints,
-      R-208. The program's control socket is the hot reload agent's owner-only, token-checked link, R-353, and `std/log`
-      serves its records there; the list of R-432 is read there through the console's commands.
+      R-208. The program's control socket is the hot reload agent's owner-only, token-checked link, R-353, or, where no
+      agent runs, one the program opens itself, R-436, and `std/log` serves its records there; the list of R-432 is read
+      there through the console's commands.
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
@@ -6597,6 +6598,19 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       own, and is refused otherwise with an error that says so. The program itself, acting for no person, may do both.
       The test: over seeded members, roles and edits, no edit by anybody but the owner or the program takes a permission
       away from a member whose role is not below the editor's.
+- [ ] **R-436** Libraries, `std/console` and `std/control`, not the language: a program's commands are functions tagged
+      `#console.Command.{ effect, role }`. `effect` says what a command does to the program, `.reads`, `.changes` or
+      `.destroys`, and has no default, so every command states it. `role` is the least a caller must be, `.everyone`,
+      `.subscriber`, `.moderator`, `.operator` or `.owner`; a command that names none is for the owner. A command has at
+      most four parameters; one that needs more takes a struct. A key bound to a line of commands runs it with the
+      rights of whoever presses it, never of whoever bound it. From outside the program they are reached over one
+      control socket: where `nya watch` runs the program that is the hot reload agent's, R-353, and any other program
+      may open its own with `control.Server.open`, without which it has none. The socket is the user's own, a Unix
+      socket of mode 0600 or a named pipe with an owner-only ACL, and a peer first shows a random token that the program
+      writes into a file with the same permissions; one without it is closed and logged. A peer is an operator that may
+      run only commands that read, unless the options of `open` say otherwise. The test: over seeded peers, tokens,
+      roles and commands on simulated sockets, no command runs for a caller below its role or beyond the effect it was
+      allowed.
 
 ## Proofs, dropped
 

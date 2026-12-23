@@ -1494,10 +1494,11 @@ at start, serially, 1.18 s, hence a session start lazy per file, budgeted as hot
       with an owner-only ACL, and on Android a port bound to localhost on the device that `adb forward` maps. Every
       connection presents a random token `nya watch` writes beside the socket with the same permissions; a connection
       without it is closed and logged: a `warn` event `socket_refused` of the session's log, its arguments the socket, 0
-      the agent's and 1 the warm database's, and the count of bytes presented, the agent reporting its refusals to
-      `nya watch` over its authenticated link. The same authenticated channel is the program's control socket, so a
-      program has one. The warm database socket of R-351 follows the same rule, and `nya mcp` speaks stdio only. P4,
-      with `nya watch`; the simulated agent link injects a connection without the token.
+      the agent's and 1 the warm database's, and the count of bytes presented, the agent reporting its refusals to `nya
+      watch` over its authenticated link. The same authenticated channel is the control socket of a program that `nya
+      watch` runs, which so has one; any other program may open its own, LANGUAGE_SPEC, R-436. The warm database socket
+      of R-351 follows the same rule, and `nya mcp` speaks stdio only. P4, with `nya watch`; the simulated agent link
+      injects a connection without the token.
 
 ORC's TargetMachines, R-069, are reused across compilations. JIT
 objects are registered with GDB and LLDB through the JIT interface once per object, and a revision's patches are one

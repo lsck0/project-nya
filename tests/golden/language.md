@@ -99267,3 +99267,26 @@ stderr:
 diagnostics:
 - error main.nl:7:1
 ```
+
+### A command states what it does to the program
+
+`effect` has no default, so a command without one does not compile.
+
+<!-- case: s32_command_without_an_effect_error | requires: R-436, R-175, R-049 | phase: P11 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const console := scope "std/console";
+
+#console.Command.{ role = .everyone }
+const greet := fn(call: *mut console.Call) {};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:5:1
+```
