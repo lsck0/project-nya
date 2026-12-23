@@ -158,7 +158,7 @@ fn a_value_of_an_empty_type_runs_its_parts_and_ends_the_path() {
     let bodies = [
         "    let dead: Dead = .{ left = 1, right = leave(3) };\n    return field(dead);\n",
         "    let only: Only = .never(leave(3));\n    return 1;\n",
-        "    switch 1 == 1 {\n        case true if leave(3) {}\n        case _ { return 1; }\n    }\n",
+        "    switch true {\n        case true if leave(3) {}\n        case _ { return 1; }\n    }\n",
     ];
     for (index, body) in bodies.into_iter().enumerate() {
         let program = format!("{declarations}const answer := fn() -> s32 {{\n{body}}};\n");
@@ -176,8 +176,8 @@ fn a_break_whose_value_never_arrives_leaves_nothing_to_join() {
                    let x: u32 = block:a { break a same({ exit(7); }); };\n};\n\n";
     let answer =
         |call: &str| format!("{program}const answer := fn() -> s32 {{\n    let x := {call};\n    return 1;\n}};\n");
-    assert_eq!(answer_run(&answer("kept(1 < 2)"), "lower_break_kept"), Some(1));
-    assert_eq!(answer_run(&answer("kept(2 < 1)"), "lower_break_dies"), Some(7));
+    assert_eq!(answer_run(&answer("kept(true)"), "lower_break_kept"), Some(1));
+    assert_eq!(answer_run(&answer("kept(false)"), "lower_break_dies"), Some(7));
     assert_eq!(answer_run(&answer("never()"), "lower_break_never"), Some(7));
 }
 

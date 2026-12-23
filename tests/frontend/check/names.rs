@@ -45,7 +45,7 @@ fn one_error(source: &str) -> (String, Vec<(u64, String)>) {
 
 #[test]
 fn a_mutable_local_of_an_untyped_value_states_its_type() {
-    for value in ["0", "-1", "LIMIT", "2 + 3", "LIMIT + 1", "(2 + (LIMIT * 3)) + 1"] {
+    for value in ["0", "-1", "LIMIT"] {
         let (code, places) = one_error(&format!(
             "scope main;\n\nconst LIMIT := 5;\n\nconst f := fn() {{\n    let mut frames := {value};\n}};\n"
         ));

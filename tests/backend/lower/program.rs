@@ -14,10 +14,10 @@ const ROOT: &str = "scope main;
 const shapes := scope \"shapes\";
 
 const main := fn() {
-    const main := fn() {
+    const inner := fn() {
         let side := shapes.side(1);
     };
-    main();
+    inner();
 };
 ";
 const SHAPES: &str = "scope shapes;

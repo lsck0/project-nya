@@ -133,8 +133,9 @@ fn a_name_declared_twice_in_a_scope_or_a_struct_is_never_clean() {
         "const f := 1;\n\nconst f := fn() {};",
         "const f := fn() {};\n\nconst f := 1;",
     ] {
-        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{twice}\n").as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-210's error: {twice}");
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{twice}\n").as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "R-210's error: {twice}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], "N0027", "{twice}");
     }
     let equal = b"scope main;\n\nconst f := fn(a: u8) {};\n\nconst f := fn(a: u16) {};\n\nconst f := fn(b: u8) {};\n";
     let (code, errors) = check_error_text(&platform, equal);

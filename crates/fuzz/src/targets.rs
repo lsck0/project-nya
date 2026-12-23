@@ -435,7 +435,7 @@ fn check_run(bytes: &[u8]) {
     let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
     let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH));
     let database = &loaded.database;
-    let mut reported = false;
+    let mut reported = !loaded.import_diagnostics.is_empty();
     for &file in database.files() {
         reported |= !database.file_diagnostics(file).is_empty();
         for diagnostic in database.file_check_diagnostics(file) {
