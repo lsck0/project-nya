@@ -7,8 +7,9 @@ use std::sync::Arc;
 use super::generics::{Members, instance_function, members_of};
 use super::signatures::{name_written, prelude_operator_read};
 use super::{
-    CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SignatureKind, Type, TypeKey, constant_type,
-    file_broken, is_constant, path_within, scope_path, type_symbol,
+    CheckedBody, Db, Expression, FunctionSignature, Implementation, Owner, SampledTexture, ShaderMark, ShaderSignature,
+    ShaderStage, SignatureKind, Type, TypeKey, constant_type, file_broken, is_constant, path_within, scope_path,
+    texture_of, type_symbol,
 };
 use crate::constant::ConstantData;
 use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
@@ -263,6 +264,11 @@ fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
 /// file that did not parse may have declared is an error without a diagnostic. It names no symbol, which the interpreter
 /// reads none of.
 pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
+    input_build(db, instance, &mut Shapes::new(db))
+}
+
+/// `function_input_build` over `shapes`, which keep which type each aggregate is; the layouts move to the input.
+fn input_build(db: Db<'_>, instance: Instance, shapes: &mut Shapes<'_>) -> Option<FunctionInput> {
     let declaration = instance.declaration(db);
     let mut around = std::iter::successors(Some(declaration), |inner| inner.owner(db));
     let is_unnameable = around.any(|outer| declaration_name(db, outer) == "_");
@@ -279,7 +285,7 @@ pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<Fun
     {
         return None;
     }
-    function_shape(db, instance, queries::body_check(db, instance))
+    function_shape(db, instance, queries::body_check(db, instance), shapes)
 }
 
 /// The input of a function that code is generated for, with the values of the constants it names; `None` also for a
@@ -316,7 +322,7 @@ fn instance_signature(db: Db<'_>, instance: Instance) -> Option<FunctionSignatur
 
 /// The input of a function or a constant whose body is `body`, the checker's or one a test builds from rows.
 pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Option<FunctionInput> {
-    let mut input = function_shape(db, instance, body)?;
+    let mut input = function_shape(db, instance, body, &mut Shapes::new(db))?;
     symbols_name(db, instance, &mut input);
     Some(input)
 }
@@ -339,8 +345,13 @@ fn symbols_name(db: Db<'_>, instance: Instance, input: &mut FunctionInput) {
     harness::log!(Level::Debug, "check.input", text = &input.symbol);
 }
 
-/// The input without its symbols.
-fn function_shape(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Option<FunctionInput> {
+/// The input without its symbols, over `shapes`, whose layouts move to it.
+fn function_shape(
+    db: Db<'_>,
+    instance: Instance,
+    body: Arc<CheckedBody>,
+    shapes: &mut Shapes<'_>,
+) -> Option<FunctionInput> {
     let signature = queries::declaration_signature(db, instance.declaration(db));
     if signature.parameters.len() != instance.arguments(db).len() {
         return None;
@@ -352,7 +363,6 @@ fn function_shape(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Opt
     if !body.is_clean() {
         return None;
     }
-    let mut shapes = Shapes { db, aggregates: Vec::new(), parts: Vec::new(), known: BTreeMap::new(), sized: true };
     let mut callees = Vec::with_capacity(body.callees.len());
     for &callee in &body.callees {
         let callee_signature = queries::declaration_signature(db, callee.declaration(db));
@@ -396,11 +406,129 @@ fn function_shape(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Opt
         pointees,
         callees,
         constants: Vec::new(),
-        aggregates: shapes.aggregates,
-        parts: shapes.parts,
+        aggregates: std::mem::take(&mut shapes.aggregates),
+        parts: std::mem::take(&mut shapes.parts),
         text: String::new(),
         body,
     })
+}
+
+// ------------------------------------------------------------------------------------------------------- shaders
+
+/// What the lowering reads for a `@shader` entry, R-090: the entry and every function it reaches, the entry first, and
+/// what the entry's parameters and result stand for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShaderInput {
+    pub name: String,
+    pub stage: ShaderStage,
+    pub functions: Vec<ShaderFunction>,
+    pub parameters: Vec<ShaderParameter>,
+    /// The marks of what the entry gives, a field's each, or the one of a scalar or vector.
+    pub result: Vec<Option<ShaderMark>>,
+}
+
+/// A function of a shader and the names of the structs it touches, which a frame debugger shows, R-094.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShaderFunction {
+    pub instance: Instance,
+    pub input: FunctionInput,
+    pub structs: Vec<StructNames>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StructNames {
+    /// The struct's index in `FunctionInput::aggregates`.
+    pub aggregate: u32,
+    pub name: String,
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShaderParameter {
+    pub name: String,
+    pub role: ParameterRole,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ParameterRole {
+    /// What the stage reads, with the marks of its fields.
+    Input(Vec<Option<ShaderMark>>),
+    /// `@gpu.uniform(slot)`, a pointer to a value of the shape.
+    Uniform {
+        slot: u32,
+        value: Shape,
+    },
+    Sampler {
+        slot: u32,
+        texture: SampledTexture,
+    },
+    VertexIndex,
+    InstanceIndex,
+}
+
+/// The input of an entry that checked, with all it reaches; `None` for any other declaration.
+pub(crate) fn shader_input_build(db: Db<'_>, entry: Declaration) -> Option<ShaderInput> {
+    let signature = queries::declaration_signature(db, entry);
+    let (shader, function) = (signature.shader.as_ref()?, signature.function()?);
+    let mut reached = vec![Instance::of(db, entry)];
+    let mut functions = Vec::new();
+    let mut parameters = Vec::new();
+    while let Some(&instance) = reached.get(functions.len()) {
+        let mut shapes = Shapes::new(db);
+        if functions.is_empty() {
+            parameters = parameters_build(shader, function, &mut shapes);
+        }
+        let mut input = input_build(db, instance, &mut shapes)?;
+        symbols_name(db, instance, &mut input);
+        for &callee in &input.body.callees {
+            if !reached.contains(&callee) {
+                reached.push(callee);
+            }
+        }
+        functions.push(ShaderFunction { instance, input, structs: shapes.struct_names() });
+    }
+    Some(ShaderInput {
+        name: declaration_name(db, entry).to_owned(),
+        stage: shader.stage,
+        functions,
+        parameters,
+        result: marks_of(db, function.result, shader.result),
+    })
+}
+
+/// The parameters of an entry, the shapes they bind added to its function's.
+fn parameters_build(
+    shader: &ShaderSignature,
+    function: &FunctionSignature,
+    shapes: &mut Shapes<'_>,
+) -> Vec<ShaderParameter> {
+    let mut parameters = Vec::with_capacity(function.parameters.len());
+    for (index, &written) in function.parameters.iter().enumerate() {
+        let role = match shader.parameters[index] {
+            None => ParameterRole::Input(marks_of(shapes.db, written, None)),
+            Some(ShaderMark::Uniform(slot)) => {
+                let Some((bound, _)) = written.pointee(shapes.db) else { panic!("a checked uniform is a pointer") };
+                ParameterRole::Uniform { slot, value: shapes.shape(bound) }
+            }
+            Some(ShaderMark::Sampler(slot)) => {
+                let Some(texture) = texture_of(shapes.db, written) else { panic!("a checked sampler is a texture") };
+                ParameterRole::Sampler { slot, texture }
+            }
+            Some(ShaderMark::VertexIndex) => ParameterRole::VertexIndex,
+            Some(ShaderMark::InstanceIndex) => ParameterRole::InstanceIndex,
+            Some(ShaderMark::Position | ShaderMark::Target(_)) => panic!("a checked parameter has no such mark"),
+        };
+        parameters.push(ShaderParameter { name: name_text(shapes.db, function.names[index]).to_owned(), role });
+    }
+    parameters
+}
+
+/// The marks of a struct's fields, or `own` alone for a scalar or vector.
+fn marks_of(db: Db<'_>, written: Type, own: Option<ShaderMark>) -> Vec<Option<ShaderMark>> {
+    match members_of(db, written) {
+        Members::Fields(fields) => fields.iter().map(|field| field.mark).collect(),
+        _ => vec![own],
+    }
 }
 
 /// The shapes of one function's types and the layouts of the aggregates among them.
@@ -411,12 +539,18 @@ struct Shapes<'shapes> {
     /// The shape of each aggregate whose layout is added, of each struct and union of no bytes and of each pointer met,
     /// by its type's index.
     known: BTreeMap<u32, Shape>,
+    /// Each aggregate's type and index, in their order.
+    structs: Vec<(Type, u32)>,
     /// Whether every type met has a size; the declaration of one without reports it, R-198, R-330, and a type that is
     /// an error, reported where it is written or by its file's own syntax errors, has none.
     sized: bool,
 }
 
-impl Shapes<'_> {
+impl<'shapes> Shapes<'shapes> {
+    fn new(db: Db<'shapes>) -> Self {
+        Self { db, aggregates: Vec::new(), parts: Vec::new(), known: BTreeMap::new(), structs: Vec::new(), sized: true }
+    }
+
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
         // Most rows have a type an earlier one had.
@@ -553,6 +687,7 @@ impl Shapes<'_> {
             size: layout.size,
         });
         self.known.insert(written.index(), Shape::Aggregate(index));
+        self.structs.push((written, index));
         Shape::Aggregate(index)
     }
 
@@ -562,6 +697,21 @@ impl Shapes<'_> {
             (Some(from), Some(to)) => from.iter().zip(&to).all(|(&from, &to)| self.is_same_bytes(from, to)),
             _ => !from.widens_to(to),
         }
+    }
+
+    /// The names of the structs met, in the order of their layouts.
+    fn struct_names(&self) -> Vec<StructNames> {
+        let mut structs = Vec::new();
+        for &(written, aggregate) in &self.structs {
+            let Members::Fields(fields) = members_of(self.db, written) else { continue };
+            let Some((declaration, _)) = written.as_declared(self.db) else { continue };
+            structs.push(StructNames {
+                aggregate,
+                name: declaration_name(self.db, declaration).to_owned(),
+                fields: fields.iter().map(|field| name_text(self.db, field.name).to_owned()).collect(),
+            });
+        }
+        structs
     }
 
     fn conversion(&mut self, from: Type, to: Type) -> Conversion {

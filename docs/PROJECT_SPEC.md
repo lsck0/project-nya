@@ -162,6 +162,7 @@ crates/
     check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
     check/values.rs         a type's zero and default, and a value's bytes, R-117, R-331
     check/vectors.rs        vectors and matrices: their literals, lanes, swizzles and operators, R-045
+    check/shaders.rs        `@shader` entries, the `@gpu` marks and what the code an entry reaches may hold, R-091
     check/generics.rs       compile time parameters, the instances of generics and what `requires` asks
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows

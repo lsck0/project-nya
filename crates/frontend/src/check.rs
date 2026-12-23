@@ -14,7 +14,8 @@
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
 //! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs`, `generics.rs` and `operators.rs` below the
 //! bodies, `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`, `calls.rs`, `control.rs`,
-//! `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `scopes.rs` holds what is wrong between declarations.
+//! `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `shaders.rs` holds what `@shader` asks of a function and
+//! of what it calls, `scopes.rs` what is wrong between declarations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -50,6 +51,7 @@ mod operators;
 mod patterns;
 mod places;
 mod scopes;
+mod shaders;
 mod signatures;
 mod slices;
 mod tuples;
@@ -64,10 +66,13 @@ pub(crate) use generics::{
     INSTANCE_DEPTH_MAX, Members, declared_parameters_named, members_of, program_instances_build, type_parameters_build,
 };
 pub use input::{
-    AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, declaration_path_within,
-    function_input_of, function_symbol, instance_symbol,
+    AggregateLayout, CalleeInput, Conversion, FunctionInput, ParameterRole, ShaderFunction, ShaderInput,
+    ShaderParameter, Shape, StructNames, declaration_path, declaration_path_within, function_input_of, function_symbol,
+    instance_symbol,
 };
-pub(crate) use input::{c_imports_clashing, function_input_build, function_input_lowered, name_last, written_as};
+pub(crate) use input::{
+    c_imports_clashing, function_input_build, function_input_lowered, name_last, shader_input_build, written_as,
+};
 pub(crate) use names::{
     Found, MacroNames, alias_target_build, function_duplicated, macro_at_build, macro_names_build, scope_bound,
 };
@@ -80,6 +85,8 @@ pub(crate) use scopes::{
     needs_past_build, needs_too_long_build, outlined_cycles_build, scope_diagnostics_build, scope_path_diagnostics,
     scope_paths_build,
 };
+pub(crate) use shaders::shader_diagnostics_build;
+pub use shaders::{SampledTexture, ShaderMark, ShaderSignature, ShaderStage, texture_of};
 pub use signatures::{
     AttachedSignature, FieldSignature, FunctionSignature, Implementation, OperatorSignature, Owner, Signature,
     SignatureKind, VariantSignature,
@@ -431,6 +438,11 @@ impl<'syntax> View<'syntax> {
         self.kind(node) == NodeKind::Operator && self.fixity(node) == Fixity::Infix
     }
 
+    /// A parameter or member without the marks before it.
+    fn unmarked(&self, node: NodeIndex) -> Option<NodeIndex> {
+        if self.kind(node) == NodeKind::Annotated { self.slot(node, 1) } else { Some(node) }
+    }
+
     /// The declaration node under the copy's root, `Annotated` unwrapped.
     fn declaration(&self) -> Option<NodeIndex> {
         match self.kind(SyntaxTree::ROOT) {
@@ -486,13 +498,15 @@ fn binding_spans(db: Db<'_>, view: &View<'_>, node: NodeIndex, declaration: Decl
     Some(BindingSpans { name: view.token_span(binding.name), path })
 }
 
-/// A mark of the copy's declaration: its name, its node and its arguments.
+/// A mark of a declaration, a member or a parameter: its name as written, `gpu.position` of a scope's, its node, the
+/// node of the name and its arguments.
 struct Mark<'syntax> {
     name: &'syntax str,
     node: NodeIndex,
+    path: Option<NodeIndex>,
     arguments: Vec<NodeIndex>,
 }
-const _: () = assert!(size_of::<Mark<'_>>() == 48);
+const _: () = assert!(size_of::<Mark<'_>>() == 56);
 
 /// The marks before the copy's declaration, in source order; a tag ends the run, P6's.
 fn marks<'syntax>(view: &View<'syntax>) -> Vec<Mark<'syntax>> {
@@ -510,19 +524,18 @@ fn marks<'syntax>(view: &View<'syntax>) -> Vec<Mark<'syntax>> {
     found
 }
 
-/// The mark at a node of the annotations.
+/// The mark at a node of the annotations, `None` for an `@` without a name.
 fn mark_read<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Mark<'syntax>> {
     let operand = view.slot(node, 0)?;
-    let (name, arguments) = match view.kind(operand) {
-        NodeKind::Identifier => (view.token_text(operand), Vec::new()),
-        NodeKind::Call => {
-            let name = view.slot(operand, 0).map_or("", |callee| view.token_text(callee));
-            let arguments = view.slot(operand, 1).map(|list| view.children(list)).unwrap_or_default();
-            (name, arguments)
-        }
-        _ => (view.text(operand), Vec::new()),
-    };
-    Some(Mark { name, node, arguments })
+    let is_applied = view.kind(operand) == NodeKind::Call;
+    let path = if is_applied { view.slot(operand, 0) } else { Some(operand) };
+    let argument_list = view.slot(operand, 1).filter(|_| is_applied);
+    let arguments = argument_list.map(|list| view.children(list)).unwrap_or_default();
+    let name = path.map_or("", |path| match view.kind(path) {
+        NodeKind::Identifier => view.token_text(path),
+        _ => view.text(path),
+    });
+    Some(Mark { name, node, path, arguments })
 }
 
 // ----------------------------------------------------------------------------------------------------------- bodies
@@ -1198,7 +1211,8 @@ fn body_copy_read<'read>(
     let parameter_nodes = checker.view.slot(literal, 1).map(|list| checker.view.children(list)).unwrap_or_default();
     for (index, parameter_type) in function.parameters.iter().enumerate() {
         checker.body.locals.push(Local { local_type: *parameter_type, mutable: false, addressed: false });
-        let name = parameter_nodes.get(index).and_then(|&parameter| checker.view.slot(parameter, 0));
+        let parameter = parameter_nodes.get(index).and_then(|&parameter| checker.view.unmarked(parameter));
+        let name = parameter.and_then(|parameter| checker.view.slot(parameter, 0));
         if let Some(name) = name {
             checker.name_bind(name, Binding::Local(index as u32));
         }

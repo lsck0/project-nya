@@ -1,0 +1,783 @@
+//! `@shader` entries, R-090 to R-092, R-406. Two queries of an entry run through here.
+//!
+//! Its signature, as `signatures.rs` reads it:
+//!
+//! 1. `parameter_mark_take` and `result_mark_take` lift the `@gpu` mark off each parameter and off the result;
+//!    `gpu_mark_resolve` finds the mark its name stands for, as any name of `std/gpu` is found.
+//! 2. `shader_signature_make` keeps the stage and the marks.
+//! 3. `entry_rules_check` holds the types against what the stage takes and gives.
+//!
+//! Its diagnostics, `shader_diagnostics_build`, over checked functions:
+//!
+//! 1. `EntryCallGraph::collect` lists the functions the entry reaches.
+//! 2. `forbidden_calls_find` and `forbidden_expression_find` look in each for what no shader may hold.
+//! 3. `violation_diagnostic` writes the error at the entry, with the calls that lead there.
+
+use std::collections::BTreeSet;
+use std::fmt;
+
+use super::generics::{Members, instance_function, members_of};
+use super::names::{Found, path_names};
+use super::signatures::{FieldSignature, FunctionSignature, SignatureReader};
+use super::{
+    CheckedBody, Db, Expression, Implementation, Mark, Place, Target, Type, declaration_name_span, layout, mark_read,
+    type_name,
+};
+use crate::database::{self as queries, Declaration, Instance, SourceFile, declaration_name, name_text};
+use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::lang::{Lanes, Scalar};
+use crate::syntax::{NodeIndex, NodeKind};
+
+/// The file of `scope "std/gpu"`, whose marks the compiler owns, R-092.
+const GPU_FILE: &str = "gpu.nl";
+/// The slots of one kind SDL binds in a stage, R-406.
+const UNIFORM_SLOTS: u32 = 4;
+const SAMPLER_SLOTS: u32 = 16;
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ShaderStage {
+    Vertex,
+    Fragment,
+    Compute,
+}
+
+impl ShaderStage {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        [Self::Vertex, Self::Fragment, Self::Compute].into_iter().find(|stage| stage.to_string() == name)
+    }
+}
+
+impl fmt::Display for ShaderStage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Vertex => "vertex",
+            Self::Fragment => "fragment",
+            Self::Compute => "compute",
+        })
+    }
+}
+
+/// A mark's name in `std/gpu`, a member of its scope beside the declarations.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum GpuMark {
+    Position,
+    Target,
+    Uniform,
+    Storage,
+    Sampler,
+    Texture,
+    Workgroup,
+    Invocation,
+    LocalInvocation,
+    Shared,
+    VertexIndex,
+    InstanceIndex,
+    Layout,
+}
+
+const GPU_MARKS: &[(&str, GpuMark)] = &[
+    ("position", GpuMark::Position),
+    ("target", GpuMark::Target),
+    ("uniform", GpuMark::Uniform),
+    ("storage", GpuMark::Storage),
+    ("sampler", GpuMark::Sampler),
+    ("texture", GpuMark::Texture),
+    ("workgroup", GpuMark::Workgroup),
+    ("invocation", GpuMark::Invocation),
+    ("local_invocation", GpuMark::LocalInvocation),
+    ("shared", GpuMark::Shared),
+    ("vertex_index", GpuMark::VertexIndex),
+    ("instance_index", GpuMark::InstanceIndex),
+    ("layout", GpuMark::Layout),
+];
+
+impl GpuMark {
+    /// The mark `name` of a file's scope, `None` in every file but `std/gpu.nl`.
+    pub(super) fn find(db: Db<'_>, file: SourceFile, name: &str) -> Option<Self> {
+        if *file.path(db) != layout(db).std.join(GPU_FILE) {
+            return None;
+        }
+        GPU_MARKS.iter().find(|(known, _)| *known == name).map(|(_, mark)| *mark)
+    }
+}
+
+/// What a mark says of a parameter or the result of an entry, or of a field of one, its slot or target read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ShaderMark {
+    Position,
+    Target(u32),
+    Uniform(u32),
+    Sampler(u32),
+    VertexIndex,
+    InstanceIndex,
+}
+const _: () = assert!(size_of::<ShaderMark>() == 8);
+
+impl fmt::Display for ShaderMark {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Position => write!(formatter, "@gpu.position"),
+            Self::Target(target) => write!(formatter, "@gpu.target({target})"),
+            Self::Uniform(slot) => write!(formatter, "@gpu.uniform({slot})"),
+            Self::Sampler(slot) => write!(formatter, "@gpu.sampler({slot})"),
+            Self::VertexIndex => write!(formatter, "@gpu.vertex_index"),
+            Self::InstanceIndex => write!(formatter, "@gpu.instance_index"),
+        }
+    }
+}
+
+/// An entry's stage and the marks of its parameters, in order, and of its result.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShaderSignature {
+    pub stage: ShaderStage,
+    pub parameters: Vec<Option<ShaderMark>>,
+    pub result: Option<ShaderMark>,
+}
+
+/// A mark and where it stands.
+#[derive(Clone, Copy)]
+pub(super) struct PlacedMark {
+    pub(super) mark: ShaderMark,
+    span: Span,
+}
+
+/// A parameter or a result of a function: where it stands, and the `@gpu` mark before it.
+#[derive(Clone, Copy)]
+struct MarkedValue {
+    span: Span,
+    mark: Option<PlacedMark>,
+}
+
+/// The parameters, in order, and the written result of the function read last.
+#[derive(Default)]
+pub(super) struct FunctionMarks {
+    parameters: Vec<MarkedValue>,
+    result: Option<MarkedValue>,
+    /// Whether a mark among them was reported, after which what the others lack says nothing.
+    has_errors: bool,
+}
+
+/// A parameter, a result or a field apart from its `@gpu` mark.
+pub(super) struct MarkedNode {
+    pub(super) node: NodeIndex,
+    pub(super) mark: Option<PlacedMark>,
+}
+
+/// What is_stage_value from the vertex buffers, between the stages and into the targets, R-092: a field of a stage's struct, or
+/// the one scalar or vector it is.
+struct StageField {
+    name: String,
+    field_type: Type,
+    mark: Option<ShaderMark>,
+}
+
+/// The slot a mark names, and where.
+struct PlacedSlot {
+    slot: u32,
+    span: Span,
+}
+
+// ----------------------------------------------------------------------------------------------- reading the marks
+
+impl SignatureReader<'_> {
+    pub(super) fn parameter_mark_take(&mut self, parameter: NodeIndex, marks: &mut FunctionMarks) -> NodeIndex {
+        let span = self.view.span(parameter);
+        let errors_before = self.diagnostics.len();
+        let marked = self.marks_split(parameter);
+        marks.has_errors |= self.diagnostics.len() > errors_before;
+        marks.parameters.push(MarkedValue { span, mark: marked.mark });
+        marked.node
+    }
+
+    pub(super) fn result_mark_take(&mut self, result: NodeIndex, marks: &mut FunctionMarks) -> NodeIndex {
+        let span = self.view.span(result);
+        let errors_before = self.diagnostics.len();
+        let marked = self.marks_split(result);
+        marks.has_errors |= self.diagnostics.len() > errors_before;
+        marks.result = Some(MarkedValue { span, mark: marked.mark });
+        marked.node
+    }
+
+    /// A parameter, a result or a field without its marks, of which one may be `std/gpu`'s.
+    pub(super) fn marks_split(&mut self, node: NodeIndex) -> MarkedNode {
+        if self.view.kind(node) != NodeKind::Annotated {
+            return MarkedNode { node, mark: None };
+        }
+        let annotations = self.view.slot(node, 0).map(|list| self.view.children(list)).unwrap_or_default();
+        let mut first = None;
+        for annotation in annotations {
+            if self.view.kind(annotation) != NodeKind::Mark {
+                harness::not_supported("P6");
+            }
+            let Some(written) = mark_read(&self.view, annotation) else { continue };
+            let Some(mark) = self.shader_mark_read(&written) else { continue };
+            let span = self.view.span(annotation);
+            if first.is_some() {
+                self.mark_error("one `@gpu` mark stands here at most", span, "a second mark");
+                continue;
+            }
+            first = Some(PlacedMark { mark, span });
+        }
+        MarkedNode { node: self.view.slot(node, 1).unwrap_or(node), mark: first }
+    }
+
+    fn mark_error(&mut self, message: impl Into<String>, span: Span, label: &str) {
+        self.error(Code::MarkInvalid, message.into(), span, label);
+    }
+
+    /// The mark of `std/gpu` that a mark's path names, `None` once its error is reported.
+    pub(super) fn gpu_mark_resolve(&mut self, written: &Mark) -> Option<GpuMark> {
+        let unknown = format!("no mark is named `@{}`", written.name);
+        let Some(names) = written.path.and_then(|path| path_names(&self.view, path)) else {
+            self.mark_error(unknown, self.view.token_span(written.node), "unknown mark");
+            return None;
+        };
+        let (name, name_span) = names[names.len() - 1];
+        let found = self.path_find(&names, "mark")?;
+        if let Found::Mark(mark) = found {
+            return Some(mark);
+        }
+        if let Some(error) = found.missing(self.db, "mark", name, name_span) {
+            self.diagnostics.push(error);
+        } else if found != (Found::Nothing { silent: true }) {
+            self.mark_error(unknown, name_span, "names no mark");
+        }
+        None
+    }
+
+    fn shader_mark_read(&mut self, written: &Mark) -> Option<ShaderMark> {
+        match self.gpu_mark_resolve(written)? {
+            GpuMark::Position => self.mark_without_argument(written, ShaderMark::Position),
+            GpuMark::VertexIndex => self.mark_without_argument(written, ShaderMark::VertexIndex),
+            GpuMark::InstanceIndex => self.mark_without_argument(written, ShaderMark::InstanceIndex),
+            GpuMark::Target => self.mark_slot_read(written).map(ShaderMark::Target),
+            GpuMark::Uniform => self.mark_slot_read(written).map(ShaderMark::Uniform),
+            GpuMark::Sampler => self.mark_slot_read(written).map(ShaderMark::Sampler),
+            GpuMark::Storage | GpuMark::Texture | GpuMark::Invocation | GpuMark::LocalInvocation | GpuMark::Shared => {
+                harness::not_supported("P10")
+            }
+            GpuMark::Workgroup | GpuMark::Layout => {
+                let message = format!("`@{}` stands before a declaration", written.name);
+                self.mark_error(message, self.view.token_span(written.node), "misplaced");
+                None
+            }
+        }
+    }
+
+    fn mark_without_argument(&mut self, written: &Mark, mark: ShaderMark) -> Option<ShaderMark> {
+        if written.arguments.is_empty() {
+            return Some(mark);
+        }
+        let message = format!("`@{}` takes no argument", written.name);
+        self.mark_error(message, self.view.token_span(written.node), "given one");
+        None
+    }
+
+    /// The one number a mark takes, a slot of SDL's bind calls or a target of the pass.
+    fn mark_slot_read(&mut self, written: &Mark) -> Option<u32> {
+        let [argument] = written.arguments[..] else {
+            let message = format!("`@{0}` takes one number, `@{0}(0)`", written.name);
+            self.mark_error(message, self.view.token_span(written.node), "no slot");
+            return None;
+        };
+        let number = self.value_read(argument).as_value(self.db)?;
+        let slot = u32::try_from(number).ok();
+        if slot.is_none() {
+            let message = format!("{number} is past every slot a stage has");
+            self.mark_error(message, self.view.span(argument), "no such slot");
+        }
+        slot
+    }
+}
+
+// ------------------------------------------------------------------------------------------------- an entry's rules
+
+impl SignatureReader<'_> {
+    /// The errors of `@gpu` marks on a function that is no entry.
+    pub(super) fn marks_outside_entry_report(&mut self, marks: &FunctionMarks) {
+        for value in marks.parameters.iter().chain(&marks.result) {
+            let Some(placed) = value.mark else { continue };
+            let message = format!("`{}` stands on a parameter or the result of a `@shader` entry alone", placed.mark);
+            self.mark_error(message, placed.span, "no entry");
+        }
+    }
+
+    pub(super) fn shader_signature_make(stage: ShaderStage, marks: &FunctionMarks) -> ShaderSignature {
+        let mark_of = |value: &MarkedValue| value.mark.map(|placed| placed.mark);
+        ShaderSignature {
+            stage,
+            parameters: marks.parameters.iter().map(mark_of).collect(),
+            result: marks.result.as_ref().and_then(mark_of),
+        }
+    }
+
+    /// Reports what of an entry's signature its stage does not take or give. Its `@shader` stands at `stage_span`.
+    pub(super) fn entry_rules_check(
+        &mut self,
+        stage: ShaderStage,
+        stage_span: Span,
+        function: &FunctionSignature,
+        marks: &FunctionMarks,
+    ) {
+        if stage == ShaderStage::Compute {
+            harness::not_supported("P10");
+        }
+        if marks.has_errors {
+            return;
+        }
+        let mut has_input = false;
+        for (&written, parameter) in function.parameters.iter().zip(&marks.parameters) {
+            if let Some(placed) = parameter.mark {
+                self.bound_parameter_check(stage, written, placed);
+                continue;
+            }
+            if has_input {
+                let message = format!("a {stage} entry takes one input, a struct of what it reads");
+                self.mark_error(message, parameter.span, "a second one");
+                continue;
+            }
+            has_input = true;
+            self.input_check(stage, written, parameter.span);
+        }
+        self.slots_check(marks);
+        if let Some(result) = marks.result {
+            self.result_check(stage, function.result, result);
+        } else if stage == ShaderStage::Vertex {
+            let message = "a vertex entry gives a `@gpu.position`, and this one gives nothing";
+            self.mark_error(message, stage_span, "no position");
+        }
+    }
+
+    fn bound_parameter_check(&mut self, stage: ShaderStage, written: Type, placed: PlacedMark) {
+        let mark = placed.mark;
+        let expected = match mark {
+            ShaderMark::VertexIndex | ShaderMark::InstanceIndex => {
+                if stage != ShaderStage::Vertex {
+                    let message = format!("`{mark}` stands in a vertex entry, not in a {stage} one, R-090");
+                    return self.mark_error(message, placed.span, "another stage");
+                }
+                (written != Type::scalar(Scalar::U32)).then_some("a `u32`")
+            }
+            ShaderMark::Uniform(_) => {
+                let is_reading_pointer = matches!(written.pointee(self.db), Some((_, false)));
+                (!is_reading_pointer).then_some("a pointer to what is bound, `*T`")
+            }
+            ShaderMark::Sampler(_) => {
+                let is_texture = texture_of(self.db, written).is_some();
+                (!is_texture).then_some("a `gpu.Texture2D` or `gpu.Texture3D` of `f32` or `f32x4`")
+            }
+            ShaderMark::Position | ShaderMark::Target(_) => {
+                let message = format!("`{mark}` stands on a field or on a result, not on a parameter");
+                return self.mark_error(message, placed.span, "misplaced");
+            }
+        };
+        let Some(expected) = expected.filter(|_| !written.is_error()) else { return };
+        let message = format!("`{mark}` marks {expected}, not a `{}`", type_name(self.db, written));
+        self.mark_error(message, placed.span, "of another type");
+    }
+
+    fn slots_check(&mut self, marks: &FunctionMarks) {
+        let mut uniforms = Vec::new();
+        let mut samplers = Vec::new();
+        let mut counters: Vec<ShaderMark> = Vec::new();
+        for placed in marks.parameters.iter().filter_map(|parameter| parameter.mark) {
+            let span = placed.span;
+            match placed.mark {
+                ShaderMark::Uniform(slot) => uniforms.push(PlacedSlot { slot, span }),
+                ShaderMark::Sampler(slot) => samplers.push(PlacedSlot { slot, span }),
+                counter @ (ShaderMark::VertexIndex | ShaderMark::InstanceIndex) => {
+                    if counters.contains(&counter) {
+                        self.mark_error(format!("`{counter}` stands twice in one entry"), span, "again");
+                    }
+                    counters.push(counter);
+                }
+                ShaderMark::Position | ShaderMark::Target(_) => {}
+            }
+        }
+        self.kind_slots_check("uniform", UNIFORM_SLOTS, uniforms);
+        self.kind_slots_check("sampler", SAMPLER_SLOTS, samplers);
+    }
+
+    /// The slots of one kind count from 0 without a gap or a repeat, as many as SDL binds, R-092, R-406.
+    fn kind_slots_check(&mut self, kind: &str, slot_count_max: u32, mut slots: Vec<PlacedSlot>) {
+        slots.sort_by_key(|placed| (placed.slot, placed.span.start));
+        let mut next = 0;
+        for PlacedSlot { slot, span } in slots {
+            let mark = format!("`@gpu.{kind}({slot})`");
+            if slot >= slot_count_max {
+                let message = format!("{mark} is past the {slot_count_max} slots SDL binds in a stage, R-406");
+                self.mark_error(message, span, "one too many");
+            } else if slot < next {
+                self.mark_error(format!("{mark} is taken twice in this entry"), span, "again");
+            } else if slot > next {
+                let message = format!("{mark} leaves a gap: no parameter is bound to slot {next}, R-092");
+                self.mark_error(message, span, "after a gap");
+            }
+            next = next.max(slot.saturating_add(1));
+        }
+    }
+
+    /// The one input of a stage: what a vertex buffer holds, or what the vertex stage gave.
+    fn input_check(&mut self, stage: ShaderStage, written: Type, span: Span) {
+        let Some(fields) = self.stage_fields_read(written, span) else { return };
+        for field in fields {
+            let Some(mark) = field.mark else { continue };
+            if stage == ShaderStage::Fragment && mark == ShaderMark::Position {
+                self.position_check(&field, span);
+                continue;
+            }
+            let message = format!("`{}` is `{mark}`, which the input of a {stage} entry has not", field.name);
+            self.mark_error(message, span, "this input");
+        }
+    }
+
+    /// What a stage gives: a vertex entry its position, a fragment entry the colour of each target it writes.
+    fn result_check(&mut self, stage: ShaderStage, written: Type, result: MarkedValue) {
+        let Some(mut fields) = self.stage_fields_read(written, result.span) else { return };
+        if let Some(placed) = result.mark {
+            let [whole] = &mut fields[..] else {
+                let message = format!("`{}` marks a scalar or a vector, not a struct", placed.mark);
+                return self.mark_error(message, placed.span, "of another type");
+            };
+            whole.mark = Some(placed.mark);
+        }
+        match stage {
+            ShaderStage::Vertex => self.vertex_result_check(&fields, result.span),
+            ShaderStage::Fragment => self.fragment_result_check(&fields, result.span),
+            ShaderStage::Compute => {}
+        }
+    }
+
+    fn vertex_result_check(&mut self, fields: &[StageField], span: Span) {
+        let mut position_count = 0;
+        let mut has_other_mark = false;
+        for field in fields {
+            match field.mark {
+                None => {}
+                Some(ShaderMark::Position) => {
+                    position_count += 1;
+                    self.position_check(field, span);
+                }
+                Some(mark) => {
+                    has_other_mark = true;
+                    let message = format!("`{}` is `{mark}`, which the result of a vertex entry has not", field.name);
+                    self.mark_error(message, span, "this result");
+                }
+            }
+        }
+        if position_count != 1 && !has_other_mark {
+            let message = format!("a vertex entry gives one `@gpu.position`, and this one gives {position_count}");
+            self.mark_error(message, span, "this result");
+        }
+    }
+
+    fn fragment_result_check(&mut self, fields: &[StageField], span: Span) {
+        let mut targets: Vec<u32> = Vec::new();
+        for field in fields {
+            let name = &field.name;
+            let message = match field.mark {
+                Some(ShaderMark::Target(target)) => {
+                    let is_repeated = targets.contains(&target);
+                    targets.push(target);
+                    if !is_repeated {
+                        continue;
+                    }
+                    format!("two results are `@gpu.target({target})`")
+                }
+                Some(mark) => format!("`{name}` is `{mark}`, which the result of a fragment entry has not"),
+                None => format!("`{name}` has no `@gpu.target(n)`, which says where a fragment entry's result goes"),
+            };
+            self.mark_error(message, span, "this result");
+        }
+    }
+
+    fn position_check(&mut self, field: &StageField, span: Span) {
+        if field.field_type.is_error() || is_f32x4(self.db, field.field_type) {
+            return;
+        }
+        self.mark_error(format!("`@gpu.position` marks an `f32x4`, and `{}` is none", field.name), span, "this type");
+    }
+
+    /// The fields of a stage's input or result, `None` once a type of which something cannot travel is reported.
+    fn stage_fields_read(&mut self, written: Type, span: Span) -> Option<Vec<StageField>> {
+        if written.is_error() || self.is_reported(written) {
+            return None;
+        }
+        if self.is_stage_value(written) {
+            return Some(vec![StageField { name: "the value".to_owned(), field_type: written, mark: None }]);
+        }
+        let mut refused = type_name(self.db, written);
+        let members = members_of(self.db, written);
+        if let Members::Fields(fields) = &members {
+            match fields.iter().find(|field| !field.field_type.is_error() && !self.is_stage_value(field.field_type)) {
+                Some(field) => {
+                    let field_name = name_text(self.db, field.name);
+                    refused =
+                        format!("{refused}`, whose `{field_name}` is a `{}", type_name(self.db, field.field_type));
+                }
+                None if fields.is_empty() => {}
+                None => {
+                    let stage_field = |field: &FieldSignature| StageField {
+                        name: name_text(self.db, field.name).to_owned(),
+                        field_type: field.field_type,
+                        mark: field.mark,
+                    };
+                    return Some(fields.iter().map(stage_field).collect());
+                }
+            }
+        }
+        let message = format!(
+            "a stage takes and gives scalars and vectors of `f32`, `u32` and `s32`, or a struct of them, not `{refused}`"
+        );
+        self.mark_error(message, span, "this type");
+        None
+    }
+
+    /// Whether the declaration of a struct has errors of its own, a misspelt mark of a field among them.
+    fn is_reported(&self, written: Type) -> bool {
+        let Some((declaration, _)) = written.as_declared(self.db) else { return false };
+        !queries::declaration_signature(self.db, declaration).diagnostics.is_empty()
+    }
+
+    /// Whether a type is a scalar or vector of 32-bit lanes, which is_stage_value between the stages.
+    fn is_stage_value(&self, written: Type) -> bool {
+        let is_32_bit = |scalar: Scalar| matches!(scalar, Scalar::F32 | Scalar::U32 | Scalar::S32);
+        if let Some(lanes) = written.as_lanes(self.db) {
+            return !lanes.is_matrix() && lanes.count <= 4 && is_32_bit(lanes.lane);
+        }
+        written.as_scalar().is_some_and(is_32_bit)
+    }
+}
+
+fn is_f32x4(db: Db<'_>, written: Type) -> bool {
+    written.as_lanes(db) == Some(Lanes::vector(Scalar::F32, 4))
+}
+
+/// A `gpu.Texture2D(T)` or `gpu.Texture3D(T)` that a sampler reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SampledTexture {
+    pub texel: Type,
+    pub is_volume: bool,
+}
+
+pub fn texture_of(db: Db<'_>, written: Type) -> Option<SampledTexture> {
+    let (declaration, arguments) = written.as_declared(db)?;
+    if *declaration.file(db).path(db) != layout(db).std.join(GPU_FILE) {
+        return None;
+    }
+    let is_volume = match declaration_name(db, declaration) {
+        "Texture2D" => false,
+        "Texture3D" => true,
+        _ => return None,
+    };
+    let texel = arguments.types(db).next()?;
+    let is_sampled = texel == Type::scalar(Scalar::F32) || is_f32x4(db, texel);
+    is_sampled.then_some(SampledTexture { texel, is_volume })
+}
+
+// ------------------------------------------------------------------------------------------ the code an entry reaches
+
+/// A call by its caller's index in `EntryCallGraph::functions` and its byte in that function's copy.
+#[derive(Clone, Copy)]
+struct CallSite {
+    caller: usize,
+    offset: u32,
+}
+
+/// A function the entry reaches, and the call that reached it first, `None` for the entry.
+struct ReachedFunction {
+    instance: Instance,
+    called_at: Option<CallSite>,
+}
+
+/// What no shader may hold, R-091, and the construct that is it.
+struct Violation {
+    rule: String,
+    construct: String,
+}
+
+impl Violation {
+    fn new(rule: &str, construct: &str) -> Self {
+        Self { rule: rule.to_owned(), construct: construct.to_owned() }
+    }
+}
+
+/// The functions an entry reaches, each once, the entry first.
+struct EntryCallGraph<'graph> {
+    db: Db<'graph>,
+    entry: Declaration,
+    functions: Vec<ReachedFunction>,
+}
+
+/// `shader_diagnostics`' body: what the code an entry reaches does that no shader may, R-091, each an error at the
+/// entry's name with the calls that lead there.
+pub(crate) fn shader_diagnostics_build(db: Db<'_>, entry: Declaration) -> Vec<Diagnostic> {
+    let graph = EntryCallGraph::collect(db, entry);
+    let mut diagnostics = Vec::new();
+    for (index, function) in graph.functions.iter().enumerate() {
+        let body = queries::body_check(db, function.instance);
+        // A function's own mistakes are reported where they stand.
+        if !body.is_clean() {
+            continue;
+        }
+        let mut violations = graph.forbidden_calls_find(index, &body);
+        violations.extend(forbidden_expression_find(db, &body));
+        for violation in violations {
+            diagnostics.push(graph.violation_diagnostic(index, &violation));
+        }
+    }
+    diagnostics
+}
+
+impl<'graph> EntryCallGraph<'graph> {
+    /// Follows every call a shader may make, breadth first.
+    fn collect(db: Db<'graph>, entry: Declaration) -> Self {
+        let first = ReachedFunction { instance: Instance::of(db, entry), called_at: None };
+        let mut graph = Self { db, entry, functions: vec![first] };
+        let mut caller = 0;
+        while caller < graph.functions.len() {
+            let body = queries::body_check(db, graph.functions[caller].instance);
+            let expressions: &[Expression] = if body.is_clean() { &body.expressions } else { &[] };
+            for (row, expression) in expressions.iter().enumerate() {
+                let Expression::Call { callee, .. } = *expression else { continue };
+                let instance = body.callees[callee as usize];
+                let is_known = graph.functions.iter().any(|known| known.instance == instance);
+                if is_known || graph.call_violation(caller, instance).is_some() {
+                    continue;
+                }
+                let called_at = Some(CallSite { caller, offset: body.sites[row] });
+                graph.functions.push(ReachedFunction { instance, called_at });
+            }
+            caller += 1;
+        }
+        graph
+    }
+
+    /// The calls of a function that no shader may make, one for each function called.
+    fn forbidden_calls_find(&self, caller: usize, body: &CheckedBody) -> Vec<Violation> {
+        let mut seen: Vec<Instance> = Vec::new();
+        let mut violations = Vec::new();
+        for expression in &body.expressions {
+            let Expression::Call { callee, .. } = *expression else { continue };
+            let instance = body.callees[callee as usize];
+            if seen.contains(&instance) {
+                continue;
+            }
+            seen.push(instance);
+            violations.extend(self.call_violation(caller, instance));
+        }
+        violations
+    }
+
+    fn call_violation(&self, caller: usize, callee: Instance) -> Option<Violation> {
+        let name = declaration_name(self.db, callee.declaration(self.db));
+        if self.callers_include(caller, callee) {
+            return Some(Violation::new("recursion", name));
+        }
+        let function = instance_function(self.db, callee)?;
+        let is_c_import = matches!(function.implementation, Implementation::CImport { .. });
+        is_c_import.then(|| Violation::new("a `@c_import`", name))
+    }
+
+    /// Whether `instance` is the function at `index` or one of the calls that lead to it.
+    fn callers_include(&self, index: usize, instance: Instance) -> bool {
+        let mut function = &self.functions[index];
+        while function.instance != instance {
+            let Some(call) = function.called_at else { return false };
+            function = &self.functions[call.caller];
+        }
+        true
+    }
+
+    /// The error of a rule broken in the function at `index`: at the entry's name, the calls secondary, the call path
+    /// a note, R-091.
+    fn violation_diagnostic(&self, index: usize, violation: &Violation) -> Diagnostic {
+        let mut function = &self.functions[index];
+        let mut path = vec![violation.construct.as_str(), self.function_name(function)];
+        let mut calls: Vec<Span> = Vec::new();
+        while let Some(call) = function.called_at {
+            function = &self.functions[call.caller];
+            path.push(self.function_name(function));
+            let copy = queries::declaration_file_id(function.instance.declaration(self.db));
+            calls.push(Span::new(copy, call.offset, call.offset + 1));
+        }
+        path.reverse();
+        let entry_name = declaration_name(self.db, self.entry);
+        let message = format!("the shader `{entry_name}` reaches {}, which no shader may use, R-091", violation.rule);
+        let mut diagnostic = Diagnostic::error(Code::ShaderInvalid, message);
+        if let Some(span) = declaration_name_span(self.db, self.entry) {
+            diagnostic = diagnostic.with_primary(span, "this entry");
+        }
+        for call in calls.into_iter().rev() {
+            diagnostic = diagnostic.with_secondary(call, "called here");
+        }
+        diagnostic.with_note(path.join(" -> "))
+    }
+
+    fn function_name(&self, function: &ReachedFunction) -> &'graph str {
+        declaration_name(self.db, function.instance.declaration(self.db))
+    }
+}
+
+/// The first expression of a function that no shader may hold.
+fn forbidden_expression_find(db: Db<'_>, body: &CheckedBody) -> Option<Violation> {
+    // The checker counts lanes and iterations by a `u64` that is no value of the program's; the lowering narrows it.
+    let limits = body.targets.iter().filter_map(limit_of);
+    let counts: BTreeSet<usize> = body.places.iter().filter_map(lane_index_of).chain(limits).collect();
+    body.expressions.iter().enumerate().find_map(|(row, expression)| match *expression {
+        Expression::CallValue { .. } | Expression::Function(_) => {
+            Some(Violation::new("a registry callback", "a function value"))
+        }
+        Expression::Address(place) if !is_bound(db, body, place) => {
+            Some(Violation::new("a pointer to what no slot binds", "`&`"))
+        }
+        Expression::Dangling => Some(Violation::new("a pointer to what no slot binds", "a dangling pointer")),
+        _ if counts.contains(&row) && fits_32_bits(body, expression) => None,
+        _ => wide_scalar_of(db, body.types[row]).map(|scalar| {
+            let scalar = format!("`{scalar}`");
+            Violation::new(&scalar, &scalar)
+        }),
+    })
+}
+
+fn lane_index_of(place: &Place) -> Option<usize> {
+    let Place::Lane { index, .. } = place else { return None };
+    Some(*index as usize)
+}
+
+fn limit_of(target: &Target) -> Option<usize> {
+    let Target::Loop { limit } = target else { return None };
+    limit.map(|limit| limit as usize)
+}
+
+/// Whether a count the checker made a `u64` is one a `u32` holds: a number, or an index below a count of lanes.
+fn fits_32_bits(body: &CheckedBody, expression: &Expression) -> bool {
+    match *expression {
+        Expression::Integer(bits) => u32::try_from(body.integers[bits as usize]).is_ok(),
+        Expression::LaneIndex { .. } => true,
+        _ => false,
+    }
+}
+
+/// The scalar past 32 bits that a type is, or has lanes of.
+fn wide_scalar_of(db: Db<'_>, written: Type) -> Option<Scalar> {
+    let scalar = written.as_scalar().or_else(|| written.as_lanes(db).map(|lanes| lanes.lane))?;
+    (scalar.bits() > 32).then_some(scalar)
+}
+
+/// Whether a place lies in what a pointer reaches, which in a shader only a bound resource gives.
+fn is_bound(db: Db<'_>, body: &CheckedBody, mut place: u32) -> bool {
+    loop {
+        match body.places[place as usize] {
+            Place::Field { place: outer, .. }
+            | Place::Lane { place: outer, .. }
+            | Place::Swizzle { place: outer, .. } => place = outer,
+            Place::Pointee(_) => return true,
+            Place::Local(_) | Place::Value(_) | Place::Constant(_) => {
+                return body.place_types[place as usize].is_pointer(db);
+            }
+        }
+    }
+}

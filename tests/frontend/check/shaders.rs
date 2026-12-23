@@ -1,0 +1,185 @@
+//! `@shader` and the `@gpu` marks: what an entry takes and gives, and what the code it reaches may hold, R-090 to R-092.
+
+use std::path::Path;
+
+use harness::sim::{Platform, Seed};
+
+use super::super::check::{STD_PATH, check_run, platform_with_std};
+
+const HEAD: &str = "scope main;
+
+const gpu := scope \"std/gpu\";
+
+const Corner := struct { position: f32x2; };
+const Varying := struct { @gpu.position position: f32x4; uv: f32x2; };
+const Camera := struct { offset: f32x4; };
+
+";
+const AT_ORIGIN: &str = ".{ 0, 0, 0, 1 }";
+
+/// A platform whose `std/gpu.nl` is a scope alone: its marks are the compiler's, R-092.
+fn platform_with_gpu() -> Platform {
+    let platform = platform_with_std(Seed(0));
+    let path = Path::new(STD_PATH).join("gpu.nl");
+    platform.files.write(&path, b"scope gpu;\n").expect("the simulated file system writes");
+    platform
+}
+
+/// The code, message and marked texts of each diagnostic of a program, as one line each.
+fn errors_of(platform: &Platform, program: &str) -> Vec<String> {
+    let source = format!("{HEAD}{program}");
+    let (_, _, diagnostics) = check_run(platform, source.as_bytes());
+    let line_of = |diagnostic: &serde_json::Value| {
+        let spans = diagnostic["spans"].as_array().expect("spans");
+        let texts: Vec<&str> = spans.iter().filter_map(|span| span["text"].as_str()).collect();
+        format!("{} {} at {}", diagnostic["code"], diagnostic["message"], texts.join(" | "))
+    };
+    diagnostics.iter().map(line_of).collect()
+}
+
+#[test]
+fn entries_that_keep_the_rules_check_clean() {
+    let programs = [
+        "@shader(.vertex)
+const entry := fn(corner: Corner, @gpu.uniform(0) camera: *Camera) -> Varying {
+    return .{ position = camera.offset, uv = corner.position };
+};",
+        "@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32, @gpu.instance_index instance: u32) -> @gpu.position f32x4 {
+    return if vertex > instance { .{ 0, 0, 0, 1 } } else { .{ 1, 0, 0, 1 } };
+};",
+        "@shader(.fragment)
+const entry := fn(varying: Varying) -> @gpu.target(0) f32x4 {
+    return .{ varying.uv.x, varying.uv.y, 0, 1 };
+};",
+        "const Colors := struct { @gpu.target(0) first: f32x4; @gpu.target(1) second: f32; };
+
+@shader(.fragment)
+const entry := fn() -> Colors {
+    return .{ first = .{ 0, 0, 0, 1 }, second = 1 };
+};",
+        "const .{ position } := scope \"std/gpu\";
+
+@shader(.vertex)
+const entry := fn() -> @position f32x4 {
+    return .{ 0, 0, 0, 1 };
+};",
+    ];
+    let platform = platform_with_gpu();
+    for program in programs {
+        assert_eq!(errors_of(&platform, program), [""; 0], "{program}");
+    }
+}
+
+/// A function's marks and signature, and what its one error says.
+struct Refused {
+    marks: &'static str,
+    signature: &'static str,
+    error: &'static str,
+}
+
+const REFUSED: &[Refused] = &[
+    Refused { marks: "@shader ", signature: "()", error: "`@shader` takes its stage" },
+    Refused { marks: "@shader(.pixel) ", signature: "()", error: "`@shader` takes its stage" },
+    Refused { marks: "@gpu.position ", signature: "()", error: "`@gpu.position` stands on a parameter" },
+    Refused { marks: "", signature: "() -> @gpu.position f32x4", error: "of a `@shader` entry alone" },
+    Refused { marks: "", signature: "(@gpu.uniform(0) camera: *Camera)", error: "of a `@shader` entry alone" },
+    Refused { marks: "@shader(.vertex) ", signature: "()", error: "gives nothing" },
+    Refused { marks: "@shader(.vertex) ", signature: "() -> f32x4", error: "this one gives 0" },
+    Refused {
+        marks: "@shader(.vertex) ",
+        signature: "() -> @gpu.target(0) f32x4",
+        error: "result of a vertex entry has not",
+    },
+    Refused { marks: "@shader(.vertex) ", signature: "() -> @gpu.positon f32x4", error: "positon" },
+    Refused { marks: "@shader(.fragment) ", signature: "() -> f32x4", error: "has no `@gpu.target(n)`" },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(@gpu.vertex_index vertex: u32) -> @gpu.target(0) f32x4",
+        error: "stands in a vertex entry",
+    },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(@gpu.uniform(1) camera: *Camera) -> @gpu.target(0) f32x4",
+        error: "leaves a gap",
+    },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(@gpu.uniform(0) one: *Camera, @gpu.uniform(0) two: *Camera) -> @gpu.target(0) f32x4",
+        error: "is taken twice",
+    },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(@gpu.uniform(4) camera: *Camera) -> @gpu.target(0) f32x4",
+        error: "is past the 4 slots",
+    },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(@gpu.uniform(0) camera: Camera) -> @gpu.target(0) f32x4",
+        error: "marks a pointer to what is bound",
+    },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(@gpu.sampler(0) image: *Camera) -> @gpu.target(0) f32x4",
+        error: "marks a `gpu.Texture2D`",
+    },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(one: Corner, two: Corner) -> @gpu.target(0) f32x4",
+        error: "takes one input",
+    },
+    Refused {
+        marks: "@shader(.fragment) ",
+        signature: "(wide: f64) -> @gpu.target(0) f32x4",
+        error: "a stage takes and gives scalars and vectors",
+    },
+];
+
+#[test]
+fn each_rule_of_the_marks_is_one_error() {
+    let platform = platform_with_gpu();
+    for Refused { marks, signature, error } in REFUSED {
+        let value = if signature.contains("->") { format!(" return {AT_ORIGIN};") } else { String::new() };
+        let program = format!("{marks}\nconst entry := fn{signature} {{{value} }};");
+        let errors = errors_of(&platform, &program);
+        assert_eq!(errors.len(), 1, "{program}\n{errors:#?}");
+        assert!(errors[0].contains(error), "{program}\n{errors:#?}");
+    }
+}
+
+/// What no shader may hold, in a function two calls below the entry, and the end of the error's note.
+const VIOLATIONS: &[(&str, &str, &str)] = &[
+    ("recursion", "const inner := fn(value: u32) -> u32 { return inner(value); };", "`entry` reaches recursion"),
+    (
+        "c_import",
+        "@c_import(.{ symbol = \"abs\" }) const outside: fn(value: s32) -> s32;
+const inner := fn(value: u32) -> u32 { let result := outside(1); return value; };",
+        "a `@c_import`",
+    ),
+    ("u64", "const inner := fn(value: u32) -> u32 { let wide: u64 = 1; return value; };", "`u64`"),
+    ("f64", "const inner := fn(value: u32) -> u32 { let wide: f64 = 1; return value; };", "`f64`"),
+    (
+        "pointer",
+        "const inner := fn(value: u32) -> u32 { let copy := value; let pointer := &copy; return pointer; };",
+        "a pointer to what no slot binds",
+    ),
+];
+
+#[test]
+fn what_no_shader_may_hold_is_one_error_at_the_entry() {
+    let platform = platform_with_gpu();
+    for (name, inner, error) in VIOLATIONS {
+        let program = format!(
+            "{inner}
+const helper := fn(value: u32) -> u32 {{ return inner(value); }};
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{
+    return if helper(vertex) > 0 {{ .{{ 0, 0, 0, 1 }} }} else {{ .{{ 1, 0, 0, 1 }} }};
+}};"
+        );
+        let errors = errors_of(&platform, &program);
+        assert_eq!(errors.len(), 1, "{name}: {errors:#?}");
+        assert!(errors[0].contains(error) && errors[0].contains("N0049"), "{name}: {errors:#?}");
+        assert!(errors[0].contains("entry | "), "{name}: the entry's name first, then the calls: {errors:#?}");
+    }
+}

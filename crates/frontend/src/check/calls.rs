@@ -195,7 +195,7 @@ impl BodyChecker<'_> {
                 self.error(Code::KindWrong, message, span, "called here");
                 Callees::NoFunction
             }
-            Found::Scope(_) => {
+            Found::Scope(_) | Found::Mark(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no function"), span, "called here");
                 Callees::NoFunction
             }
@@ -941,7 +941,7 @@ impl BodyChecker<'_> {
                     Found::Declarations(named) => {
                         declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type)
                     }
-                    Found::Scope(_) | Found::Private(_) | Found::Nothing { .. } => false,
+                    Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Nothing { .. } => false,
                 }
             }
             NodeKind::Call | NodeKind::Index => {

@@ -289,6 +289,7 @@ pub(crate) fn members_of(db: Db<'_>, written: Type) -> Members {
             name: name_intern(db, &index.to_string()),
             field_type,
             has_default: false,
+            mark: None,
         };
         return Members::Fields(parts.types(db).enumerate().map(part).collect());
     }

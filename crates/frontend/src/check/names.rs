@@ -9,6 +9,7 @@ use super::generics;
 use super::operators::is_alike;
 use super::patterns::variant_find;
 use super::scopes::{self, signature_told};
+use super::shaders::GpuMark;
 use super::{
     BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Owner, Place, SignatureKind,
     Statement, Type, View, name_lost, prelude,
@@ -183,6 +184,8 @@ pub(crate) enum Found {
     Lanes(Lanes),
     /// A declaration of an imported file that is not `pub`, R-022.
     Private(Declaration),
+    /// A mark of `std/gpu`, R-092.
+    Mark(GpuMark),
     /// Nothing; `silent` when a diagnostic elsewhere says why, a syntax error or a failed read that could have lost it
     /// among them.
     Nothing {
@@ -295,7 +298,10 @@ fn member_declared(db: Db<'_>, target: Option<ScopeTarget>, name: &str) -> Found
             Some(public) => Found::Declarations(public),
             None => match Named::find(db, file, name, false) {
                 Some(private) => Found::Private(private.first()),
-                None => Found::Nothing { silent: name_lost(db, file, name) },
+                None => match GpuMark::find(db, file, name) {
+                    Some(mark) => Found::Mark(mark),
+                    None => Found::Nothing { silent: name_lost(db, file, name) },
+                },
             },
         },
         Some(ScopeTarget::Directory(directory)) => {
@@ -1281,6 +1287,10 @@ impl<'checker> BodyChecker<'checker> {
             }
             Found::Nothing { .. } if generics::is_parameter_around(self.db, self.holder.declaration(self.db), name) => {
                 return self.value_waits("P3");
+            }
+            Found::Mark(_) => {
+                self.error(Code::KindWrong, format!("`{name}` is a mark, used as a value"), span, "a value goes here");
+                return self.error_expression();
             }
             missing @ (Found::Private(_) | Found::Nothing { .. }) => {
                 self.body.diagnostics.extend(missing.missing(self.db, "value", name, span));

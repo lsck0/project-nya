@@ -16,10 +16,11 @@ use super::names::{
     Bound, Found, Scope, Walk, local_named, local_type_error, path_names, path_seen, path_walk, target_walk,
 };
 use super::scopes::import_scope;
+use super::shaders::{FunctionMarks, GpuMark, ShaderMark, ShaderSignature, ShaderStage};
 use super::union_conversions::implicit_variants;
 use super::{
-    C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span, declaration_table,
-    file_is_std, mark_read, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
+    C_LIBRARY, Db, Mark, Type, TypeKey, View, binding_spans, declaration_kind, declaration_name_span,
+    declaration_table, file_is_std, mark_read, marks, path_scope, prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationSyntax, Instance, ScopeTarget, SyntaxFault,
@@ -56,14 +57,15 @@ pub struct FunctionSignature {
     pub implementation: Implementation,
 }
 
-/// A struct field's name and type, and whether it declares a default, R-049.
+/// A struct field's name and type, whether it declares a default, R-049, and its `@gpu` mark, R-092.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FieldSignature {
     pub name: NameId,
     pub field_type: Type,
     pub has_default: bool,
+    pub mark: Option<ShaderMark>,
 }
-const _: () = assert!(size_of::<FieldSignature>() == 12);
+const _: () = assert!(size_of::<FieldSignature>() == 20);
 
 /// A union variant's name, the type it carries, `None` for one that carries nothing, and whether it is `@implicit`,
 /// so a value of that type builds it, R-120.
@@ -171,6 +173,8 @@ pub struct Signature {
     pub parameters: Vec<CompileTimeParameter>,
     pub requirements: Vec<Requirement>,
     pub item: Option<&'static str>,
+    /// What `@shader` makes of a function, R-090.
+    pub shader: Option<ShaderSignature>,
     pub diagnostics: Vec<Diagnostic>,
     /// Whether reading it asked for itself, R-198: its kind is the error's, and its `body_check` says so.
     pub is_cyclic: bool,
@@ -183,6 +187,7 @@ impl Signature {
             parameters: Vec::new(),
             requirements: Vec::new(),
             item: None,
+            shader: None,
             diagnostics: Vec::new(),
             is_cyclic: false,
         }
@@ -309,9 +314,9 @@ impl Signature {
 
 /// Reads types and marks out of a signature copy, collecting its diagnostics.
 pub(super) struct SignatureReader<'reader> {
-    db: Db<'reader>,
+    pub(super) db: Db<'reader>,
     scope: Scope,
-    view: View<'reader>,
+    pub(super) view: View<'reader>,
     /// The locals a type written in a body sees, whose names may be the prelude's, R-210; none for a signature.
     locals: &'reader [Bound<'reader>],
     seen: Seen<'reader>,
@@ -326,6 +331,8 @@ pub(super) struct SignatureReader<'reader> {
     declares: bool,
     /// The copy's operator chains as trees; none where only a type without them is read.
     pub(super) folded: Option<&'reader FoldedChains>,
+    /// The `@gpu` marks of the function read last.
+    marks: FunctionMarks,
 }
 
 impl<'reader> SignatureReader<'reader> {
@@ -348,6 +355,7 @@ impl<'reader> SignatureReader<'reader> {
             requirements: Vec::new(),
             declares: false,
             folded: None,
+            marks: FunctionMarks::default(),
         }
     }
 }
@@ -469,7 +477,7 @@ impl SignatureReader<'_> {
         })
     }
 
-    fn error(&mut self, code: Code, message: String, span: Span, label: &str) {
+    pub(super) fn error(&mut self, code: Code, message: String, span: Span, label: &str) {
         self.diagnostics.push(Diagnostic::error(code, message).with_primary(span, label));
     }
 
@@ -628,7 +636,7 @@ impl SignatureReader<'_> {
                 self.seen.typed(|| whole, written);
                 written
             }
-            Found::Scope(_) => {
+            Found::Scope(_) | Found::Mark(_) => {
                 self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
                 Type::ERROR
             }
@@ -747,7 +755,7 @@ impl SignatureReader<'_> {
     }
 
     /// A value argument, a `u64`: a number, a parameter or a constant; any other value waits for the interpreter.
-    fn value_read(&mut self, node: NodeIndex) -> Type {
+    pub(super) fn value_read(&mut self, node: NodeIndex) -> Type {
         let span = self.view.span(node);
         let value = match self.view.kind(node) {
             NodeKind::CompileTime => return self.parameter_declare(node, true),
@@ -948,7 +956,7 @@ impl SignatureReader<'_> {
 
     /// What a path's last name finds; `None` once a name before it that is no scope, or that finds nothing, is reported,
     /// or its error stands elsewhere.
-    fn path_find(&mut self, names: &[(&str, Span)], what: &str) -> Option<Found> {
+    pub(super) fn path_find(&mut self, names: &[(&str, Span)], what: &str) -> Option<Found> {
         let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
         let walk = path_walk(self.db, self.scope, &texts);
         path_seen(self.db, self.seen, names.iter().map(|(_, span)| *span), &walk);
@@ -1209,8 +1217,10 @@ impl SignatureReader<'_> {
         }
         let mut names = Vec::new();
         let mut parameters = Vec::new();
+        let mut marks = FunctionMarks::default();
         if let Some(list) = self.view.slot(function, 1) {
             for parameter in self.view.children(list) {
+                let parameter = self.parameter_mark_take(parameter, &mut marks);
                 if self.view.kind(parameter) != NodeKind::Parameter {
                     harness::not_supported("P1a");
                 }
@@ -1241,7 +1251,10 @@ impl SignatureReader<'_> {
         // A `$T` of the result alone is bound by what the call's place wants, R-051.
         self.declares = !is_type;
         let result = match self.view.slot(function, 2) {
-            Some(node) => self.type_read(node),
+            Some(node) => {
+                let result = self.result_mark_take(node, &mut marks);
+                self.type_read(result)
+            }
             None => self.void_type(function),
         };
         self.declares = false;
@@ -1254,6 +1267,11 @@ impl SignatureReader<'_> {
         }
         if matches!(implementation, Implementation::CImport { .. }) {
             self.c_import_types_check(&parameters, result);
+        }
+        if is_type {
+            self.marks_outside_entry_report(&marks);
+        } else {
+            self.marks = marks;
         }
         FunctionSignature { names, parameters, result, implementation }
     }
@@ -1293,6 +1311,13 @@ impl SignatureReader<'_> {
     }
 }
 
+/// A `@shader` mark, R-090.
+#[derive(Clone, Copy)]
+struct StageMark {
+    stage: ShaderStage,
+    span: Span,
+}
+
 /// The marks a declaration may carry at week 4 and what they gave.
 #[derive(Default)]
 struct MarksRead {
@@ -1302,6 +1327,7 @@ struct MarksRead {
     c_import: Option<(String, String)>,
     /// The group of `@precedence(.group)`, R-269.
     precedence: Option<String>,
+    shader: Option<StageMark>,
     /// The last `@intrinsic` or `@c_import` mark, read or refused, so a refused one is not also a missing body.
     implementation_mark: Option<NodeIndex>,
 }
@@ -1465,6 +1491,8 @@ impl SignatureReader<'_> {
                     }
                     read.c_import = Some((symbol, library));
                 }
+                "shader" => read.shader = self.stage_read(&mark),
+                other if other.contains('.') => self.gpu_declaration_mark_read(&mark),
                 other => {
                     let message = format!("no mark is named `@{other}`");
                     self.error(Code::MarkInvalid, message, span, "unknown mark");
@@ -1472,6 +1500,30 @@ impl SignatureReader<'_> {
             }
         }
         read
+    }
+
+    fn stage_read(&mut self, mark: &Mark) -> Option<StageMark> {
+        let span = self.view.token_span(mark.node);
+        if let [argument] = mark.arguments[..]
+            && let Some(stage) = self.view.enum_name(argument).and_then(ShaderStage::from_name)
+        {
+            return Some(StageMark { stage, span });
+        }
+        let message = "`@shader` takes its stage, `@shader(.vertex)`, `@shader(.fragment)` or `@shader(.compute)`";
+        self.error(Code::MarkInvalid, message.to_owned(), span, "no stage named");
+        None
+    }
+
+    /// A mark of `std/gpu` before a declaration.
+    fn gpu_declaration_mark_read(&mut self, mark: &Mark) {
+        match self.gpu_mark_resolve(mark) {
+            None => {}
+            Some(GpuMark::Workgroup | GpuMark::Layout) => harness::not_supported("P10"),
+            Some(_) => {
+                let message = format!("`@{}` stands on a parameter, a result or a field", mark.name);
+                self.error(Code::MarkInvalid, message, self.view.token_span(mark.node), "misplaced");
+            }
+        }
     }
 
     fn declared_name(&self) -> String {
@@ -1659,13 +1711,17 @@ pub(super) fn signature_copy_read<'read>(
             let mut fields: Vec<FieldSignature> = Vec::new();
             let mut named = BTreeSet::new();
             for field in reader.view.slot(members, 2).map(|list| reader.view.children(list)).unwrap_or_default() {
+                let marked = reader.marks_split(field);
+                let field = marked.node;
+                let mark = marked.mark.map(|placed| placed.mark);
                 let name = reader.member_name_read(field, &mut named);
                 let Some(node) = reader.view.slot(field, 1) else { harness::not_supported("P1a") };
                 let field_type = reader.type_read(node);
                 if let Some(name) = reader.view.slot(field, 0) {
                     seen.field(reader.view.token_span(name), fields.len() as u32, field_type);
                 }
-                fields.push(FieldSignature { name, field_type, has_default: reader.view.slot(field, 2).is_some() });
+                let has_default = reader.view.slot(field, 2).is_some();
+                fields.push(FieldSignature { name, field_type, has_default, mark });
             }
             SignatureKind::Struct(fields)
         }
@@ -1777,17 +1833,47 @@ pub(super) fn signature_copy_read<'read>(
         None => kind,
     };
     let item = marks.item.and_then(|(row, mark)| reader.item_check(row, mark, declaration, &kind));
+    let shader = reader.shader_mark_apply(marks.shader, &kind);
     Signature {
         kind,
         parameters: reader.parameters,
         requirements: reader.requirements,
         item,
+        shader,
         diagnostics: reader.diagnostics,
         is_cyclic: false,
     }
 }
 
 impl SignatureReader<'_> {
+    /// What `@shader` makes of the declaration, and the errors of `@gpu` marks where it makes nothing.
+    fn shader_mark_apply(&mut self, shader: Option<StageMark>, kind: &SignatureKind) -> Option<ShaderSignature> {
+        let marks = std::mem::take(&mut self.marks);
+        let Some(StageMark { stage, span }) = shader else {
+            self.marks_outside_entry_report(&marks);
+            return None;
+        };
+        let SignatureKind::Function(function) = kind else {
+            if *kind != SignatureKind::Error {
+                let message = "`@shader` marks a function of a file scope, R-090".to_owned();
+                self.error(Code::MarkInvalid, message, span, "on none");
+            }
+            return None;
+        };
+        if function.implementation != Implementation::Body {
+            let message = "`@shader` marks a function with a body, R-090".to_owned();
+            self.error(Code::MarkInvalid, message, span, "on one without");
+            return None;
+        }
+        if !self.parameters.is_empty() {
+            let message = "an entry takes no compile time parameter".to_owned();
+            self.error(Code::MarkInvalid, message, span, "on a generic function");
+            return None;
+        }
+        self.entry_rules_check(stage, span, function, &marks);
+        Some(Self::shader_signature_make(stage, &marks))
+    }
+
     /// A struct's or union's compile time parameters, in scope for its members; a head before its members is P5's.
     fn head_read(&mut self, declaration: Declaration, members: NodeIndex) {
         if self.view.slot(members, 1).is_some() || self.view.slot(members, 4).is_some() {

@@ -29,6 +29,7 @@ mod operators;
 mod patterns;
 mod places;
 mod scopes;
+mod shaders;
 mod signatures;
 mod slices;
 mod tuples;

@@ -572,7 +572,7 @@ fn declarations_meant(database: &Database, declaration: Declaration, kind: Decla
             named.entries().map(|entry| Meant { declaration: entry.declaration, kind: entry.kind }).collect()
         }
         Found::Scalar(_) | Found::Lanes(_) => itself(DeclarationKind::Type),
-        Found::Scope(_) | Found::Private(_) | Found::Nothing { .. } => itself(kind),
+        Found::Scope(_) | Found::Mark(_) | Found::Private(_) | Found::Nothing { .. } => itself(kind),
     }
 }
 

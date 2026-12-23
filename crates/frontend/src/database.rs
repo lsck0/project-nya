@@ -28,7 +28,7 @@ use serde_json::{Map, Value};
 
 use crate::check::{
     self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
-    Operators, Signature, SignatureKind, Type, TypeKey, TypeParameters,
+    Operators, ShaderInput, Signature, SignatureKind, Type, TypeKey, TypeParameters,
 };
 use crate::constant::ConstantData;
 use crate::constant_order::{self, ConstantFailures};
@@ -455,6 +455,7 @@ queries_asked! {
     expansion = expansion_or_phase(declaration: Declaration) -> Option<Arc<Expansion>>;
     body_check = body_check_or_phase(instance: Instance) -> Arc<CheckedBody>;
     constant_body = constant_body_or_phase(constant: Declaration) -> Arc<CheckedBody>;
+    shader_diagnostics = shader_diagnostics_or_phase(entry: Declaration) -> Arc<Vec<Diagnostic>>;
     declaration_lowers = declaration_lowers_or_phase(declaration: Declaration) -> bool;
     function_bytecode = function_bytecode_or_phase(instance: Instance) -> interpret::Code;
     constant_value = constant_value_or_phase(instance: Instance) -> Arc<Evaluation>;
@@ -1209,6 +1210,13 @@ fn constant_body_or_phase(db: &dyn salsa::Database, constant: Declaration) -> Ke
 
 fn constant_body_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _constant: Declaration) -> Kept<Arc<CheckedBody>> {
     Ok(Arc::new(CheckedBody::refused(Vec::new())))
+}
+
+/// What breaks a rule of shaders in the code an entry reaches, R-091.
+#[salsa::tracked(returns(clone))]
+fn shader_diagnostics_or_phase(db: &dyn salsa::Database, entry: Declaration) -> Kept<Arc<Vec<Diagnostic>>> {
+    let _span = harness::probe!("shader_diagnostics");
+    answer_or_phase(|| Arc::new(check::shader_diagnostics_build(db, entry)))
 }
 
 /// Every name a declaration writes with what the checker resolved it to, and every type it gave, R-340; asked by a
@@ -2258,11 +2266,21 @@ impl Database {
             .collect()
     }
 
+    /// What the lowering reads for a `@shader` entry that checked and all it reaches, `None` for another declaration.
+    pub fn shader_input(&self, entry: Declaration) -> Option<ShaderInput> {
+        check::shader_input_build(self, entry)
+    }
+
     /// The declaration's diagnostics from its signature and its body, moved from its copy into its file.
     pub fn declaration_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
         let signature = self.declaration_signature(declaration);
         let body = self.body_diagnostics(Instance::of(self, declaration), &self.body_check(declaration));
-        self.diagnostics_move(declaration, signature.diagnostics.iter().chain(&body))
+        let shader = match signature.shader {
+            Some(_) => self.asked(|database| shader_diagnostics(database, declaration)),
+            None => Arc::default(),
+        };
+        let found = signature.diagnostics.iter().chain(&body).chain(shader.iter());
+        self.diagnostics_move(declaration, found)
     }
 
     /// The diagnostics of an instance's body in its copy, and that of the cycle it is on, R-198. No query finds the
