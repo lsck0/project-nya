@@ -1,10 +1,23 @@
-//! `cargo xtask ci <fast|full>`, the gate, PROJECT_SPEC, Development: `fast` before every commit, every check but the
-//! simulation and fuzz tiers on the development build; `full` at a finished feature, every few hours and at each gate,
-//! fast's checks and then a release build with the simulation, fuzz and bench tiers against it. Every failure is one
-//! line, `ci: FAIL <step> <path or test> <message>`; the last lines are the timebox's days remaining, what each part of
-//! the run took and `ci: PASS` or `ci: FAIL <count>`. The checks that build nothing come first, and then the run waits
-//! for one of the machine's few slots. A step the Plan brings later prints `ci: skip <step>`; one that cannot run
-//! fails.
+//! `cargo xtask ci <fast|full>`, the gate, PROJECT_SPEC, Development. `fast` runs before every commit and builds in
+//! debug. `full` runs at a finished feature, every few hours and at each gate, and adds the simulation, fuzz and bench
+//! tiers against a release build.
+//!
+//! In goes the checkout; out comes one line, `ci: FAIL <step> <path or test> <message>`, for every failure, and at the
+//! end `ci: PASS` or `ci: FAIL <count>`. `ci_run` enters the devenv and `fence` with `environment_enter`, and
+//! `Ci::steps_run` then runs these steps in this order. A failure stops no later step.
+//!
+//! 1. Read what the run rests on: `parent_resolve`, `phase_read`, `gate_budgets_select`, `inputs_read`.
+//! 2. Check what needs no build: `formatting_check`, `cargo xtask lines`, `loosened_rules_check`,
+//!    `not_supported_calls_check`, `markers_check`, `tool_versions_check`, `cargo xtask structure`.
+//! 3. Wait for one of the machine's few slots: `slot_wait`.
+//! 4. Judge the debug build: `clippy_check`, `nya_build`, `tests_run`, `nvim_plugin_test`.
+//! 5. Under `full`, judge the release build: `nya_build`, `reference_machine_detect`, `tests_run`, `shuttle_tests_run`,
+//!    `simulation_driver_build`, `cargo xtask fuzz-smoke`, `cargo xtask bench`, `mutants_check`.
+//! 6. Judge the change by the listed tests that failed: `failing_tests_judge` with `cargo xtask trace` and `cargo xtask
+//!    parent`, then `loosened_rules_check` once more.
+//! 7. Say how the phase stands and what the run took: `timebox_check`, `part_times_print`, `tests_left_out_print`.
+//!
+//! A step the Plan brings later prints `ci: skip <step>`; one that cannot run fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -16,7 +29,7 @@ use std::time::{Duration, Instant};
 use crate::change::{GIT_REPOSITORY_VARIABLES, PARENT_NONE, Parent, REMOTE_MISSING_LINE, names, parent_commit};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
-    Mode, TestFunction, TestTarget, cells_split, line_print, listed_function, manifest_names, target_is_full,
+    Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells, target_is_full,
     test_targets_parse,
 };
 use crate::{
@@ -34,6 +47,7 @@ const FENCED_VARIABLE: &str = "NYA_FENCED";
 const DEVENV_ENTERED_VARIABLE: &str = "NYA_CI_DEVENV";
 /// The libraries of the cargo that started xtask, which another toolchain's rustc must not load.
 const LIBRARY_PATH_VARIABLE: &str = "LD_LIBRARY_PATH";
+
 /// The variables that change what a step tests, builds or records, by the start of their names, which the gate clears
 /// when it inherits them: `NYA_SEED` cuts a seed budget to one seed and `NYA_BLESS` rewrites what a test compares with,
 /// cargo, rustc and clippy read flags, profiles, wrappers and aliases that silence a lint or drop the debug assertions,
@@ -56,8 +70,10 @@ const VARIABLES_CLEARED: &[&str] = &[
     // Set by `cargo xtask` for xtask alone, and it moves what valgrind counts, COMPILER_SPEC, Benchmarks and budgets.
     LIBRARY_PATH_VARIABLE,
 ];
+
 /// The end of the name each sanitizer reads its options from, `ASAN_OPTIONS`, cleared too.
 const SANITIZER_OPTIONS_SUFFIX: &str = "SAN_OPTIONS";
+
 /// Those kept: the devenv's, xtask's own re-entry's, and where cargo keeps its registry and builds, which every step
 /// reads.
 const VARIABLES_KEPT: &[&str] = &[
@@ -74,6 +90,7 @@ const VARIABLES_KEPT: &[&str] = &[
     "CARGO_INSTALL_ROOT",
     "CARGO_TARGET_DIR",
 ];
+
 const MANIFEST_PATH: &str = "Cargo.toml";
 const NYA_SIM_PATH: &str = "crates/cli/src/bin/nya-sim.rs";
 const NVIM_TEST_PATH: &str = "editors/nvim/test/run.lua";
@@ -93,6 +110,16 @@ const TEMPORARY: &str = concat!("temporary", "(");
 const IGNORED: &str = concat!("#[", "ignore");
 const MARKER_PATTERN: &str = r"\b(TO[D]O|FIX[M]E|XX[X]|HA[C]K)\b|\btemporary\([^)]*\)|#\[[i]gnore";
 const NOT_SUPPORTED_PATTERN: &str = r#"not_supported\("(P\d+[ab]?)"\)"#;
+/// Has cargo print a line before each test process it starts, which `targets_started` reads.
+const TARGET_RUNNER: &str = concat!(
+    r#"target.'cfg(all())'.runner = ["sh", "-c", "#,
+    r#"'''printf '\nci: ran %s %s\n' "$CARGO_PKG_NAME" "${0##*/}"; exec "$0" "$@"''']"#,
+);
+/// The package of the `[[test]]` targets.
+const TESTS_PACKAGE: &str = "nya-tests";
+/// How many of a command's last lines a failure shows, and how many characters of each.
+const STDERR_LINES_MAX: usize = 12;
+const STDERR_LINE_LENGTH_MAX: usize = 300;
 
 /// How the version `[tools]` pins is read: what stands after `before` in what the command prints, up to a space or a `/`,
 /// so that a path of the nix store, whose directory holds its package's version, is read like a printed one.
@@ -157,7 +184,26 @@ const TOOL_PROBES: &[ToolProbe] = &[
     },
 ];
 
-// ------------------------------------------------------------------------------------------------------------- entry
+// --------------------------------------------------------------------------------------------------------------- entry
+
+/// `ci <fast|full>`: 0 on `ci: PASS`, 1 on a failure, 2 on any other argument.
+pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
+    let mode = match arguments {
+        [mode] => Mode::parse(mode),
+        _ => None,
+    };
+    let Some(mode) = mode else {
+        line_print(USAGE);
+        return Ok(ExitCode::from(EXIT_USAGE));
+    };
+    if let Some(code) = environment_enter()? {
+        return Ok(code);
+    }
+    let xtask = xtask_path()?;
+    let root = checkout_root()?;
+    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, None, variables_inherited());
+    Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
 
 /// Runs this `cargo xtask` command again inside the devenv and under `fence`'s memory, CPU and IO caps, whichever it is
 /// not in yet, and gives its exit code; `None` when it runs in both. A machine without `fence` fails it: an uncapped
@@ -233,25 +279,6 @@ fn variable_is_cleared(name: &str) -> bool {
     steers && !VARIABLES_KEPT.contains(&name)
 }
 
-/// `ci <fast|full>`: 0 on `ci: PASS`, 1 on a failure, 2 on any other argument.
-pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
-    let mode = match arguments {
-        [mode] => Mode::parse(mode),
-        _ => None,
-    };
-    let Some(mode) = mode else {
-        line_print(USAGE);
-        return Ok(ExitCode::from(EXIT_USAGE));
-    };
-    if let Some(code) = environment_enter()? {
-        return Ok(code);
-    }
-    let xtask = xtask_path()?;
-    let root = checkout_root()?;
-    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, None, variables_inherited());
-    Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
-}
-
 /// `cargo xtask` runs from any directory of the checkout and names this package's; the steps run from its root.
 fn checkout_root() -> Result<PathBuf, Failures> {
     let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
@@ -261,53 +288,7 @@ fn checkout_root() -> Result<PathBuf, Failures> {
     std::env::current_dir().map_err(|error| Failures::one("ci", "directory", error))
 }
 
-// --------------------------------------------------------------------------------------------------------------- run
-
-/// Has cargo print a line before each test process it starts, which `targets_started` reads.
-const TARGET_RUNNER: &str = concat!(
-    r#"target.'cfg(all())'.runner = ["sh", "-c", "#,
-    r#"'''printf '\nci: ran %s %s\n' "$CARGO_PKG_NAME" "${0##*/}"; exec "$0" "$@"''']"#,
-);
-/// The package of the `[[test]]` targets.
-const TESTS_PACKAGE: &str = "nya-tests";
-
-/// A test process that started. A package's library and binary may share a name.
-struct StartedTarget<'a> {
-    package: &'a str,
-    name: &'a str,
-    /// Whether it printed its summary.
-    ended: bool,
-}
-
-/// The test processes that started, in order.
-fn targets_started(stdout: &str) -> Vec<StartedTarget<'_>> {
-    let mut targets: Vec<StartedTarget> = Vec::new();
-    for line in stdout.lines() {
-        if let Some((package, executable)) = line.strip_prefix("ci: ran ").and_then(|rest| rest.split_once(' ')) {
-            // Cargo ends the name of the executable with `-<hash>`.
-            let name = executable.rsplit_once('-').map_or(executable, |(name, _hash)| name);
-            targets.push(StartedTarget { package, name, ended: false });
-        } else if let Some(running) = targets.last_mut() {
-            running.ended |= line.starts_with("test result: ");
-        }
-    }
-    targets
-}
-
-/// How many listed tests a fast run left out, given the target of each, and the command that judges them.
-fn not_run_line<'a>(targets: impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for target in targets {
-        *counts.entry(target).or_default() += 1;
-    }
-    if counts.is_empty() {
-        return None;
-    }
-    let total: usize = counts.values().sum();
-    let counts: Vec<String> = counts.iter().map(|(target, count)| format!("{target} {count}")).collect();
-    let judged = "cargo xtask parent --tier full compares the full tier with the parent";
-    Some(format!("ci: not run {total} listed tests, {}; {judged}", counts.join(", ")))
-}
+// ----------------------------------------------------------------------------------------------------------------- run
 
 struct Ci {
     root: PathBuf,
@@ -326,7 +307,7 @@ struct Ci {
     /// The machine's, `None`, or a test's own.
     queue: Option<Queue>,
     /// The lines of the xtask commands' output printed, each once.
-    said: BTreeSet<String>,
+    lines_said: BTreeSet<String>,
     /// What each part of the run took, in order, and when the last one ended.
     times: Vec<(String, Duration)>,
     lap: Instant,
@@ -335,34 +316,23 @@ struct Ci {
     printed: Vec<String>,
 }
 
-/// A process run to its end; `code` is `None` when a signal ended it or it did not start, `stderr` then the reason.
-struct Outcome {
-    code: Option<i32>,
-    started: bool,
-    stdout: String,
-    stderr: String,
+/// Where the project stands, as `TODO.md`'s header says.
+struct CurrentPhase {
+    name: String,
+    index: usize,
+    header: BTreeMap<String, String>,
 }
 
-impl Outcome {
-    fn succeeded(&self) -> bool {
-        self.code == Some(0)
-    }
-}
-
-/// A listed test, its phase and the function `cargo test` runs it by.
-#[derive(Clone)]
-struct GateTest {
-    id: String,
-    phase: String,
-    function: TestFunction,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Verdict {
-    Passed,
-    Failed,
-    /// Its run exits 0 without running it: it does not exist or is ignored.
-    Missing,
+/// The lists and tables the steps judge by.
+struct RunInputs {
+    plan: Plan,
+    /// The listed tests but the shuttle ones.
+    tests: Vec<GateTest>,
+    /// The names `[package.metadata.ci] shuttle` holds, and the listed tests among them.
+    shuttle_names: Vec<String>,
+    shuttle_tests: Vec<GateTest>,
+    budgets: toml::Table,
+    temporaries: BTreeMap<String, String>,
 }
 
 /// What the test steps read once: the phase, the targets and which of them run their listed tests one at a time.
@@ -372,22 +342,12 @@ struct Plan {
     alone: Vec<String>,
 }
 
-/// What a run reads before its first step.
-struct RunInputs {
-    /// The commit the change is measured against, or `PARENT_NONE`.
-    parent: String,
-    /// The current phase, by name; the plan holds its index.
+/// A listed test, its phase and the function `cargo test` runs it by.
+#[derive(Clone)]
+struct GateTest {
+    id: String,
     phase: String,
-    /// `TODO.md`'s header.
-    header: BTreeMap<String, String>,
-    plan: Plan,
-    /// The listed tests but the shuttle ones.
-    tests: Vec<GateTest>,
-    /// The names `[package.metadata.ci] shuttle` holds, and the listed tests among them.
-    shuttle_names: Vec<String>,
-    shuttle_tests: Vec<GateTest>,
-    budgets: toml::Table,
-    temporaries: BTreeMap<String, String>,
+    function: TestFunction,
 }
 
 impl RunInputs {
@@ -416,17 +376,33 @@ struct TestRun<'a> {
     skipped: &'a [GateTest],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Verdict {
+    Passed,
+    Failed,
+    /// Its run exits 0 without running it: it does not exist or is ignored.
+    Missing,
+}
+
 /// What running a target's tests in one process settled.
-struct Batch {
+struct ProcessVerdicts {
     /// Whether the process exited 0.
     succeeded: bool,
     verdicts: BTreeMap<String, Verdict>,
 }
 
-/// A line `rg` found: `<path>:<line>` and its text.
-struct FoundLine {
-    place: String,
-    text: String,
+/// A process run to its end; `code` is `None` when a signal ended it or it did not start, `stderr` then the reason.
+struct Outcome {
+    code: Option<i32>,
+    started: bool,
+    stdout: String,
+    stderr: String,
+}
+
+impl Outcome {
+    fn succeeded(&self) -> bool {
+        self.code == Some(0)
+    }
 }
 
 impl Ci {
@@ -451,7 +427,7 @@ impl Ci {
             failing: Vec::new(),
             clauses_skipped: BTreeSet::new(),
             queue,
-            said: BTreeSet::new(),
+            lines_said: BTreeSet::new(),
             times: Vec::new(),
             lap: Instant::now(),
             #[cfg(test)]
@@ -459,46 +435,75 @@ impl Ci {
         }
     }
 
+    /// Every step, then the last line: whether the run passed.
+    fn run(&mut self) -> bool {
+        if let Err(failures) = self.steps_run() {
+            self.failures_add(failures);
+        }
+        let passed = self.failures == 0;
+        let last = if passed { "ci: PASS".to_owned() } else { format!("ci: FAIL {}", self.failures) };
+        self.print(&last);
+        passed
+    }
+
     /// Runs every step in order; an error is a file the whole run rests on, which ends it.
     fn steps_run(&mut self) -> Result<(), Failures> {
-        let inputs = self.inputs_read()?;
-        self.steps_without_build(&inputs);
+        let parent = self.parent_resolve()?;
+        let phase = self.phase_read()?;
+        self.gate_budgets_select(&phase);
+        let inputs = self.inputs_read(&phase)?;
+
+        self.formatting_check();
+        self.xtask_command_run(&["lines", "--parent", &parent]);
+        self.loosened_rules_check(&parent);
+        self.not_supported_calls_check(phase.index, &inputs.tests);
+        self.markers_check(&inputs.temporaries);
+        self.tool_versions_check(&inputs.budgets);
+        self.xtask_command_run(&["structure"]);
+        self.part_end("checks");
+
         // Held until every step has run.
-        let _slot = self.slot_take()?;
-        self.steps_development(&inputs);
+        let _slot = self.slot_wait()?;
+        self.clippy_check();
+        self.part_end("clippy");
+        self.nya_build(false);
+        self.part_end("build");
+        self.tests_run(&inputs.tier(false), &inputs.plan);
+        self.nvim_plugin_test();
+        self.part_end("nvim");
+
         if self.mode == Mode::Full {
-            self.steps_full_tier(&inputs);
+            self.nya_build(true);
+            self.part_end("build release");
+            self.reference_machine_detect(&inputs.budgets);
+            self.tests_run(&inputs.tier(true), &inputs.plan);
+            self.shuttle_tests_run(&inputs);
+            self.simulation_driver_build();
+            self.part_end("nya-sim");
+            self.xtask_command_run(&["fuzz-smoke"]);
+            self.part_end("fuzz-smoke");
+            self.xtask_command_run(&["bench", "--check"]);
+            self.part_end("bench");
+            self.mutants_check(phase.index);
         }
-        self.steps_of_change(&inputs);
-        self.run_summarize(&inputs);
+
+        self.failing_tests_judge(&["trace"]);
+        self.part_end("trace");
+        self.failing_tests_judge(&["parent", "--parent", &parent]);
+        // Again: the tree the steps read may have changed since, while the run waited or worked.
+        self.loosened_rules_check(&parent);
+        self.part_end("parent");
+
+        let today = self.program_run("date", &["+%Y-%m-%d"]).stdout;
+        self.timebox_check(&phase.name, &phase.header, today.trim());
+        self.part_times_print();
+        if self.mode == Mode::Fast {
+            self.tests_left_out_print(&inputs);
+        }
         Ok(())
     }
 
-    fn inputs_read(&mut self) -> Result<RunInputs, Failures> {
-        let parent = self.parent_resolve()?;
-        let header = todo_header(&self.file_read(TODO_PATH)?);
-        let phase = header.get("phase").cloned().unwrap_or_default();
-        let current = phase_index(&phase).ok_or_else(|| {
-            Failures::one("ci", TODO_PATH, format!("phase {phase:?} is not one of {}", PHASES.join(", ")))
-        })?;
-        // A phase gate's run, PROJECT_SPEC, Development: `full` while the header's `gate:` names the current phase runs
-        // the gate's seed and input budgets and the hour of fuzzing; a `gate:` naming another phase is stale.
-        if self.mode == Mode::Full && header.get("gate") == Some(&phase) {
-            self.environment_set("NYA_GATE", "1");
-            self.print(&format!("ci: gate {phase}, the gate's seed and input budgets and an hour of fuzzing run"));
-        }
-
-        let manifest = toml_parse(MANIFEST_PATH, &self.file_read(MANIFEST_PATH)?)?;
-        let targets = test_targets_parse(&manifest)?;
-        let listed = gate_tests(&targets, &listed_tests_parse(&self.file_read(REQUIREMENTS_PATH)?)?);
-        let shuttle_names = manifest_names(&manifest, "shuttle");
-        let (shuttle_tests, tests): (Vec<GateTest>, Vec<GateTest>) =
-            listed.into_iter().partition(|test| shuttle_names.contains(&test.id));
-        let budgets = toml_parse(BUDGETS_PATH, &self.file_read(BUDGETS_PATH)?)?;
-        let temporaries = temporaries_allowed(&self.file_read(PROJECT_SPEC_PATH)?, current);
-        let plan = Plan { current, targets, alone: manifest_names(&manifest, "alone") };
-        Ok(RunInputs { parent, phase, header, plan, tests, shuttle_names, shuttle_tests, budgets, temporaries })
-    }
+    // ------------------------------------------------------------------------------------------------------------ read
 
     /// The commit the change is measured against, resolved before any step runs, since the bench step's ratchet or
     /// cargo's lock files leave a clean tree dirty, whose parent would be the change itself; the `xtask` alias passes
@@ -513,397 +518,43 @@ impl Ci {
         Ok(parent)
     }
 
-    fn steps_without_build(&mut self, inputs: &RunInputs) {
-        self.step_fmt();
-        self.step_xtask(&["lines", "--parent", &inputs.parent]);
-        self.step_change(&inputs.parent);
-        self.step_honesty(inputs.plan.current, &inputs.tests);
-        self.step_markers(&inputs.temporaries);
-        self.step_tools(&inputs.budgets);
-        self.step_xtask(&["structure"]);
-        self.lap_end("checks");
-    }
-
-    fn steps_development(&mut self, inputs: &RunInputs) {
-        self.step_clippy();
-        self.lap_end("clippy");
-        self.step_build(false);
-        self.lap_end("build");
-        self.tests_run(&inputs.tier(false), &inputs.plan);
-        self.step_nvim();
-        self.lap_end("nvim");
-    }
-
-    fn steps_full_tier(&mut self, inputs: &RunInputs) {
-        self.step_build(true);
-        self.lap_end("build release");
-        self.step_reference(&inputs.budgets);
-        self.tests_run(&inputs.tier(true), &inputs.plan);
-        self.step_shuttle(&inputs.shuttle_names, &inputs.shuttle_tests, &inputs.tests, &inputs.plan);
-        self.step_nya_sim();
-        self.lap_end("nya-sim");
-        self.step_xtask(&["fuzz-smoke"]);
-        self.lap_end("fuzz-smoke");
-        self.step_xtask(&["bench", "--check"]);
-        self.lap_end("bench");
-        self.step_mutants(inputs.plan.current);
-    }
-
-    fn step_mutants(&mut self, current: usize) {
-        if Some(current) < phase_index("P2") {
-            return self.print("ci: skip mutants");
-        }
-        let message = "cargo-mutants over the checker, resolver, expansion and lowering lands with P2";
-        self.fail("mutants", "crates", message);
-    }
-
-    /// The steps that judge the change by the listed tests that failed.
-    fn steps_of_change(&mut self, inputs: &RunInputs) {
-        let failing = std::mem::take(&mut self.failing);
-        let mut judged = vec!["--mode", self.mode.name(), "--failing"];
-        judged.extend(failing.iter().map(String::as_str));
-        self.step_xtask(&[&["trace"], judged.as_slice()].concat());
-        self.lap_end("trace");
-        self.step_xtask(&[&["parent", "--parent", &inputs.parent], judged.as_slice()].concat());
-        // Again: the tree the steps read may have changed since, while the run waited or worked.
-        self.step_change(&inputs.parent);
-        self.lap_end("parent");
-    }
-
-    /// The days left, the times and what a fast run left out.
-    fn run_summarize(&mut self, inputs: &RunInputs) {
-        let today = self.output("date", &["+%Y-%m-%d"]).stdout;
-        self.step_days(&inputs.phase, &inputs.header, today.trim());
-        self.times_print();
-        if self.mode == Mode::Full {
-            return;
-        }
-        let full_tier = inputs.tests.iter().filter(|test| target_is_full(&inputs.plan.targets, &test.function.target));
-        let left_out = full_tier.chain(&inputs.shuttle_tests);
-        if let Some(line) = not_run_line(left_out.map(|test| test.function.target.as_str())) {
-            self.print(&line);
-        }
-    }
-
-    /// The budgets and the gate tests the change loosens.
-    fn step_change(&mut self, parent: &str) {
-        self.step_xtask(&["budgets", "--parent", parent]);
-        self.step_xtask(&["hash", "--check", "--parent", parent]);
-    }
-
-    /// Waits for one of the machine's slots. No step's limit runs yet and no part's time counts the wait.
-    fn slot_take(&mut self) -> Result<Ticket, Failures> {
-        // Resolved only here, so that a machine without a place for it has run the checks before it fails.
-        let queue = match self.queue.take() {
-            Some(queue) => queue,
-            None => Queue::machine()?,
+    fn phase_read(&self) -> Result<CurrentPhase, Failures> {
+        let header = todo_header(&self.file_read(TODO_PATH)?);
+        let name = header.get("phase").cloned().unwrap_or_default();
+        let Some(index) = phase_index(&name) else {
+            let message = format!("phase {name:?} is not one of {}", PHASES.join(", "));
+            return Err(Failures::one("ci", TODO_PATH, message));
         };
-        let ticket = queue.ticket_take()?;
-        let mut told = false;
-        while let Some(runs) = queue.runs_before(&ticket)? {
-            if !told {
-                let slots = queue.slots;
-                self.print(&format!(
-                    "ci: waiting until {runs} earlier runs end, this machine works on {slots} at once"
-                ));
-                told = true;
-            }
-            std::thread::sleep(POLL);
-        }
-        self.lap = Instant::now();
-        Ok(ticket)
+        Ok(CurrentPhase { name, index, header })
     }
 
-    /// Ends a part of the run, which began where the one before it ended.
-    fn lap_end(&mut self, part: &str) {
-        let now = Instant::now();
-        self.times.push((part.to_owned(), now - self.lap));
-        self.lap = now;
-    }
-
-    /// What the run took, and each part of a second or more, the longest first.
-    fn times_print(&mut self) {
-        let total: Duration = self.times.iter().map(|(_, time)| *time).sum();
-        let mut parts: Vec<&(String, Duration)> = self.times.iter().filter(|(_, time)| time.as_secs() > 0).collect();
-        parts.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
-        let parts: String = parts.iter().map(|(part, time)| format!(", {part} {} s", time.as_secs())).collect();
-        self.print(&format!("ci: took {} s{parts}", total.as_secs()));
-    }
-
-    /// Every step, then the last line: whether the run passed.
-    fn run(&mut self) -> bool {
-        if let Err(failures) = self.steps_run() {
-            self.failures_add(failures);
-        }
-        let passed = self.failures == 0;
-        let last = if passed { "ci: PASS".to_owned() } else { format!("ci: FAIL {}", self.failures) };
-        self.print(&last);
-        passed
-    }
-
-    fn print(&mut self, line: &str) {
-        // A gate running these tests would relay the lines as its own.
-        #[cfg(test)]
-        self.printed.push(line.to_owned());
-        #[cfg(not(test))]
-        line_print(line);
-    }
-
-    fn fail(&mut self, step: &str, location: &str, message: impl std::fmt::Display) {
-        self.failures_add(Failures::one(step, location, message));
-    }
-
-    /// A failure of a command that names no finding of its own, then the last lines it wrote to standard error.
-    fn fail_told(&mut self, step: &str, location: &str, message: impl std::fmt::Display, stderr: &str) {
-        self.fail(step, location, message);
-        self.stderr_tell(step, stderr);
-    }
-
-    fn stderr_tell(&mut self, step: &str, stderr: &str) {
-        for line in stderr_lines_last(step, stderr) {
-            self.print(&line);
+    /// A phase gate's run, PROJECT_SPEC, Development: `full` while the header's `gate:` names the current phase runs
+    /// the gate's seed and input budgets and the hour of fuzzing; a `gate:` naming another phase is stale.
+    fn gate_budgets_select(&mut self, phase: &CurrentPhase) {
+        let CurrentPhase { name, header, .. } = phase;
+        if self.mode == Mode::Full && header.get("gate") == Some(name) {
+            self.environment_set("NYA_GATE", "1");
+            self.print(&format!("ci: gate {name}, the gate's seed and input budgets and an hour of fuzzing run"));
         }
     }
 
-    fn failures_add(&mut self, failures: Failures) {
-        self.failures += failures.lines.len();
-        for line in failures.lines {
-            self.print(&line);
-        }
+    fn inputs_read(&self, phase: &CurrentPhase) -> Result<RunInputs, Failures> {
+        let manifest = toml_parse(MANIFEST_PATH, &self.file_read(MANIFEST_PATH)?)?;
+        let targets = test_targets_parse(&manifest)?;
+        let listed = gate_tests(&targets, &listed_tests_parse(&self.file_read(REQUIREMENTS_PATH)?)?);
+        let shuttle_names = manifest_names(&manifest, "shuttle");
+        let (shuttle_tests, tests): (Vec<GateTest>, Vec<GateTest>) =
+            listed.into_iter().partition(|test| shuttle_names.contains(&test.id));
+        let budgets = toml_parse(BUDGETS_PATH, &self.file_read(BUDGETS_PATH)?)?;
+        let temporaries = temporaries_allowed(&self.file_read(PROJECT_SPEC_PATH)?, phase.index);
+        let plan = Plan { current: phase.index, targets, alone: manifest_names(&manifest, "alone") };
+        Ok(RunInputs { plan, tests, shuttle_names, shuttle_tests, budgets, temporaries })
     }
 
-    fn file_read(&self, path: &str) -> Result<String, Failures> {
-        fs::read_to_string(self.root.join(path)).map_err(|error| Failures::one("read", path, error))
-    }
+    // ------------------------------------------------------------------------------------------ checks without a build
 
-    fn environment_set(&mut self, name: &str, value: &str) {
-        self.environment.insert(name.to_owned(), Some(value.to_owned()));
-    }
-
-    fn environment_holds(&self, name: &str) -> bool {
-        self.environment.get(name).is_some_and(Option::is_some)
-    }
-
-    fn output(&self, program: impl AsRef<Path>, arguments: &[&str]) -> Outcome {
-        let mut command = Command::new(program.as_ref());
-        command.args(arguments).current_dir(&self.root).stdin(Stdio::null());
-        for (name, value) in &self.environment {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
-        match command.output() {
-            Ok(output) => Outcome {
-                code: output.status.code(),
-                started: true,
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            },
-            Err(error) => {
-                let stderr = format!("{} does not start: {error}", program.as_ref().display());
-                Outcome { code: None, started: false, stdout: String::new(), stderr }
-            }
-        }
-    }
-
-    fn cargo(&self, arguments: &[&str]) -> Outcome {
-        self.output(&self.cargo, arguments)
-    }
-
-    // -------------------------------------------------------------------------------------------------------- tests
-
-    /// Runs the targets, with the workspace's unit tests when `units` is set, passing `--exact --skip` for every listed
-    /// test, then the listed tests of each target.
-    fn tests_run(&mut self, run: &TestRun, plan: &Plan) {
-        if run.units || !run.targets.is_empty() {
-            self.tests_unlisted_run(run);
-            self.lap_end(&format!("{} unlisted", run.step));
-        }
-        for target in &run.targets {
-            let listed: Vec<&GateTest> = run.listed.iter().filter(|test| test.function.target == target.name).collect();
-            // A clause measured beside other tests is wrong, and a test may pass on what another left in its process,
-            // which a phase gate's run does not accept.
-            let alone = plan.alone.contains(&target.name)
-                || self.environment_holds("NYA_REFERENCE")
-                || self.environment_holds("NYA_GATE");
-            let verdicts = self.tests_judge(run.release, &target.name, &listed, alone);
-            for (test, verdict) in listed.iter().zip(verdicts) {
-                self.verdict_report(run.step, test, verdict, plan.current);
-            }
-            self.lap_end(&format!("{} {}", run.step, target.name));
-        }
-    }
-
-    /// Fails a listed test that is missing, or that fails though its phase has passed; one of a later phase is open.
-    fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
-        match verdict {
-            Verdict::Passed => {}
-            Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
-            Verdict::Failed => {
-                self.failing.push(test.id.clone());
-                if phase_index(&test.phase) >= Some(current) {
-                    self.print(&format!("ci: open {}", test.id));
-                } else {
-                    self.fail(step, &test.id, format!("fails, and {} has passed", test.phase));
-                }
-            }
-        }
-    }
-
-    /// The unlisted tests of every target in one call, a target that fails hiding none behind it.
-    fn tests_unlisted_run(&mut self, run: &TestRun) {
-        let outcome = self.cargo(&unlisted_arguments(run));
-        self.clauses_skipped_print(&outcome.stdout);
-        let started = targets_started(&outcome.stdout);
-        let mut failures = Failures::default();
-        if !outcome.succeeded() {
-            for result in outcome.stdout.lines().filter_map(result_line_parse) {
-                if let (name, false) = result {
-                    failures.push(run.step, name, "failed");
-                }
-            }
-        }
-        // Without one no target was built, which is one failure and not one for each.
-        if !started.is_empty() {
-            targets_unfinished_push(run, &started, &mut failures);
-        }
-        if failures.lines.is_empty() && (started.is_empty() || !outcome.succeeded()) {
-            let command = [&["cargo test"], release_flags(run.release)].concat().join(" ");
-            self.fail_told(run.step, "workspace", format!("{command} failed to build or run"), &outcome.stderr);
-        }
-        self.failures_add(failures);
-    }
-
-    /// The verdict of each listed test of a target, in order; one that does not build fails its own tests only. Those
-    /// without a verdict from running together run alone, all of them when `alone` is set.
-    fn tests_judge(&mut self, release: bool, target: &str, listed: &[&GateTest], alone: bool) -> Vec<Verdict> {
-        if listed.is_empty() {
-            return Vec::new();
-        }
-        let test = [&["test"], release_flags(release), &["--test", target]].concat();
-        let build = self.cargo(&[test.as_slice(), &["--no-run"]].concat());
-        if !build.succeeded() {
-            self.stderr_tell(&format!("test {target}"), &build.stderr);
-            return vec![Verdict::Failed; listed.len()];
-        }
-        let names: Vec<&str> = listed.iter().map(|test| test.function.name.as_str()).collect();
-        let together = if alone { BTreeMap::new() } else { self.tests_together(&test, &names) };
-        let mut verdicts = Vec::new();
-        for name in names {
-            let settled = together.get(name).copied();
-            verdicts.push(settled.unwrap_or_else(|| self.test_alone(&test, name)));
-        }
-        verdicts
-    }
-
-    /// The verdicts that running a target's listed tests together settles. A pass counts only from a process that
-    /// exited 0, as it does for a test alone, so the tests that passed beside a failure run together once more without
-    /// it.
-    fn tests_together(&mut self, test: &[&str], names: &[&str]) -> BTreeMap<String, Verdict> {
-        let first = self.batch_run(test, names);
-        if first.succeeded {
-            return first.verdicts;
-        }
-        let (passed, mut settled): (BTreeMap<_, _>, BTreeMap<_, _>) =
-            first.verdicts.into_iter().partition(|(_, verdict)| *verdict == Verdict::Passed);
-        if passed.is_empty() {
-            return settled;
-        }
-        let passed: Vec<&str> = passed.keys().map(String::as_str).collect();
-        let second = self.batch_run(test, &passed);
-        if second.succeeded {
-            settled.extend(second.verdicts);
-        }
-        settled
-    }
-
-    /// Runs the tests together in one process. A test has a verdict when it has exactly one result line: one without is
-    /// missing or ignored, it ended or hung the process, or another did before it finished; one with more shares its
-    /// lines with another process.
-    fn batch_run(&mut self, test: &[&str], names: &[&str]) -> Batch {
-        let outcome = self.cargo_limited(TOGETHER_LIMIT, test, names);
-        let mut results: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
-        // Every result line comes before `failures:`, under which libtest repeats what the failed tests printed.
-        let lines = outcome.stdout.lines().take_while(|line| *line != "failures:");
-        for (name, passed) in lines.filter_map(result_line_parse) {
-            if names.contains(&name) {
-                results.entry(name).or_default().push(passed);
-            }
-        }
-        let mut verdicts = BTreeMap::new();
-        for (name, passes) in results {
-            if let [passed] = passes[..] {
-                verdicts.insert(name.to_owned(), if passed { Verdict::Passed } else { Verdict::Failed });
-            }
-        }
-        Batch { succeeded: outcome.succeeded(), verdicts }
-    }
-
-    fn test_alone(&mut self, test: &[&str], name: &str) -> Verdict {
-        let outcome = self.cargo_limited(ALONE_LIMIT, test, &[name]);
-        if !outcome.succeeded() {
-            return Verdict::Failed;
-        }
-        if outcome.stdout.contains("1 passed") { Verdict::Passed } else { Verdict::Missing }
-    }
-
-    /// `cargo test ... -- --exact <name>...`, killed with every process of its group past the limit.
-    fn cargo_limited(&mut self, limit: &str, test: &[&str], names: &[&str]) -> Outcome {
-        let cargo = self.cargo.display().to_string();
-        let limited = ["--kill-after", "10s", limit, cargo.as_str()];
-        let outcome = self.output("timeout", &[limited.as_slice(), test, &["--", "--exact"], names].concat());
-        self.clauses_skipped_print(&outcome.stdout);
-        outcome
-    }
-
-    /// Prints the `ci: skip <test> wall time` line of each clause a test left out, once a run; libtest may have started
-    /// it on the line of the test's name.
-    fn clauses_skipped_print(&mut self, stdout: &str) {
-        for line in stdout.lines() {
-            let Some((_, skipped)) = line.split_once("ci: skip ") else { continue };
-            let Some((test, _)) = skipped.split_once(" wall time") else { continue };
-            if test.contains(' ') {
-                continue;
-            }
-            let line = format!("ci: skip {test} wall time");
-            if self.clauses_skipped.insert(line.clone()) {
-                self.print(&line);
-            }
-        }
-    }
-
-    /// The listed tests under `--cfg shuttle`, which maps the `sync` facade to the `shuttle` crate, COMPILER_SPEC,
-    /// Deterministic simulation with seeds and faults, built in release into a target directory of their own. A name in
-    /// `[package.metadata.ci] shuttle` that `tests/requirements.toml` does not list fails, so no shuttle test skips
-    /// unseen.
-    fn step_shuttle(&mut self, names: &[String], tests: &[GateTest], others: &[GateTest], plan: &Plan) {
-        let unlisted: Vec<&String> = names.iter().filter(|name| !tests.iter().any(|test| test.id == **name)).collect();
-        if !unlisted.is_empty() {
-            for name in unlisted {
-                self.fail("shuttle", name, "is in [package.metadata.ci] shuttle but no requirement lists it");
-            }
-            return;
-        }
-        if tests.is_empty() {
-            return self.print("ci: skip shuttle");
-        }
-        let holds_shuttle_test = |target: &str| tests.iter().any(|test| test.function.target == target);
-        let targets = plan.targets.iter().filter(|target| holds_shuttle_test(&target.name)).collect();
-        let skipped: Vec<GateTest> =
-            others.iter().filter(|test| holds_shuttle_test(&test.function.target)).cloned().collect();
-        let run = TestRun { step: "shuttle", release: true, units: false, targets, listed: tests, skipped: &skipped };
-        let environment = self.environment.clone();
-        self.environment_set("RUSTFLAGS", SHUTTLE_FLAGS);
-        self.environment_set("CARGO_TARGET_DIR", SHUTTLE_TARGET_PATH);
-        self.tests_run(&run, plan);
-        self.environment = environment;
-    }
-
-    // -------------------------------------------------------------------------------------------------------- steps
-
-    fn step_fmt(&mut self) {
-        let outcome = self.cargo(&["fmt", "--all", "--check"]);
+    fn formatting_check(&mut self) {
+        let outcome = self.cargo_run(&["fmt", "--all", "--check"]);
         if outcome.succeeded() {
             return;
         }
@@ -915,110 +566,49 @@ impl Ci {
             files.insert(file.strip_prefix(&root).unwrap_or(file));
         }
         if files.is_empty() {
-            self.fail_told("fmt", "workspace", "failed without naming a file", &outcome.stderr);
+            self.fail_with_stderr("fmt", "workspace", "failed without naming a file", &outcome.stderr);
         }
         for file in files {
             self.fail("fmt", file, "is not formatted");
         }
     }
 
-    /// The workspace, whose tests turn every feature of `crates/fuzz` on, and that crate without one, as a fuzz wrapper
-    /// that reaches no backend builds it.
-    fn step_clippy(&mut self) {
-        self.clippy_run("workspace", &["--workspace", "--all-targets"]);
-        self.clippy_run("crates/fuzz", &["--package", "fuzz", "--lib"]);
+    /// The budgets and the gate tests the change loosens.
+    fn loosened_rules_check(&mut self, parent: &str) {
+        self.xtask_command_run(&["budgets", "--parent", parent]);
+        self.xtask_command_run(&["hash", "--check", "--parent", parent]);
     }
 
-    fn clippy_run(&mut self, subject: &str, selection: &[&str]) {
-        let options = ["--message-format", "short", "--", "-D", "warnings"];
-        let outcome = self.cargo(&[&["clippy"], selection, &options].concat());
-        if outcome.succeeded() {
-            return;
-        }
-        let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
-        if findings.is_empty() {
-            self.fail_told("clippy", subject, "failed without a finding", &outcome.stderr);
-        }
-        for (location, message) in findings {
-            self.fail("clippy", location, message);
-        }
-    }
-
-    /// Builds `nya` and exports the path cargo says it built, wherever its target directory is, as `NYA_BIN`.
-    fn step_build(&mut self, release: bool) {
-        let step = if release { "build-release" } else { "build-debug" };
-        let build = [&["build"], release_flags(release), &["--package", "nya", "--bin", "nya"]].concat();
-        let outcome = self.cargo(&[build.as_slice(), &["--message-format", "json-render-diagnostics"]].concat());
-        if !outcome.succeeded() {
-            let message = format!("cargo {} failed", build.join(" "));
-            return self.fail_told(step, "crates/nya", message, &outcome.stderr);
-        }
-        match executable_built(&outcome.stdout) {
-            Some(nya) => self.environment_set("NYA_BIN", &nya),
-            None => self.fail(step, "crates/nya", "cargo build names no nya executable"),
-        }
-    }
-
-    /// The simulation driver in release, so the replay line a full-tier failure prints runs the shipped build. Skipped
-    /// while the driver has no source.
-    fn step_nya_sim(&mut self) {
-        if !self.root.join(NYA_SIM_PATH).exists() {
-            return self.print("ci: skip nya-sim");
-        }
-        let build = ["build", "--release", "--package", "cli", "--features", "simulation", "--bin", "nya-sim"];
-        let outcome = self.cargo(&build);
-        if !outcome.succeeded() {
-            let message = format!("cargo {} failed", build.join(" "));
-            self.fail_told("nya-sim", NYA_SIM_PATH, message, &outcome.stderr);
-        }
-    }
-
-    /// An xtask command as a process of its own, whose `ci: ` lines are the step's. A line the run has said, a finding
-    /// of a check that runs twice, is said and counted once.
-    fn step_xtask(&mut self, arguments: &[&str]) {
-        let outcome = self.output(&self.xtask, arguments);
-        let mut failed = false;
-        for line in outcome.stdout.lines().filter(|line| line.starts_with("ci: ")) {
-            let failure = !outcome.succeeded() && line.starts_with("ci: FAIL");
-            failed |= failure;
-            if self.said.insert(line.to_owned()) {
-                self.failures += usize::from(failure);
-                self.print(line);
+    /// The honesty check of Development a search decides: no `harness::not_supported` call under `crates/` or in a
+    /// listed gate test's file names a passed phase. A test of the mechanism itself lives in neither, so it never trips
+    /// it.
+    fn not_supported_calls_check(&mut self, current: usize, tests: &[GateTest]) {
+        let test_files: BTreeSet<&str> = tests.iter().filter_map(|test| test.id.split("::").next()).collect();
+        let mut paths = vec!["crates"];
+        paths.extend(test_files.into_iter().filter(|path| self.root.join(path).exists()));
+        for found in self.lines_search("honesty", NOT_SUPPORTED_PATTERN, &paths) {
+            for call in found.text.split("not_supported(\"").skip(1) {
+                let Some((phase, _)) = call.split_once("\")") else { continue };
+                if phase_index(phase) < Some(current) {
+                    self.fail("honesty", &found.place, format!("calls not_supported for {phase}, which has passed"));
+                }
             }
         }
-        if !outcome.succeeded() && !failed {
-            self.fail(arguments[0], "xtask", reason_last(&outcome.stderr));
-        }
     }
 
-    /// The Neovim plugin's headless test, R-402, from P0 by the designer's decision: a missing `nvim` fails, never
-    /// skips; each `FAIL <check>` line the test prints is one failure, and a failing run that prints none is one.
-    fn step_nvim(&mut self) {
-        let arguments = ["--headless", "--clean", "--cmd", "set rtp^=editors/nvim", "-l", NVIM_TEST_PATH];
-        let outcome = self.output("nvim", &arguments);
-        if !outcome.started {
-            return self.fail("nvim", "editors/nvim", "nvim missing");
-        }
-        if outcome.succeeded() {
-            return;
-        }
-        let printed = format!("{}\n{}", outcome.stdout, outcome.stderr);
-        let failed = printed.lines().filter_map(|line| line.strip_prefix("FAIL "));
-        let checks: Vec<&str> = failed.filter(|check| !nvim_total_is(check)).collect();
-        if checks.is_empty() {
-            let code = outcome.code.map_or_else(|| "by a signal".to_owned(), |code| code.to_string());
-            self.fail("nvim", NVIM_TEST_PATH, format!("exit {code}: {}", reason_last(&printed)));
-        }
-        for check in checks {
-            self.fail("nvim", NVIM_TEST_PATH, check);
+    fn markers_check(&mut self, temporaries: &BTreeMap<String, String>) {
+        for found in self.lines_search("markers", MARKER_PATTERN, MARKER_ROOTS) {
+            if let Some(message) = marker_problem(&found.text, temporaries) {
+                self.fail("markers", &found.place, message);
+            }
         }
     }
 
     /// The lines under `paths` that match `rg`'s `pattern`.
-    fn search(&mut self, step: &str, pattern: &str, paths: &[&str]) -> Vec<FoundLine> {
+    fn lines_search(&mut self, step: &str, pattern: &str, paths: &[&str]) -> Vec<FoundLine> {
         let shown = ["--line-number", "--no-heading", "--with-filename", "--sort", "path"];
         let options = [shown.as_slice(), &["--glob", THIRD_PARTY_GLOB, pattern]].concat();
-        let outcome = self.output("rg", &[options.as_slice(), paths].concat());
+        let outcome = self.program_run("rg", &[options.as_slice(), paths].concat());
         // `rg` exits with 1 when nothing matches.
         if !matches!(outcome.code, Some(0 | 1)) {
             let reason = outcome.stderr.lines().next().unwrap_or("no message");
@@ -1029,32 +619,7 @@ impl Ci {
         outcome.stdout.lines().filter_map(found_line_parse).collect()
     }
 
-    /// The honesty check of Development a search decides: no `harness::not_supported` call under `crates/` or in a
-    /// listed gate test's file names a passed phase. A test of the mechanism itself lives in neither, so it never trips
-    /// it.
-    fn step_honesty(&mut self, current: usize, tests: &[GateTest]) {
-        let test_files: BTreeSet<&str> = tests.iter().filter_map(|test| test.id.split("::").next()).collect();
-        let mut paths = vec!["crates"];
-        paths.extend(test_files.into_iter().filter(|path| self.root.join(path).exists()));
-        for found in self.search("honesty", NOT_SUPPORTED_PATTERN, &paths) {
-            for call in found.text.split("not_supported(\"").skip(1) {
-                let Some((phase, _)) = call.split_once("\")") else { continue };
-                if phase_index(phase) < Some(current) {
-                    self.fail("honesty", &found.place, format!("calls not_supported for {phase}, which has passed"));
-                }
-            }
-        }
-    }
-
-    fn step_markers(&mut self, temporaries: &BTreeMap<String, String>) {
-        for found in self.search("markers", MARKER_PATTERN, MARKER_ROOTS) {
-            if let Some(message) = marker_problem(&found.text, temporaries) {
-                self.fail("markers", &found.place, message);
-            }
-        }
-    }
-
-    fn step_tools(&mut self, budgets: &toml::Table) {
+    fn tool_versions_check(&mut self, budgets: &toml::Table) {
         let Some(tools) = budgets.get("tools").and_then(toml::Value::as_table) else {
             return self.fail("tools", BUDGETS_PATH, "has no [tools] table");
         };
@@ -1077,22 +642,271 @@ impl Ci {
             let directory = directory.ok_or_else(|| format!("{prefix} unset"))?;
             program = Path::new(&directory).join(program);
         }
-        let outcome = self.output(program, &probe.command[1..]);
-        let found = if outcome.started { version_find(&outcome, probe.before) } else { None };
+        let outcome = self.program_run(program, &probe.command[1..]);
+        let found = if outcome.started { version_in_output(&outcome, probe.before) } else { None };
         let found = found.unwrap_or("none");
         if found == required { Ok(()) } else { Err(format!("{found} found, {required} required")) }
     }
 
+    // ------------------------------------------------------------------------------------------------------------ slot
+
+    /// Waits for one of the machine's slots. No step's limit runs yet and no part's time counts the wait.
+    fn slot_wait(&mut self) -> Result<Ticket, Failures> {
+        // Resolved only here, so that a machine without a place for it has run the checks before it fails.
+        let queue = match self.queue.take() {
+            Some(queue) => queue,
+            None => Queue::machine()?,
+        };
+        let ticket = queue.ticket_take()?;
+        let mut told = false;
+        while let Some(runs) = queue.runs_before(&ticket)? {
+            if !told {
+                let slots = queue.slots;
+                self.print(&format!(
+                    "ci: waiting until {runs} earlier runs end, this machine works on {slots} at once"
+                ));
+                told = true;
+            }
+            std::thread::sleep(POLL);
+        }
+        self.lap = Instant::now();
+        Ok(ticket)
+    }
+
+    // ------------------------------------------------------------------------------------------------ builds and tests
+
+    /// The workspace, whose tests turn every feature of `crates/fuzz` on, and that crate without one, as a fuzz wrapper
+    /// that reaches no backend builds it.
+    fn clippy_check(&mut self) {
+        self.clippy_run_on("workspace", &["--workspace", "--all-targets"]);
+        self.clippy_run_on("crates/fuzz", &["--package", "fuzz", "--lib"]);
+    }
+
+    fn clippy_run_on(&mut self, subject: &str, selection: &[&str]) {
+        let options = ["--message-format", "short", "--", "-D", "warnings"];
+        let outcome = self.cargo_run(&[&["clippy"], selection, &options].concat());
+        if outcome.succeeded() {
+            return;
+        }
+        let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
+        if findings.is_empty() {
+            self.fail_with_stderr("clippy", subject, "failed without a finding", &outcome.stderr);
+        }
+        for (location, message) in findings {
+            self.fail("clippy", location, message);
+        }
+    }
+
+    /// Builds `nya` and exports the path cargo says it built, wherever its target directory is, as `NYA_BIN`.
+    fn nya_build(&mut self, release: bool) {
+        let step = if release { "build-release" } else { "build-debug" };
+        let build = [&["build"], release_flags(release), &["--package", "nya", "--bin", "nya"]].concat();
+        let outcome = self.cargo_run(&[build.as_slice(), &["--message-format", "json-render-diagnostics"]].concat());
+        if !outcome.succeeded() {
+            let message = format!("cargo {} failed", build.join(" "));
+            return self.fail_with_stderr(step, "crates/nya", message, &outcome.stderr);
+        }
+        match executable_built(&outcome.stdout) {
+            Some(nya) => self.environment_set("NYA_BIN", &nya),
+            None => self.fail(step, "crates/nya", "cargo build names no nya executable"),
+        }
+    }
+
+    /// Runs the targets, with the workspace's unit tests when `units` is set, passing `--exact --skip` for every listed
+    /// test, then the listed tests of each target.
+    fn tests_run(&mut self, run: &TestRun, plan: &Plan) {
+        if run.units || !run.targets.is_empty() {
+            self.tests_unlisted_run(run);
+            self.part_end(&format!("{} unlisted", run.step));
+        }
+        for target in &run.targets {
+            let listed: Vec<&GateTest> = run.listed.iter().filter(|test| test.function.target == target.name).collect();
+            // A clause measured beside other tests is wrong, and a test may pass on what another left in its process,
+            // which a phase gate's run does not accept.
+            let alone = plan.alone.contains(&target.name)
+                || self.environment_holds("NYA_REFERENCE")
+                || self.environment_holds("NYA_GATE");
+            let verdicts = self.tests_judge(run.release, &target.name, &listed, alone);
+            for (test, verdict) in listed.iter().zip(verdicts) {
+                self.verdict_report(run.step, test, verdict, plan.current);
+            }
+            self.part_end(&format!("{} {}", run.step, target.name));
+        }
+    }
+
+    /// The unlisted tests of every target in one call, a target that fails hiding none behind it.
+    fn tests_unlisted_run(&mut self, run: &TestRun) {
+        let outcome = self.cargo_run(&unlisted_arguments(run));
+        self.skipped_wall_time_print(&outcome.stdout);
+        let started = targets_started(&outcome.stdout);
+        let mut failures = Failures::default();
+        if !outcome.succeeded() {
+            for result in outcome.stdout.lines().filter_map(result_line_parse) {
+                if let (name, false) = result {
+                    failures.push(run.step, name, "failed");
+                }
+            }
+        }
+        // Without one no target was built, which is one failure and not one for each.
+        if !started.is_empty() {
+            targets_unfinished_push(run, &started, &mut failures);
+        }
+        if failures.lines.is_empty() && (started.is_empty() || !outcome.succeeded()) {
+            let command = [&["cargo test"], release_flags(run.release)].concat().join(" ");
+            self.fail_with_stderr(run.step, "workspace", format!("{command} failed to build or run"), &outcome.stderr);
+        }
+        self.failures_add(failures);
+    }
+
+    /// The verdict of each listed test of a target, in order; one that does not build fails its own tests only. Those
+    /// without a verdict from running together run alone, all of them when `alone` is set.
+    fn tests_judge(&mut self, release: bool, target: &str, listed: &[&GateTest], alone: bool) -> Vec<Verdict> {
+        if listed.is_empty() {
+            return Vec::new();
+        }
+        let test = [&["test"], release_flags(release), &["--test", target]].concat();
+        let build = self.cargo_run(&[test.as_slice(), &["--no-run"]].concat());
+        if !build.succeeded() {
+            self.stderr_print(&format!("test {target}"), &build.stderr);
+            return vec![Verdict::Failed; listed.len()];
+        }
+        let names: Vec<&str> = listed.iter().map(|test| test.function.name.as_str()).collect();
+        let together = if alone { BTreeMap::new() } else { self.tests_run_together(&test, &names) };
+        let mut verdicts = Vec::new();
+        for name in names {
+            let settled = together.get(name).copied();
+            verdicts.push(settled.unwrap_or_else(|| self.test_run_alone(&test, name)));
+        }
+        verdicts
+    }
+
+    /// The verdicts that running a target's listed tests together settles. A pass counts only from a process that
+    /// exited 0, as it does for a test alone, so the tests that passed beside a failure run together once more without
+    /// it.
+    fn tests_run_together(&mut self, test: &[&str], names: &[&str]) -> BTreeMap<String, Verdict> {
+        let first = self.tests_run_in_one_process(test, names);
+        if first.succeeded {
+            return first.verdicts;
+        }
+        let (passed, mut settled): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            first.verdicts.into_iter().partition(|(_, verdict)| *verdict == Verdict::Passed);
+        if passed.is_empty() {
+            return settled;
+        }
+        let passed: Vec<&str> = passed.keys().map(String::as_str).collect();
+        let second = self.tests_run_in_one_process(test, &passed);
+        if second.succeeded {
+            settled.extend(second.verdicts);
+        }
+        settled
+    }
+
+    /// Runs the tests together in one process. A test has a verdict when it has exactly one result line: one without is
+    /// missing or ignored, it ended or hung the process, or another did before it finished; one with more shares its
+    /// lines with another process.
+    fn tests_run_in_one_process(&mut self, test: &[&str], names: &[&str]) -> ProcessVerdicts {
+        let outcome = self.cargo_limited(TOGETHER_LIMIT, test, names);
+        let mut results: BTreeMap<&str, Vec<bool>> = BTreeMap::new();
+        // Every result line comes before `failures:`, under which libtest repeats what the failed tests printed.
+        let lines = outcome.stdout.lines().take_while(|line| *line != "failures:");
+        for (name, passed) in lines.filter_map(result_line_parse) {
+            if names.contains(&name) {
+                results.entry(name).or_default().push(passed);
+            }
+        }
+        let mut verdicts = BTreeMap::new();
+        for (name, passes) in results {
+            if let [passed] = passes[..] {
+                verdicts.insert(name.to_owned(), if passed { Verdict::Passed } else { Verdict::Failed });
+            }
+        }
+        ProcessVerdicts { succeeded: outcome.succeeded(), verdicts }
+    }
+
+    fn test_run_alone(&mut self, test: &[&str], name: &str) -> Verdict {
+        let outcome = self.cargo_limited(ALONE_LIMIT, test, &[name]);
+        if !outcome.succeeded() {
+            return Verdict::Failed;
+        }
+        if outcome.stdout.contains("1 passed") { Verdict::Passed } else { Verdict::Missing }
+    }
+
+    /// `cargo test ... -- --exact <name>...`, killed with every process of its group past the limit.
+    fn cargo_limited(&mut self, limit: &str, test: &[&str], names: &[&str]) -> Outcome {
+        let cargo = self.cargo.display().to_string();
+        let limited = ["--kill-after", "10s", limit, cargo.as_str()];
+        let outcome = self.program_run("timeout", &[limited.as_slice(), test, &["--", "--exact"], names].concat());
+        self.skipped_wall_time_print(&outcome.stdout);
+        outcome
+    }
+
+    /// Prints the `ci: skip <test> wall time` line of each clause a test left out, once a run; libtest may have started
+    /// it on the line of the test's name.
+    fn skipped_wall_time_print(&mut self, stdout: &str) {
+        for line in stdout.lines() {
+            let Some((_, skipped)) = line.split_once("ci: skip ") else { continue };
+            let Some((test, _)) = skipped.split_once(" wall time") else { continue };
+            if test.contains(' ') {
+                continue;
+            }
+            let line = format!("ci: skip {test} wall time");
+            if self.clauses_skipped.insert(line.clone()) {
+                self.print(&line);
+            }
+        }
+    }
+
+    /// Fails a listed test that is missing, or that fails though its phase has passed; one of a later phase is open.
+    fn verdict_report(&mut self, step: &str, test: &GateTest, verdict: Verdict, current: usize) {
+        match verdict {
+            Verdict::Passed => {}
+            Verdict::Missing => self.fail(step, &test.id, "is listed but does not exist"),
+            Verdict::Failed => {
+                self.failing.push(test.id.clone());
+                if phase_index(&test.phase) >= Some(current) {
+                    self.print(&format!("ci: open {}", test.id));
+                } else {
+                    self.fail(step, &test.id, format!("fails, and {} has passed", test.phase));
+                }
+            }
+        }
+    }
+
+    /// The Neovim plugin's headless test, R-402, from P0 by the designer's decision: a missing `nvim` fails, never
+    /// skips; each `FAIL <check>` line the test prints is one failure, and a failing run that prints none is one.
+    fn nvim_plugin_test(&mut self) {
+        let arguments = ["--headless", "--clean", "--cmd", "set rtp^=editors/nvim", "-l", NVIM_TEST_PATH];
+        let outcome = self.program_run("nvim", &arguments);
+        if !outcome.started {
+            return self.fail("nvim", "editors/nvim", "nvim missing");
+        }
+        if outcome.succeeded() {
+            return;
+        }
+        let printed = format!("{}\n{}", outcome.stdout, outcome.stderr);
+        let failed = printed.lines().filter_map(|line| line.strip_prefix("FAIL "));
+        let checks: Vec<&str> = failed.filter(|check| !nvim_line_is_total(check)).collect();
+        if checks.is_empty() {
+            let code = outcome.code.map_or_else(|| "by a signal".to_owned(), |code| code.to_string());
+            self.fail("nvim", NVIM_TEST_PATH, format!("exit {code}: {}", last_line_said(&printed)));
+        }
+        for check in checks {
+            self.fail("nvim", NVIM_TEST_PATH, check);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ full
+
     /// `full`'s wall-time clauses hold only on the idle reference machine of `benches/budgets.toml`: its CPU, and no
     /// other session's `fence` job running. There `NYA_REFERENCE=1` lets them run; elsewhere they print `ci: skip
     /// <test> wall time` and the rest of the run holds. Load that bypasses `fence` is the operator's to keep off.
-    fn step_reference(&mut self, budgets: &toml::Table) {
+    fn reference_machine_detect(&mut self, budgets: &toml::Table) {
         let cpu = budgets.get("reference_machine").and_then(|machine| machine.get("cpu")?.as_str());
         let Some(cpu) = cpu else {
             return self.fail("reference", BUDGETS_PATH, "[reference_machine] has no cpu");
         };
         let model = cpu.split(',').next().unwrap_or_default().trim();
-        match self.reference_problem(model) {
+        match self.reference_machine_problem(model) {
             None => self.environment_set("NYA_REFERENCE", "1"),
             Some(problem) => {
                 self.print(&format!("ci: skip reference {problem}, so the wall-time clauses do not run"));
@@ -1101,7 +915,7 @@ impl Ci {
     }
 
     /// Why this machine is not the idle one whose CPU is `model`.
-    fn reference_problem(&self, model: &str) -> Option<String> {
+    fn reference_machine_problem(&self, model: &str) -> Option<String> {
         let information = fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let host = information.lines().find(|line| line.starts_with("model name")).unwrap_or_default();
         let host = host.rsplit(':').next().unwrap_or_default().trim();
@@ -1118,9 +932,9 @@ impl Ci {
     /// The `fence` jobs running beside this run: the scopes `fence` starts, whose command begins `choom -n 1000`, but
     /// the ones this run's own process chain sits in; `None` when they cannot be listed.
     fn fence_jobs_other(&self) -> Option<usize> {
-        let own_units = own_units_list()?;
+        let own_units = own_systemd_units()?;
         let list = ["--user", "list-units", "--type=scope", "--state=running", "--no-legend", "--plain", "run-*"];
-        let listed = self.output("systemctl", &list);
+        let listed = self.program_run("systemctl", &list);
         if !listed.succeeded() {
             return None;
         }
@@ -1129,9 +943,73 @@ impl Ci {
         Some(units.filter(|unit| !own_units.contains(*unit)).count())
     }
 
+    /// The listed tests under `--cfg shuttle`, which maps the `sync` facade to the `shuttle` crate, COMPILER_SPEC,
+    /// Deterministic simulation with seeds and faults, built in release into a target directory of their own. A name in
+    /// `[package.metadata.ci] shuttle` that `tests/requirements.toml` does not list fails, so no shuttle test skips
+    /// unseen.
+    fn shuttle_tests_run(&mut self, inputs: &RunInputs) {
+        let RunInputs { plan, tests: other_tests, shuttle_names, shuttle_tests, .. } = inputs;
+        let is_listed = |name: &str| shuttle_tests.iter().any(|test| test.id == name);
+        let unlisted: Vec<&String> = shuttle_names.iter().filter(|name| !is_listed(name)).collect();
+        if !unlisted.is_empty() {
+            for name in unlisted {
+                self.fail("shuttle", name, "is in [package.metadata.ci] shuttle but no requirement lists it");
+            }
+            return;
+        }
+        if shuttle_tests.is_empty() {
+            return self.print("ci: skip shuttle");
+        }
+        let holds_shuttle_test = |target: &str| shuttle_tests.iter().any(|test| test.function.target == target);
+        let targets = plan.targets.iter().filter(|target| holds_shuttle_test(&target.name)).collect();
+        let skipped: Vec<GateTest> =
+            other_tests.iter().filter(|test| holds_shuttle_test(&test.function.target)).cloned().collect();
+        let run =
+            TestRun { step: "shuttle", release: true, units: false, targets, listed: shuttle_tests, skipped: &skipped };
+        let environment = self.environment.clone();
+        self.environment_set("RUSTFLAGS", SHUTTLE_FLAGS);
+        self.environment_set("CARGO_TARGET_DIR", SHUTTLE_TARGET_PATH);
+        self.tests_run(&run, plan);
+        self.environment = environment;
+    }
+
+    /// The simulation driver in release, so the replay line a full-tier failure prints runs the shipped build. Skipped
+    /// while the driver has no source.
+    fn simulation_driver_build(&mut self) {
+        if !self.root.join(NYA_SIM_PATH).exists() {
+            return self.print("ci: skip nya-sim");
+        }
+        let build = ["build", "--release", "--package", "cli", "--features", "simulation", "--bin", "nya-sim"];
+        let outcome = self.cargo_run(&build);
+        if !outcome.succeeded() {
+            let message = format!("cargo {} failed", build.join(" "));
+            self.fail_with_stderr("nya-sim", NYA_SIM_PATH, message, &outcome.stderr);
+        }
+    }
+
+    fn mutants_check(&mut self, current: usize) {
+        if Some(current) < phase_index("P2") {
+            return self.print("ci: skip mutants");
+        }
+        let message = "cargo-mutants over the checker, resolver, expansion and lowering lands with P2";
+        self.fail("mutants", "crates", message);
+    }
+
+    // ------------------------------------------------------------------------------------------------------ the change
+
+    /// Runs an xtask command that judges by the listed tests that failed.
+    fn failing_tests_judge(&mut self, command: &[&str]) {
+        let failing = self.failing.clone();
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        let options = ["--mode", self.mode.name(), "--failing"];
+        self.xtask_command_run(&[command, &options, &failing].concat());
+    }
+
+    // --------------------------------------------------------------------------------------------------------- the end
+
     /// The days remaining of the phase's timebox. At twice the timebox the phase stops for a dated decision that cuts,
     /// splits or extends it, and the run fails until the header's `timebox_decision` is dated on or after that day.
-    fn step_days(&mut self, phase: &str, header: &BTreeMap<String, String>, today: &str) {
+    fn timebox_check(&mut self, phase: &str, header: &BTreeMap<String, String>, today: &str) {
         let header_day = |key: &str| header.get(key).and_then(|day| day_parse(day));
         let timebox = header.get("timebox_days").and_then(|days| days.parse::<i64>().ok());
         let (Some(started), Some(timebox), Some(today)) = (header_day("started"), timebox, day_parse(today)) else {
@@ -1153,13 +1031,126 @@ impl Ci {
         );
         self.fail("timebox", TODO_PATH, message);
     }
+
+    /// What the run took, and each part of a second or more, the longest first.
+    fn part_times_print(&mut self) {
+        let total: Duration = self.times.iter().map(|(_, time)| *time).sum();
+        let mut parts: Vec<&(String, Duration)> = self.times.iter().filter(|(_, time)| time.as_secs() > 0).collect();
+        parts.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+        let parts: String = parts.iter().map(|(part, time)| format!(", {part} {} s", time.as_secs())).collect();
+        self.print(&format!("ci: took {} s{parts}", total.as_secs()));
+    }
+
+    /// Says how many listed tests a fast run left out.
+    fn tests_left_out_print(&mut self, inputs: &RunInputs) {
+        let full_tier = inputs.tests.iter().filter(|test| target_is_full(&inputs.plan.targets, &test.function.target));
+        let left_out = full_tier.chain(&inputs.shuttle_tests);
+        if let Some(line) = not_run_line(left_out.map(|test| test.function.target.as_str())) {
+            self.print(&line);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------- processes
+
+    /// An xtask command as a process of its own, whose `ci: ` lines are the step's. A line the run has said, a finding
+    /// of a check that runs twice, is said and counted once.
+    fn xtask_command_run(&mut self, arguments: &[&str]) {
+        let outcome = self.program_run(&self.xtask, arguments);
+        let mut failed = false;
+        for line in outcome.stdout.lines().filter(|line| line.starts_with("ci: ")) {
+            let failure = !outcome.succeeded() && line.starts_with("ci: FAIL");
+            failed |= failure;
+            if self.lines_said.insert(line.to_owned()) {
+                self.failures += usize::from(failure);
+                self.print(line);
+            }
+        }
+        if !outcome.succeeded() && !failed {
+            self.fail(arguments[0], "xtask", last_line_said(&outcome.stderr));
+        }
+    }
+
+    fn cargo_run(&self, arguments: &[&str]) -> Outcome {
+        self.program_run(&self.cargo, arguments)
+    }
+
+    fn program_run(&self, program: impl AsRef<Path>, arguments: &[&str]) -> Outcome {
+        let mut command = Command::new(program.as_ref());
+        command.args(arguments).current_dir(&self.root).stdin(Stdio::null());
+        for (name, value) in &self.environment {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        match command.output() {
+            Ok(output) => Outcome {
+                code: output.status.code(),
+                started: true,
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            },
+            Err(error) => {
+                let stderr = format!("{} does not start: {error}", program.as_ref().display());
+                Outcome { code: None, started: false, stdout: String::new(), stderr }
+            }
+        }
+    }
+
+    fn environment_set(&mut self, name: &str, value: &str) {
+        self.environment.insert(name.to_owned(), Some(value.to_owned()));
+    }
+
+    fn environment_holds(&self, name: &str) -> bool {
+        self.environment.get(name).is_some_and(Option::is_some)
+    }
+
+    fn file_read(&self, path: &str) -> Result<String, Failures> {
+        fs::read_to_string(self.root.join(path)).map_err(|error| Failures::one("read", path, error))
+    }
+
+    // ---------------------------------------------------------------------------------------------- lines and failures
+
+    /// Ends a part of the run, which began where the one before it ended.
+    fn part_end(&mut self, part: &str) {
+        let now = Instant::now();
+        self.times.push((part.to_owned(), now - self.lap));
+        self.lap = now;
+    }
+
+    fn fail(&mut self, step: &str, location: &str, message: impl std::fmt::Display) {
+        self.failures_add(Failures::one(step, location, message));
+    }
+
+    /// A failure of a command that names no finding of its own, then the last lines it wrote to standard error.
+    fn fail_with_stderr(&mut self, step: &str, location: &str, message: impl std::fmt::Display, stderr: &str) {
+        self.fail(step, location, message);
+        self.stderr_print(step, stderr);
+    }
+
+    fn stderr_print(&mut self, step: &str, stderr: &str) {
+        for line in stderr_lines_last(step, stderr) {
+            self.print(&line);
+        }
+    }
+
+    fn failures_add(&mut self, failures: Failures) {
+        self.failures += failures.lines.len();
+        for line in failures.lines {
+            self.print(&line);
+        }
+    }
+
+    fn print(&mut self, line: &str) {
+        // A gate running these tests would relay the lines as its own.
+        #[cfg(test)]
+        self.printed.push(line.to_owned());
+        #[cfg(not(test))]
+        line_print(line);
+    }
 }
 
-// ----------------------------------------------------------------------------------------------------------- parsing
-
-fn release_flags(release: bool) -> &'static [&'static str] {
-    if release { &["--release"] } else { &[] }
-}
+// -------------------------------------------------------------------------------------------------- reading the inputs
 
 /// The `<key>: <value>` lines of `TODO.md` up to its first empty line.
 fn todo_header(text: &str) -> BTreeMap<String, String> {
@@ -1179,6 +1170,122 @@ fn gate_tests(targets: &[TestTarget], listed: &[ListedTest]) -> Vec<GateTest> {
     listed.iter().filter_map(gate_test).collect()
 }
 
+/// The rows of PROJECT_SPEC's temporaries table whose phase has not passed or come, each name with its phase.
+fn temporaries_allowed(specification: &str, current: usize) -> BTreeMap<String, String> {
+    let mut allowed = BTreeMap::new();
+    for line in specification.lines().filter(|line| line.starts_with("| `")) {
+        let cells = table_row_cells(line);
+        let [name, phase, ..] = cells.as_slice() else { continue };
+        let Some(name) = name.strip_prefix('`').and_then(|name| name.strip_suffix('`')) else { continue };
+        let is_marker_name = name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
+        if is_marker_name && phase_index(phase) > Some(current) {
+            allowed.insert(name.to_owned(), phase.clone());
+        }
+    }
+    allowed
+}
+
+// --------------------------------------------------------------------------------------- reading what the checks print
+
+/// A line `rg` found: `<path>:<line>` and its text.
+struct FoundLine {
+    place: String,
+    text: String,
+}
+
+/// A line of `rg`, `<path>:<line>:<text>`.
+fn found_line_parse(line: &str) -> Option<FoundLine> {
+    let (path, rest) = line.split_once(':')?;
+    let (number, text) = rest.split_once(':')?;
+    Some(FoundLine { place: format!("{path}:{number}"), text: text.to_owned() })
+}
+
+/// A `temporary(<name>): until P<n>` marker.
+struct TemporaryMarker<'a> {
+    name: &'a str,
+    phase: &'a str,
+}
+
+/// Why a line `MARKER_PATTERN` matched fails; `None` for a temporary its open row allows and for a line whose only
+/// marker is the name of `TODO.md`, the file that holds where work stands.
+fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<String> {
+    let line = line.replace(TODO_PATH, "");
+    if line.contains(IGNORED) {
+        return Some("an ignored test".to_owned());
+    }
+    if let Some(TemporaryMarker { name, phase }) = temporary_marker_parse(&line) {
+        return match temporaries.get(name) {
+            None => Some(format!("{TEMPORARY}{name}) has no open row in the temporaries table")),
+            Some(row) if row != phase => Some(format!("{TEMPORARY}{name}) is removed at {row}")),
+            Some(_) => None,
+        };
+    }
+    if names(&line, "temporary") && line.contains(TEMPORARY) {
+        return Some(format!("a temporary marker is `// {TEMPORARY}<name>): until P<n>`"));
+    }
+    if MARKERS.iter().any(|marker| names(&line, marker)) {
+        let [first, second, third, last] = MARKERS;
+        return Some(format!("a {first}, {second}, {third} or {last} marker"));
+    }
+    None
+}
+
+/// The first well-formed marker of the line.
+fn temporary_marker_parse(line: &str) -> Option<TemporaryMarker<'_>> {
+    line.split(TEMPORARY).skip(1).find_map(|rest| {
+        let (name, after) = rest.split_once(')')?;
+        let until = after.strip_prefix(": until ")?;
+        let phase = until.split(|character: char| !character.is_ascii_alphanumeric()).next()?;
+        phase_index(phase).is_some().then_some(TemporaryMarker { name, phase })
+    })
+}
+
+/// The version after `before` in what a tool printed.
+fn version_in_output<'a>(outcome: &'a Outcome, before: &str) -> Option<&'a str> {
+    let mut printed = outcome.stdout.lines().chain(outcome.stderr.lines());
+    printed.find_map(|line| version_after(line, before))
+}
+
+/// The version that stands after `before` in a line, up to a space or a `/`.
+fn version_after<'line>(line: &'line str, before: &str) -> Option<&'line str> {
+    let (_, version) = line.split_once(before)?;
+    version.trim_start().split(|character: char| character.is_whitespace() || character == '/').next()
+}
+
+/// A short-format compiler message, `<file>:<line>:<column>: error[E0277]: <message>`, its code optional: the location
+/// and the message.
+fn clippy_finding_parse(line: &str) -> Option<(&str, &str)> {
+    let (location, finding) = line.split_once(": ")?;
+    let (file_and_row, column) = location.rsplit_once(':')?;
+    let (file, row) = file_and_row.rsplit_once(':')?;
+    let is_number = |text: &str| text.parse::<u32>().is_ok();
+    if file.contains([' ', ':']) || !is_number(row) || !is_number(column) {
+        return None;
+    }
+    let (level_and_code, message) = finding.split_once(": ")?;
+    let level = level_and_code.split('[').next()?;
+    matches!(level, "error" | "warning").then_some((location, message))
+}
+
+/// The last executable cargo's JSON messages name.
+fn executable_built(stdout: &str) -> Option<String> {
+    for line in stdout.lines().rev() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if message["reason"] == "compiler-artifact"
+            && let Some(executable) = message["executable"].as_str()
+        {
+            return Some(executable.to_owned());
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------------------------- reading what the tests print
+
+fn release_flags(release: bool) -> &'static [&'static str] {
+    if release { &["--release"] } else { &[] }
+}
+
 /// The arguments that have cargo run every test of the run's targets but the listed ones.
 fn unlisted_arguments<'a>(run: &'a TestRun) -> Vec<&'a str> {
     let mut arguments = vec!["test", "--no-fail-fast", "--config", TARGET_RUNNER];
@@ -1196,6 +1303,29 @@ fn unlisted_arguments<'a>(run: &'a TestRun) -> Vec<&'a str> {
         arguments.extend(["--skip", &test.function.name]);
     }
     arguments
+}
+
+/// A test process that started. A package's library and binary may share a name.
+struct StartedTarget<'a> {
+    package: &'a str,
+    name: &'a str,
+    /// Whether it printed its summary.
+    ended: bool,
+}
+
+/// The test processes that started, in order.
+fn targets_started(stdout: &str) -> Vec<StartedTarget<'_>> {
+    let mut targets: Vec<StartedTarget> = Vec::new();
+    for line in stdout.lines() {
+        if let Some((package, executable)) = line.strip_prefix("ci: ran ").and_then(|rest| rest.split_once(' ')) {
+            // Cargo ends the name of the executable with `-<hash>`.
+            let name = executable.rsplit_once('-').map_or(executable, |(name, _hash)| name);
+            targets.push(StartedTarget { package, name, ended: false });
+        } else if let Some(running) = targets.last_mut() {
+            running.ended |= line.starts_with("test result: ");
+        }
+    }
+    targets
 }
 
 /// Fails each target of the run that never started, and each that started and printed no summary line: it ended early,
@@ -1223,42 +1353,13 @@ fn result_line_parse(line: &str) -> Option<(&str, bool)> {
     }
 }
 
-/// A short-format compiler message, `<file>:<line>:<column>: error[E0277]: <message>`, its code optional: the location
-/// and the message.
-fn clippy_finding_parse(line: &str) -> Option<(&str, &str)> {
-    let (location, finding) = line.split_once(": ")?;
-    let (file_and_row, column) = location.rsplit_once(':')?;
-    let (file, row) = file_and_row.rsplit_once(':')?;
-    let is_number = |text: &str| text.parse::<u32>().is_ok();
-    if file.contains([' ', ':']) || !is_number(row) || !is_number(column) {
-        return None;
-    }
-    let (level_and_code, message) = finding.split_once(": ")?;
-    let level = level_and_code.split('[').next()?;
-    matches!(level, "error" | "warning").then_some((location, message))
-}
-
-/// A line of `rg`, `<path>:<line>:<text>`.
-fn found_line_parse(line: &str) -> Option<FoundLine> {
-    let (path, rest) = line.split_once(':')?;
-    let (number, text) = rest.split_once(':')?;
-    Some(FoundLine { place: format!("{path}:{number}"), text: text.to_owned() })
-}
-
-/// The version after `before` in what a tool printed.
-fn version_find<'a>(outcome: &'a Outcome, before: &str) -> Option<&'a str> {
-    let mut printed = outcome.stdout.lines().chain(outcome.stderr.lines());
-    printed.find_map(|line| version_after(line, before))
-}
-
-/// The version that stands after `before` in a line, up to a space or a `/`.
-fn version_after<'line>(line: &'line str, before: &str) -> Option<&'line str> {
-    let (_, version) = line.split_once(before)?;
-    version.trim_start().split(|character: char| character.is_whitespace() || character == '/').next()
+/// Whether what follows `FAIL ` is the Neovim test's closing `<n> checks, <m> failed`.
+fn nvim_line_is_total(check: &str) -> bool {
+    check.split_once(" checks, ").is_some_and(|(count, _)| count.parse::<u32>().is_ok())
 }
 
 /// The systemd units this process and those above it sit in; `None` when `/proc` does not say.
-fn own_units_list() -> Option<BTreeSet<String>> {
+fn own_systemd_units() -> Option<BTreeSet<String>> {
     let mut units = BTreeSet::new();
     let mut process: u32 = std::process::id();
     while process > 1 {
@@ -1273,100 +1374,7 @@ fn own_units_list() -> Option<BTreeSet<String>> {
     Some(units)
 }
 
-/// The last executable cargo's JSON messages name.
-fn executable_built(stdout: &str) -> Option<String> {
-    for line in stdout.lines().rev() {
-        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        if message["reason"] == "compiler-artifact"
-            && let Some(executable) = message["executable"].as_str()
-        {
-            return Some(executable.to_owned());
-        }
-    }
-    None
-}
-
-/// How many of a command's last lines a failure shows, and how many characters of each.
-const STDERR_LINES_MAX: usize = 12;
-const STDERR_LINE_LENGTH_MAX: usize = 300;
-
-/// The last lines a failed command wrote to standard error that say something, each marked as `step`'s, so that none
-/// reads as a failure of its own.
-pub fn stderr_lines_last(step: &str, stderr: &str) -> Vec<String> {
-    let written: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
-    let last = &written[written.len().saturating_sub(STDERR_LINES_MAX)..];
-    let mut marked = Vec::new();
-    for line in last {
-        let shown: String = line.chars().take(STDERR_LINE_LENGTH_MAX).collect();
-        marked.push(format!("ci: stderr {step}: {shown}"));
-    }
-    marked
-}
-
-/// The last line that says something, for a command that failed without a finding of its own.
-fn reason_last(text: &str) -> &str {
-    text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no output")
-}
-
-/// Whether what follows `FAIL ` is the Neovim test's closing `<n> checks, <m> failed`.
-fn nvim_total_is(check: &str) -> bool {
-    check.split_once(" checks, ").is_some_and(|(count, _)| count.parse::<u32>().is_ok())
-}
-
-/// The rows of PROJECT_SPEC's temporaries table whose phase has not passed or come, each name with its phase.
-fn temporaries_allowed(specification: &str, current: usize) -> BTreeMap<String, String> {
-    let mut allowed = BTreeMap::new();
-    for line in specification.lines().filter(|line| line.starts_with("| `")) {
-        let cells = cells_split(line);
-        let [name, phase, ..] = cells.as_slice() else { continue };
-        let Some(name) = name.strip_prefix('`').and_then(|name| name.strip_suffix('`')) else { continue };
-        let is_marker_name = name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_');
-        if is_marker_name && phase_index(phase) > Some(current) {
-            allowed.insert(name.to_owned(), phase.clone());
-        }
-    }
-    allowed
-}
-
-/// A `temporary(<name>): until P<n>` marker.
-struct TemporaryMarker<'a> {
-    name: &'a str,
-    phase: &'a str,
-}
-
-/// The first well-formed marker of the line.
-fn temporary_marker_parse(line: &str) -> Option<TemporaryMarker<'_>> {
-    line.split(TEMPORARY).skip(1).find_map(|rest| {
-        let (name, after) = rest.split_once(')')?;
-        let until = after.strip_prefix(": until ")?;
-        let phase = until.split(|character: char| !character.is_ascii_alphanumeric()).next()?;
-        phase_index(phase).is_some().then_some(TemporaryMarker { name, phase })
-    })
-}
-
-/// Why a line `MARKER_PATTERN` matched fails; `None` for a temporary its open row allows and for a line whose only
-/// marker is the name of `TODO.md`, the file that holds where work stands.
-fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<String> {
-    let line = line.replace(TODO_PATH, "");
-    if line.contains(IGNORED) {
-        return Some("an ignored test".to_owned());
-    }
-    if let Some(TemporaryMarker { name, phase }) = temporary_marker_parse(&line) {
-        return match temporaries.get(name) {
-            None => Some(format!("{TEMPORARY}{name}) has no open row in the temporaries table")),
-            Some(row) if row != phase => Some(format!("{TEMPORARY}{name}) is removed at {row}")),
-            Some(_) => None,
-        };
-    }
-    if names(&line, "temporary") && line.contains(TEMPORARY) {
-        return Some(format!("a temporary marker is `// {TEMPORARY}<name>): until P<n>`"));
-    }
-    if MARKERS.iter().any(|marker| names(&line, marker)) {
-        let [first, second, third, last] = MARKERS;
-        return Some(format!("a {first}, {second}, {third} or {last} marker"));
-    }
-    None
-}
+// ------------------------------------------------------------------------------------------------------------- the end
 
 /// The days from 1970-01-01 to a `YYYY-MM-DD` of the Gregorian calendar.
 fn day_parse(text: &str) -> Option<i64> {
@@ -1389,6 +1397,41 @@ fn day_format(day: i64) -> String {
     let month = (1..=12).rev().find(|month| has_begun(year, *month)).unwrap_or(1);
     let day_of_month = day - first_of(year, month).unwrap_or(day) + 1;
     format!("{year:04}-{month:02}-{day_of_month:02}")
+}
+
+/// How many listed tests a fast run left out, given the target of each, and the command that judges them.
+fn not_run_line<'a>(targets: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for target in targets {
+        *counts.entry(target).or_default() += 1;
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let total: usize = counts.values().sum();
+    let counts: Vec<String> = counts.iter().map(|(target, count)| format!("{target} {count}")).collect();
+    let judged = "cargo xtask parent --tier full compares the full tier with the parent";
+    Some(format!("ci: not run {total} listed tests, {}; {judged}", counts.join(", ")))
+}
+
+// ------------------------------------------------------------------------------------------------------ standard error
+
+/// The last lines a failed command wrote to standard error that say something, each marked as `step`'s, so that none
+/// reads as a failure of its own.
+pub fn stderr_lines_last(step: &str, stderr: &str) -> Vec<String> {
+    let written: Vec<&str> = stderr.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
+    let last = &written[written.len().saturating_sub(STDERR_LINES_MAX)..];
+    let mut marked = Vec::new();
+    for line in last {
+        let shown: String = line.chars().take(STDERR_LINE_LENGTH_MAX).collect();
+        marked.push(format!("ci: stderr {step}: {shown}"));
+    }
+    marked
+}
+
+/// The last line that says something, for a command that failed without a finding of its own.
+fn last_line_said(text: &str) -> &str {
+    text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("no output")
 }
 
 #[cfg(test)]
@@ -1507,22 +1550,22 @@ mod tests {
     }
 
     #[test]
-    fn step_nya_sim_builds_the_driver_once_it_has_a_source() {
+    fn simulation_driver_build_builds_the_driver_once_it_has_a_source() {
         let (_scratch, mut ci) = stand_in("ci-nya-sim", Mode::Full, "exit 1", "");
-        ci.step_nya_sim();
+        ci.simulation_driver_build();
         assert_eq!(ci.printed, ["ci: skip nya-sim"]);
         assert!(calls(&ci, "cargo").is_empty());
         write(&ci.root, NYA_SIM_PATH, "fn main() {}\n");
-        ci.step_nya_sim();
+        ci.simulation_driver_build();
         assert_eq!(ci.failures, 1);
         assert_eq!(calls(&ci, "cargo"), ["build --release --package cli --features simulation --bin nya-sim"]);
     }
 
     #[test]
-    fn step_clippy_also_judges_the_fuzz_crate_without_its_features() {
+    fn clippy_check_also_judges_the_fuzz_crate_without_its_features() {
         let body = "case \"$*\" in *'--package fuzz'*) echo 'a.rs:1:2: error: unresolved import' >&2; exit 1;; esac";
         let (_scratch, mut ci) = stand_in("ci-clippy", Mode::Fast, body, "");
-        ci.step_clippy();
+        ci.clippy_check();
         assert_eq!(ci.printed, ["ci: FAIL clippy a.rs:1:2 unresolved import"]);
         let selections = ["--workspace --all-targets", "--package fuzz --lib"];
         let expected = selections.map(|selection| format!("clippy {selection} --message-format short -- -D warnings"));
@@ -1530,27 +1573,27 @@ mod tests {
     }
 
     #[test]
-    fn step_build_exports_the_executable_cargo_names() {
+    fn nya_build_exports_the_executable_cargo_names() {
         let body = "echo '{\"reason\":\"compiler-artifact\",\"executable\":\"/elsewhere/debug/nya\"}'\n\
                     echo '{\"reason\":\"compiler-artifact\",\"executable\":null}'\n\
                     echo '{\"reason\":\"build-finished\",\"success\":true}'";
         let (_scratch, mut ci) = stand_in("ci-build", Mode::Fast, body, "");
-        ci.step_build(false);
+        ci.nya_build(false);
         assert_eq!(ci.environment.get("NYA_BIN"), Some(&Some("/elsewhere/debug/nya".to_owned())));
         assert!(ci.printed.is_empty(), "{:?}", ci.printed);
         let (_scratch, mut ci) = stand_in("ci-build-none", Mode::Fast, "", "");
-        ci.step_build(true);
+        ci.nya_build(true);
         assert_eq!(ci.printed, ["ci: FAIL build-release crates/nya cargo build names no nya executable"]);
     }
 
     #[test]
-    fn step_xtask_fails_a_command_that_cannot_run_and_counts_its_failures() {
+    fn xtask_command_run_fails_a_command_that_cannot_run_and_counts_its_failures() {
         let (_scratch, mut ci) = stand_in("ci-step", Mode::Fast, "", "exit 101");
-        ci.step_xtask(&["lines", "--parent", "none"]);
+        ci.xtask_command_run(&["lines", "--parent", "none"]);
         assert_eq!((ci.failures, ci.printed.as_slice()), (1, ["ci: FAIL lines xtask no output".to_owned()].as_slice()));
         let body = "echo 'ci: FAIL trace a b'; echo 'ci: skip trace c'; echo note; echo 'ci: FAIL trace d e'; exit 1";
         let (_scratch, mut ci) = stand_in("ci-step-lines", Mode::Fast, "", body);
-        ci.step_xtask(&["trace"]);
+        ci.xtask_command_run(&["trace"]);
         assert_eq!(ci.printed, ["ci: FAIL trace a b", "ci: skip trace c", "ci: FAIL trace d e"]);
         assert_eq!(ci.failures, 2);
     }
@@ -1603,13 +1646,13 @@ mod tests {
     fn a_search_that_errors_and_a_tool_not_listed_fail() {
         let (_scratch, mut ci) = stand_in("ci-search", Mode::Fast, "", "");
         write(&ci.root, "crates/a.rs", &format!("// {}: x\n", MARKERS[0]));
-        ci.step_markers(&BTreeMap::new());
+        ci.markers_check(&BTreeMap::new());
         assert!(ci.printed[0].starts_with("ci: FAIL markers crates rg failed: rg: tests: "), "{:?}", ci.printed);
         assert_eq!(ci.failures, 1);
         let (_scratch, mut ci) = stand_in("ci-tools", Mode::Fast, "", "");
-        ci.step_tools(&toml::Table::new());
+        ci.tool_versions_check(&toml::Table::new());
         assert_eq!(ci.printed, ["ci: FAIL tools benches/budgets.toml has no [tools] table"]);
-        ci.step_tools(&"[tools]\nneovim = \"0\"\n".parse().expect("parses"));
+        ci.tool_versions_check(&"[tools]\nneovim = \"0\"\n".parse().expect("parses"));
         for tool in ["tree_sitter", "cargo_fuzz", "cargo_mutants", "valgrind", "llvm", "sdl3", "mesa"] {
             let failure = format!("ci: FAIL tools {tool} is not in [tools] of benches/budgets.toml");
             assert!(ci.printed.contains(&failure), "{:?}", ci.printed);
@@ -1715,10 +1758,10 @@ mod tests {
         };
         type Step<'a> = (&'a str, &'a str, &'a dyn Fn(&mut Ci));
         let steps: [Step; 5] = [
-            ("fmt", "workspace failed without naming a file", &|ci| ci.step_fmt()),
-            ("build-debug", "crates/nya cargo build --package nya --bin nya failed", &|ci| ci.step_build(false)),
+            ("fmt", "workspace failed without naming a file", &|ci| ci.formatting_check()),
+            ("build-debug", "crates/nya cargo build --package nya --bin nya failed", &|ci| ci.nya_build(false)),
             ("test", "workspace cargo test failed to build or run", &|ci| ci.tests_unlisted_run(&run(true))),
-            ("clippy", "workspace failed without a finding", &|ci| ci.step_clippy()),
+            ("clippy", "workspace failed without a finding", &|ci| ci.clippy_check()),
             ("test t", "", &|ci| assert!(ci.tests_judge(false, "t", &[&gate_test("a", "P0")], false).len() == 1)),
         ];
         for (index, (step, failure, run)) in steps.into_iter().enumerate() {
@@ -1906,7 +1949,7 @@ mod tests {
         for line in ["test a ... ignored", "test a ... ci: skip a wall time", "test result: ok. 1 passed", "a ... ok"] {
             assert_eq!(result_line_parse(line), None, "{line}");
         }
-        assert!(nvim_total_is("3 checks, 1 failed") && !nvim_total_is("opens 3 checks, late"));
+        assert!(nvim_line_is_total("3 checks, 1 failed") && !nvim_line_is_total("opens 3 checks, late"));
     }
 
     #[test]
@@ -1920,17 +1963,17 @@ mod tests {
 
     /// The markers of a third party's header stay, one beside it is found.
     #[test]
-    fn step_markers_leaves_the_headers_of_a_third_party() {
+    fn markers_check_leaves_the_headers_of_a_third_party() {
         let (_scratch, mut ci) = stand_in("ci-third-party", Mode::Fast, "", "");
         for root in MARKER_ROOTS {
             write(&ci.root, &format!("{root}/a.rs"), "");
         }
         let marked = format!("// {}: x\n", MARKERS[0]);
         write(&ci.root, "tests/bind/library/include/a.h", &marked);
-        ci.step_markers(&BTreeMap::new());
+        ci.markers_check(&BTreeMap::new());
         assert_eq!(ci.failures, 0, "{:?}", ci.printed);
         write(&ci.root, "tests/bind/own.rs", &marked);
-        ci.step_markers(&BTreeMap::new());
+        ci.markers_check(&BTreeMap::new());
         assert_eq!(ci.failures, 1, "{:?}", ci.printed);
     }
 
@@ -1955,7 +1998,7 @@ mod tests {
     }
 
     #[test]
-    fn step_days_stops_at_twice_the_timebox_without_its_decision() {
+    fn timebox_check_stops_at_twice_the_timebox_without_its_decision() {
         assert_eq!(day_parse("1970-01-01"), Some(0));
         assert_eq!(day_parse("2026-12-23"), Some(20_810));
         assert_eq!(day_parse("2026-13-01"), None);
@@ -1965,7 +2008,7 @@ mod tests {
         let header = "phase: P0\nstarted: 2026-12-22\ntimebox_days: 28\ndesigner_days: 2\n";
         let ran = |header: &str, today: &str| {
             let (_scratch, mut ci) = stand_in(&format!("ci-days-{today}-{}", header.len()), Mode::Fast, "", "");
-            ci.step_days("P0", &todo_header(header), today);
+            ci.timebox_check("P0", &todo_header(header), today);
             ci.printed
         };
         assert_eq!(ran(header, "2027-02-15"), ["ci: P0 days remaining -27 of 28, designer days 2"]);

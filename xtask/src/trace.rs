@@ -354,7 +354,7 @@ pub struct PhaseRow {
 }
 
 /// A table row's cells, split at each `|` that no backslash escapes.
-pub fn cells_split(line: &str) -> Vec<String> {
+pub fn table_row_cells(line: &str) -> Vec<String> {
     let mut cells = Vec::new();
     let mut cell = String::new();
     let mut characters = line.trim().trim_start_matches('|').chars().peekable();
@@ -411,7 +411,7 @@ pub fn phase_rows_parse(text: &str) -> Vec<PhaseRow> {
         if !inside || !line.starts_with("| P") {
             continue;
         }
-        let cells = cells_split(line);
+        let cells = table_row_cells(line);
         let [phase, _goal, closed, harness, gate, ..] = cells.as_slice() else { continue };
         if phase_index(phase).is_none() {
             continue;
