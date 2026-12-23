@@ -419,6 +419,28 @@ fn fix_exits_as_check_does_over_an_error_beside_a_form_of_a_later_phase() {
     }
 }
 
+/// What the rounds before a stop fixed is written, in every file: `nya check` reports `helper.nl`'s missing `;`, and
+/// once it stands, only the form of a later phase in `main.nl` is left.
+#[test]
+fn fix_writes_the_files_it_fixed_before_the_program_stops_at_a_later_phase() {
+    let main = "scope main;\n\nconst helper := scope \"helper\";\n\n\
+                const same := fn(a: String, b: String) -> b8 {\n    return a == b;\n};\n\n\
+                const count := fn() -> u32 {\n    return helper.count();\n};\n\nconst main := fn() {};\n";
+    let helper = |end: &str| format!("scope helper;\n\npub const count := fn() -> u32 {{\n    return 1{end}\n}};\n");
+    let platform = project(&[("main.nl", main), ("helper.nl", &helper(""))]);
+    let checked = nya(&platform, &["check", "/project/main.nl"]);
+    assert_eq!(checked.code, 1, "{}{}", checked.stdout, checked.stderr);
+    let phase = "nya fix: not supported yet: P3\n";
+    let reported = format!("nya fix: changed `/project/helper.nl` before it stopped, edits 1\n{phase}");
+    for stderr in [reported.as_str(), phase] {
+        let run = nya(&platform, &["fix", "/project/main.nl"]);
+        assert_eq!((run.code, run.stderr.as_str()), (2, stderr), "{}", run.stdout);
+        assert_eq!(text_of(&platform, "helper.nl"), helper(";"));
+        assert_eq!(text_of(&platform, "main.nl"), main);
+    }
+    assert_eq!(nya(&platform, &["check", "/project/main.nl"]).code, 2);
+}
+
 /// What the file's text alone decides is fixed though its program does not check yet, here for a pattern of a `let`,
 /// P6's, and a phase that stops the run stays reported.
 #[test]

@@ -1416,7 +1416,8 @@ const FIX_SHARED_INPUTS_MIN: u64 = 100;
 
 /// `nya fix` never turns a program that checks into one that does not, its output parses at least as well as its
 /// input, and a second run changes nothing and exits the same, R-141. All of it holds of a run a later phase's form
-/// ends too, which changes a file only where the file's own text gives a certain edit.
+/// ends too, which changes a file only where the file's own text gives a certain edit, unless `nya check` reports an
+/// error of it.
 #[test]
 fn fix_breaks_no_program_and_is_idempotent() {
     let test = SeededTest::new("properties", "fix_breaks_no_program_and_is_idempotent", 1_000);
@@ -1434,7 +1435,7 @@ fn fix_breaks_no_program_and_is_idempotent() {
             return Err(format!("nya fix exits {code} over {shown:?}"));
         }
         let after = String::from_utf8_lossy(&fixed).into_owned();
-        if code == 2 && fixed != source && !certain_edit_in_text(&source) {
+        if (checked, code) == (2, 2) && fixed != source && !certain_edit_in_text(&source) {
             return Err(format!(
                 "a run that ended early turned {shown:?}, whose text has no certain edit, into {after:?}"
             ));

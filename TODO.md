@@ -133,12 +133,6 @@ error nodes and where the grammar still reads `5. and` as a member.
 
 ## Next
 
-- `nya fix` over several files where a later phase stops the program, R-141: `main.nl` holds
-  `const same := fn(a: String, b: String) -> b8 { return a == b; };` and `const helper := scope "helper";`, and
-  `helper.nl` misses the `;` at a line's end. `nya check` reports the `;` and exits 1. `nya fix` inserts it in memory,
-  meets the awaited form in the next round, drops what it settled, looks at `main.nl` alone and exits 2 without writing
-  `helper.nl` or printing its error, on every run. The Decisions entry of 2026-12-23 on `nya fix` where a later phase
-  stops the program fixes the named file alone, so the change amends it.
 - From the twenty and the ten decisions of 2026-12-23, for whoever writes the code: the golden cases their entries name
   wait in `tests/golden/language.md` for their phases. In `editors/tree-sitter-nya/`, `escape_sequence` takes a `\`
   before a line end, with a corpus case. In the frontend, `N0003` for `..value` in a struct literal goes, and with it

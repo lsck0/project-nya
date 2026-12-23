@@ -1,12 +1,13 @@
 //! `nya fix [path]`, R-141: applies every certain edit of a program's diagnostics, never a suggested one, to all of
 //! its files or to none.
 //!
-//! The program is checked in rounds over the files held in memory. A round applies the edits of as many diagnostics
-//! as stand clear of each other, all of one diagnostic's or none, and the next round checks the result, until no
-//! certain edit is left; only then is anything written. A file whose syntax a round's edits break further goes back
-//! to its text before them and is edited no more, and so do all files of a round that breaks a program without errors,
-//! while the others go on. The toolchain's `std/` and the vendored packages are not the program's to edit, by whatever
-//! link they are reached, so their diagnostics are reported alone.
+//! The program is checked in rounds over the files held in memory. A round applies the edits of as many diagnostics as
+//! stand clear of each other, all of one diagnostic's or none, and the next round checks the result, until no certain
+//! edit is left; only then is anything written. A file whose syntax a round's edits break further goes back to its text
+//! before them and is edited no more, and so do all files of a round that breaks a program without errors, while the
+//! others go on. A round whose program stops at what a later phase brings reads the named file and those edited before
+//! by their text alone, so what the earlier rounds fixed is written. The toolchain's `std/` and the vendored packages
+//! are not the program's to edit, by whatever link they are reached, so their diagnostics are reported alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -59,14 +60,7 @@ pub(crate) fn fix(
     }
     output.counts.name(&["errors", "warnings", "changed", "edits"]);
     let layout = Layout { std: std_directory(platform), project: project.clone() };
-    // Loading or checking the program may stop at what a later phase brings, before a file is written: what the named
-    // file's text alone decides is fixed all the same, and the phase reported.
-    let settle = |depth| rounds_settle(platform, executor, &layout, root, depth);
-    let (settled, stopped) = match crash::not_supported_catch(|| settle(Depth::Program)) {
-        Ok(settled) => (settled, None),
-        Err(phase) => (settle(Depth::File), Some(phase)),
-    };
-    let Settled { round, originals, held } = settled;
+    let Settled { round, originals, held } = rounds_settle(platform, executor, &layout, root);
     let (replacements, edits) = replacements_find(originals, &held);
     harness::counter!("fix.edits", edits);
     if let Err(failed) = files_replace(platform.files.as_ref(), &replacements) {
@@ -75,22 +69,15 @@ pub(crate) fn fix(
     }
     output.counts.add("changed", replacements.len() as u64);
     output.counts.add("edits", edits);
-    if let Some(NotSupported(phase)) = stopped {
+    if let Some(phase) = round.stopped {
         if !replacements.is_empty() {
-            output.error(&format!("nya fix: changed `{}` before it stopped, edits {edits}", root.display()));
+            let changed: Vec<String> =
+                replacements.iter().map(|replacement| format!("`{}`", replacement.path.display())).collect();
+            output.error(&format!("nya fix: changed {} before it stopped, edits {edits}", changed.join(", ")));
         }
         harness::not_supported(phase);
     }
     program_report(&round.loaded, |file| round.loaded.file_check(file).0, output)
-}
-
-/// What a round asks of the program.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Depth {
-    /// The named file's own diagnostics, those its text alone gives, no import loaded.
-    File,
-    /// Every file's diagnostics, the checker's among them.
-    Program,
 }
 
 /// Where the rounds ended.
@@ -101,13 +88,18 @@ struct Settled {
     held: Arc<HeldFiles>,
 }
 
-/// Checks to `depth` and applies the certain edits to files held in memory until none is left.
-fn rounds_settle(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path, depth: Depth) -> Settled {
+/// Checks the program and applies the certain edits to files held in memory until none is left.
+fn rounds_settle(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Settled {
     let held = Arc::new(HeldFiles { files: platform.files.clone(), texts: Mutex::default() });
     let checked = Platform { files: held.clone(), ..platform.clone() };
-    let check = || Round::check(&checked, executor, layout, root, depth);
+    let named = held.key(root);
+    let check = |edited: &BTreeSet<PathBuf>| {
+        let others = edited.iter().filter(|&path| *path != named);
+        let alone: Vec<&Path> = std::iter::once(root).chain(others.map(PathBuf::as_path)).collect();
+        Round::check(&checked, executor, layout, &alone)
+    };
     let mut originals: BTreeMap<PathBuf, Original> = BTreeMap::new();
-    let mut round = check();
+    let mut round = check(&BTreeSet::new());
     // The files whose edits made them worse.
     let mut kept: BTreeSet<PathBuf> = BTreeSet::new();
     let mut rounds = 0;
@@ -121,9 +113,9 @@ fn rounds_settle(platform: &Platform, executor: &dyn Executor, layout: &Layout, 
             held.hold(&fix.path, fix.after.clone());
         }
         rounds += 1;
-        let next = check();
+        let next = check(&originals.keys().chain(fixes.iter().map(|fix| &fix.path)).cloned().collect());
         // Of the edited files alone, each dropped round keeps one more file from the next.
-        let mut worse: BTreeSet<PathBuf> = next.worse(&round).iter().map(|path| held.key(path)).collect();
+        let mut worse = next.worse(&round, &held);
         worse.retain(|path| fixes.iter().any(|fix| fix.path == *path));
         if !worse.is_empty() || (next.has_errors() && !round.has_errors()) {
             harness::log!(Level::Error, "fix.round_dropped", rounds as u64, worse.len() as u64);
@@ -141,13 +133,6 @@ fn rounds_settle(platform: &Platform, executor: &dyn Executor, layout: &Layout, 
         round = next;
     }
     harness::counter!("fix.rounds", rounds as u64);
-    // As `nya check` refuses it: once nothing else is wrong, and here before anything is written.
-    if depth == Depth::Program
-        && !round.has_errors()
-        && let Some(phase) = round.awaited.or_else(|| round.loaded.database.phase_awaited())
-    {
-        harness::not_supported(phase);
-    }
     Settled { round, originals, held }
 }
 
@@ -192,12 +177,13 @@ fn write_failure_report(failed: &ReplaceError, replacements: &[Replacement], out
     output.diagnostic(&diagnostic, &[SourceView { path: &path, source, lines: &lines }]);
 }
 
-/// The program as one round checked it: each file's diagnostics, in the database's file order, and the phase of the
-/// first form the checker met that a later one brings.
+/// The files as one round checked them, each one's diagnostics in the database's file order: every file of the program,
+/// or, where the program stops, the named and the edited ones by their text alone.
 struct Round {
     loaded: Loaded,
     diagnostics: Vec<Vec<Diagnostic>>,
-    awaited: Option<&'static str>,
+    /// The later phase the program stops at.
+    stopped: Option<&'static str>,
 }
 
 /// One file's edits in a round.
@@ -209,33 +195,53 @@ struct Fix {
 }
 
 impl Round {
-    fn check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path, depth: Depth) -> Self {
+    /// Checks the program of the first of `alone`, or every file of `alone` by its text where that program stops.
+    fn check(platform: &Platform, executor: &dyn Executor, layout: &Layout, alone: &[&Path]) -> Self {
         let _span = harness::probe!("fix.round");
-        let loaded = match depth {
-            Depth::File => {
-                let mut database = Database::new(layout.clone(), executor.thread_count());
-                let text = match platform.files.read(root) {
-                    Ok(bytes) => SourceText::read(bytes),
-                    Err(error) => SourceText::Failed(error.to_string()),
-                };
-                database.apply_edit(&[root.to_path_buf()], vec![text]);
-                Loaded { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: vec![root.to_path_buf()] }
-            }
-            Depth::Program => loader::load(platform, executor, layout.clone(), root),
-        };
+        match crash::not_supported_catch(|| Self::program(platform, executor, layout, alone[0])) {
+            Ok(round) => round,
+            Err(NotSupported(phase)) => Self::texts(platform, executor, layout, alone, phase),
+        }
+    }
+
+    /// Checks every file of the program, and stops where `nya check` refuses it: at a form a later phase brings, once
+    /// nothing else is wrong.
+    fn program(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
+        let loaded = loader::load(platform, executor, layout.clone(), root);
         let mut awaited = None;
         let mut diagnostics = Vec::new();
         for &file in loaded.database.files() {
-            diagnostics.push(match depth {
-                Depth::File => loaded.database.file_diagnostics(file).to_vec(),
-                Depth::Program => {
-                    let (diagnostics, form) = loaded.file_check(file);
-                    awaited = awaited.or(form.map(|NotSupported(phase)| phase));
-                    diagnostics
-                }
-            });
+            let (reported, form) = loaded.file_check(file);
+            awaited = awaited.or(form.map(|NotSupported(phase)| phase));
+            diagnostics.push(reported);
         }
-        Self { loaded, diagnostics, awaited }
+        let round = Self { loaded, diagnostics, stopped: None };
+        if !round.has_errors()
+            && let Some(phase) = awaited.or_else(|| round.loaded.database.phase_awaited())
+        {
+            harness::not_supported(phase);
+        }
+        round
+    }
+
+    /// Reads each file by itself, no import loaded, for the diagnostics its text alone gives.
+    fn texts(
+        platform: &Platform,
+        executor: &dyn Executor,
+        layout: &Layout,
+        alone: &[&Path],
+        phase: &'static str,
+    ) -> Self {
+        let mut database = Database::new(layout.clone(), executor.thread_count());
+        let text_read = |path: &&Path| match platform.files.read(path) {
+            Ok(bytes) => SourceText::read(bytes),
+            Err(error) => SourceText::Failed(error.to_string()),
+        };
+        let paths: Vec<PathBuf> = alone.iter().map(|path| path.to_path_buf()).collect();
+        database.apply_edit(&paths, alone.iter().map(text_read).collect());
+        let diagnostics = database.files().iter().map(|&file| database.file_diagnostics(file).to_vec()).collect();
+        let loaded = Loaded { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: paths };
+        Self { loaded, diagnostics, stopped: Some(phase) }
     }
 
     /// The round's edits by file, each real file once, however many paths name it, and none of a `kept` one. A file is
@@ -274,16 +280,18 @@ impl Round {
         self.diagnostics.iter().flatten().any(is_error)
     }
 
-    /// The files with more syntax errors than in `before`.
-    fn worse(&self, before: &Round) -> Vec<PathBuf> {
-        let faults = |round: &Round, path: &Path| {
+    /// The files with more syntax errors than in `before`, of those both rounds hold and each by its one path, since a
+    /// file edited before a stop is read by that path and not by the import that reached it.
+    fn worse(&self, before: &Round, held: &HeldFiles) -> BTreeSet<PathBuf> {
+        let faults = |round: &Round| -> BTreeMap<PathBuf, usize> {
             let database = &round.loaded.database;
-            let file = database.file(path);
-            file.map_or(0, |file| database.file_diagnostics(file).iter().filter(|fault| is_error(fault)).count())
+            let count = |file| database.file_diagnostics(file).iter().filter(|fault| is_error(fault)).count();
+            database.files().iter().map(|&file| (held.key(database.path(file)), count(file))).collect()
         };
-        let database = &before.loaded.database;
-        let paths = database.files().iter().map(|&file| database.path(file));
-        paths.filter(|path| faults(self, path) > faults(before, path)).map(Path::to_path_buf).collect()
+        let mut worse = faults(self);
+        let earlier = faults(before);
+        worse.retain(|path, count| earlier.get(path).is_some_and(|earlier| *count > *earlier));
+        worse.into_keys().collect()
     }
 }
 

@@ -7973,3 +7973,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   the hash of the path, so a run replays, and refuses a name past 255 bytes in every call, as the real one does.
   Rejected: a cut form of the file's name before the digits (it needs a rule for the cut and tells nothing the message
   does not).
+- 2026-12-23, what `nya fix` settled before a later phase stops the program, decided by the agent under the principles
+  of R-141 (an edit is `certain` where the fix is certain, all files or none). Amends the entry of 2026-12-23 on `nya
+  fix` where a later phase stops the program, by which the named file alone was fixed and no other touched. A program
+  with an error may stop at a later phase's form only once that error is fixed. Such a run dropped the edits of every
+  file, wrote nothing beside the named file and exited 2, on every run, and never showed the error it had fixed in
+  memory.
+  - Each round checks the program. A round whose program stops reads the named file and the files edited before by their
+    text alone, and the rounds go on from there, so what was settled is written with the rest, all files or none. A
+    program that stops in the first round is fixed in its named file alone, as before.
+  - The line on standard error names every file changed, commas between, and the phase follows.
+  - The property `fix_breaks_no_program_and_is_idempotent`, no gate test, asked of every run that exits 2 that a file
+    whose own text gives no certain edit stay as it was. It asks so now where `nya check` exits 2 too, and no longer
+    where it reports an error.
+  Rejected: writing nothing and printing the error (the user would insert by hand what is certain), and the text
+  diagnostics of every file of a stopped program (loading it may be what stopped).
