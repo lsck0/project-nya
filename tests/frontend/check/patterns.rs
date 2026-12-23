@@ -197,6 +197,25 @@ fn patterns_of_a_later_phase_report_it() {
     }
 }
 
+/// The pattern after `is` is no value, R-276: its names are never looked up, whether the chain folds or not.
+#[test]
+fn a_pattern_after_is_is_never_checked_as_a_value() {
+    let source = |test: &str| format!("scope main;\n\nconst f := fn(size: u32) {{\n    let tested := {test};\n}};\n");
+    let platform = platform_with_std(Seed(0));
+    for test in ["size is .{ width as w }", "size is .{ width as w } and true", "size is .one"] {
+        let (code, errors) = check_error_text(&platform, source(test).as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1b\n"), "{test}");
+    }
+    for (test, expected) in [
+        ("missing is .{ width as w }", "N0008"),
+        ("size is .{ width = w }", "N0032"),
+        ("size is .{ width as w } <+> 3", "N0015"),
+    ] {
+        let (_, code, diagnostics) = check_run(&platform, source(test).as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(expected.to_owned(), 4)]), "{test}");
+    }
+}
+
 /// An arm a template's quote writes never reports, R-272; the arms written in the use do.
 #[test]
 fn an_arm_a_template_writes_is_never_unreachable() {

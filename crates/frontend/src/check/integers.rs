@@ -525,9 +525,12 @@ impl<'checker> BodyChecker<'checker> {
     /// there and no value here, and its operands are checked alone, so their own mistakes are reported.
     pub(super) fn chain_check(&mut self, chain: NodeIndex) -> u32 {
         let Some(root) = self.folded.root(chain) else {
-            for operand in self.view.children(chain) {
-                if self.view.kind(operand) != NodeKind::Operator {
-                    self.operand_alone(self.operand_of(operand));
+            let mut is_pattern = false;
+            for child in self.view.children(chain) {
+                if self.view.kind(child) == NodeKind::Operator {
+                    is_pattern = self.view.token_text(child) == "is";
+                } else if !is_pattern {
+                    self.operand_alone(self.operand_of(child));
                 }
             }
             return self.error_expression();
@@ -579,6 +582,12 @@ impl<'checker> BodyChecker<'checker> {
                 || self.view.is_incomplete() && symbol.starts_with(|first: char| first.is_ascii_alphabetic());
             operands.push(match (left, right) {
                 _ if is_reported => Operand::Checked(self.error_expression()),
+                // `value is pattern` is a template of `std/core` over the core's `switch`, R-276, and its right side
+                // no value.
+                (Some(value), Some(_)) if symbol == "is" => {
+                    self.operand_alone(value);
+                    Operand::Checked(self.value_waits("P1b"))
+                }
                 (Some(left), Some(right)) => Operand::Checked(self.binary_check(left, right, node.operator)),
                 (None, Some(operand)) => self.prefix_check(node.operator, node.right, operand),
                 _ => harness::not_supported("P2"),

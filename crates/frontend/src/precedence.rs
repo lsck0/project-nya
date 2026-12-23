@@ -39,10 +39,19 @@ const GROUP_MARK: &str = "precedence";
 const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
 /// The prefixes the language itself reads, never declared, R-192.
 const BUILT_IN_PREFIXES: &[&str] = &["&", "*"];
-/// The infixes that build ranges, R-278, and the group of `std/core` they join. `std/core` declares them with the types
-/// they build, P1b; until then a chain with one folds by this group, and the checker reports the phase.
-const RANGES: &[&str] = &["..", "..="];
-const RANGE_GROUP: &str = "range";
+/// The infixes of R-269's table that `std/core` declares only with what they are built of, each with its group there.
+/// Until `std/core` declares one, a chain with it folds by this group, and the checker reports the phase.
+const LATER_OPERATORS: &[LaterOperator] = &[
+    LaterOperator { symbol: "..", group: "range" },
+    LaterOperator { symbol: "..=", group: "range" },
+    LaterOperator { symbol: "is", group: "test" },
+    LaterOperator { symbol: "|>", group: "pipe" },
+];
+
+struct LaterOperator {
+    symbol: &'static str,
+    group: &'static str,
+}
 
 // ------------------------------------------------------------------------------------------------ what a file declares
 
@@ -1269,12 +1278,13 @@ impl<'files> TableBuilder<'files> {
         for &symbol in BUILT_IN_PREFIXES {
             entries.push(SymbolEntry { symbol, fixity: Fixity::Prefix, group: GroupId::TIGHTEST });
         }
-        if self.has_prelude
-            && let Some(&group) = self.by_name.get(&(0, RANGE_GROUP))
-        {
-            let undeclared = |symbol: &&&str| !self.symbols.contains_key(&(Fixity::Infix as u32, **symbol));
-            for &symbol in RANGES.iter().filter(undeclared) {
-                entries.push(SymbolEntry { symbol, fixity: Fixity::Infix, group: GroupId::declared(group) });
+        for later in LATER_OPERATORS {
+            if self.has_prelude
+                && !self.symbols.contains_key(&(Fixity::Infix as u32, later.symbol))
+                && let Some(&group) = self.by_name.get(&(0, later.group))
+            {
+                let group = GroupId::declared(group);
+                entries.push(SymbolEntry { symbol: later.symbol, fixity: Fixity::Infix, group });
             }
         }
         for ((_, symbol), joined) in std::mem::take(&mut self.symbols) {
