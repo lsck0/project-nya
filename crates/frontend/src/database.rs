@@ -39,7 +39,7 @@ use crate::interpret::{self, Bytecode, Evaluation, Functions, Limits};
 use crate::lang::{self, Scalar};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
-use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
+use crate::precedence::{self, FilePrecedence, FoldedChains, GROUPS_FUNCTION, PrecedenceTable};
 use crate::query::{self, DeclarationNames};
 use crate::syntax::{
     NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, names_bound, parse, pattern_names_check,
@@ -1712,12 +1712,46 @@ pub enum SyntaxFault {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct NamesLost {
     pub every: bool,
+    /// Whether what is lost may be an operator, a precedence group or an import a group is named through, so the file's
+    /// part of the precedence table is in doubt, R-269. A mistake inside one body leaves it false.
+    pub precedence: bool,
     /// The names in source order, a zero byte after each: collected with every parse and searched only by a lookup that
     /// found nothing, so neither sorted nor each held once.
     names: Vec<u8>,
 }
 
 impl NamesLost {
+    fn name_push(&mut self, name: &[u8]) {
+        self.names.extend_from_slice(name);
+        self.names.push(0);
+    }
+
+    /// Adds each name a run of tokens declares or, when it is a `whole` statement, spells: declared is one between a
+    /// `const` and its type or value, `_` among an operator's. A whole statement in error may be any declaration. A body
+    /// puts the precedence table in doubt only by text that no body holds of its own, so its bounds are lost and it
+    /// swallowed the declarations below: an operator's name, a group literal's function or an import's `scope`.
+    fn tokens_push(&mut self, tokens: &Tokens, source: &[u8], run: Range<u32>, whole: bool) {
+        let kinds = tokens.kinds.get(run.start as usize..run.end as usize).unwrap_or_default();
+        let mut declared = false;
+        for (token, kind) in (run.start..).map(TokenIndex).zip(kinds) {
+            match kind {
+                TokenKind::Const => declared = true,
+                TokenKind::Colon | TokenKind::ColonEqual => declared = false,
+                TokenKind::Symbol if declared => declared = tokens.text(token, source) != b"=",
+                TokenKind::Scope => self.precedence = true,
+                TokenKind::Identifier => {
+                    let name = tokens.text(token, source);
+                    if declared || whole {
+                        self.name_push(name);
+                    }
+                    let operator = declared && name == b"_";
+                    self.precedence |= whole || operator || name == GROUPS_FUNCTION.as_bytes();
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         !self.every && self.names.is_empty()
     }
@@ -2608,7 +2642,7 @@ fn fault_within(faults: &[u32], first: u32, last: u32, body: Option<Range<u32>>)
 /// names of each string over several lines, which one left open swallowed. A pattern's names over a value are among
 /// them without a fault too: P6 binds them, R-212, and the checker refuses the pattern.
 fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLost {
-    let mut names = Vec::new();
+    let mut lost = NamesLost::default();
     for statement in tree.children(SyntaxTree::ROOT) {
         let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
         let declaration = declaration_node(tree, statement);
@@ -2619,8 +2653,7 @@ fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLo
             names_bound(tree, source, &mut vec![pattern], |name| {
                 // `_` binds nothing, and is a lost operator's name here.
                 if name != b"_" {
-                    names.extend_from_slice(name);
-                    names.push(0);
+                    lost.name_push(name);
                 }
             });
         }
@@ -2648,40 +2681,21 @@ fn names_lost_build(tree: &SyntaxTree, source: &[u8], faults: &[u32]) -> NamesLo
                     | NodeKind::Index
                     | NodeKind::Chain
                     | NodeKind::Postfix,
-                ) => names.extend_from_slice(b"_\0"),
-                _ => return NamesLost { every: true, names: Vec::new() },
+                ) => lost.name_push(b"_"),
+                _ => return NamesLost { every: true, ..NamesLost::default() },
             }
         }
-        names_push(&tree.tokens, source, doubtful, whole, &mut names);
+        lost.tokens_push(&tree.tokens, source, doubtful, whole);
     }
     if !faults.is_empty() {
-        names_swallowed_push(tree, source, &mut names);
+        names_swallowed_push(tree, source, &mut lost);
     }
-    NamesLost { every: false, names }
-}
-
-/// Adds each name a run of tokens declares or, when it is `whole`, spells: declared is one between a `const` and its type
-/// or value, `_` among an operator's.
-fn names_push(tokens: &Tokens, source: &[u8], run: Range<u32>, whole: bool, names: &mut Vec<u8>) {
-    let kinds = tokens.kinds.get(run.start as usize..run.end as usize).unwrap_or_default();
-    let mut declared = false;
-    for (token, kind) in (run.start..).map(TokenIndex).zip(kinds) {
-        match kind {
-            TokenKind::Const => declared = true,
-            TokenKind::Colon | TokenKind::ColonEqual => declared = false,
-            TokenKind::Symbol if declared => declared = tokens.text(token, source) != b"=",
-            TokenKind::Identifier if declared || whole => {
-                names.extend_from_slice(tokens.text(token, source));
-                names.push(0);
-            }
-            _ => {}
-        }
-    }
+    lost
 }
 
 /// Adds the names declared in the text of each string over several lines: one left open takes the lines up to the next
 /// quote, wherever that stands, and with them whole declarations.
-fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], names: &mut Vec<u8>) {
+fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], lost: &mut NamesLost) {
     for (token, kind) in (0..).map(TokenIndex).zip(&tree.tokens.kinds) {
         let string = matches!(
             kind,
@@ -2695,7 +2709,7 @@ fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], names: &mut Vec<u8>) {
             let opening = text.iter().position(|&byte| byte == b'"').map_or(0, |quote| quote + 1);
             let swallowed = &text[opening..];
             let tokens = tokens_scan(swallowed);
-            names_push(&tokens, swallowed, 0..tokens.count(), false, names);
+            lost.tokens_push(&tokens, swallowed, 0..tokens.count(), false);
         }
     }
 }

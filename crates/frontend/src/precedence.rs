@@ -32,7 +32,7 @@ use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKi
 
 /// The import and the name that make a call a group literal, `meta.precedence_groups(.{ ... })`.
 const META_PATH: &str = "std/meta";
-const GROUPS_FUNCTION: &str = "precedence_groups";
+pub(crate) const GROUPS_FUNCTION: &str = "precedence_groups";
 const GROUP_MARK: &str = "precedence";
 
 /// `=` and R-116's compound assignments, which fold in a built-in group looser than every other, R-269.
@@ -134,10 +134,9 @@ const _: () = assert!(size_of::<Problem>() == 72);
 /// What a file declares of precedence, position-free, so a body edit leaves it equal and the table unread.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FilePrecedence {
-    /// The file did not read, or a syntax error in it could have lost a declaration; it declares nothing here and what
-    /// it would declare is not missed aloud, R-380. An error inside a function's body leaves the file whole here,
-    /// unless the body or a string over several lines spells a `const`, which it may have swallowed, or a pattern over
-    /// a value binds names.
+    /// The file did not read, or a syntax error in it could have lost an operator, a group or an import,
+    /// `NamesLost::precedence`; it declares nothing here and what it would declare is not missed aloud, R-380. A
+    /// mistake inside one body leaves the file whole here, whatever the body declares.
     broken: bool,
     /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
     partial: bool,
@@ -498,7 +497,8 @@ fn text_push(text: &mut String, pushed: &str) -> TextRange {
 
 /// `file_precedence`'s body.
 pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecedence {
-    let broken = check::file_broken(db, file) && !queries::names_lost(db, file).is_empty();
+    let lost = queries::names_lost(db, file);
+    let broken = lost.every || lost.precedence;
     let mut read = FilePrecedence { broken, ..FilePrecedence::default() };
     let summary = queries::file_summary(db, file);
     read.scope = text_push(&mut read.text, summary.scope_name());
@@ -2582,15 +2582,38 @@ mod tests {
         assert_eq!(read(&database, &paths), read(&fresh, &paths));
     }
 
+    /// What is written into a body in error, and whether it takes the file's operators from the table: only text that can
+    /// declare an operator, a group or an import, which stands in a body once the body's end is lost.
     #[test]
-    fn an_error_written_into_a_body_leaves_the_held_table() {
+    fn an_error_in_a_body_drops_the_operators_only_where_it_may_have_swallowed_one() {
+        const OPERATORS: &str = "/project/operators.nl";
         let core = core();
-        let mut database = program(&core, &[(MAIN, &function("a + b * c"))]);
+        let main = function("a + b <+> c");
+        let operators = |body: &str| {
+            format!("scope operators;\n\n@precedence(.add) {INFIX}\nconst late := fn() {{\n    {body}\n}};\n")
+        };
+        let mut database = program(&core, &[(MAIN, &main), (OPERATORS, &operators("let a := 1;"))]);
         database.precedence_hold();
-        let before = database.precedence_table();
-        for expression in ["a +", "a * b + c"] {
-            database.apply_edit(&[PathBuf::from(MAIN)], vec![SourceText::read(function(expression).into_bytes())]);
-            assert!(Arc::ptr_eq(&before, &database.precedence_table()), "`{expression}` declares no other operator");
+        let table = database.precedence_table();
+        for (body, dropped) in [
+            ("let a := 1 +;", false),
+            ("const LOST := (length;", false),
+            ("const LOST: u32 = 1 +;", false),
+            ("const helper := fn(_: u32) { let a := (1; };", false),
+            ("let .{ a := 1;", false),
+            ("let text := \"a constant;", false),
+            ("let text := \"abc;\n};\n\nconst LIMIT := 2;\n\nconst last := fn() {", false),
+            ("let a := (1;\n\nconst (_ <-> _) := join;", true),
+            ("let a := (1;\n\nconst u8.(- _) := negate;", true),
+            ("let a := (1;\n\nconst GROUPS := meta.precedence_groups(.{});", true),
+            ("let a := (1;\n\nconst meta := scope \"std/meta\";", true),
+            ("let text := \"abc;\n};\n\nconst (_ <-> _) := join;\n\nconst last := fn() {", true),
+        ] {
+            database.apply_edit(&[PathBuf::from(OPERATORS)], vec![SourceText::read(operators(body).into_bytes())]);
+            let file = database.file(std::path::Path::new(OPERATORS)).expect("the file is held");
+            assert!(!database.file_diagnostics(file).is_empty(), "a syntax error stands in {body:?}");
+            assert_eq!(!Arc::ptr_eq(&table, &database.precedence_table()), dropped, "{body:?}");
+            assert_eq!(problems(&database, MAIN), [], "nothing is said of an operator lost in {body:?}");
         }
     }
 

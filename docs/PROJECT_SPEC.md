@@ -8360,15 +8360,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   the file set or of an import joins them again. A syntax error inside a function's body no longer takes the file's
   operators from the table where it cannot have lost a declaration: before, each unfinished line in a body would have
   changed the table twice and folded every body of the program again, and other files lost the errors of their own
-  chains meanwhile. It still does where the body spells a `const`, a local one too, or a pattern over a value binds
-  names in the file, since either may hide a declaration. A string left open takes the lines up to the next quote, so
-  the `const`s in a string over several lines count as the body's do, by their own names, and hide no other name, R-142.
-  A group literal that waits for a later phase is held as such and ends the run where the table is built, not in the
-  edit. A command that checks once holds nothing and pays nothing. Rejected: holding the table from the first
-  `apply_edit` on (each round of a load would read every file again, one after another, before the parallel check),
-  holding it at the first edit of a loaded file (the write then ends the durability of every checked body of `std` once,
-  at the first key pressed), and the joined table as the input (a second place to join it, whose imports would be
-  compared by hand).
+  chains meanwhile. It still does where the body holds text that no body holds of its own, an operator's name after a
+  `const`, `precedence_groups` or an import's `scope`: the body's end is then lost and it swallowed the declarations
+  below. A local constant in a broken body is no such text, so the mistake a user types most checks that body alone,
+  R-381. A string left open takes the lines up to the next quote, so a string over several lines is read as a body is;
+  the names its `const`s declare are lost and no other name, R-142. A group literal that waits for a later phase is held
+  as such and ends the run where the table is built, not in the edit. A command that checks once holds nothing and pays
+  nothing. Rejected: holding the table from the first `apply_edit` on (each round of a load would read every file again,
+  one after another, before the parallel check), holding it at the first edit of a loaded file (the write then ends the
+  durability of every checked body of `std` once, at the first key pressed), and the joined table as the input (a second
+  place to join it, whose imports would be compared by hand).
 - 2026-12-23, how a template's eager operand is held, decided by the agent under the principles of R-268, R-113 and
   R-326. R-268 said that an operand runs once and that a place stays a place, and not what of a place runs, when, or
   what a second use of the name reads. A local now holds what runs, the value or the pointer that leads to the place,
