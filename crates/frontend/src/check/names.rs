@@ -514,6 +514,17 @@ pub(super) struct Bound<'checker> {
     pub span: Span,
 }
 
+/// The local a name means in a scope, `None` when none has it or when its binding is R-210's error, which it names.
+pub(super) fn local_named<'names>(
+    db: Db<'_>,
+    scope: Scope,
+    names: &'names [Bound<'names>],
+    name: &str,
+) -> Option<&'names Bound<'names>> {
+    let bound = names.iter().rfind(|bound| bound.text == name)?;
+    scopes::local_shadow_error(db, scope, name, bound.span).is_none().then_some(bound)
+}
+
 impl<'checker> BodyChecker<'checker> {
     /// Enters a block's scope, its constants visible from its first statement on, since order says nothing, R-198;
     /// returns the scope around it. A constant bound twice in the block or shadowing a name around it is R-210's error.
@@ -539,7 +550,7 @@ impl<'checker> BodyChecker<'checker> {
 
     /// Binds a name to a local in the block being checked, a parameter's in the function's own. What R-210 refuses is
     /// an error naming both bindings, and the name still binds, so its uses are not errors too: a name bound twice in
-    /// one block, one shadowing an outer `let mut`, one shadowing a constant.
+    /// one block, one shadowing an outer `let mut`, one shadowing a constant. A name of the prelude it may take.
     pub(super) fn name_bind(&mut self, name: NodeIndex, local: u32) {
         let text = self.view.token_text(name);
         // The discard binds nothing, R-061.
@@ -561,7 +572,7 @@ impl<'checker> BodyChecker<'checker> {
                 .with_primary(span, "bound again here")
                 .with_secondary(first, "first bound here");
             self.body.diagnostics.push(error);
-        } else if let Some(error) = scopes::shadow_error(self.db, self.scope, text, span) {
+        } else if let Some(error) = scopes::local_shadow_error(self.db, self.scope, text, span) {
             self.body.diagnostics.push(error);
         }
         self.names.push(Bound { text, local, span });
@@ -627,16 +638,21 @@ impl<'checker> BodyChecker<'checker> {
         self.expression_check(value, None)
     }
 
-    /// The error of a constant whose value starts from a name nothing declares: a local, which is known only at run
-    /// time, R-210, or nothing at all.
+    /// The error of a constant whose value starts from a local, which is known only at run time, R-210, or from a name
+    /// nothing declares.
     pub(super) fn constant_locals_check(&mut self, constant: NodeIndex) {
         let path = self.view.slot(constant, 2).and_then(|value| path_names(&self.view, value)).unwrap_or_default();
         let Some(&(name, span)) = path.first() else { return };
         let found = name_find(self.db, self.scope, name);
-        if found != (Found::Nothing { silent: false }) {
-            return;
-        }
-        let error = match self.names.iter().rfind(|bound| bound.text == name) {
+        // Without its local, the constant's own check finds the prelude's name; what that refuses is the one error.
+        let is_missing = found == Found::Nothing { silent: false };
+        let is_refused = || {
+            let declared = self.view.slot(constant, 0).map(|name| self.view.token_text(name));
+            let named = declared.and_then(|declared| self.scope.constants_find(self.db, declared));
+            named.is_some_and(|named| !queries::declaration_signature(self.db, named.first()).diagnostics.is_empty())
+        };
+        let error = match local_named(self.db, self.scope, &self.names, name) {
+            Some(_) if !is_missing && is_refused() => None,
             Some(bound) => {
                 let message = format!("a constant is computed at compile time, and `{name}` is a local");
                 Some(
@@ -645,7 +661,8 @@ impl<'checker> BodyChecker<'checker> {
                         .with_secondary(bound.span, "bound here"),
                 )
             }
-            None => found.missing(self.db, "declaration", name, span),
+            None if is_missing => found.missing(self.db, "declaration", name, span),
+            None => None,
         };
         self.body.diagnostics.extend(error);
     }

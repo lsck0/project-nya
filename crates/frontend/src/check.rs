@@ -848,7 +848,7 @@ impl BodyChecker<'_> {
     /// A type written in the body, its diagnostics the body's.
     fn type_read(&mut self, node: NodeIndex) -> Type {
         let view = View { tree: self.view.tree, source: self.view.source };
-        let (written, mut diagnostics) = signatures::type_read(self.db, self.scope, view, node);
+        let (written, mut diagnostics) = signatures::type_read(self.db, self.scope, view, &self.names, node);
         self.body.diagnostics.append(&mut diagnostics);
         written
     }

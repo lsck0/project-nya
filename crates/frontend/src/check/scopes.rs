@@ -136,23 +136,35 @@ fn stem_is(db: Db<'_>, file: SourceFile, name: &str) -> bool {
 
 // ---------------------------------------------------------------------------------------------------------- shadowing
 
-/// The error of binding a name over a constant its scope sees, R-210: one of a block or function around it, the file's,
-/// or what `outer_error` refuses; `None` for a name that is free. `span` is where it is bound.
+/// The error of a constant of a body that shadows one its scope sees, R-210: what `local_shadow_error` refuses, or a
+/// name of the prelude. `span` is where it is bound.
 pub(super) fn shadow_error(db: Db<'_>, scope: Scope, name: &str, span: Span) -> Option<Diagnostic> {
+    local_shadow_error(db, scope, name, span).or_else(|| prelude_error(db, scope.file, name, span))
+}
+
+/// The error of a local that shadows a constant its scope sees, R-210: one of a block or function around it or the
+/// file's, or one of the language's own types; `None` for a name that is free, the prelude's among them.
+pub(super) fn local_shadow_error(db: Db<'_>, scope: Scope, name: &str, span: Span) -> Option<Diagnostic> {
     let around = scope.constants_find(db, name).map(|named| (named.first(), "a constant of the function around it"));
     let own = || Named::find(db, scope.file, name, false).map(|named| (named.first(), "a constant of this file"));
     match around.or_else(own) {
         Some((declaration, what)) => Some(shadowing(db, format!("`{name}` shadows {what}"), span, declaration)),
-        None => outer_error(db, scope.file, name, span),
+        None => scalar_error(name, span),
     }
 }
 
-/// The error of binding a name the prelude, R-258, or the language's own types already give every file.
+/// The error of a declaration of a name the prelude, R-258, or the language's own types already give every file.
 fn outer_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<Diagnostic> {
-    let core = prelude(db).filter(|&core| core != file);
-    if let Some(named) = core.and_then(|core| Named::find(db, core, name, true)) {
-        return Some(shadowing(db, format!("`{name}` shadows a name of the prelude"), span, named.first()));
-    }
+    prelude_error(db, file, name, span).or_else(|| scalar_error(name, span))
+}
+
+fn prelude_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<Diagnostic> {
+    let core = prelude(db).filter(|&core| core != file)?;
+    let first = Named::find(db, core, name, true)?.first();
+    Some(shadowing(db, format!("`{name}` shadows a name of the prelude"), span, first))
+}
+
+fn scalar_error(name: &str, span: Span) -> Option<Diagnostic> {
     Scalar::from_name(name).map(|_| {
         Diagnostic::error(Code::NameTaken, format!("`{name}` is one of the language's own types"))
             .with_primary(span, "bound again here")

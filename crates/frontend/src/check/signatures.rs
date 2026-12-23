@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::integers::{number_literal, number_problem_describe, string_problem_text};
-use super::names::{Found, Scope, name_find, path_names, path_walk, target_walk};
+use super::names::{Bound, Found, Scope, local_named, name_find, path_names, path_walk, target_walk};
 use super::scopes::import_scope;
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_table, file_is_std, marks,
@@ -211,6 +211,8 @@ struct SignatureReader<'reader> {
     db: Db<'reader>,
     scope: Scope,
     view: View<'reader>,
+    /// The locals a type written in a body sees, whose names may be the prelude's, R-210; none for a signature.
+    locals: &'reader [Bound<'reader>],
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -286,6 +288,13 @@ impl SignatureReader<'_> {
             NodeKind::Error => Type::ERROR,
             NodeKind::Identifier | NodeKind::Member => {
                 let Some(names) = path_names(view, node) else { harness::not_supported("P1a") };
+                let (first, span) = names[0];
+                if let Some(bound) = local_named(self.db, self.scope, self.locals, first) {
+                    let message = format!("`{first}` is a local, no type");
+                    let error = Diagnostic::error(Code::KindWrong, message).with_primary(span, "a type goes here");
+                    self.diagnostics.push(error.with_secondary(bound.span, "bound here"));
+                    return Type::ERROR;
+                }
                 match self.path_find(&names, "type") {
                     Some(found) => {
                         let (name, span) = names[names.len() - 1];
@@ -734,9 +743,16 @@ impl SignatureReader<'_> {
     }
 }
 
-/// The type a type expression of `view` names, with the diagnostics of reading it: for a type written in a body.
-pub(super) fn type_read(db: Db<'_>, scope: Scope, view: View<'_>, node: NodeIndex) -> (Type, Vec<Diagnostic>) {
-    let mut reader = SignatureReader { db, scope, view, diagnostics: Vec::new() };
+/// The type a type expression of `view` names, with the diagnostics of reading it: for a type written in a body, which
+/// sees `locals`.
+pub(super) fn type_read(
+    db: Db<'_>,
+    scope: Scope,
+    view: View<'_>,
+    locals: &[Bound<'_>],
+    node: NodeIndex,
+) -> (Type, Vec<Diagnostic>) {
+    let mut reader = SignatureReader { db, scope, view, locals, diagnostics: Vec::new() };
     let written = reader.type_read(node);
     (written, reader.diagnostics)
 }
@@ -751,7 +767,7 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
         return Signature::error();
     }
     let scope = Scope::of(db, declaration);
-    let mut reader = SignatureReader { db, scope, view, diagnostics: Vec::new() };
+    let mut reader = SignatureReader { db, scope, view, locals: &[], diagnostics: Vec::new() };
     if reader.view.token_text(node) == "let" {
         let message = "a file scope holds only `const`: there is no `let` outside a body".to_owned();
         reader.error(Code::UnexpectedToken, message, reader.view.token_span(node), "a `let` in a file scope");

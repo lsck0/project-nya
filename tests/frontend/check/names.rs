@@ -323,6 +323,54 @@ fn a_constant_of_a_local_says_that_it_is_one() {
     assert_eq!(errors(gone), [("N0008".to_owned(), 3), ("N0008".to_owned(), 4)]);
 }
 
+/// A local may take a name the prelude gives every file, R-210: inside its block the name is the local's.
+#[test]
+fn a_local_may_take_a_name_of_the_prelude() {
+    let clean = [
+        "const f := fn() -> u8 { let String: u8 = 1; return String; };",
+        "const f := fn() -> u8 { let mut void: u8 = 1; void = 2; return void; };",
+        "const f := fn(PRECEDENCE: u8) -> u8 { return PRECEDENCE; };",
+        "const f := fn() -> String { { let String: u8 = 1; } let text: String = \"x\"; return text; };",
+        "const f := fn() -> u8 {\n    let String: u8 = 1;\n    const g := fn() -> String { return \"x\"; };\n    \
+         return String;\n};",
+    ];
+    for text in clean {
+        assert_eq!(errors(&format!("scope main;\n{text}\n")), [], "{text}");
+    }
+    // What stays an error: a declaration of a file or a body, one of the language's own types, and the rest of R-210.
+    let refused = [
+        "const String := 4;",
+        "const f := fn() -> u8 { const String: u8 = 1; return String; };",
+        "const f := fn() -> u8 { let u32: u8 = 1; return u32; };",
+        "const f := fn(u32: u8) -> u8 { return u32; };",
+        "const f := fn() { let String: u8 = 1; let String: u8 = 2; };",
+        "const f := fn() { let mut String: u8 = 1; { let String: u8 = 2; } };",
+        "const f := fn() { let String: u8 = 1; { const String: u8 = 2; } };",
+    ];
+    for text in refused {
+        assert_eq!(errors(&format!("scope main;\n{text}\n")), [("N0027".to_owned(), 2)], "{text}");
+    }
+}
+
+/// Where a local has taken a prelude's name, a type or a constant that names it means the local, each one error naming
+/// both places.
+#[test]
+fn a_local_with_a_prelude_s_name_is_what_its_block_names() {
+    let cases = [
+        ("    let other: String = \"x\";\n", 4),
+        ("    let other: *String = \"x\";\n", 4),
+        ("    const other := String;\n", 4),
+        ("    { let inner: u8 = 1; const other := String; }\n", 4),
+    ];
+    for (line, at) in cases {
+        let source = format!("scope main;\nconst f := fn() {{\n    let String: u8 = 1;\n{line}}};\n");
+        let wanted = vec![(at, "String".to_owned()), (3, "String".to_owned())];
+        assert_eq!(one_error(&source), ("N0017".to_owned(), wanted), "{line}");
+    }
+    let typed = "scope main;\nconst f := fn() {\n    let String: u8 = 1;\n    const other: u8 = String;\n};\n";
+    assert_eq!(errors(typed), [("N0017".to_owned(), 4)]);
+}
+
 #[test]
 fn a_name_taken_from_the_language_is_one_error_however_often_it_is_used() {
     for name in ["u32", "String"] {
