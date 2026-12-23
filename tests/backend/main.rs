@@ -6,6 +6,7 @@
 mod c_abi;
 mod c_import;
 mod codegen_llvm;
+mod codegen_spirv;
 mod hot;
 mod ir;
 #[path = "../lines.rs"]

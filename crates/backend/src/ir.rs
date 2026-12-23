@@ -802,6 +802,11 @@ impl FunctionBuilder {
         self.function.blocks.len() as u32 - 1
     }
 
+    /// The index of the block being written, where a region starts, `codegen_spirv::Region`.
+    pub fn block_index(&self) -> u32 {
+        self.function.blocks.len() as u32 - 1
+    }
+
     /// A label for a block begun later.
     pub fn label(&mut self) -> Label {
         self.labels.push(u32::MAX);
@@ -1726,6 +1731,8 @@ impl<'module> FunctionVerifier<'module> {
             | Opcode::MultiplyWrap
             | Opcode::Divide
             | Opcode::Remainder
+            | Opcode::DivideWrap
+            | Opcode::RemainderWrap
             | Opcode::BitAnd
             | Opcode::BitOr
             | Opcode::BitXor) => {
@@ -2453,6 +2460,8 @@ impl IrFunction {
             | Opcode::MultiplyOverflow
             | Opcode::Divide
             | Opcode::Remainder
+            | Opcode::DivideWrap
+            | Opcode::RemainderWrap
             | Opcode::ShiftLeft
             | Opcode::ShiftRight
             | Opcode::BitAnd

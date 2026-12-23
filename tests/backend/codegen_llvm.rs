@@ -91,6 +91,8 @@ pub(crate) fn opcode_module(opcode: Opcode) -> Module {
         | Opcode::MultiplyWrap
         | Opcode::Divide
         | Opcode::Remainder
+        | Opcode::DivideWrap
+        | Opcode::RemainderWrap
         | Opcode::BitAnd
         | Opcode::BitOr
         | Opcode::BitXor => builder.binary(opcode, u32_type, left, right),
@@ -590,6 +592,8 @@ fn scalar_rows_module() -> Module {
                 | Opcode::MultiplyWrap
                 | Opcode::Divide
                 | Opcode::Remainder
+                | Opcode::DivideWrap
+                | Opcode::RemainderWrap
                 | Opcode::ShiftLeft
                 | Opcode::ShiftRight
                 | Opcode::BitAnd

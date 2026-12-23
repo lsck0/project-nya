@@ -9,6 +9,8 @@ use std::sync::{Arc, Once};
 #[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, TARGETS, Target, modules_generate};
 #[cfg(feature = "backend")]
+use backend::codegen_spirv::{Form, shader_generate};
+#[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
 use frontend::check::{FunctionInput, Implementation, SignatureKind};
 use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText, panic_is_echo};
@@ -35,6 +37,8 @@ use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, O
 use crate::executors::LoweringBug;
 #[cfg(feature = "backend")]
 use crate::generate_ir::{module_random, module_random_blocks};
+#[cfg(feature = "backend")]
+use crate::generate_shader::{DEPTH_MAX, naga_accepts, shader_random};
 
 /// The most functions one `codegen` input's module holds.
 #[cfg(feature = "backend")]
@@ -706,6 +710,29 @@ fn modules_verify(modules: Vec<Arc<Module>>, target: &Target, source: &str) {
         }
     }
     assert_eq!(generated, count, "one object for every module or part of a split one of {source}");
+}
+
+/// No panic; the shader the input's seed generates compiles in both forms, twice to the same words, and naga reads the
+/// form WGSL has and finds it valid. The input's first 8 bytes are the generator's seed, little endian and zero padded,
+/// the ninth how deep its regions nest and, by its top bit, whether it holds rows that trap.
+#[cfg(feature = "backend")]
+pub fn shader(bytes: &[u8]) {
+    let mut seed = [0u8; 8];
+    for (slot, byte) in seed.iter_mut().zip(bytes) {
+        *slot = *byte;
+    }
+    let shape = bytes.get(8).copied().unwrap_or(0);
+    let mut random = Random::from_seed(Seed(u64::from_le_bytes(seed)));
+    let shader = shader_random(&mut random, "generated", shape >> 7 == 1, u32::from(shape & 0x7f) % (DEPTH_MAX + 1));
+    for form in [Form::Combined, Form::Separate] {
+        let code = shader_generate(&shader, form).unwrap_or_else(|error| panic!("a generated shader fails: {error}"));
+        assert_eq!(shader_generate(&shader, form).as_ref(), Ok(&code), "one shader compiles to two modules");
+        if form == Form::Separate
+            && let Err(rule) = naga_accepts(&code.bytes())
+        {
+            panic!("naga refuses a generated shader: {rule}");
+        }
+    }
 }
 
 /// What ended a run of the `interpret` target's differential.

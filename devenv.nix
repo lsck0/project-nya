@@ -84,6 +84,11 @@ in
     pkgs.cargo-fuzz
     pkgs.cargo-mutants
     valgrind
+    # The readers of every SPIR-V module the shader back end writes, R-094, and what runs one without a window, R-406:
+    # SDL's GPU API over Mesa's software Vulkan device, watched by Vulkan's validation layer.
+    pkgs.spirv-tools
+    pkgs.spirv-cross
+    pkgs.sdl3
     pkgs.ripgrep
     pkgs.git
   ];
@@ -92,6 +97,12 @@ in
     LLVM_SYS_231_PREFIX = "${llvmPrefix}";
     # The fuzzing nightly, whose version `cargo xtask fuzz` and `cargo xtask fuzz-smoke` check.
     NYA_FUZZ_TOOLCHAIN = "${fuzzNightly}";
+    # What the shader tests start SDL's device with: the loader SDL opens, the software driver's manifest and the
+    # validation layer's.
+    NYA_VULKAN_LOADER = "${pkgs.vulkan-loader}/lib/libvulkan.so.1";
+    NYA_VULKAN_DRIVER = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
+    NYA_VULKAN_LAYERS = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
+    NYA_SDL3 = "${lib.getDev pkgs.sdl3}/include:${lib.getLib pkgs.sdl3}/lib";
     # Nix's linker wrapper keeps rustc's response file instead of expanding it into an oversized argument list.
     NIX_LD_USE_RESPONSE_FILE = "1";
   };

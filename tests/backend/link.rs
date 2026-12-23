@@ -79,6 +79,8 @@ const CASES: &[Case] = &[
     case(Opcode::Remainder, Class::S32, S32_MINUS_SEVEN, 2, 255),
     case(Opcode::Divide, Class::U32, 200, 7, 28),
     case(Opcode::Remainder, Class::U64, 200, 7, 4),
+    case(Opcode::DivideWrap, Class::S8, 0x80, S8_MINUS_ONE, 128),
+    case(Opcode::RemainderWrap, Class::U8, 200, 0, 0),
     case(Opcode::ShiftLeft, Class::U8, 3, 4, 48),
     case(Opcode::ShiftRight, Class::S8, 0x80, 4, 248),
     case(Opcode::ShiftRight, Class::U8, 0x80, 4, 8),

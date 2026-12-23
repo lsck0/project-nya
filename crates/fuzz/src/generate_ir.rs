@@ -403,6 +403,8 @@ impl Generator<'_> {
             Opcode::SubtractWrap,
             Opcode::Divide,
             Opcode::Remainder,
+            Opcode::DivideWrap,
+            Opcode::RemainderWrap,
             Opcode::BitXor,
             Opcode::ShiftLeft,
             Opcode::ShiftRight,

@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 # The bodies that reach the backend, so a target that does not builds without LLVM, COMPILER_SPEC, Fuzzing.
-backend = ["dep:backend"]
+backend = ["dep:backend", "dep:naga"]
 # The bodies that reach the tree-sitter grammar's compiled parser, the parser differential, R-007, COMPILER_SPEC,
 # Fuzzing.
 tree_sitter = ["dep:nya_native", "nya_native/tree_sitter", "dep:tree-sitter"]
@@ -15,6 +15,7 @@ tree_sitter = ["dep:nya_native", "nya_native/tree_sitter", "dep:tree-sitter"]
 backend = { workspace = true, optional = true }
 frontend.workspace = true
 harness.workspace = true
+naga = { workspace = true, optional = true }
 nya_native = { workspace = true, optional = true }
 toml.workspace = true
 tree-sitter = { workspace = true, optional = true }

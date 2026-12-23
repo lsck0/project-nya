@@ -184,6 +184,7 @@ const CODEGEN_INPUTS: &[&[u8]] =
 fn codegen_target_holds_on_edge_inputs() {
     for input in CODEGEN_INPUTS {
         fuzz::targets::codegen(input);
+        fuzz::targets::shader(input);
     }
 }
 
@@ -204,6 +205,18 @@ fn codegen_target_holds_over_every_function_count() {
     for count in 0..CODEGEN_COUNT_BYTES {
         fuzz::targets::codegen(&[0x5a, 0xa5, 0x3c, 0xc3, 0x0f, 0xf0, 0x69, 0x96, count]);
     }
+}
+
+/// The `shader` target over seeded inputs, every depth of regions with and without traps.
+#[test]
+fn shader_target_holds_over_every_shape() {
+    let test = SeededTest { target: "fuzz", name: "targets::shader_target_holds_over_every_shape", seeds_full: 100 };
+    seeded_run(&test, |seed| {
+        for shape in [seed.0 as u8 % 5, 0x80 | (seed.0 as u8 % 5)] {
+            fuzz::targets::shader(&[seed.0.to_le_bytes().as_slice(), &[shape]].concat());
+        }
+        Ok(())
+    });
 }
 
 /// The `interpret` target over seeded inputs, each a generator seed's 8 bytes little endian, R-042, R-347: its

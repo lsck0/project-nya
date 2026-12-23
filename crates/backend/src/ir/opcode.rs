@@ -225,6 +225,10 @@ opcodes! {
         [Division, Overflow];
     Remainder = "remainder", "type: an integer class or a vector; first, second: two values of it",
         "the remainder of the truncating quotient", [Division, Overflow];
+    DivideWrap = "divide_wrap", "type: an integer class or a vector; first, second: two values of it",
+        "the truncating quotient; the first value over zero and for the minimum over -1", [];
+    RemainderWrap = "remainder_wrap", "type: an integer class or a vector; first, second: two values of it",
+        "the remainder of `divide_wrap`, 0 where it gives the first value for want of a quotient", [];
     ShiftLeft = "shift_left", "type: an integer class or a vector; first: a value of it; second: a count of any \
         integer class, or a vector of as many",
         "the bits shifted out are discarded", [Shift];

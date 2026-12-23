@@ -180,6 +180,7 @@ inkwell = { version = "=0.11.0", default-features = false, features = [
 ] }
 llvm-sys = "=231.0.6"
 mimalloc = "=0.1.52"
+naga = { version = "=31.0.1", default-features = false, features = ["wgsl-in", "wgsl-out", "spv-in", "spv-out"] }
 gungraun = "=0.20.1"
 gungraun-runner = "=0.20.1"
 lsp-server = "=0.10.0"
@@ -187,6 +188,7 @@ hashbrown = { version = "=0.17.2", default-features = false }
 serde_json = "=1.0.157"
 shuttle = "=0.9.12"
 regex = "=1.13.2"
+rspirv = "=0.13.0"
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
 rustc-hash = "=2.1.5"
 salsa = { version = "=0.29.0", default-features = false, features = ["macros", "inventory", "salsa_unstable"] }

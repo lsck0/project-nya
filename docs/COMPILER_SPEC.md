@@ -746,6 +746,7 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `add_wrap`, `subtract_wrap`, `multiply_wrap` | two integers or vectors of one type | the result modulo 2 to the width, per lane              | none |
 | `add_overflow`, `subtract_overflow`, `multiply_overflow` | two integers of one type | the wrapped result and a `b1`, true when the exact result does not fit | none |
 | `divide`, `remainder`                   | two integers or vectors of one type | truncating quotient and its remainder, per lane         | `division` on zero, `overflow` on the minimum over -1 |
+| `divide_wrap`, `remainder_wrap`         | two integers or vectors of one type | the same; over zero and the minimum over -1 the first operand and 0, per lane, R-095 | none |
 | `shift_left`, `shift_right`             | an integer or vector and a count, or a vector of counts | bits shifted out are discarded; `shift_right` is arithmetic on signed types, per lane | `shift` on a count at or past the width |
 | `bit_and`, `bit_or`, `bit_xor`, `bit_not` | integers, `b1` or vectors         | bitwise                                                   | none |
 | `equal`, `not_equal`, `compare_less`, `compare_less_equal`, `compare_greater`, `compare_greater_equal` | two values of one type | `b1`, per lane for vectors; floats compare as IEEE 754, NaN unordered | none |

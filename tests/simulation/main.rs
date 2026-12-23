@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use backend::codegen_llvm::{CodegenOptions, Object, TARGETS, modules_generate};
+use backend::codegen_spirv::{Form, shaders_generate};
 use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use backend::link::{CONTROL_MAIN, LINKER, LinkError, executable_link};
@@ -27,6 +28,7 @@ use frontend::loader::{self, Layout};
 use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use fuzz::checkout;
+use fuzz::generate_shader::{DEPTH_DRIVEN, shader_random};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
@@ -1332,6 +1334,29 @@ fn cross_target_write_faults() {
             if !expected {
                 return Err(format!("{target} with the failed write {failed:?} exits {code}: {error}"));
             }
+        }
+        Ok(())
+    });
+}
+
+/// The shaders of one simulated build.
+const SHADER_SCHEDULE_COUNT: u64 = 12;
+
+/// The SPIR-V back end over a corpus of generated entries on a `SimulatedExecutor` gives the modules, counts and trap
+/// sites of one thread under every schedule seed.
+#[test]
+fn shader_schedules() {
+    let mut random = Random::from_seed(CODEGEN_CORPUS_SEED);
+    let corpus: Vec<_> = (0..SHADER_SCHEDULE_COUNT)
+        .map(|index| Arc::new(shader_random(&mut random, "generated", index % 2 == 1, DEPTH_DRIVEN)))
+        .collect();
+    let reference = shaders_generate(&ThreadExecutor::new(1), corpus.clone(), Form::Combined);
+    assert!(reference.iter().all(Result::is_ok), "the corpus compiles");
+    let test = SeededTest { target: "simulation", name: "shader_schedules", seeds_full: 40 };
+    seeded_run(&test, |seed| {
+        let shaders = shaders_generate(&SimulatedExecutor::new(seed), corpus.clone(), Form::Combined);
+        if shaders != reference {
+            return Err(format!("the shaders under schedule {seed:?} differ from one thread's"));
         }
         Ok(())
     });

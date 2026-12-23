@@ -9,6 +9,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use backend::codegen_llvm::{CodegenOptions, modules_generate};
+use backend::codegen_spirv::{Form, shaders_generate};
 use backend::link::executable_link;
 use backend::lower;
 use cli::LanguageServer;
@@ -20,6 +21,7 @@ use fuzz::checkout::std_reached;
 use fuzz::fuzz::Mutator;
 use fuzz::generate::{GenerateOptions, program_generate, program_replay};
 use fuzz::generate_ir::{hello_module, module_random};
+use fuzz::generate_shader::{DEPTH_MAX, image_fragment, image_vertex, shader_random};
 use harness::intern::{NameInterner, TypeId, TypePool};
 use harness::jobs::{Executor, ThreadExecutor};
 use harness::log::Level;
@@ -55,6 +57,7 @@ pub const INPUTS: &[Input] = &[
     Input { name: "command_parse", run: command_parse, prepare: None, items: COMMAND_LINES.len() as u64 },
     Input { name: "mutate", run: mutate, prepare: None, items: MUTATION_COUNT },
     Input { name: "codegen", run: codegen, prepare: None, items: CODEGEN_FUNCTION_COUNT },
+    Input { name: "shader", run: shader, prepare: None, items: SHADER_COUNT + 2 },
     Input { name: "render", run: render, prepare: None, items: RENDER_DIAGNOSTICS },
     Input { name: "intern", run: intern, prepare: Some(intern_prepare), items: INTERN_DRAW_COUNT },
     Input { name: "type_intern", run: type_intern, prepare: None, items: TYPE_DRAW_COUNT },
@@ -378,6 +381,25 @@ pub fn codegen() {
         Path::new(CODEGEN_EXECUTABLE_PATH),
     );
     black_box(linked.is_err());
+}
+
+// ------------------------------------------------------------------------------------------------------------- shader
+
+const SHADER_SEED: Seed = Seed(0x7368_6164);
+const SHADER_COUNT: u64 = 16;
+
+/// The two shaders of `examples/image/image.nl` and a seeded corpus of generated compute entries, half of them with
+/// traps, through `shaders_generate`. The input is IR built without the frontend, so the count measures the SPIR-V
+/// back end and the generator alone.
+pub fn shader() {
+    let mut random = Random::from_seed(SHADER_SEED);
+    let mut shaders = vec![Arc::new(image_vertex()), Arc::new(image_fragment())];
+    for index in 0..SHADER_COUNT {
+        shaders.push(Arc::new(shader_random(&mut random, "generated", index % 2 == 1, DEPTH_MAX)));
+    }
+    for result in shaders_generate(&ThreadExecutor::new(1), black_box(shaders), Form::Combined) {
+        black_box(result.unwrap_or_else(|error| panic!("the shader input compiles: {error}")));
+    }
 }
 
 // ------------------------------------------------------------------------------------------------------------- render

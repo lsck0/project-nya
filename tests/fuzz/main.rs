@@ -6,6 +6,7 @@ mod executors;
 mod fuzz;
 mod generate;
 mod generate_ir;
+mod generate_shader;
 mod grammar;
 mod model;
 mod oracle;

@@ -10,6 +10,8 @@ pub mod fuzz;
 pub mod generate;
 #[cfg(feature = "backend")]
 pub mod generate_ir;
+#[cfg(feature = "backend")]
+pub mod generate_shader;
 #[cfg(feature = "tree_sitter")]
 pub mod grammar;
 pub mod model;

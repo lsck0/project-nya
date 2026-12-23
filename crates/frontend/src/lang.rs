@@ -566,6 +566,8 @@ const OPCODES_LATER: &[(&str, &str)] = &[
     ("add_wrap", "P2"),
     ("subtract_wrap", "P2"),
     ("multiply_wrap", "P2"),
+    ("divide_wrap", "P10"),
+    ("remainder_wrap", "P10"),
     ("add_overflow", "P3"),
     ("subtract_overflow", "P3"),
     ("multiply_overflow", "P3"),

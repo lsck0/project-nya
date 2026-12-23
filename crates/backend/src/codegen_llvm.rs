@@ -1335,14 +1335,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     self.overflow_write(instruction.opcode, left_type, left, operand(second)?.0)?;
                 self.flagged_write(function, instruction.type_word, wrapped, overflowed)?
             }
-            Opcode::Divide | Opcode::Remainder => {
+            opcode @ (Opcode::Divide | Opcode::Remainder | Opcode::DivideWrap | Opcode::RemainderWrap) => {
                 let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
+                let traps = matches!(opcode, Opcode::Divide | Opcode::Remainder);
                 let lanes_type = value_type(instruction.type_word);
-                let (left, right) = (operand(first)?.0, operand(second)?.0);
+                let (left, mut right) = (operand(first)?.0, operand(second)?.0);
                 let widened = self.computes_widened(instruction.type_word);
                 let writer = &mut *self.writer;
                 let zero = writer.splat_constant(lanes_type, 0)?;
                 let divisor_zero = writer.compare(Predicate::Equal, right, zero)?;
+                let mut faults = divisor_zero;
                 if lane.is_signed() {
                     // The minimum by minus one: both differences are zero, so one compare asks for both.
                     let minimum = writer.splat_constant(lanes_type, 1u128 << (lane.bits() - 1))?;
@@ -1351,15 +1353,24 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     let right_difference = writer.integer_binary(IntegerOperation::Xor, right, minus_one)?;
                     let difference = writer.integer_binary(IntegerOperation::Or, left_difference, right_difference)?;
                     let overflows = writer.compare(Predicate::Equal, difference, zero)?;
-                    // The first failing lane names the kind, R-045: a zero divisor traps here only below every lane
-                    // that overflows, and past this trap a lane that overflows is the first.
-                    let zero_first = lanes_before(writer, divisor_zero, overflows, lanes)?;
-                    Self::trap_write(writer, Some(zero_first), TrapKind::Division, site)?;
-                    Self::trap_write(writer, Some(overflows), TrapKind::Overflow, site)?;
-                } else {
+                    if traps {
+                        // The first failing lane names the kind, R-045: a zero divisor traps here only below every lane
+                        // that overflows, and past this trap a lane that overflows is the first.
+                        let zero_first = lanes_before(writer, divisor_zero, overflows, lanes)?;
+                        Self::trap_write(writer, Some(zero_first), TrapKind::Division, site)?;
+                        Self::trap_write(writer, Some(overflows), TrapKind::Overflow, site)?;
+                    } else {
+                        faults = writer.integer_binary(IntegerOperation::Or, divisor_zero, overflows)?;
+                    }
+                } else if traps {
                     Self::trap_write(writer, Some(divisor_zero), TrapKind::Division, site)?;
                 }
-                let operation = match (instruction.opcode == Opcode::Divide, lane.is_signed()) {
+                if !traps {
+                    // By 1 the quotient is the first value and the remainder 0.
+                    let one = writer.splat_constant(lanes_type, 1)?;
+                    right = writer.select(faults, one, right)?;
+                }
+                let operation = match (matches!(opcode, Opcode::Divide | Opcode::DivideWrap), lane.is_signed()) {
                     (true, true) => IntegerOperation::DivideSigned,
                     (true, false) => IntegerOperation::DivideUnsigned,
                     (false, true) => IntegerOperation::RemainderSigned,

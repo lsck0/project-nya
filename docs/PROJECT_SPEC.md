@@ -266,6 +266,7 @@ tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
   backend/ir/rows.rs        every row that computes a value, run natively and compared with the exact result
   backend/ir/stream.rs      the bytes the IR hash reads, decoded back into their one function, and the dump's text
+  backend/codegen_spirv/run.c  runs a shader through SDL's GPU API without a window, on lavapipe, R-406
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN, the full tier
   determinism.rs            one seed, one event sequence
