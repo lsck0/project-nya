@@ -154,7 +154,14 @@ corpus waits for the question on where its table is printed, Questions.
   comment above it and the test's hash.
 - P8, SDL's archive for `windows` is built without the Direct3D 12 GPU backend, `src/gpu/d3d12` and `SDL_GPU_D3D12`,
   R-404, R-406; `SDL_build_config_windows.h` on wip/p8-archives still sets that define.
-- P10, atomics, barriers, `@gpu.local_invocation` and `@gpu.shared`, R-092: decided, and not in the shader backend yet.
+- P10, atomics, barriers, `@gpu.local_invocation` and `@gpu.shared`, R-092: decided and declared in
+  `std/gpu.nl`, and not in the shader backend yet.
+- P10, what no device has run yet: the gate tests of `gpu.trap_read` and of a shader's arithmetic against Vulkan's
+  bounds, and `math.log1p`, a series in `std/math/shader.nl` within 5 ULP by a computation in `f32` on the CPU alone.
+  They need a `@shader` entry with `@gpu.storage`. A bound holds for one operation, since a device may fuse and
+  rearrange, so none of these compares a sum of several; a mark that forbids it, as GLSL's `precise`, is not planned.
+- `crates/backend/src/codegen_spirv.rs` and its directory were written before AGENTS.md's rules on readable Rust and
+  have not been swept for names, order and destructuring.
 - P1a's exit, clauses of its row no gate test holds yet, their tests to be written after its features: `first_light`'s
   output equal to its C twin's `main.c`; `hello` to an object for every target row; the CI check finding `inkwell` and
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
