@@ -7407,7 +7407,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   case, since the list's text is no fixed output.
 - 2026-12-23, nya IR's remaining rows, decided by the agent under the principles of R-042 (one float result on every
   machine), R-347, R-348 and R-294: a vector is a type word of its own, its lane's class and its lane count, and one
-  LLVM vector, across a nya call too; a third lane is followed in memory by a zero one. `f16` is moved by every row that
+  LLVM vector, a nya argument too; a third lane is followed in memory by a zero one. A vector result is written to an
+  address the caller passes, as an aggregate's is, since the registers one returns in differ by target and LLVM ends
+  the process at a `musttail` call whose result fits none; an aggregate result is copied whole, a union's variants
+  overlapping, where week 4 copied it by field. `f16` is moved by every row that
   moves a value, block arguments and calls among them, and converted; "only in `load`, `store`, `bitcast` and the
   conversions" left no way to pass one. `float_multiply_add` is LLVM's `llvm.fma` on `aarch64` and `riscv64`, whose
   baseline has the instruction; on `x86_64` and `wasm64` LLVM would call the host's libm, so each module that needs it

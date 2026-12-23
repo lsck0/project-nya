@@ -879,3 +879,56 @@ fn the_dump_names_lanes_operations_and_orderings() {
     assert!(text[1].contains("add ") && text[1].contains("sequential"), "{text:?}");
     assert!(text[3].contains("f32x4"), "{text:?}");
 }
+
+#[test]
+fn verifier_keeps_the_symbols_of_codegen() {
+    for (kind, name) in [(SymbolKind::CFunction, "__nya_yield"), (SymbolKind::Function, "__nya_other")] {
+        let module = function_module(&[], Type::VOID, |builder, symbols| {
+            let symbol = symbols.add(kind, name.as_bytes());
+            builder.address(symbol);
+            None
+        });
+        assert!(rule_broken(&module).contains("codegen keeps"), "{name}");
+    }
+    let called = function_module(&[], Type::VOID, |builder, symbols| {
+        let symbol = symbols.add(SymbolKind::Function, b"__nya_yield");
+        builder.call(symbol, Type::VOID, &[]);
+        None
+    });
+    assert!(rule_broken(&called).contains("R-350"));
+}
+
+/// Two bodies whose operand words are equal end to end and whose calls divide them otherwise.
+#[test]
+fn the_hash_reads_where_each_argument_list_ends() {
+    let pointer = Type::class(Class::Pointer);
+    let hash = |split: bool| {
+        let module = function_module(&[pointer; 3], Type::VOID, |builder, _| {
+            let [first, second, third] = [0, 1, 2].map(|index| builder.parameter(index));
+            // The opcode and type words of the second call, as operands of the first or second.
+            let words = [Value(Opcode::CallValue as u32), Value(Type::VOID.0)];
+            if split {
+                builder.call_value(first, Type::VOID, &[]);
+                builder.call_value(second, Type::VOID, &[words[0], words[1], third]);
+            } else {
+                builder.call_value(first, Type::VOID, &[words[0], words[1], second]);
+                builder.call_value(third, Type::VOID, &[]);
+            }
+            None
+        });
+        module.functions[0].hash(&module.symbols)
+    };
+    assert_ne!(hash(true), hash(false));
+}
+
+#[test]
+fn verifier_refuses_an_aggregate_as_a_block_argument() {
+    let module = function_module(&[], Type::VOID, |builder, _| {
+        let layout = builder.layout_add(8, 8, &[(0, Type::class(Class::U64))]);
+        let slot = builder.constant(layout, &[0; 8], &[]);
+        builder.jump(1, &[slot]);
+        builder.block_begin(&[layout]);
+        None
+    });
+    assert!(rule_broken(&module).contains("block 1's argument"));
+}

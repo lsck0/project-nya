@@ -13,7 +13,7 @@
 //! run at `i32` on `aarch64`. No `nsw`, `nuw`, `exact`, `inbounds`, `noundef` or `noalias` is emitted, R-348, and every
 //! call is `notail` but a `tail_call`, R-390.
 //!
-//! A vector is one LLVM vector, across a call too, and its row traps when any lane does. In memory its lanes lie in
+//! A vector is one LLVM vector, an argument too, and its row traps when any lane does. In memory its lanes lie in
 //! order, a `b1` as a byte and a third lane followed by a zero one, R-045; as a value a vector of `b1` is one of `i1`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -178,7 +178,7 @@ fn import_signatures(module: &Module, order: &[u32]) -> BTreeMap<Box<[u8]>, Impo
                     .and_then(|constant| constant.relocation_pairs().next())
                     .and_then(|(_, symbol)| module.symbols.get(symbol))
                     .filter(|symbol| symbol.kind == SymbolKind::CFunction),
-                Opcode::Call => module.symbols.get(SymbolIndex(callee)),
+                Opcode::Call | Opcode::TailCall => module.symbols.get(SymbolIndex(callee)),
                 _ => None,
             };
             let Some(name) = symbol.map(|symbol| module.symbols.symbol_bytes(symbol)) else { continue };
@@ -393,6 +393,12 @@ fn value_type(value_type: Type) -> ValueType {
     }
 }
 
+/// Whether a result is written to the address the caller passes: an aggregate's, and a vector's, since the registers a
+/// vector returns in differ by target and LLVM refuses a `musttail` call whose result fits none, R-390.
+fn is_result_addressed(result: Type) -> bool {
+    result.as_layout().is_some() || result.as_vector().is_some()
+}
+
 /// The least width of an integer in a nya prototype: FastISel lowers no narrower parameter on `x86_64` and no narrower
 /// result on `aarch64`, so an 8- or 16-bit class is widened by its sign at the call or the return and truncated on the
 /// other side, R-294.
@@ -410,17 +416,17 @@ fn prototype_type(crossing: Type) -> ValueType {
     if prototype_narrow(crossing).is_some() { ValueType::Integer(PROTOTYPE_BITS_MIN) } else { value_type(crossing) }
 }
 
-/// The LLVM result of a call returning `result`, `result_type` its type when it is a scalar: none for `void` and for an
-/// aggregate, which the caller's stack slot receives through the result address.
+/// The LLVM result of a call returning `result`, `result_type` its type when it is a scalar: none for `void` and for
+/// one the caller's stack slot receives through the result address.
 fn call_result(result: Type, result_type: impl Fn(Type) -> ValueType) -> Option<ValueType> {
-    (!result.is_void() && result.as_layout().is_none()).then(|| result_type(result))
+    (!result.is_void() && !is_result_addressed(result)).then(|| result_type(result))
 }
 
-/// A nya function's LLVM parameters before its own: the context pointer, R-315, then, when it returns an aggregate,
-/// the address its result is copied to.
+/// A nya function's LLVM parameters before its own: the context pointer, R-315, then, for an aggregate or a vector
+/// result, the address it is written to.
 fn leading_parameters(result: Type) -> Vec<ValueType> {
     let mut parameters = vec![ValueType::Pointer];
-    if result.as_layout().is_some() {
+    if is_result_addressed(result) {
         parameters.push(ValueType::Pointer);
     }
     parameters
@@ -620,15 +626,18 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(nya_signature(result, types.into_iter()))
     }
 
-    /// A `call` or `call_value`: the context first, R-315, then for an aggregate result a slot of the caller's its
-    /// bytes are written to, whose address is the call's value.
+    /// A `call` or `call_value`: the context first, R-315, then for an aggregate or vector result a slot of
+    /// the caller's its bytes are written to, whose address is an aggregate's value and which a vector is read from.
     fn call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<Option<ValueId>, NativeError> {
         let [callee, list] = instruction.operands;
         let list = body.function.list(list).ok_or_else(|| invalid("a call without arguments"))?;
         let result = instruction.type_word;
-        let result_slot = match body.function.layout(result) {
-            Some(layout) => Some(self.writer.stack_slot(layout.size, layout.align)?),
-            None => None,
+        let result_slot = if is_result_addressed(result) {
+            let size_align = body.function.size_align(result);
+            let (size, align) = size_align.ok_or_else(|| invalid("a result without a size"))?;
+            Some(self.writer.stack_slot(size, align)?)
+        } else {
+            None
         };
         let mut arguments = vec![body.context];
         arguments.extend(result_slot);
@@ -646,11 +655,12 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         };
         match (returned, result_slot) {
             (Some(returned), None) => self.prototype_leave(returned, result).map(Some),
+            (_, Some(slot)) if result.as_vector().is_some() => self.place_load(result, slot).map(Some),
             (_, result_slot) => Ok(result_slot),
         }
     }
 
-    /// A `tail_call`: the context, the address of the function's own aggregate result and the arguments, which LLVM
+    /// A `tail_call`: the context, the address of the function's own addressed result and the arguments, which LLVM
     /// passes in place of the function's own, R-390.
     fn tail_call_write(&mut self, body: &Body<'part>, instruction: &Instruction) -> Result<(), NativeError> {
         let [callee, list] = instruction.operands;
@@ -698,6 +708,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 Ok(Address::Function(function))
             }
             SymbolKind::Function => {
+                if bytes == YIELD_SYMBOL.as_bytes() {
+                    return self.yield_function().map(Address::Function);
+                }
                 if let Some(function) = self.functions.get(bytes) {
                     return Ok(Address::Function(*function));
                 }
@@ -1335,10 +1348,14 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             Opcode::Return => {
                 let returned = if first == Value::NONE.0 { None } else { Some(operand(first)?) };
                 match (returned, body.result_address) {
-                    (Some((address, layout_type)), Some(result_address)) => {
-                        let layout =
-                            function.layout(layout_type).ok_or_else(|| invalid("an aggregate without a layout"))?;
-                        self.writer.memory_copy(result_address, address, layout.size, layout.align)?;
+                    (Some((returned, returned_type)), Some(result_address)) => {
+                        // Whole, not by field, since a union's variants overlap.
+                        match function.layout(returned_type) {
+                            Some(layout) => {
+                                self.writer.memory_copy(result_address, returned, layout.size, layout.align)?;
+                            }
+                            None => self.place_store(returned_type, returned, result_address)?,
+                        }
                         self.writer.return_value(None)?;
                     }
                     (Some((value, value_type)), None) => {

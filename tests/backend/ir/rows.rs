@@ -1209,3 +1209,49 @@ fn cleanup_edges_run_each_defer_on_every_exit() {
         assert_eq!(output.stdout, b"eo.lo.", "{level}");
     }
 }
+
+/// A union's variants lie over each other, one of three lanes and one without a payload among them, so a result is
+/// the bytes returned and no variant's own copy of them; a vector result comes back through a call too.
+#[test]
+fn results_come_back_whole() {
+    let (wide, narrow) = (Type::vector(Class::U32, 4), Type::vector(Class::U32, 3));
+    let mut made = Vec::new();
+    let mut module = exit_module("control_results", |builder, symbols| {
+        let fields = [(0, wide), (0, narrow), (0, Type::VOID)];
+        let union = symbols.add(SymbolKind::Function, b"control_results.union");
+        let mut callee = FunctionBuilder::new(union, &[wide], Type::layout(0));
+        let layout = callee.layout_add(16, 16, &fields);
+        let same = symbols.add(SymbolKind::Function, b"control_results.same");
+        let passed = callee.call(same, layout, &[callee.parameter(0)]);
+        callee.return_value(Some(passed));
+        made.push(callee.finish());
+
+        let mut callee = FunctionBuilder::new(same, &[wide], Type::layout(0));
+        let layout = callee.layout_add(16, 16, &fields);
+        let bytes: Vec<u8> = [1u32, 2, 3, 36].iter().flat_map(|value| value.to_le_bytes()).collect();
+        let constant = callee.constant(layout, &bytes, &[]);
+        callee.return_value(Some(constant));
+        made.push(callee.finish());
+
+        let own = builder.layout_add(16, 16, &fields);
+        let lanes = builder.vector(Class::U32, &[1, 2, 3, 36]);
+        let result = builder.call(union, own, &[lanes]);
+        let place = builder.field(own, result, 0);
+        let result = builder.load(wide, place);
+
+        let doubled = symbols.add(SymbolKind::Function, b"control_results.doubled");
+        let mut callee = FunctionBuilder::new(doubled, &[wide], wide);
+        let sum = callee.binary(Opcode::Add, wide, callee.parameter(0), callee.parameter(0));
+        callee.return_value(Some(sum));
+        made.push(callee.finish());
+        let result = builder.call(doubled, wide, &[result]);
+        let expected = builder.vector(Class::U32, &[2, 4, 6, 72]);
+        let equal = builder.compare(Opcode::Equal, result, expected);
+        let equal = builder.unary(Opcode::ReduceAnd, Type::class(Class::B1), equal);
+        builder.unary(Opcode::Convert, Type::class(Class::S32), equal)
+    });
+    module.functions.extend(made);
+    for (level, output) in module_levels_run(module) {
+        assert_eq!(output.code, Some(1), "{level}: every lane came back");
+    }
+}

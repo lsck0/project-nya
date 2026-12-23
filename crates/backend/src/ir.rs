@@ -11,9 +11,9 @@
 //! pointer, R-315, is not among them, since every nya function takes it first and codegen passes it, so the IR names it
 //! nowhere until P5 reads its fields.
 //!
-//! A block ends in its one terminator, `jump`, `branch`, `switch`, `return` or `trap`, and its edges name blocks by
-//! index and pass each block's arguments, so no value crosses a join any other way. A block's instructions follow the
-//! earlier blocks', so every value has a lower index than its uses.
+//! A block ends in its one terminator, `jump`, `branch`, `switch`, `return`, `tail_call` or `trap`, and its edges name
+//! blocks by index and pass each block's arguments, so no value crosses a join any other way. A block's instructions
+//! follow the earlier blocks', so every value has a lower index than its uses.
 //!
 //! An instruction that checks its operands has a site, R-121: the byte offset of the token whose check fails, in the
 //! copy of the function's declaration, so moving the declaration leaves its IR and hash equal. `sites_place` gives
@@ -676,7 +676,10 @@ impl IrFunction {
     /// a call or an `_overflow` row gives; `u64::MAX` for more than a `u64` counts.
     pub fn frame_bytes(&self) -> u64 {
         self.instructions.iter().filter(|instruction| instruction.opcode.has_slot()).fold(0, |end, instruction| {
-            let is_slot = instruction.opcode == Opcode::Local || instruction.type_word.as_layout().is_some();
+            let is_result = matches!(instruction.opcode, Opcode::Call | Opcode::CallValue);
+            let is_slot = instruction.opcode == Opcode::Local
+                || instruction.type_word.as_layout().is_some()
+                || (is_result && instruction.type_word.as_vector().is_some());
             let Some((size, align)) = self.size_align(instruction.type_word).filter(|_| is_slot) else { return end };
             end.checked_next_multiple_of(u64::from(align)).and_then(|start| start.checked_add(size)).unwrap_or(u64::MAX)
         })
@@ -1207,6 +1210,13 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
                 "a function's symbol starts with `llvm.`, which LLVM keeps for intrinsics".to_owned(),
             ));
         }
+        let is_yield = symbol.kind == SymbolKind::Function && bytes == YIELD_SYMBOL.as_bytes();
+        if named && bytes.starts_with(NYA_RESERVED_PREFIX) && !is_yield {
+            return Err(module_error(format!(
+                "`{}`: codegen keeps the symbols that start with `__nya_`",
+                String::from_utf8_lossy(bytes)
+            )));
+        }
         if named && module.entry.is_some() && bytes == C_MAIN_SYMBOL {
             return Err(module_error("a function takes the symbol `main` of the emitted C main".to_owned()));
         }
@@ -1231,12 +1241,8 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
             .filter(|symbol| symbol.kind == SymbolKind::Function)
             .ok_or_else(|| module_error(format!("function {index} names no function symbol")))?;
         let name = module.symbols.symbol_bytes(symbol);
-        let reserved = name.starts_with(NYA_RESERVED_PREFIX);
-        if reserved && !(name == YIELD_SYMBOL.as_bytes() && yield_signature(function)) {
-            return Err(module_error(format!(
-                "`{}`: codegen keeps `__nya_`, and `{YIELD_SYMBOL}` takes one u32 and returns nothing",
-                String::from_utf8_lossy(name)
-            )));
+        if name == YIELD_SYMBOL.as_bytes() && !yield_signature(function) {
+            return Err(module_error(format!("`{YIELD_SYMBOL}` takes one u32 and returns nothing, R-350")));
         }
         if defined.insert(name, index as u32).is_some() {
             return Err(module_error(format!("two functions define `{}`", String::from_utf8_lossy(name))));
@@ -2143,6 +2149,9 @@ impl<'module> FunctionVerifier<'module> {
         };
         let parameters = self.arguments(index, block, instruction.operands[1])?;
         let name = self.module.symbols.symbol_bytes(symbol);
+        if name == YIELD_SYMBOL.as_bytes() {
+            return fail("a `yield` alone calls the scheduler, R-350");
+        }
         if let Some(callee_index) = self.defined.get(name) {
             let callee = &self.module.functions[*callee_index as usize];
             let callee_layouts = self.layout_hashes.get(*callee_index as usize).map_or(&[][..], Vec::as_slice);
@@ -2353,9 +2362,7 @@ impl FunctionHasher<'_> {
                 }
                 let arguments = self.function.list(second).unwrap_or_default();
                 self.word(arguments.len() as u32);
-                for argument in arguments {
-                    self.word(*argument);
-                }
+                arguments.iter().for_each(|argument| self.word(*argument));
             }
             Opcode::Check | Opcode::Trap => {
                 self.word(first);
@@ -2384,7 +2391,9 @@ impl FunctionHasher<'_> {
             }
             Opcode::Load => {
                 self.word(first);
-                for (low, high) in self.function.valid_ranges(instruction).unwrap_or_default() {
+                let ranges = self.function.valid_ranges(instruction).unwrap_or_default();
+                self.word(ranges.len() as u32);
+                for (low, high) in ranges {
                     self.state.update(&low.to_le_bytes());
                     self.state.update(&high.to_le_bytes());
                 }

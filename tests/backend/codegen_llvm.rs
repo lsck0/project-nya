@@ -344,6 +344,13 @@ fn every_target_generates_the_rows_and_refuses_an_atomic_too_wide() {
                 module_generate(&Arc::new(module), &options)
                     .unwrap_or_else(|error| panic!("{triple}, {:?}, seed {seed}: {error}", options.optimization));
             }
+            for class in [Class::U8, Class::F32, Class::F64, Class::U128] {
+                for lanes in [3, 64 / class.bytes()] {
+                    let module = vector_tail_module(Type::vector(class, lanes));
+                    module_generate(&Arc::new(module), &options)
+                        .unwrap_or_else(|error| panic!("{triple}, a tail call giving {class:?}x{lanes}: {error}"));
+                }
+            }
             let wide = module_generate(&Arc::new(wide_atomic_module()), &options);
             match wide {
                 Ok(_) => assert!(wide_atomic, "{triple} has no atomic of 128 bits"),
@@ -353,6 +360,16 @@ fn every_target_generates_the_rows_and_refuses_an_atomic_too_wide() {
             }
         }
     }
+}
+
+/// A tail call passing on and giving `vector`.
+fn vector_tail_module(vector: Type) -> Module {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.vector");
+    let callee = symbols.add(SymbolKind::Function, b"unit.other");
+    let mut builder = FunctionBuilder::new(symbol, &[vector], vector);
+    builder.tail_call(callee, &[builder.parameter(0)]);
+    Module { name: "vector".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
 }
 
 fn wide_atomic_module() -> Module {

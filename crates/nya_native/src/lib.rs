@@ -830,8 +830,8 @@ mod llvm {
             Ok(())
         }
 
-        /// Makes `function` one LLVM knows nothing of, defined here or not: no call of it is removed, repeated, merged
-        /// with another or replaced by its body, R-350.
+        /// Keeps every call of `function`, defined here or not: none is removed, repeated, merged with another or
+        /// replaced by its body, R-350. An argument a definition here never reads may still be dropped.
         pub fn function_opaque(&mut self, function: FunctionId) -> Result<(), NativeError> {
             let function = self.function(function)?;
             for name in ["noduplicate", "nomerge", "noinline", "optnone"] {
@@ -1359,9 +1359,14 @@ mod llvm {
             Ok(self.value_push(integer))
         }
 
-        /// Refuses an atomic wider than the target does without a lock, R-333; the type's size is its alignment.
+        /// Refuses an atomic of anything but an integer of whole bytes or a pointer, and one wider than the target does
+        /// without a lock, R-333; the type's size is its alignment.
         fn atomic_align(&self, value_type: ValueType) -> Result<u32, NativeError> {
-            let bits = value_type.lane().map_or(POINTER_BYTES * 8, Lane::bits);
+            let bits = match value_type {
+                ValueType::Pointer => POINTER_BYTES * 8,
+                ValueType::Integer(bits) if bits >= 8 && bits.is_power_of_two() => bits,
+                _ => return Err(NativeError::new("an atomic of neither an integer of whole bytes nor a pointer")),
+            };
             let widest = self.architecture.atomic_bits_max();
             if bits > widest {
                 return Err(NativeError::new(format!(
