@@ -65,7 +65,7 @@ const SHUTTLE_TARGET_PATH: &str = "target/shuttle";
 /// How long the listed tests of one target run together, past which the batch is killed and each test without a verdict
 /// runs alone, and how long a test runs alone, past which it has failed: a hanging test hides no other.
 pub const TOGETHER_LIMIT: &str = "20m";
-const ALONE_LIMIT: &str = "2h";
+pub const ALONE_LIMIT: &str = "2h";
 const MARKER_ROOTS: &[&str] = &["crates", "tests", "xtask", "std"];
 /// The markers no source may hold, spelled here so that the search does not find its own words.
 const MARKERS: [&str; 4] = [concat!("TO", "DO"), concat!("FIX", "ME"), concat!("XX", "X"), concat!("HA", "CK")];

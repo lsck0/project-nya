@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::change::{Change, Decisions, file_at, git};
-use crate::ci::TOGETHER_LIMIT;
+use crate::ci::{ALONE_LIMIT, TOGETHER_LIMIT};
 use crate::trace::{
     Arguments, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, rust_files,
     target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
@@ -238,24 +238,34 @@ fn change_tests_overlay(root: &Path, worktree: &Path, paths: &[String]) -> Resul
     fs::write(&parent_manifest, manifest.to_string()).map_err(io(&parent_manifest))
 }
 
+/// How long the tests of a target may take together, and one alone.
+const LIMITS: [&str; 2] = [TOGETHER_LIMIT, ALONE_LIMIT];
+
 struct Cargo<'a> {
     directory: &'a Path,
     target: &'a Path,
     mode: Mode,
     nya: Option<&'a Path>,
+    limits: [&'a str; 2],
 }
 
 impl Cargo<'_> {
-    /// `cargo`, killed with every process it started past the limit a test process has: a test that hangs on the
-    /// change may hang here too.
+    /// `cargo`, a build without a limit, since it may wait for another's lock.
     fn run(&self, arguments: &[&str]) -> Result<std::process::Output, Failures> {
-        let mut command = Command::new("timeout");
-        command
-            .args(["--kill-after", "10s", TOGETHER_LIMIT, "cargo"])
-            .args(arguments)
-            .current_dir(self.directory)
-            .env("CARGO_TARGET_DIR", self.target)
-            .env("NYA_CI", self.mode.name());
+        self.output(Command::new("cargo").args(arguments))
+    }
+
+    /// `cargo` running built tests, killed with every process it started past the limit: a test that hangs on the
+    /// change may hang here too. `None` when it was.
+    fn run_limited(&self, limit: &str, arguments: &[&str]) -> Result<Option<std::process::Output>, Failures> {
+        let output =
+            self.output(Command::new("timeout").args(["--kill-after", "10s", limit, "cargo"]).args(arguments))?;
+        // `timeout`'s own codes, the second when it had to kill; cargo ends with 101 whatever ended the test.
+        Ok(Some(output).filter(|output| !matches!(output.status.code(), None | Some(124 | 137))))
+    }
+
+    fn output(&self, command: &mut Command) -> Result<std::process::Output, Failures> {
+        command.current_dir(self.directory).env("CARGO_TARGET_DIR", self.target).env("NYA_CI", self.mode.name());
         // Without a parent `nya`, the change's own binary that `cargo xtask ci` exported must not stand in for it.
         match self.nya {
             Some(nya) => command.env("NYA_BIN", nya),
@@ -273,9 +283,17 @@ impl Cargo<'_> {
     }
 
     /// Runs the tests, one `cargo test` per target, the full tier's in release under `cargo xtask ci full`, and returns
-    /// those that passed. A test the tree cannot build or does not have is red there. One that ends the process or
-    /// hangs it takes the verdicts of those beside it along, so without a summary each that has not passed runs alone.
-    fn tests_run(&self, tests: &[&TestFunction], targets: &[TestTarget]) -> Result<BTreeSet<TestFunction>, Failures> {
+    /// those that passed. A test the tree does not have is red there, and so is one of a target that does not build
+    /// under `overlaid`, the change's tests over the parent's code; the parent's own passed its gate, so one that does
+    /// not build says nothing and fails. A test that ends the process or hangs it takes the verdicts of those beside it
+    /// along, so without a summary each that has not passed runs alone, and one that hangs then has no verdict either.
+    fn tests_run(
+        &self,
+        tests: &[&TestFunction],
+        targets: &[TestTarget],
+        overlaid: bool,
+    ) -> Result<BTreeSet<TestFunction>, Failures> {
+        let [together, alone] = self.limits;
         let mut groups: BTreeMap<&str, Vec<&TestFunction>> = BTreeMap::new();
         for test in tests {
             groups.entry(test.target.as_str()).or_default().push(test);
@@ -287,18 +305,24 @@ impl Cargo<'_> {
                 arguments.push("--release");
             }
             if !self.run(&[arguments.as_slice(), &["--no-run"]].concat())?.status.success() {
-                continue;
+                if overlaid {
+                    continue;
+                }
+                return Err(Failures::one("parent", target, "does not build on the parent, so no regression shows"));
             }
             arguments.extend(["--", "--exact"]);
             let names: Vec<&str> = tests.iter().map(|test| test.name.as_str()).collect();
-            let output = self.run(&[arguments.as_slice(), &names].concat())?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            let output = self.run_limited(together, &[arguments.as_slice(), &names].concat())?;
+            let stdout = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
             let ended = stdout.lines().any(|line| line.starts_with("test result: "));
             let mut names = passed_names(&stdout);
             for test in tests.iter().filter(|_| !ended) {
                 if !names.contains(&test.name) {
-                    let alone = self.run(&[arguments.as_slice(), &[test.name.as_str()]].concat())?;
-                    names.extend(passed_names(&String::from_utf8_lossy(&alone.stdout)));
+                    let arguments = [arguments.as_slice(), &[test.name.as_str()]].concat();
+                    let output = self.run_limited(alone, &arguments)?.ok_or_else(|| {
+                        Failures::one("parent", test, format!("did not end within {alone} on the parent"))
+                    })?;
+                    names.extend(passed_names(&String::from_utf8_lossy(&output.stdout)));
                 }
             }
             passed.extend(tests.into_iter().filter(|test| names.contains(&test.name)).cloned());
@@ -323,6 +347,7 @@ fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<PathBuf, Failures>
 }
 
 /// A run's change: its tree, what its tests are and how the run ended them.
+#[derive(Clone, Copy)]
 struct Judged<'a> {
     root: &'a Path,
     /// The target directory both trees build into, absolute.
@@ -332,12 +357,13 @@ struct Judged<'a> {
     targets: &'a [TestTarget],
     /// The files under `tests/`.
     paths: &'a [String],
+    limits: [&'a str; 2],
 }
 
 impl Judged<'_> {
     /// Judges the change against the parent commit and gives the report lines that are no failure.
     fn against(&self, parent: &str, failures: &mut Failures) -> Result<Vec<String>, Failures> {
-        let Self { root, target, arguments, targets, paths, .. } = *self;
+        let Self { root, target, arguments, targets, paths, limits, .. } = *self;
         let mode = arguments.mode;
         let short = &parent[..parent.len().min(12)];
         let parent_found = parent_tests(root, parent)?;
@@ -356,8 +382,8 @@ impl Judged<'_> {
         }
 
         let worktree = worktree_prepare(root, parent)?;
-        let change = Cargo { directory: root, target, mode, nya: None };
-        let mut on_parent = Cargo { directory: &worktree, target, mode, nya: None };
+        let change = Cargo { directory: root, target, mode, nya: None, limits };
+        let mut on_parent = Cargo { directory: &worktree, target, mode, nya: None, limits };
         let mut checked = regressions.iter().map(|(_, test)| test).chain(&added);
         let full_tier = checked.any(|test| target_is_full(targets, &test.target));
         let nya = if mode == Mode::Full && full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
@@ -365,13 +391,13 @@ impl Judged<'_> {
 
         if !regressions.is_empty() {
             let candidates: Vec<&TestFunction> = regressions.iter().map(|(_, test)| test).collect();
-            let passed = on_parent.tests_run(&candidates, targets)?;
+            let passed = on_parent.tests_run(&candidates, targets, false)?;
             let decisions = Decisions::between("parent", root, parent, None)?;
             lines.extend(regressions_push(short, &regressions, &passed, |name| decisions.names(name), failures));
         }
         if !added.is_empty() {
             change_tests_overlay(root, &worktree, paths)?;
-            let passed = on_parent.tests_run(&added.iter().collect::<Vec<_>>(), targets)?;
+            let passed = on_parent.tests_run(&added.iter().collect::<Vec<_>>(), targets, true)?;
             let sources = sources_changed(&changed_paths(root, parent)?);
             lines.extend(vacuous_push(short, &added, &passed, sources, failures));
         }
@@ -395,6 +421,7 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
         listed: &requirements_listed_tests()?,
         targets: &test_targets()?,
         paths: &test_paths("parent")?,
+        limits: LIMITS,
     };
     let mut failures = Failures::default();
     for line in judged.against(&parent, &mut failures)? {
@@ -585,6 +612,7 @@ mod tests {
             listed: &listed,
             targets: &targets.unwrap_or_default(),
             paths: &["tests/cli.rs".to_owned(), "tests/other.rs".to_owned()],
+            limits: LIMITS,
         };
         let mut failures = Failures::default();
         let lines = judged.against(&parent, &mut failures).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
@@ -594,6 +622,15 @@ mod tests {
         });
         assert_eq!(failures.lines, failed);
         assert_eq!(lines, [format!("ci: decided tests/cli.rs::r4_decided {how}")]);
+
+        // No verdict is no red one: a run that ran out of time fails, and so does a parent that does not build.
+        let hurried = Judged { limits: ["0.01s"; 2], ..judged };
+        let Err(failures) = hurried.against(&parent, &mut Failures::default()) else { panic!("nothing had time") };
+        assert_eq!(failures.lines, ["ci: FAIL parent cli::r1_later did not end within 0.01s on the parent"]);
+        write(root, "lib.rs", "pub fn holds() -> bool {\n");
+        let broken = scratch.commit("second");
+        let Err(failures) = judged.against(&broken, &mut Failures::default()) else { panic!("the parent is broken") };
+        assert_eq!(failures.lines, ["ci: FAIL parent cli does not build on the parent, so no regression shows"]);
     }
 
     #[test]

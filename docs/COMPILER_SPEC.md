@@ -370,9 +370,9 @@ clone. The simulated implementations, which run on the `SimulatedExecutor`'s one
 seeded by `-compiler_seed` when that flag is given, else by the platform's seed when the platform is simulated, else a
 `ThreadExecutor` of `-compiler_threads` workers, the `Environment`'s thread count by default. `Platform::real()` builds
 the real implementations, and `Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform.
-`main.rs` reads its arguments through `Environment` and calls `cli::run(arguments, &Platform::real())`, and `nya-sim`
-and the tests pass the simulated one; the editor, agent and debugger connections are opened by their commands, never
-held in it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
+`main.rs` calls `cli::process_run` on `Platform::real()`, which reads its arguments through `Environment`, and `nya-sim`
+and the tests pass `cli::run` the simulated one; the editor, agent and debugger connections are opened by their
+commands, never held in it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
 
 The compiler's own builds have two profiles in `Cargo.toml`. Development, `dev`, is built for compile time and link
 speed: `incremental`, `codegen-units = 256`, `split-debuginfo = "unpacked"`, `debug = "line-tables-only"` for workspace

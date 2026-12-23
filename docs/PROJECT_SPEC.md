@@ -1368,30 +1368,31 @@ otherwise, untracked files alone leaving the last commit in the change. A histor
 shallow clone, a remote whose `origin/master` was never fetched, and a `HEAD` sharing no commit with it. `cargo xtask
 ci` resolves the parent at its start. The frozen gate tests and the budgets are compared between the parent and the
 working tree as its files stand, by the Decisions entries added between the two, and beside that at each unlanded commit
-against each of its parents and at the edits against `HEAD`, for what a later commit hides. What landed is never judged
-again, since it passed its gate and no later commit can mend it: with nothing beyond `origin/master` both print `ci:
-skip change, nothing differs from origin/master` and hold the hashes against the tree alone. Red on the parent judges
-one tree against one commit and says less: a test that one unlanded commit turned green and a later one broke is red on
-the parent, so it stays `ci: open`; and at `origin/master` it sees the last commit alone, neither the tests of a commit
-pushed with it nor that the source its test exercises came in that commit, so only the run before the push judges a
-change of several commits. A listed test of any phase, a later one's too, that failed in the run and passes on the
-parent, the parent's own test run against the parent's code, fails it as a regression, unless a dated Decisions entry
-the change adds, or a line it adds to one, names it, which prints `ci: decided <test>`; a test that moved is run where
-the parent has it. A test is added when no test of the parent in its target has the last segment of its name and none
-has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test the change adds
-under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over the parent's tree,
-and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`, when the change also
-touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of
-tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file changes with its code
-and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask ci full` the full
-tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask trace`: every id
-`tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a `#[test]`
-function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds only while
-every listed test of its requirement passes in the run, and under `cargo xtask ci fast`, where the full tier does not
-run, a tick held by a full-tier test prints `ci: skip trace` and is checked by `cargo xtask ci full`; every requirement
-a phase's row closes, up to the current phase, lists a test of that phase, so a gate naming no test fails; and no exit
-gate up to the current phase names a harness item, a backticked bench, test, fuzz target or xtask command, that only a
-later row's harness column adds.
+against each of its parents and at the edits against `HEAD`, for what a later commit hides, an entry counting there only
+while the tree still holds it. What landed is never judged again, since it passed its gate and no later commit can mend
+it: with nothing beyond `origin/master` both print `ci: skip change, nothing differs from origin/master` and hold the
+hashes against the tree alone. Red on the parent judges one tree against one commit and says less: a test that one
+unlanded commit turned green and a later one broke is red on the parent, so it stays `ci: open`; and at `origin/master`
+it sees the last commit alone, neither the tests of a commit pushed with it nor that the source its test exercises came
+in that commit, so only the run before the push judges a change of several commits. A listed test of any phase, a later
+one's too, that failed in the run and passes on the parent, the parent's own test run against the parent's code, fails
+it as a regression, unless a dated Decisions entry the change adds, or a line it adds to one, names it, which prints
+`ci: decided <test>`; a test that moved is run where the parent has it. A test that runs out of time there, or a target
+of the parent's own that does not build, fails too, since it says nothing. A test is added when no test of the parent in
+its target has the last segment of its name and none has its body, its tokens hashed as the gate hashes are, so a test
+renamed or moved is not added. A test the change adds under `tests/` runs against the parent's code, the change's
+`tests/` and `[[test]]` targets laid over the parent's tree, and one that passes there is vacuous: it fails the run,
+`ci: FAIL parent <test> is vacuous, ...`, when the change also touches a source outside `tests/`, a file under
+`crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of tests alone gets the report `ci: vacuous <test>`
+without failing; a unit test inside a source file changes with its code and has no parent to run against. `cargo xtask
+ci fast` checks the fast tier's tests, `cargo xtask ci full` the full tier's too, in release, with the parent's own
+release `nya` as `NYA_BIN`. Traceability, `cargo xtask trace`: every id `tests/requirements.toml` lists is a requirement
+the three specs define once, and each listed test is a `#[test]` function of a declared target, tagged with a phase of
+the Plan whose row closes its requirement; a tick holds only while every listed test of its requirement passes in the
+run, and under `cargo xtask ci fast`, where the full tier does not run, a tick held by a full-tier test prints `ci: skip
+trace` and is checked by `cargo xtask ci full`; every requirement a phase's row closes, up to the current phase, lists a
+test of that phase, so a gate naming no test fails; and no exit gate up to the current phase names a harness item, a
+backticked bench, test, fuzz target or xtask command, that only a later row's harness column adds.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; each later gate's CPU hours are
@@ -7165,15 +7166,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   Development's honesty rules: `cargo xtask hash --check` and `cargo xtask budgets` compare the parent with the working
   tree always, a loosening needing its entry in that difference, where a line added to an entry that stood counts and
   one written again does not. Beside it each unlanded commit is compared with each of its parents, and the edits with
-  `HEAD`, the entry in the same commit or an earlier unlanded one, since a gate test frozen in one and rewritten by the
-  next is new to the whole. The commits alone passed a merge that kept the side the trunk had tightened, an entry
-  deleted once it was used, and a landed entry a merge brought in. Landed history is judged no more: judging every
-  commit of it failed the clean trunk over two tests whose decision was a line added to an entry that stood, which no
-  later commit could mend, and let any older entry stand for a later raise. An `origin/master` behind what landed still
-  lets a landed entry stand for a new loosening of the same row, until it is fetched. Narrows the entries on an
-  untracked file and on a change of several commits, which hold for `cargo xtask parent` and `cargo xtask lines`.
-  Rejected: a recorded commit to judge history from (one more file to keep true), and an entry added after its loosening
-  (a commit that has not landed can still take it in).
+  `HEAD`, the entry in the same commit or an earlier unlanded one and still in the tree, since a gate test frozen in one
+  and rewritten by the next is new to the whole. The commits alone passed a merge that kept the side the trunk had
+  tightened, an entry deleted once it was used, and a landed entry a merge brought in. Landed history is judged no more:
+  judging every commit of it failed the clean trunk over two tests whose decision was a line added to an entry that
+  stood, which no later commit could mend, and let any older entry stand for a later raise. An `origin/master` behind
+  what landed still lets a landed entry stand for a new loosening of the same row, until it is fetched. Narrows the
+  entries on an untracked file and on a change of several commits, which hold for `cargo xtask parent` and `cargo xtask
+  lines`. Rejected: a recorded commit to judge history from (one more file to keep true), and an entry added after its
+  loosening (a commit that has not landed can still take it in).
 - 2026-12-23, slots for the gate, decided by the agent under the principles of Development, a gate short enough to run
   before every commit: `cargo xtask ci` takes one of a few machine-wide slots before its first build, one for every ten
   cores, and the checks that build nothing run before it. Eight runs at once put a load of 140 on 32 cores and two of
@@ -7205,5 +7206,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   current phase's tests on the parent takes the others along, and a test the parent lacks is not built there. The way
   past it is a dated entry naming the test, printed as `ci: decided <test>`; an entry that names the test for another
   reason, a rehash, lets it past too. A test that ends or hangs its process on the parent no longer takes the verdicts
-  of those beside it along. Rejected: running the regressions with the change's `tests/` laid over the parent (one test
-  that needs the change's code would leave its whole target unbuilt, and so red).
+  of those beside it along. A run on the parent that gives no verdict fails, a test past its time limit or a target of
+  the parent's own that does not build: read as red it let a regression pass unseen. Rejected: running the regressions
+  with the change's `tests/` laid over the parent (one test that needs the change's code would leave its whole target
+  unbuilt, and so red).
