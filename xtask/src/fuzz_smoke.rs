@@ -1,11 +1,20 @@
-//! `cargo xtask fuzz-smoke`, COMPILER_SPEC, Fuzzing: every wrapper under `fuzz/fuzz_targets/` at once through
-//! cargo-fuzz on the pinned nightly, one libFuzzer process and so one core each, for a fixed budget of wall time,
-//! longer at a phase gate's `cargo xtask ci full`; and `cargo xtask fuzz <target> [input]`, one wrapper by hand, until
-//! it finds an input or over the one given. Build output, corpora, crash inputs and logs go under the target
-//! directory's `fuzz/`; `examples/` and `std/` seed each corpus. A failure is `ci: FAIL fuzz-smoke <target> <message>`,
-//! its message naming the input and the replay command. The wrappers are held to `crates/fuzz/src/targets.rs`: a target
-//! with a body has one, a target still a gate stub has none, and each names the features its body reaches, so no part
-//! of a body is left out of the build.
+//! `cargo xtask fuzz-smoke`, COMPILER_SPEC, Fuzzing: every wrapper under `fuzz/fuzz_targets/` fuzzed at once, for a
+//! fixed wall time that is longer at a phase gate. `cargo xtask fuzz <target> [input]` runs one of them by hand, until
+//! it finds an input or over the one given.
+//!
+//! `fuzz_smoke_run` runs these steps:
+//!
+//! 1. `wrappers_checked_read` lists the wrappers and holds them to `crates/fuzz/src/targets.rs`: a target with a body
+//!    has one, a gate stub has none, and each names the features its body reaches, so no part of a body is left out.
+//! 2. `toolchain_read` finds the pinned nightly.
+//! 3. `wrapper_build` builds each wrapper through cargo-fuzz.
+//! 4. `wrapper_run_start` starts them all, one libFuzzer process and so one core each.
+//! 5. `runs_wait` waits for every run, kills the late ones and reads each outcome with `run_outcome`.
+//! 6. `artifacts_empty_remove` clears the directory cargo-fuzz leaves behind.
+//!
+//! A failure is `ci: FAIL fuzz-smoke <target> <message>`, its message naming the input and the replay command. Build
+//! output, corpora, crash inputs and logs go under the target directory's `fuzz/`; `examples/` and `std/` seed each
+//! corpus.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -44,34 +53,20 @@ const INPUT_SECONDS_LIMIT: u64 = 10;
 const RUN_SECONDS_GRACE: u64 = 60;
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// A wrapper and the features its `[[bin]]` requires.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Wrapper {
-    name: String,
-    features: Vec<String>,
-}
-
-/// A wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, and the
-/// command that replays one input of it.
-struct Run {
-    target: String,
-    child: Child,
-    log_path: PathBuf,
-    replay: String,
-}
+// ------------------------------------------------------------------------------------------------------------ commands
 
 pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
     if let Some(argument) = arguments.first() {
         return Err(Failures::one("xtask", STEP, format!("takes no argument, {argument} given")));
     }
     let environment = RealEnvironment::new();
-    let wrappers = wrappers_read()?;
+    let wrappers = wrappers_checked_read()?;
     let toolchain = toolchain_read(STEP, &environment)?;
     let directory = output_directory(&environment);
     let mut failures = Failures::default();
     let mut built = Vec::new();
     for wrapper in &wrappers {
-        match target_build(wrapper, &toolchain, &directory) {
+        match wrapper_build(wrapper, &toolchain, &directory) {
             Ok(()) => built.push(wrapper),
             Err(message) => failures.push(STEP, &wrapper.name, message),
         }
@@ -79,7 +74,7 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
     let seconds = if ci_gate(&environment) { GATE_RUN_SECONDS } else { RUN_SECONDS };
     let mut runs = Vec::new();
     for wrapper in built {
-        match target_spawn(wrapper, &toolchain, &directory, seconds) {
+        match wrapper_run_start(wrapper, &toolchain, &directory, seconds) {
             Ok(run) => runs.push(run),
             Err(message) => failures.push(STEP, &wrapper.name, message),
         }
@@ -97,246 +92,61 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
     failures.into_result()
 }
 
-/// The wrappers of `fuzz/`, checked against its manifest and the targets' bodies.
-fn wrappers_read() -> Result<Vec<Wrapper>, Failures> {
-    let names = wrappers_list()?;
-    let wrappers = manifest_check(&file_read(MANIFEST_PATH)?, &names)?;
-    let targets = targets_parse(&file_read(TARGETS_PATH)?)?;
-    let failures = bodies_check(&targets, &wrappers);
-    failures.into_result().map(|()| wrappers)
+/// `fuzz <target> [input]`: fuzzes one wrapper under `fence` until it finds an input or is interrupted, or runs it over
+/// the one input, the replay a `fuzz-smoke` finding prints.
+pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
+    let (target, input) = match arguments {
+        [target] => (target, None),
+        [target, input] => (target, Some(input)),
+        _ => return Err(Failures::one("xtask", "fuzz", "usage: cargo xtask fuzz <target> [input]")),
+    };
+    let wrappers = wrapper_names_list()?;
+    if !wrappers.contains(target) {
+        return Err(Failures::one("fuzz", target, format!("is no wrapper, one of {}", wrappers.join(", "))));
+    }
+    if let Some(code) = environment_enter()? {
+        return Ok(code);
+    }
+    let environment = RealEnvironment::new();
+    let toolchain = toolchain_read("fuzz", &environment)?;
+    let directory = output_directory(&environment);
+    let wrappers = manifest_wrappers_check(&file_read(MANIFEST_PATH)?, &wrappers)?;
+    let failure = |message: String| Failures::one("fuzz", target, message);
+    let wrapper = wrappers.iter().find(|wrapper| wrapper.name == *target);
+    let wrapper = wrapper.ok_or_else(|| failure(format!("has no [[bin]] in {MANIFEST_PATH}")))?;
+    let mut command = match input {
+        Some(input) => {
+            let mut command = cargo_fuzz_command("run", wrapper, &toolchain, &directory);
+            command.arg(input);
+            command
+        }
+        None => corpus_run_command(wrapper, &toolchain, &directory).map_err(failure)?,
+    };
+    let status = command.status().map_err(|error| failure(format!("cargo fuzz run does not start: {error}")))?;
+    artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), target).map_err(failure)?;
+    if status.success() { Ok(ExitCode::SUCCESS) } else { Err(failure(format!("cargo fuzz run exited with {status}"))) }
 }
 
-// ---------------------------------------------------------------------------------------------------------- targets
+// ------------------------------------------------------------------------------------------------------------ wrappers
 
-/// What a function of `targets.rs` calls and which features its text is compiled under.
-#[derive(Default)]
-struct Body {
-    calls: BTreeSet<String>,
-    /// The calls made whenever the function runs, outside every branch, loop and closure and before any early exit.
-    calls_certain: BTreeSet<String>,
-    features: BTreeSet<String>,
-    branch_depth: u32,
-    /// Whether a `return` or a `?` stands before the expression, so what follows may not run.
-    exited: bool,
-}
-
-impl Body {
-    fn branch(&mut self, visit: impl FnOnce(&mut Self)) {
-        self.branch_depth += 1;
-        visit(self);
-        self.branch_depth -= 1;
-    }
-
-    /// A closure or an item inside the body, whose own exits leave the function running.
-    fn nested(&mut self, visit: impl FnOnce(&mut Self)) {
-        let exited = self.exited;
-        self.branch(visit);
-        self.exited = exited;
-    }
-}
-
-impl Visit<'_> for Body {
-    fn visit_attribute(&mut self, attribute: &syn::Attribute) {
-        if let syn::Meta::List(list) = &attribute.meta
-            && list.path.is_ident("cfg")
-            && let Ok(feature) = syn::parse2::<syn::MetaNameValue>(list.tokens.clone())
-            && feature.path.is_ident("feature")
-            && let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) = &feature.value
-        {
-            self.features.insert(name.value());
-        }
-    }
-
-    fn visit_expr_call(&mut self, call: &syn::ExprCall) {
-        // Its arguments run first, and one may exit.
-        syn::visit::visit_expr_call(self, call);
-        if let syn::Expr::Path(path) = &*call.func
-            && let Some(segment) = path.path.segments.last()
-        {
-            let name = segment.ident.to_string();
-            if self.branch_depth == 0 && !self.exited {
-                self.calls_certain.insert(name.clone());
-            }
-            self.calls.insert(name);
-        }
-    }
-
-    fn visit_arm(&mut self, arm: &syn::Arm) {
-        self.branch(|body| syn::visit::visit_arm(body, arm));
-    }
-
-    fn visit_expr_closure(&mut self, closure: &syn::ExprClosure) {
-        self.nested(|body| syn::visit::visit_expr_closure(body, closure));
-    }
-
-    fn visit_item(&mut self, item: &syn::Item) {
-        self.nested(|body| syn::visit::visit_item(body, item));
-    }
-
-    fn visit_expr_return(&mut self, expression: &syn::ExprReturn) {
-        syn::visit::visit_expr_return(self, expression);
-        self.exited = true;
-    }
-
-    fn visit_expr_try(&mut self, expression: &syn::ExprTry) {
-        syn::visit::visit_expr_try(self, expression);
-        self.exited = true;
-    }
-
-    fn visit_local_init(&mut self, init: &syn::LocalInit) {
-        self.visit_expr(&init.expr);
-        if let Some((_, diverge)) = &init.diverge {
-            self.branch(|body| body.visit_expr(diverge));
-        }
-    }
-
-    fn visit_expr_binary(&mut self, expression: &syn::ExprBinary) {
-        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
-        self.visit_expr(&expression.left);
-        if matches!(expression.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
-            self.branch(|body| body.visit_expr(&expression.right));
-        } else {
-            self.visit_expr(&expression.right);
-        }
-    }
-
-    // A `break` leaves the rest of a loop's or a labelled block's body out.
-    fn visit_expr_loop(&mut self, expression: &syn::ExprLoop) {
-        self.branch(|body| syn::visit::visit_expr_loop(body, expression));
-    }
-
-    fn visit_expr_block(&mut self, expression: &syn::ExprBlock) {
-        if expression.label.is_some() {
-            self.branch(|body| syn::visit::visit_expr_block(body, expression));
-        } else {
-            syn::visit::visit_expr_block(self, expression);
-        }
-    }
-
-    fn visit_expr_for_loop(&mut self, expression: &syn::ExprForLoop) {
-        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
-        self.visit_expr(&expression.expr);
-        self.branch(|body| body.visit_block(&expression.body));
-    }
-
-    fn visit_expr_while(&mut self, expression: &syn::ExprWhile) {
-        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
-        self.visit_expr(&expression.cond);
-        self.branch(|body| body.visit_block(&expression.body));
-    }
-
-    fn visit_expr_if(&mut self, expression: &syn::ExprIf) {
-        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
-        self.visit_expr(&expression.cond);
-        self.branch(|body| {
-            body.visit_block(&expression.then_branch);
-            if let Some((_, otherwise)) = &expression.else_branch {
-                body.visit_expr(otherwise);
-            }
-        });
-    }
-}
-
-/// A fuzz target, a public function of `targets.rs` over bytes alone.
-#[derive(Debug, PartialEq, Eq)]
-struct Target {
-    /// Whether it always ends in `not_supported`, itself or in a function of the file it always calls: a gate stub.
-    open: bool,
-    /// The features its body and the functions of the file it calls are compiled under.
+/// A wrapper and the features its `[[bin]]` requires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Wrapper {
+    name: String,
     features: Vec<String>,
 }
 
-fn targets_parse(text: &str) -> Result<BTreeMap<String, Target>, Failures> {
-    let file = syn::parse_file(text).map_err(|error| Failures::one(STEP, TARGETS_PATH, error))?;
-    let mut functions = Vec::new();
-    let mut bodies = BTreeMap::new();
-    for item in &file.items {
-        let syn::Item::Fn(function) = item else { continue };
-        let mut body = Body::default();
-        body.visit_item_fn(function);
-        bodies.insert(function.sig.ident.to_string(), body);
-        functions.push(function);
-    }
-    let mut targets = BTreeMap::new();
-    for function in functions.into_iter().filter(|function| function_is_target(function)) {
-        let name = function.sig.ident.to_string();
-        let mut features = BTreeSet::new();
-        for reached in functions_reached(&bodies, &name, |body| &body.calls) {
-            if let Some(body) = bodies.get(&reached) {
-                features.extend(body.features.iter().cloned());
-            }
-        }
-        let open = functions_reached(&bodies, &name, |body| &body.calls_certain).contains("not_supported");
-        targets.insert(name, Target { open, features: features.into_iter().collect() });
-    }
-    Ok(targets)
+/// The wrappers of `fuzz/`, checked against its manifest and the targets' bodies.
+fn wrappers_checked_read() -> Result<Vec<Wrapper>, Failures> {
+    let names = wrapper_names_list()?;
+    let wrappers = manifest_wrappers_check(&file_read(MANIFEST_PATH)?, &names)?;
+    let targets = targets_parse(&file_read(TARGETS_PATH)?)?;
+    let failures = wrappers_match_targets_check(&targets, &wrappers);
+    failures.into_result().map(|()| wrappers)
 }
-
-/// The names of `name` and of every function it reaches through `calls`, one `bodies` does not hold among them.
-fn functions_reached(
-    bodies: &BTreeMap<String, Body>,
-    name: &str,
-    calls: fn(&Body) -> &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let mut reached = BTreeSet::from([name.to_owned()]);
-    let mut pending = vec![name.to_owned()];
-    while let Some(name) = pending.pop() {
-        let Some(body) = bodies.get(&name) else { break };
-        for call in calls(body) {
-            if reached.insert(call.clone()) {
-                pending.push(call.clone());
-            }
-        }
-    }
-    reached
-}
-
-/// Whether a function is public and takes bytes, `&[u8]`, alone.
-fn function_is_target(function: &syn::ItemFn) -> bool {
-    let is_public = matches!(function.vis, syn::Visibility::Public(_));
-    is_public && function.sig.inputs.len() == 1 && function.sig.inputs.iter().all(input_is_bytes)
-}
-
-fn input_is_bytes(input: &syn::FnArg) -> bool {
-    let syn::FnArg::Typed(input) = input else { return false };
-    let syn::Type::Reference(reference) = &*input.ty else { return false };
-    let syn::Type::Slice(slice) = &*reference.elem else { return false };
-    let syn::Type::Path(element) = &*slice.elem else { return false };
-    element.path.is_ident("u8")
-}
-
-/// Each target with a body is wrapped, no open one is, COMPILER_SPEC, Fuzzing, and a wrapper requires the features its
-/// target's body names, or the build leaves that part of it out.
-fn bodies_check(targets: &BTreeMap<String, Target>, wrappers: &[Wrapper]) -> Failures {
-    let mut failures = Failures::default();
-    for (name, target) in targets.iter().filter(|(_, target)| !target.open) {
-        let Some(wrapper) = wrappers.iter().find(|wrapper| wrapper.name == *name) else {
-            failures.push(STEP, name, format!("has a body and no wrapper {WRAPPERS_PATH}/{name}.rs"));
-            continue;
-        };
-        if wrapper.features != target.features {
-            let message = format!(
-                "requires the features {:?} in {MANIFEST_PATH}, and its body reaches {:?}",
-                wrapper.features, target.features
-            );
-            failures.push(STEP, name, message);
-        }
-    }
-    for wrapper in wrappers {
-        let problem = match targets.get(&wrapper.name) {
-            None => "wraps no function over bytes of",
-            Some(target) if target.open => "wraps an open gate stub of",
-            Some(_) => continue,
-        };
-        failures.push(STEP, &wrapper.name, format!("{problem} {TARGETS_PATH}"));
-    }
-    failures
-}
-
-// --------------------------------------------------------------------------------------------------------- wrappers
 
 /// The wrappers' names, `fuzz/fuzz_targets/<name>.rs`, sorted.
-fn wrappers_list() -> Result<Vec<String>, Failures> {
+fn wrapper_names_list() -> Result<Vec<String>, Failures> {
     let failure = |error| Failures::one(STEP, WRAPPERS_PATH, error);
     let mut names = Vec::new();
     for entry in fs::read_dir(WRAPPERS_PATH).map_err(failure)? {
@@ -353,7 +163,7 @@ fn wrappers_list() -> Result<Vec<String>, Failures> {
 
 /// Each wrapper is a `[[bin]]` of its own name and path, and each `[[bin]]` a wrapper, so cargo-fuzz builds them all;
 /// gives the wrappers with the features each requires, sorted.
-fn manifest_check(manifest: &str, targets: &[String]) -> Result<Vec<Wrapper>, Failures> {
+fn manifest_wrappers_check(manifest: &str, targets: &[String]) -> Result<Vec<Wrapper>, Failures> {
     let table = toml_parse(MANIFEST_PATH, manifest)?;
     let bins = table.get("bin").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let mut failures = Failures::default();
@@ -387,6 +197,235 @@ fn manifest_check(manifest: &str, targets: &[String]) -> Result<Vec<Wrapper>, Fa
 fn bin_text<'a>(bin: &'a toml::Value, key: &str) -> Option<&'a str> {
     bin.get(key)?.as_str()
 }
+
+/// Each target with a body is wrapped, no open one is, COMPILER_SPEC, Fuzzing, and a wrapper requires the features its
+/// target's body names, or the build leaves that part of it out.
+fn wrappers_match_targets_check(targets: &BTreeMap<String, Target>, wrappers: &[Wrapper]) -> Failures {
+    let mut failures = Failures::default();
+    for (name, target) in targets.iter().filter(|(_, target)| !target.open) {
+        let Some(wrapper) = wrappers.iter().find(|wrapper| wrapper.name == *name) else {
+            failures.push(STEP, name, format!("has a body and no wrapper {WRAPPERS_PATH}/{name}.rs"));
+            continue;
+        };
+        if wrapper.features != target.features {
+            let message = format!(
+                "requires the features {:?} in {MANIFEST_PATH}, and its body reaches {:?}",
+                wrapper.features, target.features
+            );
+            failures.push(STEP, name, message);
+        }
+    }
+    for wrapper in wrappers {
+        let problem = match targets.get(&wrapper.name) {
+            None => "wraps no function over bytes of",
+            Some(target) if target.open => "wraps an open gate stub of",
+            Some(_) => continue,
+        };
+        failures.push(STEP, &wrapper.name, format!("{problem} {TARGETS_PATH}"));
+    }
+    failures
+}
+
+// ------------------------------------------------------------------------------------------------------------- targets
+
+/// A fuzz target, a public function of `targets.rs` over bytes alone.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    /// Whether it always ends in `not_supported`, itself or in a function of the file it always calls: a gate stub.
+    open: bool,
+    /// The features its body and the functions of the file it calls are compiled under.
+    features: Vec<String>,
+}
+
+fn targets_parse(text: &str) -> Result<BTreeMap<String, Target>, Failures> {
+    let file = syn::parse_file(text).map_err(|error| Failures::one(STEP, TARGETS_PATH, error))?;
+    let mut functions = Vec::new();
+    let mut bodies = BTreeMap::new();
+    for item in &file.items {
+        let syn::Item::Fn(function) = item else { continue };
+        let mut body = FunctionBody::default();
+        body.visit_item_fn(function);
+        bodies.insert(function.sig.ident.to_string(), body);
+        functions.push(function);
+    }
+    let mut targets = BTreeMap::new();
+    for function in functions.into_iter().filter(|function| function_is_target(function)) {
+        let name = function.sig.ident.to_string();
+        let mut features = BTreeSet::new();
+        for reached in functions_reached(&bodies, &name, |body| &body.calls) {
+            if let Some(body) = bodies.get(&reached) {
+                features.extend(body.features.iter().cloned());
+            }
+        }
+        let open = functions_reached(&bodies, &name, |body| &body.calls_certain).contains("not_supported");
+        targets.insert(name, Target { open, features: features.into_iter().collect() });
+    }
+    Ok(targets)
+}
+
+/// Whether a function is public and takes bytes, `&[u8]`, alone.
+fn function_is_target(function: &syn::ItemFn) -> bool {
+    let is_public = matches!(function.vis, syn::Visibility::Public(_));
+    is_public && function.sig.inputs.len() == 1 && function.sig.inputs.iter().all(input_is_bytes)
+}
+
+fn input_is_bytes(input: &syn::FnArg) -> bool {
+    let syn::FnArg::Typed(input) = input else { return false };
+    let syn::Type::Reference(reference) = &*input.ty else { return false };
+    let syn::Type::Slice(slice) = &*reference.elem else { return false };
+    let syn::Type::Path(element) = &*slice.elem else { return false };
+    element.path.is_ident("u8")
+}
+
+/// The names of `name` and of every function it reaches through `calls`, one `bodies` does not hold among them.
+fn functions_reached(
+    bodies: &BTreeMap<String, FunctionBody>,
+    name: &str,
+    calls: fn(&FunctionBody) -> &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut reached = BTreeSet::from([name.to_owned()]);
+    let mut pending = vec![name.to_owned()];
+    while let Some(name) = pending.pop() {
+        let Some(body) = bodies.get(&name) else { break };
+        for call in calls(body) {
+            if reached.insert(call.clone()) {
+                pending.push(call.clone());
+            }
+        }
+    }
+    reached
+}
+
+/// What a function of `targets.rs` calls and which features its text is compiled under.
+#[derive(Default)]
+struct FunctionBody {
+    calls: BTreeSet<String>,
+    /// The calls made whenever the function runs, outside every branch, loop and closure and before any early exit.
+    calls_certain: BTreeSet<String>,
+    features: BTreeSet<String>,
+    branch_depth: u32,
+    /// Whether a `return` or a `?` stands before the expression, so what follows may not run.
+    exited: bool,
+}
+
+impl FunctionBody {
+    fn branch_visit(&mut self, visit: impl FnOnce(&mut Self)) {
+        self.branch_depth += 1;
+        visit(self);
+        self.branch_depth -= 1;
+    }
+
+    /// A closure or an item inside the body, whose own exits leave the function running.
+    fn closure_visit(&mut self, visit: impl FnOnce(&mut Self)) {
+        let exited = self.exited;
+        self.branch_visit(visit);
+        self.exited = exited;
+    }
+}
+
+impl Visit<'_> for FunctionBody {
+    fn visit_attribute(&mut self, attribute: &syn::Attribute) {
+        if let syn::Meta::List(list) = &attribute.meta
+            && list.path.is_ident("cfg")
+            && let Ok(feature) = syn::parse2::<syn::MetaNameValue>(list.tokens.clone())
+            && feature.path.is_ident("feature")
+            && let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) = &feature.value
+        {
+            self.features.insert(name.value());
+        }
+    }
+
+    fn visit_expr_call(&mut self, call: &syn::ExprCall) {
+        // Its arguments run first, and one may exit.
+        syn::visit::visit_expr_call(self, call);
+        if let syn::Expr::Path(path) = &*call.func
+            && let Some(segment) = path.path.segments.last()
+        {
+            let name = segment.ident.to_string();
+            if self.branch_depth == 0 && !self.exited {
+                self.calls_certain.insert(name.clone());
+            }
+            self.calls.insert(name);
+        }
+    }
+
+    fn visit_arm(&mut self, arm: &syn::Arm) {
+        self.branch_visit(|body| syn::visit::visit_arm(body, arm));
+    }
+
+    fn visit_expr_closure(&mut self, closure: &syn::ExprClosure) {
+        self.closure_visit(|body| syn::visit::visit_expr_closure(body, closure));
+    }
+
+    fn visit_item(&mut self, item: &syn::Item) {
+        self.closure_visit(|body| syn::visit::visit_item(body, item));
+    }
+
+    fn visit_expr_return(&mut self, expression: &syn::ExprReturn) {
+        syn::visit::visit_expr_return(self, expression);
+        self.exited = true;
+    }
+
+    fn visit_expr_try(&mut self, expression: &syn::ExprTry) {
+        syn::visit::visit_expr_try(self, expression);
+        self.exited = true;
+    }
+
+    fn visit_local_init(&mut self, init: &syn::LocalInit) {
+        self.visit_expr(&init.expr);
+        if let Some((_, diverge)) = &init.diverge {
+            self.branch_visit(|body| body.visit_expr(diverge));
+        }
+    }
+
+    fn visit_expr_binary(&mut self, expression: &syn::ExprBinary) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.left);
+        if matches!(expression.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
+            self.branch_visit(|body| body.visit_expr(&expression.right));
+        } else {
+            self.visit_expr(&expression.right);
+        }
+    }
+
+    // A `break` leaves the rest of a loop's or a labelled block's body out.
+    fn visit_expr_loop(&mut self, expression: &syn::ExprLoop) {
+        self.branch_visit(|body| syn::visit::visit_expr_loop(body, expression));
+    }
+
+    fn visit_expr_block(&mut self, expression: &syn::ExprBlock) {
+        if expression.label.is_some() {
+            self.branch_visit(|body| syn::visit::visit_expr_block(body, expression));
+        } else {
+            syn::visit::visit_expr_block(self, expression);
+        }
+    }
+
+    fn visit_expr_for_loop(&mut self, expression: &syn::ExprForLoop) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.expr);
+        self.branch_visit(|body| body.visit_block(&expression.body));
+    }
+
+    fn visit_expr_while(&mut self, expression: &syn::ExprWhile) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.cond);
+        self.branch_visit(|body| body.visit_block(&expression.body));
+    }
+
+    fn visit_expr_if(&mut self, expression: &syn::ExprIf) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.cond);
+        self.branch_visit(|body| {
+            body.visit_block(&expression.then_branch);
+            if let Some((_, otherwise)) = &expression.else_branch {
+                body.visit_expr(otherwise);
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------- cargo-fuzz
 
 /// The pinned nightly: the directory of its programs, and its host triple, the explicit `--target` that keeps the
 /// sanitizer flags out of build scripts.
@@ -431,7 +470,7 @@ fn output_directory(environment: &dyn Environment) -> PathBuf {
 /// `cargo fuzz <command> <target>` on the nightly with the flags every invocation shares. The `CARGO` that `cargo
 /// xtask` sets names the stable cargo, so it is removed, and the nightly's programs come first on `PATH`: nothing under
 /// cargo-fuzz runs the stable one.
-fn cargo_fuzz(command: &str, wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Command {
+fn cargo_fuzz_command(command: &str, wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Command {
     let mut path = toolchain.programs.clone().into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").unwrap_or_default());
@@ -447,65 +486,13 @@ fn cargo_fuzz(command: &str, wrapper: &Wrapper, toolchain: &Toolchain, directory
     cargo
 }
 
-/// `cargo fuzz run` of a wrapper over its corpus and the seed inputs, ready for more libFuzzer flags.
-fn corpus_run(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<Command, String> {
-    let corpus = directory.join("corpus").join(&wrapper.name);
-    let artifacts = directory.join("artifacts").join(&wrapper.name);
-    for path in [&corpus, &artifacts] {
-        fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    }
-    let mut command = cargo_fuzz("run", wrapper, toolchain, directory);
-    command
-        .arg(&corpus)
-        .args(SEED_CORPUS_PATHS.iter().filter(|path| Path::new(path).is_dir()))
-        .arg("--")
-        .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
-        .arg(format!("-artifact_prefix={}/", artifacts.display()));
-    Ok(command)
-}
-
-/// `fuzz <target> [input]`: fuzzes one wrapper under `fence` until it finds an input or is interrupted, or runs it over
-/// the one input, the replay a `fuzz-smoke` finding prints.
-pub fn fuzz_run(arguments: &[String]) -> Result<ExitCode, Failures> {
-    let (target, input) = match arguments {
-        [target] => (target, None),
-        [target, input] => (target, Some(input)),
-        _ => return Err(Failures::one("xtask", "fuzz", "usage: cargo xtask fuzz <target> [input]")),
-    };
-    let wrappers = wrappers_list()?;
-    if !wrappers.contains(target) {
-        return Err(Failures::one("fuzz", target, format!("is no wrapper, one of {}", wrappers.join(", "))));
-    }
-    if let Some(code) = environment_enter()? {
-        return Ok(code);
-    }
-    let environment = RealEnvironment::new();
-    let toolchain = toolchain_read("fuzz", &environment)?;
-    let directory = output_directory(&environment);
-    let wrappers = manifest_check(&file_read(MANIFEST_PATH)?, &wrappers)?;
-    let failure = |message: String| Failures::one("fuzz", target, message);
-    let wrapper = wrappers.iter().find(|wrapper| wrapper.name == *target);
-    let wrapper = wrapper.ok_or_else(|| failure(format!("has no [[bin]] in {MANIFEST_PATH}")))?;
-    let mut command = match input {
-        Some(input) => {
-            let mut command = cargo_fuzz("run", wrapper, &toolchain, &directory);
-            command.arg(input);
-            command
-        }
-        None => corpus_run(wrapper, &toolchain, &directory).map_err(failure)?,
-    };
-    let status = command.status().map_err(|error| failure(format!("cargo fuzz run does not start: {error}")))?;
-    artifacts_empty_remove(Path::new(CARGO_FUZZ_ARTIFACTS_PATH), target).map_err(failure)?;
-    if status.success() { Ok(ExitCode::SUCCESS) } else { Err(failure(format!("cargo fuzz run exited with {status}"))) }
-}
-
 /// `--features <list>` for a wrapper that requires some.
 fn features_arguments(wrapper: &Wrapper) -> Vec<String> {
     if wrapper.features.is_empty() { Vec::new() } else { vec!["--features".to_owned(), wrapper.features.join(",")] }
 }
 
-fn target_build(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<(), String> {
-    let output = cargo_fuzz("build", wrapper, toolchain, directory)
+fn wrapper_build(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<(), String> {
+    let output = cargo_fuzz_command("build", wrapper, toolchain, directory)
         .output()
         .map_err(|error| format!("cargo fuzz build does not run: {error}"))?;
     if output.status.success() {
@@ -520,18 +507,51 @@ fn target_build(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> R
     Err(format!("does not build: {reason}"))
 }
 
-fn target_spawn(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path, seconds: u64) -> Result<Run, String> {
+/// `cargo fuzz run` of a wrapper over its corpus and the seed inputs, ready for more libFuzzer flags.
+fn corpus_run_command(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path) -> Result<Command, String> {
+    let corpus = directory.join("corpus").join(&wrapper.name);
+    let artifacts = directory.join("artifacts").join(&wrapper.name);
+    for path in [&corpus, &artifacts] {
+        fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    let mut command = cargo_fuzz_command("run", wrapper, toolchain, directory);
+    command
+        .arg(&corpus)
+        .args(SEED_CORPUS_PATHS.iter().filter(|path| Path::new(path).is_dir()))
+        .arg("--")
+        .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
+        .arg(format!("-artifact_prefix={}/", artifacts.display()));
+    Ok(command)
+}
+
+/// A wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, and the
+/// command that replays one input of it.
+struct WrapperRun {
+    target: String,
+    child: Child,
+    log_path: PathBuf,
+    replay: String,
+}
+
+fn wrapper_run_start(
+    wrapper: &Wrapper,
+    toolchain: &Toolchain,
+    directory: &Path,
+    seconds: u64,
+) -> Result<WrapperRun, String> {
     let target = &wrapper.name;
     let logs = directory.join("logs");
     fs::create_dir_all(&logs).map_err(|error| format!("{}: {error}", logs.display()))?;
     let log_path = logs.join(format!("{target}.log"));
     let log = fs::File::create(&log_path).map_err(|error| format!("{}: {error}", log_path.display()))?;
     let log_copy = log.try_clone().map_err(|error| format!("{}: {error}", log_path.display()))?;
-    let mut command = corpus_run(wrapper, toolchain, directory)?;
+    let mut command = corpus_run_command(wrapper, toolchain, directory)?;
     command.arg(format!("-max_total_time={seconds}")).stdin(Stdio::null()).stdout(log).stderr(log_copy);
     let child = command.spawn().map_err(|error| format!("cargo fuzz run does not start: {error}"))?;
-    Ok(Run { target: target.clone(), child, log_path, replay: format!("cargo xtask fuzz {target}") })
+    Ok(WrapperRun { target: target.clone(), child, log_path, replay: format!("cargo xtask fuzz {target}") })
 }
+
+// ------------------------------------------------------------------------------------------------------------ outcomes
 
 /// How a wrapper's run ended: its summary or its failure.
 struct FinishedRun {
@@ -540,7 +560,7 @@ struct FinishedRun {
 }
 
 /// Waits for every run, killing those past `deadline`, and gives how each ended, by target.
-fn runs_wait(mut runs: Vec<Run>, deadline: Instant) -> Vec<FinishedRun> {
+fn runs_wait(mut runs: Vec<WrapperRun>, deadline: Instant) -> Vec<FinishedRun> {
     let mut finished = Vec::new();
     while !runs.is_empty() {
         let mut running = Vec::new();
@@ -741,14 +761,14 @@ mod tests {
     }
 
     #[test]
-    fn bodies_check_fails_a_body_unwrapped_or_built_without_its_features_and_a_wrapped_stub() {
+    fn wrappers_match_targets_check_fails_a_body_unwrapped_or_built_without_its_features_and_a_wrapped_stub() {
         let Ok(mut targets) = targets_parse(TARGETS) else { panic!("the targets parse") };
         targets.retain(|name, _| ["armed", "check", "codegen", "stub", "stub_behind"].contains(&name.as_str()));
         let whole = [wrapper("armed", &[]), wrapper("check", &["backend"]), wrapper("codegen", &["backend"])];
-        assert!(bodies_check(&targets, &whole).lines.is_empty());
+        assert!(wrappers_match_targets_check(&targets, &whole).lines.is_empty());
         let broken = [wrapper("armed", &[]), wrapper("check", &[]), wrapper("gone", &[]), wrapper("stub", &[])];
         assert_eq!(
-            bodies_check(&targets, &broken).lines,
+            wrappers_match_targets_check(&targets, &broken).lines,
             [
                 "ci: FAIL fuzz-smoke check requires the features [] in fuzz/Cargo.toml, and its body reaches \
                  [\"backend\"]",
@@ -771,34 +791,34 @@ mod tests {
             .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
             .collect();
         names.sort();
-        let wrappers =
-            manifest_check(&read(MANIFEST_PATH), &names).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
-        let lines = bodies_check(&targets, &wrappers).lines;
+        let wrappers = manifest_wrappers_check(&read(MANIFEST_PATH), &names)
+            .unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let lines = wrappers_match_targets_check(&targets, &wrappers).lines;
         assert!(lines.is_empty() && targets["codegen"].features == ["backend"], "{lines:?}");
     }
 
     #[test]
-    fn manifest_check_reads_each_wrapper_with_its_features() {
-        assert_eq!(manifest_check(MANIFEST, &["lex".to_owned()]).ok(), Some(vec![wrapper("lex", &[])]));
+    fn manifest_wrappers_check_reads_each_wrapper_with_its_features() {
+        assert_eq!(manifest_wrappers_check(MANIFEST, &["lex".to_owned()]).ok(), Some(vec![wrapper("lex", &[])]));
         let manifest = format!("{MANIFEST}required-features = [\"backend\"]\n");
-        let wrappers = manifest_check(&manifest, &["lex".to_owned()]).ok();
+        let wrappers = manifest_wrappers_check(&manifest, &["lex".to_owned()]).ok();
         assert_eq!(wrappers, Some(vec![wrapper("lex", &["backend"])]));
         assert_eq!(features_arguments(&wrapper("lex", &["backend"])), ["--features", "backend"]);
         assert!(features_arguments(&wrapper("lex", &[])).is_empty());
     }
 
     #[test]
-    fn manifest_check_fails_a_wrapper_without_its_bin_and_a_bin_without_its_wrapper() {
-        let lines = failure_lines(manifest_check(MANIFEST, &["parse".to_owned()]));
+    fn manifest_wrappers_check_fails_a_wrapper_without_its_bin_and_a_bin_without_its_wrapper() {
+        let lines = failure_lines(manifest_wrappers_check(MANIFEST, &["parse".to_owned()]));
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with("ci: FAIL fuzz-smoke parse has no [[bin]] named parse"), "{}", lines[0]);
         assert!(lines[1].starts_with("ci: FAIL fuzz-smoke fuzz/Cargo.toml lex, fuzz_targets/lex.rs"), "{}", lines[1]);
     }
 
     #[test]
-    fn manifest_check_fails_a_bin_whose_path_is_not_the_wrapper() {
+    fn manifest_wrappers_check_fails_a_bin_whose_path_is_not_the_wrapper() {
         let manifest = MANIFEST.replace("fuzz_targets/lex.rs", "elsewhere/lex.rs");
-        let lines = failure_lines(manifest_check(&manifest, &["lex".to_owned()]));
+        let lines = failure_lines(manifest_wrappers_check(&manifest, &["lex".to_owned()]));
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].contains("with path fuzz_targets/lex.rs"), "{}", lines[0]);
     }
