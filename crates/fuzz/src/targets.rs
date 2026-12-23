@@ -410,10 +410,11 @@ fn check_run(bytes: &[u8]) {
             }
         }
     }
+    // A file with a syntax error is not checked, so nothing asks its functions' inputs.
     #[cfg(feature = "backend")]
     let mut modules = Vec::new();
     #[cfg(feature = "backend")]
-    for &file in database.files() {
+    for &file in database.files().iter().filter(|&&file| database.file_diagnostics(file).is_empty()) {
         let inputs: Vec<_> = database
             .declarations(file)
             .into_iter()

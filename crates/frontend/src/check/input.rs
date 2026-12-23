@@ -183,8 +183,8 @@ struct Shapes<'shapes> {
     parts: Vec<(u64, Shape)>,
     /// Each aggregate's index, by its declaration's index.
     known: BTreeMap<u32, u32>,
-    /// Whether every type met has a size: the declaration of one without reports it, R-198, R-330, and the error type
-    /// has none.
+    /// Whether every type met has a size; the declaration of one without reports it, R-198, R-330, and a type that is
+    /// an error, reported where it is written or by its file's own syntax errors, has none.
     sized: bool,
 }
 
@@ -194,13 +194,11 @@ impl Shapes<'_> {
         if let Some(scalar) = written.as_scalar() {
             return Shape::Scalar(scalar);
         }
-        let TypeKey::Named(declaration) = *written.key(self.db) else {
-            if written.is_error() {
-                self.sized = false;
-                return Shape::Void;
-            }
-            return Shape::Pointer;
-        };
+        if written.is_error() {
+            self.sized = false;
+            return Shape::Void;
+        }
+        let TypeKey::Named(declaration) = *written.key(self.db) else { return Shape::Pointer };
         if let Some(&index) = self.known.get(&declaration_index(declaration)) {
             return Shape::Aggregate(index);
         }

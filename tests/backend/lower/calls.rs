@@ -1,6 +1,7 @@
 //! Calls: a result, an aggregate's bytes included, reaches its caller.
 
 use backend::ir::module_verify;
+use harness::sim::{Random, SeededTest, seeded_run};
 
 use super::{HELLO_OUTPUT, database_with, exiting, module_run, printing, program_module, root_function, source_run};
 
@@ -90,4 +91,111 @@ fn arguments_evaluate_in_written_order_through_nested_calls() {
         const three := fn(first: s32, second: s32, third: s32) -> s32 {\n    return first;\n};\n\n\
         const main := fn() {\n    let result := three(mark(1), three(mark(2), mark(3), mark(4)), mark(5) + mark(6));\n};\n";
     assert_eq!(printed("calls_order", source), "123456");
+}
+
+/// The types of a generated function's parameters, the first two its result's: a digit, a text of one and a value
+/// without bytes.
+const GENERATED_TYPES: &[&str] = &["s32", "String", "void"];
+const GENERATED_FUNCTIONS_MAX: u64 = 5;
+const GENERATED_PARAMETERS_MAX: u64 = 9;
+const GENERATED_DEPTH_MAX: u32 = 3;
+
+/// Functions `f<index>` of drawn parameters and results, each printing its index and giving back its first parameter
+/// of its result's type, and the calls of `main`, whose output the generator computes as it writes them.
+struct CallGenerator {
+    random: Random,
+    functions: Vec<(Vec<usize>, usize)>,
+    expected: String,
+}
+
+impl CallGenerator {
+    fn draw(&mut self, limit: usize) -> usize {
+        self.random.below(limit as u64) as usize
+    }
+
+    /// An expression of type `kind` as written, its output added to `expected` in evaluation order, and its value: the
+    /// digit or the letter a later print of it shows.
+    fn expression(&mut self, kind: usize, depth: u32) -> (String, char) {
+        let candidates: Vec<usize> =
+            (0..self.functions.len()).filter(|&index| self.functions[index].1 == kind).collect();
+        if depth == 0 || candidates.is_empty() || self.draw(4) == 0 {
+            let digit = char::from(b'0' + self.draw(10) as u8);
+            return match kind {
+                0 => {
+                    self.expected.push(digit);
+                    (format!("mark({digit})"), digit)
+                }
+                1 => (format!("\"{digit}\""), digit),
+                _ => ("empty()".to_owned(), ' '),
+            };
+        }
+        let callee = candidates[self.draw(candidates.len())];
+        let parameters = self.functions[callee].0.clone();
+        let mut arguments = Vec::new();
+        let mut returned = ' ';
+        for (position, &parameter) in parameters.iter().enumerate() {
+            let (text, value) = self.expression(parameter, depth - 1);
+            if parameters[..position].iter().all(|&earlier| earlier != parameter) && parameter == kind {
+                returned = value;
+            }
+            arguments.push(text);
+        }
+        self.expected.push(char::from(b'0' + callee as u8));
+        (format!("f{callee}({})", arguments.join(", ")), returned)
+    }
+
+    fn program(&mut self) -> String {
+        let mut source = "@c_import const fflush: fn(stream: u64) -> s32;\n\n\
+             @c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n\n\
+             const mark := fn(value: s32) -> s32 {\n    digit_print(value);\n    return value;\n};\n\n\
+             const empty := fn() -> void {};\n\n\
+             const text_print := fn(text: String) {\n    fflush(0);\n    write(1, text.start, text.count);\n};\n\n"
+            .to_owned();
+        for index in 0..1 + self.draw(GENERATED_FUNCTIONS_MAX as usize) {
+            let result = self.draw(2);
+            let mut parameters: Vec<usize> =
+                (0..self.draw(GENERATED_PARAMETERS_MAX as usize)).map(|_| self.draw(GENERATED_TYPES.len())).collect();
+            parameters.insert(self.draw(parameters.len() + 1), result);
+            let list: Vec<String> = parameters
+                .iter()
+                .enumerate()
+                .map(|(position, &kind)| format!("p{position}: {}", GENERATED_TYPES[kind]))
+                .collect();
+            let first = parameters.iter().position(|&kind| kind == result).expect("the result's type is a parameter's");
+            source.push_str(&format!(
+                "const f{index} := fn({}) -> {} {{\n    digit_print({index});\n    return p{first};\n}};\n\n",
+                list.join(", "),
+                GENERATED_TYPES[result]
+            ));
+            self.functions.push((parameters, result));
+        }
+        source.push_str("const main := fn() {\n");
+        for _ in 0..4 {
+            let kind = self.draw(2);
+            let (text, value) = self.expression(kind, GENERATED_DEPTH_MAX);
+            let print = if kind == 0 { "digit_print" } else { "text_print" };
+            source.push_str(&format!("    {print}({text});\n"));
+            self.expected.push(value);
+        }
+        source.push_str("};\n");
+        source
+    }
+}
+
+/// Generated nested calls print in the order R-326 states and hand every argument, aggregates and arguments past the
+/// registers among them, to its parameter, against the output the generator computes.
+#[test]
+fn generated_calls_evaluate_in_order_and_pass_every_argument() {
+    let test =
+        SeededTest::new("backend", "lower::calls::generated_calls_evaluate_in_order_and_pass_every_argument", 200);
+    seeded_run(&test, |seed| {
+        let mut generator =
+            CallGenerator { random: Random::from_seed(seed), functions: Vec::new(), expected: String::new() };
+        let source = generator.program();
+        let run = source_run("calls_generated", &printing(&source));
+        if (run.code, run.stdout.as_str()) != (0, generator.expected.as_str()) {
+            return Err(format!("{source}\nprints {:?}, {:?} expected", run.stdout, generator.expected));
+        }
+        Ok(())
+    });
 }

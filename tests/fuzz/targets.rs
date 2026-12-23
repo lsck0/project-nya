@@ -754,3 +754,33 @@ fn check_target_takes_std_core_as_its_root() {
     let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("std/core.nl reads");
     fuzz::targets::check(&core);
 }
+
+/// Programs of calls and of functions declared in bodies, which the mutations break at every piece.
+const CALL_SOURCES: &[&str] = &[
+    "scope main;\nconst f := fn(value: u32, text: String) -> String {\n    const g := fn(value: u32) -> u32 {\n        \
+     const LIMIT: u32 = 2;\n        return h(value + LIMIT);\n    };\n    const h := fn(value: u32) -> u32 {\n        \
+     return g(value);\n    };\n    return f(g(value), text);\n};\n",
+    "scope main;\nconst E := struct {};\nconst P := struct { left: E; right: u8; };\nconst f := fn(a: E, p: P) -> P {\n    \
+     { const f := fn(p: P) -> E { return p.left; }; let e := f(p); }\n    return f(p.left, p);\n};\n",
+    "scope main;\n@c_import const exit: fn(status: s32) -> noreturn;\nconst f := fn() -> noreturn {\n    (exit)(1);\n};\n\
+     const main := fn() { f(); };\n",
+];
+const CALL_MUTATIONS: u64 = 2_000;
+
+#[test]
+fn check_target_holds_over_mutated_calls_and_body_functions() {
+    let run = MutationRun {
+        seed: Seed(0x6361_6c6c),
+        inputs: CALL_MUTATIONS,
+        corpus: CALL_SOURCES.iter().map(|source| source.as_bytes().to_vec()).collect(),
+        input_ns_limit: INCREMENTAL_INPUT_NS_LIMIT,
+    };
+    for source in CALL_SOURCES {
+        fuzz::targets::check(source.as_bytes());
+    }
+    let report = mutation_run(fuzz::targets::check, &run, Platform::real().clock.as_ref());
+    let found: Vec<(String, &str)> = (report.findings.iter())
+        .map(|finding| (String::from_utf8_lossy(&finding.input).into_owned(), finding.message.as_str()))
+        .collect();
+    assert!(found.is_empty(), "the check target panicked: {found:?}");
+}
