@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use harness::crash::PanicRecord;
 use harness::intern::{NameId, NameInterner};
-use harness::jobs::{Executor, JobCrash, SimulatedExecutor, ThreadExecutor, map};
+use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{Random, Seed, SeededTest, seeded_run};
 use harness::trace::{EventKind, Trace};
@@ -100,7 +101,7 @@ fn intern_gives_one_id_per_distinct_name_at_1_2_and_8_threads() {
                 names.iter().cycle().skip(first).take(names.len()).all(|(name, id)| reader.name(NameId(*id)) == name)
             }),
         );
-        assert_eq!(read, vec![Ok::<bool, JobCrash>(true); BATCH_COUNT], "{threads} threads read every name back");
+        assert_eq!(read, vec![Ok::<bool, PanicRecord>(true); BATCH_COUNT], "{threads} threads read every name back");
     }
 }
 

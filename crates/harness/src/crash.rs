@@ -1,14 +1,15 @@
 //! The crash funnel, COMPILER_SPEC, The crash funnel: one panic hook and a catch around every command and job lead
-//! here, and a report lands in `out/crash/compiler/<hash>.json` with the command, seed, query stack and last 4096
-//! events. `not_supported` is the one allowed panic, reported as `not supported yet: P<n>`, exit 2, no report.
+//! here, and a report lands in `out/crash/compiler/<hash>.json` with the command, seed, query stack, input hashes and
+//! last 4096 events. `not_supported` is the one allowed panic, reported as `not supported yet: P<n>`, exit 2, no
+//! report.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::panic::PanicHookInfo;
+use std::panic::{AssertUnwindSafe, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
-use crate::sim::{Platform, Seed};
+use crate::sim::{Platform, Seed, panic_message};
 use crate::trace::{self, ThreadStack};
 
 /// Where under the project root the reports go.
@@ -43,43 +44,60 @@ pub enum Crash {
     },
 }
 
-/// What the hook kept of the calling thread's last panic.
-struct PanicRecord {
-    message: String,
-    location: Option<String>,
-    stacks: Vec<ThreadStack>,
+/// One panic: its message, where it was raised and every thread's open probes at that moment, as the hook saw them. A
+/// job's panic travels as this from the job's catch to the thread that reports it, so the report names the job's own.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PanicRecord {
+    pub message: String,
+    /// `None` for a panic no hook saw: `hook_install` was not called, or a payload was resumed.
+    pub location: Option<String>,
+    pub stacks: Vec<ThreadStack>,
+}
+
+/// What `panic_catch` caught.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Caught {
+    NotSupported(NotSupported),
+    Panic(PanicRecord),
+}
+
+impl Caught {
+    /// Goes on unwinding on the calling thread, past the hook, which has seen the panic.
+    pub(crate) fn resume(self) -> ! {
+        match self {
+            Self::NotSupported(phase) => std::panic::resume_unwind(Box::new(phase)),
+            Self::Panic(record) => panic_resume(record),
+        }
+    }
+}
+
+/// Raises a job's panic on the calling thread with its record as the payload, which `catch` reports as it stands.
+pub fn panic_resume(record: PanicRecord) -> ! {
+    std::panic::resume_unwind(Box::new(record))
 }
 
 thread_local! {
+    /// The thread's last panic, as the hook saw it.
     static PANIC_LAST: RefCell<Option<PanicRecord>> = const { RefCell::new(None) };
-    static CATCH_DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// Whether the thread runs work whose panic a `catch` reports, its own or, in a job, the spawning thread's.
+    static REPORTED: Cell<bool> = const { Cell::new(false) };
 }
 
 static HOOK: Once = Once::new();
 
-fn payload_message(payload: &dyn Any) -> String {
-    if let Some(NotSupported(phase)) = payload.downcast_ref::<NotSupported>() {
-        format!("not supported yet: {phase}")
-    } else if let Some(message) = payload.downcast_ref::<&'static str>() {
-        (*message).to_owned()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "a panic without a message".to_owned()
+pub(crate) fn payload_message(payload: &(dyn Any + Send)) -> String {
+    match payload.downcast_ref::<NotSupported>() {
+        Some(NotSupported(phase)) => format!("not supported yet: {phase}"),
+        None => panic_message(payload).unwrap_or("a panic without a message").to_owned(),
     }
 }
 
-/// Installs the one panic hook, in `main`, which keeps a panic's message and location for `catch`. A panic outside
-/// any `catch` goes on to the hook installed before.
+/// Installs the one panic hook, in `main`, which keeps each panic's record for the catch that takes it. A panic no
+/// `catch` reports goes on to the hook installed before.
 pub fn hook_install() {
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info: &PanicHookInfo<'_>| {
-            let caught = CATCH_DEPTH.try_with(Cell::get).unwrap_or(0) > 0;
-            if !caught {
-                previous(info);
-                return;
-            }
             let record = PanicRecord {
                 message: payload_message(info.payload()),
                 location: info.location().map(|location| location.to_string()),
@@ -87,51 +105,70 @@ pub fn hook_install() {
             };
             let stored = PANIC_LAST.try_with(|last| last.try_borrow_mut().map(|mut last| *last = Some(record)));
             drop(stored);
+            if !REPORTED.try_with(Cell::get).unwrap_or(false) {
+                previous(info);
+            }
         }));
     });
 }
 
-/// Keeps `CATCH_DEPTH` counted while `catch` runs its work, and restores it when the work unwinds.
-struct CatchDepth;
-
-impl CatchDepth {
-    fn enter() -> Self {
-        CATCH_DEPTH.with(|depth| depth.set(depth.get() + 1));
-        Self
-    }
+/// Whether the calling thread's panics are reported by a `catch`, carried into each job it spawns, `jobs::JobContext`.
+pub(crate) fn reported_capture() -> bool {
+    REPORTED.with(Cell::get)
 }
 
-impl Drop for CatchDepth {
+/// Restores, when dropped, what `REPORTED` was before `reported_enter`.
+pub(crate) struct ReportedGuard {
+    previous: bool,
+}
+
+pub(crate) fn reported_enter(reported: bool) -> ReportedGuard {
+    ReportedGuard { previous: REPORTED.with(|current| current.replace(reported)) }
+}
+
+impl Drop for ReportedGuard {
     fn drop(&mut self) {
-        CATCH_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        REPORTED.with(|current| current.set(self.previous));
     }
 }
 
-/// Runs `work`, turning a panic into its `Crash` and, but for `NotSupported`, writing its report.
+/// Runs `work`, turning a panic into its record: the one its payload carries when a job's panic was resumed, else the
+/// hook's when it saw this payload's message, else the message alone, so a panic `work` caught itself is never taken
+/// for the one that ended it.
+pub(crate) fn panic_catch<Output>(work: impl FnOnce() -> Output) -> Result<Output, Caught> {
+    let outer = PANIC_LAST.with(|last| last.borrow_mut().take());
+    let result = std::panic::catch_unwind(AssertUnwindSafe(work));
+    let seen = PANIC_LAST.with(|last| last.replace(outer));
+    result.map_err(|payload| {
+        if let Some(phase) = payload.downcast_ref::<NotSupported>() {
+            return Caught::NotSupported(*phase);
+        }
+        let payload = match payload.downcast::<PanicRecord>() {
+            Ok(record) => return Caught::Panic(*record),
+            Err(payload) => payload,
+        };
+        let message = payload_message(payload.as_ref());
+        Caught::Panic(match seen {
+            Some(record) if record.message == message => record,
+            _ => PanicRecord { message, location: None, stacks: trace::stacks_snapshot() },
+        })
+    })
+}
+
+/// Runs `work`, turning a panic, its own or a job's resumed in it, into its `Crash` and, but for `NotSupported`,
+/// writing its report.
 pub fn catch<Output, Work>(context: &CrashContext, platform: &Platform, work: Work) -> Result<Output, Crash>
 where
     Work: FnOnce() -> Output + std::panic::UnwindSafe,
 {
-    let stack_depth = trace::stack_depth();
-    PANIC_LAST.with(|last| last.borrow_mut().take());
-    let depth = CatchDepth::enter();
-    let result = std::panic::catch_unwind(work);
-    drop(depth);
-    let payload = match result {
+    let reported = reported_enter(true);
+    let result = panic_catch(work);
+    drop(reported);
+    let record = match result {
         Ok(output) => return Ok(output),
-        Err(payload) => payload,
+        Err(Caught::NotSupported(NotSupported(phase))) => return Err(Crash::NotSupported(phase)),
+        Err(Caught::Panic(record)) => record,
     };
-    let record = PANIC_LAST.with(|last| last.borrow_mut().take());
-    let stacks_open = trace::stacks_snapshot();
-    trace::stack_truncate(stack_depth);
-    if let Some(NotSupported(phase)) = payload.downcast_ref::<NotSupported>() {
-        return Err(Crash::NotSupported(phase));
-    }
-    let record = record.unwrap_or_else(|| PanicRecord {
-        message: payload_message(payload.as_ref()),
-        location: None,
-        stacks: stacks_open,
-    });
     let (report, written) = report_write(context, platform, &record);
     let message = match written {
         Ok(()) => record.message,
@@ -140,8 +177,9 @@ where
     Err(Crash::Internal { message, report })
 }
 
-/// The report's JSON: compiler version, command, seed, message, location, every thread's open probes and the last
-/// events of the session with their names and texts.
+/// The report's JSON: compiler version, command, seed, message, location, every thread's open probes, each file
+/// the session read with the xxh3 of its bytes, in path order, and the session's last events with their names and
+/// texts.
 fn report_json(context: &CrashContext, record: &PanicRecord) -> String {
     let stacks: Vec<serde_json::Value> = record
         .stacks
@@ -151,6 +189,10 @@ fn report_json(context: &CrashContext, record: &PanicRecord) -> String {
     let events: Vec<serde_json::Value> = trace::crash_events()
         .map(|trace| trace.events.iter().map(|event| trace.event_json(event)).collect())
         .unwrap_or_default();
+    let inputs: Vec<serde_json::Value> = trace::inputs_snapshot()
+        .iter()
+        .map(|(path, hash)| serde_json::json!({ "path": path.to_string_lossy(), "xxh3": format!("{hash:016x}") }))
+        .collect();
     let report = serde_json::json!({
         "compiler_version": context.compiler_version,
         "command": context.command,
@@ -158,6 +200,7 @@ fn report_json(context: &CrashContext, record: &PanicRecord) -> String {
         "message": record.message,
         "location": record.location,
         "stacks": stacks,
+        "inputs": inputs,
         "events": events,
     });
     format!("{report:#}")

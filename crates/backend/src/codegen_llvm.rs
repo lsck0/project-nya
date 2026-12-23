@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use harness::crash::PanicRecord;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use nya_native::{
@@ -93,8 +94,9 @@ pub enum CodegenError {
     Invalid(VerifyError),
     /// LLVM failed on the module.
     Native { module: String, error: NativeError },
-    /// The module's job panicked; its message, through the crash funnel.
-    Crashed { module: String, message: String },
+    /// A module's job panicked; its record, the message naming the module, which the driver resumes into the crash
+    /// funnel.
+    Crashed(PanicRecord),
 }
 
 impl fmt::Display for CodegenError {
@@ -102,14 +104,19 @@ impl fmt::Display for CodegenError {
         match self {
             Self::Invalid(error) => write!(formatter, "{error}"),
             Self::Native { module, error } => write!(formatter, "code generation of module `{module}`: {error}"),
-            Self::Crashed { module, message } => {
-                write!(formatter, "code generation of module `{module}` panicked: {message}")
-            }
+            Self::Crashed(record) => write!(formatter, "{}", record.message),
         }
     }
 }
 
 impl std::error::Error for CodegenError {}
+
+impl CodegenError {
+    fn crashed(module: &str, record: PanicRecord) -> Self {
+        let message = format!("code generation of module `{module}` panicked: {}", record.message);
+        Self::Crashed(PanicRecord { message, ..record })
+    }
+}
 
 /// A verified module and its functions in symbol order, built once and shared by its parts: the order splits it and,
 /// searched by symbol bytes, finds each callee's definition.
@@ -197,7 +204,7 @@ pub fn modules_generate(
                 }
             }
             Ok(Err(error)) => results.push(Some(Err(error))),
-            Err(crash) => results.push(Some(Err(CodegenError::Crashed { module, message: crash.message }))),
+            Err(record) => results.push(Some(Err(CodegenError::crashed(&module, record)))),
         }
     }
     let part_names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
@@ -206,7 +213,7 @@ pub fn modules_generate(
     for ((result, module), slot) in map(executor, parts, work).into_iter().zip(part_names).zip(part_slots) {
         results[slot] = Some(match result {
             Ok(object) => object,
-            Err(crash) => Err(CodegenError::Crashed { module, message: crash.message }),
+            Err(record) => Err(CodegenError::crashed(&module, record)),
         });
     }
     results.into_iter().flatten().collect()

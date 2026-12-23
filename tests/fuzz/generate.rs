@@ -14,7 +14,7 @@ use fuzz::generate::{
 use fuzz::reduce::{ReduceOptions, choices_shrink};
 use harness::jobs::{SimulatedExecutor, map};
 use harness::log::Level;
-use harness::sim::{Faults, FileSystem, Platform, Random, Seed, SeededTest, seeded_run};
+use harness::sim::{Faults, FileSystem, Platform, Random, Seed, SeededTest, failed_reads_assert, seeded_run};
 use harness::trace::{EventKind, SessionOptions, session_begin};
 
 const OPTIONS: GenerateOptions = GenerateOptions::STANDARD;
@@ -421,27 +421,34 @@ fn generate_choices_from_bytes_read_little_endian_words() {
     lexes_from_scope_line(&program).unwrap();
 }
 
-/// A job's program source and what the file system gave back for it.
-type Written = Result<(Vec<u8>, Vec<u8>), String>;
+/// A job's program source and what the file system gave back for it, or the read's error; the outer error is the job's.
+type Written = Result<(Vec<u8>, Result<Vec<u8>, String>), String>;
 
-/// Every program a job generates on the simulated executor, written to the simulated file system and read back.
+/// Every program a job generates on the simulated executor, written to the simulated file system and read back,
+/// each read a fault point.
 fn programs_through_platform(platform: &Platform, schedule: Seed) -> Vec<Written> {
     let files: Arc<dyn FileSystem> = platform.files.clone();
     let work = Arc::new(move |seed: u64| {
         let program = program_generate(Seed(seed), &OPTIONS);
         let path = PathBuf::from(format!("/project/{seed}/{}.nl", scope_name(&program)));
         files.write(&path, &program.source).map_err(|error| error.to_string())?;
-        let read = files.read(&path).map_err(|error| error.to_string())?;
-        let tokens = lex(&read);
-        if tokens.kinds.iter().any(|kind| kind.is_error()) {
+        let read = files.read(&path).map_err(|error| error.to_string());
+        if let Ok(read) = &read
+            && lex(read).kinds.iter().any(|kind| kind.is_error())
+        {
             return Err(format!("seed {seed} read back lexes to an error token"));
         }
         Ok((program.source, read))
     });
-    map(&SimulatedExecutor::new(schedule), (0..SIMULATED_PROGRAMS).collect(), work)
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
+    let outputs = map(&executor, (0..SIMULATED_PROGRAMS).collect(), work)
         .into_iter()
         .map(|result| result.map_err(|crash| crash.message).and_then(|output| output))
-        .collect()
+        .collect();
+    session.end();
+    outputs
 }
 
 #[test]
@@ -449,24 +456,34 @@ fn generate_schedules() {
     let reference: Vec<Vec<u8>> =
         (0..SIMULATED_PROGRAMS).map(|seed| program_generate(Seed(seed), &OPTIONS).source).collect();
     let test = SeededTest { target: "fuzz", name: "generate_schedules", seeds_full: 100 };
+    let mut failed = 0;
     seeded_run(&test, |seed| {
         let clean = Platform::simulated(seed, Faults::NONE);
         for (index, output) in programs_through_platform(&clean, seed).into_iter().enumerate() {
             match output {
-                Ok((source, read)) if source == reference[index] && read == source => {}
+                Ok((_, Err(message))) => {
+                    return Err(format!("program {index} failed to read without faults: {message}"));
+                }
+                Ok((source, Ok(read))) if source == reference[index] && read == source => {}
                 Ok(_) => return Err(format!("program {index} differs under schedule {seed:?}")),
                 Err(message) => return Err(format!("program {index} failed without faults: {message}")),
             }
         }
         let faulted = Platform::simulated(seed, Faults::STANDARD);
         for (index, output) in programs_through_platform(&faulted, seed).into_iter().enumerate() {
-            let Ok((source, read)) = output else { continue };
+            let (source, read) =
+                output.map_err(|message| format!("program {index} failed under faults, {seed:?}: {message}"))?;
+            let Ok(read) = read else {
+                failed += 1;
+                continue;
+            };
             if source != reference[index] || !source.starts_with(&read) {
                 return Err(format!("program {index} under faults reads what was not written, {seed:?}"));
             }
         }
         Ok(())
     });
+    failed_reads_assert(&test, failed);
 }
 
 #[test]

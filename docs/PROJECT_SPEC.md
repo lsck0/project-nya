@@ -907,9 +907,9 @@ items of a week land in the order listed; no item needs anything of a later week
 - `crates/harness/src/log.rs`: the leveled logger and counters in the same rings, `-compiler_log` and
   `NYA_COMPILER_LOG`, R-378.
 - `crates/harness/src/crash.rs`: one panic hook writing `out/crash/compiler/<hash>.json` with the command, seed, query
-  stack and last 4096 events, log events included; `-compiler_fault <probe>` panics there, exits 4 and writes the
-  file. The hook maps `harness::not_supported`'s payload, written in P0's gate commit, to `not supported yet: P<n>` and
-  exit 2, Development.
+  stack, input hashes and last 4096 events, log events included; `-compiler_fault <probe>` panics there, exits 4 and
+  writes the file. The hook maps `harness::not_supported`'s payload, written in P0's gate commit, to
+  `not supported yet: P<n>` and exit 2, Development.
 - `crates/frontend/src/syntax.rs`, its lexer only: tokens as parallel arrays of kind and start by R-122 and R-262,
   trivia kept, sizes held by `const` asserts; `-compiler_dump tokens`; a unit test, a property test (the tokens' texts
   concatenate to the input), a simulation test (the lexer over files read through the simulated `FileSystem` under
@@ -5727,3 +5727,17 @@ confirmed it. Requirement ids point to where the rule lives now.
   No recorded span moves. The hashes of the first two functions change; the other programs stand in constants and
   helpers outside their functions' tokens. Reverses the frozen text of those programs. Rejected: `tail` reserved only as
   a form's leading word, `asm` exempt from R-027's list, and a `noreturn` statement ending a block without its `;`.
+
+- 2026-12-23, the harness review's gaps, decided by the agent under the principles of R-378, R-337 and COMPILER_SPEC,
+  Deterministic simulation with seeds and faults and The crash funnel: the `SimulatedExecutor` moves the platform's
+  virtual clock on by 1 us as each job starts, a fixed step, so a schedule's draws stay as they were and the spans of a
+  simulated run are ordered in time; a real clock ignores it. A job's panic travels as its record, message, location and
+  stacks, the payload the waiting thread resumes, so `nya build`'s codegen jobs crash through the funnel as `nya
+  check`'s do; a bare `Executor::run` raises the panic caught first in time, and `jobs::map` alone promises item order,
+  for a panic and for `not_supported` alike. The crash report lists the path and xxh3 of every file read in the run's
+  trace session, hashed at the read. `-compiler_threads` above 255 is a usage error and a host with more threads runs
+  255 workers, since a trace session records 256 threads and drops the events of any further one. `watched_run` judges a
+  hang from its first look that saw the call running, a lower bound, so a loaded machine's stall is no finding.
+  Rejected: a seeded clock step (a second draw per job that shows nothing the schedule does not), a stable order for a
+  bare run's panics (a spawn path kept per job for what `map` already gives), and hashing the inputs when the report is
+  written (the file may have changed since the read).

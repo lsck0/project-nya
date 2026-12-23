@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,6 +13,7 @@ use frontend::diagnostic::{Diagnostic, Event, FileId, Format, LineIndex, Positio
 use frontend::format::{Refusal, tree_format};
 use frontend::loader::{SOURCE_EXTENSION, VENDOR_DIRECTORY};
 use frontend::syntax::parse;
+use harness::crash::panic_resume;
 use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::sim::{Console, FileSystem, Platform};
@@ -88,8 +88,8 @@ pub(crate) fn format(
     let work =
         Arc::new(move |(path, shown): (PathBuf, PathBuf)| file_format(files.as_ref(), &path, &shown, check, keep));
     for (report, shown) in map(executor, jobs, work).into_iter().zip(&shown) {
-        // A crashed job resumes its panic with its message once every other file is done, as the loader's do.
-        let report = report.unwrap_or_else(|crash| resume_unwind(Box::new(crash.message)));
+        // A crashed job resumes its panic with its record once every other file is done, as the loader's do.
+        let report = report.unwrap_or_else(|record| panic_resume(record));
         if let (Some(stage), Some(source)) = (dump, &report.source) {
             let stem = file_stem(shown);
             tree_dump(&parse(source, FileId(0), &stem), source, &stem, stage, output);

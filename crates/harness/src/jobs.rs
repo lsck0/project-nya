@@ -2,11 +2,11 @@
 //! work-stealing pool over `crossbeam-deque`, and `SimulatedExecutor`, one OS thread with a seeded ready queue; and
 //! `watched_run`, a watchdog over a run of calls on a thread of its own, which the fuzz mutator's hang check needs.
 //!
-//! A job carries the context of the thread that spawned it: its `JobContext`, the trace session, entered on the
-//! thread that runs the job, and every context of a hook `context_hook_set` registers, a `capture` called on the
-//! spawning thread at each spawn and an `install` called on the running thread just before the job runs, whose
-//! returned guard is dropped once the job has finished. Hooks run in registration order after the `JobContext` is
-//! entered, and their guards drop in reverse, before it is left.
+//! A job carries the context of the thread that spawned it: its `JobContext`, the trace session and whether a
+//! `crash::catch` reports its panics, entered on the thread that runs the job, and every context of a hook
+//! `context_hook_set` registers, a `capture` called on the spawning thread at each spawn and an `install` called on the
+//! running thread just before the job runs, whose returned guard is dropped once the job has finished. Hooks run in
+//! registration order after the `JobContext` is entered, and their guards drop in reverse, before it is left.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
@@ -14,7 +14,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
@@ -22,14 +22,22 @@ use std::time::Duration;
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 
-use crate::crash::NotSupported;
-use crate::sim::{Clock, Random, Seed, panic_message};
+use crate::crash::{Caught, NotSupported, PanicRecord, panic_catch, payload_message};
+use crate::sim::{Clock, Random, Seed, SimulatedClock};
+use crate::trace::SESSION_THREAD_LIMIT;
 
 /// A job; it may spawn more through the `Spawner` it is given, and its run waits for all of them.
 pub type Job = Box<dyn FnOnce(&Spawner) + Send>;
 
 /// Worker threads' stacks: a 10 000-deep query chain overflows 8 MB.
 pub const WORKER_STACK_BYTES: usize = 64 << 20;
+
+/// The most threads a `ThreadExecutor` takes: with the calling thread, as many as one trace session records.
+pub const THREAD_COUNT_MAX: usize = SESSION_THREAD_LIMIT - 1;
+
+/// The virtual time the `SimulatedExecutor` moves its clock on by at each job, 1 us, so that the spans and log events
+/// of a simulated run are ordered in time and a hundred thousand jobs still take less than the longest slow read.
+pub const SIMULATED_JOB_NS: u64 = 1000;
 
 pub(crate) fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -69,12 +77,12 @@ fn context_install(contexts: Vec<Box<dyn Any + Send>>) -> Vec<Box<dyn Any>> {
 
 // ------------------------------------------------------------------------------------------------------------ runs
 
-/// One `Executor::run`: its jobs still pending and the first panic among them.
+/// One `Executor::run`: its jobs still pending and the panic caught first among them.
 struct Run {
     pending: AtomicUsize,
     finished: Mutex<bool>,
     finished_signal: Condvar,
-    panic_first: Mutex<Option<Box<dyn Any + Send>>>,
+    panic_first: Mutex<Option<Caught>>,
 }
 
 impl Run {
@@ -87,8 +95,8 @@ impl Run {
         })
     }
 
-    fn panic_record(&self, payload: Box<dyn Any + Send>) {
-        lock(&self.panic_first).get_or_insert(payload);
+    fn panic_record(&self, caught: Caught) {
+        lock(&self.panic_first).get_or_insert(caught);
     }
 
     /// Counts one job done; true when it was the run's last.
@@ -114,8 +122,9 @@ impl Run {
 
     /// Re-raises the first job panic on the caller of `run`, once every other job has finished.
     fn panic_resume(&self) {
-        if let Some(payload) = lock(&self.panic_first).take() {
-            resume_unwind(payload);
+        let caught = lock(&self.panic_first).take();
+        if let Some(caught) = caught {
+            caught.resume();
         }
     }
 }
@@ -139,12 +148,12 @@ impl Task {
         let job_context_guard = job_context.enter();
         let guard = context_install(context);
         let spawner = Spawner { target, run: run.clone() };
-        let result = catch_unwind(AssertUnwindSafe(|| job(&spawner)));
+        let result = panic_catch(|| job(&spawner));
         drop(spawner);
         drop(guard);
         drop(job_context_guard);
-        if let Err(payload) = result {
-            run.panic_record(payload);
+        if let Err(caught) = result {
+            run.panic_record(caught);
         }
         run.job_finish()
     }
@@ -175,39 +184,41 @@ impl Spawner {
 
 pub trait Executor: Send + Sync {
     /// Runs `root` and every job spawned from it, transitively, and returns once all have finished. A job's panic is
-    /// caught at the job and goes through the crash funnel; the other jobs run on.
+    /// caught at the job, with its record for the crash funnel, and raised again on the caller once the other jobs have
+    /// run on to their end. Of several the one caught first in time is raised, which depends on the schedule; `map`
+    /// gives each item its own.
     fn run(&self, root: Job);
     fn thread_count(&self) -> usize;
 }
 
 /// What a job carries from the thread that spawned it: the executor captures it at `spawn` and enters it on the
-/// thread running the job, so the job records into the spawner's trace session.
+/// thread running the job, so the job records into the spawner's trace session, or into none, and a panic the
+/// spawner's `crash::catch` will report prints nothing on the worker.
 #[derive(Clone)]
 pub struct JobContext {
     trace: crate::trace::Inherited,
+    panic_reported: bool,
 }
 
 impl JobContext {
-    /// The calling thread's context: the trace session it records into.
+    /// The calling thread's context: the trace session it records into and whether its panics are reported.
     pub fn capture() -> Self {
-        Self { trace: crate::trace::inherited_capture() }
+        Self { trace: crate::trace::inherited_capture(), panic_reported: crate::crash::reported_capture() }
     }
 
     /// Makes the calling thread run under this context until the guard drops.
     pub fn enter(&self) -> JobContextGuard {
-        JobContextGuard { _trace: crate::trace::inherited_enter(&self.trace) }
+        JobContextGuard {
+            _trace: crate::trace::inherited_enter(&self.trace),
+            _reported: crate::crash::reported_enter(self.panic_reported),
+        }
     }
 }
 
 /// Restores, when dropped, the context the thread ran under before `enter`.
 pub struct JobContextGuard {
     _trace: crate::trace::InheritedGuard,
-}
-
-/// A job that panicked: the panic's message.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct JobCrash {
-    pub message: String,
+    _reported: crate::crash::ReportedGuard,
 }
 
 /// Runs `root` and its jobs on the calling thread, `pick` choosing the next among the ready ones.
@@ -349,7 +360,8 @@ pub struct ThreadExecutor {
 
 impl ThreadExecutor {
     /// A pool of `thread_count` workers with 64 MB stacks; 1 runs every job on the calling thread, and 0 counts as 1.
-    /// Panics when the OS refuses a worker thread, which `try_new` returns instead.
+    /// Panics when the OS refuses a worker thread or the count is above `THREAD_COUNT_MAX`, which `try_new` returns
+    /// instead.
     pub fn new(thread_count: usize) -> Self {
         match Self::try_new(thread_count) {
             Ok(executor) => executor,
@@ -357,8 +369,15 @@ impl ThreadExecutor {
         }
     }
 
-    /// `new`, with the OS's refusal of a worker thread as its error.
+    /// `new`, with the OS's refusal of a worker thread as its error, and a count above `THREAD_COUNT_MAX` as an
+    /// `InvalidInput` one.
     pub fn try_new(thread_count: usize) -> io::Result<Self> {
+        if thread_count > THREAD_COUNT_MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{thread_count} threads are more than the {THREAD_COUNT_MAX} an executor runs"),
+            ));
+        }
         let thread_count = thread_count.max(1);
         if thread_count == 1 {
             return Ok(Self { thread_count, pool: None, workers: Vec::new() });
@@ -427,18 +446,27 @@ impl Drop for ThreadExecutor {
 
 pub struct SimulatedExecutor {
     random: Mutex<Random>,
+    clock: Arc<dyn Clock>,
 }
 
 impl SimulatedExecutor {
-    /// Runs every job on the calling thread, the next job drawn from the ready queue by `seed`.
+    /// Runs every job on the calling thread, the next job drawn from the ready queue by `seed`, on a clock of its own.
     pub fn new(seed: Seed) -> Self {
-        Self { random: Mutex::new(Random::from_seed(seed)) }
+        Self::with_clock(seed, Arc::new(SimulatedClock::new()))
+    }
+
+    /// `new` on the platform's clock, moved on by `SIMULATED_JOB_NS` as each job starts.
+    pub fn with_clock(seed: Seed, clock: Arc<dyn Clock>) -> Self {
+        Self { random: Mutex::new(Random::from_seed(seed)), clock }
     }
 }
 
 impl Executor for SimulatedExecutor {
     fn run(&self, root: Job) {
-        run_local(root, |count| lock(&self.random).below(count as u64) as usize);
+        run_local(root, |count| {
+            self.clock.advance(SIMULATED_JOB_NS);
+            lock(&self.random).below(count as u64) as usize
+        });
     }
 
     fn thread_count(&self) -> usize {
@@ -449,7 +477,8 @@ impl Executor for SimulatedExecutor {
 // -------------------------------------------------------------------------------------------------------- watchdog
 
 /// The watchdog's longest wait between two looks, and the share of the limit it waits at most: it looks 16 times per
-/// limit, so a hang is reported within a 16th of the limit past it, and a fast run wakes it once a millisecond at most.
+/// limit, so a hang is reported within two looks, an 8th of the limit, past it, and a fast run wakes it once a
+/// millisecond at most.
 const WATCH_WAIT_MAX: Duration = Duration::from_millis(1);
 const WATCH_LOOKS_PER_LIMIT: u64 = 16;
 
@@ -463,7 +492,8 @@ pub struct WatchedPanic {
     pub message: String,
 }
 
-/// The call that ran past the limit and ended a `watched_run`: its index and how long it had run by the clock.
+/// The call that ran past the limit and ended a `watched_run`: its index and how long the watchdog saw it run by the
+/// clock, a lower bound.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WatchedHang {
     pub index: usize,
@@ -479,13 +509,15 @@ pub struct Watched {
 
 /// What the runner thread of one `watched_run` shares with its watchdog.
 struct WatchedShared {
-    /// The index after the last call that returned, or `WATCHED_ABANDONED`. Runner and watchdog each move it by one
-    /// compare-exchange from the index of the running call, so a call either returned or was claimed as hung, never
-    /// both: a claimed call's result is dropped and its runner stops.
+    /// The index after the last call that returned, `end` once no call follows, or `WATCHED_ABANDONED`. Runner and
+    /// watchdog each move it by one compare-exchange from the index of the running call, so a call either returned or
+    /// was claimed as hung, never both: a claimed call's result is dropped and its runner stops.
     finished: AtomicUsize,
+    /// Whether the runner thread runs yet: until then the first call has not started, whatever the clock says.
+    started: AtomicBool,
     done: AtomicBool,
     panics: Mutex<Vec<WatchedPanic>>,
-    not_supported: Mutex<Option<Box<dyn Any + Send>>>,
+    not_supported: Mutex<Option<NotSupported>>,
 }
 
 /// Runs `work(index)` for each index of `first..end` in order on a thread of its own, while the calling thread watches
@@ -505,6 +537,7 @@ where
 {
     let shared = Arc::new(WatchedShared {
         finished: AtomicUsize::new(first),
+        started: AtomicBool::new(false),
         done: AtomicBool::new(false),
         panics: Mutex::new(Vec::new()),
         not_supported: Mutex::new(None),
@@ -520,57 +553,74 @@ where
     let mut watched = Watched { panics: Vec::new(), hang: None, slowest_ns: 0 };
     let mut seen = first;
     // A look reads the clock before `finished`, so every call past the one a look saw running started after that
-    // look's clock reading: the previous look's reading bounds the running call's start from below.
+    // look's clock reading: the previous look's reading bounds the running call's start from below, `slowest_ns`.
     let mut since_ns = clock.now_ns();
     let mut previous_look_ns = since_ns;
+    // The call the last look saw running and the clock right after it did, which bounds the call's start from above:
+    // a hang is judged from there, so a watchdog that stalled charges its stall to no call.
+    let mut running: Option<(usize, u64)> = None;
     loop {
         let now_ns = clock.now_ns();
         let done = shared.done.load(Ordering::Acquire);
+        let started = shared.started.load(Ordering::Acquire);
         let finished = shared.finished.load(Ordering::Acquire);
-        let elapsed_ns = now_ns.saturating_sub(since_ns);
         if finished != seen {
-            watched.slowest_ns = watched.slowest_ns.max(elapsed_ns);
+            watched.slowest_ns = watched.slowest_ns.max(now_ns.saturating_sub(since_ns));
             seen = finished;
             since_ns = previous_look_ns;
-        } else if !done
-            && elapsed_ns > limit_ns
-            && shared.finished.compare_exchange(seen, WATCHED_ABANDONED, Ordering::AcqRel, Ordering::Acquire).is_ok()
-        {
-            watched.hang = Some(WatchedHang { index: seen, ns: elapsed_ns });
-            watched.panics = std::mem::take(&mut *lock(&shared.panics));
-            return Ok(watched);
         }
         if done {
             break;
+        }
+        match running {
+            Some((index, running_ns)) if index == finished => {
+                let ns = now_ns.saturating_sub(running_ns);
+                if ns > limit_ns
+                    && shared
+                        .finished
+                        .compare_exchange(index, WATCHED_ABANDONED, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    watched.hang = Some(WatchedHang { index, ns });
+                    watched.panics = std::mem::take(&mut *lock(&shared.panics));
+                    return Ok(watched);
+                }
+            }
+            // At `end` every call has returned, and only the runner's own end is awaited.
+            _ if started && finished < end => running = Some((finished, clock.now_ns())),
+            _ => {}
         }
         previous_look_ns = now_ns;
         std::thread::park_timeout(wait);
     }
     let _ended = runner.join();
-    if let Some(payload) = lock(&shared.not_supported).take() {
-        resume_unwind(payload);
+    let not_supported = lock(&shared.not_supported).take();
+    if let Some(phase) = not_supported {
+        Caught::NotSupported(phase).resume();
     }
     watched.panics = std::mem::take(&mut *lock(&shared.panics));
     Ok(watched)
 }
 
 fn watched_runner<Work: Fn(usize)>(work: &Work, shared: &WatchedShared, first: usize, end: usize) {
+    shared.started.store(true, Ordering::Release);
     for index in first..end {
         let result = catch_unwind(AssertUnwindSafe(|| work(index)));
         // Held across the exchange, so a watchdog claiming the next call takes this call's panic with the others.
         let mut panics = lock(&shared.panics);
-        if shared.finished.compare_exchange(index, index + 1, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        let not_supported = result.as_ref().err().is_some_and(|payload| payload.is::<NotSupported>());
+        let finished = if not_supported { end } else { index + 1 };
+        if shared.finished.compare_exchange(index, finished, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return;
         }
         match result {
             Ok(()) => {}
-            Err(payload) if payload.is::<NotSupported>() => {
-                *lock(&shared.not_supported) = Some(payload);
-                break;
-            }
             Err(payload) => {
-                let message = panic_message(payload.as_ref()).unwrap_or("a panic without a message").to_owned();
-                panics.push(WatchedPanic { index, message });
+                if let Some(phase) = payload.downcast_ref::<NotSupported>() {
+                    *lock(&shared.not_supported) = Some(*phase);
+                    break;
+                }
+                panics.push(WatchedPanic { index, message: payload_message(payload.as_ref()) });
             }
         }
     }
@@ -612,16 +662,16 @@ pub fn shuttle_explore(
 // ------------------------------------------------------------------------------------------------------------- map
 
 /// One item's result, written by its job.
-type MapSlot<Output> = Mutex<Option<Result<Output, JobCrash>>>;
+type MapSlot<Output> = Mutex<Option<Result<Output, Caught>>>;
 
 /// One job per item on `executor`, results in item order, never completion order, so a phase's output is the same at
-/// any thread count. A panicking job gives its `JobCrash` and every other result is unchanged; a job reaching
-/// `harness::not_supported` ends the whole map with that panic, once the other jobs have finished.
+/// any thread count. A panicking job gives its `PanicRecord` and every other result is unchanged; a job reaching
+/// `harness::not_supported` ends the whole map with that panic, the first such item's, once every job has finished.
 pub fn map<Item, Output, Work>(
     executor: &dyn Executor,
     items: Vec<Item>,
     work: Arc<Work>,
-) -> Vec<Result<Output, JobCrash>>
+) -> Vec<Result<Output, PanicRecord>>
 where
     Item: Send + 'static,
     Output: Send + 'static,
@@ -634,13 +684,7 @@ where
             let work = work.clone();
             let results = root_results.clone();
             spawner.spawn(Box::new(move |_: &Spawner| {
-                let result = match catch_unwind(AssertUnwindSafe(|| work(item))) {
-                    Ok(output) => Ok(output),
-                    Err(payload) if payload.is::<NotSupported>() => resume_unwind(payload),
-                    Err(payload) => Err(JobCrash {
-                        message: panic_message(payload.as_ref()).unwrap_or("a panic without a message").to_owned(),
-                    }),
-                };
+                let result = panic_catch(|| work(item));
                 *lock(&results[index]) = Some(result);
             }));
         }
@@ -649,7 +693,9 @@ where
         .iter()
         .enumerate()
         .map(|(index, slot)| match lock(slot).take() {
-            Some(result) => result,
+            Some(Ok(output)) => Ok(output),
+            Some(Err(Caught::Panic(record))) => Err(record),
+            Some(Err(caught @ Caught::NotSupported(_))) => caught.resume(),
             None => panic!("the executor returned before the job of item {index} ran, breaking `Executor::run`"),
         })
         .collect()

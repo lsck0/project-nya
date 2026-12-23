@@ -1504,7 +1504,7 @@ no other exemption. `getrandom` is used only in `sim.rs`.
 | source           | trait                    | real implementation         | simulated implementation                      |
 | :--------------- | :----------------------- | :-------------------------- | :-------------------------------------------- |
 | files            | `FileSystem`             | `std::fs`, `notify` watcher debounced 1 ms, polling fallback; `map_read_only(path)` for `out/cache/`, `memmap2` | in-memory `BTreeMap`, seeded latency; `map_read_only` returns the stored bytes |
-| time             | `Clock`                  | `Instant`                   | virtual nanoseconds advanced by the scheduler |
+| time             | `Clock`                  | `Instant`                   | virtual nanoseconds advanced by the scheduler, 1 us a job |
 | threads          | `Executor`               | `ThreadExecutor`            | `SimulatedExecutor`, seeded ready queue       |
 | editor           | `lsp_server::Connection` | stdio                       | a seeded script of edits and requests         |
 | hot reload agent | `AgentLink`              | local socket, TCP over adb  | an in-memory model of the program             |
@@ -1543,9 +1543,10 @@ mode of `NYA_CI`, Development, and prints `NYA_SEED=<n> cargo test --test <t> <n
 the hidden flag `-compiler_seed <n>`, which runs the command on the `SimulatedExecutor` from seed `n` and seeds the
 fault points from `n`. Without it, a real platform runs on the `ThreadExecutor` and a simulated one on the
 `SimulatedExecutor` from the platform's own seed. `-compiler_threads <n>` sets the `ThreadExecutor`'s worker count, the
-host's thread count read through `Environment` by default and 1 running every job on the calling thread, and
-`-compiler_fault <probe>` panics at that probe for the crash-funnel test. Simulated editor sessions, a seeded sequence
-of edits, opens and requests, check every incremental answer against what a fresh database computes from the same files.
+host's thread count read through `Environment` by default, 1 running every job on the calling thread and 255 the most,
+what one trace session records beside the calling thread, and `-compiler_fault <probe>` panics at that probe for the
+crash-funnel test. Simulated editor sessions, a seeded sequence of edits, opens and requests, check every incremental
+answer against what a fresh database computes from the same files.
 
 Our own concurrency code, the executor, the reorder buffer and the request queue, uses a `sync` facade. Under
 `--cfg shuttle` it maps to the `shuttle` crate, which explores real thread interleavings by seed. The pool's deques are
@@ -1745,9 +1746,13 @@ test suite written in nya. Each property and simulation runs in `cargo test` wit
 
 One panic hook, installed in `main`, and `catch_unwind` around every job and request lead to
 `crates/harness/src/crash.rs`. It writes `out/crash/compiler/<hash>.json`: compiler version, command, seed, the
-per-thread query stack the probe macro keeps, input file hashes and the last 4096 trace events. The user sees one
-internal error diagnostic with the replay command. Signals from LLVM or lld are caught by a handler on an alternate
-stack in `crates/nya_native`, which writes the same report.
+per-thread query stack the probe macro keeps, input file hashes and the last 4096 trace events. The input hashes are the
+xxh3 of the bytes of each file the run read, by path. The hook records a panic on the thread it happens on, and a job's
+catch hands that record, its message, location and stacks, to the thread that waits for the job, which resumes it as
+the payload, so the report names the job's own panic at any thread count and under any schedule. The hook waits for the
+lock of each thread's stack, so jobs that panic together lose none. Of a map's crashed jobs the first in item order is
+reported. The user sees one internal error diagnostic with the replay command. Signals from LLVM or lld are caught by a
+handler on an alternate stack in `crates/nya_native`, which writes the same report.
 
 ### Data-oriented layout
 

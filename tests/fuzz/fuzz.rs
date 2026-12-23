@@ -1,12 +1,12 @@
 //! The in-tree mutator over the byte targets.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use fuzz::fuzz::{MutationReport, MutationRun, mutation_run};
 use harness::sim::{
-    FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedClock, ci_budget, wall_time_clause_runs,
+    Clock, FileSystem, Platform, RealClock, RealFileSystem, Seed, SimulatedClock, ci_budget, wall_time_clause_runs,
 };
 
 const CORPUS_PATHS: &[&str] = &["examples/hello/main.nl"];
@@ -71,12 +71,35 @@ fn mutation_run_gives_same_findings_for_same_seed() {
 const HANG_LIMIT_NS: u64 = 20_000_000;
 static HANG_GATE: Mutex<()> = Mutex::new(());
 static HANG_CALLS: AtomicU64 = AtomicU64::new(0);
-static HANG_CLOCK: SimulatedClock = SimulatedClock::new();
+static HANG_CLOCK: SteppingClock = SteppingClock { now: SimulatedClock::new(), stepping: AtomicBool::new(false) };
+/// One 20th of the limit, so the watchdog claims the hang within some twenty looks.
+const HANG_CLOCK_STEP_NS: u64 = 1_000_000;
 
-/// Jumps the clock past the limit at its tenth call, then blocks until the test opens the gate.
+/// Where the clock stops: past the hang's claim, and less than a limit past it, so the calls after the hang stay under
+/// the limit however late the scheduler lets the next one stop the clock.
+const HANG_CLOCK_END_NS: u64 = 2 * HANG_LIMIT_NS;
+
+/// A clock moving on by `HANG_CLOCK_STEP_NS` at each reading, up to `HANG_CLOCK_END_NS`, while the hung call is the last
+/// that started, so the watchdog's looks alone pass its time, and standing still for every other call.
+struct SteppingClock {
+    now: SimulatedClock,
+    stepping: AtomicBool,
+}
+
+impl Clock for SteppingClock {
+    fn now_ns(&self) -> u64 {
+        if self.stepping.load(Ordering::Acquire) && self.now.now_ns() < HANG_CLOCK_END_NS {
+            self.now.advance(HANG_CLOCK_STEP_NS);
+        }
+        self.now.now_ns()
+    }
+}
+
+/// Blocks at its tenth call until the test opens the gate.
 fn target_hangs_at_tenth_call(_input: &[u8]) {
-    if HANG_CALLS.fetch_add(1, Ordering::AcqRel) == 9 {
-        HANG_CLOCK.advance(HANG_LIMIT_NS + 1);
+    let hangs = HANG_CALLS.fetch_add(1, Ordering::AcqRel) == 9;
+    HANG_CLOCK.stepping.store(hangs, Ordering::Release);
+    if hangs {
         drop(HANG_GATE.lock().unwrap_or_else(PoisonError::into_inner));
     }
 }
@@ -88,7 +111,8 @@ fn mutation_run_reports_hang_and_runs_every_other_input() {
     drop(gate);
     assert_eq!(report.inputs, 100);
     assert_eq!(report.findings.len(), 1);
-    assert_eq!(report.findings[0].message, "the input ran 20000001 ns, past the limit of 20000000 ns");
+    let message = &report.findings[0].message;
+    assert!(message.starts_with("the input ran ") && message.ends_with("past the limit of 20000000 ns"), "{message}");
+    assert!(report.slowest_ns <= HANG_LIMIT_NS, "a finished input took {} ns", report.slowest_ns);
     assert_eq!(HANG_CALLS.load(Ordering::Acquire), 100);
-    assert!(report.slowest_ns <= HANG_LIMIT_NS + 1);
 }

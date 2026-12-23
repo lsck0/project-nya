@@ -4,10 +4,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use harness::jobs::{Executor, JobContext, ThreadExecutor};
+use harness::jobs::{Executor, JobContext, SIMULATED_JOB_NS, SimulatedExecutor, Spawner, ThreadExecutor};
 use harness::log::Level;
 use harness::probe;
-use harness::trace::{EventKind, Session, SessionOptions, Trace, chrome_counter_total, session_begin};
+use harness::sim::{Faults, Platform, Seed};
+use harness::trace::{
+    EventKind, Session, SessionOptions, Trace, chrome_counter_total, session_begin, session_is_active,
+};
 
 /// A clock advancing 1000 ns at every read, so each event has its own time.
 #[derive(Default)]
@@ -97,6 +100,51 @@ fn job_context_records_into_spawning_session() {
 }
 
 #[test]
+fn job_context_of_no_session_records_nothing_into_the_running_threads_session() {
+    let outside = JobContext::capture();
+    let running = session_counting(Level::Trace, None);
+    {
+        let _entered = outside.enter();
+        assert!(!session_is_active(), "a job spawned outside every session runs outside every session");
+        harness::counter!("trace.test.foreign", 1);
+    }
+    assert!(session_is_active(), "the thread's own session is restored after the job");
+    drop(probe!("trace.test.own"));
+    let running = running.end();
+    assert_eq!(
+        kinds_and_names(&running),
+        [(EventKind::SpanBegin, "trace.test.own"), (EventKind::SpanEnd, "trace.test.own")]
+    );
+}
+
+#[test]
+fn simulated_schedule_advances_the_platforms_clock() {
+    let platform = Platform::simulated(Seed(1), Faults::NONE);
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Trace });
+    let executor = SimulatedExecutor::with_clock(Seed(1), platform.clock.clone());
+    {
+        let _whole = probe!("trace.test.schedule");
+        executor.run(Box::new(|spawner: &Spawner| {
+            for _ in 0..100 {
+                spawner.spawn(Box::new(|_| drop(probe!("trace.test.scheduled"))));
+            }
+        }));
+    }
+    let trace = session.end();
+    let mut times: Vec<u64> = trace
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::SpanBegin && trace.name(event) == "trace.test.scheduled")
+        .map(|event| event.timestamp_ns)
+        .collect();
+    times.dedup();
+    assert_eq!(times.len(), 100, "each job starts at its own virtual time");
+    let whole_ns = trace.events[trace.events.len() - 1].timestamp_ns - trace.events[0].timestamp_ns;
+    assert_eq!(whole_ns, 101 * SIMULATED_JOB_NS, "the root and its 100 jobs each take one step");
+}
+
+#[test]
 fn executor_jobs_record_into_the_running_session() {
     let executor = ThreadExecutor::new(4);
     let session = session_counting(Level::Trace, None);
@@ -121,7 +169,11 @@ fn fault_probe_panics_at_its_probe_only() {
     let message = panic.downcast_ref::<String>().expect("a formatted message");
     assert_eq!(message, "fault injected at probe trace.test.faulted");
     let trace = session.end();
-    assert_eq!(kinds_and_names(&trace).last(), Some(&(EventKind::SpanBegin, "trace.test.faulted")));
+    assert_eq!(
+        kinds_and_names(&trace)[2..],
+        [(EventKind::SpanBegin, "trace.test.faulted"), (EventKind::SpanEnd, "trace.test.faulted")],
+        "the unwinding closes the faulted span"
+    );
 }
 
 #[test]
@@ -149,6 +201,25 @@ fn chrome_json_holds_every_event_with_phase_thread_and_arguments() {
     assert_eq!(events[3]["args"]["value"], 5);
     assert_eq!(events[4]["args"]["value"], 9);
     assert_eq!(events[1]["ts"], 1.0);
+}
+
+/// Three additions in time order, the second by another thread: the exported totals rise with the time.
+#[test]
+fn chrome_json_counter_totals_rise_in_time_order_across_threads() {
+    let session = session_counting(Level::Trace, None);
+    harness::counter!("trace.test.shared", 1);
+    ThreadExecutor::new(2).run(Box::new(|_| harness::counter!("trace.test.shared", 1)));
+    harness::counter!("trace.test.shared", 1);
+    let json: serde_json::Value = serde_json::from_str(&session.end().chrome_json()).expect("the trace is JSON");
+    let events = json["traceEvents"].as_array().expect("a traceEvents array");
+    let mut totals: Vec<(f64, u64)> = events
+        .iter()
+        .filter(|event| event["name"] == "trace.test.shared")
+        .map(|event| (event["ts"].as_f64().expect("a time"), event["args"]["value"].as_u64().expect("a total")))
+        .collect();
+    totals.sort_by(|left, right| left.0.total_cmp(&right.0));
+    assert_eq!(totals.iter().map(|(_, total)| *total).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(chrome_counter_total(&json, "trace.test.shared"), Some(3));
 }
 
 #[test]

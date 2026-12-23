@@ -3,7 +3,9 @@
 //! writes them in Chrome's trace format.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::thread::ThreadId;
 
@@ -173,6 +175,8 @@ struct SessionShared {
     log_level: Level,
     /// Each thread's ring beside its id, so registering a thread searches the ids without locking a ring.
     rings: Mutex<Vec<(ThreadId, Arc<Mutex<ThreadRing>>)>>,
+    /// The xxh3 of each file's bytes at its last read, for the crash report.
+    inputs: Mutex<BTreeMap<PathBuf, u64>>,
 }
 
 impl SessionShared {
@@ -187,6 +191,11 @@ impl SessionShared {
         let ring = Arc::new(Mutex::new(ThreadRing::new(thread, RING_CAPACITY, TEXT_CAPACITY)));
         rings.push((thread_id, Arc::clone(&ring)));
         Some(ring)
+    }
+
+    /// Every registered thread's ring, in order of first event; the list is free again when this returns.
+    fn rings_registered(&self) -> Vec<Arc<Mutex<ThreadRing>>> {
+        lock(&self.rings).iter().map(|(_, ring)| Arc::clone(ring)).collect()
     }
 }
 
@@ -331,6 +340,7 @@ pub fn session_begin(options: SessionOptions) -> Session {
         fault_probe: options.fault_probe,
         log_level: options.log_level,
         rings: Mutex::new(Vec::new()),
+        inputs: Mutex::new(BTreeMap::new()),
     });
     let previous = current_replace(Some(ThreadSlot { session: Arc::clone(&shared), ring: None }));
     Session { shared, previous: Some(previous), thread_bound: PhantomData }
@@ -371,22 +381,28 @@ pub(crate) fn inherited_capture() -> Inherited {
     Inherited(session_current())
 }
 
-/// Records the calling thread into the inherited session until the guard drops.
+/// Records the calling thread into the inherited session, or into none for a job spawned outside every session, until
+/// the guard drops.
 pub(crate) struct InheritedGuard {
     previous: Option<Option<ThreadSlot>>,
 }
 
 pub(crate) fn inherited_enter(inherited: &Inherited) -> InheritedGuard {
-    let Some(session) = &inherited.0 else {
-        return InheritedGuard { previous: None };
-    };
-    let same =
-        CURRENT.with(|current| current.borrow().as_ref().is_some_and(|slot| Arc::ptr_eq(&slot.session, session)));
+    let same = CURRENT.with(|current| match (current.borrow().as_ref(), &inherited.0) {
+        (Some(slot), Some(session)) => Arc::ptr_eq(&slot.session, session),
+        (None, None) => true,
+        _ => false,
+    });
     if same {
         return InheritedGuard { previous: None };
     }
-    let slot = ThreadSlot { session: Arc::clone(session), ring: None };
-    InheritedGuard { previous: Some(current_replace(Some(slot))) }
+    let slot = inherited.0.as_ref().map(|session| ThreadSlot { session: Arc::clone(session), ring: None });
+    InheritedGuard { previous: Some(current_replace(slot)) }
+}
+
+/// Records the calling thread into no session until the guard drops.
+pub(crate) fn session_leave() -> InheritedGuard {
+    inherited_enter(&Inherited(None))
 }
 
 impl Drop for InheritedGuard {
@@ -406,7 +422,8 @@ struct TextRing {
 }
 
 /// One thread's open spans, innermost last.
-pub(crate) struct ThreadStack {
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ThreadStack {
     pub thread: u8,
     pub probes: Vec<&'static str>,
 }
@@ -421,7 +438,7 @@ pub struct Trace {
 impl Trace {
     /// Every thread's events, or its last `last` of them merged by time and cut to the last `last` overall.
     fn collect(shared: &SessionShared, last: Option<usize>) -> Self {
-        let rings: Vec<Arc<Mutex<ThreadRing>>> = lock(&shared.rings).iter().map(|(_, ring)| Arc::clone(ring)).collect();
+        let rings = shared.rings_registered();
         let mut events: Vec<Event> = Vec::new();
         let mut texts = Vec::with_capacity(rings.len());
         for ring in &rings {
@@ -454,13 +471,14 @@ impl Trace {
     }
 
     /// The Chrome trace format, which Perfetto loads: spans as `B` and `E`, log events as thread instants, counters
-    /// as `C` events of their running total, `ts` in microseconds.
+    /// as `C` events of their running total in time order, `ts` in microseconds.
     pub fn chrome_json(&self) -> String {
-        let mut totals = vec![0u64; self.names.len()];
+        let totals = self.counter_totals();
         let events: Vec<serde_json::Value> = self
             .events
             .iter()
-            .map(|event| {
+            .zip(totals)
+            .map(|(event, total)| {
                 let mut value = serde_json::json!({
                     "name": self.name(event),
                     "ts": event.timestamp_ns as f64 / 1000.0,
@@ -471,16 +489,7 @@ impl Trace {
                     EventKind::SpanBegin => ("B", Some(serde_json::json!({ "argument": event.arguments[0] }))),
                     EventKind::SpanEnd => ("E", None),
                     EventKind::Log => ("i", Some(self.log_arguments(event))),
-                    EventKind::Counter => {
-                        let total = match totals.get_mut(event.name.0 as usize) {
-                            Some(total) => {
-                                *total = total.wrapping_add(event.arguments[0]);
-                                *total
-                            }
-                            None => event.arguments[0],
-                        };
-                        ("C", Some(serde_json::json!({ "value": total })))
-                    }
+                    EventKind::Counter => ("C", Some(serde_json::json!({ "value": total }))),
                 };
                 value["ph"] = phase.into();
                 if event.kind == EventKind::Log {
@@ -493,6 +502,23 @@ impl Trace {
             })
             .collect();
         serde_json::json!({ "traceEvents": events, "displayTimeUnit": "ns" }).to_string()
+    }
+
+    /// Beside each event, a counter's total once it was added, over every thread's additions by time, those of one time
+    /// by thread and then in ring order, which the stable sort keeps; 0 beside any other event.
+    fn counter_totals(&self) -> Vec<u64> {
+        let mut order: Vec<usize> =
+            (0..self.events.len()).filter(|&index| self.events[index].kind == EventKind::Counter).collect();
+        order.sort_by_key(|&index| (self.events[index].timestamp_ns, self.events[index].thread));
+        let mut running: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut totals = vec![0; self.events.len()];
+        for index in order {
+            let event = &self.events[index];
+            let total = running.entry(event.name.0).or_default();
+            *total = total.wrapping_add(event.arguments[0]);
+            totals[index] = *total;
+        }
+        totals
     }
 
     fn log_arguments(&self, event: &Event) -> serde_json::Value {
@@ -555,40 +581,46 @@ fn session_current() -> Option<Arc<SessionShared>> {
     CURRENT.try_with(|current| current.try_borrow().ok()?.as_ref().map(|slot| Arc::clone(&slot.session))).ok().flatten()
 }
 
-/// Every thread's open spans in the calling thread's session, a thread whose ring is busy left out. The names are
-/// read waiting, since a registration holds them only to push one name and cannot panic there, where a `try_read`
-/// would lose every stack whenever another session of the process registers a name.
+/// Every thread's open spans in the calling thread's session. The panic hook calls this, and it waits for each lock it
+/// takes: a thread holds the ring list, a ring or the names only for a few copies that cannot panic outside `record`,
+/// and a panic inside `record` finds no session here, its slot being borrowed, so the hook never waits for its own
+/// thread. It holds one lock at a time, so threads that panic together wait for each other and none loses a stack.
 pub(crate) fn stacks_snapshot() -> Vec<ThreadStack> {
     let Some(session) = session_current() else {
         return Vec::new();
     };
-    let Ok(rings) = session.rings.try_lock() else {
-        return Vec::new();
-    };
-    let names = names_snapshot();
-    rings
+    let stacks: Vec<(u8, Vec<TraceName>)> = session
+        .rings_registered()
         .iter()
-        .filter_map(|(_, ring)| ring.try_lock().ok())
-        .map(|ring| ThreadStack {
-            thread: ring.thread,
-            probes: ring.stack.iter().map(|name| names.get(name.0 as usize).copied().unwrap_or_default()).collect(),
+        .map(|ring| {
+            let ring = lock(ring);
+            (ring.thread, ring.stack.clone())
         })
+        .collect();
+    // Read after the stacks, so every name on them is registered.
+    let names = names_snapshot();
+    let probe_name = |name: TraceName| names.get(name.0 as usize).copied().unwrap_or_default();
+    stacks
+        .into_iter()
+        .map(|(thread, stack)| ThreadStack { thread, probes: stack.into_iter().map(probe_name).collect() })
         .collect()
 }
 
-/// How many spans the calling thread has open.
-pub(crate) fn stack_depth() -> usize {
-    stack_with(|stack| stack.len()).unwrap_or(0)
+/// Keeps the hash of a file the calling thread's session read, for the crash report; outside a session, nothing. The
+/// lock is taken for the insert alone, so jobs that read side by side hash side by side.
+pub(crate) fn input_record(path: &Path, bytes: &[u8]) {
+    if let Some(session) = session_current() {
+        let hash = xxhash_rust::xxh3::xxh3_64(bytes);
+        let path = path.to_path_buf();
+        lock(&session.inputs).insert(path, hash);
+    }
 }
 
-/// Closes, without end events, the calling thread's spans above `depth`, those a caught panic left open.
-pub(crate) fn stack_truncate(depth: usize) {
-    stack_with(|stack| stack.truncate(depth));
-}
-
-fn stack_with<Output>(work: impl FnOnce(&mut Vec<TraceName>) -> Output) -> Option<Output> {
-    let ring = CURRENT.try_with(|current| current.try_borrow().ok()?.as_ref()?.ring.clone()).ok()??;
-    Some(work(&mut lock(&ring).stack))
+/// Each file the calling thread's session read, with the xxh3 of its bytes, in path order.
+pub(crate) fn inputs_snapshot() -> Vec<(PathBuf, u64)> {
+    session_current().map_or_else(Vec::new, |session| {
+        lock(&session.inputs).iter().map(|(path, hash)| (path.clone(), *hash)).collect()
+    })
 }
 
 // ------------------------------------------------------------------------------------------------------------ spans
@@ -613,7 +645,8 @@ impl Drop for SpanGuard {
     }
 }
 
-/// Opens a span and injects the session's fault there; `probe!` registers the name once per call site.
+/// Opens a span and injects the session's fault there, inside the span, so its unwinding closes it; `probe!` registers
+/// the name once per call site.
 pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
     let span_begin =
         Record { kind: EventKind::SpanBegin, level: Level::Trace, name, arguments: [argument, 0], text: None };
@@ -624,10 +657,11 @@ pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
     let Some((depth, ring, fault)) = recorded else {
         return SpanGuard { name, depth: None, ring: None };
     };
+    let span = SpanGuard { name, depth: Some(depth), ring: Some(ring) };
     if fault {
         panic!("fault injected at probe {}", name_text(name));
     }
-    SpanGuard { name, depth: Some(depth), ring: Some(ring) }
+    span
 }
 
 /// `let _span = probe!("lex");` or `probe!("lex", bytes)`: opens a span until the guard drops.

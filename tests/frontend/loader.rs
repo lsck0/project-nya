@@ -2252,7 +2252,7 @@ fn a_crashed_job_resumes_its_panic_after_the_round() {
     }));
     session.end();
     let payload = crashed.err().expect("the fault at file_summary ends the load");
-    let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
+    let message = harness::sim::panic_message(payload.as_ref()).unwrap_or_default();
     assert!(message.contains("fault injected at probe file_summary"), "{message:?}");
 }
 

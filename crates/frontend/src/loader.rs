@@ -11,7 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness::jobs::{Executor, JobCrash, map};
+use harness::crash::{PanicRecord, panic_resume};
+use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
 
@@ -273,13 +274,13 @@ fn source_read(files: &dyn FileSystem, path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-/// The jobs' outputs; a crashed job resumes its panic here, with its message, past the hook that recorded it.
-fn results<Output>(outputs: Vec<Result<Output, JobCrash>>) -> Vec<Output> {
+/// The jobs' outputs; a crashed job resumes its panic here, with its record, past the hook that made it.
+fn results<Output>(outputs: Vec<Result<Output, PanicRecord>>) -> Vec<Output> {
     outputs
         .into_iter()
         .map(|output| match output {
             Ok(output) => output,
-            Err(crash) => std::panic::resume_unwind(Box::new(crash.message)),
+            Err(record) => panic_resume(record),
         })
         .collect()
 }

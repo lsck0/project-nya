@@ -31,7 +31,8 @@ use harness::log::Level;
 use harness::sim::{
     Environment, Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, ProgramObservation,
     ProgramStep, Random, RealClock, RealEnvironment, RealFileSystem, Seed, SeededTest, SimulatedConsole,
-    SimulatedEnvironment, SimulatedProgram, files_remove, seeded_run, seeds_pick, wall_time_clause_runs,
+    SimulatedEnvironment, SimulatedProgram, failed_reads_assert, files_remove, seeded_run, seeds_pick,
+    wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 use serde_json::Value;
@@ -88,6 +89,7 @@ fn lex_schedules() {
     let paths: Vec<PathBuf> = corpus.iter().map(|(path, _)| path.clone()).collect();
     let reference: Vec<Tokens> = corpus.iter().map(|(_, bytes)| lex(bytes)).collect();
     let test = SeededTest { target: "simulation", name: "lex_schedules", seeds_full: 100 };
+    let mut failed = 0;
     seeded_run(&test, |seed| {
         let outputs = lex_run(&reference_platform, seed, paths.clone());
         for (index, output) in outputs.iter().enumerate() {
@@ -99,7 +101,10 @@ fn lex_schedules() {
         let faulted = Platform::simulated(seed, Faults::STANDARD);
         corpus_write(&faulted);
         for (index, output) in lex_run(&faulted, seed, paths.clone()).into_iter().enumerate() {
-            let Ok((bytes, tokens)) = output else { continue };
+            let Ok((bytes, tokens)) = output else {
+                failed += 1;
+                continue;
+            };
             if !corpus[index].1.starts_with(&bytes) {
                 return Err(format!("file {index} reads bytes that are not a prefix of its own under {seed:?}"));
             }
@@ -110,6 +115,7 @@ fn lex_schedules() {
         }
         Ok(())
     });
+    failed_reads_assert(&test, failed);
 }
 
 /// Seeded files of names separated by spaces and newlines, the same for every platform they are written to.
@@ -138,19 +144,17 @@ struct InternOutput {
 }
 
 /// Every file read through the platform's `FileSystem` and its words interned, one job per file on a
-/// `SimulatedExecutor` of `schedule`.
+/// `SimulatedExecutor` of `schedule`, each read a fault point.
 fn intern_run(platform: &Platform, schedule: Seed, paths: Vec<PathBuf>) -> InternOutput {
-    let files: Arc<dyn FileSystem> = platform.files.clone();
     let interner = Arc::new(NameInterner::new());
     let job_interner = interner.clone();
-    let work = Arc::new(move |path: PathBuf| {
-        let bytes = files.read(Path::new(&path)).map_err(|error| error.to_string())?;
-        let text = String::from_utf8_lossy(&bytes);
-        Ok(text.split_whitespace().map(|word| (word.to_owned(), job_interner.intern(word))).collect())
-    });
-    let files = map(&SimulatedExecutor::new(schedule), paths, work)
+    let words_intern = move |bytes: &[u8], _: &str| -> Vec<(String, NameId)> {
+        let text = String::from_utf8_lossy(bytes);
+        text.split_whitespace().map(|word| (word.to_owned(), job_interner.intern(word))).collect()
+    };
+    let files = stage_run(platform, schedule, paths, words_intern)
         .into_iter()
-        .map(|result| result.map_err(|crash| crash.message).and_then(|output| output))
+        .map(|output| output.map(|(_, words)| words))
         .collect();
     let spellings = interner.names_by_spelling().into_iter().map(|(name, id)| (name.to_owned(), id)).collect();
     InternOutput { files, spellings }
@@ -179,6 +183,7 @@ fn intern_schedules() {
     intern_output_check(&reference).expect("the reference run interns every word once");
     let reference_spellings: Vec<&str> = reference.spellings.iter().map(|(name, _)| name.as_str()).collect();
     let test = SeededTest { target: "simulation", name: "intern_schedules", seeds_full: 100 };
+    let mut failed = 0;
     seeded_run(&test, |seed| {
         for faults in [Faults::NONE, Faults::STANDARD] {
             let [first, second] = [0, 1].map(|_| {
@@ -190,6 +195,7 @@ fn intern_schedules() {
             if first.spellings != second.spellings || first.files != second.files {
                 return Err(format!("schedule {seed:?} maps ids to names differently in two runs"));
             }
+            failed += first.files.iter().filter(|file| file.is_err()).count();
             let spellings: Vec<&str> = first.spellings.iter().map(|(name, _)| name.as_str()).collect();
             if faults == Faults::NONE && spellings != reference_spellings {
                 return Err(format!("schedule {seed:?} interns other names than the reference"));
@@ -197,6 +203,7 @@ fn intern_schedules() {
         }
         Ok(())
     });
+    failed_reads_assert(&test, failed);
 }
 
 /// Program-shaped words for the parser's files: whole declarations, some cut short by a faulted read.
@@ -254,12 +261,16 @@ fn format_corpus_write(platform: &Platform) -> Vec<(PathBuf, Vec<u8>)> {
 
 /// `stage` over every file, read through the platform's `FileSystem`, one job per file on a `SimulatedExecutor`,
 /// inside a trace session, so each read is a fault point; each output beside the bytes read.
-fn stage_run<Output: Send + 'static>(
+fn stage_run<Output, Stage>(
     platform: &Platform,
     schedule: Seed,
     paths: Vec<PathBuf>,
-    stage: fn(&[u8], &str) -> Output,
-) -> Vec<Result<(Vec<u8>, Output), String>> {
+    stage: Stage,
+) -> Vec<Result<(Vec<u8>, Output), String>>
+where
+    Output: Send + 'static,
+    Stage: Fn(&[u8], &str) -> Output + Send + Sync + 'static,
+{
     let files: Arc<dyn FileSystem> = platform.files.clone();
     let work = Arc::new(move |path: PathBuf| {
         let bytes = files.read(Path::new(&path)).map_err(|error| error.to_string())?;
@@ -269,9 +280,9 @@ fn stage_run<Output: Send + 'static>(
     });
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-    let outputs = map(&SimulatedExecutor::new(schedule), paths, work)
+    let outputs = map(&SimulatedExecutor::with_clock(schedule, platform.clock.clone()), paths, work)
         .into_iter()
-        .map(|result| result.map_err(|crash| crash.message).and_then(|output| output))
+        .map(|result| result.map_err(|record| record.message).and_then(|output| output))
         .collect();
     session.end();
     outputs
@@ -298,6 +309,7 @@ fn parse_schedules() {
     let reference: Vec<SyntaxTree> =
         corpus.iter().enumerate().map(|(index, (_, bytes))| parse(bytes, FileId(0), &stem(index))).collect();
     let test = SeededTest { target: "simulation", name: "parse_schedules", seeds_full: 100 };
+    let mut failed = 0;
     seeded_run(&test, |seed| {
         let outputs = parse_run(&reference_platform, seed, paths.clone());
         for (index, output) in outputs.iter().enumerate() {
@@ -309,7 +321,10 @@ fn parse_schedules() {
         let faulted = Platform::simulated(seed, Faults::STANDARD);
         parse_corpus_write(&faulted);
         for (index, output) in parse_run(&faulted, seed, paths.clone()).into_iter().enumerate() {
-            let Ok((bytes, tree)) = output else { continue };
+            let Ok((bytes, tree)) = output else {
+                failed += 1;
+                continue;
+            };
             if !corpus[index].1.starts_with(&bytes) {
                 return Err(format!("file {index} reads bytes that are not a prefix of its own under {seed:?}"));
             }
@@ -327,6 +342,7 @@ fn parse_schedules() {
         }
         Ok(())
     });
+    failed_reads_assert(&test, failed);
 }
 
 /// The project the loader's scenarios load: a root importing four parts, the parts importing each other and the root
@@ -383,7 +399,7 @@ fn load_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Stri
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-    let executor = SimulatedExecutor::new(schedule);
+    let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         loader::load(platform, &executor, layout, Path::new(ROOT_PATH))
     }));
@@ -418,6 +434,7 @@ fn load_schedules() {
     let reference = load_outcome(&reference_platform, Seed(0)).expect("the fault-free load runs");
     assert_eq!(reference.len(), PART_COUNT + 1, "every file loads: {reference:#?}");
     let test = SeededTest { target: "simulation", name: "load_schedules", seeds_full: 100 };
+    let mut failed_reads = 0;
     seeded_run(&test, |seed| {
         if load_outcome(&reference_platform, seed)? != reference {
             return Err(format!("the load differs under schedule {seed:?}"));
@@ -433,6 +450,7 @@ fn load_schedules() {
             return Err(format!("{unresolved} imports unresolved but {vanished} files vanished under {seed:?}"));
         }
         let failed = outcome.iter().any(|line| line.contains(" failed "));
+        failed_reads += vanished + outcome.iter().filter(|line| line.contains(" failed ")).count();
         if vanished > 0 && unresolved == 0 && !failed {
             return Err(format!("{vanished} files vanished with no import's diagnostic or failed read under {seed:?}"));
         }
@@ -460,6 +478,7 @@ fn load_schedules() {
         }
         Ok(())
     });
+    failed_reads_assert(&test, failed_reads);
 }
 
 #[test]
@@ -474,6 +493,7 @@ fn format_schedules() {
         reference.iter().filter_map(|output| output.as_ref().err()).map(|refusal| refusal.to_string()).collect();
     assert!(refused.is_empty(), "every file formats: {refused:?}");
     let test = SeededTest { target: "simulation", name: "format_schedules", seeds_full: 100 };
+    let mut failed = 0;
     seeded_run(&test, |seed| {
         let outputs = stage_run(&reference_platform, seed, paths.clone(), file_format);
         for (index, output) in outputs.iter().enumerate() {
@@ -485,7 +505,10 @@ fn format_schedules() {
         let faulted = Platform::simulated(seed, Faults::STANDARD);
         format_corpus_write(&faulted);
         for (index, output) in stage_run(&faulted, seed, paths.clone(), file_format).into_iter().enumerate() {
-            let Ok((bytes, formatted)) = output else { continue };
+            let Ok((bytes, formatted)) = output else {
+                failed += 1;
+                continue;
+            };
             if !corpus[index].1.starts_with(&bytes) {
                 return Err(format!("file {index} reads bytes that are not a prefix of its own under {seed:?}"));
             }
@@ -505,6 +528,7 @@ fn format_schedules() {
         }
         Ok(())
     });
+    failed_reads_assert(&test, failed);
 }
 
 /// The rate of the write faults `nya format` meets beside `Faults::STANDARD`'s reads, in writes and renames per
@@ -601,7 +625,7 @@ fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Str
     let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-    let executor = SimulatedExecutor::new(schedule);
+    let executor = SimulatedExecutor::with_clock(schedule, platform.clock.clone());
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
         let database = &loaded.database;
@@ -645,6 +669,7 @@ fn check_schedules() {
         "the narrowing is one error: {reference:?}"
     );
     let test = SeededTest::new("simulation", "check_schedules", 100);
+    let mut failed = 0;
     seeded_run(&test, |seed| {
         if check_outcome(&reference_platform, seed)? != reference {
             return Err(format!("the check differs under schedule {seed:?}"));
@@ -652,12 +677,17 @@ fn check_schedules() {
         let faulted = std_write(Platform::simulated(seed, Faults::STANDARD));
         faulted.files.write(Path::new(ROOT_PATH), CHECK_SOURCE.as_bytes()).expect("the file system writes");
         for line in check_outcome(&faulted, seed)? {
-            if line.contains(&Code::ReadFailed.to_string()) && line.matches(" | N").count() != 1 {
+            if !line.contains(&Code::ReadFailed.to_string()) {
+                continue;
+            }
+            failed += 1;
+            if line.matches(" | N").count() != 1 {
                 return Err(format!("a failed read gives more than its one diagnostic under {seed:?}: {line}"));
             }
         }
         Ok(())
     });
+    failed_reads_assert(&test, failed);
 }
 
 /// Seeded modules of hello's shape: each function writes a text through `write`, sums and converts its parameters

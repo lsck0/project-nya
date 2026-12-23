@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use crate::crash::PanicRecord;
+
 // ------------------------------------------------------------------------------------------------------------ seeds
 
 /// The one number a run replays from.
@@ -120,6 +122,8 @@ fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
 // ----------------------------------------------------------------------------------------------------------- traits
 
 pub trait FileSystem: Send + Sync {
+    /// The file's bytes; the real and the simulated file system hash them into the reader's trace session, the crash
+    /// report's inputs.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// Writes the whole file, creating its parent directories.
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()>;
@@ -242,6 +246,8 @@ pub fn directory_files(files: &dyn FileSystem, directory: &Path) -> io::Result<V
 /// Monotonic time in nanoseconds since the clock's creation.
 pub trait Clock: Send + Sync {
     fn now_ns(&self) -> u64;
+    /// Moves a virtual clock on, as the `SimulatedExecutor` does at each job; real time passes by itself.
+    fn advance(&self, _nanoseconds: u64) {}
 }
 
 pub trait Environment: Send + Sync {
@@ -400,7 +406,9 @@ impl RealFileSystem {
 
 impl FileSystem for RealFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        std::fs::read(path)
+        let bytes = std::fs::read(path)?;
+        crate::trace::input_record(path, &bytes);
+        Ok(bytes)
     }
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -668,7 +676,7 @@ impl AgentLink for RealAgentLink {}
 
 // -------------------------------------------------------------------------------------------------------- simulated
 
-/// Virtual nanoseconds, advanced by the scheduler and by slow reads.
+/// Virtual nanoseconds, advanced by the scheduler, `jobs::SIMULATED_JOB_NS` a job, and by slow reads.
 #[derive(Default)]
 pub struct SimulatedClock {
     now_ns: AtomicU64,
@@ -688,6 +696,10 @@ impl Clock for SimulatedClock {
     fn now_ns(&self) -> u64 {
         self.now_ns.load(Ordering::Acquire)
     }
+
+    fn advance(&self, nanoseconds: u64) {
+        self.advance(nanoseconds);
+    }
 }
 
 struct SimulatedFiles {
@@ -697,7 +709,8 @@ struct SimulatedFiles {
 
 /// An in-memory `BTreeMap` of files; a read inside a trace session, the compiler's run, is a fault point and draws
 /// slow reads, `EIO`, short reads and missing files from the seed, while a read outside one, a test inspecting what
-/// the run wrote, draws nothing. Directories are implicit: a path is a directory while a file lies below it.
+/// the run wrote, draws nothing and so leaves every later fault as it was. Directories are implicit: a path is a
+/// directory while a file lies below it.
 pub struct SimulatedFileSystem {
     state: Mutex<SimulatedFiles>,
     faults: Faults,
@@ -758,7 +771,11 @@ impl FileSystem for SimulatedFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut guard = lock(&self.state);
         let state = &mut *guard;
-        let faults = if crate::trace::session_is_active() { self.faults } else { Faults::NONE };
+        if !crate::trace::session_is_active() {
+            return state.files.get(path).cloned().ok_or_else(|| error_not_found(path));
+        }
+        // Each fault draws at every rate, 0 too, so the rates leave the sequence of draws as it is.
+        let faults = self.faults;
         if state.random.happens(faults.file_missing_per_mille) {
             return Err(error_not_found(path));
         }
@@ -773,6 +790,7 @@ impl FileSystem for SimulatedFileSystem {
         if short && !bytes.is_empty() {
             return Err(error_short_read(path, state.random.below(bytes.len() as u64), bytes.len()));
         }
+        crate::trace::input_record(path, bytes);
         Ok(bytes.clone())
     }
 
@@ -855,6 +873,8 @@ impl FileSystem for FailingReads {
         match self.failing.iter().find(|(failing, _)| failing == path) {
             Some((_, ReadFailure::Error)) => Err(io::Error::from_raw_os_error(READ_ERROR_CODE)),
             Some((_, ReadFailure::Short)) => {
+                // Outside the session: the caller gets an error, so the file is no input of the run.
+                let _outside = crate::trace::session_leave();
                 let length = self.inner.read(path)?.len();
                 Err(error_short_read(path, length as u64 / 2, length))
             }
@@ -1441,9 +1461,20 @@ pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed>
     (0..test.seeds_full.saturating_mul(factor)).map(Seed).collect()
 }
 
-/// A panic payload's message, when it has one.
+/// Panics when a test over the standard faults met none: `failed` counts the reads that failed over its seeds, none
+/// when its reads are no fault points. A run of fewer seeds than the budget, a replay, may meet none.
+pub fn failed_reads_assert(test: &SeededTest, failed: usize) {
+    let seeds = seeds_pick(test, &RealEnvironment::new()).len();
+    assert!(seeds < test.seeds_full as usize || failed > 0, "{}: no read failed over {seeds} seeds", test.name);
+}
+
+/// A panic payload's message, when it has one, a job's resumed panic among them.
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> Option<&str> {
-    payload.downcast_ref::<&str>().copied().or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| payload.downcast_ref::<PanicRecord>().map(|record| record.message.as_str()))
 }
 
 /// Runs `case` over the picked seeds and panics at the first failure with its message and the replay line

@@ -128,6 +128,28 @@ fn simulated_file_system_outside_a_session_draws_no_fault() {
 }
 
 #[test]
+fn simulated_file_system_read_outside_a_session_leaves_the_fault_draws() {
+    let outcomes = |outside_reads: usize| -> Vec<bool> {
+        let faults = Faults { read_error_per_mille: 300, ..Faults::NONE };
+        let files = SimulatedFileSystem::new(Seed(3), faults);
+        files.write(Path::new(FAULT_FILE_PATH), FAULT_FILE).expect("the simulated file system writes");
+        for _ in 0..outside_reads {
+            files.read(Path::new(FAULT_FILE_PATH)).expect("a read outside a session never faults");
+        }
+        let session =
+            session_begin(SessionOptions { clock: files.clock(), fault_probe: None, log_level: Level::Error });
+        let outcomes = (0..FAULT_READ_COUNT).map(|_| files.read(Path::new(FAULT_FILE_PATH)).is_ok()).collect();
+        session.end();
+        outcomes
+    };
+    let reference = outcomes(0);
+    assert!(reference.contains(&false), "the seed injects a failing read");
+    for outside_reads in [1, 7] {
+        assert_eq!(outcomes(outside_reads), reference, "{outside_reads} reads outside the session moved its faults");
+    }
+}
+
+#[test]
 fn simulated_file_system_without_faults_reads_what_it_wrote() {
     let (outcomes, delay_ns) = fault_reads(Seed(5), Faults::NONE);
     assert!(outcomes.iter().all(|outcome| *outcome == Ok(FAULT_FILE.len())));

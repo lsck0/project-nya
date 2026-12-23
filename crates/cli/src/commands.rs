@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use harness::jobs::THREAD_COUNT_MAX;
 use harness::log::Level;
 use harness::sim::Environment;
 
@@ -32,13 +33,15 @@ pub struct Flag {
     pub required: bool,
     /// The variable read when the line does not give the flag.
     pub environment: Option<&'static str>,
+    /// The largest number the flag takes, `None` for any.
+    pub maximum: Option<u64>,
     /// The phase that brings the flag when it lands after its command, else `None`.
     pub phase: Option<&'static str>,
 }
 
 /// A flag of the common case: optional, shown, no variable, landing with its command.
 const fn flag(name: &'static str, value: FlagValue, summary: &'static str) -> Flag {
-    Flag { name, value, summary, hidden: false, required: false, environment: None, phase: None }
+    Flag { name, value, summary, hidden: false, required: false, environment: None, maximum: None, phase: None }
 }
 
 pub struct Positional {
@@ -89,6 +92,7 @@ pub const COMMON_FLAGS: &[Flag] = &[
     },
     Flag {
         hidden: true,
+        maximum: Some(THREAD_COUNT_MAX as u64),
         ..flag("compiler_threads", FlagValue::Count("n"), "the ThreadExecutor's workers, the host's count by default")
     },
 ];
@@ -580,8 +584,11 @@ fn value_check(flag: &Flag, text: &str) -> Result<Value, String> {
             choices.join(", "),
             suggestion(text, choices.iter().copied())
         )),
-        FlagValue::Count(_) => match text.parse::<u64>() {
-            Ok(count) if count >= 1 => Ok(Value::Number(count)),
+        FlagValue::Count(_) => match (text.parse::<u64>(), flag.maximum) {
+            (Ok(count), Some(maximum)) if count > maximum => {
+                Err(format!("-{name} is at most {maximum}, and `{text}` is more"))
+            }
+            (Ok(count), _) if count >= 1 => Ok(Value::Number(count)),
             _ => Err(format!("-{name} is a whole number of at least 1, and `{text}` is not")),
         },
         FlagValue::Number(_) => {
@@ -763,6 +770,9 @@ mod tests {
         assert!(parsed("crash").err().expect("required").0.contains("<report>"));
         assert!(parsed("test -only a -match b").err().expect("exclusive").0.contains("at most one"));
         assert!(parsed("check x -compiler_threads 0").is_err());
+        assert!(parsed(&format!("check x -compiler_threads {THREAD_COUNT_MAX}")).is_ok());
+        assert!(parsed("check x -compiler_threads 256").err().expect("too many").0.contains("at most 255"));
+        assert!(parsed(&format!("check x -compiler_threads {}", u64::MAX)).err().expect("too many").0.contains("255"));
         assert!(parsed("").err().expect("empty").0.contains("no command"));
     }
 

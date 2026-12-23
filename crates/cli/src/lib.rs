@@ -22,7 +22,7 @@ use frontend::format::{self, Refusal};
 use frontend::loader::{self, Layout, Loaded};
 use frontend::syntax::SyntaxTree;
 use harness::crash::{self, Crash, CrashContext};
-use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
+use harness::jobs::{Executor, SimulatedExecutor, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{Console, Platform, ProcessCommand, Seed};
 use harness::trace::{self, SessionOptions};
@@ -222,14 +222,15 @@ fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Plat
 }
 
 /// The `SimulatedExecutor` from `-compiler_seed`, else from the platform's seed on a simulated platform, else a
-/// `ThreadExecutor` of `-compiler_threads` workers, the environment's thread count by default.
+/// `ThreadExecutor` of `-compiler_threads` workers, by default the environment's thread count up to
+/// `THREAD_COUNT_MAX`.
 fn executor_build(invocation: &Invocation, platform: &Platform, seed: Seed) -> io::Result<Box<dyn Executor>> {
     if invocation.number("compiler_seed").is_some() || platform.simulated {
-        return Ok(Box::new(SimulatedExecutor::new(seed)));
+        return Ok(Box::new(SimulatedExecutor::with_clock(seed, platform.clock.clone())));
     }
     let threads = match invocation.number("compiler_threads") {
         Some(threads) => usize::try_from(threads).unwrap_or(usize::MAX),
-        None => platform.environment.thread_count(),
+        None => platform.environment.thread_count().min(THREAD_COUNT_MAX),
     };
     Ok(Box::new(ThreadExecutor::try_new(threads)?))
 }
@@ -482,14 +483,16 @@ fn build(
     for result in modules_generate(executor, modules, &CodegenOptions::host()) {
         match result {
             Ok(object) => objects.push(object),
-            // LLVM failing on the module is the environment's, exit 3; a module the verifier refuses or a job that
-            // panicked is the compiler's own fault, exit 4, R-337.
+            // A job that panicked is a crash of the compiler, exit 4 with its report and replay line, R-337.
+            Err(CodegenError::Crashed(record)) => crash::panic_resume(record),
+            // LLVM failing on the module is the environment's, exit 3; a module the verifier refuses is the compiler's
+            // own fault, exit 4, R-337.
             Err(error) => {
                 output.error(&format!("nya {name}: {error}"));
                 let failed = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 1), ("warnings", 0)] };
                 let exit_code = match error {
                     CodegenError::Native { .. } => EXIT_ENVIRONMENT,
-                    CodegenError::Invalid(_) | CodegenError::Crashed { .. } => EXIT_INTERNAL,
+                    CodegenError::Invalid(_) | CodegenError::Crashed(_) => EXIT_INTERNAL,
                 };
                 return outcomes_join(outcome, Outcome { exit_code, ..failed });
             }

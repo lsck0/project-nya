@@ -3,15 +3,19 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use harness::crash::{Crash, CrashContext, catch, hook_install};
+use harness::crash::{Crash, CrashContext, catch, hook_install, panic_resume};
+use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor, map};
 use harness::log::Level;
 use harness::sim::{
-    AgentLink, Clock, Console, Entropy, Environment, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand,
-    ProcessOutput, Processes, Seed, UnreachableGitRemote,
+    AgentLink, Clock, Console, Entropy, Environment, FailingReads, Faults, FileSystem, LocalSocket, LocalStream,
+    Platform, ProcessCommand, ProcessOutput, Processes, ReadFailure, Seed, SimulatedFileSystem, UnreachableGitRemote,
 };
+use harness::trace::{name_register, span_begin};
 use harness::{not_supported, probe};
 
 use crate::trace::{CountingClock, session_counting};
@@ -245,4 +249,216 @@ fn panic_outside_session_reports_no_events() {
     let report = report_read(&files, &report);
     assert_eq!(report["events"], serde_json::json!([]));
     assert_eq!(report["message"], "no session");
+}
+
+/// The report of a map whose jobs each panic under `executor`, the first item's panic resumed as the loader's `results`
+/// resumes it, and the crash's message.
+fn map_crash_report(executor: &dyn Executor) -> (String, serde_json::Value) {
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let session = session_counting(Level::Trace, None);
+    let work = |item: u64| {
+        let _span = probe!("crash.test.job");
+        panic!("job {item} broke");
+    };
+    let crash = catch(
+        &context(),
+        &platform,
+        AssertUnwindSafe(|| {
+            let _span = probe!("crash.test.map");
+            let results: Vec<Result<(), _>> = map(executor, vec![0, 1], Arc::new(work));
+            if let Some(record) = results.into_iter().find_map(Result::err) {
+                panic_resume(record);
+            }
+        }),
+    )
+    .expect_err("the first job's panic is resumed");
+    drop(session.end());
+    let Crash::Internal { message, report } = crash else { panic!("an internal crash, not {crash:?}") };
+    (message, report_read(&files, &report))
+}
+
+#[test]
+fn job_panic_reports_its_own_message_location_and_stack_at_any_schedule() {
+    let mut executors: Vec<Box<dyn Executor>> =
+        vec![Box::new(ThreadExecutor::new(1)), Box::new(ThreadExecutor::new(4))];
+    executors.extend((0..8).map(|seed| Box::new(SimulatedExecutor::new(Seed(seed))) as Box<dyn Executor>));
+    for (index, executor) in executors.iter().enumerate() {
+        let (message, report) = map_crash_report(executor.as_ref());
+        assert_eq!(message, "job 0 broke", "executor {index}");
+        assert_eq!(report["message"], "job 0 broke", "executor {index}");
+        let location = report["location"].as_str().unwrap_or_default();
+        assert!(location.contains("tests/harness/crash.rs"), "executor {index}: {location}");
+        let stacks = report["stacks"].as_array().expect("the report holds its stacks");
+        let open = |probe: &str| {
+            stacks.iter().flat_map(|stack| stack["probes"].as_array()).flatten().any(|open| open == probe)
+        };
+        assert!(open("crash.test.map") && open("crash.test.job"), "executor {index}: {stacks:?}");
+    }
+}
+
+/// Jobs that panic at the same moment, held until every thread runs one, each keep their own open probe: no thread's
+/// snapshot of the stacks takes another's away. They meet by spinning, since waking from a `Barrier` spreads them
+/// apart, and hold deep stacks, so the snapshots overlap in every run.
+#[test]
+fn jobs_panicking_together_each_record_their_own_stack() {
+    const PROBES: [&str; 4] =
+        ["crash.test.together.0", "crash.test.together.1", "crash.test.together.2", "crash.test.together.3"];
+    const DEPTH: usize = 256;
+    const ROUNDS: usize = 1000;
+    hook_install();
+    let (platform, _) = platform_with_memory_files();
+    let executor = ThreadExecutor::new(PROBES.len());
+    catch(
+        &context(),
+        &platform,
+        AssertUnwindSafe(|| {
+            for round in 0..ROUNDS {
+                let session = session_counting(Level::Trace, None);
+                let arrived = AtomicUsize::new(0);
+                let work = move |item: usize| {
+                    let _spans: Vec<_> = (0..DEPTH).map(|_| span_begin(name_register(PROBES[item]), 0)).collect();
+                    arrived.fetch_add(1, Ordering::AcqRel);
+                    while arrived.load(Ordering::Acquire) < PROBES.len() {
+                        std::thread::yield_now();
+                    }
+                    panic!("job {item} broke");
+                };
+                let results: Vec<Result<(), _>> = map(&executor, (0..PROBES.len()).collect(), Arc::new(work));
+                drop(session.end());
+                for (item, result) in results.into_iter().enumerate() {
+                    let record = result.expect_err("every job panics");
+                    assert_eq!(record.message, format!("job {item} broke"));
+                    let open = record.stacks.iter().any(|stack| stack.probes.last() == Some(&PROBES[item]));
+                    assert!(open, "round {round}, job {item} has {} stacks", record.stacks.len());
+                }
+            }
+        }),
+    )
+    .expect("every record holds its own probe");
+}
+
+#[test]
+fn job_panic_in_a_bare_run_reports_its_location() {
+    hook_install();
+    for threads in [1, 4] {
+        let (platform, files) = platform_with_memory_files();
+        let executor = ThreadExecutor::new(threads);
+        let crash = catch(
+            &context(),
+            &platform,
+            AssertUnwindSafe(|| executor.run(Box::new(|spawner| spawner.spawn(Box::new(|_| panic!("a bare job")))))),
+        )
+        .expect_err("the job panics");
+        let Crash::Internal { message, report } = crash else { panic!("an internal crash, not {crash:?}") };
+        assert_eq!(message, "a bare job", "{threads} threads");
+        let report = report_read(&files, &report);
+        assert!(report["location"].as_str().is_some_and(|location| location.contains("tests/harness/crash.rs")));
+    }
+}
+
+/// A panic the work caught itself before resuming another payload is not the one reported.
+#[test]
+fn resumed_payload_wins_over_a_panic_caught_before_it() {
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let crash = catch(&context(), &platform, || {
+        let caught = std::panic::catch_unwind(|| panic!("caught before"));
+        assert!(caught.is_err());
+        std::panic::resume_unwind(Box::new("resumed after".to_owned()));
+    })
+    .expect_err("the resumed payload unwinds");
+    let Crash::Internal { message, report } = crash else { panic!("an internal crash, not {crash:?}") };
+    assert_eq!(message, "resumed after");
+    let report = report_read(&files, &report);
+    assert_eq!(report["message"], "resumed after");
+    assert!(report["location"].is_null(), "no hook saw the resumed payload");
+}
+
+/// Sibling jobs at one faulted probe never nest it, whatever a caught job left behind.
+#[test]
+fn fault_probe_caught_in_a_job_leaves_no_probe_open() {
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let session = session_counting(Level::Trace, Some("crash.test.sibling"));
+    let crash = catch(&context(), &platform, || {
+        let _span = probe!("crash.test.siblings");
+        let work = Arc::new(|_: u64| drop(probe!("crash.test.sibling")));
+        if let Some(record) = map(&ThreadExecutor::new(1), vec![0, 1], work).into_iter().filter_map(Result::err).nth(1)
+        {
+            panic_resume(record);
+        }
+    })
+    .expect_err("the second job's panic is resumed");
+    drop(session.end());
+    let Crash::Internal { report, .. } = crash else { panic!("an internal crash, not {crash:?}") };
+    let report = report_read(&files, &report);
+    assert_eq!(report["stacks"][0]["probes"], serde_json::json!(["crash.test.siblings", "crash.test.sibling"]));
+}
+
+/// Each file a session read is in the report by path with the hash of its bytes, once, in path order; a read outside
+/// the session and a failed one are not.
+#[test]
+fn report_names_each_input_with_its_hash() {
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let sources = SimulatedFileSystem::new(Seed(1), Faults::NONE);
+    for (path, bytes) in [("/project/b.nl", "scope b;\n"), ("/project/a.nl", "scope a;\n"), ("/other.nl", "")] {
+        sources.write(Path::new(path), bytes.as_bytes()).expect("the simulated file system writes");
+    }
+    sources.read(Path::new("/other.nl")).expect("a read outside the session");
+    let session = session_counting(Level::Trace, None);
+    let crash = catch(
+        &context(),
+        &platform,
+        AssertUnwindSafe(|| {
+            for path in ["/project/b.nl", "/project/a.nl", "/project/b.nl", "/project/missing.nl"] {
+                drop(sources.read(Path::new(path)));
+            }
+            panic!("after the reads");
+        }),
+    )
+    .expect_err("the work panics");
+    drop(session.end());
+    let Crash::Internal { report, .. } = crash else { panic!("an internal crash, not {crash:?}") };
+    let hash = |bytes: &[u8]| format!("{:016x}", xxhash_rust::xxh3::xxh3_64(bytes));
+    assert_eq!(
+        report_read(&files, &report)["inputs"],
+        serde_json::json!([
+            { "path": "/project/a.nl", "xxh3": hash(b"scope a;\n") },
+            { "path": "/project/b.nl", "xxh3": hash(b"scope b;\n") },
+        ])
+    );
+}
+
+/// A read that fails for its caller is no input of the run, though `FailingReads` reads the file for its length.
+#[test]
+fn report_leaves_out_a_file_whose_read_came_short() {
+    hook_install();
+    let (platform, files) = platform_with_memory_files();
+    let inner: Arc<dyn FileSystem> = Arc::new(SimulatedFileSystem::new(Seed(1), Faults::NONE));
+    for path in ["/project/short.nl", "/project/whole.nl"] {
+        inner.write(Path::new(path), b"scope x;\n").expect("the simulated file system writes");
+    }
+    let sources = FailingReads { inner, failing: vec![(PathBuf::from("/project/short.nl"), ReadFailure::Short)] };
+    let session = session_counting(Level::Trace, None);
+    let crash = catch(
+        &context(),
+        &platform,
+        AssertUnwindSafe(|| {
+            let short = sources.read(Path::new("/project/short.nl")).expect_err("the named path reads short");
+            assert_eq!(short.kind(), io::ErrorKind::UnexpectedEof);
+            sources.read(Path::new("/project/whole.nl")).expect("another path reads");
+            panic!("after the reads");
+        }),
+    )
+    .expect_err("the work panics");
+    drop(session.end());
+    let Crash::Internal { message, report } = crash else { panic!("an internal crash, not {crash:?}") };
+    assert_eq!(message, "after the reads");
+    let hash = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(b"scope x;\n"));
+    assert_eq!(
+        report_read(&files, &report)["inputs"],
+        serde_json::json!([{ "path": "/project/whole.nl", "xxh3": hash }])
+    );
 }

@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use harness::jobs::{Executor, ThreadExecutor};
+use harness::jobs::{Executor, SIMULATED_JOB_NS, THREAD_COUNT_MAX, ThreadExecutor};
 use harness::sim::{
     Clock, Console, Environment, Faults, FileSystem, LocalSocket, LocalStream, Platform, ProcessCommand, ProcessOutput,
     Processes, RealClock, RealEnvironment, RealFileSystem, RealLocalSocket, SIMULATED_CURRENT_DIRECTORY, Seed,
-    SimulatedConsole, SimulatedEnvironment, directory_copy,
+    SimulatedConsole, SimulatedEnvironment, directory_copy, files_remove,
 };
 
 const SOURCE_PATH: &str = "/project/main.nl";
@@ -53,6 +53,9 @@ fn platform_real() -> (Platform, Arc<SimulatedConsole>) {
 /// Where the schema test builds a copy of hello, so no other test's build of `examples/hello` races its `out/`.
 const HELLO_PATH: &str = "target/cli_events/main.nl";
 const HELLO_SOURCE: &[u8] = include_bytes!("../../examples/hello/main.nl");
+
+/// Where the job crash test writes its projects, one per command and thread count.
+const CRASH_PROJECT_PATH: &str = "target/cli_crash";
 
 /// A simulated platform holding the one source file, with its console.
 fn platform_simulated() -> (Platform, Arc<SimulatedConsole>) {
@@ -468,6 +471,89 @@ fn not_supported_text_goes_to_stderr_naming_the_command() {
     assert_eq!(cli::run(&arguments(&["watch", SOURCE_PATH]), &platform), EXIT_USAGE);
     assert_eq!(String::from_utf8_lossy(&console.error()), "nya watch: not supported yet: P4\n");
     assert!(console.output().is_empty(), "short output prints no line for an empty summary");
+}
+
+/// A job's panic at a probe, in the loader's jobs, codegen's and the formatter's, is one crash at any thread count: exit 4, one
+/// report holding the panic's location, the faulted probe open under its command's and each source read, and the replay
+/// line.
+#[test]
+fn compiler_fault_in_a_job_writes_its_report_at_any_thread_count() {
+    let cases = [
+        ("check", "check", "load.read", false),
+        ("build", "build", "codegen", true),
+        ("format", "format.command", "format.file", false),
+    ];
+    for (command, command_probe, probe, sources_read) in cases {
+        for threads in ["1", "4"] {
+            let (platform, console) = platform_real();
+            let directory = Path::new(CRASH_PROJECT_PATH).join(format!("{command}_{threads}"));
+            files_remove(platform.files.as_ref(), &directory).expect("the last run's project is removed");
+            let source = directory.join("main.nl");
+            platform.files.write(&source, HELLO_SOURCE).expect("the program writes");
+            let source = source.to_string_lossy().into_owned();
+            let line = [command, &source, "-compiler_fault", probe, "-compiler_threads", threads];
+            assert_eq!(cli::run(&arguments(&line), &platform), EXIT_INTERNAL, "{line:?}");
+            let error = String::from_utf8(console.error()).expect("the error is UTF-8");
+            assert!(error.contains(&format!("fault injected at probe {probe}")), "{error}");
+            assert!(error.contains("\nreplay: nya ") && error.contains("the crash report: "), "{error}");
+
+            let reports = platform.files.read_dir(&directory.join("out/crash/compiler")).expect("a report is written");
+            assert_eq!(reports.len(), 1, "{line:?} writes one report");
+            let report: serde_json::Value =
+                serde_json::from_slice(&platform.files.read(&reports[0]).expect("the report reads")).expect("JSON");
+            assert!(report["location"].as_str().is_some_and(|location| location.contains("trace.rs")), "{report:#}");
+            let stacks: Vec<Vec<&str>> = report["stacks"]
+                .as_array()
+                .expect("the report holds its stacks")
+                .iter()
+                .map(|stack| {
+                    stack["probes"].as_array().into_iter().flatten().filter_map(|probe| probe.as_str()).collect()
+                })
+                .collect();
+            assert!(stacks.iter().any(|stack| stack.first() == Some(&command_probe)), "{line:?}: {stacks:?}");
+            assert!(stacks.iter().any(|stack| stack.last() == Some(&probe)), "{line:?}: {stacks:?}");
+            for stack in &stacks {
+                assert!(
+                    stack.iter().filter(|open| **open == probe).count() <= 1,
+                    "{line:?} nests siblings: {stacks:?}"
+                );
+            }
+            let inputs = report["inputs"].as_array().expect("the report names its inputs");
+            let main_read =
+                inputs.iter().any(|input| input["path"].as_str().is_some_and(|path| path.ends_with("main.nl")));
+            assert_eq!(main_read, sources_read, "{line:?}: {inputs:?}");
+        }
+    }
+}
+
+#[test]
+fn compiler_threads_past_the_executors_most_is_a_usage_error() {
+    for threads in ["256", "18446744073709551615"] {
+        let (platform, console) = platform_real();
+        let line = ["check", SOURCE_PATH, "-compiler_threads", threads];
+        assert_eq!(cli::run(&arguments(&line), &platform), EXIT_USAGE);
+        let error = String::from_utf8(console.error()).expect("the error is UTF-8");
+        assert!(error.contains("-compiler_threads is at most 255"), "{error}");
+    }
+}
+
+/// A host with more threads than an executor runs gets the most it runs, not the executor's refusal.
+#[test]
+fn host_of_more_threads_than_an_executor_runs_still_checks() {
+    let (simulated, console) = platform_simulated();
+    let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), Vec::new(), THREAD_COUNT_MAX + 1));
+    let platform = Platform { simulated: false, environment, ..simulated };
+    let code = cli::run(&arguments(&["check", SOURCE_PATH]), &platform);
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&console.error()));
+}
+
+/// A simulated run schedules its jobs on the platform's own clock, which nothing else moves without faults.
+#[test]
+fn simulated_run_moves_the_platforms_clock() {
+    let (platform, _) = platform_simulated();
+    assert_eq!(platform.clock.now_ns(), 0);
+    assert_eq!(cli::run(&arguments(&["check", SOURCE_PATH]), &platform), 0);
+    assert!(platform.clock.now_ns() >= SIMULATED_JOB_NS, "the clock stands at {} ns", platform.clock.now_ns());
 }
 
 #[test]

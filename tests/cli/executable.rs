@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use harness::sim::{Platform, ProcessCommand};
+use harness::sim::{Platform, ProcessCommand, files_remove};
 
 const NYA_BIN: &str = "NYA_BIN";
 const PROGRAM_DIRECTORY: &str = "target/cli/programs";
@@ -369,6 +369,29 @@ fn r267_core_program_compiles_to_a_native_executable() {
     let run = program_run("r267_core", CORE);
     let expected = ProgramRun { code: Some(0), stdout: CORE_OUTPUT.to_owned(), summary_exit_code: Some(0) };
     assert_eq!(run, expected, "the core alone builds and runs natively");
+}
+
+/// A panic in a worker thread's job reaches standard error as `nya`'s own report alone: the default hook, which would
+/// print `thread 'nya-worker-0' panicked at`, sees none of it.
+#[test]
+fn a_workers_panic_prints_the_internal_error_alone() {
+    let platform = Platform::real();
+    let nya = nya_path(&platform);
+    let directory = Path::new(PROGRAM_DIRECTORY).join("worker_panic");
+    files_remove(platform.files.as_ref(), &directory).expect("the last run's project is removed");
+    let path = directory.join("main.nl");
+    platform.files.write(&path, b"scope main;\n").expect("the program writes");
+    let source = path.to_string_lossy();
+    let arguments =
+        ["check", &source, "-compiler_fault", "load.read", "-compiler_threads", "4"].map(str::to_owned).to_vec();
+    let output = platform
+        .processes
+        .run(&ProcessCommand { program: nya.into(), arguments, directory: None, environment: Vec::new() })
+        .expect("nya runs");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.code, Some(4), "{error}");
+    assert!(error.contains("nya check: internal error: fault injected at probe load.read"), "{error}");
+    assert!(!error.contains("panicked at"), "{error}");
 }
 
 /// `nya format -` whose standard output is a device that is always full exits 3 and says why.

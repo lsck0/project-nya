@@ -4834,8 +4834,9 @@ its counters. Two hidden flags serve the compiler's own tests, Deterministic sim
 `n`, without it a real platform running on the `ThreadExecutor` and a simulated one on the `SimulatedExecutor` from the
 platform's own seed, and `-compiler_fault <probe>` panics at that probe for the crash funnel test. A third hidden flag,
 `-compiler_threads <n>`, sets the `ThreadExecutor`'s worker count. It defaults to the host's thread count, read through
-`Environment`, and `-compiler_threads 1` runs every job on the calling thread. `run`, `watch`, `test` and `debug` take
-`-mode` and `-target` as `build` does, a target other than the host running through its runner, R-287;
+`Environment`, up to 255, the most it takes, and `-compiler_threads 1` runs every job on the calling thread. `run`,
+`watch`, `test` and `debug` take `-mode` and `-target` as `build` does, a target other than the host running through
+its runner, R-287;
 `nya run -mode profile` writes `out/profile/`, R-134.
 
 The toolchain reads three kinds of file, all in nya syntax.

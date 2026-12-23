@@ -130,8 +130,6 @@ examples/hello/main.nl`, prints `hello, world`.
 - R-004 ticks once `fuzz::model::first_light_case` lands, the one thing its 10k-seed gate test waits for; R-262 once the
   checker's literal rules do.
 - `-completions` for bash, zsh and nushell from the command table, COMPILER_SPEC, Dependencies.
-- A panic in a `ThreadExecutor` worker prints through the default hook before `catch` reports it, since the hook's catch
-  depth is per thread; the worker's job catch should count as a catch.
 - The `mutate` bench calls `Mutator::batch` and the lex target directly, 16 batches of 4096 inputs, without
   `watched_run`, whose watchdog wakes as the scheduler lets it; `mutation_run` itself has no instruction gate.
 - `RealEnvironment::variable` reads a variable that is not UTF-8 as absent; decide whether it should be an error, as
@@ -1356,3 +1354,12 @@ past 128 bits names its place's range; pointer types are named outermost first; 
 phase's not supported unwind past libFuzzer's hook. `./ci full` passed, the reference, nya-sim and mutants steps
 skipped, and ratcheted `[stage.check]` to 14832266; 18 of P0's 21 listed tests pass, open being `r145_runner`, the
 golden phase cases and `r378_checklist_passes_over_every_crate`.
+2026-12-23: fixed the harness review's findings on `wip/fix-harness`: a job's panic carries its message, location and
+stacks to the crash report, so `nya build -compiler_fault codegen` exits 4 with its report at any thread count and a
+worker prints nothing of its own; jobs that panic together each keep their stacks, the hook waiting for the locks it
+once only tried; the report lists each file read with its xxh3, a short read not among them; `jobs::map` reports the
+first phase not supported in item order; `intern_schedules` and `generate_schedules` run inside a trace session, and the
+lex, intern, parse, format, load, check and generate schedule tests assert that a standard fault failed a read; a read
+outside a session draws no fault; a job spawned outside every session records into none; the virtual clock moves on 1 us
+a job; counter totals rise in time order; a stalled watchdog reports no hang, nor one past the last call;
+`-compiler_threads` takes at most 255; PROJECT_SPEC, Decisions.

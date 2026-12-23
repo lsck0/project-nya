@@ -4,17 +4,17 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::hint::black_box;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
-use harness::crash::{NotSupported, not_supported};
+use harness::crash::{NotSupported, PanicRecord, not_supported};
 use harness::jobs::{
-    Executor, JobCrash, SimulatedExecutor, Spawner, ThreadExecutor, WatchedHang, WatchedPanic, context_hook_set, map,
+    Executor, SimulatedExecutor, Spawner, THREAD_COUNT_MAX, ThreadExecutor, WatchedPanic, context_hook_set, map,
     watched_run,
 };
 #[cfg(shuttle)]
 use harness::jobs::{ShuttleFailure, ShuttleScenario, shuttle_explore};
-use harness::sim::{RealClock, Seed, SimulatedClock};
+use harness::sim::{Clock, RealClock, Seed, SimulatedClock};
 
 const MAP_ITEM_COUNT: u64 = 1000;
 const MAP_PANIC_EVERY: u64 = 5;
@@ -36,7 +36,7 @@ fn square(item: u64) -> u64 {
 
 #[test]
 fn map_returns_results_in_item_order_at_1_2_and_8_threads() {
-    let expected: Vec<Result<u64, JobCrash>> = (0..MAP_ITEM_COUNT).map(|item| Ok(square(item))).collect();
+    let expected: Vec<Result<u64, PanicRecord>> = (0..MAP_ITEM_COUNT).map(|item| Ok(square(item))).collect();
     for (name, executor) in executors() {
         let results = map(executor.as_ref(), (0..MAP_ITEM_COUNT).collect(), Arc::new(square));
         assert_eq!(results, expected, "{name}");
@@ -58,12 +58,31 @@ fn map_gives_200_job_crashes_for_200_panicking_jobs_of_1000() {
         assert_eq!(crashes, 200, "{name}");
         for (item, result) in (0..MAP_ITEM_COUNT).zip(&results) {
             if item.is_multiple_of(MAP_PANIC_EVERY) {
-                assert_eq!(result, &Err(JobCrash { message: format!("job {item} panics") }), "{name}");
+                let message = result.as_ref().err().map(|record| record.message.as_str());
+                assert_eq!(message, Some(format!("job {item} panics").as_str()), "{name}");
             } else {
                 assert_eq!(result, &Ok(square(item)), "{name}");
             }
         }
     }
+}
+
+/// Two jobs reaching different phases: the map ends with the first in item order, whichever ran first.
+#[test]
+fn map_ends_with_the_first_not_supported_in_item_order() {
+    let phase_of = |executor: &dyn Executor| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| map(executor, vec!["P2", "P3"], Arc::new(reach_phase))));
+        outcome.err().and_then(|payload| payload.downcast_ref::<NotSupported>().copied())
+    };
+    for seed in 0..50 {
+        let phase = phase_of(&SimulatedExecutor::new(Seed(seed)));
+        assert_eq!(phase, Some(NotSupported("P2")), "schedule seed {seed}");
+    }
+    assert_eq!(phase_of(&ThreadExecutor::new(4)), Some(NotSupported("P2")));
+}
+
+fn reach_phase(phase: &'static str) {
+    not_supported(phase)
 }
 
 #[test]
@@ -270,6 +289,15 @@ fn thread_executor_reports_its_thread_count() {
     assert_eq!(SimulatedExecutor::new(Seed(0)).thread_count(), 1);
 }
 
+#[test]
+fn thread_executor_refuses_more_threads_than_a_session_records() {
+    for count in [THREAD_COUNT_MAX + 1, usize::MAX] {
+        let error = ThreadExecutor::try_new(count).err().expect("the count is refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{count} threads");
+        assert!(error.to_string().contains(&THREAD_COUNT_MAX.to_string()), "{error}");
+    }
+}
+
 const WATCHED_CALL_COUNT: usize = 1000;
 const WATCHED_LIMIT_NS: u64 = 10_000_000_000;
 
@@ -301,24 +329,124 @@ fn watched_run_catches_each_panic_with_its_index_and_goes_on() {
     assert_eq!(finished.load(Ordering::Acquire), WATCHED_CALL_COUNT - expected.len());
 }
 
+/// A clock standing still until the hung call starts it, then moving on by `step_ns` at each reading, so the
+/// watchdog's looks alone pass its time.
+struct SteppingClock {
+    now: SimulatedClock,
+    stepping: AtomicBool,
+    step_ns: u64,
+}
+
+impl Clock for SteppingClock {
+    fn now_ns(&self) -> u64 {
+        if self.stepping.load(Ordering::Acquire) {
+            self.now.advance(self.step_ns);
+        }
+        self.now.now_ns()
+    }
+}
+
 #[test]
 fn watched_run_ends_at_hang_and_abandons_its_thread() {
     let limit_ns = 20_000_000;
-    let clock = Arc::new(SimulatedClock::new());
     let gate = Arc::new(Mutex::new(()));
     let held = gate.lock().unwrap();
     let blocked = gate.clone();
-    let advanced = clock.clone();
+    let clock =
+        Arc::new(SteppingClock { now: SimulatedClock::new(), stepping: AtomicBool::new(false), step_ns: 1_000_000 });
+    let started = clock.clone();
     let work = Arc::new(move |index: usize| {
         if index == 5 {
-            advanced.advance(limit_ns + 1);
+            started.stepping.store(true, Ordering::Release);
             drop(blocked.lock());
         }
     });
     let watched = watched_run(work, 0, 10, clock.as_ref(), limit_ns).unwrap();
     drop(held);
-    assert_eq!(watched.hang, Some(WatchedHang { index: 5, ns: limit_ns + 1 }));
-    assert!(watched.slowest_ns <= limit_ns + 1);
+    let hang = watched.hang.expect("the blocked call is a hang");
+    assert_eq!(hang.index, 5);
+    assert!((limit_ns + 1..limit_ns * 2).contains(&hang.ns), "claimed within the limit: {} ns", hang.ns);
+    assert!(watched.slowest_ns <= limit_ns, "a finished call took {} ns", watched.slowest_ns);
+}
+
+/// A clock whose first readings stand for a watchdog that stalled: at reading `STALL_READING` call 0 has just ended and
+/// two limits have passed, and from then on it stands still but for one nanosecond a reading.
+struct StalledClock {
+    readings: AtomicU64,
+    call_started: Arc<AtomicUsize>,
+    call_released: Arc<AtomicBool>,
+    stall_ns: u64,
+}
+
+impl Clock for StalledClock {
+    fn now_ns(&self) -> u64 {
+        let reading = self.readings.fetch_add(1, Ordering::AcqRel);
+        if reading == STALL_READING {
+            self.call_released.store(true, Ordering::Release);
+            while self.call_started.load(Ordering::Acquire) < 2 {
+                std::hint::spin_loop();
+            }
+        }
+        if reading < STALL_READING { reading } else { self.stall_ns + reading }
+    }
+}
+
+/// The reading the stall ends at, counted from 0, past the watchdog's first look.
+const STALL_READING: u64 = 4;
+const STALLED_LOOKS: u64 = 20;
+
+#[test]
+fn watched_run_stalled_past_the_limit_claims_no_call_that_barely_ran() {
+    let limit_ns = 1_000_000;
+    let call_started = Arc::new(AtomicUsize::new(0));
+    let call_released = Arc::new(AtomicBool::new(false));
+    let clock = Arc::new(StalledClock {
+        readings: AtomicU64::new(0),
+        call_started: call_started.clone(),
+        call_released: call_released.clone(),
+        stall_ns: limit_ns * 2,
+    });
+    let looks = clock.clone();
+    let work = Arc::new(move |index: usize| {
+        call_started.fetch_add(1, Ordering::AcqRel);
+        while index == 0 && !call_released.load(Ordering::Acquire) {
+            std::hint::spin_loop();
+        }
+        while index == 1 && looks.readings.load(Ordering::Acquire) < STALL_READING + STALLED_LOOKS {
+            std::hint::spin_loop();
+        }
+    });
+    let watched = watched_run(work, 0, 2, clock.as_ref(), limit_ns).unwrap();
+    assert_eq!(watched.hang, None, "the second call ran {STALLED_LOOKS} ns by the clock");
+}
+
+/// A panic's payload whose drop, after its call has returned, starts the clock and holds the runner there until the
+/// watchdog has read it `RETURNED_READINGS` times, or for a second when the watchdog stops looking.
+struct HoldingPayload(Arc<SteppingClock>);
+
+const RETURNED_READINGS: u64 = 8;
+
+impl Drop for HoldingPayload {
+    fn drop(&mut self) {
+        let clock = &self.0;
+        let real = RealClock::new();
+        clock.stepping.store(true, Ordering::Release);
+        while clock.now.now_ns() < RETURNED_READINGS * clock.step_ns && real.now_ns() < 1_000_000_000 {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+#[test]
+fn watched_run_stalled_after_its_last_call_claims_no_call_past_the_end() {
+    let limit_ns = 1_000_000;
+    let clock =
+        Arc::new(SteppingClock { now: SimulatedClock::new(), stepping: AtomicBool::new(false), step_ns: limit_ns * 2 });
+    let held = clock.clone();
+    let work = Arc::new(move |_: usize| std::panic::panic_any(HoldingPayload(held.clone())));
+    let watched = watched_run(work, 0, 1, clock.as_ref(), limit_ns).unwrap();
+    assert_eq!(watched.hang, None, "the run has one call, index 0, and it returned");
+    assert_eq!(watched.panics.len(), 1);
 }
 
 /// Every call jumps the clock past the limit and returns at once, so the watchdog's claim races each return.
