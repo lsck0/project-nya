@@ -4461,8 +4461,9 @@ const (timed _ {_}) := fn($label: String, $body: meta.Code) -> meta.Code {
       with `type`, `span`, `callee`, a `?meta.Declaration`, `converted_to`, a `?type`, and `origin`, which says whose
       memory a place lies in or a pointer leads to: `own`, a local of the function or what an allocator gave it;
       `handed`, what a `*mut` or a `Slice(*mut T)` among its parameters leads to; or `foreign`, anything else. `stores`
-      lists the places the body writes to, so that `#pure`, R-391, lets a function fill a list of its own and refuses
-      one that writes through a `*T` it was given. What a `@trace` adds is no part of the tree.
+      lists the places the body writes to, the left side of each assignment and what a `&mut` is taken of, so that
+      `#pure`, R-391, lets a function fill a list of its own and refuses one that writes through a `*T` it was given.
+      What a `@trace` adds is no part of the tree.
 - [ ] **R-251** A `name: meta.Expression` parameter receives its argument's typed tree, R-244, beside its value,
       computed at the call as usual, and `meta.value(T, expression)` reads the value; a function that does not return
       `meta.Code` never splices the tree; a `$` splice of its tree in such a function is one error at the `$`, R-142,
