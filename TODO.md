@@ -161,6 +161,13 @@ operator whose declaration has a body, and for nothing the grammar already colou
 
 ## Next
 
+- The precedence table on the edit path, R-003, R-381: a file that adds, removes or changes an operator or a group
+  checks every body of the program again, since `body_check` folds its chains by the whole `precedence_table`. The
+  remedy is a query between the table and the body, as `expression_fold` stands between the table and a declaration's
+  written chains: it folds the chains of the declaration's core forms, and a body is checked again only where its own
+  fold changed. A test beside `an_operator_of_a_file_a_body_does_not_reach_executes_no_body_check` in
+  `tests/incremental.rs` adds a free operator with a group to a file no body reaches and expects no `body_check`. The
+  query must not expand a body twice, so the `check` and `expand` counts are measured with it.
 - The trap report, R-121, P1a: until it lands a trap ends the program by a signal, without `trap: <kind> at
   path:line:column` and without status 101, which is no end state, and `trap_without_report` stays. `wip/trap-report`
   holds it, whole but for one thing: each module names its trap sites by the addresses of their blocks, and LLVM inlines
