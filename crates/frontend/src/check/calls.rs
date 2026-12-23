@@ -15,15 +15,28 @@ pub(super) enum Callees {
 }
 
 impl BodyChecker<'_> {
+    /// A callee that names no function, a value: an error unless its type is a function's, whose call is P3's, R-263.
+    fn callee_value_check(&mut self, callee: NodeIndex) -> Callees {
+        let checked = self.expression_check(callee, None);
+        let found = self.type_of(checked);
+        if found.as_function(self.db).is_some() {
+            harness::not_supported("P3");
+        }
+        if !found.is_error() {
+            let message = format!("a value of type `{}` is no function", self.name(found));
+            self.error(Code::KindWrong, message, self.view.span(callee), "called here");
+        }
+        Callees::Silent
+    }
+
     /// The functions a callee names: `name` or `scope.name`.
     /// Only a function's name is called before P3, which brings function values, R-263.
     pub(super) fn callees_find(&mut self, callee: NodeIndex) -> Callees {
         let (found, name, span) = match self.view.kind(callee) {
             NodeKind::Identifier => {
                 let name = self.view.token_text(callee);
-                if let Some(local) = self.local_find(name) {
-                    let is_function = self.body.locals[local as usize].local_type.as_function(self.db).is_some();
-                    harness::not_supported(if is_function { "P3" } else { "P1a" });
+                if self.local_find(name).is_some() {
+                    return self.callee_value_check(callee);
                 }
                 (name_find(self.db, self.scope, name), name, self.view.token_span(callee))
             }
@@ -35,7 +48,16 @@ impl BodyChecker<'_> {
                     None => harness::not_supported("P5"),
                 }
             }
-            _ => harness::not_supported("P3"),
+            NodeKind::Paren => match self.view.slot(callee, 0) {
+                Some(inner) => return self.callees_find(inner),
+                None => return Callees::Silent,
+            },
+            _ if self.is_literal(callee) => {
+                let span = self.view.span(callee);
+                self.error(Code::KindWrong, "a literal is no function".to_owned(), span, "called here");
+                return Callees::Silent;
+            }
+            _ => return self.callee_value_check(callee),
         };
         match found {
             Found::Declarations(named) => {
@@ -220,6 +242,9 @@ impl BodyChecker<'_> {
     pub(super) fn callee_span(&self, callee: NodeIndex) -> Span {
         match self.view.kind(callee) {
             NodeKind::Member => self.member_name(callee).1,
+            NodeKind::Paren => {
+                self.view.slot(callee, 0).map_or(self.view.span(callee), |inner| self.callee_span(inner))
+            }
             _ => self.view.token_span(callee),
         }
     }

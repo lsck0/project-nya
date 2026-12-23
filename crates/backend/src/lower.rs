@@ -92,7 +92,9 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
     let symbol = table.add(SymbolKind::Function, input.symbol.as_bytes());
     let _span = harness::probe!("lower", u64::from(symbol.0));
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter)).collect();
-    let mut builder = FunctionBuilder::new(symbol, &parameters, ir_type(input.result));
+    // A parameter without bytes is no parameter of the lowered function, as its argument is none of the call.
+    let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
+    let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result));
     for layout in &input.aggregates {
         let parts: Vec<(u64, Type)> =
             input.aggregate_parts(layout).iter().map(|&(offset, part)| (offset, ir_type(part))).collect();
@@ -106,9 +108,11 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
         places: vec![None; input.body.places.len()],
         exits: vec![None; input.body.targets.len()],
     };
-    for index in 0..input.parameters.len() as u32 {
-        let value = lowerer.builder.parameter(index);
-        lowerer.local_define(index, value);
+    let mut position = 0;
+    for (local, parameter) in parameters.iter().enumerate() {
+        let value = if parameter.is_void() { Value::NONE } else { lowerer.builder.parameter(position) };
+        position += u32::from(!parameter.is_void());
+        lowerer.local_define(local as u32, value);
     }
     lowerer.body();
     harness::log!(Level::Debug, "lower.function", text = &input.symbol);

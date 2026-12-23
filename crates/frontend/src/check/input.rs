@@ -64,7 +64,7 @@ pub enum Conversion {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FunctionInput {
     pub symbol: String,
-    /// The shapes of the parameters, the first locals.
+    /// The shapes of the parameters, the first locals; one without bytes is `Void` or `Never` and passes nothing.
     pub parameters: Vec<Shape>,
     pub result: Shape,
     pub body: Arc<CheckedBody>,
@@ -149,9 +149,6 @@ pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Opti
         });
     }
     let parameters: Vec<Shape> = function.parameters.iter().map(|&parameter| shapes.shape(parameter)).collect();
-    if shapes.sized && parameters.iter().any(|parameter| matches!(parameter, Shape::Void | Shape::Never)) {
-        harness::not_supported("P1a");
-    }
     let result = shapes.shape(function.result);
     let conversions = body.types.iter().zip(&body.converted).map(|(&from, &to)| shapes.conversion(from, to)).collect();
     let expressions = body.types.iter().map(|&written| shapes.shape(written)).collect();

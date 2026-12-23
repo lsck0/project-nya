@@ -111,3 +111,41 @@ fn a_type_of_a_body_is_a_type_of_its_functions() {
                   const g := fn(pair: Pair) {};\n";
     assert_eq!(checked(source), [("N0020".to_owned(), 12), ("N0008".to_owned(), 16)]);
 }
+
+#[test]
+fn a_body_ending_in_a_value_is_one_error_at_it() {
+    for (result, value) in [(" -> u8", "2"), (" -> u8", "value"), (" -> u8", "f(value)"), ("", "f(value)")] {
+        let source =
+            format!("scope main;\n\nconst f := fn(value: u8){result} {{\n    let one := value;\n    {value}\n}};\n");
+        assert_eq!(checked(&source), [("N0035".to_owned(), 5)], "R-050: `{value}`");
+    }
+}
+
+#[test]
+fn only_a_function_is_called() {
+    let cases = [
+        ("value(1)", "a parameter"),
+        ("(value)(1)", "a parameter in parentheses"),
+        ("LIMIT(1)", "a constant"),
+        ("Pair(1)", "a type"),
+        ("5(1)", "a literal"),
+        ("id(value)(1)", "a call's result"),
+    ];
+    for (call, what) in cases {
+        let source = format!(
+            "scope main;\n\nconst LIMIT: u8 = 1;\n\nconst Pair := struct {{ left: u8; }};\n\n\
+             const id := fn(value: u8) -> u8 {{\n    return value;\n}};\n\n\
+             const f := fn(value: u8, pair: Pair) {{\n    {call};\n}};\n"
+        );
+        assert_eq!(checked(&source), [("N0017".to_owned(), 12)], "{what} is no function");
+    }
+    let named = "scope main;\n\nconst f := fn(value: u8) -> u8 {\n    return (f)(value);\n};\n";
+    assert_eq!(checked(named), [], "a function's name in parentheses is called");
+}
+
+#[test]
+fn a_c_import_of_128_bits_waits_for_the_c_abi() {
+    let source = b"scope main;\n\n@c_import const f: fn(value: u128) -> s32;\n";
+    let (code, errors) = check_error_text(&platform_with_std(Seed(0)), source);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P8\n"), "R-303 classifies it");
+}
