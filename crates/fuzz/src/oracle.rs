@@ -364,6 +364,11 @@ pub enum Associates {
 pub struct GroupGraph {
     pub associativities: Vec<Associates>,
     pub tighter: Vec<[usize; 2]>,
+    /// The groups whose entry lost, after an error of its own, a group it stands above, and one it stands below.
+    pub lost_below: Vec<usize>,
+    pub lost_above: Vec<usize>,
+    /// The groups between any two of which nothing is lost.
+    pub whole: Vec<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -428,6 +433,28 @@ impl GroupGraph {
         self.tighter.iter().any(|&[tighter, looser]| tighter == from && (looser == to || self.above(looser, to)))
     }
 
+    /// Whether a path would lead from `from` down to `to` were each lost group the right one.
+    fn may_be_above(&self, from: usize, to: usize) -> bool {
+        let mut seen = vec![from];
+        let mut position = 0;
+        while let Some(&group) = seen.get(position) {
+            if self.lost_below.contains(&group) {
+                return true;
+            }
+            let below = self.tighter.iter().filter(|edge| edge[0] == group).map(|edge| edge[1]);
+            for next in below.chain(self.lost_above.iter().copied()) {
+                if next == to {
+                    return true;
+                }
+                if !seen.contains(&next) {
+                    seen.push(next);
+                }
+            }
+            position += 1;
+        }
+        false
+    }
+
     fn takes(&self, left: OperatorGroup, right: OperatorGroup) -> Takes {
         use OperatorGroup::{Declared, Hidden, Undeclared, Ungrouped, Unread};
         match (left, right) {
@@ -444,6 +471,12 @@ impl GroupGraph {
             },
             (Declared(left), Declared(right)) if self.above(left, right) => Takes::Left,
             (Declared(left), Declared(right)) if self.above(right, left) => Takes::Right,
+            (Declared(left), Declared(right))
+                if !(self.whole.contains(&left) && self.whole.contains(&right))
+                    && (self.may_be_above(left, right) || self.may_be_above(right, left)) =>
+            {
+                Takes::Hidden
+            }
             _ => Takes::Unrelated,
         }
     }

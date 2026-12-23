@@ -131,6 +131,9 @@ pub struct FilePrecedence {
     broken: bool,
     /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
     partial: bool,
+    /// The import whose `precedence_groups` a literal calls that is not `std/meta`'s, by its index: where the program
+    /// does not hold it, it may be a misspelt one, and the file is partial.
+    literal_import: Option<u32>,
     /// The stated name of its scope.
     scope: TextRange,
     imports: Vec<ImportBinding>,
@@ -242,10 +245,6 @@ impl FilePrecedence {
         &self.text[range[0] as usize..range[1] as usize]
     }
 
-    fn import(&self, name: &str) -> Option<&ImportBinding> {
-        self.imports.iter().find(|import| self.text_of(import.name) == name)
-    }
-
     /// `.name` or `scope.name`; `None` for another shape.
     fn group_name(&mut self, view: &View<'_>, declaration: Declaration, node: NodeIndex) -> Option<GroupName> {
         let qualifier = match view.tree.kind(node) {
@@ -287,17 +286,35 @@ impl FilePrecedence {
         self.heads.push(head);
     }
 
-    /// The groups of a constant whose value is `meta.precedence_groups(.{ ... })`, `meta` binding `std/meta`.
-    fn groups_read(&mut self, view: &View<'_>, declaration: Declaration, node: NodeIndex, public: bool) {
+    /// The groups of a constant whose value is `meta.precedence_groups(.{ ... })`, `meta` binding `std/meta`. A name
+    /// the file does not declare, `declares`, has its own diagnostic and hides the groups, R-380.
+    fn groups_read(
+        &mut self,
+        view: &View<'_>,
+        declaration: Declaration,
+        node: NodeIndex,
+        public: bool,
+        declares: impl Fn(&str) -> bool,
+    ) {
         let tree = view.tree;
         let Some(call) = tree.slot(node, 2).filter(|&value| tree.kind(value) == NodeKind::Call) else { return };
-        let Some(callee) = tree.slot(call, 0).filter(|&callee| tree.kind(callee) == NodeKind::Member) else { return };
-        let from_meta = tree
-            .slot(callee, 0)
-            .filter(|&object| tree.kind(object) == NodeKind::Identifier)
-            .and_then(|object| self.import(view.first(object)))
-            .is_some_and(|import| self.text_of(import.path) == META_PATH);
-        if !from_meta || view.last(callee) != GROUPS_FUNCTION {
+        let Some(callee) = tree.slot(call, 0).filter(|&callee| view.last(callee) == GROUPS_FUNCTION) else { return };
+        let scope = match tree.kind(callee) {
+            NodeKind::Identifier => callee,
+            NodeKind::Member => match tree.slot(callee, 0) {
+                Some(object) if tree.kind(object) == NodeKind::Identifier => object,
+                _ => return,
+            },
+            _ => return,
+        };
+        let name = view.first(scope);
+        let import = self.imports.iter().position(|import| self.text_of(import.name) == name);
+        let Some(import) = import.filter(|_| scope != callee) else {
+            self.partial |= !declares(name);
+            return;
+        };
+        if self.text_of(self.imports[import].path) != META_PATH {
+            self.literal_import = Some(import as u32);
             return;
         }
         let arguments: Vec<NodeIndex> = tree.slot(call, 1).into_iter().flat_map(|list| tree.children(list)).collect();
@@ -393,12 +410,12 @@ pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecede
     if read.broken {
         return read;
     }
-    let copies = |kind: DeclarationKind, operators: bool| {
+    let copies = |kinds: &'static [DeclarationKind], operators: bool| {
         summary
             .entries
             .iter()
             .zip(&summary.declarations)
-            .filter(move |(entry, _)| entry.kind == kind && (entry.name[0] == entry.name[1]) == operators)
+            .filter(move |(entry, _)| kinds.contains(&entry.kind) && (entry.name[0] == entry.name[1]) == operators)
             .filter_map(move |(entry, &declaration)| {
                 let syntax = queries::signature_syntax(db, declaration)?;
                 let root = SyntaxTree::ROOT;
@@ -409,7 +426,7 @@ pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecede
                 Some((entry, declaration, syntax, node))
             })
     };
-    for (entry, _, syntax, node) in copies(DeclarationKind::Import, false) {
+    for (entry, _, syntax, node) in copies(&[DeclarationKind::Import], false) {
         let view = View::new(&syntax);
         let path = view.tree.slot(node, 2).and_then(|import| view.tree.slot(import, 0));
         let path = path.map_or("", |path| view.first(path).trim_matches('"'));
@@ -417,10 +434,12 @@ pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecede
         let path = text_push(&mut read.text, path);
         read.imports.push(ImportBinding { name, path });
     }
-    for (entry, declaration, syntax, node) in copies(DeclarationKind::Constant, false) {
-        read.groups_read(&View::new(&syntax), declaration, node, entry.public);
+    for (entry, declaration, syntax, node) in copies(&[DeclarationKind::Constant], false) {
+        let declares = |name: &str| summary.entries.iter().any(|entry| summary.text_of(entry.name) == name);
+        read.groups_read(&View::new(&syntax), declaration, node, entry.public, declares);
     }
-    for (_, declaration, syntax, node) in copies(DeclarationKind::Function, true) {
+    // An operator's name and mark say how it folds; whether its value is a function, `(_ <+> _) := join`, is typed.
+    for (_, declaration, syntax, node) in copies(&[DeclarationKind::Function, DeclarationKind::Constant], true) {
         read.head_read(&View::new(&syntax), declaration, node);
     }
     read
@@ -664,6 +683,23 @@ fn symbol_slot(key: u64, count: usize) -> usize {
     ((u128::from(key.wrapping_mul(SYMBOL_HASH_FACTOR)) * count as u128) >> 64) as usize
 }
 
+/// Whether an entry lost a group it stands above, in `higher_than`, or one it stands below: a group no path joins to
+/// another may then be joined by it, R-380.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Missing {
+    below: bool,
+    above: bool,
+}
+const _: () = assert!(size_of::<Missing>() == 2);
+
+impl Missing {
+    const BOTH: Self = Self { below: true, above: true };
+
+    fn any(self) -> bool {
+        self.below || self.above
+    }
+}
+
 /// Joins the files' groups and heads into the table.
 struct TableBuilder<'files> {
     files: &'files [Arc<FilePrecedence>],
@@ -675,9 +711,10 @@ struct TableBuilder<'files> {
     by_name: BTreeMap<(usize, &'files str), usize>,
     /// Each group's file and entry.
     entries: Vec<(usize, GroupEntry)>,
-    /// Per group, whether a relation of its own, or of a group it is placed by, is missing after a diagnostic: no path
-    /// between it and another then says nothing, R-380.
-    uncertain: Vec<bool>,
+    /// Per file, whether groups it may declare are missing after a diagnostic.
+    partial: Vec<bool>,
+    /// Per group, what its entry left unsaid after a diagnostic.
+    missing: Vec<Missing>,
     table: PrecedenceTable,
 }
 
@@ -699,7 +736,7 @@ impl<'files> TableBuilder<'files> {
             if let Some(&group) = own.or_else(prelude) {
                 return Some(group);
             }
-            if read.partial || self.has_prelude && (files[0].broken || files[0].partial) {
+            if self.partial[file] || self.has_prelude && (files[0].broken || self.partial[0]) {
                 return None;
             }
             format!("no precedence group is named `{written}` here or in `std/core`")
@@ -709,7 +746,7 @@ impl<'files> TableBuilder<'files> {
                 Some(import) => {
                     let target = self.imported[file][import].filter(|&target| !files[target].broken)?;
                     match self.by_name.get(&(target, written)) {
-                        None if files[target].partial => return None,
+                        None if self.partial[target] => return None,
                         Some(&group) if self.entries[group].1.public => return Some(group),
                         Some(_) => format!("the literal declaring `{qualifier}.{written}` is not `pub`"),
                         None => format!("`{qualifier}` declares no precedence group `{written}`"),
@@ -729,14 +766,16 @@ impl<'files> TableBuilder<'files> {
                 let name = read.text_of(entry.name);
                 if let Some(&first) = self.by_name.get(&(file, name)) {
                     let other = self.entries[first].1.place;
-                    self.uncertain[first] = true;
+                    self.missing[first] = Missing::BOTH;
                     let message = format!("this scope declares the precedence group `{name}` twice");
                     self.problem(entry.place, "declared again", message, Some(other));
                     continue;
                 }
                 self.by_name.insert((file, name), self.entries.len());
                 self.entries.push((file, *entry));
-                self.uncertain.push(entry.unread);
+                // Beside a nameless entry each group of the literal may be one it was placed by.
+                let unsaid = entry.unread || self.partial[file];
+                self.missing.push(Missing { below: unsaid, above: unsaid });
                 let name = text_push(&mut self.table.text, name);
                 self.table.groups.push(Group { name, scope });
             }
@@ -759,7 +798,8 @@ impl<'files> TableBuilder<'files> {
                     continue;
                 };
                 let Some(target) = self.resolve(file, relation.target) else {
-                    self.uncertain[own] = true;
+                    let missing = &mut self.missing[own];
+                    *(if relation.higher { &mut missing.below } else { &mut missing.above }) = true;
                     continue;
                 };
                 let edge = Edge { file, own, target, higher: relation.higher };
@@ -768,7 +808,7 @@ impl<'files> TableBuilder<'files> {
                     let message =
                         format!("the precedence group `{name}` closes a cycle: it would bind tighter than itself");
                     self.problem(entry.place, "closes the cycle", message, Some(relation.target.place));
-                    self.uncertain[own] = true;
+                    self.missing[own] = Missing::BOTH;
                     refused = Some(own);
                     continue;
                 }
@@ -776,14 +816,10 @@ impl<'files> TableBuilder<'files> {
                 edges.push(edge);
             }
         }
-        self.imported_pairs_check(&tighter, &edges);
-        loop {
-            let placed = edges.iter().filter(|edge| self.uncertain[edge.target] && !self.uncertain[edge.own]);
-            let placed: Vec<usize> = placed.map(|edge| edge.own).collect();
-            if placed.is_empty() {
-                break;
-            }
-            placed.into_iter().for_each(|own| self.uncertain[own] = true);
+        // Where a relation is missing, so may be a path that joined two groups.
+        let missing = self.missing.iter().any(|missing| missing.any()) || self.partial.contains(&true);
+        if !missing && !self.table.incomplete {
+            self.imported_pairs_check(&tighter, &edges);
         }
         self.orders_fill(&tighter);
     }
@@ -791,7 +827,7 @@ impl<'files> TableBuilder<'files> {
     /// A library's group may stand between two imported ones and never relate two that no path joined, R-269. Whether
     /// that is an error or a relation of the declaring file alone is a question in `TODO.md`, and libraries' groups
     /// are P2's, so such a group ends the run there. Only the groups a file's own relations name can be the two it
-    /// relates: a path it opens enters and leaves its relations at them.
+    /// relates: a path it opens enters and leaves its groups at them.
     fn imported_pairs_check(&self, tighter: &Reach, edges: &[Edge]) {
         for file in usize::from(self.has_prelude)..self.files.len() {
             let own = edges.iter().filter(|edge| edge.file == file);
@@ -799,21 +835,67 @@ impl<'files> TableBuilder<'files> {
                 own.map(|edge| edge.target).filter(|&target| self.entries[target].0 != file).collect();
             named.sort_unstable();
             named.dedup();
-            let pairs = || named.iter().flat_map(|&from| named.iter().map(move |&to| [from, to]));
-            if !pairs().any(|[from, to]| tighter.has(from, to)) {
-                continue;
-            }
-            let mut without = Reach::new(self.entries.len());
-            for [from, to] in edges.iter().filter(|edge| edge.file != file).map(Edge::ends) {
-                without.add(from, to);
-            }
-            if pairs().any(|[from, to]| tighter.has(from, to) && !without.has(from, to)) {
-                harness::not_supported("P2");
+            for &from in &named {
+                let mut below = named.iter().filter(|&&to| tighter.has(from, to)).peekable();
+                if below.peek().is_some() {
+                    let joined = self.below_unbridged(edges, from);
+                    if below.any(|&to| !joined[to]) {
+                        harness::not_supported("P2");
+                    }
+                }
             }
         }
     }
 
+    /// Per group, whether a path leads down to it from `from` that no file bridges: one that nowhere both enters and
+    /// leaves a file's groups by that file's own relations. An import cycle lets an imported group place itself on the
+    /// importing file's, and what lies beyond is then its own placement.
+    fn below_unbridged(&self, edges: &[Edge], from: usize) -> Vec<bool> {
+        // Each group twice: reached otherwise, and in its file's groups by a relation of that file.
+        let mut reached = vec![[false; 2]; self.entries.len()];
+        reached[from][0] = true;
+        let mut open = vec![(from, false)];
+        while let Some((group, entered)) = open.pop() {
+            for edge in edges {
+                let [above, to] = edge.ends();
+                let inside = self.entries[group].0 == self.entries[to].0;
+                if above != group || !inside && entered && edge.file == self.entries[group].0 {
+                    continue;
+                }
+                let entered = if inside { entered } else { edge.file == self.entries[to].0 };
+                if !std::mem::replace(&mut reached[to][usize::from(entered)], true) {
+                    open.push((to, entered));
+                }
+            }
+        }
+        reached.into_iter().map(|[otherwise, entered]| otherwise || entered).collect()
+    }
+
+    /// The closure with every relation an entry may have lost: a missing group is any group.
+    fn possible(&self, tighter: &Reach) -> Reach {
+        let mut possible = tighter.clone();
+        for (own, missing) in self.missing.iter().enumerate() {
+            for other in 0..self.entries.len() {
+                if missing.below {
+                    possible.add(own, other);
+                }
+                if missing.above {
+                    possible.add(other, own);
+                }
+            }
+        }
+        possible
+    }
+
     fn orders_fill(&mut self, tighter: &Reach) {
+        let possible = self.possible(tighter);
+        // Two of the prelude's groups only the prelude relates: a group of another file never may.
+        let prelude = |group: usize| self.has_prelude && self.entries[group].0 == 0;
+        let prelude_whole = !self.missing.iter().enumerate().any(|(group, missing)| prelude(group) && missing.any());
+        let may_join = |left: usize, right: usize| {
+            (possible.has(left, right) || possible.has(right, left))
+                && !(prelude_whole && prelude(left) && prelude(right))
+        };
         let width = self.entries.len() + GroupId::DECLARED_START;
         let order = |left: GroupId, right: GroupId| match (left.index(), right.index()) {
             _ if [left, right].iter().any(|group| [GroupId::UNKNOWN, GroupId::UNDECLARED].contains(group)) => {
@@ -827,7 +909,7 @@ impl<'files> TableBuilder<'files> {
             },
             (Some(left), Some(right)) if tighter.has(left, right) => Order::Tighter,
             (Some(left), Some(right)) if tighter.has(right, left) => Order::Looser,
-            (Some(left), Some(right)) if self.uncertain[left] || self.uncertain[right] => Order::Unknown,
+            (Some(left), Some(right)) if may_join(left, right) => Order::Unknown,
             (Some(_), Some(_)) => Order::Unrelated,
             // Two unary operators around an operand: the postfix binds first.
             _ if left == right => {
@@ -847,8 +929,9 @@ impl<'files> TableBuilder<'files> {
     }
 
     /// One group per symbol, whatever its fixity, R-269: the first a declaration names, a declaration naming another an
-    /// error. A prefix or a postfix may join none; an infix symbol none of whose declarations names one is an error at
-    /// the first, unless a failed file may hold the one that does.
+    /// error, and so is one naming any for a prefix or a postfix the prelude leaves without. Another may join none; an
+    /// infix symbol none of whose declarations names one is an error at the first, unless a failed file may hold the one
+    /// that does.
     fn symbols_join(&mut self) {
         let files = self.files;
         let mut named: BTreeMap<&str, (Place, GroupId)> = BTreeMap::new();
@@ -858,6 +941,15 @@ impl<'files> TableBuilder<'files> {
             let unmarked = (self.has_prelude && file == 0).then_some(GroupId::TIGHTEST);
             for head in &read.heads {
                 let symbol = read.text_of(head.symbol);
+                if let HeadGroup::Named(name) = head.group
+                    && file > 0
+                    && let Some(&(first, Some(GroupId::TIGHTEST))) = symbols.get(&(head.fixity as u32, symbol))
+                {
+                    let message =
+                        format!("`{symbol}` joins no precedence group in `std/core`, so none may join it here");
+                    self.problem(name.place, "a group for it", message, Some(first.place));
+                    continue;
+                }
                 let group = match head.group {
                     HeadGroup::Unmarked => unmarked.filter(|_| head.fixity != Fixity::Infix),
                     HeadGroup::Malformed => Some(GroupId::UNKNOWN),
@@ -937,12 +1029,17 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
         .iter()
         .map(|read| read.imports.iter().map(|import| import_find(read.text_of(import.path))).collect())
         .collect();
+    let partial = files.iter().zip(&imported).map(|(read, imported)| {
+        read.partial || read.literal_import.is_some_and(|import| imported[import as usize].is_none())
+    });
+    let partial = partial.collect();
     let mut builder = TableBuilder {
         files: &files,
         has_prelude: prelude.is_some(),
         by_name: BTreeMap::new(),
         entries: Vec::new(),
-        uncertain: Vec::new(),
+        partial,
+        missing: Vec::new(),
         table: PrecedenceTable {
             incomplete: files.iter().any(|read| read.broken) || imported.iter().flatten().any(Option::is_none),
             problems: files.iter().flat_map(|read| read.problems.iter().cloned()).collect(),
@@ -1431,8 +1528,19 @@ impl Folder<'_> {
         Diagnostic::error(Code::ChainInvalid, message).with_primary(self.operator_span(operator), "a second operator")
     }
 
+    /// Whether the chain is a whole statement, between the end of another or a block's `{` and its own `;`.
+    fn is_statement(&self, items: &[Item]) -> bool {
+        let (tree, tokens) = (self.view.tree, &self.view.tree.tokens);
+        let significant = |token: &TokenIndex| !tokens.kind(*token).is_trivia();
+        let [first, last] = [items[0].node, items[items.len() - 1].node];
+        let before = (0..tree.main_token(first).0).rev().map(TokenIndex).find(significant);
+        let after = (tree.last_token(last).0 + 1..tokens.count()).map(TokenIndex).find(significant);
+        before.is_some_and(|token| matches!(self.view.token(token), ";" | "{" | "}"))
+            && after.is_some_and(|token| self.view.token(token) == ";")
+    }
+
     /// An infix run no scope declares, R-257. One written unspaced that is an infix and a prefix, `x=-1`, gets the
-    /// spaces that make it both, a certain edit when the chain then folds.
+    /// spaces that make it both, a certain edit when nothing else is as likely meant and the chain then folds.
     fn error_undeclared(&mut self, items: &[Item], position: usize) -> Diagnostic {
         let operator = items[position].node;
         let symbol = self.view.first(operator);
@@ -1454,7 +1562,13 @@ impl Folder<'_> {
             Item { node: operator, group: group(prefix, Fixity::Prefix), fixity: Fixity::Prefix },
         ];
         let spaced = items[..position].iter().copied().chain(parts).chain(items[position + 1..].iter().copied());
-        let applicability = if self.folds(spaced) { Applicability::Certain } else { Applicability::Suggested };
+        // `a&&b` and `a**b` are rather another language's operators, and an assignment stands in a statement alone.
+        let meant = match ASSIGNMENTS.contains(&infix) {
+            true => self.is_statement(items),
+            false => !matches!(prefix, "&" | "*"),
+        };
+        let certain = meant && self.folds(spaced);
+        let applicability = if certain { Applicability::Certain } else { Applicability::Suggested };
         diagnostic
             .with_help(format!("a run of symbols is one operator; `{infix}` and a prefix `{prefix}` take a space"))
             .with_edit(applicability, span, format!(" {infix} {prefix}"))
@@ -1626,7 +1740,7 @@ mod tests {
             ("a == not b < c and d", Code::ParenthesesNeeded, "not", "a == (not b < c) and d"),
             ("x * ..n", Code::ParenthesesNeeded, "..", "x * (..n)"),
             ("n.. * x", Code::ParenthesesNeeded, "..", "(n..) * x"),
-            ("x=-1", Code::OperatorUnknown, "=-", "x = -1"),
+            ("x==-1", Code::OperatorUnknown, "==-", "x == -1"),
         ] {
             let source = function(chain);
             let database = program(&core, &[(MAIN, &source)]);
@@ -1814,10 +1928,19 @@ mod tests {
             ("-n.. * x", false),
             ("n.. * x < y < z", false),
             ("a & m == 0", false),
-            ("x=-1", true),
-            ("x=-1 < 2 < 3", false),
+            ("a==-1", true),
+            ("a==-1 == b", false),
+            ("a&&b", false),
+            ("a**b", false),
+            ("x=-1", false),
+            ("x=-1;", true),
+            ("x=&y;", true),
+            ("x=-1 < 2 < 3;", false),
         ] {
-            let source = function(chain);
+            let source = match chain.ends_with(';') {
+                true => format!("scope main;\n\nconst value := fn() {{\n    {chain}\n}};\n"),
+                false => function(chain),
+            };
             let found = problems(&program(&core, &[(MAIN, &source)]), MAIN);
             assert_eq!(found.len(), 1, "`{chain}`: {found:?}");
             let every = found[0].edits.iter().all(|edit| edit.applicability == Applicability::Certain);
@@ -1827,6 +1950,92 @@ mod tests {
                 assert_eq!(problems(&program(&core, &[(MAIN, &repaired)]), MAIN), [], "`{repaired}` folds");
             }
         }
+    }
+
+    #[test]
+    fn a_mark_leaves_a_symbol_the_prelude_declares_without_a_group() {
+        let library = "scope ops;\n\n@precedence(.add) pub const Vector.(- _) := fn(value: Vector) -> Vector { \
+                       return value; };\n";
+        let database = program(&core(), &[(MAIN, &function("-a * b")), ("/project/ops.nl", library)]);
+        let found = problems(&database, "/project/ops.nl");
+        assert_eq!(found.iter().map(|found| found.code).collect::<Vec<_>>(), [Code::PrecedenceInvalid], "{found:?}");
+        let start = found[0].primary().expect("a primary label").span.start as usize;
+        assert!(library[start..].starts_with(".add"), "at the mark: {found:?}");
+        assert_eq!(problems(&database, MAIN), []);
+        assert_eq!(tree(&database, "value").as_deref(), Some("((-a) * b)"));
+    }
+
+    #[test]
+    fn a_failed_meta_import_hides_the_groups_of_its_file() {
+        let library = grouped(".merge = .{ higher_than = .{ .add } }", &format!("@precedence(.merge) {INFIX}"))
+            .replace("scope main", "scope ops")
+            .replace("const GROUPS", "pub const GROUPS");
+        let main = "const ops := scope \"ops\";\n@precedence(ops.merge) const (_ <-> _) := fn(left: u32, right: u32) \
+                    -> u32 { return left; };\nconst value := fn() {\n    let value := a <+> b <-> c + d;\n};\n";
+        let source = grouped(".own = .{ higher_than = .{ ops.merge } }", main);
+        for (from, to) in
+            [("\"std/meta\"", "\"std/metta\""), ("const meta :=", "const mata :="), ("meta.precedence", "precedence")]
+        {
+            let library = library.replace(from, to);
+            let database = program(&core(), &[(MAIN, &source), ("/project/ops.nl", &library)]);
+            assert_eq!(problems(&database, "/project/ops.nl"), [], "the failed name is the one error, `{to}`");
+            assert_eq!(problems(&database, MAIN), [], "`{to}`");
+            assert_eq!(tree(&database, "value"), None);
+        }
+        // A declared name is no failed one: what the literal seems to declare is missing aloud.
+        let library = library.replace("const meta :=", "const meta := 1;\nconst mata :=");
+        let found = problems(&program(&core(), &[(MAIN, &source), ("/project/ops.nl", &library)]), "/project/ops.nl");
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    #[test]
+    fn an_import_cycle_places_groups_on_each_others() {
+        let library = grouped(".x = .{ higher_than = .{ main.g } }", "const main := scope \"main\";\n")
+            .replace("scope main;", "scope ops;")
+            .replace("const GROUPS", "pub const GROUPS");
+        let entries = ".g = .{ higher_than = .{ .add } }, .k = .{ higher_than = .{ ops.x } }";
+        let rest = format!(
+            "const ops := scope \"ops\";\n@precedence(.k) {INFIX}const value := fn() {{\n    let value := a + b <+> c;\n\
+             }};\n"
+        );
+        let source = grouped(entries, &rest).replace("const GROUPS", "pub const GROUPS");
+        let database = program(&core(), &[(MAIN, &source), ("/project/ops.nl", &library)]);
+        assert_eq!(problems(&database, MAIN), []);
+        assert_eq!(tree(&database, "value").as_deref(), Some("(a + (b <+> c))"));
+    }
+
+    #[test]
+    fn a_misspelt_relation_hides_the_pairs_it_may_join() {
+        let rest = |chain: &str| {
+            let second = INFIX.replace("<+>", "<->");
+            format!(
+                "@precedence(.w) {INFIX}@precedence(.z) {second}const value := fn() {{\n    let value := {chain};\n}};\n"
+            )
+        };
+        for (relations, chain, errors) in [
+            ("higher_than = .{ .z }, lower_than = .{ .ww }", "a <+> b <-> c", 1),
+            ("lower_than = .{ .w }, higher_than = .{ .zz }", "a <+> b <-> c", 1),
+            ("lower_than = .{ .z }, higher_than = .{ .ww }", "a <+> b <-> c", 1),
+            ("higher_than = .{ .z }, lower_than = .{ .w } }, nameless = .{", "a <+> b <-> c", 1),
+            // Nothing the missing relation adds is above `.z` and `.w` both, nor joins two of the prelude's.
+            ("lower_than = .{ .ww }", "a <+> b <-> c", 2),
+            ("higher_than = .{ .z }, lower_than = .{ .ww }", "a & b == c", 2),
+        ] {
+            let entries = format!(".z = .{{}}, .w = .{{}}, .mid = .{{ {relations} }}");
+            let found = problems(&program(&core(), &[(MAIN, &grouped(&entries, &rest(chain)))]), MAIN);
+            assert_eq!(found.len(), errors, "`{relations}`, `{chain}`: {found:?}");
+        }
+    }
+
+    #[test]
+    fn an_operator_bound_to_a_named_function_joins_its_group() {
+        let rest = "const join := fn(left: u32, right: u32) -> u32 { return left; };\n@precedence(.add) \
+                    const (_ <+> _) := join;\nconst value := fn() {\n    let value := a <+> b * c;\n};\n";
+        let database = program(&core(), &[(MAIN, &format!("scope main;\n\n{rest}"))]);
+        assert_eq!(problems(&database, MAIN), []);
+        assert_eq!(tree(&database, "value").as_deref(), Some("(a <+> (b * c))"));
+        let unmarked = "scope main;\n\nconst (_ <+> _) := join;\n";
+        assert_eq!(problems(&program(&core(), &[(MAIN, unmarked)]), MAIN).len(), 1, "an infix joins a group");
     }
 
     #[test]

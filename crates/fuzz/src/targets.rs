@@ -569,7 +569,7 @@ const FOLD_UNREAD_INFIX: &str = "<?>";
 /// An infix symbol whose one declaration names no group.
 const FOLD_UNMARKED_INFIX: &str = "<~>";
 
-/// The files of a `fold` case, each seeing the groups of those before it.
+/// The files of a `fold` case, each seeing the groups of those before it, and `ops.nl` those of `main.nl` in a cycle.
 const FOLD_FILES: u64 = 3;
 const FOLD_CORE: usize = 0;
 const FOLD_LIBRARY: usize = 1;
@@ -596,30 +596,85 @@ struct FoldProgram {
     import_missing: bool,
     /// The file whose literal has an entry that is none, and one whose value is none.
     literal_bad: Option<usize>,
+    /// The file whose import of `std/meta` is misspelt, so that all its groups are hidden.
+    meta_missing: Option<usize>,
+    /// `ops.nl` imports `main.nl` too.
+    cycle: bool,
+    /// The file that gives the prelude's ungrouped prefix a group.
+    ungrouped_marked: Option<usize>,
     /// `main.nl` declares the first group's infix once more, without a mark.
     overload_unmarked: bool,
 }
 
 impl FoldProgram {
-    /// The graph's relations between two groups declared in files before `file`, or in it too where `within`.
-    fn known(&self, graph: &GroupGraph, file: usize, within: bool) -> GroupGraph {
-        let level = |&[from, to]: &[usize; 2]| self.owners[from].max(self.owners[to]);
-        let tighter = graph.tighter.iter().copied().filter(|edge| level(edge) < file + usize::from(within)).collect();
-        GroupGraph { associativities: graph.associativities.clone(), tighter }
+    /// The group whose entry states a relation: of two files' the later one's, in a cycle and between two groups of
+    /// one file the first where it is odd, so both fields are read and an imported group places itself.
+    fn stater(&self, [from, to]: [usize; 2]) -> usize {
+        let [first, second] = [self.owners[from], self.owners[to]];
+        let either = first == second || self.cycle && first.min(second) != FOLD_CORE;
+        if if either { from % 2 == 1 } else { first > second } { from } else { to }
     }
 
-    /// Whether a file's groups relate two it imports that no path joins, which R-269 refuses.
-    fn bridges(&self, graph: &GroupGraph) -> bool {
-        [FOLD_LIBRARY, FOLD_MAIN].iter().any(|&file| {
-            let (before, after) = (self.known(graph, file, false), self.known(graph, file, true));
-            let imported = || (0..self.owners.len()).filter(|&group| self.owners[group] < file);
-            imported().any(|from| imported().any(|to| after.above(from, to) && !before.above(from, to)))
+    /// Whether a path leads from `from` down to `to` that nowhere enters and leaves one file's groups by relations of
+    /// that file, `entered` when it came to `from` by one.
+    fn joins(&self, graph: &GroupGraph, from: usize, to: usize, entered: bool) -> bool {
+        graph.tighter.iter().filter(|edge| edge[0] == from).any(|&edge| {
+            let next = edge[1];
+            let [file, file_next] = [from, next].map(|group| self.owners[group]);
+            let stated = self.owners[self.stater(edge)];
+            if file == file_next {
+                return next == to || self.joins(graph, next, to, entered);
+            }
+            !(entered && stated == file) && (next == to || self.joins(graph, next, to, stated == file_next))
         })
+    }
+
+    /// Whether a file's groups relate two it imports that nothing else joins, which R-269 refuses.
+    fn bridges(&self, graph: &GroupGraph) -> bool {
+        let count = self.owners.len();
+        (0..count).any(|from| (0..count).any(|to| graph.above(from, to) && !self.joins(graph, from, to, false)))
+    }
+
+    fn incomplete(&self) -> bool {
+        self.import_missing || self.meta_missing.is_some()
+    }
+
+    /// What the program says of a group's operators.
+    fn declared(&self, group: usize) -> OperatorGroup {
+        if self.meta_missing == Some(self.owners[group]) {
+            OperatorGroup::Hidden
+        } else {
+            OperatorGroup::Declared(group)
+        }
+    }
+
+    /// The graph without the relations of hidden groups, and what the other groups' entries lost with them.
+    fn visible(&self, graph: &GroupGraph) -> GroupGraph {
+        let hidden = |group: usize| self.declared(group) == OperatorGroup::Hidden;
+        let mut visible = graph.clone();
+        visible.tighter.retain(|&[from, to]| !hidden(from) && !hidden(to));
+        for &[from, to] in graph.tighter.iter().filter(|&&edge| !hidden(self.stater(edge))) {
+            if hidden(to) {
+                visible.lost_below.push(from);
+            }
+            if hidden(from) {
+                visible.lost_above.push(to);
+            }
+        }
+        if self.literal_bad.is_some() {
+            // A nameless entry and one that did not read may join any two.
+            visible.lost_below = (0..self.owners.len()).collect();
+        }
+        if self.literal_bad != Some(FOLD_CORE) {
+            visible.whole = (0..self.owners.len()).filter(|&group| self.owners[group] == FOLD_CORE).collect();
+        }
+        visible
     }
 
     /// The group as `file` names it, `None` for one of a later file.
     fn name(&self, group: usize, file: usize) -> Option<String> {
         match self.owners[group] {
+            FOLD_MAIN if file == FOLD_LIBRARY && self.cycle => Some(format!("main.g{group}")),
             owner if owner > file => None,
             FOLD_LIBRARY if file == FOLD_MAIN => Some(format!("ops.g{group}")),
             _ => Some(format!(".g{group}")),
@@ -636,15 +691,26 @@ fn fold_graph(choices: &mut Choices<'_>) -> (GroupGraph, FoldProgram) {
     let pairs = (0..count).flat_map(|from| (from + 1..count).map(move |to| [from, to]));
     let relations: Vec<[usize; 2]> = pairs.filter(|_| choices.below(2) == 0).collect();
     let owners: Vec<usize> = (0..count).map(|_| choices.below(FOLD_FILES)).collect();
-    let program = FoldProgram {
+    let mut program = FoldProgram {
         heads: owners.iter().map(|&owner| if choices.below(2) == 0 { owner } else { FOLD_MAIN }).collect(),
         owners,
         not_group: choices.below(count as u64),
         import_missing: choices.below(4) == 1,
         literal_bad: (choices.below(4) == 1).then(|| choices.below(FOLD_FILES)),
         overload_unmarked: choices.below(2) == 1,
+        meta_missing: (choices.below(8) == 1).then(|| choices.below(FOLD_FILES)),
+        cycle: choices.below(2) == 1,
+        ungrouped_marked: (choices.below(8) == 1).then(|| FOLD_LIBRARY + choices.below(2)),
     };
-    let mut graph = GroupGraph { associativities, tighter: Vec::new() };
+    // A file whose literal is not read has no bad entry in it.
+    program.literal_bad = program.literal_bad.filter(|&file| program.meta_missing != Some(file));
+    let mut graph = GroupGraph {
+        associativities,
+        tighter: Vec::new(),
+        lost_below: Vec::new(),
+        lost_above: Vec::new(),
+        whole: Vec::new(),
+    };
     for relation in relations {
         graph.tighter.push(relation);
         if program.bridges(&graph) {
@@ -656,9 +722,9 @@ fn fold_graph(choices: &mut Choices<'_>) -> (GroupGraph, FoldProgram) {
 
 /// A chain over the graph's operators and its text, each token at its start.
 fn fold_chain(choices: &mut Choices<'_>, program: &FoldProgram) -> (Vec<ChainToken>, String) {
-    use OperatorGroup::{Declared, Hidden, Undeclared, Ungrouped, Unread};
+    use OperatorGroup::{Hidden, Undeclared, Ungrouped, Unread};
     let groups = program.owners.len() as u64;
-    let missing = |otherwise: OperatorGroup| if program.import_missing { Hidden } else { otherwise };
+    let missing = |otherwise: OperatorGroup| if program.incomplete() { Hidden } else { otherwise };
     let mut tokens: Vec<ChainToken> = Vec::new();
     let mut text = String::new();
     let operands = 2 + choices.below(FOLD_OPERANDS_MAX - 1);
@@ -673,13 +739,13 @@ fn fold_chain(choices: &mut Choices<'_>, program: &FoldProgram) -> (Vec<ChainTok
             }
         };
         if choices.below(8) == 1 && !run_before {
-            push("not", ChainRole::Prefix, Declared(program.not_group));
+            push("not", ChainRole::Prefix, program.declared(program.not_group));
         }
         match choices.below(8) {
             _ if run_before => {}
             1 => {
                 let group = choices.below(groups);
-                push(FOLD_UNARIES[group], ChainRole::Prefix, Declared(group));
+                push(FOLD_UNARIES[group], ChainRole::Prefix, program.declared(group));
             }
             2 => push(FOLD_UNGROUPED_PREFIX, ChainRole::Prefix, Ungrouped),
             3 => push(FOLD_UNDECLARED_PREFIX, ChainRole::Prefix, missing(Ungrouped)),
@@ -689,7 +755,7 @@ fn fold_chain(choices: &mut Choices<'_>, program: &FoldProgram) -> (Vec<ChainTok
         match choices.below(8) {
             1 => {
                 let group = choices.below(groups);
-                push(FOLD_UNARIES[group], ChainRole::Postfix, Declared(group));
+                push(FOLD_UNARIES[group], ChainRole::Postfix, program.declared(group));
             }
             2 => push(FOLD_UNGROUPED_POSTFIX, ChainRole::Postfix, Ungrouped),
             3 => push(FOLD_UNDECLARED_POSTFIX, ChainRole::Postfix, missing(Ungrouped)),
@@ -705,7 +771,7 @@ fn fold_chain(choices: &mut Choices<'_>, program: &FoldProgram) -> (Vec<ChainTok
             2 if program.import_missing => (FOLD_UNMARKED_INFIX, Hidden),
             3 if program.literal_bad.is_some() => (FOLD_HIDDEN_INFIX, Hidden),
             4 if program.literal_bad.is_some() => (FOLD_UNREAD_INFIX, Unread),
-            _ => (FOLD_INFIXES[group], Declared(group)),
+            _ => (FOLD_INFIXES[group], program.declared(group)),
         };
         let space = if FOLD_RUNS.contains(&infix) { "" } else { " " };
         text.push_str(space);
@@ -721,7 +787,17 @@ fn fold_chain(choices: &mut Choices<'_>, program: &FoldProgram) -> (Vec<ChainTok
 fn fold_files(planted: &GroupGraph, program: &FoldProgram) -> [String; FOLD_FILES as usize] {
     let mut files =
         ["core", "ops", "main"].map(|scope| format!("scope {scope};\n\nconst meta := scope \"std/meta\";\n"));
+    if let Some(file) = program.meta_missing {
+        files[file] = files[file].replace("std/meta", "std/metta");
+    }
     files[FOLD_MAIN].push_str("const ops := scope \"ops\";\n");
+    if program.cycle {
+        files[FOLD_LIBRARY].push_str("const main := scope \"main\";\n");
+    }
+    if let Some(file) = program.ungrouped_marked {
+        let head = format!("@precedence(.g0) pub const ({FOLD_UNGROUPED_PREFIX} _): fn(value: b8) -> b8;\n");
+        files[file].push_str(&head);
+    }
     if program.import_missing {
         files[FOLD_MAIN].push_str("const gone := scope \"gone\";\n");
         files[FOLD_MAIN].push_str(&format!("const (_ {FOLD_UNMARKED_INFIX} _): fn(value: b8) -> b8;\n"));
@@ -755,17 +831,8 @@ fn fold_files(planted: &GroupGraph, program: &FoldProgram) -> [String; FOLD_FILE
             text.push_str("    7,\n    .unread = 7,\n");
         }
         for group in (0..program.owners.len()).filter(|&group| program.owners[group] == file) {
-            // The later file's literal states a relation, and between two groups of one file the first one's where it
-            // is odd, so both fields are read.
             let named = |higher: bool| -> String {
-                let states = |&&[from, to]: &&[usize; 2]| {
-                    let (own, other) = if higher { (from, to) } else { (to, from) };
-                    let stated = match program.owners[own].cmp(&program.owners[other]) {
-                        std::cmp::Ordering::Equal => (from % 2 == 1) == higher,
-                        order => order.is_gt(),
-                    };
-                    own == group && stated
-                };
+                let states = |&&edge: &&[usize; 2]| program.stater(edge) == group && (edge[0] == group) == higher;
                 let others = planted.tighter.iter().filter(states).map(|&[from, to]| if higher { to } else { from });
                 others.filter_map(|other| program.name(other, file)).map(|name| format!("{name}, ")).collect()
             };
@@ -856,7 +923,7 @@ pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
         assert!(diagnostics.is_empty(), "{} parses: {diagnostics:?}", database.path(file).display());
     }
     let problems = database.precedence_table().problems().to_vec();
-    let expected = if program.literal_bad.is_some() { 2 } else { 0 };
+    let expected = 2 * usize::from(program.literal_bad.is_some()) + usize::from(program.ungrouped_marked.is_some());
     if problems.len() != expected {
         return Err(format!("the program's groups give {problems:?}, {expected} expected"));
     }
@@ -866,6 +933,7 @@ pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
         let named = summary.entries.iter().zip(&summary.declarations);
         named.filter(|(entry, _)| summary.text_of(entry.name) == "value").map(|(_, &value)| value).collect::<Vec<_>>()
     };
+    let visible = program.visible(&graph);
     let mut fixed: Vec<String> = Vec::new();
     for ((tokens, text), &declaration) in chains.iter().zip(&values(&database)) {
         let found = match fold_first(&database, declaration).map_err(|error| format!("`{text}`: {error}"))? {
@@ -891,9 +959,9 @@ pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
                 })
             }
         };
-        let climbed = precedence_climb(&graph, tokens);
+        let climbed = precedence_climb(&visible, tokens);
         if found != climbed {
-            return Err(format!("`{text}` over {graph:?} folds to {found:?}, precedence climbing gives {climbed:?}"));
+            return Err(format!("`{text}` over {visible:?} folds to {found:?}, precedence climbing gives {climbed:?}"));
         }
     }
     if !fixed.is_empty() {
