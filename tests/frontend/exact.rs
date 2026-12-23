@@ -4,7 +4,7 @@
 use frontend::lang::Scalar;
 use harness::sim::Seed;
 
-use super::check::{check_run, codes_and_lines, platform_with_std};
+use super::check::{check_error_text, check_run, codes_and_lines, edits_apply, platform_with_std};
 
 const INTEGERS: &[Scalar] =
     &[Scalar::U8, Scalar::U16, Scalar::U32, Scalar::U64, Scalar::S8, Scalar::S16, Scalar::S32, Scalar::S64];
@@ -42,4 +42,67 @@ fn each_form_reaches_both_ends_of_every_integer_type_and_not_one_past_them() {
         let message = diagnostic["message"].as_str().expect("a message");
         assert!(message.ends_with(name.as_str()), "{message}: {name}");
     }
+}
+
+/// R-262: the error on a literal that is none starts at its first wrong byte and names it, and its fix, where it has
+/// one, writes a literal or a conversion of one. The two readings of `0755` are the parser's own test.
+#[test]
+fn a_malformed_literal_is_named_at_its_first_wrong_byte_with_its_fix() {
+    let platform = platform_with_std(Seed(0));
+    for (literal, offset, named, fixed) in [
+        ("12km", 2, "`k`", "km.(12)"),
+        ("-12km", 3, "`k`", "-km.(12)"),
+        ("1.5f32", 3, "`f`", "f32.(1.5)"),
+        ("0xFFu32", 4, "`u`", "u32.(0xFF)"),
+        ("0b102", 4, "`2`", "0b102"),
+        ("0xFG", 3, "`G`", "0xFG"),
+        ("1e5.5", 3, "`.`", "1e5.5"),
+        ("1__0", 1, "`_`", "1__0"),
+        ("0899", 0, "`0o`", "899"),
+        ("0x1.8", 0, "`p`", "0x1.8p0"),
+        ("0x", 0, "no digits after its prefix", "0x"),
+        ("1e+", 0, "a digit must follow", "1e+"),
+    ] {
+        for declaration in ["const X: u64 = @;", "const f := fn() { let x: u64 = @; };"] {
+            let source = format!("scope main;\n\n{}\n", declaration.replace('@', literal));
+            let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+            assert_eq!((code, diagnostics.len()), (1, 1), "{literal}: {diagnostics:?}");
+            let span = &diagnostics[0]["spans"][0];
+            let start = declaration.find('@').expect("the literal's place") + 1;
+            assert_eq!(span["column"].as_u64(), Some((start + offset) as u64), "{literal}: {span}");
+            let message = diagnostics[0]["message"].as_str().expect("a message");
+            assert!(message.contains(named), "{literal}: {message}");
+            let edited = edits_apply(source.as_bytes(), &diagnostics[0]);
+            let expected = source.replace(literal, fixed);
+            assert_eq!(String::from_utf8_lossy(&edited), expected, "{literal}");
+        }
+    }
+}
+
+/// R-261: an operator over two untyped literals folds, which P2 brings, and is never an `s32` operation until then.
+#[test]
+fn an_operator_over_two_untyped_literals_waits_for_folding() {
+    let platform = platform_with_std(Seed(0));
+    for value in ["1 + 2", "7 / 2", "2147483647 + 1", "1 == 1", "N + 1", "1 + 2 + n"] {
+        let source = format!("scope main;\n\nconst N := 5;\n\nconst f := fn(n: u64) {{\n    let x := {value};\n}};\n");
+        let (code, errors) = check_error_text(&platform, source.as_bytes());
+        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "{value}");
+    }
+    // An error before it is reported in its place.
+    let wrong = b"scope main;\n\nconst f := fn() {\n    let x := missing;\n    let y := 1 + 2;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, wrong);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+    let typed = b"scope main;\n\nconst f := fn(n: u64) {\n    let x := n + 1 + 2;\n    let y := 1 + n;\n};\n";
+    assert_eq!(check_error_text(&platform, typed), (0, String::new()));
+}
+
+/// R-115: a constant of `true` or `false` is a `b8`, and a type that is no boolean takes neither.
+#[test]
+fn a_boolean_constant_checks_and_is_used_by_name() {
+    let platform = platform_with_std(Seed(0));
+    let used = b"scope main;\n\nconst ON: b8 = true;\nconst OFF := false;\n\n\
+        const f := fn() -> b8 {\n    let off: b8 = OFF;\n    return ON;\n};\n";
+    assert_eq!(check_error_text(&platform, used), (0, String::new()));
+    let (_, code, diagnostics) = check_run(&platform, b"scope main;\n\nconst ON: u8 = true;\n");
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0009".to_owned(), 3)]), "{diagnostics:?}");
 }
