@@ -88,3 +88,10 @@ path = "fuzz_targets/query.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "render"
+path = "fuzz_targets/render.rs"
+test = false
+doc = false
+bench = false

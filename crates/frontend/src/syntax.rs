@@ -1827,7 +1827,8 @@ impl Parser<'_> {
             let after = Span::new(self.file, end, end);
             if let Some(mut diagnostic) = self.tree.diagnostics.pop() {
                 diagnostic.labels.iter_mut().for_each(|label| label.span = after);
-                self.tree.diagnostics.push(diagnostic.with_edit(applicability, after, ";"));
+                let fixed = diagnostic.with_help("insert the missing `;`").with_edit(applicability, after, ";");
+                self.tree.diagnostics.push(fixed);
             }
         }
         if goes_on {

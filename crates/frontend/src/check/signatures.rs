@@ -4,8 +4,8 @@
 use super::integers::number_problem_describe;
 use super::names::{Found, member_find, name_find};
 use super::{
-    C_LIBRARY, Db, Type, TypeKey, View, declaration_kind, file_at, file_is_std, layout, marks, prelude, prelude_broken,
-    scope_path, type_name,
+    C_LIBRARY, Db, Type, TypeKey, View, declaration_kind, declaration_name_span, file_at, file_is_std, layout, marks,
+    prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{self as queries, Declaration, DeclarationKind, SourceFile, name_intern, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
@@ -43,6 +43,7 @@ pub struct FieldSignature {
     pub field_type: Type,
 }
 const _: () = assert!(size_of::<FieldSignature>() == 8);
+const _: () = assert!(size_of::<VariantSignature>() == 12);
 
 /// A union variant's name and the type it carries, `None` for one that carries nothing.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -50,7 +51,6 @@ pub struct VariantSignature {
     pub name: NameId,
     pub payload: Option<Type>,
 }
-const _: () = assert!(size_of::<VariantSignature>() == 12);
 
 /// What an operator declaration declares: `Owner.(_ + _)` or the conversion `Owner.(_)`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -876,9 +876,14 @@ impl SignatureReader<'_> {
         }
         let span = self.view.token_span(mark);
         let first = queries::language_items(self.db).first(row.name);
-        if first.is_some_and(|first| first != declaration) {
+        if let Some(first) = first.filter(|&first| first != declaration) {
             let message = format!("a second declaration of the language item `{}`", row.name);
-            self.error(Code::LanguageItemInvalid, message, span, "the first one stands");
+            let mut diagnostic =
+                Diagnostic::error(Code::LanguageItemInvalid, message).with_primary(span, "the first one stands");
+            if let Some(span) = declaration_name_span(self.db, first) {
+                diagnostic = diagnostic.with_secondary(span, "the first declaration");
+            }
+            self.diagnostics.push(diagnostic);
             return None;
         }
         let fits = match (row.name, kind) {

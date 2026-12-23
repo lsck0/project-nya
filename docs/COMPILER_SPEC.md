@@ -1839,13 +1839,14 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `lex`                        | bytes                         | no panic; the tokens' texts give the input   |
 | `parse`                      | bytes                         | no panic; printing the tree gives the input  |
 | `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
-| `check`                      | mutated source and generated program structure | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; from week 4 a success is also lowered, LLVM's verifier accepts every module, and each gives one object, a split one an object per part |
+| `check`                      | mutated source and generated program structure | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; every span lies inside the file it names and an edit comes with a help, R-140; from week 4 a success is also lowered, LLVM's verifier accepts every module, and each gives one object, a split one an object per part |
 | `query`                      | bytes                         | the queries of R-340 at every place: each span lies in its file, a name's use is among its declaration's references |
 | `codegen`                    | generated IR of the opcode table's rows, seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module or per part of a split one, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
 | `serialize_constant`         | graphs with cycles, interior pointers, padding, every scalar | read-only data round trips, byte-equal across 1 and 8 threads |
 | `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |
 | `memo_identity`              | generated program             | memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics, R-071 |
+| `render`                     | a diagnostic's shape, spans and texts over two files | no panic; the terminal form without its colour is the plain one; no form holds a control character or a bidirectional override; the JSON line parses to its event; the short form is one line and one per secondary span; each JSON span's lines, columns and text equal a byte count's, R-140 |
 | `language_item` | generated types and literals | each `mirror` of Language items equals its oracle: the hand-written one from the phase the native lands, the interpreted `std` body from P5, R-401 |
 | `overload`                   | generated overload sets, by return type too from P6 | the brute-force resolver's answer, a unique fit or an error naming candidates, R-346 |
 | `implicit_relations`         | generated type pairs and values | `types.subtype` holding implies `types.converts` holds, and `widen` twice equals `widen` once, the native mirrors from P2, the `std` bodies through the interpreter from P5, R-279, R-401 |
@@ -1872,13 +1873,13 @@ by path, its bodies reaching the backend or tree-sitter under `#[cfg(feature = "
 LLVM: measured 2026-12-22, 19 s for such a fuzz build (design repo: `experiments/mini-a/`). `cargo xtask ci full` runs
 `cargo xtask fuzz-smoke`, every wrapper at once, one core each, 30 s of wall in all, counted as one heavy process, so
 none bitrots, the fate of rust-analyzer's fuzz targets; 19 targets on 16 of the reference machine's 32 threads take
-those 30 s, and `codegen` makes 20 and `implicit_relations` 21, unmeasured until the next `cargo xtask ci full`
-fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's flags,
-SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached only
-through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1, edition
-2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most inputs reach deep parser
-states. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s without ASan, 13k with
-it.
+those 30 s, and `codegen` makes 20, `implicit_relations` 21, `query` 22 and `render` 23, unmeasured until the next
+`cargo xtask ci full` fuzz-smoke run. Fuzzing uses the pinned nightly, `nightly-2026-12-19`, 1.103.0, with cargo-fuzz's
+flags, SanitizerCoverage and AddressSanitizer, and an explicit `--target` that keeps them out of build scripts, reached
+only through `cargo xtask fuzz` and `cargo xtask fuzz-smoke`; everything else builds on the devenv's stable 1.100.1,
+edition 2024. The parser's input is `arbitrary`'s enum of raw bytes or token-shaped pieces, so most inputs reach deep
+parser states. Measured 2026-12-22: three absent-child bugs found within seconds, then 35k executions/s without ASan,
+13k with it.
 
 A grammar-aware generator of well-typed programs from a seed, in the manner of Csmith and YARPGen, grows with each
 phase's features. Its programs run three ways, through the interpreter, the `debug` build and the `release` build, and
@@ -2165,10 +2166,10 @@ path in front and is capped at 1 KiB, and program and test output is an `output`
 Diagnostics carry spans, each with its byte range, its line and column with their ends, and the text it covers, so a
 cached result's declaration-relative span is resolved once when it is printed. Compile time errors carry the compile
 time call stack. A name, field, variant, overload or import that does not resolve lists every candidate of the right
-kind the scope tables hold, closest first, and each edit is `certain`, which `nya fix` applies, or `suggested`, which
-it never applies, R-141. A run time trap reaches the crash handler with the stack trace, R-121, R-242. A failing
-integration test prints the compiler's stderr and the program's output. The compiler's own trace, crash reports and
-query counts are above.
+kind the scope tables hold, closest first, and each edit is `certain`, which `nya fix` applies, or `suggested`, which it
+never applies, R-141; a diagnostic with an edit has a help saying what it does, which `check` asserts. A run time trap
+reaches the crash handler with the stack trace, R-121, R-242. A failing integration test prints the compiler's stderr
+and the program's output. The compiler's own trace, crash reports and query counts are above.
 
 Diagnostics render through the compiler's own renderer in `crates/frontend/src/diagnostic.rs`, rustc's layout over a
 line index built once per file, a binary search per span, never one that rescans a file per span; 10k diagnostics
@@ -2177,6 +2178,22 @@ any file, edits and JSON spans included. Measured 2026-12-22, 10k diagnostics on
 each; codespan-reporting 43 ms, the fallback if the renderer slips; ariadne 71 ms; miette 0.74 s, and 6.9 s on 10k-line
 files, since it rescans from the file's start per span, so it is excluded (design repo:
 `experiments/bench-io/REPORT.md` 5).
+
+A cached result names a place outside its own declaration by that declaration, the span relative to it, and the
+diagnostic's own file by `FileId(0)`; both become a file and its bytes when the diagnostic is printed, so a secondary
+span in another file leaves the result position-free, R-381. The text forms show a control character of a source or a
+message as its picture, `U+2400` onward, and a C1 control or a bidirectional override as `U+FFFD`, so neither can
+drive the reader's terminal or reorder a line. The JSON line of every event writes each of them as its escape,
+`\u001b` or `\u202e`, so it drives no terminal either and parses back to the text as written.
+
+An underline covers the terminal cells of its text, a wide character two, a combining or zero-width one none, a tab up
+to its stop, while the columns printed stay bytes, R-140. A span over several lines is underlined on its first line,
+the mark followed by `continues to line <n>`, and on its last up to its end, where its label stands; the lines between
+show as `...`. Where a diagnostic's spans and edits lie in more than one file, each edit shows its own
+`--> file:line:column` under its help. A line of more than 120 terminal cells, the width of a formatted one, R-004,
+shows 120 of them around its mark, 40 before it, `...` where it is cut, whatever the terminal's width, so the text of a
+run depends on its input alone and a diagnostic in a minified file costs what any other does. The JSON event is built
+from the spans alone and never from the drawing: its texts are whole and its columns bytes.
 
 There is no UI. Diagnostics carry `file:line:column` and render plain without a terminal, with colour never the only
 signal, so screen readers and editors parse them. JSON output serves every other tool.
@@ -2254,9 +2271,11 @@ build-dependency of `crates/nya_native`, for its C and C++ shims and, behind its
 for WGSL, R-094, both on `spirv` `0.4.0+sdk-1.4.341.0`; SDL_shadercross with the SPIRV-Cross it builds on, vendored in C
 and C++ and statically linked; `divan` 0.1.21, and `gungraun` 0.20.1 with `gungraun-runner` 0.20.1, for benchmarks;
 `libfuzzer-sys` 0.4.13 and `arbitrary` 1.5.0 with `derive` for fuzzing; `shuttle` 0.9.12 behind `--cfg shuttle`;
-`serde_json` 1.0.157 for JSON output; `regex` 1.13.2, the version the tree already holds, for the golden runner's `~ `
-pattern lines, a dev-dependency of `nya-tests` alone; and `gix` 0.91.0 with `rustls` 0.23.49 for git imports, R-286:
-a pure-Rust git client over TLS, so cloning needs no system git or OpenSSL. `gix` takes `default-features = false` and
+`serde_json` 1.0.157 for JSON output; `unicode-width` 0.2.3, `default-features = false`, the table rustc underlines by,
+for the terminal cells of a diagnostic's source text, a dependency of `crates/frontend`; `regex` 1.13.2, the version the
+tree already holds, for the golden runner's `~ ` pattern lines, a dev-dependency of `nya-tests` alone; and `gix` 0.91.0
+with `rustls` 0.23.49 for git imports, R-286: a pure-Rust git client over TLS, so cloning needs no system git or
+OpenSSL. `gix` takes `default-features = false` and
 `blocking-http-transport-reqwest-rust-tls`, `sha1` and `parallel`; `rustls` uses its default provider, `aws-lc-rs`, the
 faster of its two and the one it maintains first, at about 15 s of a cold build of `nya` and none after. Certificates
 come from the system's store through `rustls-platform-verifier` 0.7.1. `tree-sitter` 0.27.3 is a dependency of

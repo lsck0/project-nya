@@ -270,6 +270,122 @@ fn r140_a_secondary_span_in_another_file_is_labelled_in_every_form() {
 }
 
 #[test]
+fn a_second_language_item_names_the_first_in_its_own_file() {
+    let platform = platform_with_std(Seed(0));
+    let core_path = Path::new(super::check::STD_PATH).join("core.nl");
+    let core = platform.files.read(&core_path).expect("the prelude reads");
+    let extra_path = Path::new(super::check::STD_PATH).join("extra.nl");
+    let extra = b"scope extra;\n\n@lang(.void)\npub const nothing := struct {};\n";
+    platform.files.write(&extra_path, extra).expect("the simulated file system writes");
+    let source = b"scope main;\n\nconst extra := scope \"std/extra\";\n";
+    let (code, output) = check_output(&platform, MAIN_PATH, source, "json");
+    let diagnostics = compiler_errors(&output);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one second declaration: {output}");
+    let primary = primary_span(&diagnostics[0]);
+    assert_eq!((primary["file"].as_str(), primary["line"].as_u64()), (extra_path.to_str(), Some(3)), "{primary}");
+    let spans = diagnostics[0]["spans"].as_array().expect("spans");
+    let first = spans.iter().find(|span| span["primary"] == false).expect("the first declaration's span");
+    let declared = offset_of(&core, "void := struct");
+    assert_eq!(first["file"].as_str(), core_path.to_str());
+    assert_eq!((first["byte_start"].as_u64(), first["text"].as_str()), (Some(declared), Some("void")), "{first}");
+    let (_, short) = check_output(&platform, MAIN_PATH, source, "short");
+    let noted = format!("    {}:{}:{}: note: ", core_path.display(), first["line"], first["column"]);
+    assert_eq!(short.lines().filter(|line| line.starts_with(&noted)).count(), 1, "one note line: {short}");
+}
+
+/// The one error of `source` beside `area.nl`, whose `measure` takes a `u8` second and whose `narrow` a `u8`.
+fn area_error(source: &str) -> serde_json::Value {
+    let platform = platform_with_std(Seed(0));
+    platform.files.write(Path::new(AREA_PATH), AREA_SOURCE).expect("the simulated file system writes");
+    let source = format!("scope main;\n\nconst area := scope \"area\";\n\n{source}");
+    let (code, output) = check_output(&platform, MAIN_PATH, source.as_bytes(), "json");
+    let mut diagnostics = compiler_errors(&output);
+    assert_eq!((code, diagnostics.len()), (1, 1), "one mismatch: {output}");
+    diagnostics.remove(0)
+}
+
+const AREA_PATH: &str = "/project/area.nl";
+const AREA_SOURCE: &[u8] = b"scope area;\n\npub const measure := fn(width: u8, height: u8) -> u8 {\n    return width;\n};\n\npub const narrow := fn(value: u8) -> u8 {\n    return value;\n};\n";
+
+/// The secondary spans as `(file, byte_start, byte_end, text, label)`.
+fn secondary_spans(diagnostic: &serde_json::Value) -> Vec<(&str, u64, u64, &str, &str)> {
+    let spans = diagnostic["spans"].as_array().expect("spans");
+    spans
+        .iter()
+        .filter(|span| span["primary"] == false)
+        .map(|span| {
+            let text = |name: &str| span[name].as_str().expect("a text field");
+            let byte = |name: &str| span[name].as_u64().expect("a byte offset");
+            (text("file"), byte("byte_start"), byte("byte_end"), text("text"), text("label"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_mismatched_argument_names_the_parameter_in_its_own_file() {
+    let parameter = |text: &'static str| {
+        let start = offset_of(AREA_SOURCE, text);
+        vec![(AREA_PATH, start, start + text.len() as u64, text, "the parameter it is passed to")]
+    };
+    // The argument itself, the same behind parentheses, and a mismatch inside a nested call, whose own parameter is
+    // the only one named.
+    for (argument, named) in [("wide", "height: u8"), ("((wide))", "height: u8"), ("area.narrow(wide)", "value: u8")] {
+        let source =
+            format!("const f := fn(small: u8, wide: u64) -> u8 {{\n    return area.measure(small, {argument});\n}};\n");
+        let diagnostic = area_error(&source);
+        assert!(primary_span(&diagnostic)["text"].as_str().is_some_and(|text| text.contains("wide")), "{diagnostic}");
+        assert_eq!(secondary_spans(&diagnostic), parameter(named), "of `{argument}`");
+    }
+}
+
+/// Several errors in two files, one naming a place in the other, print the same bytes in every form whatever threads
+/// or schedule checked them.
+#[test]
+fn every_form_prints_the_same_at_each_thread_count_and_schedule() {
+    let platform = platform_with_std(Seed(0));
+    let area = [AREA_SOURCE, b"\npub const broken := fn(value: u64) -> u8 {\n    return u8.(value);\n};\n"].concat();
+    platform.files.write(Path::new(AREA_PATH), &area).expect("the simulated file system writes");
+    let source = b"scope main;\r\n\r\nconst area := scope \"area\";\r\n\r\nconst f := fn(wide: u64) -> u8 {\r\n    \
+                   return area.measure(1,\r\n        wide);\r\n};\r\n\r\nconst g := fn() -> u8 {\r\n    return \
+                   missing;\r\n};\r\n";
+    platform.files.write(Path::new(MAIN_PATH), source).expect("the simulated file system writes");
+    let output = |format: &str, flag: &str, value: &str| {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = Platform { console: console.clone(), ..platform.clone() };
+        let arguments = ["check", MAIN_PATH, "-format", format, flag, value].map(str::to_owned);
+        assert_eq!(cli::run(&arguments, &platform), 1, "{format} {flag} {value}");
+        let text = String::from_utf8(console.output()).expect("output is UTF-8");
+        // The summary, the last line, carries the run's time.
+        text.trim_end().rsplit_once('\n').expect("diagnostics before the summary").0.to_owned()
+    };
+    for format in ["human", "short", "json"] {
+        let reference = output(format, "-compiler_threads", "1");
+        assert_eq!(reference.matches("N00").count(), 3, "three errors: {reference}");
+        assert!(reference.contains(AREA_PATH), "{reference}");
+        for threads in ["2", "8"] {
+            assert_eq!(output(format, "-compiler_threads", threads), reference, "at {threads} threads");
+        }
+        for seed in 0..20 {
+            let seed = seed.to_string();
+            assert_eq!(output(format, "-compiler_seed", &seed), reference, "under schedule {seed}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_semicolon_carries_its_help_in_every_form() {
+    let platform = platform_with_std(Seed(0));
+    let source = b"scope main;\n\nconst a: u8 = 3";
+    let (code, output) = check_output(&platform, MAIN_PATH, source, "json");
+    let diagnostics = compiler_errors(&output);
+    assert_eq!((code, diagnostics.len()), (1, 1), "{output}");
+    assert_eq!(diagnostics[0]["edits"].as_array().map(Vec::len), Some(1), "{output}");
+    assert_eq!(notes_text(&diagnostics[0]), "insert the missing `;`");
+    let (_, human) = check_output(&platform, MAIN_PATH, source, "human");
+    assert!(human.contains("\nhelp: insert the missing `;`\n"), "{human}");
+}
+
+#[test]
 fn r140_a_fix_comes_with_its_help_in_every_form() {
     let platform = platform_with_std(Seed(0));
     let path = "/project/main.nl";
@@ -1105,7 +1221,7 @@ fn human_of(source: &[u8]) -> String {
 fn render_human_underlines_and_edits_after_invalid_bytes_where_they_are() {
     let human = human_of(b"scope main;\nconst a := \"\xff\xff\xff\" 1;\n");
     let expected = " --> main.nl:2:17\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\" 1;\n  |                 ^ expected `;`\n\
-                    help: apply this edit\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\"; 1;\n  |                 ~\n  |\n\n";
+                    help: insert the missing `;`\n  |\n2 | const a := \"\u{FFFD}\u{FFFD}\u{FFFD}\"; 1;\n  |                 ~\n  |\n\n";
     assert!(human.ends_with(expected), "{human}");
 }
 

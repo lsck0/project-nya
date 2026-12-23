@@ -7,7 +7,9 @@ mod fix_command;
 mod format_command;
 pub mod queries;
 
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -19,9 +21,9 @@ use backend::link::{LinkError, executable_link};
 use backend::lower;
 
 use frontend::check::Implementation;
-use frontend::database::{Database, Declaration, SourceFile, SourceText};
+use frontend::database::{self, Database, Declaration, SourceFile, SourceText};
 use frontend::diagnostic::{
-    Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json,
+    Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_render, span_json,
 };
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
@@ -539,19 +541,12 @@ fn check(
         Some("fold") => fold_dump(&loaded, output),
         _ => {}
     }
-    let mut exit_code = EXIT_SUCCESS;
-    for &file in loaded.database.files() {
-        let diagnostics = program_diagnostics(&loaded, file);
-        exit_code = exit_code.max(file_report(&loaded.database, file, &diagnostics, output));
-    }
+    let mut exit_code = program_report(&loaded, |file| program_diagnostics(&loaded, file), output);
     let declarations = loaded.database.check_count();
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
     if exit_code == EXIT_SUCCESS {
         loaded.database.functions_lower();
-        for &file in loaded.database.files() {
-            let diagnostics = loaded.database.file_code_diagnostics(file);
-            exit_code = exit_code.max(file_report(&loaded.database, file, &diagnostics, output));
-        }
+        exit_code = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
     }
     if exit_code == EXIT_SUCCESS && name != "check" && !entry_declared(&loaded, root) {
         root_report(&loaded, root, &Diagnostic::entry_missing(FileId(0), &root.to_string_lossy()), output);
@@ -583,23 +578,11 @@ fn check(
     (exit_code, Some((loaded, root)))
 }
 
-/// Every diagnostic of a loaded file, its own, its imports' and the checker's, in position order.
+/// Every diagnostic of a loaded file, its own, its imports' and the checker's.
 fn program_diagnostics(loaded: &Loaded, file: SourceFile) -> Vec<Diagnostic> {
     let mut diagnostics = loaded.diagnostics(file);
     diagnostics.extend(loaded.database.file_check_diagnostics(file));
-    diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
     diagnostics
-}
-
-/// Writes the diagnostics of one file of the program and returns the exit code they give.
-fn file_report(database: &Database, file: SourceFile, diagnostics: &[Diagnostic], output: &Output<'_>) -> u8 {
-    if diagnostics.is_empty() {
-        return EXIT_SUCCESS;
-    }
-    let path = database.path(file).to_string_lossy();
-    let source = database.text(file).bytes();
-    let lines = LineIndex::new(source);
-    diagnostics_report(diagnostics, &[SourceView { path: &path, source, lines: &lines }], output)
 }
 
 /// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature, a
@@ -781,8 +764,11 @@ fn link_failure(error: &LinkError) -> (Code, u8) {
 
 /// Writes the one error of a build that failed past the program's checks, at the root file's start, R-380.
 fn root_report(loaded: &Loaded, root: &Path, diagnostic: &Diagnostic, output: &Output<'_>) {
-    let file = loaded.database.file(root).expect("the root file that checked is loaded");
-    file_report(&loaded.database, file, std::slice::from_ref(diagnostic), output);
+    let database = &loaded.database;
+    let file = database.file(root).expect("the root file that checked is loaded");
+    let path = database.path(file).to_string_lossy();
+    let source = database.text(file).bytes();
+    output.diagnostic(diagnostic, &[SourceView { path: &path, source, lines: &LineIndex::new(source) }]);
 }
 
 /// How a program under `nya run` ended.
@@ -1040,6 +1026,40 @@ fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
+/// Writes the diagnostics `read` gives of every file, in path order and each file's in position order, R-380, over one
+/// view of each file any of them names, so a file's line index is built once, COMPILER_SPEC, Observability and
+/// accessibility, and returns the exit code they give.
+fn program_report(loaded: &Loaded, read: impl Fn(SourceFile) -> Vec<Diagnostic>, output: &Output<'_>) -> u8 {
+    let database = &loaded.database;
+    let mut named: Vec<SourceFile> = Vec::new();
+    let mut views_known: BTreeMap<FileId, FileId> = BTreeMap::new();
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    for &file in database.files() {
+        let mut own = read(file);
+        own.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        for diagnostic in &mut own {
+            diagnostic.spans_map(|span| {
+                let shown = database.diagnostic_file(file, span.file);
+                let view = *views_known.entry(database::file_id(shown)).or_insert_with(|| {
+                    named.push(shown);
+                    FileId(named.len() as u32 - 1)
+                });
+                Span::new(view, span.start, span.end)
+            });
+        }
+        diagnostics.append(&mut own);
+    }
+    let paths: Vec<Cow<'_, str>> = named.iter().map(|&file| database.path(file).to_string_lossy()).collect();
+    let lines: Vec<LineIndex> = named.iter().map(|&file| LineIndex::new(database.text(file).bytes())).collect();
+    let views: Vec<SourceView<'_>> = named
+        .iter()
+        .zip(&paths)
+        .zip(&lines)
+        .map(|((&file, path), lines)| SourceView { path, source: database.text(file).bytes(), lines })
+        .collect();
+    diagnostics_report(&diagnostics, &views, output)
+}
+
 /// Writes every diagnostic and returns the exit code they give: 1 on an error, R-337.
 fn diagnostics_report(diagnostics: &[Diagnostic], files: &[SourceView<'_>], output: &Output<'_>) -> u8 {
     for diagnostic in diagnostics {
@@ -1286,7 +1306,11 @@ impl<'console> Output<'console> {
     }
 
     fn event(&self, event: &Event) {
-        let mut text = event.render(self.format);
+        self.text_write(event.render(self.format));
+    }
+
+    /// Writes an event's text, on a new line where the program under `nya run` left one open.
+    fn text_write(&self, mut text: String) {
         if text.is_empty() {
             return;
         }
@@ -1302,7 +1326,7 @@ impl<'console> Output<'console> {
             Severity::Error => self.counts.add("errors", 1),
             Severity::Warning => self.counts.add("warnings", 1),
         }
-        self.event(&diagnostic_event(diagnostic, files));
+        self.text_write(diagnostic_render(diagnostic, files, self.format, self.console.output_is_terminal()));
     }
 
     /// What the program under `nya run` wrote to `stream`: an `output` event under `json`, else its bytes untouched on

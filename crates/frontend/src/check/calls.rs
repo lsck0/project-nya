@@ -2,9 +2,9 @@
 //! and calls" of P1a is this file's.
 
 use super::names::{Found, member_find, name_find};
-use super::{BodyChecker, Expression, FunctionSignature, Implementation, Type};
+use super::{BodyChecker, Db, Expression, FunctionSignature, Implementation, Type, declaration_span};
 use crate::database::{self as queries, Declaration, DeclarationKind};
-use crate::diagnostic::{Code, Span};
+use crate::diagnostic::{Code, Label, Span};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -12,6 +12,16 @@ use crate::syntax::{NodeIndex, NodeKind};
 pub(super) enum Callees {
     Functions(Vec<Declaration>),
     Silent,
+}
+
+/// The `index`th parameter of another declaration's function, its name and its type.
+fn parameter_span(db: Db<'_>, declaration: Declaration, index: usize) -> Option<Span> {
+    declaration_span(db, declaration, |view, node| {
+        let function =
+            [1, 2].into_iter().find_map(|slot| view.slot(node, slot).filter(|&at| view.kind(at) == NodeKind::Function));
+        let parameters = view.slot(function?, 1)?;
+        view.children(parameters).get(index).map(|&parameter| view.span(parameter))
+    })
 }
 
 impl BodyChecker<'_> {
@@ -96,7 +106,13 @@ impl BodyChecker<'_> {
             let checked: Vec<u32> = arguments
                 .iter()
                 .zip(&function.parameters)
-                .map(|(&argument, &parameter)| self.expression_check(argument, Some(parameter)))
+                .enumerate()
+                .map(|(index, (&argument, &parameter))| {
+                    let reported = self.body.diagnostics.len();
+                    let value = self.expression_check(argument, Some(parameter));
+                    self.parameter_label(reported, argument, *declaration, index);
+                    value
+                })
                 .collect();
             return self.call_push(*declaration, function, checked, self.view.start(node));
         }
@@ -105,6 +121,24 @@ impl BodyChecker<'_> {
         self.path_ended |=
             self.type_of(called).is_error() && signatures.iter().any(|(_, function)| function.result.is_never(self.db));
         called
+    }
+
+    /// Names the parameter in the mismatch its argument was reported with, past the first `reported` diagnostics: the
+    /// one at the argument itself, not one inside it, which is about another place.
+    fn parameter_label(&mut self, reported: usize, argument: NodeIndex, declaration: Declaration, index: usize) {
+        let mut value = argument;
+        while let (NodeKind::Paren, Some(inner)) = (self.view.kind(value), self.view.slot(value, 0)) {
+            value = inner;
+        }
+        let spans = [self.view.span(argument), self.view.span(value)];
+        let mismatch = self.body.diagnostics.iter().skip(reported).position(|diagnostic| {
+            diagnostic.code == Code::TypeMismatch
+                && diagnostic.primary().is_some_and(|primary| spans.contains(&primary.span))
+        });
+        let Some(mismatch) = mismatch else { return };
+        let Some(span) = parameter_span(self.db, declaration, index) else { return };
+        let label = Label { span, text: "the parameter it is passed to".to_owned(), primary: false };
+        self.body.diagnostics[reported + mismatch].labels.push(label);
     }
 
     /// The arguments of a call that chose no function, each checked alone so its own mistakes are reported once: a

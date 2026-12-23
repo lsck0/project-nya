@@ -7,7 +7,9 @@
 //! `file_parse` holds is counted from its parse to its eviction in the singleton `TreeLedger`, so the loader's trace
 //! carries the cache hits and the peak of trees and of their bytes, R-378.
 //!
-//! A file's diagnostics name it `FileId(0)`, the one source view each file's diagnostics render over.
+//! A file's diagnostics name it `FileId(0)`, another file by `file_id`, and a cached result names a place in another
+//! declaration by `declaration_file_id`, relative to that declaration, so the result stays position-free; it becomes
+//! the bytes of its file when the diagnostic is printed.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -112,6 +114,23 @@ pub struct Declaration {
 /// The declaration's index in its interner: a key within one run, never an order, since ids differ between runs.
 pub fn declaration_index(declaration: Declaration) -> u32 {
     salsa::plumbing::AsId::as_id(&declaration).index()
+}
+
+/// The bit that tells a declaration's `FileId` from a file's; salsa's indices stay below it.
+const DECLARATION_FILE_BIT: u32 = 1 << 31;
+
+/// The id by which a diagnostic names a file other than its own, whose id is `FileId(0)`.
+pub fn file_id(file: SourceFile) -> FileId {
+    let index = salsa::plumbing::AsId::as_id(&file).index();
+    assert!(index < DECLARATION_FILE_BIT - 1, "a file's index leaves room for the declarations' bit");
+    FileId(index + 1)
+}
+
+/// The id by which a cached diagnostic names bytes of another declaration's copy, position-free, R-381.
+pub fn declaration_file_id(declaration: Declaration) -> FileId {
+    let index = declaration_index(declaration);
+    assert!(index < DECLARATION_FILE_BIT, "a declaration's index leaves room for its bit");
+    FileId(DECLARATION_FILE_BIT | index)
 }
 
 const _: () = assert!(size_of::<SourceText>() == 24);
@@ -497,18 +516,6 @@ pub fn panic_is_echo(payload: &(dyn std::any::Any + Send)) -> bool {
     matches!(payload.downcast_ref::<salsa::Cancelled>(), Some(salsa::Cancelled::PropagatedPanic))
 }
 
-/// A diagnostic of a declaration's copy, which starts at `start` in its file, in the file.
-fn diagnostic_moved(diagnostic: &Diagnostic, start: u32) -> Diagnostic {
-    let mut diagnostic = diagnostic.clone();
-    for label in &mut diagnostic.labels {
-        label.span = Span::new(label.span.file, label.span.start + start, label.span.end + start);
-    }
-    for edit in &mut diagnostic.edits {
-        edit.span = Span::new(edit.span.file, edit.span.start + start, edit.span.end + start);
-    }
-    diagnostic
-}
-
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize) -> Self {
@@ -565,7 +572,7 @@ impl Database {
         for &declaration in &self.file_summary(file).declarations {
             let folded = self.expression_fold(declaration);
             let start = self.declaration_start(declaration).unwrap_or(0);
-            diagnostics.extend(folded.diagnostics.iter().map(|diagnostic| diagnostic_moved(diagnostic, start)));
+            diagnostics.extend(folded.diagnostics.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, start)));
         }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         diagnostics
@@ -658,7 +665,24 @@ impl Database {
         let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
         let signature = self.declaration_signature(declaration);
         let body = self.body_check(declaration);
-        signature.diagnostics.iter().chain(&body.diagnostics).map(|found| diagnostic_moved(found, start)).collect()
+        signature.diagnostics.iter().chain(&body.diagnostics).map(|found| self.diagnostic_moved(found, start)).collect()
+    }
+
+    /// A cached diagnostic with its places in their files: its own copy's moved by `start`, another declaration's by
+    /// where that one starts.
+    fn diagnostic_moved(&self, diagnostic: &Diagnostic, start: u32) -> Diagnostic {
+        let mut diagnostic = diagnostic.clone();
+        diagnostic.spans_map(|span| match span.file {
+            FileId(0) => Span::new(span.file, span.start + start, span.end + start),
+            FileId(id) if id & DECLARATION_FILE_BIT != 0 => {
+                let named: Declaration =
+                    salsa::plumbing::FromId::from_id(salsa::Id::from_index(id & !DECLARATION_FILE_BIT));
+                let start = self.declaration_start(named).expect("a checked result names a standing declaration");
+                Span::new(file_id(named.file(self)), span.start + start, span.end + start)
+            }
+            _ => span,
+        });
+        diagnostic
     }
 
     /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
@@ -669,7 +693,7 @@ impl Database {
             let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
             let error = check::frame_diagnostic(self, declaration, code.frame_bytes);
             let start = self.declaration_start(declaration);
-            diagnostics.extend(error.zip(start).map(|(error, start)| diagnostic_moved(&error, start)));
+            diagnostics.extend(error.zip(start).map(|(error, start)| self.diagnostic_moved(&error, start)));
         }
         diagnostics
     }
@@ -694,15 +718,15 @@ impl Database {
     /// the file's, not the declaration's: it holds the place of another, which no position-free query may.
     pub fn duplicate_diagnostic(&self, declaration: Declaration) -> Option<Diagnostic> {
         let earlier = check::function_duplicated(self, declaration)?;
-        let span = |declaration| {
-            let start = self.declaration_start(declaration)?;
-            let span = check::declaration_name_span(self, declaration)?;
-            Some(Span::new(span.file, span.start + start, span.end + start))
-        };
+        let own = check::declaration_name_span(self, declaration)?;
+        let own = Span::new(FileId(0), own.start, own.end);
         let message = "a second function of one name in one scope, whose parameter and result types tell no use of it \
                        from the first";
         let diagnostic = Diagnostic::error(Code::NameTaken, message.to_owned());
-        Some(diagnostic.with_primary(span(declaration)?, "again here").with_secondary(span(earlier)?, "first here"))
+        let diagnostic = diagnostic
+            .with_primary(own, "again here")
+            .with_secondary(check::declaration_name_span(self, earlier)?, "first here");
+        Some(self.diagnostic_moved(&diagnostic, self.declaration_start(declaration)?))
     }
 
     /// Where the declaration's copy starts in its file.
@@ -721,6 +745,15 @@ impl Database {
     /// The function's stable symbol, R-025.
     pub fn function_symbol(&self, declaration: Declaration) -> String {
         check::function_symbol(self, declaration)
+    }
+
+    /// The file `id` names in a diagnostic of `own`, its positions absolute.
+    pub fn diagnostic_file(&self, own: SourceFile, id: FileId) -> SourceFile {
+        assert!(id.0 & DECLARATION_FILE_BIT == 0, "a declaration's place is moved into its file before it is shown");
+        match id.0.checked_sub(1) {
+            Some(index) => salsa::plumbing::FromId::from_id(salsa::Id::from_index(index)),
+            None => own,
+        }
     }
 
     /// The program's files, sorted by path.

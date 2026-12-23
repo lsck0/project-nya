@@ -350,6 +350,10 @@ corpus waits for the question on where its table is printed, Questions.
   `r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol`,
   `r031_std_convert_names_its_check_or_its_rounding` and `r043_std_convert_from_a_float_checks_rounds_and_saturates`,
   must join `run_output`'s texts before their phase lands, a dated entry naming each.
+- 2026-12-23, P1a's diagnostic model: the colours of the terminal form, control characters shown as pictures, notes of
+  several lines, a help past the edits, secondary spans of cached results named by declaration or file, and the `render`
+  fuzz target; underlines measured in terminal cells by the new dependency `unicode-width`, and a span over several
+  lines marked on its first and its last; COMPILER_SPEC, Observability and accessibility, PROJECT_SPEC, Decisions.
 
 ## Questions
 
@@ -815,7 +819,7 @@ corpus waits for the question on where its table is printed, Questions.
 - The renderer's bench row. `benches/inputs.rs` gains the `render` input and `benches/compile_frontend_ir.rs` its
   `#[bench::render]`, but `crates/frontend/src/diagnostic.rs` sits in `[stage.lex]` and no row measures it, AGENTS.md
   reserving `infrastructure = true` for the harness, the driver and the generator. Options: (a) a `[stage.render]`
-  infrastructure row, `instructions = 0` until `render_terminal` lands; (b) a full stage row with fuzz, probes and
+  infrastructure row, measured now that `render_terminal` has landed; (b) a full stage row with fuzz, probes and
   dump; (c) a second bench under `[stage.lex]`. Recommendation: (a). The input stays unmeasured until a row names it.
 - P2's gate CPU hours. Development has each later gate's CPU hours "written with its gate tests and reviewed with them",
   and no spec states P2's; `[gate.P2]` has no `cpu_hours` yet. Options: (a) the designer states a figure now; (b) the
@@ -1564,3 +1568,10 @@ is `N0013` at its mark, R-057, and a link refused over a symbol that is no funct
 a failed link is told by exit codes alone, never by the words the program puts into the linker's, a symbol starting with
 `.` is `N0013` too, an error LLVM reports while it emits an object fails the module, and the summary keeps what a
 stopped command counted.
+
+2026-12-23: P1a's diagnostic model from `wip/p1a-diagnostic-model`: `render_terminal`, `nya` colouring `human` on a
+terminal, R-336's `note:` lines, secondary spans in any file through one table of views, control characters shown as
+pictures, underlines by terminal cells, lines past 120 cells cut around their mark, and the `render` fuzz target;
+`r140_a_checker_diagnostic_carries_its_model_in_every_form` passes. Of R-140's P1a gate,
+`r140_a_secondary_span_in_another_file_is_labelled_in_every_form` waits for R-021's directory scopes, whose error names
+the other file by `database::file_id`, and `r140_a_fix_comes_with_its_help_in_every_form` for R-262's `0755` fix.

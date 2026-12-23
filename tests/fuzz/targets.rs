@@ -71,6 +71,40 @@ fn lex_target_holds_over_every_prefix_of_hello() {
     }
 }
 
+/// The `render` target's shape bytes: where the sources split, what the diagnostic holds, then its texts and spans.
+const RENDER_SHAPES: &[[u8; 16]] = &[
+    [0; 16],
+    [0xff; 16],
+    [128, 0b0111_1100, 0, 0, 0, 255, 10, 1, 0, 255, 0, 64, 128, 0, 10, 20],
+    [128, 0b0111_1101, 200, 1, 40, 41, 10, 0, 1, 90, 200, 64, 128, 1, 0, 255],
+    [255, 0b0110_1110, 9, 0, 250, 255, 10, 2, 0, 0, 200, 250, 128, 0, 255, 255],
+    [60, 0b0101_1000, 90, 0, 0, 0, 10, 0, 100, 200, 210, 220, 255, 0, 30, 90],
+];
+const RENDER_MUTATIONS: u64 = 20_000;
+const RENDER_INPUT_NS_LIMIT: u64 = 10_000_000_000;
+
+#[test]
+fn render_target_holds_on_edge_and_mutated_inputs() {
+    fuzz::targets::render(b"");
+    let mut corpus = Vec::new();
+    for shape in RENDER_SHAPES {
+        for source in LEX_INPUTS.iter().chain([&"\u{1b}[31m\u{202e}\u{9b}2J\n\t\u{e9}\r\n".as_bytes()]) {
+            let input = [shape.as_slice(), source].concat();
+            fuzz::targets::render(&input);
+            corpus.push(input);
+        }
+    }
+    let run = MutationRun {
+        seed: Seed(0x7265_6e64),
+        inputs: RENDER_MUTATIONS,
+        corpus,
+        input_ns_limit: RENDER_INPUT_NS_LIMIT,
+    };
+    let report = mutation_run(fuzz::targets::render, &run, Platform::real().clock.as_ref());
+    let messages: Vec<&str> = report.findings.iter().map(|finding| finding.message.as_str()).collect();
+    assert!(messages.is_empty(), "the render target panicked: {messages:?}");
+}
+
 const INCREMENTAL_EDITS: &[(&[u8], &[u8])] = &[
     (b"", b""),
     (b"", b"scope main;\nconst x := 1;\n"),
@@ -299,6 +333,8 @@ const CHECK_INPUTS: &[&[u8]] = &[
     b"scope main;\nconst h := fn(x) missing;\nconst main := fn() missing;\n",
     b"scope main;\n@c_import(.{ symbol = \"\" }) const abs: fn(x: s32) -> s32;\nconst h := fn() -> s32 { return abs(3); };\n",
     b"scope main;\n@c_import(.{ symbol = \"a\\0b\" }) const abs: fn(x: s32) -> s32;\nconst h := fn() -> s32 { return abs(3); };\n",
+    b"scope main;\nconst io := scope \"std/io\";\nconst main := fn() { io.println(5); };\n",
+    b"scope main;\nconst a: u8 = 3",
 ];
 
 #[test]

@@ -23,9 +23,7 @@ use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replac
 
 use crate::commands::Invocation;
 use crate::format_command::{FileKind, file_kind};
-use crate::{
-    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, file_report, program_diagnostics, std_directory,
-};
+use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, program_diagnostics, program_report, std_directory};
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
 /// edits halve each round, and one fix reveals the next a few times, not without end.
@@ -83,12 +81,7 @@ pub(crate) fn fix(
         }
         harness::not_supported(phase);
     }
-    let database = &round.loaded.database;
-    let mut exit_code = EXIT_SUCCESS;
-    for (&file, diagnostics) in database.files().iter().zip(&round.diagnostics) {
-        exit_code = exit_code.max(file_report(database, file, diagnostics, output));
-    }
-    exit_code
+    program_report(&round.loaded, |file| program_diagnostics(&round.loaded, file), output)
 }
 
 /// What a round asks of the program.
@@ -300,6 +293,7 @@ fn edits_select(diagnostics: &[Diagnostic]) -> Vec<&Edit> {
         .map(|diagnostic| {
             let certain = diagnostic.edits.iter().filter(|edit| edit.applicability == Applicability::Certain);
             let mut edits: Vec<&Edit> = certain.collect();
+            assert!(edits.iter().all(|edit| edit.span.file == FileId(0)), "an edit is of its diagnostic's own file");
             edits.sort_by_key(|edit| (edit.span.start, edit.span.end));
             edits
         })

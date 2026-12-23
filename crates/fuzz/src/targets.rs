@@ -12,7 +12,10 @@ use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, 
 use backend::ir::{Module, VerifyError};
 use frontend::check::{FunctionInput, Implementation, SignatureKind};
 use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText, panic_is_echo};
-use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, Severity};
+use frontend::diagnostic::{
+    Applicability, Code, Diagnostic, Edit, FileId, LineIndex, NoteKind, Severity, SourceView, Span, diagnostic_json,
+    render_human, render_json, render_short, render_terminal,
+};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
 use frontend::query;
@@ -44,6 +47,99 @@ pub fn lex(bytes: &[u8]) {
     let eof_count = tokens.kinds.iter().filter(|&&kind| kind == frontend::syntax::TokenKind::Eof).count();
     assert_eq!(eof_count, 1, "one `Eof` token");
     assert_eq!(tokens.kinds.last(), Some(&frontend::syntax::TokenKind::Eof), "`Eof` is the last token");
+}
+
+/// `text` without its SGR escapes, `ESC [ ... m`.
+fn colour_stripped(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        plain.push_str(part.split_once('m').map_or("", |(_, rest)| rest));
+    }
+    plain
+}
+
+/// A line and a column of `source` counted byte by byte, the oracle of the renderer's line index.
+fn position_oracle(source: &[u8], offset: usize) -> (u64, u64) {
+    let before = &source[..offset.min(source.len())];
+    let line_start = before.iter().rposition(|byte| *byte == b'\n').map_or(0, |newline| newline + 1);
+    (before.iter().filter(|byte| **byte == b'\n').count() as u64 + 1, (before.len() - line_start) as u64 + 1)
+}
+
+/// Whether a terminal acts on `character` instead of showing it: a control character or a bidirectional override.
+fn drives_terminal(character: char) -> bool {
+    character.is_control()
+        || ('\u{202a}'..='\u{202e}').contains(&character)
+        || ('\u{2066}'..='\u{2069}').contains(&character)
+}
+
+/// The diagnostic `bytes` give over two files, R-140: 16 bytes draw its shape, the rest is split into the two sources,
+/// whose own text is also the message, the labels, the note and the edit, so each holds any byte the renderer meets.
+/// No panic; stripping the terminal form's colour gives the plain one; no form holds a control character or a
+/// bidirectional override but the text forms' line breaks and tabs and the JSON line's end, and that line parses to
+/// the event; the short form is one line and one more per secondary span; every JSON span carries its bytes' text and
+/// the lines and columns a byte count gives.
+pub fn render(bytes: &[u8]) {
+    let (shape, rest) = bytes.split_at(bytes.len().min(16));
+    let byte = |index: usize| shape.get(index).copied().unwrap_or(0);
+    let scaled = |index: usize, length: usize| usize::from(byte(index)) * length / usize::from(u8::MAX);
+    let sources = rest.split_at(scaled(0, rest.len()));
+    let sources = [sources.0, sources.1];
+    let lines = sources.map(LineIndex::new);
+    let files: Vec<SourceView<'_>> = ["/project/main.nl", "/project/other.nl"]
+        .into_iter()
+        .zip(sources)
+        .zip(&lines)
+        .map(|((path, source), lines)| SourceView { path, source, lines })
+        .collect();
+    // The third file has no view, as a file the caller did not give.
+    let span = |index: usize| {
+        let file = usize::from(byte(index)) % 3;
+        let length = sources.get(file).map_or(0, |source| source.len());
+        let (start, end) = (scaled(index + 1, length) as u32, scaled(index + 2, length) as u32);
+        Span::new(FileId(file as u32), start, end)
+    };
+    let text = |index: usize| String::from_utf8_lossy(&rest[scaled(index, rest.len())..]).into_owned();
+    let applicability = if byte(1) & 1 == 0 { Applicability::Certain } else { Applicability::Suggested };
+    let severity = if byte(1) & 2 == 0 { Severity::Error } else { Severity::Warning };
+    let mut diagnostic = Diagnostic::new(severity, Code::InvalidToken, text(2)).with_primary(span(3), text(6));
+    for secondary in 0..usize::from(byte(1) >> 2 & 3) {
+        diagnostic = diagnostic.with_secondary(span(7 + secondary), text(8 + secondary));
+    }
+    if byte(1) & 16 != 0 {
+        diagnostic = diagnostic.with_note(text(11));
+    }
+    if byte(1) & 32 != 0 {
+        diagnostic = diagnostic.with_help(text(12));
+    }
+    if byte(1) & 64 != 0 {
+        diagnostic = diagnostic.with_edit(applicability, span(13), text(11));
+    }
+    let human = render_human(&diagnostic, &files);
+    let is_plain = |text: &str| !text.chars().any(|character| drives_terminal(character) && character != '\t');
+    // Split at the line feeds alone: `lines` would drop a carriage return at a line's end unseen.
+    assert!(human.split('\n').all(is_plain), "a control character reached the page: {human:?}");
+    assert_eq!(colour_stripped(&render_terminal(&diagnostic, &files)), human, "the plain form with colour added");
+    let short = render_short(&diagnostic, &files);
+    assert_eq!(short.lines().count(), diagnostic.labels.len(), "a line, and one per secondary span: {short:?}");
+    assert!(short.split('\n').all(is_plain), "a control character reached the line: {short:?}");
+    let event = diagnostic_json(&diagnostic, &files);
+    let json = render_json(&diagnostic, &files);
+    let line = json.strip_suffix('\n').expect("the JSON form ends its line");
+    assert!(!line.chars().any(drives_terminal), "a control character reached the JSON line: {line:?}");
+    assert_eq!(line.parse().ok().as_ref(), Some(&event), "the JSON line parses back to the event");
+    let written = event["spans"].as_array().map(Vec::as_slice).unwrap_or_default();
+    assert_eq!(written.len(), diagnostic.labels.len(), "every label is a span");
+    for (label, written) in diagnostic.labels.iter().zip(written) {
+        let Some(source) = sources.get(label.span.file.0 as usize) else { continue };
+        let (start, end) = (label.span.start as usize, label.span.end as usize);
+        let numbers = |names: [&str; 2]| names.map(|name| written[name].as_u64());
+        let (line, column) = position_oracle(source, start);
+        let (end_line, end_column) = position_oracle(source, end);
+        assert_eq!(numbers(["line", "column"]), [Some(line), Some(column)], "the span's start: {written}");
+        assert_eq!(numbers(["end_line", "end_column"]), [Some(end_line), Some(end_column)], "its end: {written}");
+        assert_eq!(written["text"].as_str(), Some(&*String::from_utf8_lossy(&source[start..end])), "its text");
+    }
 }
 
 const INCREMENTAL_PATH: &str = "/project/main.nl";
@@ -410,9 +506,9 @@ pub struct CheckReach {
 }
 
 /// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
-/// yet, which leaves out the declaration that reached it and no other; every diagnostic points inside its file; and
-/// every function that checks clean lowers, all to one module the IR verifier, LLVM's verifier and code generation
-/// accept.
+/// yet, which leaves out the declaration that reached it and no other; every diagnostic points inside the files it
+/// names and one with an edit has a help, R-140; and every function that checks clean lowers, all to one module the IR
+/// verifier, LLVM's verifier and code generation accept.
 pub fn check(bytes: &[u8]) {
     check_reach_from(bytes, Database::function_input);
 }
@@ -428,16 +524,19 @@ pub fn check_reach_from(
     let database = &loaded.database;
     let found = database.files().iter().copied().find(|&file| database.path(file) == Path::new(CHECK_PATH));
     let file = found.expect("the load holds its root");
-    let length = database.text(file).bytes().len() as u32;
-    let spans_check = |diagnostics: &[Diagnostic]| {
+    let diagnostics_check = |diagnostics: &[Diagnostic]| {
         for diagnostic in diagnostics {
-            for label in &diagnostic.labels {
-                assert!(label.span.start <= label.span.end && label.span.end <= length, "{diagnostic:?}");
+            let labels = diagnostic.labels.iter().map(|label| label.span);
+            for span in labels.chain(diagnostic.edits.iter().map(|edit| edit.span)) {
+                let length = database.text(database.diagnostic_file(file, span.file)).bytes().len() as u32;
+                assert!(span.start <= span.end && span.end <= length, "{diagnostic:?}");
             }
+            let has_help = diagnostic.notes.iter().any(|note| note.kind == NoteKind::Help);
+            assert!(diagnostic.edits.is_empty() || has_help, "an edit without a help: {diagnostic:?}");
         }
     };
     let load_diagnostics = loaded.diagnostics(file);
-    spans_check(&load_diagnostics);
+    diagnostics_check(&load_diagnostics);
     let summary = database.file_summary(file);
     if summary.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error) {
         let lowered = summary.declarations.iter().any(|&declaration| function_input(database, declaration).is_some());
@@ -445,7 +544,7 @@ pub fn check_reach_from(
         return CheckReach::default();
     }
     if let Some(diagnostics) = supported_run(|| database.file_check_diagnostics(file)) {
-        spans_check(&diagnostics);
+        diagnostics_check(&diagnostics);
     }
     // What uses a function, a type or an import in error has no input, so where one stands, none is due; a type's own
     // check says whether it has a layout, R-198, R-330.
@@ -467,7 +566,7 @@ pub fn check_reach_from(
         let judged = supported_run(|| {
             let mut diagnostics = database.declaration_diagnostics(declaration);
             diagnostics.extend(database.duplicate_diagnostic(declaration));
-            spans_check(&diagnostics);
+            diagnostics_check(&diagnostics);
             let input = function_input(database, declaration);
             let signature = database.declaration_signature(declaration);
             let is_defined =

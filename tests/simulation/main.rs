@@ -21,7 +21,7 @@ use editor::{
     span_count,
 };
 use frontend::database::SourceText;
-use frontend::diagnostic::{Code, FileId};
+use frontend::diagnostic::{Code, FileId, Label};
 use frontend::format::{Refusal, format};
 use frontend::loader::{self, Layout};
 use frontend::query::names_dump;
@@ -691,7 +691,8 @@ fn format_command_schedules() {
 }
 
 /// Hello and a program of every form week 4 checks, beside the checkout's `std/`, under one seed's schedule: per
-/// file, its path, its diagnostics' codes and positions, and each function's lowering input, or the crash.
+/// file, its path, its diagnostics' codes with every label's file and bytes, and each function's lowering input, or
+/// the crash.
 fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
     let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
     let session =
@@ -705,8 +706,11 @@ fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, Str
             let file = loaded_file.file;
             let mut line = format!("{}", database.path(file).display());
             for diagnostic in loaded.diagnostics(file).iter().chain(&database.file_check_diagnostics(file)) {
-                let start = diagnostic.primary().map_or(0, |label| label.span.start);
-                line.push_str(&format!(" | {} {start}", diagnostic.code));
+                line.push_str(&format!(" | {}", diagnostic.code));
+                for Label { span, .. } in &diagnostic.labels {
+                    let named = database.path(database.diagnostic_file(file, span.file));
+                    line.push_str(&format!(" {}:{}..{}", named.display(), span.start, span.end));
+                }
             }
             for &declaration in &database.file_summary(file).declarations {
                 if let Some(input) = database.function_input(declaration) {
@@ -725,6 +729,7 @@ const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\ncons
     const Pair := struct {\n    left: u32;\n    right: u64;\n};\n\n\
     const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + LIMIT;\n};\n\n\
     const wrong := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n\n\
+    const wrong_text := fn() {\n    io.println(5);\n};\n\n\
     const main := fn() {\n    io.println(\"hello, world\");\n};\n";
 
 /// The checker over `std/` and a program under seeded schedules gives one outcome, the one of the first schedule;
@@ -738,6 +743,17 @@ fn check_schedules() {
     assert!(
         reference[0].contains(&format!("{} ", Code::ConversionInvalid)),
         "the narrowing is one error: {reference:?}"
+    );
+    let io_path = Path::new(STD_PATH).join("io.nl");
+    let io_source = reference_platform.files.read(&io_path).expect("std/io reads");
+    let parameter = "text: String";
+    let declared = [b"pub const println := fn(", parameter.as_bytes()].concat();
+    let start = io_source.windows(declared.len()).position(|window| window == declared).expect("println's text")
+        + declared.len()
+        - parameter.len();
+    assert!(
+        reference[0].contains(&format!(" {}:{start}..{}", io_path.display(), start + parameter.len())),
+        "the mismatched argument names its parameter in std/io: {reference:?}"
     );
     let test = SeededTest::new("simulation", "check_schedules", 100);
     let mut failed = 0;

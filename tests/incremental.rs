@@ -7,7 +7,8 @@
 //! Questions.
 //! Beneath them, the database's own firewall over `declaration_syntax` and `signature_syntax` after `apply_edit`,
 //! counted from the query spans each tracked function's first statement records, so a memo hit records nothing, and
-//! over the checker's queries, which an inserted line leaves unexecuted past `scope_declarations`.
+//! over the checker's queries, which an inserted line leaves unexecuted past `scope_declarations`, also where a
+//! diagnostic names a declaration of the edited file, R-140.
 
 mod session;
 
@@ -174,13 +175,18 @@ const DATABASE_QUERIES: &[&str] =
     &["file_parse", "file_summary", "file_diagnostics", "declaration_syntax", "signature_syntax"];
 
 fn program_load() -> Loaded {
+    files_load(&[(MAIN_PATH, DATABASE_MAIN), (SHAPES_PATH, DATABASE_SHAPES)])
+}
+
+/// Loads the program of `files` from `MAIN_PATH`, which reaches every one of them.
+fn files_load(files: &[(&str, &str)]) -> Loaded {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
-    for (path, text) in [(MAIN_PATH, DATABASE_MAIN), (SHAPES_PATH, DATABASE_SHAPES)] {
+    for (path, text) in files {
         platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
     }
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
     let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH));
-    assert_eq!(loaded.files.len(), 2, "main and shapes load");
+    assert_eq!(loaded.files.len(), files.len(), "every file loads");
     loaded
 }
 
@@ -333,4 +339,82 @@ fn sibling_signature_edit_executes_no_code_of_a_function_that_reads_nothing_of_i
     });
     assert_eq!(counts["function_code"], 1, "only the new function's code is asked for: {counts:?}");
     assert!(counts["declaration_lowers"] > 1, "each declaration's question is asked again: {counts:?}");
+}
+
+const CORE_PATH: &str = "/toolchain/std/core.nl";
+const EXTRA_PATH: &str = "/toolchain/std/extra.nl";
+/// A mismatched argument whose parameter `shapes.nl` declares, and a language item `extra.nl` declares after `core.nl`.
+const NAMING_MAIN: &str = "scope main;
+
+const shapes := scope \"shapes\";
+const extra := scope \"std/extra\";
+
+const scale := fn(value: u64) -> u32 {
+    return shapes.side(value);
+};
+";
+const NAMING_CORE: &str = "scope core;
+
+@lang(.void)
+pub const void := struct {};
+";
+const NAMING_EXTRA: &str = "scope extra;
+
+@lang(.void)
+pub const nothing := struct {};
+";
+
+/// Every checker diagnostic, each label with its file's path and the text it covers, as two databases compare them:
+/// a `FileId` differs between them.
+fn check_diagnostics(database: &Database) -> Vec<String> {
+    let mut lines = Vec::new();
+    for &file in database.files() {
+        for diagnostic in database.file_check_diagnostics(file) {
+            let mut line = format!("{} {} {:?}", diagnostic.code, diagnostic.message, diagnostic.notes);
+            for label in &diagnostic.labels {
+                let named = database.diagnostic_file(file, label.span.file);
+                let (start, end) = (label.span.start, label.span.end);
+                let text = &database.text(named).bytes()[start as usize..end as usize];
+                let (path, text) = (database.path(named).display(), String::from_utf8_lossy(text));
+                line.push_str(&format!(" | {path}:{start}..{end} `{text}` {}", label.text));
+            }
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+#[test]
+fn a_line_above_a_declaration_a_diagnostic_names_moves_its_span_and_checks_nothing() {
+    let load = |core: &str, shapes: &str| {
+        files_load(&[(MAIN_PATH, NAMING_MAIN), (SHAPES_PATH, shapes), (CORE_PATH, core), (EXTRA_PATH, NAMING_EXTRA)])
+    };
+    let mut loaded = load(NAMING_CORE, DATABASE_SHAPES);
+    let before = check_diagnostics(&loaded.database);
+    let inserted = "\n\n// an inserted line above every declaration\n";
+    let core = NAMING_CORE.replacen("\n\n", inserted, 1);
+    let shapes = DATABASE_SHAPES.replacen("\n\n", inserted, 1);
+    let mut after = Vec::new();
+    let counts = database_executions_of(CHECK_QUERIES, || {
+        let paths = [PathBuf::from(CORE_PATH), PathBuf::from(SHAPES_PATH)];
+        let texts = [&core, &shapes].map(|text| SourceText::read(text.as_bytes().to_vec()));
+        loaded.database.apply_edit(&paths, texts.into());
+        after = check_diagnostics(&loaded.database);
+    });
+    let expected = BTreeMap::from([("scope_declarations", 2), ("declaration_signature", 0), ("body_check", 0)]);
+    assert_eq!(counts, expected, "no check executes again");
+    assert_eq!(after, check_diagnostics(&load(&core, &shapes).database), "a fresh database's diagnostics");
+    // Each names its place in the edited file, which moved, and nothing else of it changed.
+    for (path, source, edited, text) in
+        [(SHAPES_PATH, DATABASE_SHAPES, &shapes, "length: u32"), (CORE_PATH, NAMING_CORE, &core, "void :=")]
+    {
+        let named = |source: &str| {
+            let start = source.find(text).expect("the source holds the text");
+            let shown = text.trim_end_matches(" :=");
+            format!(" | {path}:{start}..{} `{shown}` ", start + shown.len())
+        };
+        let place = before.iter().position(|line| line.contains(&named(source))).expect("the place is named");
+        assert_eq!(after[place], before[place].replace(&named(source), &named(edited)));
+    }
+    assert_eq!((before.len(), after.len()), (2, 2), "the mismatch and the second item: {before:?}");
 }

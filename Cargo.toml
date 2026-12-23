@@ -194,6 +194,7 @@ syn = { version = "=3.0.10", features = ["full", "visit"] }
 toml = "=1.2.3"
 tree-sitter = "=0.27.3"
 tree-sitter-language = "=0.1.9"
+unicode-width = { version = "=0.2.3", default-features = false }
 xxhash-rust = { version = "=0.8.21", features = ["xxh3"] }
 
 [profile.dev]

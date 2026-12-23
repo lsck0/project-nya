@@ -3,7 +3,7 @@ error[N0003]: expected `;`, found `const`
   |
 3 | const x := 1
   |             ^ expected `;`
-help: apply this edit
+help: insert the missing `;`
   |
 3 | const x := 1;
   |             ~

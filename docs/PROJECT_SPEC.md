@@ -7479,3 +7479,25 @@ confirmed it. Requirement ids point to where the rule lives now.
   xtask budgets` holds it as a floor. The clause never runs against `--budgets`, whose callers run beside other tests.
   Rejected: one import chain through the units, as the language server's corpus has (a round per file, so nothing would
   parse in parallel), and padding with comments (lines no later stage sees).
+- 2026-12-23, P1a's diagnostic model and renderer, decided by the agent under the principles of R-140, R-336, R-381 and
+  COMPILER_SPEC's Observability and accessibility: colour is written whenever the form is `human` and standard output a
+  terminal, whether the form was asked for or is the default, the severity and the primary underline red for an error
+  and yellow for a warning, the gutter and the secondary labels blue, `note` green, `help` cyan and an edit's text
+  green, each in SGR escapes whose removal leaves the plain form byte for byte. A control character, a line break in a
+  message or a label among them, shows as its picture, and a C1 control or a bidirectional override as `U+FFFD`, in the
+  text forms, and the JSON line of every event writes each as its `\uXXXX` escape; a note of several lines continues
+  under its first. Every compiler diagnostic with an edit has a help, the missing `;` too. Help notes head the edits in
+  order, and one past the edits stands with the notes, where it was dropped before. A secondary span of a cached result
+  names its place by the declaration it stands in, `database::declaration_file_id`, or by a file, `database::file_id`,
+  and the driver renders every diagnostic of a run over one table of views, each file's line index built once. Three
+  diagnostics carry one from now: a second language item names the first, a mismatched argument the parameter it is
+  passed to, and a problem of the precedence table the other declaration in its own file. An underline is measured in
+  terminal cells by `unicode-width` 0.2.3, a new dependency, and a span over several lines is underlined on its first
+  line, `continues to line <n>` behind the mark, and on its last, which carries the label. A source line past 120 cells
+  is cut around its mark. The renderer gains the `render` fuzz target. Reverses the loader entry of 2026-12-22 where
+  each file's diagnostics render over that file alone. Rejected: absolute spans in cached results (an edit above the
+  other declaration would re-execute them, R-381), one cell per character (a CJK string moves the mark off its code), an
+  own width table (Unicode's changes with every version), rustc's rail beside a span of several lines (it moves every
+  line of the snippet and needs a lane per overlapping span), and control characters written as they are (a dependency's
+  source could clear or rewrite the reader's terminal), and cutting to the terminal's own width (std gives none, so it
+  takes a dependency or an own system call, and one input would print two texts).

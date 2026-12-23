@@ -121,13 +121,6 @@ pub fn declaration_kind(db: Db<'_>, declaration: Declaration) -> Option<Declarat
     found.map(|position| names.ordered(position)).find(|entry| entry.declaration == declaration).map(|entry| entry.kind)
 }
 
-/// The span of a declaration's name in its copy: an operator's or a conversion's is its whole name, `u8.(_ + _)`.
-pub(crate) fn declaration_name_span(db: Db<'_>, declaration: Declaration) -> Option<Span> {
-    let syntax = queries::signature_syntax(db, declaration)?;
-    let view = View::new(&syntax);
-    view.declaration().and_then(|node| view.slot(node, 0)).map(|name| view.span(name))
-}
-
 // ------------------------------------------------------------------------------------------------- language items
 
 /// The language items, R-401, each the first `std` declaration its `@lang` mark names; later rows land with their
@@ -280,6 +273,24 @@ impl<'syntax> View<'syntax> {
     }
 }
 
+/// A span in another declaration's signature copy, `read` picking it from the declaration's node, named by that
+/// declaration so the result holding it stays position-free, R-381.
+fn declaration_span(
+    db: Db<'_>,
+    declaration: Declaration,
+    read: impl FnOnce(&View<'_>, NodeIndex) -> Option<Span>,
+) -> Option<Span> {
+    let syntax = queries::signature_syntax(db, declaration)?;
+    let view = View::new(&syntax);
+    let span = read(&view, view.declaration()?)?;
+    Some(Span { file: queries::declaration_file_id(declaration), ..span })
+}
+
+/// The name another declaration declares; an operator's or a conversion's is its whole name, `u8.(_ + _)`.
+pub(crate) fn declaration_name_span(db: Db<'_>, declaration: Declaration) -> Option<Span> {
+    declaration_span(db, declaration, |view, node| view.slot(node, 0).map(|name| view.span(name)))
+}
+
 /// A mark of the copy's declaration: its name, its node and its arguments.
 struct Mark {
     name: String,
@@ -287,6 +298,15 @@ struct Mark {
     arguments: Vec<NodeIndex>,
 }
 const _: () = assert!(size_of::<Mark>() == 56);
+
+const _: () = assert!(size_of::<Expression>() == 16);
+const _: () = assert!(size_of::<Place>() == 12);
+const _: () = assert!(size_of::<Statement>() == 12);
+const _: () = assert!(size_of::<Block>() == 16);
+const _: () = assert!(size_of::<Pattern>() == 8);
+const _: () = assert!(size_of::<Arm>() == 20);
+const _: () = assert!(size_of::<Target>() == 8);
+const _: () = assert!(size_of::<Local>() == 8);
 
 /// The marks before the copy's declaration, in source order; a tag ends the run, P6's.
 fn marks(view: &View<'_>) -> Vec<Mark> {
@@ -479,15 +499,6 @@ pub struct Local {
     pub mutable: bool,
     pub addressed: bool,
 }
-
-const _: () = assert!(size_of::<Expression>() == 16);
-const _: () = assert!(size_of::<Place>() == 12);
-const _: () = assert!(size_of::<Statement>() == 12);
-const _: () = assert!(size_of::<Block>() == 16);
-const _: () = assert!(size_of::<Pattern>() == 8);
-const _: () = assert!(size_of::<Arm>() == 20);
-const _: () = assert!(size_of::<Target>() == 8);
-const _: () = assert!(size_of::<Local>() == 8);
 
 /// A function's checked body, position-free: its expressions and places with their types, its blocks, its locals,
 /// parameters first, the functions it names and the literals' bits and bytes, and its diagnostics, positioned in its

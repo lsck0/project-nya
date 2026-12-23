@@ -18,7 +18,7 @@ use serde_json::Map;
 
 use crate::commands::Invocation;
 use crate::format_command::{Sources, sources_walk};
-use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, file_report, std_directory};
+use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, program_report, std_directory};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -228,16 +228,13 @@ fn sources_find(platform: &Platform, output: &Output<'_>) -> Result<(PathBuf, Ve
 /// Reports each file that did not read or parse and each of `import_diagnostics`, in path order, and returns the exit
 /// code they give.
 fn files_report(loaded: &Loaded, output: &Output<'_>) -> u8 {
-    let database = &loaded.database;
-    let mut exit_code = EXIT_SUCCESS;
-    for &file in database.files() {
-        let mut diagnostics = query::unanswered(database, file).to_vec();
+    let read = |file| {
+        let mut diagnostics = query::unanswered(&loaded.database, file).to_vec();
         let imports = loaded.import_diagnostics.iter().filter(|(importer, _)| *importer == file);
         diagnostics.extend(imports.map(|(_, diagnostic)| diagnostic.clone()));
-        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        exit_code = exit_code.max(file_report(database, file, &diagnostics, output));
-    }
-    exit_code
+        diagnostics
+    };
+    program_report(loaded, read, output)
 }
 
 /// The `query` event of R-336: its `kind` and its `answer`, one located line for each place under `short` and `human`.
