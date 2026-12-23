@@ -683,7 +683,8 @@ struct BodyChecker<'checker> {
     open_targets: Vec<control::OpenTarget<'checker>>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     path_ended: bool,
-    /// The checked expressions no row uses, since an operand before them never returns.
+    /// The checked expressions no row uses: an operand before them never returns, or a constant's place stands for the
+    /// value its name gave.
     unreached: Vec<u32>,
     /// Each callee's index in `CheckedBody::callees`, by its declaration's index.
     callee_indices: BTreeMap<u32, u32>,

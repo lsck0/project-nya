@@ -141,7 +141,10 @@ impl BodyChecker<'_> {
         match self.body.expressions[checked as usize] {
             Expression::Read(place) if !matches!(self.place_root(place), Place::Value(_)) => Some(place),
             // An integer a name gives is a constant's.
-            Expression::Integer(integer) if is_name => Some(self.place_push(Place::Constant(integer), written)),
+            Expression::Integer(integer) if is_name => {
+                self.unreached.push(checked);
+                Some(self.place_push(Place::Constant(integer), written))
+            }
             _ => {
                 let message = "this is a value and no place: a place is a local, a field or what a pointer points to, \
                                R-113"

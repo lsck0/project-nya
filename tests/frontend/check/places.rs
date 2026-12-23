@@ -254,21 +254,26 @@ fn a_type_deeper_than_any_written_one_is_named_up_to_a_depth() {
     assert_eq!(diagnostics[0]["message"].as_str(), Some(found.as_str()));
 }
 
-/// Structs that hold one another 20,000 deep, the outermost first, are laid out and lowered.
-#[test]
-fn a_chain_of_structs_needs_no_stack_of_its_length() {
+/// `const T<n>` down to `const T1`, each a struct of the next, and `T0` with one field of `innermost`.
+fn structs_nested(count: usize, innermost: &str) -> String {
     let mut source = "scope main;\n\n".to_owned();
-    for index in (1..=20_000).rev() {
+    for index in (1..=count).rev() {
         source.push_str(&format!("const T{index} := struct {{ held: T{}; }};\n", index - 1));
     }
-    source.push_str(
-        "const T0 := struct { value: u64; };\n\nconst f := fn(value: *T20000) -> T20000 {\n    return value;\n};\n",
-    );
+    source.push_str(&format!("const T0 := struct {{ value: {innermost}; }};\n"));
+    source
+}
+
+/// Structs that hold one another 20,000 deep, the outermost first, are laid out and lowered, and a cycle through more
+/// of them than layouts nest is found from wherever it is entered.
+#[test]
+fn a_chain_of_structs_needs_no_stack_of_its_length() {
+    let used = "\nconst f := fn(value: *T20000) -> T20000 {\n    return value;\n};\n";
+    let source = format!("{}{used}", structs_nested(20_000, "u64"));
     let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
     assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
-    let cycle = source.replacen("value: u64", "value: T20000", 1);
-    let database = database_of(&cycle);
-    for name in ["T20000", "T0", "T7"] {
+    let database = database_of(&structs_nested(2_000, "T2000"));
+    for name in ["T2000", "T0", "T7"] {
         let written = Type::named(&database, declared(&database, name));
         assert_eq!(database.type_layout(written).kind, LayoutKind::Cyclic, "{name} holds itself");
     }
