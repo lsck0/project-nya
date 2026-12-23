@@ -437,7 +437,7 @@ const _: () = assert!(size_of::<Edge<'_>>() == 24);
 const _: () = assert!(size_of::<CallType>() == 32);
 
 const _: () = assert!(size_of::<SiteItem>() == 32);
-const _: () = assert!(size_of::<InstructionItem>() == 96);
+const _: () = assert!(size_of::<InstructionItem>() == 128);
 
 impl Module {
     /// The bytes of the symbol function `index` defines, empty for an index out of range.
@@ -1192,8 +1192,8 @@ enum CallType {
 /// A call signature: parameter types and the result, `void` as its class.
 type Signature = (Vec<CallType>, CallType);
 
-/// The signature of each undefined callee's first call by its symbol's bytes, which codegen declares it by, so two
-/// symbols of one name are one callee.
+/// The signature of each callee no function of the module defines, its first call's, by its symbol's bytes, which
+/// codegen declares it by, so two symbols of one name are one callee.
 type Signatures<'module> = BTreeMap<&'module [u8], Signature>;
 
 /// Checks every rule of the module; the first broken one is the error.
@@ -1605,8 +1605,10 @@ impl<'module> FunctionVerifier<'module> {
         let mut next = 0u32;
         for site in &self.function.sites {
             let checks = self.function.instruction(site.instruction).is_some_and(Instruction::has_site);
-            if site.instruction < next || !checks {
-                return Err(self.error(None, "each site is of an instruction that checks its operands, in order"));
+            if site.instruction < next || !checks || site.offset == SITE_NONE {
+                return Err(
+                    self.error(None, "each site is an offset, of an instruction that checks its operands, in order")
+                );
             }
             next = site.instruction + 1;
         }
@@ -1619,6 +1621,9 @@ impl<'module> FunctionVerifier<'module> {
 
     /// The edges of a terminator: each enters a block other than the entry and passes values of its arguments' types.
     fn edges_verify(&self, index: u32, instruction: &Instruction, block: u32) -> Result<(), VerifyError> {
+        if !instruction.type_word.is_void() {
+            return Err(self.error(Some(index), "a jump, a branch or a switch gives no value"));
+        }
         let edges = self.function.edges(instruction);
         let edges = edges.ok_or_else(|| self.error(Some(index), "the edges' record lies outside extra"))?;
         for edge in edges {
@@ -1670,13 +1675,13 @@ impl<'module> FunctionVerifier<'module> {
             .ok_or_else(|| self.error(Some(index), "an operand is an aggregate where a scalar or vector stands"))
     }
 
-    /// The layout of the tuple (T, b1) whose T `holds` accepts, that T.
+    /// The layout of the tuple (T, b1) whose T `holds` accepts and whose flag lies past it, that T.
     fn flagged_value(&self, tuple: Type, holds: impl Fn(Class) -> bool) -> Option<Type> {
         let layout = self.function.layout(tuple).filter(|layout| layout.field_count == 2)?;
         let (value, flag) = (self.function.field(layout, 0)?, self.function.field(layout, 1)?);
-        let valid = value.field_type.as_class().is_some_and(holds)
-            && value.offset == 0
-            && flag.field_type == Type::class(Class::B1);
+        let class = value.field_type.as_class().filter(|class| holds(*class))?;
+        let valid =
+            value.offset == 0 && flag.offset >= u64::from(class.bytes()) && flag.field_type == Type::class(Class::B1);
         valid.then_some(value.field_type)
     }
 
@@ -2022,6 +2027,9 @@ impl<'module> FunctionVerifier<'module> {
             }
             Opcode::Return => {
                 self.exit_verify(index, block)?;
+                if !type_word.is_void() {
+                    return fail("a return gives no value");
+                }
                 if second != Value::NONE.0 {
                     return fail("a return takes one operand");
                 }
@@ -2236,40 +2244,273 @@ impl<'module> FunctionVerifier<'module> {
 // ------------------------------------------------------------------------------------------------------------- hash
 
 /// A function's IR hash, the key R-017 caches its machine code by: equal in every process, since it reads no id
-/// value and no index of the module's symbol table.
+/// value and no index of the module's symbol table, of `extra` or of the function's layouts.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct IrHash(pub u128);
 
+/// What a stream of bytes is written to.
+trait Sink {
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Sink for Xxh3 {
+    fn put(&mut self, bytes: &[u8]) {
+        self.update(bytes);
+    }
+}
+
+impl Sink for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+/// One operand of an instruction by its meaning, which the hash and the dump both read, so neither can leave out what
+/// the other has.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Operand<'function> {
+    Value(Value),
+    /// A field's index or a schedule point's site.
+    Number(u32),
+    Callee(SymbolIndex),
+    /// The values a call passes.
+    Arguments(&'function [u32]),
+    Constant(Constant<'function>),
+    /// The ranges of a `validated` load, none for a plain one.
+    Ranges(Vec<(u128, u128)>),
+    Ordering(u32),
+    Operation(u32),
+    Trap(TrapKind, Option<SymbolIndex>),
+    /// An edge and the value a `switch` takes it for, `None` for its default, which stands last.
+    Edge(Option<u128>, Edge<'function>),
+    /// What a record outside `extra` holds, in IR the verifier rejects.
+    Invalid,
+}
+
+/// The layouts a function's types reach, numbered by their first use, one number for equal contents.
+struct UsedLayouts {
+    /// Each layout's number, `u32::MAX` for one no type reaches.
+    numbers: Vec<u32>,
+    /// The layout of each number, after those its fields hold.
+    order: Vec<u32>,
+}
+
+impl UsedLayouts {
+    fn number(&self, value_type: Type) -> Option<u32> {
+        let number = self.numbers.get(value_type.as_layout()? as usize)?;
+        (*number != u32::MAX).then_some(*number)
+    }
+}
+
+/// The word of a type, a symbol or an argument that names nothing, in IR the verifier rejects.
+const WORD_INVALID: u32 = u32::MAX - 1;
+
 impl IrFunction {
-    /// The xxh3-128 of the function's IR with each symbol written as its kind and bytes and each layout as its
-    /// contents; meant for a function `module_verify` accepted, and total over any other.
+    /// The xxh3-128 of `stream`; meant for a function `module_verify` accepted, and total over any other.
     pub fn hash(&self, symbols: &Symbols) -> IrHash {
-        let layouts = self.layout_hashes();
-        let mut hasher = FunctionHasher { function: self, symbols, layouts, state: Xxh3::new() };
-        hasher.symbol(self.symbol);
-        hasher.type_word(self.result);
-        hasher.word(self.blocks.len() as u32);
+        let mut state = Xxh3::new();
+        self.stream_write(symbols, &mut state);
+        IrHash(state.digest128())
+    }
+
+    /// The bytes the hash reads, which name the function and no other: every list follows its length, every operand is
+    /// written by its meaning, a block argument as its block and position, a symbol as its kind and bytes and a layout
+    /// as its contents, and a layout no type reaches is left out.
+    pub fn stream(&self, symbols: &Symbols) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.stream_write(symbols, &mut bytes);
+        bytes
+    }
+
+    fn stream_write(&self, symbols: &Symbols, sink: &mut impl Sink) {
+        let layouts = self.layouts_used();
+        let mut writer = StreamWriter { function: self, symbols, layouts, sink };
+        writer.layouts_write();
+        writer.symbol(self.symbol);
+        writer.type_word(self.result);
+        writer.word(self.cleanup_scopes.len() as u32);
+        self.cleanup_scopes.iter().for_each(|parent| writer.word(*parent));
+        writer.word(self.blocks.len() as u32);
         for block in &self.blocks {
-            hasher.word(block.argument_count);
-            for argument in 0..block.argument_count {
-                let word = self.extra.get(block.arguments_start as usize + argument as usize);
-                hasher.type_word(Type(word.copied().unwrap_or(u32::MAX)));
+            writer.word(block.argument_count);
+            self.block_types(block).for_each(|argument| writer.type_word(argument));
+            writer.word(block.cleanup_scope);
+            writer.word(block.cleanup_of);
+            writer.word(block.instruction_count);
+        }
+        writer.word(self.instructions.len() as u32);
+        let mut sites = self.sites.iter().peekable();
+        for (index, instruction) in self.instructions.iter().enumerate() {
+            writer.word(instruction.opcode as u32);
+            writer.type_word(instruction.type_word);
+            self.operands_visit(instruction, |operand| writer.operand(operand));
+            let site = sites.next_if(|site| site.instruction as usize <= index);
+            writer.word(site.map_or(SITE_NONE, |site| site.offset));
+        }
+    }
+
+    /// The types of a block's arguments, none when they lie outside `extra`.
+    fn block_types(&self, block: &Block) -> impl Iterator<Item = Type> + '_ {
+        let words = self.words(block.arguments_start, block.argument_count as usize).unwrap_or_default();
+        words.iter().map(|word| Type(*word))
+    }
+
+    /// A block argument's block and its position there.
+    fn argument_place(&self, value: Value) -> Option<(u32, u32)> {
+        let argument = value.as_argument()?;
+        let block = self.argument_block(argument)?;
+        Some((block, argument - self.blocks[block as usize].arguments_start))
+    }
+
+    /// Gives `visit` each operand the instruction's row in `opcode.rs` states, in one order for the hash and the dump.
+    fn operands_visit<'function>(
+        &'function self,
+        instruction: &Instruction,
+        mut visit: impl FnMut(Operand<'function>),
+    ) {
+        let [first, second] = instruction.operands;
+        let value = |word: u32| Operand::Value(Value(word));
+        let arguments = |list: u32| self.list(list).map_or(Operand::Invalid, Operand::Arguments);
+        match instruction.opcode {
+            Opcode::Const => visit(self.constant(first).map_or(Operand::Invalid, Operand::Constant)),
+            Opcode::Add
+            | Opcode::Subtract
+            | Opcode::Multiply
+            | Opcode::AddWrap
+            | Opcode::SubtractWrap
+            | Opcode::MultiplyWrap
+            | Opcode::AddOverflow
+            | Opcode::SubtractOverflow
+            | Opcode::MultiplyOverflow
+            | Opcode::Divide
+            | Opcode::Remainder
+            | Opcode::ShiftLeft
+            | Opcode::ShiftRight
+            | Opcode::BitAnd
+            | Opcode::BitOr
+            | Opcode::BitXor
+            | Opcode::Equal
+            | Opcode::NotEqual
+            | Opcode::CompareLess
+            | Opcode::CompareLessEqual
+            | Opcode::CompareGreater
+            | Opcode::CompareGreaterEqual
+            | Opcode::FloatAdd
+            | Opcode::FloatSubtract
+            | Opcode::FloatMultiply
+            | Opcode::FloatDivide
+            | Opcode::Element
+            | Opcode::Store
+            | Opcode::Copy => [first, second].map(value).into_iter().for_each(visit),
+            Opcode::BitNot
+            | Opcode::ReduceAnd
+            | Opcode::ReduceOr
+            | Opcode::FloatNegate
+            | Opcode::Convert
+            | Opcode::ConvertWrap
+            | Opcode::ConvertRound
+            | Opcode::ConvertTruncate
+            | Opcode::ConvertSaturate
+            | Opcode::Bitcast
+            | Opcode::Return => visit(value(first)),
+            Opcode::Field => [value(first), Operand::Number(second)].into_iter().for_each(visit),
+            Opcode::Local | Opcode::Asm => {}
+            Opcode::Load => {
+                visit(value(first));
+                visit(self.valid_ranges(instruction).map_or(Operand::Invalid, Operand::Ranges));
             }
-            hasher.word(block.instruction_count);
-            hasher.word(block.cleanup_scope);
-            hasher.word(block.cleanup_of);
+            Opcode::Fence => visit(Operand::Ordering(first)),
+            Opcode::AtomicLoad => [value(first), Operand::Ordering(second)].into_iter().for_each(visit),
+            Opcode::AtomicStore
+            | Opcode::AtomicRmw
+            | Opcode::CompareExchange
+            | Opcode::CompareExchangeWeak
+            | Opcode::FloatMultiplyAdd => {
+                visit(value(first));
+                match (instruction.opcode, self.record(instruction).unwrap_or_default()) {
+                    (Opcode::FloatMultiplyAdd, [right, addend]) => {
+                        [*right, *addend].map(value).into_iter().for_each(visit);
+                    }
+                    (_, [stored, order]) => {
+                        [value(*stored), Operand::Ordering(*order)].into_iter().for_each(visit);
+                    }
+                    (_, [operation, operand, order]) => {
+                        let operands = [Operand::Operation(*operation), value(*operand), Operand::Ordering(*order)];
+                        operands.into_iter().for_each(visit);
+                    }
+                    (_, [expected, desired, success, failure]) => {
+                        [*expected, *desired].map(value).into_iter().for_each(&mut visit);
+                        [*success, *failure].map(Operand::Ordering).into_iter().for_each(visit);
+                    }
+                    _ => visit(Operand::Invalid),
+                }
+            }
+            Opcode::Call | Opcode::TailCall => {
+                [Operand::Callee(SymbolIndex(first)), arguments(second)].into_iter().for_each(visit);
+            }
+            Opcode::CallValue | Opcode::CallC => [value(first), arguments(second)].into_iter().for_each(visit),
+            Opcode::Yield => visit(Operand::Number(first)),
+            Opcode::Check | Opcode::Trap => {
+                if instruction.opcode == Opcode::Check {
+                    visit(value(first));
+                }
+                visit(self.trap(instruction).map_or(Operand::Invalid, |(kind, message)| Operand::Trap(kind, message)));
+            }
+            Opcode::Jump | Opcode::Branch | Opcode::Switch => {
+                if instruction.opcode != Opcode::Jump {
+                    visit(value(first));
+                }
+                let mut edges = self.edges(instruction).unwrap_or_default();
+                let mut values = Vec::new();
+                if instruction.opcode == Opcode::Switch && !edges.is_empty() {
+                    values = self.switch_values(instruction).unwrap_or_default();
+                    edges.rotate_left(1);
+                }
+                if edges.is_empty() {
+                    visit(Operand::Invalid);
+                }
+                for (index, edge) in edges.into_iter().enumerate() {
+                    visit(Operand::Edge(values.get(index).copied(), edge));
+                }
+            }
         }
-        for parent in &self.cleanup_scopes {
-            hasher.word(*parent);
-        }
-        for instruction in &self.instructions {
-            hasher.instruction(instruction);
-        }
-        for site in &self.sites {
-            hasher.word(site.instruction);
-            hasher.word(site.offset);
-        }
-        IrHash(hasher.state.digest128())
+    }
+
+    fn layouts_used(&self) -> UsedLayouts {
+        let hashes = self.layout_hashes();
+        let mut used = UsedLayouts { numbers: vec![u32::MAX; self.layouts.len()], order: Vec::new() };
+        let mut by_contents: BTreeMap<u128, u32> = BTreeMap::new();
+        let mut reach = |value_type: Type| {
+            // Each layout being numbered and its next field: the layouts its fields hold come first.
+            let mut open: Vec<(u32, u32)> = value_type.as_layout().map(|index| (index, 0)).into_iter().collect();
+            while let Some((index, next)) = open.last().copied() {
+                let layout = self.layouts.get(index as usize);
+                let Some(layout) = layout.filter(|_| used.numbers[index as usize] == u32::MAX) else {
+                    open.pop();
+                    continue;
+                };
+                if let Some(field) = self.field(layout, next) {
+                    // A layout holds earlier ones alone; one that does not is written as invalid.
+                    let held = field.field_type.as_layout().filter(|held| *held < index);
+                    if let Some(top) = open.last_mut() {
+                        top.1 += 1;
+                    }
+                    open.extend(held.map(|held| (held, 0)));
+                    continue;
+                }
+                let new = used.order.len() as u32;
+                let number = *by_contents.entry(hashes[index as usize]).or_insert(new);
+                if number == new {
+                    used.order.push(index);
+                }
+                used.numbers[index as usize] = number;
+                open.pop();
+            }
+        };
+        reach(self.result);
+        self.blocks.iter().flat_map(|block| self.block_types(block)).for_each(&mut reach);
+        self.instructions.iter().for_each(|instruction| reach(instruction.type_word));
+        used
     }
 
     /// Each layout's contents hashed once in index order, a nested layout by its earlier hash, so a type word hashes
@@ -2302,114 +2543,110 @@ impl IrFunction {
     }
 }
 
-/// Writes a function's IR to the hash: every run of variable length after its count, so no two functions write one
-/// byte sequence.
-struct FunctionHasher<'function> {
+/// Writes a function's IR to the hash or to bytes: every run of variable length after its count, so no two functions
+/// write one byte sequence.
+struct StreamWriter<'function, S> {
     function: &'function IrFunction,
     symbols: &'function Symbols,
-    /// Each layout's hash, `IrFunction::layout_hashes`.
-    layouts: Vec<u128>,
-    state: Xxh3,
+    layouts: UsedLayouts,
+    sink: &'function mut S,
 }
 
-impl FunctionHasher<'_> {
+impl<S: Sink> StreamWriter<'_, S> {
     fn word(&mut self, word: u32) {
-        self.state.update(&word.to_le_bytes());
+        self.sink.put(&word.to_le_bytes());
+    }
+
+    fn wide(&mut self, value: u128) {
+        self.sink.put(&value.to_le_bytes());
+    }
+
+    fn layouts_write(&mut self) {
+        self.word(self.layouts.order.len() as u32);
+        for position in 0..self.layouts.order.len() {
+            let layout = self.function.layouts[self.layouts.order[position] as usize];
+            self.sink.put(&layout.size.to_le_bytes());
+            self.word(layout.align);
+            self.word(layout.field_count);
+            for index in 0..layout.field_count {
+                let Some(field) = self.function.field(&layout, index) else {
+                    self.word(WORD_INVALID);
+                    break;
+                };
+                self.sink.put(&field.offset.to_le_bytes());
+                self.type_word(field.field_type);
+            }
+        }
     }
 
     fn symbol(&mut self, index: SymbolIndex) {
-        match self.symbols.get(index) {
-            Some(symbol) => {
-                let bytes = self.symbols.symbol_bytes(symbol);
-                self.state.update(&[symbol.kind as u8]);
-                self.word(bytes.len() as u32);
-                self.state.update(bytes);
-            }
-            None => self.word(u32::MAX),
-        }
+        let Some(symbol) = self.symbols.get(index) else { return self.word(WORD_INVALID) };
+        let bytes = self.symbols.symbol_bytes(symbol);
+        self.word(symbol.kind as u32);
+        self.word(bytes.len() as u32);
+        self.sink.put(bytes);
     }
 
     fn type_word(&mut self, value_type: Type) {
-        let layout = value_type.as_layout().and_then(|index| self.layouts.get(index as usize)).copied();
-        match (value_type.as_lanes(), layout) {
-            (Some(_), _) => self.word(value_type.0),
-            (None, Some(layout)) => {
-                self.word(Type::LAYOUT);
-                self.state.update(&layout.to_le_bytes());
+        let word = match value_type.as_lanes() {
+            Some(_) => value_type.0,
+            None => self.layouts.number(value_type).map_or(WORD_INVALID, |number| Type::layout(number).0),
+        };
+        self.word(word);
+    }
+
+    fn value(&mut self, value: u32) {
+        match self.function.argument_place(Value(value)) {
+            Some((block, position)) => {
+                self.word(block | Value::ARGUMENT);
+                self.word(position);
             }
-            (None, None) => self.word(u32::MAX),
+            None if Value(value).as_argument().is_some() => self.word(WORD_INVALID),
+            None => self.word(value),
         }
     }
 
-    fn instruction(&mut self, instruction: &Instruction) {
-        self.word(instruction.opcode as u32);
-        self.type_word(instruction.type_word);
-        let [first, second] = instruction.operands;
-        match instruction.opcode {
-            Opcode::Const => {
-                if let Some(constant) = self.function.constant(first) {
-                    self.word(constant.byte_count);
-                    self.word(constant.relocations.len() as u32);
-                    for (bytes, used) in constant.chunks() {
-                        self.state.update(&bytes[..used]);
-                    }
-                    for (offset, symbol) in constant.relocation_pairs() {
-                        self.word(offset);
-                        self.symbol(symbol);
-                    }
+    fn values(&mut self, values: &[u32]) {
+        self.word(values.len() as u32);
+        values.iter().for_each(|value| self.value(*value));
+    }
+
+    fn operand(&mut self, operand: Operand<'_>) {
+        match operand {
+            Operand::Value(value) => self.value(value.0),
+            Operand::Number(word) | Operand::Ordering(word) | Operand::Operation(word) => self.word(word),
+            Operand::Callee(symbol) => self.symbol(symbol),
+            Operand::Arguments(values) => self.values(values),
+            Operand::Constant(constant) => {
+                self.word(constant.byte_count);
+                for (bytes, used) in constant.chunks() {
+                    self.sink.put(&bytes[..used]);
+                }
+                self.word(constant.relocations.len() as u32);
+                for (offset, symbol) in constant.relocation_pairs() {
+                    self.word(offset);
+                    self.symbol(symbol);
                 }
             }
-            Opcode::Call | Opcode::TailCall | Opcode::CallC | Opcode::CallValue => {
-                if matches!(instruction.opcode, Opcode::Call | Opcode::TailCall) {
-                    self.symbol(SymbolIndex(first));
-                } else {
-                    self.word(first);
-                }
-                let arguments = self.function.list(second).unwrap_or_default();
-                self.word(arguments.len() as u32);
-                arguments.iter().for_each(|argument| self.word(*argument));
-            }
-            Opcode::Check | Opcode::Trap => {
-                self.word(first);
-                if let Some((kind, message)) = self.function.trap(instruction) {
-                    self.word(kind as u32);
-                    self.word(u32::from(message.is_some()));
-                    message.into_iter().for_each(|message| self.symbol(message));
-                }
-            }
-            Opcode::Jump | Opcode::Branch | Opcode::Switch => {
-                if instruction.opcode != Opcode::Jump {
-                    self.word(first);
-                }
-                let edges = self.function.edges(instruction).unwrap_or_default();
-                self.word(edges.len() as u32);
-                for edge in edges {
-                    self.word(edge.block);
-                    self.word(edge.arguments.len() as u32);
-                    edge.arguments.iter().for_each(|argument| self.word(*argument));
-                }
-                if instruction.opcode == Opcode::Switch {
-                    for value in self.function.switch_values(instruction).unwrap_or_default() {
-                        self.state.update(&value.to_le_bytes());
-                    }
-                }
-            }
-            Opcode::Load => {
-                self.word(first);
-                let ranges = self.function.valid_ranges(instruction).unwrap_or_default();
+            Operand::Ranges(ranges) => {
                 self.word(ranges.len() as u32);
                 for (low, high) in ranges {
-                    self.state.update(&low.to_le_bytes());
-                    self.state.update(&high.to_le_bytes());
+                    self.wide(low);
+                    self.wide(high);
                 }
             }
-            _ => {
-                self.word(first);
-                match self.function.record(instruction) {
-                    Some([]) | None => self.word(second),
-                    Some(record) => record.iter().for_each(|word| self.word(*word)),
-                }
+            Operand::Trap(kind, message) => {
+                self.word(kind as u32);
+                self.word(u32::from(message.is_some()));
+                message.into_iter().for_each(|message| self.symbol(message));
             }
+            Operand::Edge(value, edge) => {
+                self.word(u32::from(value.is_some()));
+                value.into_iter().for_each(|value| self.wide(value));
+                self.word(edge.block);
+                self.values(edge.arguments);
+            }
+            Operand::Invalid => self.word(WORD_INVALID),
         }
     }
 }
@@ -2434,6 +2671,11 @@ pub struct InstructionItem {
     pub opcode: Opcode,
     /// The instruction as one line of text, `%3 = call_c s64 %2(%0, %1)`.
     pub text: String,
+    /// What stands before the instruction: its block's arguments and cleanup scope at a block's first, and before the
+    /// function's first its parameters, result, layouts and cleanup scopes; empty for any other.
+    pub header: String,
+    /// The offset of its trap site in the function's declaration.
+    pub offset: Option<u32>,
     /// Its trap site, once `IrFunction::sites_place` placed it.
     pub site: Option<SiteItem>,
 }
@@ -2447,6 +2689,12 @@ impl InstructionItem {
         fields.insert("index".to_owned(), self.index.into());
         fields.insert("opcode".to_owned(), self.opcode.name().into());
         fields.insert("text".to_owned(), self.text.clone().into());
+        if !self.header.is_empty() {
+            fields.insert("header".to_owned(), self.header.clone().into());
+        }
+        if let Some(offset) = self.offset {
+            fields.insert("offset".to_owned(), offset.into());
+        }
         if let Some(site) = &self.site {
             fields.insert("path".to_owned(), site.path.clone().into());
             fields.insert("line".to_owned(), site.line.into());
@@ -2457,7 +2705,9 @@ impl InstructionItem {
 
     pub fn line(&self) -> String {
         let site = self.site.as_ref().map(|site| format!(" at {}:{}:{}", site.path, site.line, site.column));
-        format!("{} {}{}", self.function, self.text, site.unwrap_or_default())
+        let offset = self.offset.map(|offset| format!(" +{offset}")).unwrap_or_default();
+        let header: String = self.header.lines().map(|line| format!("{} {line}\n", self.function)).collect();
+        format!("{header}{} {}{}{offset}", self.function, self.text, site.unwrap_or_default())
     }
 }
 
@@ -2467,14 +2717,18 @@ impl Module {
         let mut items = Vec::new();
         for function in &self.functions {
             let name = self.symbols.text(function.symbol);
+            let dumper = Dumper { function, symbols: &self.symbols, layouts: function.layouts_used() };
             for (index, instruction) in function.instructions.iter().enumerate() {
                 let begun = function.blocks.partition_point(|block| block.instructions_start <= index as u32);
+                let block = begun.saturating_sub(1) as u32;
                 items.push(InstructionItem {
                     function: name.clone(),
-                    block: begun.saturating_sub(1) as u32,
+                    block,
                     index: index as u32,
                     opcode: instruction.opcode,
-                    text: function.instruction_text(index as u32, &self.symbols),
+                    text: dumper.instruction(index as u32),
+                    header: dumper.header(block, index as u32),
+                    offset: function.site(index as u32).map(|site| site.offset),
                     site: function.path.zip(function.site(index as u32)).map(|(path, site)| SiteItem {
                         path: self.symbols.text(path),
                         line: site.line,
@@ -2488,128 +2742,143 @@ impl Module {
 }
 
 impl IrFunction {
+    /// The instruction as one line: its value, opcode, type word and operands.
+    pub fn instruction_text(&self, index: u32, symbols: &Symbols) -> String {
+        Dumper { function: self, symbols, layouts: self.layouts_used() }.instruction(index)
+    }
+}
+
+/// Writes a function's dump, which names the function as its hash does: two different functions never dump alike.
+struct Dumper<'function> {
+    function: &'function IrFunction,
+    symbols: &'function Symbols,
+    layouts: UsedLayouts,
+}
+
+impl Dumper<'_> {
     fn type_text(&self, value_type: Type) -> String {
-        match (value_type.as_lanes(), value_type.as_layout()) {
+        match (value_type.as_lanes(), self.layouts.number(value_type)) {
             (Some((class, 1)), _) => class.name().to_owned(),
             (Some((lane, lanes)), _) => format!("{}x{lanes}", lane.name()),
-            (None, Some(layout)) => format!("layout{layout}"),
-            (None, None) => format!("type{:#x}", value_type.0),
+            (None, Some(number)) => format!("layout{number}"),
+            (None, None) => "invalid".to_owned(),
         }
     }
 
-    fn value_text(value: u32) -> String {
-        match Value(value).as_argument() {
-            _ if value == Value::NONE.0 => "none".to_owned(),
-            Some(argument) => format!("%argument{argument}"),
+    fn types_text(&self, types: impl Iterator<Item = Type>) -> String {
+        types.map(|value_type| self.type_text(value_type)).collect::<Vec<_>>().join(", ")
+    }
+
+    fn value_text(&self, value: u32) -> String {
+        match self.function.argument_place(Value(value)) {
+            Some((block, position)) => format!("%block{block}.{position}"),
+            None if value == Value::NONE.0 => "none".to_owned(),
+            None if Value(value).as_argument().is_some() => "invalid".to_owned(),
             None => format!("%{value}"),
         }
     }
 
-    /// The instruction as one line: its value, opcode, type word and operands.
-    pub fn instruction_text(&self, index: u32, symbols: &Symbols) -> String {
-        let Some(instruction) = self.instruction(index) else { return String::new() };
-        let [first, second] = instruction.operands;
-        let opcode = instruction.opcode.name();
-        let type_text = self.type_text(instruction.type_word);
-        let arguments = |list: u32| {
-            let words = self.list(list).unwrap_or_default();
-            words.iter().map(|word| Self::value_text(*word)).collect::<Vec<_>>().join(", ")
-        };
-        let operands = match instruction.opcode {
-            Opcode::Const => match self.constant(first) {
-                Some(constant) => {
-                    let bytes: String = constant.bytes().map(|byte| format!("{byte:02x}")).collect();
-                    let relocations: Vec<String> = constant
-                        .relocation_pairs()
-                        .map(|(offset, symbol)| format!(" @{offset}={:?}", symbols.text(symbol)))
-                        .collect();
-                    format!("0x{bytes}{}", relocations.concat())
-                }
-                None => "invalid".to_owned(),
-            },
-            Opcode::Call | Opcode::TailCall => format!("{}({})", symbols.text(SymbolIndex(first)), arguments(second)),
-            Opcode::CallC | Opcode::CallValue => format!("{}({})", Self::value_text(first), arguments(second)),
-            Opcode::Local => String::new(),
-            Opcode::Check | Opcode::Trap => match self.trap(instruction) {
-                Some((kind, message)) => {
-                    let message = message.map(|message| format!(" {:?}", symbols.text(message))).unwrap_or_default();
-                    let condition =
-                        if instruction.opcode == Opcode::Check { Self::value_text(first) } else { String::new() };
-                    format!("{} {condition}{message}", kind.name()).trim_end().to_owned()
-                }
-                None => "invalid".to_owned(),
-            },
-            Opcode::Jump | Opcode::Branch | Opcode::Switch => self.edges_text(instruction),
-            Opcode::Field => format!("{}, {second}", Self::value_text(first)),
-            Opcode::Yield => first.to_string(),
-            Opcode::Load if second != Value::NONE.0 => {
-                let ranges = self.valid_ranges(instruction).unwrap_or_default();
-                let ranges: Vec<String> = ranges.iter().map(|(low, high)| format!("{low}..={high}")).collect();
-                format!("{} in {}", Self::value_text(first), ranges.join(" "))
-            }
-            Opcode::Fence
-            | Opcode::AtomicLoad
-            | Opcode::AtomicStore
-            | Opcode::AtomicRmw
-            | Opcode::CompareExchange
-            | Opcode::CompareExchangeWeak
-            | Opcode::FloatMultiplyAdd => self.record_text(instruction),
-            _ if second == Value::NONE.0 => Self::value_text(first),
-            _ => format!("{}, {}", Self::value_text(first), Self::value_text(second)),
-        };
-        let line = match self.value_type(Value(index)) {
-            Some(_) => format!("%{index} = {opcode} {type_text} {operands}"),
-            None => format!("{opcode} {type_text} {operands}"),
-        };
-        line.trim_end().to_owned()
+    fn values_text(&self, values: &[u32]) -> String {
+        values.iter().map(|value| self.value_text(*value)).collect::<Vec<_>>().join(", ")
     }
 
-    /// The operands of an atomic row, `add %0, %3, sequential`, or of a `float_multiply_add`.
-    fn record_text(&self, instruction: &Instruction) -> String {
-        let [first, second] = instruction.operands;
-        let ordering = |word: &u32| MemoryOrdering::from_word(*word).map_or("invalid", MemoryOrdering::name).to_owned();
-        let place = Self::value_text(first);
-        let texts = match (instruction.opcode, self.record(instruction).unwrap_or_default()) {
-            (Opcode::Fence, _) => vec![ordering(&first)],
-            (Opcode::AtomicLoad, _) => vec![place, ordering(&second)],
-            (Opcode::AtomicStore, [value, order]) => vec![place, Self::value_text(*value), ordering(order)],
-            (Opcode::AtomicRmw, [operation, value, order]) => {
-                let name = AtomicOperation::from_word(*operation).map_or("invalid", AtomicOperation::name);
-                vec![format!("{name} {place}"), Self::value_text(*value), ordering(order)]
-            }
-            (Opcode::FloatMultiplyAdd, [right, addend]) => {
-                vec![place, Self::value_text(*right), Self::value_text(*addend)]
-            }
-            (_, [expected, desired, success, failure]) => {
-                let values = [Self::value_text(*expected), Self::value_text(*desired)];
-                [vec![place], values.to_vec(), vec![ordering(success), ordering(failure)]].concat()
-            }
-            _ => vec!["invalid".to_owned()],
-        };
-        texts.join(", ")
-    }
-
-    /// A terminator's operand and edges: `%4 3: block1(%2), block2()`, a `switch`'s default last.
-    fn edges_text(&self, instruction: &Instruction) -> String {
-        let Some(edges) = self.edges(instruction) else { return "invalid".to_owned() };
-        let mut texts: Vec<String> = edges
-            .iter()
-            .map(|edge| {
-                let arguments: Vec<String> = edge.arguments.iter().map(|word| Self::value_text(*word)).collect();
-                format!("block{}({})", edge.block, arguments.join(", "))
-            })
-            .collect();
-        if instruction.opcode == Opcode::Switch {
-            for (text, value) in texts.iter_mut().skip(1).zip(self.switch_values(instruction).unwrap_or_default()) {
-                *text = format!("{value}: {text}");
-            }
-            texts.rotate_left(1);
+    /// A text symbol quoted, a nya function by its name, quoted after its kind where the name could read as something
+    /// else, and a C function quoted after its kind.
+    fn symbol_text(&self, index: SymbolIndex) -> String {
+        let Some(symbol) = self.symbols.get(index) else { return "invalid".to_owned() };
+        let bytes = self.symbols.symbol_bytes(symbol);
+        let text = self.symbols.text(index);
+        let is_plain = bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_'));
+        match symbol.kind {
+            SymbolKind::Text => format!("{text:?}"),
+            SymbolKind::Function if is_plain && !bytes.is_empty() => text,
+            kind => format!("{} {text:?}", kind.name()),
         }
-        let operand = match instruction.opcode {
-            Opcode::Jump => String::new(),
-            _ => format!("{}, ", Self::value_text(instruction.operands[0])),
+    }
+
+    fn operand_text(&self, operand: &Operand<'_>) -> String {
+        let named = |name: Option<&'static str>| name.unwrap_or("invalid").to_owned();
+        match operand {
+            Operand::Value(value) => self.value_text(value.0),
+            Operand::Number(number) => number.to_string(),
+            Operand::Callee(symbol) => self.symbol_text(*symbol),
+            Operand::Arguments(values) => format!("({})", self.values_text(values)),
+            Operand::Constant(constant) => {
+                let mut text = String::from("0x");
+                constant.bytes().for_each(|byte| text.push_str(&format!("{byte:02x}")));
+                for (offset, symbol) in constant.relocation_pairs() {
+                    text.push_str(&format!(" @{offset}={}", self.symbol_text(symbol)));
+                }
+                text
+            }
+            Operand::Ranges(ranges) => {
+                let ranges: Vec<String> = ranges.iter().map(|(low, high)| format!("{low}..={high}")).collect();
+                format!(" in {}", ranges.join(" "))
+            }
+            Operand::Ordering(word) => named(MemoryOrdering::from_word(*word).map(MemoryOrdering::name)),
+            Operand::Operation(word) => named(AtomicOperation::from_word(*word).map(AtomicOperation::name)),
+            Operand::Trap(kind, message) => {
+                let message = message.map(|message| format!(" {}", self.symbol_text(message)));
+                format!("{}{}", kind.name(), message.unwrap_or_default())
+            }
+            Operand::Edge(value, edge) => {
+                let value = value.map(|value| format!("{value}: ")).unwrap_or_default();
+                format!("{value}block{}({})", edge.block, self.values_text(edge.arguments))
+            }
+            Operand::Invalid => "invalid".to_owned(),
+        }
+    }
+
+    /// The instruction as one line, `%3 = call_c s64 %2(%0, %1)`, a `switch`'s default edge last.
+    fn instruction(&self, index: u32) -> String {
+        let Some(instruction) = self.function.instruction(index) else { return String::new() };
+        let mut operands = String::new();
+        self.function.operands_visit(instruction, |operand| {
+            if matches!(&operand, Operand::Ranges(ranges) if ranges.is_empty()) {
+                return;
+            }
+            if !operands.is_empty() && !matches!(operand, Operand::Arguments(_) | Operand::Ranges(_)) {
+                operands.push_str(", ");
+            }
+            operands.push_str(&self.operand_text(&operand));
+        });
+        let result = self.function.value_type(Value(index)).map(|_| format!("%{index} = ")).unwrap_or_default();
+        let (opcode, type_text) = (instruction.opcode.name(), self.type_text(instruction.type_word));
+        format!("{result}{opcode} {type_text} {operands}").trim_end().to_owned()
+    }
+
+    /// What `InstructionItem::header` says of the instruction at `index` of `block`, a line each.
+    fn header(&self, block: u32, index: u32) -> String {
+        let function = self.function;
+        let Some(begun) = function.blocks.get(block as usize).filter(|begun| begun.instructions_start == index) else {
+            return String::new();
         };
-        format!("{operand}{}", texts.join(", "))
+        let scope_text = |scope: u32| if scope == CLEANUP_NONE { "none".to_owned() } else { format!("scope{scope}") };
+        let mut lines = Vec::new();
+        if index == 0 {
+            let parameters = function.entry().map(|entry| self.types_text(function.block_types(entry)));
+            let (name, result) = (self.symbol_text(function.symbol), self.type_text(function.result));
+            lines.push(format!("{name} := fn({}) -> {result}", parameters.unwrap_or_default()));
+            for (number, layout) in self.layouts.order.iter().enumerate() {
+                let layout = &function.layouts[*layout as usize];
+                let fields = (0..layout.field_count).map_while(|field| function.field(layout, field));
+                let fields = fields.map(|field| format!("{} at {}", self.type_text(field.field_type), field.offset));
+                let fields = fields.collect::<Vec<_>>().join(", ");
+                lines.push(format!("layout{number}: size {}, align {}, ({fields})", layout.size, layout.align));
+            }
+            for (scope, parent) in function.cleanup_scopes.iter().enumerate() {
+                lines.push(format!("scope{scope}: in {}", scope_text(*parent)));
+            }
+        }
+        let mut line = format!("block{block}({}):", self.types_text(function.block_types(begun)));
+        if begun.cleanup_scope != CLEANUP_NONE {
+            line.push_str(&format!(" in {}", scope_text(begun.cleanup_scope)));
+        }
+        if begun.cleanup_of != CLEANUP_NONE {
+            line.push_str(&format!(" deferred of {}", scope_text(begun.cleanup_of)));
+        }
+        lines.push(line);
+        lines.join("\n")
     }
 }
 
@@ -2703,7 +2972,7 @@ mod tests {
         let sum = builder.binary(Opcode::AddWrap, Type::class(Class::U8), parameter, parameter);
         builder.return_value(Some(sum));
         let function = builder.finish();
-        assert_eq!(function.instruction_text(0, &symbols), "%0 = add_wrap u8 %argument0, %argument0");
+        assert_eq!(function.instruction_text(0, &symbols), "%0 = add_wrap u8 %block0.0, %block0.0");
         assert_eq!(function.instruction_text(1, &symbols), "return void %0");
     }
 }

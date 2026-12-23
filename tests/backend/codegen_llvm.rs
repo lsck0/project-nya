@@ -61,7 +61,7 @@ fn options_for(triple: &str) -> CodegenOptions {
     options
 }
 
-fn generate_one(module: Module) -> Result<Object, CodegenError> {
+pub(crate) fn generate_one(module: Module) -> Result<Object, CodegenError> {
     let mut results = modules_generate(&ThreadExecutor::new(1), vec![Arc::new(module)], &options_with_text());
     results.remove(0)
 }
@@ -70,7 +70,7 @@ fn generate_one(module: Module) -> Result<Object, CodegenError> {
 
 /// A module using `opcode`, written as its row says; the match has no wildcard, so an opcode added to the table
 /// without a case here fails to compile.
-fn opcode_module(opcode: Opcode) -> Module {
+pub(crate) fn opcode_module(opcode: Opcode) -> Module {
     let mut symbols = Symbols::default();
     let symbol = symbols.add(SymbolKind::Function, format!("unit.{}", opcode.name()).as_bytes());
     let u32_type = Type::class(Class::U32);

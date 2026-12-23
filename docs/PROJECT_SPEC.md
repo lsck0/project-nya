@@ -255,6 +255,8 @@ vendor/                     the headers, stubs and libraries nya ships to every 
   archives.toml             the hash of every prebuilt archive per target, R-404; the archives are built, not checked in
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
+  backend/ir/rows.rs        every row that computes a value, run natively and compared with the exact result
+  backend/ir/stream.rs      the bytes the IR hash reads, decoded back into their one function, and the dump's text
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
   cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN, the full tier
   determinism.rs            one seed, one event sequence
@@ -7438,3 +7440,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   call falls back to SelectionDAG), `byval` for the functions a `tail_call` reaches (a second convention, and their
   addresses could not be taken), and a copy only where the callee tail calls (the caller would depend on the callee's
   body, against R-003).
+
+- 2026-12-23, what the IR hash and the dump read, decided by the agent under the principles of R-017 (a changed function
+  is regenerated) and R-378: the hash reads a stream that names one function and no other, every list after its length,
+  every operand by its meaning, a block argument as its block and position, a symbol as its kind and bytes, and the
+  layouts a type reaches as a table in order of first use. The dump writes the same operands from the same walk, and
+  before a block's first instruction its arguments and cleanup scope, before a function's first its signature, layouts
+  and scopes. A decoder in the tests reads the stream back into the function, over generated functions and verified
+  mutants, and two functions have one stream exactly when they have one dump. A trap site always has an offset. A
+  vector `divide` or `remainder` traps the kind of its first failing lane, R-045. Rejected: a list of the fields the
+  hash must hold (two reviews each found another one missing).

@@ -416,6 +416,27 @@ fn prototype_type(crossing: Type) -> ValueType {
     if prototype_narrow(crossing).is_some() { ValueType::Integer(PROTOTYPE_BITS_MIN) } else { value_type(crossing) }
 }
 
+/// An `i1` true when a lane of `first` is set below every set lane of `second`, two `i1` or two vectors of `lanes`.
+fn lanes_before(
+    writer: &mut ModuleWriter<'_>,
+    first: ValueId,
+    second: ValueId,
+    lanes: u32,
+) -> Result<ValueId, NativeError> {
+    if lanes == 1 {
+        return Ok(first);
+    }
+    let mask = ValueType::Integer(lanes);
+    let (first, second) = (writer.bit_cast(first, mask)?, writer.bit_cast(second, mask)?);
+    let (zero, ones) = (writer.integer_constant(lanes, 0)?, writer.integer_constant(lanes, u128::MAX)?);
+    // The bits below the lowest one of `second`, every bit when it has none: `(second - 1) & !second`.
+    let below = writer.integer_binary(IntegerOperation::Add, second, ones)?;
+    let unset = writer.integer_binary(IntegerOperation::Xor, second, ones)?;
+    let below = writer.integer_binary(IntegerOperation::And, below, unset)?;
+    let before = writer.integer_binary(IntegerOperation::And, first, below)?;
+    writer.compare(Predicate::NotEqual, before, zero)
+}
+
 /// The LLVM result of a call returning `result`, `result_type` its type when it is a scalar: none for `void` and for
 /// one the caller's stack slot receives through the result address.
 fn call_result(result: Type, result_type: impl Fn(Type) -> ValueType) -> Option<ValueType> {
@@ -1156,14 +1177,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 self.flagged_write(function, instruction.type_word, wrapped, overflowed)?
             }
             Opcode::Divide | Opcode::Remainder => {
-                let (lane, _) = Self::lanes_of(instruction.type_word)?;
+                let (lane, lanes) = Self::lanes_of(instruction.type_word)?;
                 let lanes_type = value_type(instruction.type_word);
                 let (left, right) = (operand(first)?.0, operand(second)?.0);
                 let widened = self.computes_widened(instruction.type_word);
                 let writer = &mut *self.writer;
                 let zero = writer.splat_constant(lanes_type, 0)?;
                 let divisor_zero = writer.compare(Predicate::Equal, right, zero)?;
-                Self::trap_write(writer, Some(divisor_zero), TrapKind::Division, site)?;
                 if lane.is_signed() {
                     // The minimum by minus one: both differences are zero, so one compare asks for both.
                     let minimum = writer.splat_constant(lanes_type, 1u128 << (lane.bits() - 1))?;
@@ -1172,7 +1192,13 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                     let right_difference = writer.integer_binary(IntegerOperation::Xor, right, minus_one)?;
                     let difference = writer.integer_binary(IntegerOperation::Or, left_difference, right_difference)?;
                     let overflows = writer.compare(Predicate::Equal, difference, zero)?;
+                    // The first failing lane names the kind, R-045: a zero divisor traps here only below every lane
+                    // that overflows, and past this trap a lane that overflows is the first.
+                    let zero_first = lanes_before(writer, divisor_zero, overflows, lanes)?;
+                    Self::trap_write(writer, Some(zero_first), TrapKind::Division, site)?;
                     Self::trap_write(writer, Some(overflows), TrapKind::Overflow, site)?;
+                } else {
+                    Self::trap_write(writer, Some(divisor_zero), TrapKind::Division, site)?;
                 }
                 let operation = match (instruction.opcode == Opcode::Divide, lane.is_signed()) {
                     (true, true) => IntegerOperation::DivideSigned,

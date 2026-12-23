@@ -2,6 +2,7 @@
 
 mod opcode;
 pub(crate) mod rows;
+mod stream;
 
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
@@ -877,7 +878,7 @@ fn the_dump_names_lanes_operations_and_orderings() {
     });
     let function = &module.functions[0];
     let text: Vec<String> = (0..5).map(|index| function.instruction_text(index, &module.symbols)).collect();
-    assert!(text[1].contains("add ") && text[1].contains("sequential"), "{text:?}");
+    assert!(text[1].contains(" add, ") && text[1].contains("sequential"), "{text:?}");
     assert!(text[3].contains("f32x4"), "{text:?}");
 }
 
@@ -932,4 +933,79 @@ fn verifier_refuses_an_aggregate_as_a_block_argument() {
         None
     });
     assert!(rule_broken(&module).contains("block 1's argument"));
+}
+
+#[test]
+fn verifier_refuses_a_flag_that_lies_over_its_value() {
+    let word = Type::class(Class::U32);
+    for (offset, holds) in [(0, false), (3, false), (4, true)] {
+        let module = function_module(&[word, word], Type::VOID, |builder, _| {
+            let tuple = builder.layout_add(8, 4, &[(0, word), (offset, Type::class(Class::B1))]);
+            builder.binary(Opcode::AddOverflow, tuple, builder.parameter(0), builder.parameter(1));
+            let place = builder.local(word);
+            let values = [builder.parameter(0), builder.parameter(1)];
+            let orderings = [MemoryOrdering::Sequential; 2];
+            builder.compare_exchange(Opcode::CompareExchange, tuple, place, values, orderings);
+            None
+        });
+        assert_eq!(module_verify(&module).is_ok(), holds, "a flag at {offset}");
+    }
+}
+
+#[test]
+fn verifier_compares_undefined_callees_by_name() {
+    let module = function_module(&[Type::class(Class::U32)], Type::VOID, |builder, symbols| {
+        let callees = [(); 2].map(|()| symbols.add(SymbolKind::Function, b"unit.other"));
+        builder.call(callees[0], Type::VOID, &[builder.parameter(0)]);
+        builder.call(callees[1], Type::class(Class::U64), &[builder.parameter(0); 2]);
+        None
+    });
+    assert!(rule_broken(&module).contains("one signature"));
+}
+
+#[test]
+fn verifier_refuses_a_terminator_that_gives_a_value() {
+    let edges: [fn(&mut FunctionBuilder); 4] = [
+        |builder| builder.jump(1, &[]),
+        |builder| {
+            let zero = builder.integer(Class::U32, 0);
+            let holds = builder.compare(Opcode::Equal, zero, zero);
+            builder.branch(holds, (1, &[]), (1, &[]));
+        },
+        |builder| {
+            let zero = builder.integer(Class::U32, 0);
+            builder.switch(zero, (1, &[]), &[(3, 1, &[])]);
+        },
+        |builder| builder.return_value(None),
+    ];
+    for leave in edges {
+        let mut module = function_module(&[], Type::VOID, |builder, _| {
+            leave(builder);
+            builder.block_begin(&[]);
+            None
+        });
+        assert_eq!(module_verify(&module), Ok(()));
+        let function = &mut module.functions[0];
+        let last = function.blocks[0].instruction_count as usize - 1;
+        function.instructions[last].type_word = Type::class(Class::F64);
+        assert!(rule_broken(&module).contains("gives no value"), "{:?}", function_opcode(&module, last));
+    }
+}
+
+fn function_opcode(module: &Module, index: usize) -> Opcode {
+    module.functions[0].instructions[index].opcode
+}
+
+#[test]
+fn a_frame_counts_the_copy_of_each_aggregate_passed_and_a_vector_result() {
+    let word = Type::class(Class::U64);
+    let vector = Type::vector(Class::F32, 4);
+    let module = function_module(&[Type::layout(0)], Type::VOID, |builder, symbols| {
+        builder.layout_add(24, 8, &[(0, word), (8, word), (16, word)]);
+        let callee = symbols.add(SymbolKind::Function, b"unit.other");
+        builder.call(callee, vector, &[builder.parameter(0); 2]);
+        None
+    });
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module.functions[0].frame_bytes(), 16 + 24 + 24);
 }
