@@ -14596,6 +14596,70 @@ stderr:
 diagnostics:
 ```
 
+### Two functions returning the same struct written in place return one type
+
+An anonymous struct is structural: the same field names, order and types are one type wherever they are written.
+
+<!-- case: s04_r213_anonymous_structs_structural | requires: R-213, R-121 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const cell_size := fn() -> struct { width: u32; height: u32; } {
+    return .{ width = 1, height = 2 };
+};
+
+const grid_size := fn() -> struct { width: u32; height: u32; } {
+    return .{ width = 3, height = 4 };
+};
+
+const area := fn(size: struct { width: u32; height: u32; }) -> u32 {
+    return size.width * size.height;
+};
+
+const main := fn() {
+    let mut size := cell_size();
+    assert area(size) == 2;
+    size = grid_size();
+    assert area(size) == 12;
+    io.print_line("ok");
+};
+```
+```expected
+exit: 0
+stdout:
+| ok
+stderr:
+diagnostics:
+```
+
+### Another field order is another anonymous struct
+
+Order fixes the layout, so the same fields in another order are another type.
+
+<!-- case: s04_r213_anonymous_struct_field_order_error | requires: R-213 | phase: P6 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const cell_size := fn() -> struct { width: u32; height: u32; } {
+    return .{ width = 1, height = 2 };
+};
+
+const turned_size := fn() -> struct { height: u32; width: u32; } {
+    return cell_size();
+};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:8:12
+```
+
 ### A literal bound to a generic parameter stays structural
 
 The struct `.{ x = 1, y = 2 }` makes as the argument of `$T` is structural, so the call's result never converts to `Point`.
@@ -14665,9 +14729,9 @@ stderr:
 diagnostics:
 ```
 
-### meta.is_structural tells anonymous unions from const-bound ones
+### meta.is_structural tells anonymous types from const-bound ones
 
-An anonymous union is structural and a `const`-bound one is nominal.
+An anonymous union, struct or tuple is structural and a `const`-bound union or struct is nominal.
 
 <!-- case: s04_r213_is_structural | requires: R-213, R-101, R-121 | phase: P7 | kind: run -->
 ```nya path=main.nl
@@ -14681,9 +14745,24 @@ const Signal := union {
     off;
 };
 
+const Point := struct {
+    x: u32;
+};
+
+const origin := fn() -> struct { x: u32; } {
+    return .{ x = 0 };
+};
+
+const structural := fn(value: $T) -> b8 {
+    return meta.is_structural(T);
+};
+
 const main := fn() {
     assert meta.is_structural(union { a; b; });
     assert not meta.is_structural(Signal);
+    assert structural(origin());
+    assert meta.is_structural((u32, u8));
+    assert not meta.is_structural(Point);
     io.print_line("ok");
 };
 ```

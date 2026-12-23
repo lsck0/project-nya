@@ -5455,3 +5455,18 @@ confirmed it. Requirement ids point to where the rule lives now.
   P8, where a real closed output pipe reaches that exit, R-178. P7's row closes that part of R-317 and P8's the rest.
   `print_line` returns nothing, so it needs no `exit_code` of R-242, which is P10's. Rejected: the 141 alone at P8, and
   the temporary kept until P10.
+
+- 2026-12-23, anonymous structs are structural, by the designer: binding by `const` is what makes a type nominal, and
+  anything anonymous is structural, as anonymous unions, R-253, and tuples, R-213, already are. Two `struct { ... }`
+  written in place are one type when their field names, their order and their types are equal, the rule R-102 gives the
+  struct a `.{ ... }` literal makes for a `$T` parameter, so both are one kind of type; order counts because it fixes
+  the layout, and an anonymous struct never converts implicitly into a nominal one. A `const`-bound struct stays
+  nominal, R-026 and R-222 unchanged. R-213, R-102, R-025, R-289, R-311 and COMPILER_SPEC, Interned ids and arenas, say
+  so, and R-071 says that its key is for a type a function body builds as a value, not for one written in place;
+  `meta.is_structural` holds for every anonymous type, and `meta.trace` and `meta.trace_set` say they take a union. One
+  rule for every nameless type: two functions returning the same in-place struct returned incompatible types, and
+  another declaration writing the same type could not meet a shape's requirement whose return type is an in-place
+  struct. Reverses R-213's nominal type of its place, for which no reason was recorded. The frozen P6 gate test
+  `r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_nominal` held it, so it is rewritten, rehashed and
+  renamed `r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_structural`. Rejected: nominal per place
+  (two equal types that never meet).

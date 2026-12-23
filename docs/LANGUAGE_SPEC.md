@@ -460,7 +460,8 @@ const STACK_EMPTY: Stack(u32, 8) = .{};
 - [ ] **R-025** Every function has a stable symbol, identical across builds, so a reloaded image resolves the same
       names: `<scope path>.<name>(<parameter types>) -> <return type>`, with `/` turned into `.`, the parameter types
       separated by `, `, `-> void` written out for a function returning nothing, and each type written as its own
-      stable symbol (glyphs prototype: `src/check.rs#symbol_name`, without the signature). Every function
+      stable symbol, an anonymous struct, R-213, by its fields' names and types in order and never by its place (glyphs
+      prototype: `src/check.rs#symbol_name`, without the signature). Every function
       carries its signature, overloaded or not, R-186, so adding an overload renames nothing, and a changed signature
       is a changed symbol to hot reload, R-016. `meta.declaration(name)` returns every overload of the name, R-175. A
       generic instance's symbol writes its compile time arguments by their canonical encoding, R-289, as a hash when
@@ -854,26 +855,31 @@ let (width, height) := wheel.bounds();
       every push does when the arena is full, R-188.
 - [ ] **R-213** `(A, B)` is a tuple: a product without names, compared structurally, so two tuples of the same types are
       one type. It is built `(a, b)`, read `.0`, `.1`, and destructured by pattern, `let (low, high) := bounds();`. A
-      one-element tuple does not exist, and `()` is no type; `void` is the empty product. `struct { ... }` written in
-      place, as a field, a payload or a return type, is an anonymous struct, a nominal type of that place, built and
-      destructured like any struct. The struct a `.{ ... }` literal makes as the argument of a `$T` parameter, R-102, is
-      structural instead, and never converts to a nominal one. An anonymous `union { ... }` is structural wherever it
-      stands, R-253, its tag numbered in sorted name order; the trace handle of R-242, `std/error`'s `error.Trace`, is
-      part of every anonymous union's layout, as error or not, read and written only through
-      `meta.trace(value: *U) -> error.Trace` and `meta.trace_set(value: *mut U, trace: error.Trace)`, R-247. Each
-      requires `meta.is_structural(U)`, a compile time entry, R-082, so a call over a `const`-bound union is a compile
-      error at the call. A union value a literal or a wrap builds holds `error.Trace`'s default, the empty trace, until
-      a `!` or a widening wrap records a site. The handle is in the layout but no part of the union's value:
-      `meta.variants`, `meta.type_info`'s fields, the induced shapes of R-237, the canonical encoding of R-289 and the
-      digest of R-264 leave it out, so two `.full` errors are equal whatever their traces, and
-      `meta.is_structural(U) -> b8` tells an anonymous union from a `const`-bound one, so `Propagating`'s induced
-      `propagated` records only where a handle is. A union bound by a `const`, `const Shape := union { ... };`, is
-      nominal, R-037: its tags number in declaration order and its attachments travel with it, R-222. As the error of a
-      `Result` it lies in R-253's lattice by its variants as an anonymous one does, so `arena.OutOfMemory` converts into
-      `union { full; out_of_memory; }` and into `error.Error` at a wrap site, re-tagged by variant name, R-279, and
-      `Propagating` is induced over it, R-036. Such a union carries no trace handle: its induced `propagated` does
-      nothing, and its trace starts at the first wrap site that converts it into an anonymous union or `error.Error`,
-      which records that site, R-242.
+      one-element tuple does not exist, and `()` is no type; `void` is the empty product. Binding by `const` is what
+      makes a type nominal: a type written in place has no name and is structural. `struct { ... }` written in place, as
+      the type of a field, a payload, a parameter, a result or a local, is an anonymous struct, built and destructured
+      like any struct, and two are one type when their field names, their order and their types are equal; order counts
+      because it fixes the layout, R-330. So two functions returning `struct { width: u32; height: u32; }` return one
+      type, a member writing it meets a shape's requirement that writes it, R-223, and the struct a `.{ ... }` literal
+      makes as the argument of a `$T` parameter, R-102, is the same kind of type. An anonymous struct never converts
+      implicitly into a nominal one, and a struct bound by a `const` stays nominal. A `struct { ... }` a function body
+      builds as a value of type `type` is not written in place and keeps the key of R-071. An anonymous `union { ... }`
+      is structural wherever it stands, R-253, its tag numbered in sorted name order; the trace handle of R-242,
+      `std/error`'s `error.Trace`, is part of every anonymous union's layout, as error or not, read and written only
+      through `meta.trace(value: *U) -> error.Trace` and `meta.trace_set(value: *mut U, trace: error.Trace)`, R-247.
+      Each takes a union and requires `meta.is_structural(U)`, a compile time entry, R-082, so a call over a
+      `const`-bound union, or over a type that is no union, is a compile error at the call. A union value a literal or a
+      wrap builds holds `error.Trace`'s default, the empty trace, until a `!` or a widening wrap records a site. The
+      handle is in the layout but no part of the union's value: `meta.variants`, `meta.type_info`'s fields, the induced
+      shapes of R-237, the canonical encoding of R-289 and the digest of R-264 leave it out, so two `.full` errors are
+      equal whatever their traces, and `meta.is_structural(U) -> b8` tells an anonymous type, a union, a struct or a
+      tuple, from a `const`-bound one, so `Propagating`'s induced `propagated` records only where a handle is. A union
+      bound by a `const`, `const Shape := union { ... };`, is nominal, R-037: its tags number in declaration order and
+      its attachments travel with it, R-222. As the error of a `Result` it lies in R-253's lattice by its variants as an
+      anonymous one does, so `arena.OutOfMemory` converts into `union { full; out_of_memory; }` and into `error.Error`
+      at a wrap site, re-tagged by variant name, R-279, and `Propagating` is induced over it, R-036. Such a union
+      carries no trace handle: its induced `propagated` does nothing, and its trace starts at the first wrap site that
+      converts it into an anonymous union or `error.Error`, which records that site, R-242.
 - [ ] **R-212** A pattern matches a value's shape and binds names. The forms: a literal or a constant, a constant of an
       integer, `b8`, `char`, enum or `String` type, matched by value, a `String` by its bytes, R-111, any other constant
       being a compile error offering a guard, `case p if p == ORIGIN`, `a..b` and `a..=b` over integers and characters,
@@ -2439,9 +2445,9 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       name and field agree. Where no type is expected, a `.{ ... }` is an error whose fix writes `T.{ ... }`, never an
       anonymous struct that converts later, except as the argument of a `$T` parameter, which a function reads through
       reflection, `io.print_fields("label", .{ small, rounded })` and `log.info(.{ ... })`: there it makes an anonymous
-      struct, structural unlike a `struct { ... }` written in place, R-213, so two such literals with the same field
-      names in the same order and of the same types are one type and every `log.info(.{ ... })` of one form shares one
-      instance of its callee, and it never converts to a nominal type. A positional `.{ 1, 2 }` where no type is
+      struct, the same structural type as a `struct { ... }` written in place, R-213, so two such literals with the same
+      field names in the same order and of the same types are one type and every `log.info(.{ ... })` of one form shares
+      one instance of its callee, and it never converts to a nominal type. A positional `.{ 1, 2 }` where no type is
       expected is an error that offers the tuple `(1, 2)`. `.name` is an enum value whose enum comes from where it
       stands the same way. `T.{ ... }` is the same literal with `T` as its expected type, as C's `(T){ ... }`, built by
       `T`'s hook, R-280, under the same clause checks, R-240. It is written only where no type is expected: a receiver,
@@ -3747,13 +3753,14 @@ const Bullets := meta.soa(Bullet);
 - [ ] **R-071** Types are values of type `type` at compile time. A parameterised `struct`, `union` or `distinct` is a
       generic type, R-051, and a function returning `type` computes one from compile time code, `meta.soa(Particle)`. A
       parameterised `struct`, `union` or `distinct` is keyed by its declaration and all its arguments, phantoms
-      included, R-048, R-311. A type a function body builds, `struct { ... }` or `meta.struct_make` in that body, is
-      keyed by that expression's stable key plus the canonical encoding, R-289, of the compile time values it captures,
-      never by the call that produced it, as Zig's since 0.12, so such an expression that captures nothing gives one
-      type whatever the function's arguments. A function argument's identity is its stable symbol, R-025, and a function
-      literal's its source location plus the canonical encoding of its captures. Memoization is an optimization the
-      language never observes: memo on, off or evicted, a program gets the same types, constants and diagnostics. A type
-      constructor's parameters take only keyable values, and instantiation nests to a bound, R-311.
+      included, R-048, R-311. A type a function body builds as a value of type `type`, `return struct { ... };` or
+      `meta.struct_make` in that body, is keyed by that expression's stable key plus the canonical encoding, R-289, of
+      the compile time values it captures, never by the call that produced it, as Zig's since 0.12, so such an
+      expression that captures nothing gives one type whatever the function's arguments. A function argument's identity
+      is its stable symbol, R-025, and a function literal's its source location plus the canonical encoding of its
+      captures. Memoization is an optimization the language never observes: memo on, off or evicted, a program gets the
+      same types, constants and diagnostics. A type constructor's parameters take only keyable values, and instantiation
+      nests to a bound, R-311.
 - [ ] **R-074** A compile time function derives values, types, generic instances and constructed scopes, R-243. It never
       inserts source text, never adds a declaration to a scope, never rewrites a declaration someone wrote, and never
       changes the meaning of one: whatever it returns, its caller binds with `const`.
@@ -3798,7 +3805,8 @@ const Bullets := meta.soa(Bullet);
 - [ ] **R-289** Compile time values have one canonical encoding: a scalar by its bits, every NaN as the canonical quiet
       NaN, R-042, so `-0.0` and `0.0` are different arguments and every NaN is one; a pointer followed, its
       allocations renumbered in depth-first order, so two equal value graphs encode equally whatever their allocation
-      ids; padding left out; a `type`, scope or `meta.Code` by the stable key of what it names. Memo keys, type
+      ids; padding left out; a `type`, scope or `meta.Code` by the stable key of what it names, an anonymous struct by
+      its key of R-311. Memo keys, type
       identity, R-071, the compile time cache of R-017 and instance symbols, R-025, use it and nothing else, never raw
       bytes. A closure literal as a `$` argument is its source location plus the encoding of its captures. An encoding
       above 64 bytes enters a stable symbol as its hash, and the debugger prints the arguments from a side table.
@@ -3900,12 +3908,13 @@ requires T: Ordered
       `meta.Any` or a closure as such a parameter's type is an error at the parameter's declaration, since an
       address in `meta.arena()` follows allocation order and would change a type's identity with edits elsewhere. An
       interned type is keyed by its declaration's stable symbol, R-025, and the canonical encoding of its arguments,
-      R-289, never by interning order, so a type is the same after a declaration shuffle, an incremental edit
-      elsewhere and a hot reload, and cached artifacts, R-017, key on it. Instantiation nests at most 64 deep, and a
-      type constructor raises its own bound with `limit depth N`, R-067, so
-      `const Nested := struct(T: type) { inner: ?*Nested(T[2]); };` fails at depth 64 with an error naming the
-      growing argument. An error found inside an instance names the 4 innermost instantiations of the chain that
-      reached it and the outermost one.
+      R-289, never by interning order; a type a function body builds has the key of R-071; an anonymous struct, R-213,
+      has no declaration and is keyed by its field names in order and the keys of their types, never by the place that
+      writes it, so a type is the same after a declaration shuffle, an incremental edit elsewhere and a hot reload, and
+      cached artifacts, R-017, key on it. Instantiation nests at most 64 deep, and a type constructor raises its own
+      bound with `limit depth N`, R-067, so `const Nested := struct(T: type) { inner: ?*Nested(T[2]); };` fails at depth
+      64 with an error naming the growing argument. An error found inside an instance names the 4 innermost
+      instantiations of the chain that reached it and the outermost one.
 - [ ] **R-083** A struct of function literals passed as a `$` parameter is a compile time table. A type constructor that
       takes one builds a type around it, as an OCaml functor builds a module from a module, so a container takes its
       hashing or ordering as a table and two tables give two types. Tables build types and stop there: the structures

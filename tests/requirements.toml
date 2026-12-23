@@ -1024,7 +1024,7 @@ tests = [
 [R-213]
 tests = [
     { test = "tests/frontend/check.rs::r213_tuple_is_a_structural_product_built_read_and_destructured", phase = "P6" },
-    { test = "tests/frontend/check.rs::r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_nominal", phase = "P6" },
+    { test = "tests/frontend/check.rs::r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_structural", phase = "P6" },
     { test = "tests/frontend/check.rs::r213_anonymous_union_is_structural_and_holds_a_trace_handle", phase = "P6" },
     { test = "tests/frontend/check.rs::r213_struct_literal_given_to_a_type_parameter_is_structural", phase = "P6" },
     { test = "tests/frontend/check.rs::r213_trace_handle_is_empty_until_recorded_and_no_part_of_the_value", phase = "P6" },

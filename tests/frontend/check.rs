@@ -9337,7 +9337,7 @@ const main := fn() {
 }
 
 #[test]
-fn r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_nominal() {
+fn r213_no_one_element_tuple_no_unit_type_and_anonymous_structs_are_structural() {
     let single = "scope main;\n\nconst first := fn() -> s32 {\n    let single := (3);\n    return single.0;\n};\n";
     algebraic_one_error(single, Some("single.0"), &[], "(3) is no tuple, so it has no .0");
     let unit = "scope main;\n\nconst nothing := fn() -> () {\n};\n";
@@ -9358,7 +9358,68 @@ const repack := fn(box: Box) -> Crate {
     return .{ size = box.size };
 };
 ";
-    algebraic_one_error(places, Some("size = box.size"), &[], "an anonymous struct is a nominal type of its place");
+    algebraic_checks_clean(places, "the same struct written in two fields is one type");
+    let returned = "scope main;
+
+const Measured := struct {};
+const Measured.extent: fn(item: *Self) -> struct { width: u32; height: u32; };
+
+const Tile := struct {
+    side: u32;
+};
+
+const Tile.extent := fn(tile: *Tile) -> struct { width: u32; height: u32; } {
+    return .{ width = tile.side, height = tile.side };
+};
+
+const tile_extent := fn(tile: *Tile) -> struct { width: u32; height: u32; } {
+    return tile.extent();
+};
+
+const width_of := fn(item: *$T) -> u32
+requires T: Measured
+{
+    return item.extent().width;
+};
+
+const tile_width := fn(tile: *Tile) -> u32 {
+    return width_of(tile);
+};
+
+const same := fn(value: $T) -> T {
+    return value;
+};
+
+const literal_extent := fn(width: u32, height: u32) -> struct { width: u32; height: u32; } {
+    return same(.{ width, height });
+};
+";
+    algebraic_checks_clean(returned, "two return types, a shape's requirement and a literal given to $T are one type");
+    for (target, what) in [
+        ("struct { height: u32; width: u32; }", "fields in another order are another type"),
+        ("struct { width: u32; depth: u32; }", "a field of another name is another type"),
+        ("struct { width: u32; height: b8; }", "a field of another type is another type"),
+        ("Size", "an anonymous struct never converts to a nominal one"),
+    ] {
+        let differing = format!(
+            "scope main;
+
+const Size := struct {{
+    width: u32;
+    height: u32;
+}};
+
+const extent := fn() -> struct {{ width: u32; height: u32; }} {{
+    return .{{ width = 2, height = 3 }};
+}};
+
+const converted := fn() -> {target} {{
+    return extent();
+}};
+"
+        );
+        algebraic_one_error(&differing, Some("return extent()"), &[], what);
+    }
     let same_place = "scope main;
 
 const Box := struct {

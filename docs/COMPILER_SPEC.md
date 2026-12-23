@@ -261,6 +261,11 @@ its slot in a shard claimed by compare-and-swap in the same never-moving chunks,
 winner's id. Measured 2026-12-22 (design repo: `experiments/types-impl/REPORT.md`): one mutex on insert cost 7% more
 instructions per function at 8 threads, but 30 ms of CPU summed against 7.2 ms on one thread, 4 times, all contention.
 
+A `const`-bound struct's canonical type key is its declaration's stable symbol and its arguments' canonical encoding,
+R-311; an anonymous struct's is its field names in order and the keys of their types, R-213, by name bytes and never by
+`NameId`, so every place that writes one struct, and every `.{ ... }` literal given to a `$T` parameter with those
+fields, R-102, interns to one `TypeId`. A type a function body builds as a value has R-071's key instead.
+
 A second declaration whose stable key equals another's is the error of R-186, naming both; it gets an id keyed by its
 ordinal among equals and runs no query past its summary, so its diagnostics land at its own span. Overloads share a
 name, so (scope, name) alone is no key, and (file, name) gave the second declaration no key at all.
