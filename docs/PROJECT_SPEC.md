@@ -218,6 +218,7 @@ crates/
                             relocating for std/hot until P10, marked temporary
     src/signal.c            behind `signal`, the crash funnel's signal handler, COMPILER_SPEC, Failure modes 9, which
                             hands a fatal signal to the thread that reports it
+    src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
 std/                        the standard library, in nya (see below); no engine module is in it
 bindings/                   raw bindings of the shipped C libraries, one each, sdl.ni and a sdl.<arch>-<os>.ni for each
                             target that differs, R-304, written by nya bind and imported by name alone,
@@ -283,7 +284,9 @@ tests/
   shaders.rs                every example shader through spirv-val, naga, SPIRV-Cross and SDL's GPU API, R-406, CPU
                             against GPU, and a trapping compute shader whose error buffer, read back through SDL,
                             holds the kind, site and lane, R-091, R-121, R-094, R-095
-  c_abi/                    seeded signatures called from nya into clang-built C and back, per target, R-057, R-303
+  c_abi/                    seeded signatures called from nya into clang-built C and back, per target, R-057, R-303,
+                            and classifier.rs, clang's classification of generated signatures against the declarations
+                            it writes itself
   bind/                     nya bind over the headers of every shipped library, every offset checked by clang and the
                             output equal to bindings/, R-304, R-403
   shipped/                  one program per shipped library and target, linked and run, two builds of each archive
@@ -7093,3 +7096,24 @@ confirmed it. Requirement ids point to where the rule lives now.
     `s01_scope_destructuring_binds_by_name`, `s02_scope_pattern_rename`, `s02_scope_pattern_project_directory`,
     `s04_r212_scope_pattern` and `s04_r212_struct_patterns` write `as`.
   - Rejected: `=` kept beside `as` with a warning, two ways to write one thing.
+- 2026-12-23, the shim over clang's C ABI, decided by the agent under the principles of R-303 and "never a silent wrong
+  call". `crates/nya_native`'s `clang` feature builds `c_abi.cpp`, which rebuilds the caller's flat tables of C types as
+  clang declarations in an empty unit, without a file or a parse, and copies clang's decision for each result and
+  parameter out: nothing, LLVM values with the bytes each carries, or an address with its alignment and `byval`. Clang
+  lays every type out itself and a size, an alignment or a field's offset other than the caller's is an error, as are a
+  record aligned over 16 bytes by value, a target clang does not know and any decision the tables cannot hold. The shim
+  runs none of clang's semantic analysis, so the Rust side first refuses what C cannot declare. `riscv64` is RV64GC with
+  `lp64d` on every row, as nya's own code there is; clang's driver takes `lp64` for `none`, so C sources of that row are
+  to be compiled with `-march=rv64gc -mabi=lp64d`. A variadic signature is not described, since its syntax is open.
+  `tests/c_abi/classifier.rs` compares generated signatures over scalars, vectors, bit-fields, nested structs and unions
+  and aligned records and fields with the declarations the pinned clang writes for the same C on every target row of
+  R-012, `wasm64-unknown-unknown` standing for the web, and `tests/backend/c_abi.rs` holds the bytes of the parts to
+  values written by hand. What a layout does not show can change a call, so the caller states it. Two such things the
+  tables hold: a union of one member, which `riscv64` passes in an integer register where a struct of it takes a
+  float's, and a field aligned by itself, for which `aarch64` takes an even register pair where a record aligned as a
+  whole takes any two. An array need not be told from as many fields: clang then writes another LLVM type in one case, a
+  short array of floats before padding on `x86_64`, whose register and bytes are the same. The others, an array without
+  elements, an unnamed bit-field, `packed` and `transparent_union`, make a record of the kind `Undescribed`, which is
+  refused, since clang passes each otherwise than a record of the same layout without it on some target. Rejected:
+  parsing generated C text (a second writer of C, with names to escape), and LLVM's own ABI library (it does not cover
+  every target of R-012 in the pinned release, R-303).

@@ -28,6 +28,7 @@ fuzz = { workspace = true, features = ["backend", "tree_sitter"] }
 gungraun.workspace = true
 harness.workspace = true
 lsp-server.workspace = true
+nya_native = { workspace = true, features = ["clang"] }
 regex.workspace = true
 serde_json.workspace = true
 toml.workspace = true

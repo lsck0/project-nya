@@ -1315,6 +1315,7 @@ dependencies = [
  "gungraun",
  "harness",
  "lsp-server",
+ "nya_native",
  "regex",
  "serde_json",
  "shuttle",

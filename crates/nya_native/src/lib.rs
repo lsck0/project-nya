@@ -1,6 +1,9 @@
 //! The one crate where `unsafe` is allowed, COMPILER_SPEC, Source layout, each part behind a feature of its own: the
-//! safe LLVM facade, `llvm`, the crash funnel's signal handler, `signal`, and the grammar's compiled parser,
-//! `tree_sitter`, so a fuzz build that reaches no backend builds without LLVM.
+//! safe LLVM facade, `llvm`, the clang facade, `clang`, the crash funnel's signal handler, `signal`, and the grammar's
+//! compiled parser, `tree_sitter`, so a fuzz build that reaches no backend builds without LLVM.
+
+#[cfg(feature = "clang")]
+pub mod c_abi;
 
 #[cfg(feature = "llvm")]
 pub use llvm::*;

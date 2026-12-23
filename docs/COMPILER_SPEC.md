@@ -2158,6 +2158,7 @@ help and writes shell completions from that table, beside the query table of R-3
 | crate                                   | why                                                        |
 | :-------------------------------------- | :--------------------------------------------------------- |
 | LLVM, clang and lld, through `inkwell`  | all code generation, ORC hot reload, debug info, C, the C ABI, linking, R-069, R-303; one exact point release |
+| clang's C++ libraries, through `crates/nya_native/src/c_abi.cpp` | the classification of every C signature, R-303, by `CodeGenABITypes`, copied into flat tables; `cc` builds the shim |
 | `llvm-sys`, its `orc2` module           | ORC's LLJIT, which `inkwell` lacks, inside the facade of `crates/nya_native` |
 | `inkwell` 0.11.0; `llvm-sys` 231.0.6 | the LLVM 23.1.7 C API, feature `llvm23-1-prefer-dynamic` in development, `llvm23-1-force-static` from P8 |
 | `salsa` 0.29.0                          | incremental queries shared by compiler and language server |

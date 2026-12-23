@@ -9,6 +9,8 @@ publish.workspace = true
 llvm = ["dep:inkwell", "dep:llvm-sys"]
 # The crash funnel's signal handler, `src/signal.c`, which `crates/cli` takes.
 signal = ["dep:cc"]
+# The clang facade: the C signatures of R-303, a C++ shim over the same LLVM, which the tests alone take so far.
+clang = ["llvm", "dep:cc"]
 # The grammar's compiled parser of R-007, which `crates/fuzz` takes for the parser differential.
 tree_sitter = ["dep:cc", "dep:tree-sitter", "dep:tree-sitter-language"]
 

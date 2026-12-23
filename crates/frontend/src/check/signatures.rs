@@ -393,7 +393,7 @@ impl SignatureReader<'_> {
     }
 
     /// A `@c_import` crosses the C boundary with scalars and pointers alone at P0, R-057, and returns them, `void` or
-    /// `noreturn`; an aggregate argument or result needs R-303's classification, P8's.
+    /// `noreturn`; an aggregate argument or result needs R-303's classification, P3's.
     fn c_import_types_check(&self, parameters: &[Type], result: Type) {
         let items = queries::language_items(self.db);
         let crosses =
@@ -405,7 +405,7 @@ impl SignatureReader<'_> {
                     .is_some_and(|named| Some(named) == items.void || Some(named) == items.noreturn)
         };
         if !parameters.iter().all(|&parameter| crosses(parameter)) || !returns(result) {
-            harness::not_supported("P8");
+            harness::not_supported("P3");
         }
     }
 

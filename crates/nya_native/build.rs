@@ -2,8 +2,9 @@
 //! builds only over LLVM 23.1.7 exactly, read from the devenv's `$LLVM_SYS_231_PREFIX/bin/llvm-config`, never from
 //! `PATH`. `tree_sitter` builds the grammar of R-007 for the parser differential: the pinned `tree-sitter generate`
 //! writes `editors/tree-sitter-nya/src/`, never committed, when it is missing, older than `grammar.js` or stamped by
-//! another CLI version, and `cc` compiles its `parser.c` into this crate. `signal` compiles the
-//! signal handler's C half, `src/signal.c`.
+//! another CLI version, and `cc` compiles its `parser.c` into this crate. `signal` compiles the signal handler's C
+//! half, `src/signal.c`. `clang` compiles the C++ shims over the same prefix's clang and links its shared library,
+//! COMPILER_SPEC, Dependencies.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
@@ -29,18 +30,51 @@ mod llvm {
             .map_err(|_| format!("{} --version printed no UTF-8", llvm_config.display()))
     }
 
-    pub fn version_check() {
+    /// Checks the version and returns the prefix.
+    pub fn version_check() -> PathBuf {
         println!("cargo::rerun-if-env-changed={PREFIX_VARIABLE}");
         let Some(prefix) = std::env::var_os(PREFIX_VARIABLE).filter(|prefix| !prefix.is_empty()) else {
             eprintln!("{PREFIX_VARIABLE} unset: enter the devenv, devenv shell");
             std::process::exit(1);
         };
-        let llvm_config = PathBuf::from(prefix).join("bin").join("llvm-config");
+        let prefix = PathBuf::from(prefix);
+        let llvm_config = prefix.join("bin").join("llvm-config");
         let found = llvm_version_found(&llvm_config).unwrap_or_else(|reason| format!("none ({reason})"));
         if found != LLVM_VERSION {
             eprintln!("LLVM {found} found, {LLVM_VERSION} required: the devenv's LLVM, PROJECT_SPEC Week 1");
             std::process::exit(1);
         }
+        prefix
+    }
+}
+
+#[cfg(feature = "clang")]
+mod clang {
+    use std::path::Path;
+
+    const SHIM_PATHS: [&str; 1] = ["src/c_abi.cpp"];
+
+    /// Compiles the shims and links clang.
+    pub fn shim_build(prefix: &Path) -> Result<(), String> {
+        for path in SHIM_PATHS {
+            println!("cargo::rerun-if-changed={path}");
+        }
+        cc::Build::new()
+            .cpp(true)
+            .compiler("clang++")
+            .std("c++17")
+            // LLVM's own headers warn under the default set.
+            .flag("-isystem")
+            .flag(prefix.join("include"))
+            // The debug information of clang's headers alone is hundreds of megabytes.
+            .debug(false)
+            .opt_level(2)
+            .files(SHIM_PATHS)
+            .try_compile("nya-clang")
+            .map_err(|error| format!("the clang shims do not compile: {error}"))?;
+        println!("cargo::rustc-link-search=native={}", prefix.join("lib").display());
+        println!("cargo::rustc-link-lib=dylib=clang-cpp");
+        Ok(())
     }
 }
 
@@ -193,10 +227,12 @@ mod signal {
 fn main() -> Result<(), String> {
     // Without a feature there is nothing to build, and no directive would rerun the script on every source change.
     println!("cargo::rerun-if-changed=build.rs");
-    #[cfg(feature = "llvm")]
+    #[cfg(all(feature = "llvm", not(feature = "clang")))]
     llvm::version_check();
     #[cfg(feature = "signal")]
     signal::handler_build()?;
+    #[cfg(feature = "clang")]
+    clang::shim_build(&llvm::version_check())?;
     #[cfg(feature = "tree_sitter")]
     grammar::parser_build()?;
     Ok(())
