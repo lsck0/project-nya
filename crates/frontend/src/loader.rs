@@ -138,6 +138,14 @@ impl Loaded {
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         diagnostics
     }
+
+    /// A file's diagnostics of the load and the checker's, in position order.
+    pub fn checked_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let mut diagnostics = self.diagnostics(file);
+        diagnostics.extend(self.database.file_check_diagnostics(file));
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        diagnostics
+    }
 }
 
 /// The first import that named a pending file: its importing file, the import and its text.

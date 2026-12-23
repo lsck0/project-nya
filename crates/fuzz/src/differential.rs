@@ -5,9 +5,22 @@
 
 use std::path::Path;
 
+#[cfg(feature = "backend")]
+use backend::codegen_llvm::{CodegenOptions, Object, modules_generate};
+#[cfg(feature = "backend")]
+use backend::lower::{function_hash, program_lower};
+#[cfg(feature = "backend")]
+use frontend::diagnostic::{Format, LineIndex, Severity, SourceView, diagnostic_event};
+#[cfg(feature = "backend")]
+use frontend::loader::{self, Layout};
+#[cfg(feature = "backend")]
+use harness::jobs::SimulatedExecutor;
 use harness::sim::{Platform, ProcessCommand};
 
 const BUDGETS_PATH: &str = "benches/budgets.toml";
+/// The checkout's `std/`, the last place `loader::std_directory` looks.
+#[cfg(feature = "backend")]
+const STD_CHECKOUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../std");
 const CLANG_FLAGS: &[&str] = &["-std=c17", "-O0"];
 
 /// A lowering bug the build plants on request, each a standing CI test of the differential, PROJECT_SPEC, P1a.
@@ -20,14 +33,70 @@ pub enum PlantedBug {
 }
 
 /// Compiles the nya program at `source_path` on `platform` to an object for the host at `object_path`, its C `main`
-/// symbol the entry, with `planted` lowered into it when given; an error program's diagnostics as text otherwise.
+/// symbol the entry, with `planted` lowered into it when given; an error program's diagnostics as text otherwise. The
+/// jobs run on the `SimulatedExecutor` of the platform's seed, and the objects of several modules are made one by
+/// clang's relocatable link.
+#[cfg(feature = "backend")]
 pub fn object_build(
-    _platform: &Platform,
-    _source_path: &Path,
-    _planted: Option<PlantedBug>,
-    _object_path: &Path,
+    platform: &Platform,
+    source_path: &Path,
+    planted: Option<PlantedBug>,
+    object_path: &Path,
 ) -> Result<(), String> {
-    Err("not supported yet: P1a".to_owned())
+    if planted.is_some() {
+        return Err("a planted lowering bug is not supported yet: P1a".to_owned());
+    }
+    let objects = objects_generate(platform, source_path)?;
+    if let [object] = objects.as_slice() {
+        return object_write(platform, object_path, object);
+    }
+    let directory = object_path.with_extension("parts");
+    let mut words = vec!["-r".to_owned(), "-o".to_owned(), object_path.to_string_lossy().into_owned()];
+    for object in &objects {
+        let path = directory.join(format!("{}.o", object.name));
+        object_write(platform, &path, object)?;
+        words.push(path.to_string_lossy().into_owned());
+    }
+    let clang = Path::new("clang");
+    process_run(platform, clang, &words, Path::new("."))?.succeeded(clang).map(|_| ())
+}
+
+#[cfg(feature = "backend")]
+fn object_write(platform: &Platform, path: &Path, object: &Object) -> Result<(), String> {
+    platform.files.write(path, &object.bytes).map_err(|error| format!("{} does not write: {error}", path.display()))
+}
+
+/// The objects of the program at `source_path`, one per LLVM module, or its errors in the short form of R-336.
+#[cfg(feature = "backend")]
+fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Object>, String> {
+    let current = platform.environment.current_directory();
+    let current = current.map_err(|error| format!("the current directory cannot be read: {error}"))?;
+    let executor = SimulatedExecutor::new(platform.seed);
+    let (project, root) = loader::project_root(source_path, &current);
+    let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
+    let mut loaded = loader::load(platform, &executor, layout, &root);
+    loaded.database.code_hasher_install(function_hash);
+    let mut errors = String::new();
+    for &file in loaded.database.files() {
+        let path = loaded.database.path(file).to_string_lossy();
+        let source = loaded.database.text(file).bytes();
+        let lines = LineIndex::new(source);
+        let views = [SourceView { path: &path, source, lines: &lines }];
+        for diagnostic in loaded.checked_diagnostics(file) {
+            if diagnostic.severity == Severity::Error {
+                errors.push_str(&diagnostic_event(&diagnostic, &views).render(Format::Short));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let modules = program_lower(&loaded, &root);
+    if !modules.iter().any(|module| module.entry.is_some()) {
+        return Err(format!("{} declares no `main := fn()`", root.display()));
+    }
+    let generated = modules_generate(&executor, modules, &CodegenOptions::host());
+    generated.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
 }
 
 /// Evaluates the compile time constant `name` of the nya program at `source_path` on `platform` in the compile time

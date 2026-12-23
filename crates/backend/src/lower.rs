@@ -4,7 +4,8 @@
 //! A place is a `ptr`, or such a value, whose bytes a `field` or a `load` reads where they are.
 //!
 //! This file walks the body's rows; `lower/` lowers them, a file per item of P1a: `places.rs`, `calls.rs`, `control.rs`
-//! and `scalars.rs`. A row whose item has not landed reports not supported yet.
+//! and `scalars.rs`, and `program.rs` gathers a program's modules. A row whose item has not landed reports not supported
+//! yet.
 
 use std::collections::BTreeMap;
 
@@ -19,8 +20,10 @@ use crate::ir::{Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolK
 mod calls;
 mod control;
 mod places;
+mod program;
 mod scalars;
 
+pub use program::program_lower;
 pub use scalars::opcode_of;
 
 /// The machine class of a scalar.

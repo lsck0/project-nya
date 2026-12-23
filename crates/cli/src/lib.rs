@@ -8,10 +8,9 @@ mod format_command;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
-use backend::ir::Module;
 use backend::link::executable_link;
 use backend::lower;
 
@@ -353,9 +352,7 @@ fn check(
     }
     let mut outcome = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 0), ("warnings", 0)] };
     for &file in loaded.database.files() {
-        let mut diagnostics = loaded.diagnostics(file);
-        diagnostics.extend(loaded.database.file_check_diagnostics(file));
-        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        let diagnostics = loaded.checked_diagnostics(file);
         outcome = file_report(&loaded, file, &diagnostics, outcome, output);
     }
     let declarations = loaded.database.check_count();
@@ -369,7 +366,7 @@ fn check(
     match invocation.text("compiler_dump") {
         Some("check") => check_dump(&loaded, output),
         Some("codegen") if outcome.exit_code == EXIT_SUCCESS => {
-            for module in modules_lower(&loaded, root) {
+            for module in lower::program_lower(&loaded, root) {
                 for item in module.items() {
                     output.event(&dump_event("codegen", item.fields(), &item.line()));
                 }
@@ -414,58 +411,12 @@ fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
-/// One module per file that declares a function to lower, in load order, its functions in source order; the root
-/// file's module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts
-/// the query the build loop keys on, COMPILER_SPEC, Salsa.
-fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
-    let database = &loaded.database;
-    let mut modules = Vec::new();
-    for loaded_file in &loaded.files {
-        let file = loaded_file.file;
-        let mut inputs = Vec::new();
-        let mut starts = Vec::new();
-        let mut entry = None;
-        for declaration in database.declarations(file) {
-            if database.function_code(declaration).is_none() {
-                continue;
-            }
-            let Some(input) = database.function_input(declaration) else { continue };
-            let returns_void = database.declaration_signature(declaration).function().is_some_and(|function| {
-                function.result.as_named(database).is_some_and(|result| Some(result) == database.language_items().void)
-            });
-            let is_main = declaration.owner(database).is_none()
-                && database.declaration_key(declaration).name == ROOT_FUNCTION
-                && input.parameters.is_empty()
-                && returns_void;
-            if database.path(file) == root && is_main && entry.is_none() {
-                entry = Some(inputs.len() as u32);
-            }
-            inputs.push(input);
-            starts.push(database.declaration_start(declaration).expect("a lowered declaration stands in its file"));
-        }
-        if inputs.is_empty() {
-            continue;
-        }
-        let name = database.scope_path(file).replace('.', "-");
-        let mut module = lower::module_lower(&name, &inputs, entry);
-        let lines = LineIndex::new(database.text(file).bytes());
-        lower::module_sites_place(&mut module, &database.path(file).to_string_lossy(), |function, offset| {
-            let position = lines.position(starts[function] + offset);
-            (position.line, position.column)
-        });
-        modules.push(Arc::new(module));
-    }
-    modules
-}
-
 /// Held by each `build` and `run` of this process while it links, so one thread never rewrites an object in
 /// `out/cache` another thread's linker reads; the executable needs no lock, since each link writes a path of its own
 /// and renames it onto `out/bin/<stem>` in one step. The load, check, lowering, code generation and the run hold no
 /// lock, and another process's build of the same project is not ordered against it.
 static OUT_WRITER: Mutex<()> = Mutex::new(());
 
-/// The function the root file's module enters, until the `root` item lands at P5.
-const ROOT_FUNCTION: &str = "main";
 /// Where a build writes its objects and its executable, under the project root, R-021.
 const OBJECT_DIRECTORY: &str = "out/cache";
 const EXECUTABLE_DIRECTORY: &str = "out/bin";
@@ -484,7 +435,7 @@ fn build(
     let name = invocation.command.name;
     let (outcome, loaded) = check(invocation, target, platform, executor, output);
     let Some((loaded, root)) = loaded.filter(|_| outcome.exit_code == EXIT_SUCCESS) else { return outcome };
-    let modules = modules_lower(&loaded, &root);
+    let modules = lower::program_lower(&loaded, &root);
     if !modules.iter().any(|module| module.entry.is_some()) {
         return entry_missing_report(&loaded, &root, outcome, output);
     }

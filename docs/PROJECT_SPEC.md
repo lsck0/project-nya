@@ -172,6 +172,7 @@ crates/
     lower/calls.rs          calls; function values from P3
     lower/control.rs        blocks, statements, `switch` and `loop`
     lower/scalars.rs        constants, scalar intrinsics and conversions
+    lower/program.rs        a checked program's modules, the entry and the trap sites' positions
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
     debug_info.rs           DWARF and CodeView through DIBuilder, R-162
