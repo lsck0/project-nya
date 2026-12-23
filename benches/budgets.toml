@@ -62,7 +62,7 @@ gate = "compile_frontend::check"
 instructions = 14832266
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "declaration_needs", "needs_ahead", "cycles", "scope_paths", "directory_scopes", "scope_diagnostics", "prelude", "language_items", "declaration_signature", "declaration_layout", "body_check", "function_code", "functions_lower", "lower", "lower.module"]
+probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "declaration_needs", "needs_ahead", "needs_too_long", "cycles", "scope_paths", "directory_scopes", "scope_diagnostics", "prelude", "language_items", "declaration_signature", "declaration_layout", "body_check", "function_code", "functions_lower", "lower", "lower.module"]
 log = ["check.input", "lower.function"]
 counters = ["check.expressions", "check.layouts", "check.inputs", "check.declarations", "check.cache_hits", "check.functions_lowered", "lower.expressions"]
 dump = "check"

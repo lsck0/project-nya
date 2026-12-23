@@ -333,6 +333,14 @@ pub(crate) fn needs_ahead(
     Arc::new(check::needs_ahead_build(db, declaration, needs, doublings))
 }
 
+/// Whether the declaration needs itself, needs one that does or needs more than `check::NEEDS_MAX` in a row, so that
+/// nothing may compute it. A query that asks another declaration's twin asks this first, and so never nests deeper.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    let _span = harness::probe!("needs_too_long");
+    check::needs_too_long_build(db, declaration)
+}
+
 /// The cycles of the program's constants, aliases and types, R-198, found by one search over all of them; asked only
 /// once a declaration cannot be computed.
 #[salsa::tracked(returns(clone))]

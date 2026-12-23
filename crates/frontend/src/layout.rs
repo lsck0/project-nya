@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::check::{self, Db, SignatureKind, Type, TypeKey};
+use crate::check::{Db, SignatureKind, Type, TypeKey};
 use crate::database::{Declaration, declaration_layout, declaration_signature};
 use crate::lang::Scalar;
 
@@ -138,7 +138,9 @@ fn parts_of(kind: &SignatureKind) -> Vec<Option<Type>> {
 /// answer does not depend on the order of the parts.
 pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> TypeLayout {
     let kind = &declaration_signature(db, declaration).kind;
-    if matches!(kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) && check::needs_too_long(db, declaration) {
+    if matches!(kind, SignatureKind::Struct(_) | SignatureKind::Union(_))
+        && crate::database::needs_too_long(db, declaration)
+    {
         return TypeLayout::cyclic();
     }
     let layouts: Vec<Option<Arc<TypeLayout>>> =

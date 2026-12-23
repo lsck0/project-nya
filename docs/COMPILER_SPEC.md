@@ -127,7 +127,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
 | body constants   | `body_summary(function)`, `body_declarations(function)` | the constants a function's body declares, with their positions in its copy, and their `DeclarationTable` with each one's block, position-free | per function whose body declares one |
 | aliases          | `alias_target(declaration)`          | what `const area := geometry.area;` or a scope pattern's name finds, followed to its end on a stack of its own, nothing for one on a cycle or past 256 needs | per alias |
-| needs            | `declaration_needs(declaration)`, `needs_ahead(declaration, needs, doublings)` | the declarations a constant's value or a type's layout needs, and those 16, 32 to 256 needs on, each run from two half as long, R-198 | per declaration |
+| needs            | `declaration_needs(declaration)`, `needs_ahead(declaration, needs, doublings)`, `needs_too_long(declaration)` | the declarations a constant's value or a type's layout needs, those 16, 32 to 256 needs on, each run from two half as long, and whether they run past 256, R-198 | per declaration |
 | cycles           | `cycles(program)`                    | every cycle of constants, aliases and types by the declaration it starts at, one search, asked only once one cannot be computed | whole |
 | scope paths      | `scope_paths(program)`               | the first file of each scope path, R-025, for the error of a second | whole, cheap |
 | directories      | `directory_scopes(directory)`        | the scopes a directory holds by name, R-021, sorted          | per directory    |

@@ -51,7 +51,8 @@ pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
 pub(crate) use scopes::{
     Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build,
-    import_scope, needs_ahead_build, needs_too_long, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
+    import_scope, needs_ahead_build, needs_too_long_build, scope_diagnostics_build, scope_path_diagnostics,
+    scope_paths_build,
 };
 pub(crate) use signatures::signature_build;
 pub use signatures::{
@@ -724,7 +725,7 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     }
     let is_computed =
         matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
-    if is_computed && needs_too_long(db, declaration) {
+    if is_computed && queries::needs_too_long(db, declaration) {
         let diagnostics = scopes::needs_diagnostics(db, declaration);
         return if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) };
     }

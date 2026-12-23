@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::integers::{number_literal, number_problem_describe, string_problem_text};
 use super::names::{Found, Scope, name_find, path_names, path_walk, target_walk};
-use super::scopes::{import_scope, needs_too_long};
+use super::scopes::import_scope;
 use super::{
     C_LIBRARY, Db, Type, TypeKey, View, binding_spans, declaration_kind, declaration_table, file_is_std, marks,
     path_scope, prelude, prelude_broken, scope_path, type_name,
@@ -434,7 +434,7 @@ impl SignatureReader<'_> {
             return SignatureKind::Error;
         };
         // `body_check` says which constant is too far, or that it needs itself.
-        if needs_too_long(self.db, declaration) {
+        if queries::needs_too_long(self.db, declaration) {
             return SignatureKind::Error;
         }
         let kind = queries::declaration_signature(self.db, named.first()).kind.clone();

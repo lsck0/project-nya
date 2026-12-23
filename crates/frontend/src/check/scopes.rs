@@ -281,7 +281,12 @@ fn declaration_uses(db: Db<'_>, declaration: Declaration) -> Vec<Use> {
 
 /// `declaration_needs`' body.
 pub(crate) fn declaration_needs_build(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
-    declaration_uses(db, declaration).into_iter().map(|(step, _)| step).collect()
+    match declaration_kind(db, declaration) {
+        Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type) => {
+            declaration_uses(db, declaration).into_iter().map(|(step, _)| step).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Which needs a run follows.
@@ -301,12 +306,12 @@ const NEEDS_DOUBLINGS: u32 = 4;
 const _: () = assert!(NEEDS_NEAR << NEEDS_DOUBLINGS == NEEDS_MAX);
 
 fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Declaration>> {
-    match (declaration_kind(db, declaration), needs) {
-        (Some(DeclarationKind::Alias | DeclarationKind::Constant | DeclarationKind::Type), Needs::All) => {
-            queries::declaration_needs(db, declaration)
+    match needs {
+        Needs::All => queries::declaration_needs(db, declaration),
+        Needs::FirstNames if declaration_kind(db, declaration) == Some(DeclarationKind::Alias) => {
+            Arc::new(first_names(db, declaration))
         }
-        (Some(DeclarationKind::Alias), Needs::FirstNames) => Arc::new(first_names(db, declaration)),
-        _ => Arc::default(),
+        Needs::FirstNames => Arc::default(),
     }
 }
 
@@ -345,9 +350,8 @@ pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs)
             .any(|&step| !needs_of(db, step, needs).is_empty())
 }
 
-/// Whether the declaration needs itself, needs one that does or needs more than `NEEDS_MAX` in a row, so that nothing
-/// may compute it. A query that asks another declaration's twin asks this first, and so never nests deeper.
-pub(crate) fn needs_too_long(db: Db<'_>, declaration: Declaration) -> bool {
+/// `needs_too_long`'s body.
+pub(crate) fn needs_too_long_build(db: Db<'_>, declaration: Declaration) -> bool {
     needs_run_past(db, declaration, Needs::All)
 }
 
@@ -357,7 +361,7 @@ pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Dia
     let cycles = queries::cycles(db);
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
     let mut diagnostics: Vec<Diagnostic> = own.iter().map(|steps| cycle_diagnostic(db, steps)).collect();
-    let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| needs_too_long(db, step));
+    let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| queries::needs_too_long(db, step));
     if is_first && let Some(span) = declaration_name_span(db, declaration) {
         let name = declaration_name(db, declaration);
         let message = format!("`{name}` needs more than {NEEDS_MAX} declarations in a row to be computed, R-198");
