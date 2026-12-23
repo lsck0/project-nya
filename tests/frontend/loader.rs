@@ -2214,6 +2214,47 @@ fn load_follows_imports_to_a_fixpoint_once_each() {
     assert_eq!(loaded.diagnostics(*importer).len(), 1);
 }
 
+/// A program followed again over the database it has equals a fresh load, whatever its files named before, and reads
+/// only the files it does not hold.
+#[test]
+fn a_program_followed_again_equals_a_fresh_load() {
+    let main = Path::new("/project/main.nl");
+    let source = |imports: &[&str]| {
+        let lines = imports.iter().enumerate();
+        let lines = lines.map(|(index, path)| format!("const i{index} := scope \"{path}\";\n"));
+        format!("scope main;\n{}", lines.collect::<String>())
+    };
+    let files = [
+        ("/project/main.nl", "scope main;\n"),
+        ("/project/a.nl", "scope a;\nconst b := scope \"b\";\n"),
+        ("/project/b.nl", "scope b;\nconst main := scope \"main\";\nconst x := ;\n"),
+        ("/project/c.nl", "scope c;\nconst gone := scope \"gone\";\n"),
+    ];
+    let executor = SimulatedExecutor::new(Seed(3));
+    let shown = |loaded: &Loaded| {
+        let files = loaded.files.iter().map(|each| (loaded.database.path(each.file).to_path_buf(), each.round));
+        let held: Vec<PathBuf> =
+            loaded.database.files().iter().map(|&file| loaded.database.path(file).to_path_buf()).collect();
+        let diagnostics = loaded.database.files().iter().map(|&file| loaded.file_check(file).0);
+        (files.collect::<Vec<_>>(), held, diagnostics.collect::<Vec<_>>())
+    };
+    let platform = platform(&files);
+    let mut followed = load(&platform, &executor, layout(), main);
+    let held = followed.database.file(main);
+    for imports in [&["a"][..], &["c", "a"], &["c"], &["gone", "a/../b"], &[], &["b", "c"], &["a"]] {
+        let text = source(imports);
+        platform.files.write(main, text.as_bytes()).expect("the simulated file system writes");
+        followed.database.apply_edit(&[main.to_path_buf()], vec![SourceText::read(text.into_bytes())]);
+        followed.refresh(&platform, &executor);
+        assert_eq!(shown(&followed), shown(&load(&platform, &executor, layout(), main)), "{imports:?}");
+        assert_eq!(followed.database.file(main), held, "a file keeps its input");
+    }
+    platform.files.write(Path::new("/project/b.nl"), b"scope b;\n").expect("the simulated file system writes");
+    let before = shown(&followed);
+    followed.refresh(&platform, &executor);
+    assert_eq!(shown(&followed), before, "a file it holds is not read again");
+}
+
 #[test]
 fn a_root_that_does_not_read_is_its_one_diagnostic() {
     let faults = Faults { read_error_per_mille: 1000, ..Faults::NONE };
