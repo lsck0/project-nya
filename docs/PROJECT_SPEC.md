@@ -7263,3 +7263,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   variadic = true })`." R-057, R-303, R-304, P8. Taken with it by the agent, under the principles of R-303: the type
   holds the fixed parameters, C's promotions apply in a `.nl` as in a `.ni`, and what no nya type can say, a `va_list`
   and a pointer to such a function, is skipped and reported. New golden case: `s16_variadic_c_function`.
+- 2026-12-23, the members of an anonymous C union, decided by the designer: "`@c_promoted` on anonymous C unions, so
+  `value.x` works as in C." R-227, R-073, P8. Taken with it by the agent, under the principles of R-227: anonymous
+  structs too, since C treats both alike; the mark stands in a `.ni` alone, so nya's own structs gain no second way to
+  compose; a clash is an error, never a rule of precedence; and a literal names the marked field, so the layout stays
+  visible. The mark is a name of R-073's list and no new token. New golden cases: `s16_c_promoted_members_read_as_own`,
+  `s16_c_promoted_outside_ni_error`.

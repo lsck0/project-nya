@@ -3833,14 +3833,22 @@ pub const version_get := fn() -> Version {
       under the toolchain's `bindings/`, R-403, and `build.c_header(executable, path)` writes the C header of every
       `@c_export` function and its types. A `.ni` may declare `@c_union` untagged unions and `bits(n)` bit fields, and
       only there: a program reads them through `meta.c_union_read(T, value)` and through accessors the binder generates,
-      so `SDL_Event` binds without a cast. A C callback binds its context where it is registered: `c.callback(function,
-      context)` makes a `c_fn` trampoline that installs that context, from a slot the trampoline owns or C's user data
-      pointer, before the nya body runs, so an audio callback registered inside a simulated block stays simulated. A
-      `@c_export` function called on a thread that has a context, R-315, runs with it. On a thread with none, one C
-      started, it gets the program's foreign-thread template, which `main` or a `#program.Startup` function sets and a
-      simulation replaces, carrying the effect tables, the `hash_key`, R-226, and `live`, R-432, of the context that set
-      it and no other `with` replacement, R-200; the context is built once per thread, with the guard page and signal
-      stack of R-316, and destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
+      so `SDL_Event` binds without a cast. `@c_promoted` before a field, `@c_promoted anonymous_0:
+      ufbx_vec3_anonymous_0;`, makes the members of the type it holds usable as the struct's own, as C does with an
+      anonymous union, so `value.x` is `value.anonymous_0.x`: the same place, for reading, writing and `&`, and through
+      a `@c_union` as unchecked as `meta.c_union_read`. The binder writes it on each anonymous union and struct of C. It
+      stands only in a `.ni`, on a field of a `@c_layout` struct or a `@c_union` whose type is, by value, one of the
+      two, and is an error at the mark elsewhere. A name is looked up among the struct's own fields first, the marked
+      one among them, then among the members of its marked ones, through any depth; two promoted members of one name, or
+      one named as another field, are an error at the later mark. A struct literal and `meta.fields` know the marked
+      field alone. A C callback binds its context where it is registered: `c.callback(function, context)` makes a `c_fn`
+      trampoline that installs that context, from a slot the trampoline owns or C's user data pointer, before the nya
+      body runs, so an audio callback registered inside a simulated block stays simulated. A `@c_export` function called
+      on a thread that has a context, R-315, runs with it. On a thread with none, one C started, it gets the program's
+      foreign-thread template, which `main` or a `#program.Startup` function sets and a simulation replaces, carrying
+      the effect tables, the `hash_key`, R-226, and `live`, R-432, of the context that set it and no other `with`
+      replacement, R-200; the context is built once per thread, with the guard page and signal stack of R-316, and
+      destroyed by a thread-exit destructor. C's calls are roots of the call graph, R-201.
 - [ ] **R-303** `nya` writes no C ABI classifier. Every `@c_import`, `@c_export` and `c_fn` signature is lowered by
       asking the embedded clang: the binder builds clang's function info for the C type it knows, R-227, through
       `clang/CodeGen/CodeGenABITypes.h`, and copies each argument's and the result's decision, direct, extend, indirect,
@@ -4228,18 +4236,18 @@ const COMMANDS := meta.tagged(Command);
       speaks to the compiler and comes from one fixed list, each mark with its argument type and the requirement that
       gives it meaning: `@implicit` on a union variant or a conversion function, R-279, `@precedence`, R-269,
       `@override_syntax`, R-270, `@debug_info`, R-273, `@must_use`, `@align`, `@synchronizes`, `@not`, `@c_import`,
-      `@c_export`, `@c_layout`, `@layout`, R-330, `@c_union`, `@intrinsic`, `@lang`, R-401, `@check`, `@link_sized`,
-      `@opaque`, `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`, `@crash_handler`, `@shader`, the
-      `@gpu` marks of R-092, `@naked`, `@interrupt`, `@section` and `@inline`, R-016. The list holds only what the
-      compiler acts on. `#` tags a declaration with data: any struct value, `#Bounds.{ minimum = 0, maximum = 1 }`, a
-      typed literal, R-102, R-280, a constant, `#context.State`, or a compile time call returning one, `#test(.{ cases =
-      2000, seed = 7 })`, a function whose parameters all have defaults standing bare, `#test`. The compiler keeps a tag
-      with its target and `meta.tagged` collects it, R-175; a tag changes nothing by itself, and a library reads it.
-      Tests, benchmarks, invariants and expected traps are such tags, `#test`, `#bench`, `#invariant` and
-      `#traps(.bounds)`, of `std/test` and `std/bench`, which `std/core` gives every file, R-258. A tag type marks the
-      fields that identify a declaration it tags with `#tag.Key`, R-064, `tag` being the prelude's scope of the tags a
-      tag type itself takes, R-258. A mark with arguments has one form, `@mark(arguments)`, `@deprecated("use
-      window.create")`. A misspelt mark or tag is an undefined name.
+      `@c_export`, `@c_layout`, `@layout`, R-330, `@c_union`, `@c_promoted`, R-227, `@intrinsic`, `@lang`, R-401,
+      `@check`, `@link_sized`, `@opaque`, `@serialized`, `@single`, `@deprecated`, `@allocates`, `@trace`,
+      `@crash_handler`, `@shader`, the `@gpu` marks of R-092, `@naked`, `@interrupt`, `@section` and `@inline`, R-016.
+      The list holds only what the compiler acts on. `#` tags a declaration with data: any struct value, `#Bounds.{
+      minimum = 0, maximum = 1 }`, a typed literal, R-102, R-280, a constant, `#context.State`, or a compile time call
+      returning one, `#test(.{ cases = 2000, seed = 7 })`, a function whose parameters all have defaults standing bare,
+      `#test`. The compiler keeps a tag with its target and `meta.tagged` collects it, R-175; a tag changes nothing by
+      itself, and a library reads it. Tests, benchmarks, invariants and expected traps are such tags, `#test`, `#bench`,
+      `#invariant` and `#traps(.bounds)`, of `std/test` and `std/bench`, which `std/core` gives every file, R-258. A tag
+      type marks the fields that identify a declaration it tags with `#tag.Key`, R-064, `tag` being the prelude's scope
+      of the tags a tag type itself takes, R-258. A mark with arguments has one form, `@mark(arguments)`,
+      `@deprecated("use window.create")`. A misspelt mark or tag is an undefined name.
 - [ ] **R-391** A library check, `std/check`, not the language: `#pure`, a `std/core` tag, says a function's result
       depends only on its arguments and it changes nothing the caller can see, by the rule a clause follows, R-240. A
       `#pure` function takes no `*mut` parameter or capture, writes no context field and reads none but its allocators,

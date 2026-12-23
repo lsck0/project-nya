@@ -61725,6 +61725,60 @@ stderr:
 diagnostics:
 ```
 
+### The members of an anonymous C struct or union
+
+`point.x` and `point.anonymous_0.x` are one place.
+
+<!-- case: s16_c_promoted_members_read_as_own | requires: R-227, R-073 | phase: P8 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const geometry := scope "geometry";
+
+const reach := fn(point: *geometry.Point) -> f32 {
+    return point.x + point.anonymous_0.y;
+};
+
+const main := fn() {};
+```
+```nya path=geometry.ni
+scope geometry;
+
+@c_layout
+pub const PointAnonymous0 := struct { x: f32 = 0.0; y: f32 = 0.0; };
+
+@c_layout
+pub const Point := struct { @c_promoted anonymous_0: PointAnonymous0 = .{}; id: u32 = 0; };
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### @c_promoted stands only in a .ni
+
+In a `.nl` it is an error at the mark.
+
+<!-- case: s16_c_promoted_outside_ni_error | requires: R-227 | phase: P8 | kind: error -->
+```nya path=main.nl
+scope main;
+
+@c_layout
+const Inner := struct { x: f32 = 0.0; };
+
+@c_layout
+const Outer := struct { @c_promoted inner: Inner = .{}; };
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:25
+```
+
 ## Compile time
 
 ### A constant table built by a compile time function
