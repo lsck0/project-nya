@@ -1,7 +1,7 @@
-//! The slots of `cargo xtask ci`, PROJECT_SPEC, Development: a few runs of one user build and test at once on a machine,
-//! whatever checkout each is in, and the others wait in the order they came. A run's ticket is a numbered file under the
-//! user's runtime directory, which the run holds locked while it waits and while it works. The kernel drops the lock
-//! however the run ends, so a killed run leaves the queue at once, and the next run to look removes its file.
+//! The slots of `cargo xtask ci`, PROJECT_SPEC, Development: a few runs of one user build and test at once on a
+//! machine, whatever checkout each is in, and the others wait in the order they came. A run's ticket is a numbered file
+//! under the user's runtime directory, which the run holds locked while it waits and while it works. The kernel drops
+//! the lock however the run ends, so a killed run leaves the queue at once, and the next run to look removes its file.
 
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};

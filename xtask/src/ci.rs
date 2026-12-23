@@ -64,7 +64,7 @@ const NVIM_TEST_PATH: &str = "editors/nvim/test/run.lua";
 const SHUTTLE_TARGET_PATH: &str = "target/shuttle";
 /// How long the listed tests of one target run together, past which the batch is killed and each test without a verdict
 /// runs alone, and how long a test runs alone, past which it has failed: a hanging test hides no other.
-const TOGETHER_LIMIT: &str = "20m";
+pub const TOGETHER_LIMIT: &str = "20m";
 const ALONE_LIMIT: &str = "2h";
 const MARKER_ROOTS: &[&str] = &["crates", "tests", "xtask", "std"];
 /// The markers no source may hold, spelled here so that the search does not find its own words.
@@ -1235,7 +1235,8 @@ mod tests {
         assert!(calls(&ci, "cargo").is_empty() && calls(&ci, "xtask").is_empty());
     }
 
-    /// `rg` fails on a tree without every searched directory, whatever it found in the others, and a version neither listed nor probed goes unchecked.
+    /// `rg` fails on a tree without every searched directory, whatever it found in the others, and a version neither
+    /// listed nor probed goes unchecked.
     #[test]
     fn a_search_that_errors_and_a_tool_not_listed_fail() {
         let (_scratch, mut ci) = stand_in("ci-search", Mode::Fast, "", "");

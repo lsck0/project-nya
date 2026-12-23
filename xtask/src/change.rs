@@ -261,14 +261,14 @@ fn names_count(text: &str, name: &str) -> usize {
 
 /// What a change adds to the dated Decisions entries, whole ones and lines of one that stood before, and what it takes
 /// out of the file.
-struct Decisions {
+pub struct Decisions {
     added: String,
     removed: String,
 }
 
 impl Decisions {
     /// Between a commit and another, or the working tree without one.
-    fn between(step: &str, root: &Path, before: &str, after: Option<&str>) -> Result<Self, Failures> {
+    pub fn between(step: &str, root: &Path, before: &str, after: Option<&str>) -> Result<Self, Failures> {
         // Every line of the file as context, so that an added line shows the entry it stands in.
         let options = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=1000000000", before];
         let path = ["--", PROJECT_SPEC_PATH];
@@ -297,7 +297,7 @@ impl Decisions {
     }
 
     /// Whether the entries name the word anew: a line written again with the word it held decides nothing.
-    fn names(&self, name: &str) -> bool {
+    pub fn names(&self, name: &str) -> bool {
         names_count(&self.added, name) > names_count(&self.removed, name)
     }
 }

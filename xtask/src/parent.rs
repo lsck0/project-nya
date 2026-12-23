@@ -1,25 +1,26 @@
 //! `cargo xtask parent`: red on the parent, PROJECT_SPEC, Development. The parent is the change's, the last commit of
 //! `origin/master` before it, or, with nothing unlanded, `HEAD` under an edit and else `HEAD^`, as `cargo xtask ci`
 //! resolved it at its start; it is checked out in a worktree under `target/` and built with the trunk's
-//! `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed test of the current phase that fails on the change and
-//! passes on the parent is a regression. A test the change adds under `tests/` runs against the parent's code, the
-//! change's `tests/` and test targets laid over the parent's tree, and one that passes there is vacuous: it fails the
-//! run when the change also touches a source outside `tests/`, a fix or feature whose test never failed, and is
-//! reported, `ci: vacuous <test>`, when the change touches only tests; a unit test inside a source file changes with
-//! its code, so it has no parent to run against. `cargo xtask ci fast` checks the tests outside the full tier on the
-//! development build, `cargo xtask ci full` every test, the full tier's in release against the parent's own release
-//! `nya`. It judges one tree against one commit: a test that an unlanded commit turned green and a later one broke is
-//! red on the parent and stays open, and at `origin/master` itself only the last commit's tests are judged, not those
-//! of a commit pushed with it.
+//! `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed test, of whatever phase, that fails on the change and
+//! passes on the parent is a regression, unless a dated Decisions entry the change adds names it. A test the change
+//! adds under `tests/` runs against the parent's code, the change's `tests/` and test targets laid over the parent's
+//! tree, and one that passes there is vacuous: it fails the run when the change also touches a source outside `tests/`,
+//! a fix or feature whose test never failed, and is reported, `ci: vacuous <test>`, when the change touches only tests;
+//! a unit test inside a source file changes with its code, so it has no parent to run against. `cargo xtask ci fast`
+//! checks the tests outside the full tier on the development build, `cargo xtask ci full` every test, the full tier's
+//! in release against the parent's own release `nya`. It judges one tree against one commit: a test that an unlanded
+//! commit turned green and a later one broke is red on the parent and stays open, and at `origin/master` itself only
+//! the last commit's tests are judged, not those of a commit pushed with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::change::{Change, file_at, git};
+use crate::change::{Change, Decisions, file_at, git};
+use crate::ci::TOGETHER_LIMIT;
 use crate::trace::{
-    Mode, TestFunction, TestTarget, arguments_parse, current_phase, line_print, listed_function, rust_files,
+    Arguments, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, rust_files,
     target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
 };
 use crate::{Failures, ListedTest, requirements_listed_tests, target_directory, toml_parse};
@@ -48,23 +49,39 @@ pub fn tier_filter<Item>(
     (kept, left_out)
 }
 
-/// The listed tests of the current phase that failed in the run, by id with their function, the candidates for a
-/// regression; a listed test outside every target is pushed as a failure.
+/// The listed tests that failed in the run, by id with their function on the parent, the candidates for a regression;
+/// one the parent lacks is red there, and one outside every target is pushed as a failure.
 pub fn regressions_select(
     listed: &[ListedTest],
-    current: &str,
     failing: &BTreeSet<String>,
     targets: &[TestTarget],
+    parent: &BTreeMap<TestFunction, String>,
     failures: &mut Failures,
 ) -> Vec<(String, TestFunction)> {
     let mut selected = Vec::new();
-    for test in listed.iter().filter(|test| test.phase == current && failing.contains(&test.id)) {
+    for test in listed.iter().filter(|test| failing.contains(&test.id)) {
         match listed_function(targets, test) {
-            Ok(function) => selected.push((test.id.clone(), function)),
+            Ok(function) => {
+                selected.extend(parent_function(&function, parent).map(|function| (test.id.clone(), function)));
+            }
             Err(message) => failures.push("parent", &test.id, message),
         }
     }
     selected
+}
+
+/// The last segment of a test's name, which a move to another file or module keeps.
+fn leaf(test: &TestFunction) -> &str {
+    test.name.rsplit("::").next().unwrap_or_default()
+}
+
+/// The parent's test of the same name, or the one that has moved since, its own target's before another's.
+fn parent_function(test: &TestFunction, parent: &BTreeMap<TestFunction, String>) -> Option<TestFunction> {
+    if parent.contains_key(test) {
+        return Some(test.clone());
+    }
+    let moved = parent.keys().filter(|function| leaf(function) == leaf(test));
+    moved.min_by_key(|function| function.target != test.target).cloned()
 }
 
 /// The change's tests the parent lacks. A test is added only when no parent test of its target has the last segment of
@@ -73,14 +90,12 @@ pub fn tests_added(
     change: &BTreeMap<TestFunction, String>,
     parent: &BTreeMap<TestFunction, String>,
 ) -> Vec<TestFunction> {
-    let leaf = |test: &TestFunction| test.name.rsplit("::").next().map(str::to_owned).unwrap_or_default();
-    let parent_names: BTreeSet<(String, String)> =
-        parent.keys().map(|test| (test.target.clone(), leaf(test))).collect();
+    let parent_names: BTreeSet<(&str, &str)> = parent.keys().map(|test| (test.target.as_str(), leaf(test))).collect();
     let parent_bodies: BTreeSet<&String> = parent.values().collect();
     change
         .iter()
         .filter(|(test, body)| {
-            !parent_names.contains(&(test.target.clone(), leaf(test))) && !parent_bodies.contains(body)
+            !parent_names.contains(&(test.target.as_str(), leaf(test))) && !parent_bodies.contains(body)
         })
         .map(|(test, _)| test.clone())
         .collect()
@@ -91,21 +106,35 @@ pub fn sources_changed(paths: &[String]) -> bool {
     paths.iter().any(|path| SOURCE_ROOTS.iter().any(|root| Path::new(path).starts_with(root)))
 }
 
-/// Fails each regression, a candidate that passed on the parent, and each vacuous test, an added one that passed
-/// there, when the change touches sources; a change of tests alone gets the report line of each vacuous test, which
-/// honesty rule 2 prints without failing the run.
-pub fn verdicts_push(
+/// Fails each regression, a candidate that passed on the parent, giving its report line where a decision names it.
+pub fn regressions_push(
     parent: &str,
     regressions: &[(String, TestFunction)],
-    regressions_passed: &BTreeSet<TestFunction>,
+    passed: &BTreeSet<TestFunction>,
+    decides: impl Fn(&str) -> bool,
+    failures: &mut Failures,
+) -> Vec<String> {
+    let mut decided = Vec::new();
+    for (id, _) in regressions.iter().filter(|(_, test)| passed.contains(test)) {
+        let how = format!("passes on the parent {parent} and fails on the change");
+        if decides(id.rsplit("::").next().unwrap_or_default()) {
+            decided.push(format!("ci: decided {id} {how}"));
+        } else {
+            failures.push("parent", id, format!("{how} without a dated Decisions entry naming it"));
+        }
+    }
+    decided
+}
+
+/// Fails each vacuous test, an added one that passed on the parent, when the change touches sources; a change of tests
+/// alone gets the report line of each, which honesty rule 2 prints without failing the run.
+pub fn vacuous_push(
+    parent: &str,
     added: &[TestFunction],
     added_passed: &BTreeSet<TestFunction>,
     sources_changed: bool,
     failures: &mut Failures,
 ) -> Vec<String> {
-    for (id, _) in regressions.iter().filter(|(_, test)| regressions_passed.contains(test)) {
-        failures.push("parent", id, format!("passes on the parent {parent} and fails on the change"));
-    }
     let vacuous = added.iter().filter(|test| added_passed.contains(test));
     if sources_changed {
         for test in vacuous {
@@ -217,9 +246,12 @@ struct Cargo<'a> {
 }
 
 impl Cargo<'_> {
+    /// `cargo`, killed with every process it started past the limit a test process has: a test that hangs on the
+    /// change may hang here too.
     fn run(&self, arguments: &[&str]) -> Result<std::process::Output, Failures> {
-        let mut command = Command::new("cargo");
+        let mut command = Command::new("timeout");
         command
+            .args(["--kill-after", "10s", TOGETHER_LIMIT, "cargo"])
             .args(arguments)
             .current_dir(self.directory)
             .env("CARGO_TARGET_DIR", self.target)
@@ -241,7 +273,8 @@ impl Cargo<'_> {
     }
 
     /// Runs the tests, one `cargo test` per target, the full tier's in release under `cargo xtask ci full`, and returns
-    /// those that passed. A test the tree cannot build or does not have is red there.
+    /// those that passed. A test the tree cannot build or does not have is red there. One that ends the process or
+    /// hangs it takes the verdicts of those beside it along, so without a summary each that has not passed runs alone.
     fn tests_run(&self, tests: &[&TestFunction], targets: &[TestTarget]) -> Result<BTreeSet<TestFunction>, Failures> {
         let mut groups: BTreeMap<&str, Vec<&TestFunction>> = BTreeMap::new();
         for test in tests {
@@ -253,9 +286,21 @@ impl Cargo<'_> {
             if self.mode == Mode::Full && target_is_full(targets, target) {
                 arguments.push("--release");
             }
+            if !self.run(&[arguments.as_slice(), &["--no-run"]].concat())?.status.success() {
+                continue;
+            }
             arguments.extend(["--", "--exact"]);
-            arguments.extend(tests.iter().map(|test| test.name.as_str()));
-            let names = passed_names(&String::from_utf8_lossy(&self.run(&arguments)?.stdout));
+            let names: Vec<&str> = tests.iter().map(|test| test.name.as_str()).collect();
+            let output = self.run(&[arguments.as_slice(), &names].concat())?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let ended = stdout.lines().any(|line| line.starts_with("test result: "));
+            let mut names = passed_names(&stdout);
+            for test in tests.iter().filter(|_| !ended) {
+                if !names.contains(&test.name) {
+                    let alone = self.run(&[arguments.as_slice(), &[test.name.as_str()]].concat())?;
+                    names.extend(passed_names(&String::from_utf8_lossy(&alone.stdout)));
+                }
+            }
             passed.extend(tests.into_iter().filter(|test| names.contains(&test.name)).cloned());
         }
         Ok(passed)
@@ -277,6 +322,63 @@ fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<PathBuf, Failures>
     fs::canonicalize(&kept).map_err(io)
 }
 
+/// A run's change: its tree, what its tests are and how the run ended them.
+struct Judged<'a> {
+    root: &'a Path,
+    /// The target directory both trees build into, absolute.
+    target: &'a Path,
+    arguments: &'a Arguments,
+    listed: &'a [ListedTest],
+    targets: &'a [TestTarget],
+    /// The files under `tests/`.
+    paths: &'a [String],
+}
+
+impl Judged<'_> {
+    /// Judges the change against the parent commit and gives the report lines that are no failure.
+    fn against(&self, parent: &str, failures: &mut Failures) -> Result<Vec<String>, Failures> {
+        let Self { root, target, arguments, targets, paths, .. } = *self;
+        let mode = arguments.mode;
+        let short = &parent[..parent.len().min(12)];
+        let parent_found = parent_tests(root, parent)?;
+        let regressions = regressions_select(self.listed, &arguments.failing, targets, &parent_found, failures);
+        let change_found = tests_found(targets, &rust_files(paths, |path| fs::read_to_string(root.join(path)).ok()));
+        let added = tests_added(&change_found, &parent_found);
+        let (regressions, regressions_left) = tier_filter(mode, targets, regressions, |(_, test)| test);
+        let (added, added_left) = tier_filter(mode, targets, added, |test| test);
+        let mut lines = Vec::new();
+        if regressions_left + added_left > 0 {
+            let count = regressions_left + added_left;
+            lines.push(format!("ci: skip parent {count} tests of the full tier, which cargo xtask ci full checks"));
+        }
+        if regressions.is_empty() && added.is_empty() {
+            return Ok(lines);
+        }
+
+        let worktree = worktree_prepare(root, parent)?;
+        let change = Cargo { directory: root, target, mode, nya: None };
+        let mut on_parent = Cargo { directory: &worktree, target, mode, nya: None };
+        let mut checked = regressions.iter().map(|(_, test)| test).chain(&added);
+        let full_tier = checked.any(|test| target_is_full(targets, &test.target));
+        let nya = if mode == Mode::Full && full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
+        on_parent.nya = nya.as_deref();
+
+        if !regressions.is_empty() {
+            let candidates: Vec<&TestFunction> = regressions.iter().map(|(_, test)| test).collect();
+            let passed = on_parent.tests_run(&candidates, targets)?;
+            let decisions = Decisions::between("parent", root, parent, None)?;
+            lines.extend(regressions_push(short, &regressions, &passed, |name| decisions.names(name), failures));
+        }
+        if !added.is_empty() {
+            change_tests_overlay(root, &worktree, paths)?;
+            let passed = on_parent.tests_run(&added.iter().collect::<Vec<_>>(), targets)?;
+            let sources = sources_changed(&changed_paths(root, parent)?);
+            lines.extend(vacuous_push(short, &added, &passed, sources, failures));
+        }
+        Ok(lines)
+    }
+}
+
 pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
     let root = Path::new(".");
     let (change, rest) = Change::take("parent", arguments, root)?;
@@ -285,48 +387,17 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
         line_print("ci: skip parent the change has no parent commit");
         return Ok(());
     };
-    let short = &parent[..parent.len().min(12)];
-    let current = current_phase()?;
-    let targets = test_targets()?;
+    let directory = std::env::current_dir().map_err(|error| Failures::one("parent", "directory", error))?;
+    let judged = Judged {
+        root,
+        target: &directory.join(target_directory()),
+        arguments: &arguments,
+        listed: &requirements_listed_tests()?,
+        targets: &test_targets()?,
+        paths: &test_paths("parent")?,
+    };
     let mut failures = Failures::default();
-    let listed = requirements_listed_tests()?;
-    let regressions = regressions_select(&listed, &current, &arguments.failing, &targets, &mut failures);
-    let paths = test_paths("parent")?;
-    let change_found = tests_found(&targets, &rust_files(&paths, |path| fs::read_to_string(path).ok()));
-    let added = tests_added(&change_found, &parent_tests(root, &parent)?);
-    let (regressions, regressions_left) = tier_filter(arguments.mode, &targets, regressions, |(_, test)| test);
-    let (added, added_left) = tier_filter(arguments.mode, &targets, added, |test| test);
-    if regressions_left + added_left > 0 {
-        let count = regressions_left + added_left;
-        line_print(&format!("ci: skip parent {count} tests of the full tier, which cargo xtask ci full checks"));
-    }
-    if regressions.is_empty() && added.is_empty() {
-        return failures.into_result();
-    }
-
-    let worktree = worktree_prepare(root, &parent)?;
-    let current_directory = std::env::current_dir().map_err(|error| Failures::one("parent", "directory", error))?;
-    let target = current_directory.join(target_directory());
-    let change = Cargo { directory: root, target: &target, mode: arguments.mode, nya: None };
-    let mut on_parent = Cargo { directory: &worktree, target: &target, mode: arguments.mode, nya: None };
-    let checked = || regressions.iter().map(|(_, test)| test).chain(&added);
-    let full_tier = checked().any(|test| target_is_full(&targets, &test.target));
-    let nya =
-        if arguments.mode == Mode::Full && full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
-    on_parent.nya = nya.as_deref();
-
-    let regressed: Vec<&TestFunction> = regressions.iter().map(|(_, test)| test).collect();
-    let regressions_passed = on_parent.tests_run(&regressed, &targets)?;
-    let mut added_passed = BTreeSet::new();
-    let mut sources = false;
-    if !added.is_empty() {
-        change_tests_overlay(root, &worktree, &paths)?;
-        added_passed = on_parent.tests_run(&added.iter().collect::<Vec<_>>(), &targets)?;
-        sources = sources_changed(&changed_paths(root, &parent)?);
-    }
-    let verdicts =
-        verdicts_push(short, &regressions, &regressions_passed, &added, &added_passed, sources, &mut failures);
-    for line in verdicts {
+    for line in judged.against(&parent, &mut failures)? {
         line_print(&line);
     }
     failures.into_result()
@@ -377,26 +448,46 @@ mod tests {
     }
 
     #[test]
-    fn regressions_select_takes_the_current_phase_failing_tests() {
+    fn regressions_select_takes_the_failing_tests_of_every_phase_the_parent_has() {
         let listed = [
             listed("tests/cli/commands.rs::r010_now_failing", "P0"),
             listed("tests/cli/commands.rs::r010_now_passing", "P0"),
             listed("tests/cli/commands.rs::r020_later_failing", "P1a"),
+            listed("tests/cli/commands.rs::r021_moved_failing", "P2"),
+            listed("tests/cli/commands.rs::r022_new_failing", "P2"),
             listed("tests/examples.rs::r030_outside", "P0"),
         ];
         let failing: BTreeSet<String> = [
             "tests/cli/commands.rs::r010_now_failing",
             "tests/cli/commands.rs::r020_later_failing",
+            "tests/cli/commands.rs::r021_moved_failing",
+            "tests/cli/commands.rs::r022_new_failing",
             "tests/examples.rs::r030_outside",
         ]
         .into_iter()
         .map(str::to_owned)
         .collect();
+        let parent = found(&[
+            ("cli", "commands::r010_now_failing", "1"),
+            ("cli", "commands::r020_later_failing", "2"),
+            ("simulation", "r021_moved_failing", "3"),
+            ("cli", "queries::r021_moved_failing", "3"),
+        ]);
         let mut failures = Failures::default();
-        let selected = regressions_select(&listed, "P0", &failing, &targets(), &mut failures);
+        let selected = regressions_select(&listed, &failing, &targets(), &parent, &mut failures);
         assert_eq!(
             selected,
-            [("tests/cli/commands.rs::r010_now_failing".to_owned(), function("cli", "commands::r010_now_failing"))]
+            [
+                ("tests/cli/commands.rs::r010_now_failing".to_owned(), function("cli", "commands::r010_now_failing")),
+                (
+                    "tests/cli/commands.rs::r020_later_failing".to_owned(),
+                    function("cli", "commands::r020_later_failing")
+                ),
+                (
+                    "tests/cli/commands.rs::r021_moved_failing".to_owned(),
+                    function("cli", "queries::r021_moved_failing")
+                ),
+            ]
         );
         assert_eq!(
             failures.lines,
@@ -422,28 +513,87 @@ mod tests {
     }
 
     #[test]
-    fn verdicts_push_fails_regressions_and_reports_vacuous_tests() {
-        let regressions = [
-            ("tests/cli/commands.rs::r010_a".to_owned(), function("cli", "commands::r010_a")),
-            ("tests/cli/commands.rs::r010_b".to_owned(), function("cli", "commands::r010_b")),
-        ];
+    fn regressions_push_fails_what_no_decision_names() {
+        let regressions = ["r010_a", "r010_b", "r010_c"]
+            .map(|name| (format!("tests/cli/commands.rs::{name}"), function("cli", &format!("commands::{name}"))));
+        let passed = BTreeSet::from([function("cli", "commands::r010_a"), function("cli", "commands::r010_c")]);
+        let mut failures = Failures::default();
+        let decided = regressions_push("abc123", &regressions, &passed, |name| name == "r010_c", &mut failures);
+        let how = "passes on the parent abc123 and fails on the change";
+        assert_eq!(
+            failures.lines,
+            [format!("ci: FAIL parent tests/cli/commands.rs::r010_a {how} without a dated Decisions entry naming it")]
+        );
+        assert_eq!(decided, [format!("ci: decided tests/cli/commands.rs::r010_c {how}")]);
+    }
+
+    #[test]
+    fn vacuous_push_fails_only_beside_a_change_of_sources() {
         let added = [function("cli", "commands::fresh"), function("cli", "commands::red")];
-        let regressions_passed = BTreeSet::from([function("cli", "commands::r010_a")]);
-        let added_passed = BTreeSet::from([function("cli", "commands::fresh")]);
-        let regression =
-            "ci: FAIL parent tests/cli/commands.rs::r010_a passes on the parent abc123 and fails on the change";
+        let passed = BTreeSet::from([function("cli", "commands::fresh")]);
         let mut failures = Failures::default();
-        let vacuous =
-            verdicts_push("abc123", &regressions, &regressions_passed, &added, &added_passed, false, &mut failures);
-        assert_eq!(failures.lines, [regression]);
+        let vacuous = vacuous_push("abc123", &added, &passed, false, &mut failures);
+        assert!(failures.lines.is_empty(), "{:?}", failures.lines);
         assert_eq!(vacuous, ["ci: vacuous cli::commands::fresh passes on the parent abc123"]);
-        let mut failures = Failures::default();
-        let vacuous =
-            verdicts_push("abc123", &regressions, &regressions_passed, &added, &added_passed, true, &mut failures);
+        let vacuous = vacuous_push("abc123", &added, &passed, true, &mut failures);
         let fresh = "ci: FAIL parent cli::commands::fresh is vacuous, passing on the parent abc123, and the change \
                      touches sources";
-        assert_eq!(failures.lines, [regression, fresh]);
+        assert_eq!(failures.lines, [fresh]);
         assert!(vacuous.is_empty(), "{vacuous:?}");
+    }
+
+    /// A whole judgement with a real cargo: a source edit breaks listed tests of open phases, beside one that is red
+    /// on both sides and one that ends the test process on both.
+    #[test]
+    fn a_listed_test_of_any_phase_that_the_change_breaks_fails() {
+        let scratch = Scratch::new("parent-regression");
+        let root = &scratch.0;
+        let manifest = "[package]\nname = \"nya-tests\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\npath = \"lib.rs\"\n\n\
+                        [[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n\n\
+                        [[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+        let test = |name: &str, body: &str| format!("#[test]\nfn {name}() {{ {body} }}\n");
+        let holds = "assert!(nya_tests::holds());";
+        let moved = test("r5_moved", holds);
+        let tests = [
+            test("r1_later", holds),
+            test("r2_open", "panic!();"),
+            test("r3_dies", "std::process::abort();"),
+            test("r4_decided", holds),
+        ]
+        .concat();
+        write(root, ".gitignore", "target/\n");
+        write(root, MANIFEST_PATH, manifest);
+        write(root, "lib.rs", "pub fn holds() -> bool { true }\n");
+        write(root, "tests/cli.rs", &tests);
+        write(root, "tests/other.rs", &moved);
+        write(root, crate::PROJECT_SPEC_PATH, "- 2026-12-01, one.\n");
+        let parent = scratch.commit("first");
+        write(root, "lib.rs", "pub fn holds() -> bool { false }\n");
+        write(root, "tests/cli.rs", &format!("{tests}{moved}"));
+        write(root, "tests/other.rs", "");
+        write(root, crate::PROJECT_SPEC_PATH, "- 2026-12-01, one.\n- 2026-12-02, `r4_decided` waits for P2.\n");
+
+        let listed =
+            [("r1_later", "P1a"), ("r2_open", "P0"), ("r3_dies", "P2"), ("r4_decided", "P1a"), ("r5_moved", "P13")]
+                .map(|(name, phase)| listed(&format!("tests/cli.rs::{name}"), phase));
+        let targets = test_targets_parse(&toml_parse(MANIFEST_PATH, manifest).unwrap_or_default());
+        let arguments = Arguments { mode: Mode::Fast, failing: listed.iter().map(|test| test.id.clone()).collect() };
+        let judged = Judged {
+            root,
+            target: &root.join("target/build"),
+            arguments: &arguments,
+            listed: &listed,
+            targets: &targets.unwrap_or_default(),
+            paths: &["tests/cli.rs".to_owned(), "tests/other.rs".to_owned()],
+        };
+        let mut failures = Failures::default();
+        let lines = judged.against(&parent, &mut failures).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let how = format!("passes on the parent {} and fails on the change", &parent[..12]);
+        let failed = ["r1_later", "r5_moved"].map(|name| {
+            format!("ci: FAIL parent tests/cli.rs::{name} {how} without a dated Decisions entry naming it")
+        });
+        assert_eq!(failures.lines, failed);
+        assert_eq!(lines, [format!("ci: decided tests/cli.rs::r4_decided {how}")]);
     }
 
     #[test]

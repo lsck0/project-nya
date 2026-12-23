@@ -1374,9 +1374,11 @@ skip change, nothing differs from origin/master` and hold the hashes against the
 one tree against one commit and says less: a test that one unlanded commit turned green and a later one broke is red on
 the parent, so it stays `ci: open`; and at `origin/master` it sees the last commit alone, neither the tests of a commit
 pushed with it nor that the source its test exercises came in that commit, so only the run before the push judges a
-change of several commits. A listed test of the current phase that failed in the run and passes on the parent fails it
-as a regression. A test is added when no test of the parent in its target has the last segment of its name and none has
-its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test the change adds
+change of several commits. A listed test of any phase, a later one's too, that failed in the run and passes on the
+parent, the parent's own test run against the parent's code, fails it as a regression, unless a dated Decisions entry
+the change adds, or a line it adds to one, names it, which prints `ci: decided <test>`; a test that moved is run where
+the parent has it. A test is added when no test of the parent in its target has the last segment of its name and none
+has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test the change adds
 under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over the parent's tree,
 and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`, when the change also
 touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of
@@ -1540,9 +1542,10 @@ Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each ch
   full` runs every test `tests/requirements.toml` lists, `cargo xtask ci fast` those of the fast tier, and `cargo xtask
   ci` reads each listed test's result from its own result line, a pass counting only from a test process that exited 0;
   a failing one tagged with the current phase of `TODO.md` or a later one prints `ci: open <test>` and does not fail the
-  run, and one tagged with a passed phase fails it. A test tagged with the current phase that passes on the parent
-  commit and fails on the change fails the run, checked in the parent worktree the red-on-parent check builds. A phase
-  writes all its gate tests in that commit, P0's hello at 1, 2 and the host's thread count of week 4 among them.
+  run, and one tagged with a passed phase fails it. A listed test of any phase that passes on the parent commit and
+  fails on the change fails the run unless a dated Decisions entry the change adds names it, checked in the parent
+  worktree the red-on-parent check builds. A phase writes all its gate tests in that commit, P0's hello at 1, 2 and the
+  host's thread count of week 4 among them.
 - A change adding a test for a fix or feature runs that test against the parent commit; one that passes there is
   vacuous, and fails the run when the change also touches sources outside `tests/`, a fix or feature whose test never
   failed, while a change of tests alone, a test tier or a characterization test over code that already works, has it
@@ -7196,3 +7199,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   the executable's bytes, and a test changes each of the others alone and sees it counted again. Reverses the rejection
   of a kept count for `cargo xtask bench` alone in the entry on a bench run that compiles once; removing
   `target/bench_counts.json` counts everything afresh.
+- 2026-12-23, a regression of any phase, decided by the agent, under the principles of Development's honesty rules: a
+  listed test that passes on the parent and fails on the change fails `cargo xtask ci` whatever phase it is tagged with,
+  where only the current phase's was asked about and one of a later phase was called open. The run that judges the
+  current phase's tests on the parent takes the others along, and a test the parent lacks is not built there. The way
+  past it is a dated entry naming the test, printed as `ci: decided <test>`; an entry that names the test for another
+  reason, a rehash, lets it past too. A test that ends or hangs its process on the parent no longer takes the verdicts
+  of those beside it along. Rejected: running the regressions with the change's `tests/` laid over the parent (one test
+  that needs the change's code would leave its whole target unbuilt, and so red).
