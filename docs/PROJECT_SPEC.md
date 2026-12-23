@@ -5782,7 +5782,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   is P3's compile time evaluation, R-070. `T.(x)` over a value already of type `T` calls a declared `T.(_)` like any
   other, and `std/core` declares none. `nya build` writes objects to `out/cache` and the executable to `out/bin` beside
   the root file; `nya run` builds, then runs it, each stream's bytes an `output` event, the program's exit code its own.
-  The linker writes `out/cache/<stem>.<16 hex digits>.link`, its digits from the platform's `Entropy`, and a link
+  The linker writes `out/cache/<16 hex digits>.link`, its digits from the platform's `Entropy`, and a link
   that succeeds renames it onto `out/bin/<stem>` through `FileSystem::rename`, one step on the real and the simulated
   file system, so a reader or a start of the executable meets the old one or the new one whole while another build
   links; a failed link removes its own file and the executable. A process's builds hold one lock only while they link,
@@ -6865,6 +6865,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   code and no reason), a `json` form for usage errors (the line that would ask for it did not parse), and jumping out of
   the signal handler back into the job (it would skip the destructors of the Rust frames that build the module, which
   Rust leaves undefined, and the memory a faulting LLVM leaves behind is not to be trusted by the jobs after it).
+- 2026-12-23, module names past a file name's length, decided by the agent under the principles of R-011 and R-380 (a
+  valid program builds): an object is a file named by its module, and a file system takes 255 bytes, which a deep
+  directory or a file name of 43 letters like `é` passes once escaped. A name of at most 244 bytes stays as it is, which
+  leaves room for `.<part>.o` with the 8 digits a split module's part may have. A longer one keeps its first 210 bytes,
+  less where the cut would fall inside an escape, then `-h`, which no escape spells, and the 128-bit xxh3 hash of the
+  whole escaped path, so a cut name is no other path's, two cut names meet only where the hashes do, and it is the same
+  on every machine. The linker's temporary file loses the executable's name for the same reason. Rejected: a hash on
+  every name (a short path needs none to be told apart, and a dump reads worse), objects in directories like the sources
+  (a part of a path may pass 255 bytes too once escaped), and a counter (it depends on the other files).
 
 - 2026-12-23, a program's streams under `nya run`, decided by the agent under the principles of R-336 and R-337: what
   the program writes goes to the same stream of `nya` as it comes, and it reads `nya`'s own standard input, where `nya`

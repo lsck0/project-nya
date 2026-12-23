@@ -71,15 +71,23 @@ pub fn program_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
     modules
 }
 
+/// The longest module name: a file name of 255 bytes, the most a file system takes, less `.<part>.o` of a split
+/// module's object, whose number has at most 8 digits for the `u32` functions a module counts.
+const MODULE_NAME_BYTES_MAX: usize = 255 - ".12345678.o".len();
+/// `-h` and the 32 hexadecimal digits that end the name of a path too long for one.
+const MODULE_NAME_HASH_BYTES: usize = 2 + 32;
+
 /// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
 /// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
 /// other byte; a file of the toolchain's `std/` opens with `std-_`, and one not ending in `.nl` ends in `-_`. No two
-/// paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`.
+/// paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over `MODULE_NAME_BYTES_MAX` keeps its start,
+/// cut between two bytes of the path, then `-h`, which no shorter name holds there, and the 128-bit hash of all of it.
 fn module_name(layout: &Layout, path: &Path) -> String {
     let (mut name, relative) = match path.strip_prefix(&layout.std) {
         Ok(relative) => (format!("{}-_", loader::STD_DIRECTORY), relative),
         Err(_) => (String::new(), path.strip_prefix(&layout.project).unwrap_or(path)),
     };
+    let mut start_bytes = name.len();
     let bytes = relative.as_os_str().as_encoded_bytes();
     let stem = bytes.strip_suffix(b".nl");
     for &byte in stem.unwrap_or(bytes) {
@@ -88,9 +96,17 @@ fn module_name(layout: &Layout, path: &Path) -> String {
             b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => name.push(char::from(byte)),
             _ => name.push_str(&format!("-{byte:02x}")),
         }
+        if name.len() <= MODULE_NAME_BYTES_MAX - MODULE_NAME_HASH_BYTES {
+            start_bytes = name.len();
+        }
     }
     if stem.is_none() {
         name.push_str("-_");
+    }
+    if name.len() > MODULE_NAME_BYTES_MAX {
+        let hash = xxhash_rust::xxh3::xxh3_128(name.as_bytes());
+        name.truncate(start_bytes);
+        name.push_str(&format!("-h{hash:032x}"));
     }
     name
 }
@@ -127,5 +143,39 @@ mod tests {
         assert_eq!(names.len(), paths.len(), "{names:?}");
         let valid = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
         assert!(names.iter().all(|name| name.bytes().all(valid)), "{names:?}");
+    }
+
+    #[test]
+    fn a_module_name_too_long_for_a_file_keeps_its_start_and_ends_in_a_hash() {
+        let layout = Layout { std: "/toolchain/std".into(), project: "/project".into() };
+        let name = |stem: &str| module_name(&layout, Path::new(&format!("/project/{stem}.nl")));
+        let longest = "a".repeat(MODULE_NAME_BYTES_MAX);
+        assert_eq!(name(&longest), longest, "a name that fits stays as it is");
+        let start_bytes = MODULE_NAME_BYTES_MAX - MODULE_NAME_HASH_BYTES;
+        let mut names = std::collections::BTreeSet::new();
+        // Each escape met by the cut at each of its bytes, and paths that differ only past it.
+        for letters in 0..4 {
+            for unit in ["\u{e9}", "/b", "-", "b"] {
+                for end in ["", "a", "b", "-", "/a"] {
+                    let stem = format!("{}{}{end}", "a".repeat(letters), unit.repeat(MODULE_NAME_BYTES_MAX + 1));
+                    let found = name(&stem);
+                    assert!(found.len() <= MODULE_NAME_BYTES_MAX && found.len() > start_bytes, "{found}");
+                    let (start, hash) = found.rsplit_once("-h").expect("a cut name ends in its hash");
+                    assert_eq!(hash.len(), 32, "{found}");
+                    let whole = [&["-c3", "-a9", "--", "-2d", "a", "b"][..]].concat();
+                    let mut rest = start;
+                    while let Some(next) = whole.iter().find_map(|escape| rest.strip_prefix(escape)) {
+                        rest = next;
+                    }
+                    assert_eq!(rest, "", "{found} is cut inside an escape");
+                    assert!(names.insert(found), "{stem} shares its name");
+                }
+            }
+        }
+        // What a cut name spells is another path's text too, and that path's name differs, since `-` is escaped.
+        let cut = name(&"b".repeat(MODULE_NAME_BYTES_MAX + 1));
+        assert_ne!(name(&cut), cut);
+        let part = format!("{cut}.{:08}.o", 0);
+        assert!(part.len() <= 255, "a part's object has a file's name: {part}");
     }
 }

@@ -1537,6 +1537,56 @@ fn files_named_alike_but_for_a_separator_build_together() {
     assert_eq!(executable_run(&platform, &executable_path).code, Some(7), "both modules are linked");
 }
 
+/// Files whose escaped paths are longer than a file name may be, by a deep directory and by letters outside ASCII, each
+/// beside one alike in its start, and one of so many functions that its module is split.
+#[test]
+fn files_of_paths_longer_than_a_file_name_build_together() {
+    let deep = format!("{}deep", "directory_of_many_letters/".repeat(12));
+    let accented = "\u{e9}".repeat(60);
+    let split: String = (0..150).map(|index| format!("\nconst part{index} := fn() {{}};\n")).collect();
+    let files = [
+        (format!("{deep}/one"), 1, split.as_str()),
+        (format!("{deep}/two"), 2, ""),
+        (accented.clone(), 4, ""),
+        (format!("{accented}e"), 8, ""),
+    ];
+    let mut main = "scope main;\n\n@c_import const exit: fn(status: s32);\n\n".to_owned();
+    for (path, value, _) in &files {
+        main.push_str(&format!("const file{value} := scope \"{path}\";\n"));
+    }
+    main.push_str(
+        "\nconst main := fn() {\n    exit(file1.status() + file2.status() + file4.status() + file8.status());\n};\n",
+    );
+    let (source_path, executable_path) = project_real("long_paths", main.as_bytes());
+    let (platform, console) = platform_real_captured();
+    let directory = Path::new(&source_path).parent().expect("the project has a directory");
+    for (path, value, more) in &files {
+        let source =
+            format!("scope file{value};\n\npub const status := fn() -> s32 {{\n    return {value};\n}};\n{more}");
+        platform.files.write(&directory.join(format!("{path}.nl")), source.as_bytes()).expect("the module writes");
+    }
+    let line = ["build", source_path.as_str(), "-format", "json"];
+    let code = cli::run(&arguments(&line), &platform);
+    let events = json_run_check(&line, code, &console);
+    assert_eq!(code, EXIT_SUCCESS, "{events:?}: {}", String::from_utf8_lossy(&console.error()));
+    assert_eq!(executable_run(&platform, &executable_path).code, Some(15), "every module is linked");
+}
+
+/// A root file of the longest name a file may have builds and runs, though the linker writes beside its executable.
+#[test]
+fn a_root_file_of_the_longest_name_builds() {
+    const SOURCE: &[u8] = b"scope main;\n\nconst main := fn() {};\n";
+    let (source_path, executable_path) = project_real("long_root", SOURCE);
+    let (platform, console) = platform_real_captured();
+    let stem = "r".repeat(255 - ".nl".len());
+    let root = Path::new(&source_path).with_file_name(format!("{stem}.nl"));
+    platform.files.write(&root, SOURCE).expect("the root writes");
+    let line = arguments(&["build", root.to_str().expect("an ASCII path")]);
+    assert_eq!(cli::run(&line, &platform), EXIT_SUCCESS, "{}", String::from_utf8_lossy(&console.error()));
+    let executable = Path::new(&executable_path).with_file_name(stem);
+    assert!(platform.files.exists(&executable), "the executable stands at its own name");
+}
+
 const SEPARATORS_SOURCE: &[u8] = b"scope main;
 
 const nested := scope \"a/b\";

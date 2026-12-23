@@ -71,11 +71,11 @@ impl fmt::Display for LinkError {
 impl std::error::Error for LinkError {}
 
 /// Links `objects` into the executable at `output`, writing each object to `object_directory/<module>.o` through the
-/// platform's files first. The linker writes a path of its own under `object_directory`, `<output name>.<16 hex
-/// digits>.link`, the digits drawn from the platform's entropy, and a link that succeeds renames it onto `output` in
-/// one step, so a reader or a start of `output` meets the old executable or the new one whole while another link
-/// writes. A link that fails at any step, before the linker runs too, removes its own path and `output`, so it never
-/// leaves an executable that looks current.
+/// platform's files first. The linker writes a path of its own under `object_directory`, `<16 hex digits>.link`, the
+/// digits drawn from the platform's entropy, and a link that succeeds renames it onto `output` in one step, so a reader
+/// or a start of `output` meets the old executable or the new one whole while another link writes. A link that fails at
+/// any step, before the linker runs too, removes its own path and `output`, so it never leaves an executable that looks
+/// current.
 pub fn executable_link(
     platform: &Platform,
     objects: &[Object],
@@ -84,7 +84,7 @@ pub fn executable_link(
 ) -> Result<(), LinkError> {
     let object_count = objects.len() as u64;
     let _span = harness::probe!("link", object_count);
-    let linked = link_path(platform, object_directory, output);
+    let linked = link_path(platform, object_directory);
     let result = objects_write(platform, objects, object_directory).and_then(|paths| {
         linker_run(platform, &paths, path_text(&linked)?)?;
         platform.files.rename(&linked, output).map_err(|error| write_error(output, error.to_string()))
@@ -154,13 +154,12 @@ fn write_error(path: &Path, message: String) -> LinkError {
     LinkError::Write { path: path.to_path_buf(), message }
 }
 
-/// The path the linker writes before the rename onto `output`: under `object_directory`, named by `output`'s file
-/// name and 16 hex digits of the platform's entropy, so two links of one output never write one file.
-fn link_path(platform: &Platform, object_directory: &Path, output: &Path) -> PathBuf {
+/// The path the linker writes before the rename onto its output: under `object_directory`, named by 16 hex digits of
+/// the platform's entropy, so two links never write one file, and not by the output, whose name may leave no room.
+fn link_path(platform: &Platform, object_directory: &Path) -> PathBuf {
     let mut digits = [0u8; 8];
     platform.entropy.fill(&mut digits);
-    let name = output.file_name().map_or_else(|| "executable".into(), |name| name.to_string_lossy());
-    object_directory.join(format!("{name}.{:016x}.link", u64::from_le_bytes(digits)))
+    object_directory.join(format!("{:016x}.link", u64::from_le_bytes(digits)))
 }
 
 /// Links `objects` into `linked`, the linker's spawn failure or its failure the error naming it. `cc` exits 1 alike for
