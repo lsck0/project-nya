@@ -6133,8 +6133,11 @@ confirmed it. Requirement ids point to where the rule lives now.
   names in lowercase and the checker does not hold yet, `b1`, `f16`, a vector or `char`, reports its phase and never an
   unknown name. A parameter binds its name through the same refusals as a `let`, R-210. `-compiler_dump codegen` shows
   each trap site's file, line and column. An operator whose operands are both untyped reports P2, whose exact folding
-  R-261 needs, or P3 for a float's, instead of taking `s32` on the way. A name a scope or a struct declares twice reports
-  P1a until the error naming both lands, R-210, and two functions of one name, parameters and result report P2, R-186.
+  R-261 needs, or P3 for a float's, instead of taking `s32` on the way. Such a value and a float literal are errors
+  without a diagnostic in the body, which names their phase and never lowers, and `nya` refuses the program with that
+  phase only once it has no error of its own, `N0021` and `N0026` among them. A name a scope or a struct declares twice
+  reports P1a until the error naming both lands, R-210, and two functions of one name, parameters and result report P2,
+  R-186.
   Rejected: a limit per target (a type would lay out on one and not another), and the error at every type past the limit
   (one mistake, many errors).
 

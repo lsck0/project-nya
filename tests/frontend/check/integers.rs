@@ -66,16 +66,94 @@ fn operators_over_untyped_operands_alone_wait_for_their_folding() {
         ("let x := 2 + 3 + value;", "P2"),
         ("let x := value + (2 + 3);", "P2"),
         ("g(2 + 3);", "P2"),
+        ("let x: u64 = 1 + 2 + 5000000000;", "P2"),
+        ("let x: u64 = (1 + 2) * 5000000000;", "P2"),
+        ("let x: u64 = 5000000000 * (1 + 2);", "P2"),
+        ("let x: u64 = 1 + 2 + LARGE;", "P2"),
+        ("let x := u64.(1 + 2); let y := x + 5000000000;", "P2"),
+        ("let x: u64 = 400000000000000000000000000000000000000 / 400000000000000000000000000000000000000;", "P2"),
+        ("let x: u64 = 1 + 2 + 400000000000000000000000000000000000000;", "P2"),
+        ("let x: f64 = 400000000000000000000000000000000000000 + 1.5;", "P3"),
         ("let x: f64 = 1.5 + 2.5;", "P3"),
         ("let x: f64 = 7 / (-2.0);", "P3"),
     ] {
         let source = format!(
-            "scope main;\n\nconst N := 5;\n\nconst g := fn(value: u8) {{}};\n\n\
+            "scope main;\n\nconst N := 5;\nconst LARGE := 5000000000;\n\nconst g := fn(value: u8) {{}};\n\n\
              const f := fn(value: u8) {{\n    {statement}\n}};\n"
         );
         let (code, errors) = check_error_text(&platform, source.as_bytes());
         assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "R-261: {statement}");
     }
+    for (parameter, value, phase) in [("s32", "1 + 2", "P2"), ("f64", "1.5", "P1a")] {
+        let source = format!(
+            "scope main;\n\n@c_import const exit: fn(code: {parameter}) -> noreturn;\n\n\
+             const f := fn() -> s32 {{\n    exit({value});\n}};\n"
+        );
+        let (code, errors) = check_error_text(&platform, source.as_bytes());
+        let expected = (2, format!("nya check: not supported yet: {phase}\n"));
+        assert_eq!((code, errors), expected, "`exit` ends the path whatever it is given");
+    }
+    let mixed = b"scope main;\n\n@c_import const exit: fn(code: s32) -> noreturn;\n\
+                  const e := fn(a: s32, b: u8) -> noreturn {\n    exit(a);\n};\n\
+                  const e := fn(a: s32, b: u16) -> s32 {\n    return a;\n};\n\
+                  const f := fn(b: u8) -> s32 {\n    e(1 + 2, b);\n};\n";
+    let (code, errors) = check_error_text(&platform, mixed);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "the overload may be `noreturn`'s");
+}
+
+/// A value that waits for a later phase never hides an error of the program, R-380, in its body or in another file.
+#[test]
+fn a_value_that_waits_for_its_phase_hides_no_error_of_the_program() {
+    let platform = platform_with_std(Seed(0));
+    let overloads = "const o := fn(a: u8, b: u8) -> u8 { return a; };\nconst o := fn(a: u16, b: u16) -> u16 { return a; };\n\
+                     const h := fn(a: Missing) {};\n";
+    for (statement, found) in [
+        ("missing(1 + 2);", &["N0008"][..]),
+        ("missing((1 + 2) * 3, 1.5, 1.5 + 2.5);", &["N0008"]),
+        ("missing(1 + 0x);", &["N0008", "N0010"]),
+        ("let x := 1 + 0x;", &["N0010"]),
+        ("let x := 0x + 1.5;", &["N0010"]),
+        ("missing(1 == 2 == 3);", &["N0008", "N0022"]),
+        ("missing(\"a\" + 1);", &["N0008", "N0015"]),
+        ("let x := (\"a\") + 1;", &["N0015"]),
+        ("f(1 + 2);", &["N0012"]),
+        ("let x: Missing = 1 + 2;", &["N0008"]),
+        ("let x: Missing = 1.5;", &["N0008"]),
+        ("let x := Missing.(1 + 2);", &["N0008"]),
+        ("let x := missing() + (1 + 2);", &["N0008"]),
+        ("let x := missing() + 1.5;", &["N0008"]),
+        ("let x := missing() + 5000000000;", &["N0008"]),
+        ("let x := missing() + 400000000000000000000000000000000000000;", &["N0008"]),
+        ("let x := 1 == 2 == 400000000000000000000000000000000000000;", &["N0022"]),
+        ("missing(400000000000000000000000000000000000000);", &["N0008"]),
+        ("o(missing(), 400000000000000000000000000000000000000);", &["N0008"]),
+        ("let x: u64 = 400000000000000000000000000000000000000;", &["N0010"]),
+        ("let x: u64 = 1 + 2 + 5000000000; missing();", &["N0008"]),
+        ("let x := 1 + 2 + missing();", &["N0008"]),
+        ("o(missing(), 1 + 2);", &["N0008"]),
+        ("o(1.5, missing());", &["N0008"]),
+        ("let x: b8 = 1 == (1 == 2 == 3) == 3;", &["N0022", "N0022"]),
+        ("let x := 1 + 2; missing();", &["N0008"]),
+    ] {
+        let source = format!("scope main;\n\nconst f := fn() {{\n    {statement}\n}};\n\n{overloads}");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        let mut codes = codes_and_lines(&diagnostics);
+        codes.retain(|(_, line)| *line == 4);
+        codes.sort();
+        let expected: Vec<(String, u64)> = found.iter().map(|code| ((*code).to_owned(), 4)).collect();
+        assert_eq!((code, codes), (1, expected), "{statement}");
+    }
+    for (call, found) in [("exit(missing());", "N0008"), ("exit();", "N0012"), ("exit(1 + 2); missing();", "N0008")] {
+        let source = format!(
+            "scope main;\n\n@c_import const exit: fn(code: s32) -> noreturn;\nconst f := fn() -> s32 {{\n    {call}\n}};\n"
+        );
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(found.to_owned(), 5)]), "{call}");
+    }
+    let elsewhere =
+        b"scope main;\n\nconst f := fn() {\n    let x := 1 + 2;\n};\n\nconst h := fn() {\n    missing();\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, elsewhere);
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0008".to_owned(), 8)]), "another function's error");
 }
 
 #[test]

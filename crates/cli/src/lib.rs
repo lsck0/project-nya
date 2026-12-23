@@ -18,7 +18,8 @@ use backend::ir::Module;
 use backend::link::{LinkError, executable_link};
 use backend::lower;
 
-use frontend::database::{Database, SourceFile, SourceText};
+use frontend::check::Implementation;
+use frontend::database::{Database, Declaration, SourceFile, SourceText};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_event, span_json,
 };
@@ -461,9 +462,10 @@ fn command_run(
 
 /// `nya check <file>`: loads the file and every file its imports reach, checks every declaration, then reports each
 /// file's diagnostics in path order, its own, its imports' and the checker's, R-380, and lowers every function of a
-/// program that checked. `-compiler_dump format` also lays
-/// each file out as `nya format` would, writing nothing; `check` dumps each declaration's signature, and `codegen`
-/// each lowered function's instructions. The load is returned beside the exit code for `build`.
+/// program that checked. For `build` and `run` a root without its entry is an error too. A program without an error that
+/// holds a value a later phase brings is refused last. `-compiler_dump format` also lays each file out as `nya format`
+/// would, writing nothing; `check` dumps each declaration's signature, and `codegen` each lowered function's
+/// instructions. The load is returned beside the exit code for `build`.
 fn check(
     invocation: &Invocation,
     target: &Target,
@@ -506,21 +508,31 @@ fn check(
             exit_code = exit_code.max(file_report(&loaded.database, file, &diagnostics, output));
         }
     }
-    match invocation.text("compiler_dump") {
+    if exit_code == EXIT_SUCCESS && name != "check" && !entry_declared(&loaded, root) {
+        root_report(&loaded, root, &Diagnostic::entry_missing(FileId(0), &root.to_string_lossy()), output);
+        exit_code = EXIT_PROGRAM;
+    }
+    let dump = invocation.text("compiler_dump");
+    match dump {
         Some("check") => check_dump(&loaded, output),
         Some(stage @ "names") => {
             for (fields, line) in names_dump(&loaded) {
                 output.event(&dump_event(stage, fields, &line));
             }
         }
-        Some("codegen") if exit_code == EXIT_SUCCESS => {
+        _ => {}
+    }
+    if exit_code == EXIT_SUCCESS {
+        if let Some(phase) = loaded.database.phase_awaited() {
+            harness::not_supported(phase);
+        }
+        if dump == Some("codegen") {
             for module in modules_lower(&loaded, root) {
                 for item in module.items() {
                     output.event(&dump_event("codegen", item.fields(), &item.line()));
                 }
             }
         }
-        _ => {}
     }
     let root = root.clone();
     (exit_code, Some((loaded, root)))
@@ -560,6 +572,24 @@ fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
+/// Whether the declaration is the function a program enters, `main := fn()` with a body, whatever its body holds.
+fn is_entry(database: &Database, declaration: Declaration) -> bool {
+    database.declaration_key(declaration).name == ROOT_FUNCTION
+        && database.declaration_signature(declaration).function().is_some_and(|function| {
+            let result = function.result.as_named(database);
+            function.implementation == Implementation::Body
+                && function.parameters.is_empty()
+                && result.is_some_and(|result| Some(result) == database.language_items().void)
+        })
+}
+
+/// Whether the root file declares the program's entry.
+fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
+    let database = &loaded.database;
+    let file = database.file(root).expect("the root file that checked is loaded");
+    database.file_summary(file).declarations.iter().any(|&declaration| is_entry(database, declaration))
+}
+
 /// One module per file that declares a function to lower, in load order, its functions in source order; the root
 /// file's module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts
 /// the query the build loop keys on, COMPILER_SPEC, Salsa.
@@ -576,13 +606,7 @@ fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
                 continue;
             }
             let Some(input) = database.function_input(declaration) else { continue };
-            let returns_void = database.declaration_signature(declaration).function().is_some_and(|function| {
-                function.result.as_named(database).is_some_and(|result| Some(result) == database.language_items().void)
-            });
-            let is_main = database.declaration_key(declaration).name == ROOT_FUNCTION
-                && input.parameters.is_empty()
-                && returns_void;
-            if database.path(file) == root && is_main && entry.is_none() {
+            if database.path(file) == root && entry.is_none() && is_entry(database, declaration) {
                 entry = Some(inputs.len() as u32);
             }
             inputs.push(input);
@@ -653,11 +677,7 @@ fn build(
     let (exit_code, loaded) = check(invocation, target, platform, executor, output);
     let Some((loaded, root)) = loaded.filter(|_| exit_code == EXIT_SUCCESS) else { return exit_code };
     let modules = modules_lower(&loaded, &root);
-    if !modules.iter().any(|module| module.entry.is_some()) {
-        let missing = Diagnostic::entry_missing(FileId(0), &root.to_string_lossy());
-        root_report(&loaded, &root, &missing, output);
-        return EXIT_PROGRAM;
-    }
+    assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let objects = objects_or_crash(modules_generate(executor, modules, &CodegenOptions::host()));
     let project = &loaded.database.layout().project;
     let stem = root.file_stem().map_or("main".into(), |stem| stem.to_string_lossy().into_owned());

@@ -2,7 +2,7 @@
 //! and calls" of P1a is this file's.
 
 use super::names::{Found, member_find, name_find};
-use super::{BodyChecker, Expression, FunctionSignature, Implementation};
+use super::{BodyChecker, Expression, FunctionSignature, Implementation, Type};
 use crate::database::{self as queries, Declaration, DeclarationKind};
 use crate::diagnostic::{Code, Span};
 use crate::query::Target;
@@ -80,6 +80,8 @@ impl BodyChecker<'_> {
         if signatures.len() != candidates.len() {
             return self.arguments_alone(&arguments);
         }
+        // A call of `noreturn` ends the path whatever its arguments are, so a wrong one misses no `return`, R-380.
+        self.path_ended |= signatures.iter().all(|(_, function)| function.result.is_never(self.db));
         let span = self.callee_span(callee);
         if let [(declaration, function)] = signatures.as_slice() {
             self.seen.uses(span, Target::Declaration(*declaration));
@@ -96,7 +98,11 @@ impl BodyChecker<'_> {
                 .collect();
             return self.call_push(*declaration, function, checked, self.view.start(node));
         }
-        self.overload_call(&signatures, &arguments, span, self.view.start(node))
+        let called = self.overload_call(&signatures, &arguments, span, self.view.start(node));
+        // With no overload chosen, one of `noreturn` may have been meant.
+        self.path_ended |=
+            self.type_of(called).is_error() && signatures.iter().any(|(_, function)| function.result.is_never(self.db));
+        called
     }
 
     /// The arguments of a call that chose no function, each checked alone so its own mistakes are reported once: a
@@ -106,7 +112,7 @@ impl BodyChecker<'_> {
             if !self.is_literal(argument) {
                 self.expression_check(argument, None);
             } else if !Self::literal_reads(&self.view, argument) {
-                self.literal_check(argument, None);
+                self.literal_check(argument, Some(Type::ERROR));
             }
         }
         self.error_expression()
@@ -128,10 +134,11 @@ impl BodyChecker<'_> {
             .collect();
         let literals_read =
             arguments.iter().all(|&argument| !self.is_literal(argument) || Self::literal_reads(&self.view, argument));
-        if !literals_read || values.iter().flatten().any(|&value| self.type_of(value).is_error()) {
+        let value_wrong = values.iter().flatten().any(|&value| self.type_of(value).is_error());
+        if !literals_read || value_wrong {
             for (&argument, value) in arguments.iter().zip(&values) {
                 if value.is_none() && !Self::literal_reads(&self.view, argument) {
-                    self.literal_check(argument, None);
+                    self.literal_check(argument, value_wrong.then_some(Type::ERROR));
                 }
             }
             return self.error_expression();

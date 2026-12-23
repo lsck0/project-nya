@@ -78,6 +78,9 @@ fn body_fields(db: Db<'_>, body: &CheckedBody, fields: &mut Map<String, Value>) 
     );
     rows("locals", locals.collect());
     rows("callees", body.callees.iter().map(|&callee| declaration_name(db, callee).into()).collect());
+    if let Some(phase) = body.waits_for {
+        fields.insert("waits_for".to_owned(), phase.into());
+    }
 }
 
 /// The fields and the line of a declaration's `dump` event.

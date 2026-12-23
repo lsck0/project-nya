@@ -1,8 +1,10 @@
 //! Blocks and their ends: which body returns on every path, and which statement ends one.
 
+use std::path::Path;
+
 use harness::sim::Seed;
 
-use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
+use super::super::check::{STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 
 #[test]
 fn a_body_ends_by_leaving_its_last_statement() {
@@ -40,6 +42,22 @@ fn a_body_whose_end_is_reached_is_one_error() {
         assert_eq!(code, 1, "{diagnostics:?}");
         let brace = 4 + body.lines().count() as u64;
         assert_eq!(codes_and_lines(&diagnostics), [("N0016".to_owned(), brace)], "at the closing brace: {body}");
+    }
+}
+
+/// A prelude without the mark a block's type needs is an error at the block, never a function that is not lowered.
+#[test]
+fn a_block_without_its_language_item_is_one_error() {
+    let core_path = Path::new(STD_PATH).join("core.nl");
+    for (item, body) in [("noreturn", "{ return 1; }"), ("void", "{ let x := value; } return 1;")] {
+        let platform = platform_with_std(Seed(0));
+        let core = String::from_utf8(platform.files.read(&core_path).expect("std/core.nl reads")).expect("it is UTF-8");
+        let unmarked = core.replacen(&format!("@lang(.{item})\n"), "\n", 1);
+        assert_ne!(core, unmarked, "std/core.nl marks `{item}`");
+        platform.files.write(&core_path, unmarked.as_bytes()).expect("the simulated file system writes");
+        let source = format!("scope main;\n\nconst f := fn(value: u8) -> u8 {{\n    {body}\n}};\n");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0014".to_owned(), 4)]), "{item}");
     }
 }
 

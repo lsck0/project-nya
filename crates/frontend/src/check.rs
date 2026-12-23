@@ -516,6 +516,9 @@ pub struct CheckedBody {
     pub integers: Vec<u128>,
     pub text: Vec<u8>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The phase of the first value the body cannot check yet, each such value an `Expression::Error`, so the body
+    /// never lowers: the driver refuses a program without an error with it, `Database::phase_awaited`.
+    pub waits_for: Option<&'static str>,
 }
 
 impl CheckedBody {
@@ -663,6 +666,12 @@ impl BodyChecker<'_> {
 
     fn name(&self, written: Type) -> String {
         type_name(self.db, written)
+    }
+
+    /// A value that waits for what `phase` brings, silent as an error is while the rest of the body is checked.
+    fn value_waits(&mut self, phase: &'static str) -> u32 {
+        self.body.waits_for.get_or_insert(phase);
+        self.error_expression()
     }
 
     /// Adds an expression that checks nothing at run time.

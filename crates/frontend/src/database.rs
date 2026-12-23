@@ -605,6 +605,14 @@ impl Database {
         lowered
     }
 
+    /// The phase the first body holding a value this one cannot check waits for, in load order; the driver refuses the
+    /// program with it once nothing else is wrong.
+    pub fn phase_awaited(&self) -> Option<&'static str> {
+        self.files().iter().find_map(|&file| {
+            self.file_summary(file).declarations.iter().find_map(|&declaration| self.body_check(declaration).waits_for)
+        })
+    }
+
     /// Counts what a check read, the declarations of every file and the cache hits so far; returns the declarations.
     pub fn check_count(&self) -> u64 {
         let declarations: u64 =

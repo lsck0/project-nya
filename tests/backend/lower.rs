@@ -4376,6 +4376,7 @@ fn database_with(source: &[u8]) -> Database {
 fn program_module(database: &Database, name: &str) -> backend::ir::Module {
     let mut inputs = Vec::new();
     let mut entry = None;
+    assert_eq!(database.phase_awaited(), None, "every body lowers");
     for &file in database.files() {
         let path = database.path(file);
         assert!(database.file_diagnostics(file).is_empty(), "{} parses clean", path.display());

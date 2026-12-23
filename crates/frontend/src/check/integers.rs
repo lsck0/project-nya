@@ -83,17 +83,6 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// Whether a literal is a float's, itself or within parentheses or behind a `-`, R-262.
-    fn is_float_literal(&self, node: NodeIndex) -> bool {
-        let view = &self.view;
-        match view.kind(node) {
-            NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_float_literal(inner)),
-            NodeKind::Chain => view.children(node).last().is_some_and(|&number| self.is_float_literal(number)),
-            NodeKind::Number => matches!(lang::integer_parse(view.token_bytes(node)), Err(NumberProblem::Float)),
-            _ => false,
-        }
-    }
-
     /// Whether a value is untyped in R-261's sense: a literal, an untyped constant, or operators over those alone, which
     /// fold, as `2 + 3` or `-(LIMIT + 1)`.
     pub(super) fn is_untyped(&self, node: NodeIndex) -> bool {
@@ -207,7 +196,14 @@ impl BodyChecker<'_> {
         let magnitude = match lang::integer_parse(self.view.token_bytes(number)) {
             Ok(value) => value.magnitude,
             // A float literal without a place's type defaults to `f64`, R-261, with the floats' operators at P3.
-            Err(NumberProblem::Float) => harness::not_supported(if expected.is_some() { "P1a" } else { "P3" }),
+            Err(NumberProblem::Float) => {
+                let has_place = expected.is_some_and(|expected| !expected.is_error());
+                return self.value_waits(if has_place { "P1a" } else { "P3" });
+            }
+            // A literal is exact up to R-262's limit, so with no type to pass it is not wrong yet.
+            Err(NumberProblem::TooWide) if expected.is_some_and(|expected| expected.is_error()) => {
+                return self.error_expression();
+            }
             Err(problem) => {
                 // Only a place's own type has a range to name; with none, no candidate or default decided one.
                 let (message, span, label) = number_problem_describe(problem, &self.view, number, negative, expected);
@@ -435,10 +431,10 @@ impl BodyChecker<'_> {
     /// An operand of a chain that folds to no value, checked alone so its own mistakes are reported once.
     pub(super) fn operand_alone(&mut self, node: NodeIndex) {
         match self.operand_of(node) {
-            Operand::Literal(literal) if !Self::literal_reads(&self.view, literal) => {
-                self.literal_check(literal, None);
+            Operand::Literal(literal) => {
+                self.literal_check(literal, Some(Type::ERROR));
             }
-            Operand::Literal(_) | Operand::Checked(_) => {}
+            Operand::Checked(_) => {}
             Operand::Node(node) => {
                 self.expression_check(node, None);
             }
@@ -446,7 +442,11 @@ impl BodyChecker<'_> {
     }
 
     pub(super) fn operand_of(&self, node: NodeIndex) -> Operand {
-        if self.is_literal(node) && self.view.kind(node) != NodeKind::String {
+        let mut inner = node;
+        while let (NodeKind::Paren, Some(within)) = (self.view.kind(inner), self.view.slot(inner, 0)) {
+            inner = within;
+        }
+        if self.is_literal(node) && self.view.kind(inner) != NodeKind::String {
             Operand::Literal(node)
         } else {
             Operand::Node(node)
@@ -457,10 +457,12 @@ impl BodyChecker<'_> {
     /// operand's type, R-261.
     pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
         if let (Operand::Literal(left), Operand::Literal(right)) = (left, right) {
-            // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float's
-            // fold is P3's.
-            let is_float = [left, right].into_iter().any(|literal| self.is_float_literal(literal));
-            harness::not_supported(if is_float { "P3" } else { "P2" });
+            // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float
+            // alone names P3 first.
+            for literal in [left, right] {
+                self.operand_alone(literal);
+            }
+            return self.value_waits("P2");
         }
         let literal_first = matches!(left, Operand::Literal(_)) && !matches!(right, Operand::Literal(_));
         let (left, right) = if literal_first {
@@ -541,7 +543,8 @@ impl BodyChecker<'_> {
             Operand::Node(node) => self.expression_check(node, None),
             Operand::Literal(node) => {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
-                let into = read.filter(|read| read.as_scalar().is_some_and(Scalar::is_integer));
+                // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
+                let into = read.filter(|read| read.is_error() || read.as_scalar().is_some_and(Scalar::is_integer));
                 self.literal_check(node, into)
             }
         }

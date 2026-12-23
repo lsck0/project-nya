@@ -1,7 +1,7 @@
 //! Blocks and the statements that leave them, R-050, R-060, R-061, R-284. The item "control flow" of P1a is this
 //! file's: `switch`, `loop`, `break`, `continue`, labels and blocks used as values.
 
-use super::{Block, BodyChecker, Expression, Statement, Type, type_name};
+use super::{Block, BodyChecker, Expression, Statement, prelude_broken, type_name};
 use crate::diagnostic::Code;
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -54,9 +54,17 @@ impl BodyChecker<'_> {
                 if self.view.kind(expression) == NodeKind::Block {
                     let (block, ends) = self.block_check(expression);
                     self.path_ended |= ends;
-                    let written = if ends { self.noreturn() } else { self.void() };
+                    let (written, item) = if ends { (self.noreturn(), "noreturn") } else { (self.void(), "void") };
+                    let Some(written) = written else {
+                        // A result that is an error was reported at the signature, for a missing `void` too.
+                        if !prelude_broken(self.db) && !self.result.is_error() {
+                            let message = format!("a block is a `{item}`, and `std/core.nl` marks no `@lang(.{item})`");
+                            self.error(Code::LanguageItemInvalid, message, self.view.token_span(expression), "a block");
+                        }
+                        return Some(Statement::Expression(self.error_expression()));
+                    };
                     let row = Expression::Block { block, target: None };
-                    return Some(Statement::Expression(self.push(row, written.unwrap_or(Type::ERROR))));
+                    return Some(Statement::Expression(self.push(row, written)));
                 }
                 Some(Statement::Expression(self.expression_check(expression, None)))
             }

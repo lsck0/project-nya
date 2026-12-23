@@ -1093,11 +1093,13 @@ fn r337_failed_linker_spawn_exits_3() {
     }
 }
 
-/// A root without `main` is one coded error at the root file, counted in the summary, R-337, R-380.
+/// A root without `main` is one coded error at the root file, counted in the summary, R-337, R-380, also beside a value
+/// a later phase brings.
 #[test]
 fn build_and_run_of_a_root_without_main_report_one_counted_error() {
-    let source = b"scope main;\n\nconst twice := fn(value: u32) -> u32 {\n    return value + value;\n};\n";
-    for command in ["build", "run"] {
+    let lowers = b"scope main;\n\nconst twice := fn(value: u32) -> u32 {\n    return value + value;\n};\n".as_slice();
+    let waits = b"scope main;\n\nconst f := fn() {\n    let x := 1 + 2;\n};\n".as_slice();
+    for (command, source) in [("build", lowers), ("run", lowers), ("build", waits), ("run", waits)] {
         let console = Arc::new(SimulatedConsole::new());
         let platform = platform_simulated_with_std(console.clone());
         platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");

@@ -97,6 +97,12 @@ pub(crate) fn fix(
         round = next;
     }
     harness::counter!("fix.rounds", rounds as u64);
+    // As `nya check` refuses it: once nothing else is wrong, and here before anything is written.
+    if !round.has_errors()
+        && let Some(phase) = round.loaded.database.phase_awaited()
+    {
+        harness::not_supported(phase);
+    }
     let (replacements, edits) = replacements_find(originals, &held);
     harness::counter!("fix.edits", edits);
     if let Err(failed) = files_replace(platform.files.as_ref(), &replacements) {
