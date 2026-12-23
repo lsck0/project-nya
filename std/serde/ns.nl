@@ -123,8 +123,7 @@ const Header := struct {
     schema_bytes: u32 = 0;
 };
 
-/// Reads the first line and holds what follows it to the checksum. For `mend` the error of one that does not fit only
-/// waits in `input`.
+/// Reads the first line and holds what follows it to the checksum. `mend` goes on past one that does not fit.
 pub const ns_header_read := fn(input: *mut Input) -> Result(Header, Stopped) {
     if not text.starts_with(input.bytes, NS_MAGIC.bytes()) {
         return .error(input.stop_syntax("`ns ` or the binary form's `\\x89nys`", input.front_words()));
@@ -145,6 +144,8 @@ pub const ns_header_read := fn(input: *mut Input) -> Result(Header, Stopped) {
         input.position = version_at;
         return .error(input.stop_syntax("the data's version, a u32", input.front_words()));
     };
+    // Known from here on, also where the rest of the line is damaged.
+    input.data_version = .some(data_version);
     input.byte_expect(' ')!;
     let checksum_at := input.position;
     let stated := input.word_read();
@@ -163,10 +164,7 @@ pub const ns_header_read := fn(input: *mut Input) -> Result(Header, Stopped) {
     if stated != "0" {
         let actual := hash.xxh3(if has_returns { returns_drop(content)! } else { content });
         if f"{actual:0>16x}" != stated {
-            let stopped := checksum_stop(input, checksum_at);
-            if not input.mends {
-                return .error(stopped);
-            }
+            input.overlook(checksum_stop(input, checksum_at))!;
         }
     }
     return .value(.{ data_version, start = input.position });
@@ -191,12 +189,13 @@ const returns_drop := fn(bytes: Slice(*u8)) -> Result(Slice(*u8), arena.OutOfMem
     return .value(kept_bytes[..count]);
 };
 
-/// A file may be older than its reader, never newer.
+/// A file may be older than its reader, never newer. Only `mend` goes on past the error.
 pub const version_check := fn(input: *mut Input, header: Header, T: type, offset: u64) -> Result(void, Stopped) {
     const VERSION := document_of(T).version;
     if header.data_version > VERSION {
         let failure := input.failure_at(offset, f"at most version {VERSION}", f"{header.data_version}");
-        return .error(input.stop(.version_differs(failure)));
+        input.overlook(input.stop(.version_differs(failure)))!;
+        input.is_from_newer = true;
     }
     input.data_version = .some(header.data_version);
 };

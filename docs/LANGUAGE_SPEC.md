@@ -7396,21 +7396,24 @@ ns 1 2 096b6a9c12d76735
       returns `Result(serde.Mended(T), serde.Error)`, the value and its `faults`, a `Slice(*serde.Fault)`, each a
       `serde.Error` and the text of the value used in its place, `<redacted>` for one that is or holds a secret, a part
       that does not read taking its default, from `defaults` or its struct, and an element that does not read being left
-      out; what has no default breaks what it stands in, and a root that breaks, a newer version, the binary form and
-      `redacted` stay errors, the last since the next save would lose the secret for good. Past 1000 faults it is
-      `limit_exceeded`, and the value used is cut to 64 bytes, as `found` and each name in a path are in every
-      `serde.Failure`, so a report stays bounded. Where a document of a type that holds a secret is not well formed,
-      nobody can tell where the secret ends, so its faults show nothing of the document. No other reader repairs
-      anything, and the one other lenient read is of names: with `skipped`, a `?*mut list.DynamicArray(serde.Error)` in
-      `serde.JsonOptions` and `serde.NsOptions`, a name its enum or union no longer has is stepped over, the element of
-      a list, a set or a map it stands in being left out and a field taking the default it declares, and the error it
-      would have been goes into the list, as does that of a field `unknown_fields` steps over. Where neither an element
-      nor a field that declares a default is around it, an option that declares none being no such field, it stays an
-      error, and so does each past the 1000th in the list, while a field past it is stepped over without a word. A field
-      of a `Keyed` that names no value of `K` is `unknown_field`, and with `skipped` it is stepped over as such a field
-      is, no `unknown_fields` needed, and goes into the list once for each type and name, however many tables hold it,
-      and from a binary file whose schema names it in a type the read does not step over, even where no table does. That
-      it needs nothing more is the acceptance test of R-072, R-170 and R-225.
+      out; what has no default breaks what it stands in, and a root that breaks, a newer format, the binary form and
+      `redacted` stay errors, the last since the next save would lose the secret for good. A document of a newer version
+      is read as far as the type goes and always has the fault `version_differs`, unless the version itself does not
+      read, and the fault of a field the type does not have holds the field as it stands, `unread`, a `#secret`, so that
+      a program can write it back. Past 1000 faults it is `limit_exceeded`, and the value used is cut to 64 bytes, as
+      `found` and each name in a path are in every `serde.Failure`, so a report stays bounded. Where a document of a
+      type that holds a secret is not well formed, nobody can tell where the secret ends, so its faults show nothing of
+      the document. No other reader repairs anything, and the one other lenient read is of names: with `skipped`, a
+      `?*mut list.DynamicArray(serde.Error)` in `serde.JsonOptions` and `serde.NsOptions`, a name its enum or union no
+      longer has is stepped over, the element of a list, a set or a map it stands in being left out and a field taking
+      the default it declares, and the error it would have been goes into the list, as does that of a field
+      `unknown_fields` steps over. Where neither an element nor a field that declares a default is around it, an option
+      that declares none being no such field, it stays an error, and so does each past the 1000th in the list, while a
+      field past it is stepped over without a word. A field of a `Keyed` that names no value of `K` is `unknown_field`,
+      and with `skipped` it is stepped over as such a field is, no `unknown_fields` needed, and goes into the list once
+      for each type and name, however many tables hold it, and from a binary file whose schema names it in a type the
+      read does not step over, even where no table does. That it needs nothing more is the acceptance test of R-072,
+      R-170 and R-225.
 - [ ] **R-408** A library, `std/serde`, not the language: an `.ns` file is nya serialization, one value of one type,
       written by a program and read back fast: a save, a level an editor writes, a cache, a recording, the build's
       output. It is read in one pass with no evaluation: no name refers to another, `400 * 2` is a `syntax` error, and

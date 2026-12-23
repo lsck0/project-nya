@@ -31,7 +31,8 @@ const .{
     REDACTED,
 } := scope "std/serde/input";
 const .{ JsonReader } := scope "std/serde/json";
-const .{ is_binary } := scope "std/serde/ns";
+const .{ secret } := scope "std/text";
+const .{ is_binary, version_check, NS_MAGIC } := scope "std/serde/ns";
 const .{ NsReader } := scope "std/serde/ns_text";
 const .{
     Secrecy,
@@ -70,6 +71,11 @@ pub const Fault := struct {
     /// The value in its place as `.ns` spells it, cut as `found` is. Empty where nothing is: an element left out, a
     /// field the type does not have, text behind the end.
     used: String = "";
+    /// Of a field the type does not have, all of it as it stands, name and value, for a program that writes it back.
+    /// Empty where it does not read, or something of the document is hidden. It may hold a secret, for only the build
+    /// that has the field knows its tag.
+    #secret
+    unread: String = "";
 };
 
 pub const Mended := struct(T: type) {
@@ -87,9 +93,15 @@ pub const Mended := struct(T: type) {
 /// A clause of a struct that its fields break puts the defaults into the fields the broken entry names.
 ///
 /// An error is left for what has no such repair: a root without `defaults` that is broken itself, a secret that was
-/// left out, whose default the next save would keep in its place, a newer version, the binary form, whose checksum
-/// tells that it was damaged, more than 1000 faults, and memory. In the text form a checksum that no longer fits is a
-/// fault, as the person's edit is what it tells, and so is a first line that is damaged or gone.
+/// left out, whose default the next save would keep in its place, the binary form, whose checksum tells that it was
+/// damaged, more than 1000 faults, and memory. In the text form a checksum that no longer fits is a fault, as the
+/// person's edit is what it tells, and so is a first line that is damaged or gone. A document of a newer version is read
+/// as far as the type goes and always has the fault `version_differs`, unless the version itself does not read. One of a
+/// newer format is still an error.
+///
+/// Whoever writes the value back over a document of a newer version gives it this build's version, unless they put the
+/// newer one back, and what a known field held that did not read is lost: `unread` is only for fields the type does not
+/// have.
 ///
 /// Where the document is not well formed, its lines tell what the brackets no longer do: a struct that closes too early
 /// goes on with the next field that is indented as its first one.
@@ -112,6 +124,8 @@ requires T: Serializable and has_json_keys(T)
     }
     // A person may have lost the first line or a part of it. No JSON starts so or has a line that does.
     let is_ns := text.starts_with(bytes, NS_NAME.bytes()) or root_line_find(bytes) is .some(_);
+    let mut overlooked := Error[].create(memory);
+    input.overlooked = .some(&mut overlooked);
     return if is_ns {
         document_mend(T, "ns text", NsReader.{ input }, defaults)
     } else {
@@ -127,6 +141,8 @@ const ROOT_OFFSET_MAX: u64 = 64;
 /// Whether the document can be stepped over to its end, whatever its values are.
 const is_well_formed := fn(T: type, start: $R) -> b8 {
     let mut reader := start;
+    // The errors of the first line are told by the reading that counts.
+    reader.input.overlooked = .none;
     return outline_pass(T, &mut reader) is .value(_);
 };
 
@@ -177,7 +193,11 @@ const document_mend := fn(T: type, form: String, start: $R, defaults: ?*T) -> Re
     let value := read_finish(T, form, &mut mender.reader.input, read)!;
     log.count("serde.read.faults", mender.faults.items.count);
     for fault in mender.faults.items {
-        log.debug("a part of a document was mended", .{ type_name = meta.type_info(T).name, fault = *fault });
+        // Not the fault whole, which would show as a secret because of `unread`.
+        log.debug(
+            "a part of a document was mended",
+            .{ type_name = meta.type_info(T).name, refusal = fault.error, used = fault.used },
+        );
     }
     return .value(.{ value, faults = mender.faults.items });
 };
@@ -195,12 +215,24 @@ const root_mend := fn(T: type, mender: *mut Mender($R), defaults: ?*T) -> Result
     return .value(value);
 };
 
-/// Reads the first line. What is read behind a damaged one is taken for the type's own version.
+/// Reads the first line. What is read behind one whose version is damaged is taken for the type's own.
 const root_begin := fn(T: type, mender: *mut Mender($R)) -> Result(void, Stopped) {
     let input := &mut mender.reader.input;
-    let .error(stopped) := mender.reader.begin(T) else {
-        // The error of the checksum may wait.
-        return if input.failure is .some(_) { mender.fault_note(.stopped, "") } else { .{} };
+    let begun := mender.reader.begin(T);
+    let met := input.failure;
+    if begun is .error(_) and not input.is_from_newer and let .some(data_version) := input.data_version {
+        // The line is damaged behind its version, before that was compared.
+        version_check(input, .{ data_version, start = 0 }, T, NS_MAGIC.count + 2)!;
+    }
+    if let .some(overlooked) := input.overlooked {
+        for failure in overlooked.items {
+            input.failure = .some(*failure);
+            mender.fault_note(.stopped, "")!;
+        }
+    }
+    input.failure = met;
+    let .error(stopped) := begun else {
+        return .{};
     };
     if not (input.failure is .some(.syntax(_))) {
         return .error(stopped);
@@ -336,7 +368,7 @@ limit depth CALLS_MAX
     input.restore(mark);
     mender.is_cut = false;
     mender.is_unclosed = false;
-    part_pass(mender, group, indentation, true)!;
+    _ = part_pass(mender, group, indentation, true)!;
     return .value(if let .some(value) := default { .some(*value) } else { .none });
 };
 
@@ -431,14 +463,26 @@ limit depth CALLS_MAX
         let found := name_find(NAMES, member.name, hint);
         let is_repeated := if let .some(index) := found { filled[index] } else { false };
         if found is .none or is_repeated {
-            let is_removed := input.data_version is .some(_) and name_find(REMOVED, member.name) is .some(_);
+            // A newer version may have given the name to another field.
+            let is_removed := input.data_version is .some(_) and not input.is_from_newer
+                and name_find(REMOVED, member.name) is .some(_);
             if not is_removed {
                 let expected := if is_repeated { "each field once" } else { f"a field of {type_words(T)}" };
                 let failure := input.failure_member(member.name, member.offset, expected, member.name);
                 let stopped := input.stop(if is_repeated { .syntax(failure) } else { .unknown_field(failure) });
                 mender.fault_note(stopped, "")!;
             }
-            part_pass(mender, .some(&mut group), mender.indentation_at(input.position), not is_removed)!;
+            let noted := mender.faults.items.count;
+            let end := part_pass(mender, .some(&mut group), mender.indentation_at(input.position), not is_removed)!;
+            if let .some(ended_at) := end and found is .none and not is_removed and not input.is_hidden
+                and not input.is_spilled {
+                    // In JSON the name stands behind its quote.
+                    let start := if R.HAS_COMMENTS { member.offset } else { member.offset - 1 };
+                    let .value(unread) := text.from_utf8(input.bytes[start .. ended_at]) else {
+                        continue;
+                    };
+                    mender.faults.items[noted - 1].unread = unread.copy(input.memory)!;
+                }
             continue;
         }
         let index := found.or(0);
@@ -600,7 +644,7 @@ limit depth CALLS_MAX
                 }
                 case .error(stopped) {
                     mender.fault_note(stopped, "")!;
-                    part_pass(mender, .some(&mut group), mender.indentation_at(input.position), true)!;
+                    _ = part_pass(mender, .some(&mut group), mender.indentation_at(input.position), true)!;
                 }
             }
         }
@@ -791,21 +835,22 @@ const part_end := fn(mender: *mut Mender($R), group: ?*mut Group) -> Result(void
 };
 
 /// Goes from the start of a part that is not wanted to behind it: by its own form where it has one, else to where the
-/// next part seems to start, which is a fault too unless one was noted.
+/// next part seems to start, which is a fault too unless one was noted. Answers where its own form ended.
 const part_pass := fn(
     mender: *mut Mender($R),
     group: ?*mut Group,
     indentation: u64,
     is_noted: b8,
-) -> Result(void, Stopped) {
+) -> Result(?u64, Stopped) {
     let input := &mut mender.reader.input;
     let mark := input.mark();
     let mut passed: Result(void, Stopped) = mender.reader.skip();
+    let ended_at := input.position;
     if passed is .value(_) {
         passed = part_end(mender, group);
     }
     let .error(stopped) := passed else {
-        return .{};
+        return .value(.some(ended_at));
     };
     if stopped is .out_of_memory {
         return .error(stopped);
@@ -821,6 +866,7 @@ const part_pass := fn(
         input.position = input.bytes.count;
         mender.is_cut = true;
     }
+    return .value(.none);
 };
 
 /// Steps over whitespace, and over comments up to one that is no UTF-8, before which it says no.

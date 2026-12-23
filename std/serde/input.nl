@@ -205,8 +205,12 @@ pub const Input := struct {
     skips_fields: b8 = false;
     /// A binary document written without its secrets, each of which is one byte, 0.
     is_redacted: b8 = false;
-    /// Set by `mend`, which goes past a checksum that does not fit.
+    /// Set by `mend`, which goes past a checksum that does not fit and a newer version.
     mends: b8 = false;
+    /// Takes the errors of those two, which the next one would otherwise stand in the place of.
+    overlooked: ?*mut Error[] = .none;
+    /// The document is of a newer version than its reader.
+    is_from_newer: b8 = false;
     /// A document with a secret that is not well formed: any of its bytes may be the secret's, so none shows.
     is_spilled: b8 = false;
     /// Gives a field that is left out its default, and an option `.none`.
@@ -394,6 +398,17 @@ pub const Input.failure_here := fn(input: *mut Input, expected: String, found: S
 pub const Input.stop := fn(input: *mut Input, failure: Error) -> Stopped {
     input.failure = .some(failure);
     return .stopped;
+};
+
+/// Goes on past the error that waits, under `mend`.
+pub const Input.overlook := fn(input: *mut Input, stopped: Stopped) -> Result(void, Stopped) {
+    if not input.mends {
+        return .error(stopped);
+    }
+    if let .some(overlooked) := input.overlooked and let .some(failure) := input.failure {
+        _ = overlooked.push(failure)!;
+    }
+    input.failure = .none;
 };
 
 pub const Input.stop_type := fn(input: *mut Input, expected: String, found: String) -> Stopped {
