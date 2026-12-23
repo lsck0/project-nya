@@ -13,8 +13,8 @@
 //! 6. `artifacts_empty_remove` clears the directory cargo-fuzz leaves behind.
 //!
 //! A failure is `ci: FAIL fuzz-smoke <target> <message>`, its message naming the input and the replay command. Build
-//! output, corpora, crash inputs and logs go under the target directory's `fuzz/`; `examples/` and `std/` seed each
-//! corpus.
+//! output, corpora, crash inputs and logs go under the target directory's `fuzz/`; `examples/` and `std/` seed the
+//! corpus of each target that reads source.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -40,6 +40,9 @@ const MANIFEST_PATH: &str = "fuzz/Cargo.toml";
 const TARGETS_PATH: &str = "crates/fuzz/src/targets.rs";
 const WRAPPERS_PATH: &str = "fuzz/fuzz_targets";
 const SEED_CORPUS_PATHS: &[&str] = &["examples", "std"];
+/// The targets that read only the first bytes of an input, a generator's seed and shape: a source file is one more
+/// random seed to them, at the cost of a run, so none of `SEED_CORPUS_PATHS` is read for them.
+const SEED_READING_TARGETS: &[&str] = &["bind", "codegen", "shader"];
 /// cargo-fuzz passes its own `-artifact_prefix` naming `<this>/<target>/` before ours, and creates that directory;
 /// ours wins, so the directory stays empty and is removed after the run.
 const CARGO_FUZZ_ARTIFACTS_PATH: &str = "fuzz/artifacts";
@@ -520,11 +523,16 @@ fn corpus_run_command(wrapper: &Wrapper, toolchain: &Toolchain, directory: &Path
     let mut command = cargo_fuzz_command("run", wrapper, toolchain, directory);
     command
         .arg(&corpus)
-        .args(SEED_CORPUS_PATHS.iter().filter(|path| Path::new(path).is_dir()))
+        .args(seed_corpus_paths(&wrapper.name).iter().filter(|path| Path::new(path).is_dir()))
         .arg("--")
         .arg(format!("-timeout={INPUT_SECONDS_LIMIT}"))
         .arg(format!("-artifact_prefix={}/", artifacts.display()));
     Ok(command)
+}
+
+/// The directories whose files seed a target's corpus.
+fn seed_corpus_paths(target: &str) -> &'static [&'static str] {
+    if SEED_READING_TARGETS.contains(&target) { &[] } else { SEED_CORPUS_PATHS }
 }
 
 /// A wrapper being fuzzed: its name, its libFuzzer process, the log both cargo-fuzz and libFuzzer write, and the
@@ -790,6 +798,17 @@ mod tests {
             .unwrap_or_else(|failures| panic!("{:?}", failures.lines));
         let lines = wrappers_match_targets_check(&targets, &wrappers).lines;
         assert!(lines.is_empty() && targets["codegen"].features == ["backend"], "{lines:?}");
+    }
+
+    #[test]
+    fn seed_corpus_paths_gives_source_to_the_targets_that_read_it_alone() {
+        for target in SEED_READING_TARGETS {
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(WRAPPERS_PATH).join(format!("{target}.rs"));
+            assert!(path.is_file(), "{target} is no wrapper");
+            assert!(seed_corpus_paths(target).is_empty(), "{target}");
+        }
+        assert_eq!(seed_corpus_paths("check"), SEED_CORPUS_PATHS);
     }
 
     #[test]

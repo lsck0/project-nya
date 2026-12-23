@@ -4203,7 +4203,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   wrapper in every run since `./ci` has no sample mode. An input running past 10 s is a hang, the limit
   `tests/fuzz/fuzz.rs` gives the in-tree mutator, and a run 60 s past its budget and that limit is killed. Build output,
   the growing corpus, the inputs libFuzzer writes and each run's log go under the target directory, `target/fuzz/`,
-  build output's place, with `examples/` and `std/` read as seed corpora; no corpus is committed. A finding's line names
+  build output's place, with `examples/` and `std/` read as seed corpora (since
+  2026-12-23 not by the targets that read a seed); no corpus is committed. A finding's line names
   libFuzzer's or the sanitizer's summary, the panic's place and message, the input and its replay, `cargo-fuzz-nightly
   run --target-dir target/fuzz/build [--features <list>] <target> <input>`. cargo-fuzz passes its own
   `-artifact_prefix=fuzz/artifacts/<target>/` before ours and creates that directory; ours wins, so `fuzz-smoke` removes
@@ -8569,3 +8570,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   them, so that every entry of `vendor/` is a set with a `SOURCE`, R-302. Two objects of one archive that define one
   symbol refuse it as two archives that do: the linker would take the first without a word. Rejected: a missing archive
   that skips its test (a gate that passes without what it is there to hold).
+- 2026-12-23, the seed corpora of `cargo xtask fuzz-smoke`, decided by the agent under the principles of COMPILER_SPEC,
+  Fuzzing: `bind`, `codegen` and `shader` read a generator's seed and shape from their first 9 or 10 bytes, so a file
+  of `examples/` or `std/` is only one more random seed to them. libFuzzer runs every seed file before it looks at its
+  time, `shader` and `bind` manage 2 to 3 a second on a loaded machine, and the 314 files took them past the 100 s
+  after which a run is killed. They start from their own corpus alone; every target that reads source keeps the files.
