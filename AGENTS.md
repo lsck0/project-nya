@@ -134,6 +134,19 @@ Each week's command is listed here; week 1's from the start, each later one adde
   raised to pass. What a phase cannot do yet is unreachable or a reported error, never a shortcut. A shortcut found in
   review is a FAIL. A temporary the Plan orders is a row of PROJECT_SPEC's temporaries table, marked `//
   temporary(<name>): until P<n>` in code, and `cargo xtask ci` fails any other marker, `TODO`, `FIXME`, `XXX` or `HACK`.
+- Readable Rust code, the first rule weighing most:
+  - The pipeline is visible. A stage's module header starts with a short numbered list from what goes in to what comes
+    out, naming the function of each step in the order they run; the entry function reads as those steps, one named call
+    each, and the functions stand in the file in that order. A step hidden as a side effect of another becomes a step of
+    its own. Headers are short plain sentences; a dense rule stands at the function that keeps it.
+  - Names say what happens to what, subject first, then the verb, so that a reader who sees only the call knows what it
+    does. Too vague are `enter`, `leave`, `pass`, `node`, `step`, `chain`, `form`, `mark`, `settle`, `rest`, `truth`,
+    `dispatch`, `of`, `at`, `first`, and `Body` without saying whose. One word for one thing across the crates.
+  - Little destructuring: structs with named fields instead of tuples, no `.0` and `.1`, no `match` over a tuple of
+    options or booleans. Decide one thing at a time, with early returns and `let else`.
+  - One step per line, and a lookup carries its own error.
+  - A big `match` is fine where each arm is short and clear. Do not split a function for its count of lines, and add no
+    layer that only hides a call.
 - Merge policy: agent. Trunk based: each change lands on `master` once review, tests and `cargo xtask ci fast` pass, in
   small steps. The trunk, `master`, is pushed to its remote `origin` once each change lands. No tags, no versions.
 - Commits: one line, `type(scope): summary`, imperative, lowercase, no body. No AI attribution, anywhere.

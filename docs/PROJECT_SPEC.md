@@ -7534,3 +7534,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   `r060_a_call_returning_noreturn_ends_its_path_for_initialization` and
   `r060_a_call_returning_a_union_without_variants_ends_its_path`. Rejected: leaving them at P6, where no phase would ask
   for a requirement P5 closes.
+- 2026-12-23, how the code reads, asked for by the designer: "A lot of this code feels almost obfuscated. Please improve
+  readability.", on the sketch of one opcode's function: "yes, the sketch reads well, apply it everywhere", and on the
+  first draft of the rule, which put big `match`es and long functions first: "I mean, it's not the problem that it's a
+  massive switch statement. It's like a lot of destructuring, a lot of vaguely worded functions, not being clear what
+  the actual pipeline is." The designer agreed to the order visible pipeline, clear names, little destructuring; the
+  details are decided by the agent. AGENTS.md, Conventions, holds the rule as "Readable Rust code". Existing code is
+  brought to it file by file: behaviour, output, messages and dumps stay as they are, tests change only where they name
+  a renamed function, no instruction count rises and the line budgets hold; a rename that crosses crates is a commit of
+  its own. Rejected: a limit on a function's length, clippy's `too_many_lines` among them (it splits what reads well).
