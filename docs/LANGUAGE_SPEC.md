@@ -2051,28 +2051,30 @@ while remaining > 0 limit iterations QUEUE_COUNT_MAX {
       core primitive, `meta.tail_call`, R-267, which marks the call it wraps and stands only as a `return` operand; its
       leading word is reserved as `if`'s is, R-270. A `tail` that cannot take over the frame is a compile error naming
       the reason: an operand that is not a call; a callee of another convention, a `@c_import`, `@c_export` or
-      `@interrupt` function, R-315; a `defer` or `with` live at the `return`, R-056; a `requires` entry on the caller's
-      named return, R-319, which runs after the call; a callee whose parameter types and return type differ from the
-      caller's, so no conversion of R-279 runs at the return; or an argument expression that takes `&` or `&mut` of a
-      local or parameter of the caller, slices an array the frame holds, a by-value array local or parameter, while
-      slicing a `Slice` or a pointer is allowed, decided from the operand's type, passes one as a `*T` operand or
-      receiver, R-185, R-192, or reads a
-      `mut` capture. The check reads the argument expressions alone; a pointer into the caller's frame that reaches the
-      callee another way, a local holding `&x` or a struct field, is a pointer whose target's lifetime ended, R-325,
-      R-327, which AddressSanitizer and the reference mode find. These rules hold on every target, so `tail` compiles
-      everywhere or nowhere. An aggregate argument is copied into the callee's incoming argument area before the
-      caller's frame is released, so it never points into that frame, and equal signatures give LLVM's `musttail` equal
-      `byval` arguments. A function's call to itself standing as a `return` operand without `tail` is a tail call too
-      when it meets every rule above, in every build mode and executor, so `debug` and `release` use the same stack;
-      `tail` makes it a promise that fails the build, and a call through other functions needs `tail` to reuse its
-      frame, since whether a call closes a cycle is the whole program's, not its function's. A cycle of the call graph
-      every edge of which is a tail call needs no `limit depth`, R-054, and the stack report counts it as one frame,
-      its largest; a cycle with one ordinary edge still states its depth, so a self call that stops meeting a rule, by
-      a new `defer`, a `&local` argument or a changed signature, falls under R-054's warning, which names the call and
-      the rule it breaks. The interpreter and the bytecode replace the frame too, so compile time code recurses through
-      `tail` in constant stack, R-070, and a crash report, R-208, shows the cycle as its current frame, marked as one
-      that replaced its callers on the cycle. No other call reuses its frame: the backend makes no tail call of its
-      own, so every live call keeps its frame for the crash report.
+      `@interrupt` function, R-315; a `defer` or `with` live at the `return`, R-056, a `defer` counting as live unless
+      its statement is a call whose arguments call nothing and whose instance has an empty body once R-197 has dropped
+      the sides that are constantly false, so the one a `for` writes over a walk without `end`, R-194, is not; a
+      `requires` entry on the caller's named return, R-319, which runs after the call; a callee whose parameter types
+      and return type differ from the caller's, so no conversion of R-279 runs at the return; or an argument expression
+      that takes `&` or `&mut` of a local or parameter of the caller, slices an array the frame holds, a by-value array
+      local or parameter, while slicing a `Slice` or a pointer is allowed, decided from the operand's type, passes one
+      as a `*T` operand or receiver, R-185, R-192, or reads a `mut` capture. The check reads the argument expressions
+      alone; a pointer into the caller's frame that reaches the callee another way, a local holding `&x` or a struct
+      field, is a pointer whose target's lifetime ended, R-325, R-327, which AddressSanitizer and the reference mode
+      find. These rules hold on every target, so `tail` compiles everywhere or nowhere. An aggregate argument is copied
+      into the callee's incoming argument area before the caller's frame is released, so it never points into that
+      frame, and equal signatures give LLVM's `musttail` equal `byval` arguments. A function's call to itself standing
+      as a `return` operand without `tail` is a tail call too when it meets every rule above, in every build mode and
+      executor, so `debug` and `release` use the same stack; `tail` makes it a promise that fails the build, and a call
+      through other functions needs `tail` to reuse its frame, since whether a call closes a cycle is the whole
+      program's, not its function's. A cycle of the call graph every edge of which is a tail call needs no `limit
+      depth`, R-054, and the stack report counts it as one frame, its largest; a cycle with one ordinary edge still
+      states its depth, so a self call that stops meeting a rule, by a new `defer`, a `&local` argument or a changed
+      signature, falls under R-054's warning, which names the call and the rule it breaks. The interpreter and the
+      bytecode replace the frame too, so compile time code recurses through `tail` in constant stack, R-070, and a crash
+      report, R-208, shows the cycle as its current frame, marked as one that replaced its callers on the cycle. No
+      other call reuses its frame: the backend makes no tail call of its own, so every live call keeps its frame for the
+      crash report.
 - [ ] ~~**R-055** `requires` and `ensures` clauses in a signature are proven at compile time, R-152, and cost nothing at
       run time.~~ Dropped with the proofs, R-150: a function checks what it needs with `assert`, R-121, and since
       2026-12-22 what it returns with a `requires` entry naming its return, R-319.
@@ -2305,6 +2307,7 @@ for:outer _ in 0..4 {
 pub const (for _ in _ {_}) := fn($binding: meta.Pattern, walked: $T, $body: meta.LoopBody) -> meta.Code {
     return quote {
         let mut walk := $walked.walk();
+        defer walk_end(&mut walk); // `walk.end()` where the walk's type attaches `end`, else nothing, R-194
         loop limit none {
             switch walk.next() {
                 case .some($binding) { $body }
@@ -2341,20 +2344,29 @@ let nodes := root.walk() |> iter.count();
       `(for:_ _ in _ {_})`, `(while:_ _ {_})` and `(while:_ _ limit _ {_})` over a labelled `loop`, R-284, R-275; a
       tuple binding labels nothing.
 - [ ] **R-231** Containers offer `retain(fn(entry) -> b8)`, which drops the entries the predicate rejects in one pass,
-      and a walk over a handle pool, R-187, may destroy the handle it is on: the pool defers the free until the walk
-      moves on. The free waits for the walk's next `next`, R-187. Removing from any other container during its own walk
-      traps through an `assert` in the container's `next`, kind `assert`, R-121, which simulation and fuzzing drive; the
-      compiler checks nothing here.
+      and the body of a walk over a handle pool, R-187, may free any value of it, the one the walk is on included: the
+      free takes effect at once, and the slot is not reused before the walk moves on or ends. Removing from any other
+      container during its own walk traps through an `assert` in the container's `next`, kind `assert`, R-121, which
+      simulation and fuzzing drive; the compiler checks nothing here.
 - [ ] **R-194** An iterator is any value with `next` attached, `const S.next: fn(state: *mut S) -> ?T`, R-185.
       `for entry in value` calls the `walk` attached to the value's type, R-185, which returns the iterator, then
-      calls `next` until it returns `.none`; an iterator's `walk` returns the iterator itself. `walk` is looked up
-      where the `for` is written, R-271, so an attachment the user's scope declares is found. So a map yields its
-      entries, a set its members, a handle pool its live values, R-187, a tree its nodes through a walk that keeps its
-      own stack, and ranges, slices, arrays and `String`s are iterators of `std/iter` too, R-059. A slice's walk yields
-      a pointer to each element, read as the value where one is wanted, R-283; over a `*mut` container the entries are
-      `*mut`. Arrays and `DynamicArray` attach `walk` over both `*T` and `*mut T`, and a `mut` place picks the `*mut`
-      one, so `for cell in grid { *cell = 0; }` over a `let mut` array writes it, R-268. The loop compiles to the same
-      code as `while let .some(entry) := walk.next() { ... }`.
+      calls `next` until it returns `.none`; an iterator's `walk` returns the iterator itself. A walk that holds
+      something may attach `end: fn(walk: *mut Self)`, and a `for` calls it once whenever the loop is left: by its
+      natural end, `break`, `continue` or `break` of an outer loop, `return`, `!` or `?`. It runs after the body's own
+      defers, R-056, and after a returned value is built; a trap does not run it. The `for` ends the walk it holds, the
+      value `walk` returned, so an iterator given to a `for` is handed over, written `walk` or `&mut walk`, and the
+      caller does not end it as well. Only where the type's own `walk` returns a pointer, `*mut S`, does the walk stay
+      its owner's, and the `for` does not end it. On a type that attaches `next` the name `end` has this meaning alone,
+      and an `end` of another signature is an error at the `for`. It counts where the scope that declares the walk's
+      type attaches it, so one a user's scope attaches to a foreign walk is not called, unlike `walk`. Code that calls
+      `next` by hand writes `defer walk.end();`. `walk` is looked up where the `for` is written, R-271, so an attachment
+      the user's scope declares is found. So a map yields its entries, a set its members, a handle pool its live values,
+      R-187, a tree its nodes through a walk that keeps its own stack, and ranges, slices, arrays and `String`s are
+      iterators of `std/iter` too, R-059. A slice's walk yields a pointer to each element, read as the value where one
+      is wanted, R-283; over a `*mut` container the entries are `*mut`. Arrays and `DynamicArray` attach `walk` over
+      both `*T` and `*mut T`, and a `mut` place picks the `*mut` one, so `for cell in grid { *cell = 0; }` over a `let
+      mut` array writes it, R-268. For a walk without `end` the loop compiles to the same code as `while let
+      .some(entry) := walk.next() { ... }`.
 - [ ] **R-217** A library, `std/iter`, not the language: it composes iterators, and a composed pipeline and the loop
       written out by hand compile to the same code, so high level logic reads as functions over data and low level logic
       as loops, and either rewrites into the other where it reads better. Adapters return iterators: `map`, `filter`,
@@ -2376,12 +2388,13 @@ let nodes := root.walk() |> iter.count();
       is read by `m[k]`, a `?V`, R-193. Every function argument is a `$` function literal, R-053, instantiated in place
       even when it captures run time locals, `iter.filter(fn[threshold](entity) entity.health > threshold)`: no closure
       object, no indirect call, no allocation, and the debugger steps into the literal as into a loop body. Nothing runs
-      until a consumer or a `for` pulls, and the adapters hold no memory of their own. A pipeline pulls what the
-      hand-written loop does: `take(n)` pulls exactly `n` entries and never asks for one more, `take_while` pulls one
-      past the last entry it keeps, `find`, `any` and `position` stop at the first match and `all` at the first failure,
-      so a counting `map` shows it. Every walk and adapter attaches `Item`, the type its `next` yields, R-223, so
-      `std/types`' `Foldable` and `types.fold` name it as `W.Item`. That it needs nothing more is the acceptance test of
-      R-053, R-185 and R-194.
+      until a consumer or a `for` pulls, and the adapters hold no memory of their own. Every adapter that holds a walk
+      attaches `end`, R-194, and hands it on to that walk, and a consumer ends the walk it was given by value. A
+      pipeline pulls what the hand-written loop does: `take(n)` pulls exactly `n` entries and never asks for one more,
+      `take_while` pulls one past the last entry it keeps, `find`, `any` and `position` stop at the first match and
+      `all` at the first failure, so a counting `map` shows it. Every walk and adapter attaches `Item`, the type its
+      `next` yields, R-223, so `std/types`' `Foldable` and `types.fold` name it as `W.Item`. That it needs nothing more
+      is the acceptance test of R-053, R-185 and R-194.
 - [ ] **R-218** A library, `std/core`, not the language: `|>` is the free operator `(_ |> _)`, a macro written in nya,
       R-192, R-255, and `value |> f(arguments)` expands to `f(value, arguments)`: a pipeline reads left to right through
       functions of any module, `entities |> iter.filter(fn(entity) entity.health > 0) |> iter.count()`. The symbol is
@@ -2406,8 +2419,9 @@ let nodes := root.walk() |> iter.count();
       A `for` over a value known at compile time stays a run time loop. `(unroll for _ in _ {_})` is a macro that
       unrolls a walk known at compile time into one copy of the body per element, each type-checked for its own element,
       so a walk over `meta.fields(T)` may meet a new type each time, R-075. Each copy is a core labelled block, R-284:
-      `continue` leaves the copy and `break` leaves them all. The macro walks with `loop`, never with `for`, and no
-      macro is overloaded, R-255. These use only `switch` and `loop`; the rest of the prelude uses them freely, and a
+      `continue` leaves the copy and `break` leaves them all. The macro walks with `loop`, never with `for`, ends the
+      walk after its last entry as `for` does, R-194, and no macro is overloaded, R-255. These use only `switch` and
+      `loop`, and `for` one `defer`, which ends its walk, R-194; the rest of the prelude uses them freely, and a
       definition whose expansion needs itself is a cycle error, R-198.
 
 ## Expressions and literals
@@ -4735,17 +4749,24 @@ const memory_tour := fn(memory: *mut arena.Arena) -> Result(void, error.Error) {
 - [ ] **R-187** A library, `std/handle`, not the language: it keeps values in a pool of slots, each with a generation
       counter, starting at 1, `Handle(T)` being `@niche(0)` over `struct { generation: u32; slot: u32; }`, R-330, and
       hands out `Handle(T)`, R-048. `handle.Pool(T)` is made by `.{}`, capturing `context.allocator` as every container
-      does, R-277, and has `insert(value) -> Result(Handle(T), arena.OutOfMemory)`, `destroy(handle)`, `get(handle) ->
-      *T` and a `walk` yielding `(Handle(T), *mut T)`, a `destroy` during that walk deferring the free to its next
-      `next`, R-231. Reading through a handle whose slot was freed or reused traps. Generations are 32 bits, and a slot
-      whose generation would wrap is retired for the rest of the process. A handle is the form of a reference kept past
-      a call that may outlive its target; a raw pointer is the form used where the target outlives it.
-      `handle.Pool(T).create(.{ memory })` makes a pool holding its allocator, `?*mut arena.Arena`, as every `std`
-      container does, R-277; `pool.insert(value)` returns `Result(Handle(T), arena.OutOfMemory)`, `pool.free(h)` frees
-      the slot, and `pool[h]` reads and writes the value through `(_[_])`, as `std/index` indexes storage, R-379, a
-      freed or reused slot trapping with kind `handle`, R-121. The creation option `first_generation: u32`, 1 by
-      default, starts every slot's counter, so a test reaches a slot's retirement in a few calls. That it needs nothing
-      more is the acceptance test of R-048, R-185 and R-194.
+      does, R-277, and has `insert(value) -> Result(Handle(T), arena.OutOfMemory)`, `free(handle)`, `get(handle) -> *T`,
+      a `walk` yielding `(Handle(T), *mut T)`, and `destroy()`, which ends the pool. A `free` takes effect at once,
+      under a walk too: the handle is stale and the count drops. Only the slot's reuse waits, while a walk stands on it,
+      so the value stays readable through that walk's pointer until its next `next`, R-231. Each slot counts the walks
+      that stand on it, and a freed one is given back when the last of them moves on or ends, so any number may wait. A
+      walk's `end`, R-194, does that however its `for` was left, and a walk stepped by hand does it at its next `next`
+      or its `end`. A walk that never ended keeps what waits under it until the pool's `destroy`, which logs each such
+      walk in `debug`, `dev`, `test` and `profile` builds. `Walk.end` carries no `#resource.Release`, R-318, since it
+      may run twice. A walk copied while it stands on a value traps with kind `assert` when both copies move on or end.
+      Reading through a handle whose slot was freed or reused traps. Generations are 32 bits, and a slot whose
+      generation would wrap is retired for the rest of the process. A pool used again after `destroy` starts above the
+      highest generation it gave out, so a handle from before never reaches a value from after. A handle is the form of
+      a reference kept past a call that may outlive its target; a raw pointer is the form used where the target outlives
+      it. `handle.Pool(T).create(.{ memory })` makes a pool holding its allocator, `?*mut arena.Arena`, as every `std`
+      container does, R-277; `pool[h]` reads and writes the value through `(_[_])`, as `std/index` indexes storage,
+      R-379, a freed or reused slot trapping with kind `handle`, R-121. The creation option `first_generation: u32`, 1
+      by default, starts every slot's counter, so a test reaches a slot's retirement in a few calls. That it needs
+      nothing more is the acceptance test of R-048, R-185 and R-194.
 - [ ] **R-379** A library, `std/index`, not the language: references into data-oriented storage as typed indices.
       `Index(T)` is a struct of one `u32` field and `Index(T, W)` one of width `W`, `u8`, `u16` or `u64`, each
       `@niche(W.maximum)`, R-330, and no member of `Integer`, so `?Index(T)` stays 4 bytes. `std/index` declares free
