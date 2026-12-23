@@ -191,9 +191,9 @@ impl Change {
     /// Runs `check` over the texts of `paths` before and after, a missing file an empty text, and whether the dated
     /// Decisions entries added between the two name a word. The whole change, its base against the working tree as its
     /// files stand, is judged always. Each unlanded commit and the edits are judged beside it, by their own entries and
-    /// those of the commits before that the tree still holds, only for what a later one hides from the whole: a gate test frozen in one and
-    /// rewritten in the next is new to both. A failure of the whole is said once, without its commit. Gives whether
-    /// nothing differs from the trunk's remote, so that nothing was judged.
+    /// those of the commits before that the tree still holds, only for what a later one hides from the whole: a gate
+    /// test frozen in one and rewritten in the next is new to both. A failure of the whole is said once, without its
+    /// commit. Gives whether nothing differs from the trunk's remote, so that nothing was judged.
     pub fn check(
         &self,
         root: &Path,

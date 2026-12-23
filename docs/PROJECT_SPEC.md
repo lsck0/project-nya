@@ -1377,22 +1377,24 @@ it sees the last commit alone, neither the tests of a commit pushed with it nor 
 in that commit, so only the run before the push judges a change of several commits. A listed test of any phase, a later
 one's too, that failed in the run and passes on the parent, the parent's own test run against the parent's code, fails
 it as a regression, unless a dated Decisions entry the change adds, or a line it adds to one, names it, which prints
-`ci: decided <test>`; a test that moved is run where the parent has it. A test that runs out of time there, or a target
-of the parent's own that does not build, fails too, since it says nothing. A test is added when no test of the parent in
-its target has the last segment of its name and none has its body, its tokens hashed as the gate hashes are, so a test
-renamed or moved is not added. A test the change adds under `tests/` runs against the parent's code, the change's
-`tests/` and `[[test]]` targets laid over the parent's tree, and one that passes there is vacuous: it fails the run,
-`ci: FAIL parent <test> is vacuous, ...`, when the change also touches a source outside `tests/`, a file under
-`crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of tests alone gets the report `ci: vacuous <test>`
-without failing; a unit test inside a source file changes with its code and has no parent to run against. `cargo xtask
-ci fast` checks the fast tier's tests, `cargo xtask ci full` the full tier's too, in release, with the parent's own
-release `nya` as `NYA_BIN`. Traceability, `cargo xtask trace`: every id `tests/requirements.toml` lists is a requirement
-the three specs define once, and each listed test is a `#[test]` function of a declared target, tagged with a phase of
-the Plan whose row closes its requirement; a tick holds only while every listed test of its requirement passes in the
-run, and under `cargo xtask ci fast`, where the full tier does not run, a tick held by a full-tier test prints `ci: skip
-trace` and is checked by `cargo xtask ci full`; every requirement a phase's row closes, up to the current phase, lists a
-test of that phase, so a gate naming no test fails; and no exit gate up to the current phase names a harness item, a
-backticked bench, test, fuzz target or xtask command, that only a later row's harness column adds.
+`ci: decided <test>`; a test that moved is run where the parent has it. A test that runs out of time there or has no
+result, or a target of the parent's own that does not build, fails too, since it says nothing. A shuttle test runs there
+under `--cfg shuttle`, as on the change. A test for a fixed hang bounds its own time, so that it fails on the parent
+instead of running into the limit. A test is added when no test of the parent in its target has the last segment of its
+name and none has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test
+the change adds under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over
+the parent's tree, and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`,
+when the change also touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`,
+and a change of tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file
+changes with its code and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask
+ci full` the full tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask
+trace`: every id `tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a
+`#[test]` function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds
+only while every listed test of its requirement passes in the run, and under `cargo xtask ci fast`, where the full tier
+does not run, a tick held by a full-tier test prints `ci: skip trace` and is checked by `cargo xtask ci full`; every
+requirement a phase's row closes, up to the current phase, lists a test of that phase, so a gate naming no test fails;
+and no exit gate up to the current phase names a harness item, a backticked bench, test, fuzz target or xtask command,
+that only a later row's harness column adds.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; each later gate's CPU hours are
@@ -7206,7 +7208,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   current phase's tests on the parent takes the others along, and a test the parent lacks is not built there. The way
   past it is a dated entry naming the test, printed as `ci: decided <test>`; an entry that names the test for another
   reason, a rehash, lets it past too. A test that ends or hangs its process on the parent no longer takes the verdicts
-  of those beside it along. A run on the parent that gives no verdict fails, a test past its time limit or a target of
-  the parent's own that does not build: read as red it let a regression pass unseen. Rejected: running the regressions
-  with the change's `tests/` laid over the parent (one test that needs the change's code would leave its whole target
-  unbuilt, and so red).
+  of those beside it along. A run on the parent that gives no verdict fails, a test past its time limit, one the build
+  left out, or a target of the parent's own that does not build: read as red it let a regression pass unseen. Rejected:
+  running the regressions with the change's `tests/` laid over the parent (one test that needs the change's code would
+  leave its whole target unbuilt, and so red).

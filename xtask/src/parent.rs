@@ -18,12 +18,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::change::{Change, Decisions, file_at, git};
-use crate::ci::{ALONE_LIMIT, TOGETHER_LIMIT};
+use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT};
 use crate::trace::{
-    Arguments, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, rust_files,
-    target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
+    Arguments, Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names,
+    rust_files, target_is_full, test_paths, test_targets, test_targets_parse, tests_found,
 };
-use crate::{Failures, ListedTest, requirements_listed_tests, target_directory, toml_parse};
+use crate::{Failures, ListedTest, file_read, requirements_listed_tests, target_directory, toml_parse};
 
 const WORKTREE_PATH: &str = "target/parent";
 const PARENT_BIN_PATH: &str = "target/parent-bin/nya";
@@ -146,24 +146,22 @@ pub fn vacuous_push(
     vacuous.map(|test| format!("ci: vacuous {test} passes on the parent {parent}")).collect()
 }
 
-/// The names `cargo test` reported as `ok` in its output. A test run alone has its name printed before it runs, so what
-/// it writes to the console itself, a `ci: skip` line, stands between its name and its `ok`.
-pub fn passed_names(stdout: &str) -> BTreeSet<String> {
-    let mut passed = BTreeSet::new();
+/// Whether each test `cargo test` gave a result for passed. A test run alone has its name printed before it runs, so
+/// what it writes to the console itself, a `ci: skip` line, stands between its name and its result.
+pub fn results_read(stdout: &str) -> BTreeMap<String, bool> {
+    let mut results = BTreeMap::new();
     let mut open = None;
     for line in stdout.lines() {
         let started = line.strip_prefix("test ").and_then(|rest| rest.split_once(" ... "));
-        if let Some((name, result)) = started {
-            open = Some(name);
-            if result != "ok" {
-                continue;
-            }
-        } else if line != "ok" {
-            continue;
+        let result = started.map_or(line, |(_, result)| result);
+        if let Some((name, _)) = started {
+            open = Some(name.strip_suffix(" - should panic").unwrap_or(name));
         }
-        passed.extend(open.take().map(str::to_owned));
+        if matches!(result, "ok" | "FAILED") {
+            results.extend(open.take().map(|name| (name.to_owned(), result == "ok")));
+        }
     }
-    passed
+    results
 }
 
 // ----------------------------------------------------------------------------------------------------------- trees
@@ -241,12 +239,15 @@ fn change_tests_overlay(root: &Path, worktree: &Path, paths: &[String]) -> Resul
 /// How long the tests of a target may take together, and one alone.
 const LIMITS: [&str; 2] = [TOGETHER_LIMIT, ALONE_LIMIT];
 
+#[derive(Clone, Copy)]
 struct Cargo<'a> {
     directory: &'a Path,
     target: &'a Path,
     mode: Mode,
     nya: Option<&'a Path>,
     limits: [&'a str; 2],
+    /// Whether it builds under `--cfg shuttle`, in release into a target directory of its own, as `cargo xtask ci` does.
+    shuttle: bool,
 }
 
 impl Cargo<'_> {
@@ -266,6 +267,9 @@ impl Cargo<'_> {
 
     fn output(&self, command: &mut Command) -> Result<std::process::Output, Failures> {
         command.current_dir(self.directory).env("CARGO_TARGET_DIR", self.target).env("NYA_CI", self.mode.name());
+        if self.shuttle {
+            command.env("RUSTFLAGS", SHUTTLE_FLAGS).env("CARGO_TARGET_DIR", self.target.join("shuttle"));
+        }
         // Without a parent `nya`, the change's own binary that `cargo xtask ci` exported must not stand in for it.
         match self.nya {
             Some(nya) => command.env("NYA_BIN", nya),
@@ -283,15 +287,16 @@ impl Cargo<'_> {
     }
 
     /// Runs the tests, one `cargo test` per target, the full tier's in release under `cargo xtask ci full`, and returns
-    /// those that passed. A test the tree does not have is red there, and so is one of a target that does not build
-    /// under `overlaid`, the change's tests over the parent's code; the parent's own passed its gate, so one that does
-    /// not build says nothing and fails. A test that ends the process or hangs it takes the verdicts of those beside it
-    /// along, so without a summary each that has not passed runs alone, and one that hangs then has no verdict either.
+    /// those that passed. A test that fails or ends its process is red there. One without a result among the others runs
+    /// alone, and what gives no verdict then either fails: a test that runs out of time or that the build left out, and
+    /// a target of the parent's own that does not build, though it passed its gate. Under `overlaid`, the change's tests
+    /// over the parent's code, one left out or not built is red.
     fn tests_run(
         &self,
         tests: &[&TestFunction],
         targets: &[TestTarget],
         overlaid: bool,
+        failures: &mut Failures,
     ) -> Result<BTreeSet<TestFunction>, Failures> {
         let [together, alone] = self.limits;
         let mut groups: BTreeMap<&str, Vec<&TestFunction>> = BTreeMap::new();
@@ -301,31 +306,38 @@ impl Cargo<'_> {
         let mut passed = BTreeSet::new();
         for (target, tests) in groups {
             let mut arguments = vec!["test", "--package", "nya-tests", "--test", target];
-            if self.mode == Mode::Full && target_is_full(targets, target) {
+            if self.shuttle || self.mode == Mode::Full && target_is_full(targets, target) {
                 arguments.push("--release");
             }
             if !self.run(&[arguments.as_slice(), &["--no-run"]].concat())?.status.success() {
-                if overlaid {
-                    continue;
+                if !overlaid {
+                    failures.push("parent", target, "does not build on the parent, so no regression shows");
                 }
-                return Err(Failures::one("parent", target, "does not build on the parent, so no regression shows"));
+                continue;
             }
             arguments.extend(["--", "--exact"]);
+            let stdout_of = |limit, names: &[&str]| -> Result<Option<String>, Failures> {
+                let output = self.run_limited(limit, &[arguments.as_slice(), names].concat())?;
+                Ok(output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()))
+            };
             let names: Vec<&str> = tests.iter().map(|test| test.name.as_str()).collect();
-            let output = self.run_limited(together, &[arguments.as_slice(), &names].concat())?;
-            let stdout = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
-            let ended = stdout.lines().any(|line| line.starts_with("test result: "));
-            let mut names = passed_names(&stdout);
-            for test in tests.iter().filter(|_| !ended) {
-                if !names.contains(&test.name) {
-                    let arguments = [arguments.as_slice(), &[test.name.as_str()]].concat();
-                    let output = self.run_limited(alone, &arguments)?.ok_or_else(|| {
-                        Failures::one("parent", test, format!("did not end within {alone} on the parent"))
-                    })?;
-                    names.extend(passed_names(&String::from_utf8_lossy(&output.stdout)));
+            let mut results = results_read(&stdout_of(together, &names)?.unwrap_or_default());
+            for test in tests {
+                if !results.contains_key(&test.name) {
+                    let Some(stdout) = stdout_of(alone, &[&test.name])? else {
+                        failures.push("parent", test, format!("did not end within {alone} on the parent"));
+                        continue;
+                    };
+                    results.extend(results_read(&stdout));
+                    let ended = stdout.lines().any(|line| line.starts_with("test result: "));
+                    if ended && !overlaid && !results.contains_key(&test.name) {
+                        failures.push("parent", test, "has no result on the parent, so no regression shows");
+                    }
+                }
+                if results.get(&test.name) == Some(&true) {
+                    passed.insert(test.clone());
                 }
             }
-            passed.extend(tests.into_iter().filter(|test| names.contains(&test.name)).cloned());
         }
         Ok(passed)
     }
@@ -357,6 +369,8 @@ struct Judged<'a> {
     targets: &'a [TestTarget],
     /// The files under `tests/`.
     paths: &'a [String],
+    /// The listed tests that exist only under `--cfg shuttle`.
+    shuttle: &'a [String],
     limits: [&'a str; 2],
 }
 
@@ -370,11 +384,17 @@ impl Judged<'_> {
         let regressions = regressions_select(self.listed, &arguments.failing, targets, &parent_found, failures);
         let change_found = tests_found(targets, &rust_files(paths, |path| fs::read_to_string(root.join(path)).ok()));
         let added = tests_added(&change_found, &parent_found);
-        let (regressions, regressions_left) = tier_filter(mode, targets, regressions, |(_, test)| test);
-        let (added, added_left) = tier_filter(mode, targets, added, |test| test);
+        let (mut regressions, regressions_left) = tier_filter(mode, targets, regressions, |(_, test)| test);
+        let (mut added, added_left) = tier_filter(mode, targets, added, |test| test);
+        // The shuttle tests run under `cargo xtask ci full` alone, whatever their target's tier.
+        let shuttle = self.listed.iter().filter(|test| self.shuttle.contains(&test.id));
+        let shuttle: BTreeSet<TestFunction> = shuttle.filter_map(|test| listed_function(targets, test).ok()).collect();
+        let kept = |shuttle: bool| mode == Mode::Full || !shuttle;
+        let shuttle_left = added.extract_if(.., |test| !kept(shuttle.contains(test))).count()
+            + regressions.extract_if(.., |(id, _)| !kept(self.shuttle.contains(id))).count();
         let mut lines = Vec::new();
-        if regressions_left + added_left > 0 {
-            let count = regressions_left + added_left;
+        let count = regressions_left + added_left + shuttle_left;
+        if count > 0 {
             lines.push(format!("ci: skip parent {count} tests of the full tier, which cargo xtask ci full checks"));
         }
         if regressions.is_empty() && added.is_empty() {
@@ -382,22 +402,32 @@ impl Judged<'_> {
         }
 
         let worktree = worktree_prepare(root, parent)?;
-        let change = Cargo { directory: root, target, mode, nya: None, limits };
-        let mut on_parent = Cargo { directory: &worktree, target, mode, nya: None, limits };
+        let change = Cargo { directory: root, target, mode, nya: None, limits, shuttle: false };
+        let mut on_parent = Cargo { directory: &worktree, target, mode, nya: None, limits, shuttle: false };
         let mut checked = regressions.iter().map(|(_, test)| test).chain(&added);
         let full_tier = checked.any(|test| target_is_full(targets, &test.target));
         let nya = if mode == Mode::Full && full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
         on_parent.nya = nya.as_deref();
 
+        let on_parent = [on_parent, Cargo { shuttle: true, ..on_parent }];
         if !regressions.is_empty() {
-            let candidates: Vec<&TestFunction> = regressions.iter().map(|(_, test)| test).collect();
-            let passed = on_parent.tests_run(&candidates, targets, false)?;
+            let mut passed = BTreeSet::new();
+            for cargo in on_parent {
+                let candidates = regressions.iter().filter(|(id, _)| self.shuttle.contains(id) == cargo.shuttle);
+                let candidates: Vec<&TestFunction> = candidates.map(|(_, test)| test).collect();
+                passed.extend(cargo.tests_run(&candidates, targets, false, failures)?);
+            }
             let decisions = Decisions::between("parent", root, parent, None)?;
             lines.extend(regressions_push(short, &regressions, &passed, |name| decisions.names(name), failures));
         }
         if !added.is_empty() {
             change_tests_overlay(root, &worktree, paths)?;
-            let passed = on_parent.tests_run(&added.iter().collect::<Vec<_>>(), targets, true)?;
+            let mut passed = BTreeSet::new();
+            for cargo in on_parent {
+                let tests: Vec<&TestFunction> =
+                    added.iter().filter(|test| shuttle.contains(test) == cargo.shuttle).collect();
+                passed.extend(cargo.tests_run(&tests, targets, true, failures)?);
+            }
             let sources = sources_changed(&changed_paths(root, parent)?);
             lines.extend(vacuous_push(short, &added, &passed, sources, failures));
         }
@@ -421,11 +451,14 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
         listed: &requirements_listed_tests()?,
         targets: &test_targets()?,
         paths: &test_paths("parent")?,
+        shuttle: &manifest_names(&toml_parse(MANIFEST_PATH, &file_read(MANIFEST_PATH)?)?, "shuttle"),
         limits: LIMITS,
     };
     let mut failures = Failures::default();
-    for line in judged.against(&parent, &mut failures)? {
-        line_print(&line);
+    match judged.against(&parent, &mut failures) {
+        Ok(lines) => lines.iter().for_each(|line| line_print(line)),
+        // What was found before the run broke off is said too.
+        Err(broken) => failures.lines.extend(broken.lines),
     }
     failures.into_result()
 }
@@ -465,13 +498,17 @@ mod tests {
     }
 
     #[test]
-    fn passed_names_reads_only_ok_lines() {
-        let stdout = "running 3 tests\ntest a ... ok\ntest b::c ... FAILED\ntest d ... ignored\ntest e::f ... ok\n";
-        assert_eq!(passed_names(stdout).into_iter().collect::<Vec<_>>(), ["a", "e::f"]);
+    fn results_read_takes_a_result_and_nothing_else() {
+        let read = |stdout: &str| results_read(stdout).into_iter().collect::<Vec<_>>();
+        let stdout = "running 3 tests\ntest a ... ok\ntest b::c ... FAILED\ntest d ... ignored\ntest e::f ... ok\n\
+                      test g - should panic ... ok\n";
+        let expected = [("a", true), ("b::c", false), ("e::f", true), ("g", true)];
+        assert_eq!(read(stdout), expected.map(|(name, passed)| (name.to_owned(), passed)));
         let alone = "running 1 test\ntest a ... ci: skip a wall time\nok\n\ntest result: ok. 1 passed\n";
-        assert_eq!(passed_names(alone).into_iter().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(read(alone), [("a".to_owned(), true)]);
         let failed = "running 1 test\ntest a ... ci: skip a wall time\nFAILED\n\nfailures:\n";
-        assert!(passed_names(failed).is_empty());
+        assert_eq!(read(failed), [("a".to_owned(), false)]);
+        assert_eq!(read("running 1 test\ntest a ... "), []);
     }
 
     #[test]
@@ -586,6 +623,8 @@ mod tests {
             test("r2_open", "panic!();"),
             test("r3_dies", "std::process::abort();"),
             test("r4_decided", holds),
+            format!("#[cfg(shuttle)]\n{}", test("r6_shuttle", holds)),
+            format!("#[cfg(any())]\n{}", test("r7_left_out", holds)),
         ]
         .concat();
         write(root, ".gitignore", "target/\n");
@@ -600,11 +639,18 @@ mod tests {
         write(root, "tests/other.rs", "");
         write(root, crate::PROJECT_SPEC_PATH, "- 2026-12-01, one.\n- 2026-12-02, `r4_decided` waits for P2.\n");
 
-        let listed =
-            [("r1_later", "P1a"), ("r2_open", "P0"), ("r3_dies", "P2"), ("r4_decided", "P1a"), ("r5_moved", "P13")]
-                .map(|(name, phase)| listed(&format!("tests/cli.rs::{name}"), phase));
+        let listed = [
+            ("r1_later", "P1a"),
+            ("r2_open", "P0"),
+            ("r3_dies", "P2"),
+            ("r4_decided", "P1a"),
+            ("r5_moved", "P13"),
+            ("r6_shuttle", "P4"),
+            ("r7_left_out", "P4"),
+        ]
+        .map(|(name, phase)| listed(&format!("tests/cli.rs::{name}"), phase));
         let targets = test_targets_parse(&toml_parse(MANIFEST_PATH, manifest).unwrap_or_default());
-        let arguments = Arguments { mode: Mode::Fast, failing: listed.iter().map(|test| test.id.clone()).collect() };
+        let arguments = Arguments { mode: Mode::Full, failing: listed.iter().map(|test| test.id.clone()).collect() };
         let judged = Judged {
             root,
             target: &root.join("target/build"),
@@ -612,25 +658,41 @@ mod tests {
             listed: &listed,
             targets: &targets.unwrap_or_default(),
             paths: &["tests/cli.rs".to_owned(), "tests/other.rs".to_owned()],
+            shuttle: &["tests/cli.rs::r6_shuttle".to_owned()],
             limits: LIMITS,
         };
-        let mut failures = Failures::default();
-        let lines = judged.against(&parent, &mut failures).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
-        let how = format!("passes on the parent {} and fails on the change", &parent[..12]);
-        let failed = ["r1_later", "r5_moved"].map(|name| {
+        let against = |judged: &Judged, parent: &str| {
+            let mut failures = Failures::default();
+            let lines = judged.against(parent, &mut failures).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+            (lines, failures.lines)
+        };
+        let how = |parent: &str| format!("passes on the parent {} and fails on the change", &parent[..12]);
+        let broke = |parent: &str, name: &str| {
+            let how = how(parent);
             format!("ci: FAIL parent tests/cli.rs::{name} {how} without a dated Decisions entry naming it")
-        });
-        assert_eq!(failures.lines, failed);
-        assert_eq!(lines, [format!("ci: decided tests/cli.rs::r4_decided {how}")]);
+        };
+        let no_result = "ci: FAIL parent cli::r7_left_out has no result on the parent, so no regression shows";
+        let (lines, failures) = against(&judged, &parent);
+        let failed = ["r1_later", "r5_moved", "r6_shuttle"].map(|name| broke(&parent, name));
+        assert_eq!(failures, [&[no_result.to_owned()], failed.as_slice()].concat());
+        assert_eq!(lines, [format!("ci: decided tests/cli.rs::r4_decided {}", how(&parent))]);
 
-        // No verdict is no red one: a run that ran out of time fails, and so does a parent that does not build.
-        let hurried = Judged { limits: ["0.01s"; 2], ..judged };
-        let Err(failures) = hurried.against(&parent, &mut Failures::default()) else { panic!("nothing had time") };
-        assert_eq!(failures.lines, ["ci: FAIL parent cli::r1_later did not end within 0.01s on the parent"]);
-        write(root, "lib.rs", "pub fn holds() -> bool {\n");
+        // No verdict is no red one: a run that ran out of time fails, and each other test is still asked.
+        let (_, failures) = against(&Judged { limits: ["0.01s"; 2], ..judged }, &parent);
+        assert_eq!(failures.len(), listed.len(), "{failures:?}");
+        assert!(failures.iter().all(|line| line.ends_with(" did not end within 0.01s on the parent")), "{failures:?}");
+
+        // Nor is a target of the parent that does not build, and what the other targets show is said beside it.
+        write(root, "lib.rs", "pub fn holds() -> bool { true }\n");
+        write(root, "tests/cli.rs", &tests);
+        write(root, "tests/other.rs", &format!("{moved}fn broken() {{ nothing(); }}\n"));
         let broken = scratch.commit("second");
-        let Err(failures) = judged.against(&broken, &mut Failures::default()) else { panic!("the parent is broken") };
-        assert_eq!(failures.lines, ["ci: FAIL parent cli does not build on the parent, so no regression shows"]);
+        let (_, failures) = against(&judged, &broken);
+        let unbuilt = "ci: FAIL parent other does not build on the parent, so no regression shows";
+        assert_eq!(failures[..2], [no_result, unbuilt]);
+        for name in ["r1_later", "r6_shuttle"] {
+            assert!(failures.contains(&broke(&broken, name)), "{failures:?}");
+        }
     }
 
     #[test]

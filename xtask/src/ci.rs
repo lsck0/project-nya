@@ -62,6 +62,7 @@ const MANIFEST_PATH: &str = "Cargo.toml";
 const NYA_SIM_PATH: &str = "crates/cli/src/bin/nya-sim.rs";
 const NVIM_TEST_PATH: &str = "editors/nvim/test/run.lua";
 const SHUTTLE_TARGET_PATH: &str = "target/shuttle";
+pub const SHUTTLE_FLAGS: &str = "--cfg shuttle";
 /// How long the listed tests of one target run together, past which the batch is killed and each test without a verdict
 /// runs alone, and how long a test runs alone, past which it has failed: a hanging test hides no other.
 pub const TOGETHER_LIMIT: &str = "20m";
@@ -671,7 +672,7 @@ impl Ci {
             skipped: &skipped,
         };
         let environment = self.environment.clone();
-        self.environment_set("RUSTFLAGS", "--cfg shuttle");
+        self.environment_set("RUSTFLAGS", SHUTTLE_FLAGS);
         self.environment_set("CARGO_TARGET_DIR", SHUTTLE_TARGET_PATH);
         self.tests_run(&run, plan);
         self.environment = environment;
