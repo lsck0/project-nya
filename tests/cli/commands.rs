@@ -3690,8 +3690,8 @@ const main := fn() -> Result(void, arena.OutOfMemory) {
     io.print_line(f"skip take sum {window}");
     let small := (0..10) |> iter.take_while(fn(n) n * n < 20) |> iter.count();
     io.print_line(f"take_while count {small}");
-    let tail := (0..10) |> iter.skip_while(fn(n) n < 7) |> iter.sum();
-    io.print_line(f"skip_while sum {tail}");
+    let rest := (0..10) |> iter.skip_while(fn(n) n < 7) |> iter.sum();
+    io.print_line(f"skip_while sum {rest}");
     let stepped := (0..10) |> iter.step(3) |> iter.sum();
     io.print_line(f"step sum {stepped}");
     let digits := (0..4) |> iter.reverse() |> iter.fold(0, fn(accumulated, digit) accumulated * 10 + digit);

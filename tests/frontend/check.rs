@@ -5469,7 +5469,7 @@ fn r107_string_slices_by_byte_range_and_has_no_integer_index() {
 
 const FIRST_TWO: String = "héllo"[0..3];
 
-const tail := fn(line: String) -> String {
+const rest := fn(line: String) -> String {
     return line[1..3];
 };
 

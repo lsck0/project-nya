@@ -366,7 +366,7 @@ fn r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix() {
                         return values[first].count + values[second].count;\n};\n\n";
     let locals = "    let values: u32[4] = .{ 10, 20, 30, 40 };\n    let middle := values[1..3];\n    \
                   let start: u64 = 1;\n    let two: u32 = 2;\n    let three: u32 = 3;\n    let four: u32 = 4;\n    \
-                  let tail := (1..);\n    let head := (..3);\n    let rest := 2..;\n";
+                  let last := (1..);\n    let head := (..3);\n    let rest := 2..;\n";
     let cases: &[(&str, &str)] = &[
         ("values[1..].count == 3", "postfix before a bracket"),
         ("values[..3].count == 3", "prefix after a bracket"),
@@ -378,7 +378,7 @@ fn r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix() {
         ("(two+three*four) == 14", "unspaced infix chain"),
         ("(four-two) == 2", "one run, one subtraction"),
         ("(two*three) == 6", "one run, one multiplication"),
-        ("values[tail].count == 3", "postfix before a closing parenthesis"),
+        ("values[last].count == 3", "postfix before a closing parenthesis"),
         ("values[head].count == 3", "prefix after an opening parenthesis"),
         ("values[rest].count == 2", "postfix before a semicolon"),
         ("values[(..)].count == 4", "nullary between parentheses"),

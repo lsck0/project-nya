@@ -104,6 +104,9 @@ examples/hello/main.nl`, prints `hello, world`.
   measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
   fixes of a visibility word before a field, R-028, a `;` after a block statement, R-027, and `0x1.8`, R-262. At P2,
   with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
+- `pub distinct`, R-044 and the `Sum` example of LANGUAGE_SPEC: both parsers refuse it as a type, so the golden case
+  `s06_conversion_pub_distinct` and the R-044 tests over `UNITS_SOURCE` in `tests/frontend/check.rs` cannot pass; both
+  are to read it.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
@@ -1165,23 +1168,12 @@ examples/hello/main.nl`, prints `hello, world`.
   and reads a reserved word after a block on the `}`'s line as a word, the differential skipping inputs with either,
   which `nya format` never writes. Recommended: (a), one file closing both and able to carry option (b) of the `if a { b
   } c = 1;` question below, the differential then comparing tokens exactly. Until then the grammar does (b).
-- 2026-12-23, `tail` as a name in five gate tests. R-122 reserves `tail`, R-390 and `r390_tail_is_reserved_as_if_is`
-  hold it, and the hand parser refuses it as a name, yet the frozen programs of five gate files write one: `let tail :=
-  (1..)` in R-257's spacing test of `tests/frontend/syntax.rs` and in `tests/cli/commands.rs`, the field `tail` in
-  `tests/frontend/interpret.rs` and `tests/fuzz/executors.rs`, and `const tail := fn` in `tests/frontend/check.rs`.
-  Three cases of `tests/golden/language.md` name a local so too. Those tests cannot pass. Options: (a) rename it in the
-  tests, to `rest` or `last`, and rehash them by a dated decision, as `limit` was; (b) reserve `tail` only as a form's
-  leading word. Recommended: (a), R-122 keeping no exception.
-- 2026-12-23, `;` after an `asm` block in the golden document. R-027 makes a `;` after a statement that ends in a block
-  a parse error, an `asm` block among them, yet cases of `tests/golden/language.md`, `s09_clobber_memory_fence_runs` and
-  `s21_naked_per_architecture_checks` among them, write `asm(.x86_64)[clobber memory] { "mfence" };` and expect success.
-  Those cases cannot pass. Options: (a) drop the `;` in the document and rehash it by a dated decision; (b) exempt `asm`
-  from R-027's list. Recommended: (a), one rule for every block.
-- 2026-12-23, statements without `;` and `quote` as a name in the golden document. R-027 ends `return`, `break` and
-  `continue` with `;`, yet `s11_noreturn_return_as_branch_value` and `s11_noreturn_continue_break_as_branch_value` write
-  `case _ { return 0 }`, `{ continue }` and `{ break }`; and `s13_char_escape_values` names a local `quote`, which R-122
-  reserves. The hand parser and the grammar refuse all three, so those cases cannot pass. Options: (a) add the `;` and
-  rename the local, by a dated decision; (b) let a `noreturn` statement end a block without its `;`. Recommended: (a).
+- 2026-12-23, statements without `;` in two gate tests: `while (if round == 1 { break } else { steps < two })` in P1b's
+  `r271_break_in_code_operand_reaches_caller_loop`, and `{ return 0 }`, `{ break }` and `{ continue }` in P6's
+  `r060_return_break_and_continue_are_noreturn_values`. R-027 refuses them, so neither frozen test can pass. The
+  designer's decision of 2026-12-23 on the same rule names the golden document's two cases and not these. Options: (a)
+  add the `;` and rehash both by a dated decision; (b) exempt a `noreturn` statement that ends a block. Recommended:
+  (a), as decided for the document.
 - 2026-12-23, `requires` after an anonymous struct result. In `fn() -> struct { a: u32; } requires a > 0 { ... }` a
   clause may belong to the struct or to the function, R-240, and both parsers give it to the struct, the nearest.
   Options: (a) keep that, and write the struct in a `const` or parentheses to bound the function; (b) a type in a result

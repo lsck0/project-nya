@@ -612,11 +612,11 @@ const meta := scope \"std/meta\";
 const Record := struct {{
     small: u8;
     large: u64;
-    tail: u16;
+    last: u16;
 }};
 
 const RECORD_SIZE: u64 = meta.size_of(Record);
-const RECORDS: Record[2] = .{{ .{{ small = 1, large = 2, tail = 3 }}, .{{ small = 4, large = 5, tail = 6 }} }};
+const RECORDS: Record[2] = .{{ .{{ small = 1, large = 2, last = 3 }}, .{{ small = 4, large = 5, last = 6 }} }};
 
 const sine_bits := fn(angle: f32) -> u32 {{
     return convert.bits(math.sin(angle));

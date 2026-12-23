@@ -16675,8 +16675,8 @@ const main := fn() -> Result(void, error.Error) {
     defer first.destroy();
     let mut second := arena.Arena.create(.{ capacity_bytes = 4096 })!;
     defer second.destroy();
-    let tail := first.push(Node.{ value = 2, next = .none })!;
-    let head := first.push(Node.{ value = 1, next = .some(tail) })!;
+    let rest := first.push(Node.{ value = 2, next = .none })!;
+    let head := first.push(Node.{ value = 1, next = .some(rest) })!;
     let copy := meta.clone_deep(head, &mut second)!;
     first.reset();
     if let .some(next) := copy.next {
@@ -22978,8 +22978,8 @@ requires T: Sendable
 {};
 
 const main := fn() {
-    let tail: List(u32) = .{ value = 2, next = .none };
-    let head: List(u32) = .{ value = 1, next = &tail };
+    let rest: List(u32) = .{ value = 2, next = .none };
+    let head: List(u32) = .{ value = 1, next = &rest };
     send_check(&head);
 };
 ```
@@ -28225,8 +28225,8 @@ scope main;
 const Tail := distinct u32 requires value % 1000 == 999;
 
 #test(.{ cases = 200, seed = 7 })
-const tails_end_in_999 := fn(tail: Tail) {
-    assert u32.(tail) % 1000 == 999;
+const tails_end_in_999 := fn(last: Tail) {
+    assert u32.(last) % 1000 == 999;
 };
 ```
 ```expected
@@ -29877,13 +29877,13 @@ const io := scope "std/io";
 const publish_fence := fn() {
     switch build.target.arch {
         case .x86_64 {
-            asm(.x86_64)[clobber memory] { "mfence" };
+            asm(.x86_64)[clobber memory] { "mfence" }
         }
         case .aarch64 {
-            asm(.aarch64)[clobber memory] { "dmb ish" };
+            asm(.aarch64)[clobber memory] { "dmb ish" }
         }
         case .riscv64 {
-            asm(.riscv64)[clobber memory] { "fence rw, rw" };
+            asm(.riscv64)[clobber memory] { "fence rw, rw" }
         }
         case _ {}
     }
@@ -29992,7 +29992,7 @@ requires count > 0
 {
     switch build.target.arch {
         case .aarch64 {
-            asm(.aarch64)[in x0 = address, clobber memory] { "dc civac, x0" };
+            asm(.aarch64)[in x0 = address, clobber memory] { "dc civac, x0" }
         }
         case _ {}
     }
@@ -30319,10 +30319,10 @@ const io := scope "std/io";
 const publish_fence := fn() {
     switch build.target.arch {
         case .x86_64 {
-            asm(.x86_64)[clobber memory] { "mfenc" };
+            asm(.x86_64)[clobber memory] { "mfenc" }
         }
         case .aarch64 {
-            asm(.aarch64)[clobber memory] { "dmb ishh" };
+            asm(.aarch64)[clobber memory] { "dmb ishh" }
         }
         case _ {}
     }
@@ -30353,7 +30353,7 @@ scope main;
 const io := scope "std/io";
 
 const fence := fn() {
-    asm(.wasm64)[clobber memory] { "nop" };
+    asm(.wasm64)[clobber memory] { "nop" }
 };
 
 const main := fn() {
@@ -30384,7 +30384,7 @@ const io := scope "std/io";
 const answer := fn() -> u64 {
     return switch build.target.arch {
         case .wasm64 {
-            asm(.wasm64)[clobber memory] { "nop" };
+            asm(.wasm64)[clobber memory] { "nop" }
             42
         }
         case _ {
@@ -30417,7 +30417,7 @@ scope main;
 const io := scope "std/io";
 
 const fence := fn() {
-    asm(.wasm64)[clobber memory] { "nop" };
+    asm(.wasm64)[clobber memory] { "nop" }
 };
 
 const main := fn() {
@@ -33705,7 +33705,7 @@ const port_next := fn(service: u32) -> u16 {
     let port: u16 = switch service {
         case 1 { 80 }
         case 2 { 443 }
-        case _ { return 0 }
+        case _ { return 0; }
     };
     return port + 1;
 };
@@ -33735,13 +33735,13 @@ const main := fn() {
     for reading in readings[..] {
         let half: u32 = switch *reading % 2 {
             case 0 { *reading / 2 }
-            case _ { continue }
+            case _ { continue; }
         };
         halves += half;
     }
     let mut before: u32 = 0;
     for reading in readings[..] {
-        let kept: u32 = if *reading > 9 { break } else { *reading };
+        let kept: u32 = if *reading > 9 { break; } else { *reading };
         before += kept;
     }
     io.print_line(f"halves {halves}");
@@ -37854,7 +37854,7 @@ scope main;
 @naked
 @interrupt
 const timer_tick := fn() {
-    asm(.x86_64)[clobber memory] { "iretq" };
+    asm(.x86_64)[clobber memory] { "iretq" }
 };
 
 const timer_forward := fn() {
@@ -43057,10 +43057,10 @@ const main := fn() {
     let nul: u32 = '\0';
     let backslash: u32 = '\\';
     let apostrophe: u32 = '\'';
-    let quote: u32 = '\"';
+    let double_quote: u32 = '\"';
     let delete: u32 = '\x7F';
     let smile: u32 = '\u{1F600}';
-    io.print_line(f"{newline} {tab} {nul} {backslash} {apostrophe} {quote} {delete} {smile}");
+    io.print_line(f"{newline} {tab} {nul} {backslash} {apostrophe} {double_quote} {delete} {smile}");
 };
 ```
 ```expected
@@ -70455,11 +70455,11 @@ const main := fn() -> Result(void, error.Error) {
     defer memory.destroy();
 
     let empty := persistent.List(String).create(&mut memory);
-    let tail := empty.prepend("c");
-    let shared := tail.prepend("b");
+    let rest := empty.prepend("c");
+    let shared := rest.prepend("b");
     let left := shared.prepend("a");
     let right := shared.prepend("z").prepend("y");
-    io.print_line(f"{empty.count} {tail.count} {left.count} {right.count}");
+    io.print_line(f"{empty.count} {rest.count} {left.count} {right.count}");
 };
 ```
 ```expected
@@ -71775,7 +71775,7 @@ const io := scope "std/io";
 
 @naked
 const spin_hint := fn() {
-    asm(.x86_64)[clobber memory] { "ret" };
+    asm(.x86_64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -71806,7 +71806,7 @@ scope main;
 
 @naked
 const spin_hint := fn() {
-    asm(.x86_64)[clobber memory] { "ret" };
+    asm(.x86_64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -71830,7 +71830,7 @@ const io := scope "std/io";
 
 @naked
 const spin_hint := fn() {
-    asm(.aarch64)[clobber memory] { "ret" };
+    asm(.aarch64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -71863,7 +71863,7 @@ const io := scope "std/io";
 
 @naked
 const spin_hint := fn() {
-    asm(.riscv64)[clobber memory] { "ret" };
+    asm(.riscv64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -71896,17 +71896,17 @@ const io := scope "std/io";
 
 @naked
 const resume_x86_64 := fn() {
-    asm(.x86_64)[clobber memory] { "ret" };
+    asm(.x86_64)[clobber memory] { "ret" }
 };
 
 @naked
 const resume_aarch64 := fn() {
-    asm(.aarch64)[clobber memory] { "ret" };
+    asm(.aarch64)[clobber memory] { "ret" }
 };
 
 @naked
 const resume_riscv64 := fn() {
-    asm(.riscv64)[clobber memory] { "ret" };
+    asm(.riscv64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -71932,7 +71932,7 @@ const io := scope "std/io";
 
 @naked
 const halt_forever := fn() {
-    asm(.x86_64)[clobber memory] { "hltx" };
+    asm(.x86_64)[clobber memory] { "hltx" }
 };
 
 const main := fn() {
@@ -71960,7 +71960,7 @@ const io := scope "std/io";
 @naked
 const switch_stack := fn() {
     io.print_line("switching");
-    asm(.x86_64)[clobber memory] { "ret" };
+    asm(.x86_64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -71988,7 +71988,7 @@ const io := scope "std/io";
 @naked
 @interrupt
 const timer_tick := fn() {
-    asm(.x86_64)[clobber memory] { "iretq" };
+    asm(.x86_64)[clobber memory] { "iretq" }
 };
 
 const main := fn() {
@@ -72017,7 +72017,7 @@ const io := scope "std/io";
 @naked
 @interrupt
 const timer_tick := fn() {
-    asm(.x86_64)[clobber memory] { "iretq" };
+    asm(.x86_64)[clobber memory] { "iretq" }
 };
 
 const main := fn() {
@@ -72045,7 +72045,7 @@ const io := scope "std/io";
 @naked
 @interrupt
 const machine_trap := fn() {
-    asm(.riscv64)[clobber memory] { "mret" };
+    asm(.riscv64)[clobber memory] { "mret" }
 };
 
 const main := fn() {
@@ -72073,7 +72073,7 @@ const io := scope "std/io";
 @naked
 @interrupt
 const irq_entry := fn() {
-    asm(.aarch64)[clobber memory] { "eret" };
+    asm(.aarch64)[clobber memory] { "eret" }
 };
 
 const main := fn() {
@@ -72102,7 +72102,7 @@ const io := scope "std/io";
 @naked
 @interrupt
 const timer_tick := fn() {
-    asm(.x86_64)[clobber memory] { "iretq" };
+    asm(.x86_64)[clobber memory] { "iretq" }
 };
 
 const main := fn() {
@@ -72131,13 +72131,13 @@ const io := scope "std/io";
 @section(".vectors")
 @naked
 const vector_synchronous := fn() {
-    asm(.aarch64)[clobber memory] { "eret" };
+    asm(.aarch64)[clobber memory] { "eret" }
 };
 
 @section(".vectors")
 @naked
 const vector_irq := fn() {
-    asm(.aarch64)[clobber memory] { "eret" };
+    asm(.aarch64)[clobber memory] { "eret" }
 };
 
 const main := fn() {
@@ -72164,7 +72164,7 @@ const io := scope "std/io";
 
 @naked
 const spin_hint := fn() {
-    asm(.x86_64)[clobber memory] { "ret" };
+    asm(.x86_64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -72297,7 +72297,7 @@ scope main;
 @section(".text.boot")
 @naked
 const start := fn() {
-    asm(.riscv64)[clobber memory] { "wfi" };
+    asm(.riscv64)[clobber memory] { "wfi" }
 };
 
 const main := fn() {};
@@ -72698,7 +72698,7 @@ const io := scope "std/io";
 @naked
 @convention("sysv")
 const spin_hint := fn() {
-    asm(.x86_64)[clobber memory] { "ret" };
+    asm(.x86_64)[clobber memory] { "ret" }
 };
 
 const main := fn() {
@@ -76858,7 +76858,7 @@ stdout:
 scope main;
 
 const main := fn() {
-    asm(.wasm64) { "nop" };
+    asm(.wasm64) { "nop" }
 };
 ```
 ```expected
@@ -80454,14 +80454,14 @@ const Node := struct {
 };
 
 const main := fn() {
-    let tail: Node = .{ value = 2, next = .none };
-    let head: Node = .{ value = 1, next = &tail };
+    let rest: Node = .{ value = 2, next = .none };
+    let head: Node = .{ value = 1, next = &rest };
     if let .some(next) := head.next {
         if next.value == 2 {
             io.print_line("head links to 2");
         }
     }
-    if let .some(after) := tail.next {
+    if let .some(after) := rest.next {
         if after.value == 0 {
             io.print_line("unexpected");
         }

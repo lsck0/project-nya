@@ -532,7 +532,7 @@ const Padded := struct {
 const Nested := struct {
     head: u8;
     items: u16[3];
-    tail: u64;
+    last: u64;
 };
 
 const padded_copy := fn(tag: u8, value: u32) -> u32 {
@@ -543,10 +543,10 @@ const padded_copy := fn(tag: u8, value: u32) -> u32 {
 };
 
 const nested_copy := fn(head: u8, middle: u16) -> u64 {
-    let original: Nested = .{ head = head, items = .{ 1, 2, 3 }, tail = 4 };
+    let original: Nested = .{ head = head, items = .{ 1, 2, 3 }, last = 4 };
     let mut copy := original;
     copy.items[1] = middle;
-    return copy.tail + copy.head + copy.items[0] + copy.items[1] + copy.items[2];
+    return copy.last + copy.head + copy.items[0] + copy.items[1] + copy.items[2];
 };
 ";
 

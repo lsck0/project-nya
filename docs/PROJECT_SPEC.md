@@ -5700,3 +5700,30 @@ confirmed it. Requirement ids point to where the rule lives now.
     once on two threads, which a compiler running them one by one never does.
   Reverses the entries of 2026-12-22 that name `shift` in P1a's part of R-121, and the frozen text of the seven tests.
   Rejected: spans counted under the `SimulatedExecutor` (it runs every job on one thread, so it shows no parallel run).
+
+- 2026-12-23, test programs that broke R-122 and R-027, decided by the designer: both rules stay as they are and the
+  programs change, their text alone, no assertion's meaning. Both parsers accept every changed program.
+  - `tail` is reserved, R-122, so no program names anything so.
+    `r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix` names its local `last`, `rest` being taken
+    there; `r107_string_slices_by_byte_range_and_has_no_integer_index` its function `rest`; the program of
+    `r217_iter_adapters_and_consumers_compose_and_run_only_when_pulled` its local `rest`; the field `last` stands in the
+    program of `r080_compile_time_layout_and_floats_agree_with_the_executable` and in the memory program of
+    `tests/fuzz/executors.rs`, which `r042_executors_agree_on_the_edge_value_corpus` runs. In the golden document
+    `s07_property_rejected_share_over_half_fails` names its parameter `last`, and
+    `s04_clone_deep_copies_tree_into_arena`, `s06_induced_coinductive_sendable`, `s20_persistent_list_counts`,
+    `s25_optional_self_pointer_list` name their local `rest`.
+  - A `;` after an `asm` block that stands as a statement is a parse error, R-027; the golden document drops it in
+    `s09_clobber_memory_fence_runs`, `s09_pointer_operand_cache_clean_checks`, `s09_two_bad_blocks_two_errors`,
+    `s09_wasm64_block_error`, `s09_wasm64_block_error_on_host`, `s09_wasm64_block_in_switch_arm_error`,
+    `s11_tail_interrupt_callee`, `s21_aarch64_vector_section_builds`, `s21_interrupt_aarch64_error`,
+    `s21_interrupt_riscv64_builds`, `s21_interrupt_x86_64_linux_runs`, `s21_interrupt_x86_64_source_on_aarch64_error`,
+    `s21_interrupt_x86_64_windows_builds`, `s21_naked_body_not_one_asm_error`, `s21_naked_call_aarch64_runs`,
+    `s21_naked_call_riscv64_runs`, `s21_naked_call_x86_64_runs`, `s21_naked_has_no_callees`,
+    `s21_naked_per_architecture_checks`, `s21_naked_unknown_mnemonic_error`, `s21_naked_wasm64_web_error`,
+    `s21_naked_written_convention_error`, `s21_none_single_file_riscv64_error` and `s22_r285_web_asm_wasm64_rejected`.
+  - `return`, `continue` and `break` end with `;`, R-027: `s11_noreturn_return_as_branch_value` and
+    `s11_noreturn_continue_break_as_branch_value` gain it.
+  - `quote` is reserved, R-122: `s13_char_escape_values` names its local `double_quote`.
+  No recorded span moves. The hashes of the first two functions change; the other programs stand in constants and
+  helpers outside their functions' tokens. Reverses the frozen text of those programs. Rejected: `tail` reserved only as
+  a form's leading word, `asm` exempt from R-027's list, and a `noreturn` statement ending a block without its `;`.
