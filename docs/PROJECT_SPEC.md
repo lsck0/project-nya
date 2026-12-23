@@ -7517,3 +7517,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   over the library's 310 files, on a loaded machine: reading them takes 0.6 s, so once a process and not once a test,
   and writing them 2 ms a platform, against 3 µs for the trunk's three. Rejected: the reached files for every platform,
   which would hide from the loader what a toolchain holds beside them.
+- 2026-12-23, the gate tests of R-035, R-036 and R-060 at P5, decided by the agent, following the designer's decision of
+  the same day that `Result`, `!` and `noreturn` move from P6 to P5. The Phases table closes the three requirements at
+  P5, so their tests stand there in `tests/requirements.toml` and `benches/budgets.toml`, each with the hash it had:
+  `r035_result_is_a_union_read_by_pattern_its_value_implicit_and_a_void_end_success`,
+  `r035_result_has_no_type_shorthand`, `r036_question_mark_on_a_result_drops_the_error_and_returns_none`,
+  `r036_bang_proceeds_with_the_value_and_stops_through_from_residual_and_chains`,
+  `r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build`,
+  `r036_bang_needs_a_lattice_error_and_a_return_type_accepting_its_residual`,
+  `r036_bang_calls_propagated_on_a_copy_with_its_site_and_stops_with_the_copy`,
+  `r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line`,
+  `r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero`,
+  `r060_return_break_and_continue_are_noreturn_values`,
+  `r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does`,
+  `r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not`,
+  `r060_a_call_returning_noreturn_ends_its_path_for_initialization` and
+  `r060_a_call_returning_a_union_without_variants_ends_its_path`. Rejected: leaving them at P6, where no phase would ask
+  for a requirement P5 closes.

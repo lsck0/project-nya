@@ -262,18 +262,18 @@ tests = [
 
 [R-035]
 tests = [
-    { test = "tests/frontend/check.rs::r035_result_has_no_type_shorthand", phase = "P6" },
-    { test = "tests/frontend/check.rs::r035_result_is_a_union_read_by_pattern_its_value_implicit_and_a_void_end_success", phase = "P6" },
+    { test = "tests/frontend/check.rs::r035_result_has_no_type_shorthand", phase = "P5" },
+    { test = "tests/frontend/check.rs::r035_result_is_a_union_read_by_pattern_its_value_implicit_and_a_void_end_success", phase = "P5" },
 ]
 
 [R-036]
 tests = [
-    { test = "tests/frontend/check.rs::r036_bang_calls_propagated_on_a_copy_with_its_site_and_stops_with_the_copy", phase = "P6" },
-    { test = "tests/frontend/check.rs::r036_bang_needs_a_lattice_error_and_a_return_type_accepting_its_residual", phase = "P6" },
-    { test = "tests/frontend/check.rs::r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build", phase = "P6" },
-    { test = "tests/frontend/check.rs::r036_bang_proceeds_with_the_value_and_stops_through_from_residual_and_chains", phase = "P6" },
-    { test = "tests/frontend/check.rs::r036_question_mark_on_a_result_drops_the_error_and_returns_none", phase = "P6" },
-    { test = "tests/backend/codegen_llvm.rs::r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line", phase = "P6" },
+    { test = "tests/frontend/check.rs::r036_bang_calls_propagated_on_a_copy_with_its_site_and_stops_with_the_copy", phase = "P5" },
+    { test = "tests/frontend/check.rs::r036_bang_needs_a_lattice_error_and_a_return_type_accepting_its_residual", phase = "P5" },
+    { test = "tests/frontend/check.rs::r036_bang_or_question_mark_on_a_failure_in_a_constant_initializer_fails_the_build", phase = "P5" },
+    { test = "tests/frontend/check.rs::r036_bang_proceeds_with_the_value_and_stops_through_from_residual_and_chains", phase = "P5" },
+    { test = "tests/frontend/check.rs::r036_question_mark_on_a_result_drops_the_error_and_returns_none", phase = "P5" },
+    { test = "tests/backend/codegen_llvm.rs::r036_backend_keeps_the_proceeding_path_hot_and_the_stopping_path_out_of_line", phase = "P5" },
 ]
 
 [R-037]
@@ -419,12 +419,12 @@ tests = [
 
 [R-060]
 tests = [
-    { test = "tests/frontend/check.rs::r060_a_call_returning_a_union_without_variants_ends_its_path", phase = "P6" },
-    { test = "tests/frontend/check.rs::r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not", phase = "P6" },
-    { test = "tests/frontend/check.rs::r060_return_break_and_continue_are_noreturn_values", phase = "P6" },
-    { test = "tests/frontend/check.rs::r060_a_call_returning_noreturn_ends_its_path_for_initialization", phase = "P6" },
-    { test = "tests/frontend/check.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P6" },
-    { test = "tests/frontend/check.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P6" },
+    { test = "tests/frontend/check.rs::r060_a_call_returning_a_union_without_variants_ends_its_path", phase = "P5" },
+    { test = "tests/frontend/check.rs::r060_a_loop_without_break_is_noreturn_and_a_loop_a_break_leaves_is_not", phase = "P5" },
+    { test = "tests/frontend/check.rs::r060_return_break_and_continue_are_noreturn_values", phase = "P5" },
+    { test = "tests/frontend/check.rs::r060_a_call_returning_noreturn_ends_its_path_for_initialization", phase = "P5" },
+    { test = "tests/frontend/check.rs::r060_the_empty_type_and_every_type_holding_it_by_value_have_size_zero", phase = "P5" },
+    { test = "tests/frontend/check.rs::r060_a_payload_holding_noreturn_by_value_needs_no_arm_and_noreturn_array_of_zero_does", phase = "P5" },
 ]
 
 [R-061]
