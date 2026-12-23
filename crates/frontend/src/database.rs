@@ -243,6 +243,19 @@ struct CodeHasher {
     hash: Option<FunctionHash>,
 }
 
+/// The C libraries the toolchain ships for the target, R-403, which the driver installs, since they lie on disk and a
+/// query reads no file; set once and never written again.
+#[salsa::input(singleton)]
+struct ShippedLibraries {
+    #[returns(ref)]
+    names: BTreeSet<String>,
+}
+
+/// The names of the shipped C libraries, for `@c_import`.
+pub(crate) fn libraries_shipped(db: &dyn salsa::Database) -> &BTreeSet<String> {
+    ShippedLibraries::get(db).names(db)
+}
+
 /// The id of `name` in the database's interner, for what a signature names: a parameter, a field, a C symbol.
 pub fn name_intern(db: &dyn salsa::Database, name: &str) -> NameId {
     Names::get(db).interner(db).intern(name)
@@ -983,6 +996,7 @@ impl Database {
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
+        let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
         file_parse::set_lru_capacity(&mut database, threads.max(1));
         database
     }
@@ -994,6 +1008,11 @@ impl Database {
     /// Installs the lowering whose hash `function_code` answers, once, before any query asks it.
     pub fn code_hasher_install(&mut self, hash: FunctionHash) {
         CodeHasher::get(self).set_hash(self).with_durability(Durability::HIGH).to(Some(hash));
+    }
+
+    /// Installs the names of the C libraries the toolchain ships for the target, once, before any query asks them.
+    pub fn libraries_install(&mut self, names: BTreeSet<String>) {
+        ShippedLibraries::get(self).set_names(self).with_durability(Durability::HIGH).to(names);
     }
 
     pub fn language_items(&self) -> Arc<LanguageItems> {

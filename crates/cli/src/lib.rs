@@ -10,7 +10,7 @@ pub mod queries;
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_OBJECT, modules_generate};
 use backend::ir::Module;
-use backend::link::{LinkError, executable_link, objects_write};
+use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
 
 use frontend::check::Implementation;
@@ -53,8 +53,8 @@ pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_ENVIRONMENT: u8 = 3;
 pub const EXIT_INTERNAL: u8 = 4;
 
-/// This crate's directory in the checkout it was built from, whose `std/` is the toolchain's when no `std/` stands
-/// beside the executable, PROJECT_SPEC, Week 4.
+/// This crate's directory in the checkout it was built from, whose `std/` and shipped archives are the toolchain's when
+/// none stand beside the executable, PROJECT_SPEC, Week 4.
 const CRATE_DIRECTORY: &str = env!("CARGO_MANIFEST_DIR");
 
 /// The log level without `-compiler_log` or `NYA_COMPILER_LOG`.
@@ -276,7 +276,12 @@ fn language_server_serve(
     crash::hook_install();
     let root = platform.environment.current_directory().unwrap_or_default();
     let context = CrashContext { compiler_version: build_metadata.line(), command: vec!["lsp".to_owned()], seed, root };
-    let settings = Settings { std_checkout: std_checkout(), context, version: build_metadata.commit.to_owned() };
+    let settings = Settings {
+        std_checkout: std_checkout(),
+        libraries: libraries_shipped(platform, codegen_llvm::Target::host()),
+        context,
+        version: build_metadata.commit.to_owned(),
+    };
     language_server::serve(connection, platform, executor, settings)
 }
 
@@ -453,14 +458,32 @@ impl Counts {
     }
 }
 
+/// The checkout's directory `name`, `crates/cli/../../<name>` without the `..`, which diagnostics would show.
+fn checkout_directory(name: &str) -> PathBuf {
+    Path::new(CRATE_DIRECTORY).ancestors().nth(2).unwrap_or(Path::new("/")).join(name)
+}
+
 /// The toolchain's `std/`: beside the executable, or else the checkout's.
 fn std_directory(platform: &Platform) -> PathBuf {
     loader::std_directory(platform, &std_checkout())
 }
 
-/// The checkout's `std/`, `crates/cli/../../std` without the `..`, which diagnostics would show.
+/// The checkout's `std/`.
 fn std_checkout() -> PathBuf {
-    Path::new(CRATE_DIRECTORY).ancestors().nth(2).unwrap_or(Path::new("/")).join("std")
+    checkout_directory("std")
+}
+
+/// Where the archives of the shipped C libraries lie, R-404, found as `std/` is: a checkout's executable stands in
+/// `target/<profile>/`, so what `cargo xtask archives` writes to `target/archives/` is beside it.
+fn archives_directory(platform: &Platform) -> PathBuf {
+    let checkout = checkout_directory("target/archives");
+    loader::toolchain_directory(platform, link::ARCHIVES_VARIABLE, link::ARCHIVES_DIRECTORY, &checkout)
+}
+
+/// The C libraries the toolchain ships for `target`, R-403, none for a host R-012 has no row for.
+fn libraries_shipped(platform: &Platform, target: Option<&codegen_llvm::Target>) -> BTreeSet<String> {
+    let Some(target) = target else { return BTreeSet::new() };
+    link::libraries_shipped(platform, target, &archives_directory(platform))
 }
 
 /// Builds the executor and runs the command inside a trace session and the crash funnel, then writes the trace.
@@ -720,6 +743,8 @@ fn check(
     let layout = Layout { std: std_directory(platform), project };
     let mut loaded = loader::load(platform, executor, layout, root);
     loaded.database.code_hasher_install(lower::function_hash);
+    let row = invocation.text("target").map_or(codegen_llvm::Target::host(), codegen_llvm::Target::find);
+    loaded.database.libraries_install(libraries_shipped(platform, row));
     match invocation.text("compiler_dump") {
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
         Some("load") => load_dump(&loaded, output),
@@ -893,10 +918,12 @@ fn build(
     }
     let stem = root.file_stem().map_or("main".into(), |stem| stem.to_string_lossy().into_owned());
     let executable = project.join(EXECUTABLE_DIRECTORY).join(stem);
-    let linked = {
+    let names = lower::program_libraries(&loaded);
+    let libraries = link::libraries_read(platform, row, &archives_directory(platform), &names);
+    let linked = libraries.and_then(|libraries| {
         let _out = OUT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
-        executable_link(platform, &objects, &project.join(OBJECT_DIRECTORY), &executable)
-    };
+        executable_link(platform, &objects, &libraries, &project.join(OBJECT_DIRECTORY), &executable)
+    });
     if let Err(error) = linked {
         return link_report(&loaded, &root, &error, output);
     }
@@ -935,7 +962,7 @@ fn objects_or_crash(results: Vec<Result<Object, CodegenError>>) -> Vec<Object> {
 fn link_failure(error: &LinkError) -> (Code, u8) {
     match error {
         LinkError::Refused { .. } => (Code::LinkRefused, EXIT_PROGRAM),
-        LinkError::Failed { .. } | LinkError::Spawn { .. } | LinkError::Write { .. } => {
+        LinkError::Failed { .. } | LinkError::Library { .. } | LinkError::Spawn { .. } | LinkError::Write { .. } => {
             (Code::EnvironmentFailed, EXIT_ENVIRONMENT)
         }
         LinkError::DuplicateObject { .. } => panic!("{error}"),

@@ -17,7 +17,7 @@ use backend::codegen_llvm::{CodegenOptions, Object, TARGETS, modules_generate};
 use backend::codegen_spirv::{Form, shaders_generate};
 use backend::ir::opcode::Opcode;
 use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type};
-use backend::link::{CONTROL_MAIN, LINKER, LinkError, executable_link};
+use backend::link::{CONTROL_MAIN, LINKER, Libraries, LinkError, executable_link};
 use editor::{
     MAIN_PATH, MAIN_URI, PAST_DECLARATION_SYNTAX, body_edit_executions, check_run, executions_added, lsp_session,
     platform_with, span_count,
@@ -1361,7 +1361,8 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
     files.files.write(output, LAST_EXECUTABLE).map_err(|error| error.to_string())?;
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
-    let linked = executable_link(&platform, objects, Path::new(CODEGEN_OBJECT_DIRECTORY), output);
+    let linked =
+        executable_link(&platform, objects, &Libraries::default(), Path::new(CODEGEN_OBJECT_DIRECTORY), output);
     session.end();
     let failed_write = files.failed_path();
     let expected = match (&failed_write, outcome) {

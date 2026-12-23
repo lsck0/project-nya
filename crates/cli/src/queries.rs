@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use backend::codegen_llvm;
 use frontend::database::{Database, SourceFile};
 use frontend::diagnostic::{Event, LineIndex};
 use frontend::loader::{self, Layout, Loaded};
@@ -18,7 +19,9 @@ use serde_json::Map;
 
 use crate::commands::Invocation;
 use crate::format_command::{Sources, sources_walk};
-use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, program_report, std_directory};
+use crate::{
+    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, libraries_shipped, program_report, std_directory,
+};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -195,7 +198,9 @@ pub(crate) fn query(
 /// The program of `roots`, on a database of its own: no server publishes one before R-351's sockets.
 fn program_load(platform: &Platform, executor: &dyn Executor, project: PathBuf, roots: &[PathBuf]) -> Loaded {
     let layout = Layout { std: std_directory(platform), project };
-    loader::load_roots(platform, executor, layout, roots)
+    let mut loaded = loader::load_roots(platform, executor, layout, roots);
+    loaded.database.libraries_install(libraries_shipped(platform, codegen_llvm::Target::host()));
+    loaded
 }
 
 /// The current directory and every source file under it; an exit code after its message when it does not list.

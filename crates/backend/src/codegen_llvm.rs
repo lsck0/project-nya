@@ -82,6 +82,8 @@ pub struct Target {
     pub system_library: [&'static str; 2],
     /// The linker's flags that drop each section no kept one reaches, R-403.
     pub section_collection: &'static [&'static str],
+    /// The linker's flags that keep a system library no kept section names out of the executable's own list.
+    pub library_collection: &'static [&'static str],
 }
 
 const fn elf(name: &'static str, triple: &'static str, archives_directory: &'static str) -> Target {
@@ -93,6 +95,7 @@ const fn elf(name: &'static str, triple: &'static str, archives_directory: &'sta
         archives_directory,
         system_library: ["-l", ""],
         section_collection: &["--gc-sections"],
+        library_collection: &["--as-needed"],
     }
 }
 
@@ -119,6 +122,7 @@ pub const TARGETS: &[Target] = &[
     Target {
         object_format: ObjectFormat::Wasm,
         linker_flavor: LinkerFlavor::Wasm,
+        library_collection: &[],
         ..elf("wasm64-web", "wasm64-unknown-unknown", "wasm64-web")
     },
 ];

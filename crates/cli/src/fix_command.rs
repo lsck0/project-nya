@@ -14,6 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use backend::codegen_llvm;
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, FileId, LineIndex, Severity, SourceView, Span};
 use frontend::loader::{self, Layout, Loaded, SOURCE_EXTENSION, VENDOR_DIRECTORY};
@@ -24,7 +25,7 @@ use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replac
 
 use crate::commands::Invocation;
 use crate::format_command::{FileKind, file_kind};
-use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, program_report, std_directory};
+use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, libraries_shipped, program_report, std_directory};
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
 /// edits halve each round, and one fix reveals the next a few times, not without end.
@@ -206,7 +207,8 @@ impl Round {
     /// Checks every file of the program, and stops where `nya check` refuses it: at a form a later phase brings, once
     /// nothing else is wrong.
     fn program_check(platform: &Platform, executor: &dyn Executor, layout: &Layout, root: &Path) -> Self {
-        let loaded = loader::load(platform, executor, layout.clone(), root);
+        let mut loaded = loader::load(platform, executor, layout.clone(), root);
+        loaded.database.libraries_install(libraries_shipped(platform, codegen_llvm::Target::host()));
         let mut awaited = None;
         let mut diagnostics = Vec::new();
         for &file in loaded.database.files() {

@@ -4,8 +4,8 @@
 //! through `FileSystem` and summarizes them through `jobs::map`, one job per file over its own database clone, results
 //! in path order whatever thread ran them, in batches of one file per thread with the trees past `file_parse`'s LRU
 //! dropped after each, so a load holds at most twice the threads' trees. An import resolves under the toolchain's
-//! `std/` or the project root, R-021, to a file or, where none stands there, to a directory, whose `index.nl` or whose
-//! files and directories the load then adds; git paths arrive at P5.
+//! `std/`, the project root or, by one name alone, the toolchain's `bindings/`, R-021, to a file or, where none stands
+//! there, to a directory, whose `index.nl` or whose files and directories the load then adds; git paths arrive at P5.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -25,6 +25,9 @@ pub const STD_VARIABLE: &str = "NYA_STD";
 pub const STD_DIRECTORY: &str = "std";
 pub const VENDOR_DIRECTORY: &str = "vendor";
 pub const SOURCE_EXTENSION: &str = "nl";
+/// The toolchain's directory of the shipped C libraries' bindings, R-403, beside its `std/`, and their extension.
+pub const BINDINGS_DIRECTORY: &str = "bindings";
+pub const INTERFACE_EXTENSION: &str = "ni";
 /// The file that is its directory's scope where the directory has one, R-021.
 pub const INDEX_FILE: &str = "index.nl";
 
@@ -33,6 +36,13 @@ pub const INDEX_FILE: &str = "index.nl";
 pub struct Layout {
     pub std: PathBuf,
     pub project: PathBuf,
+}
+
+impl Layout {
+    /// The toolchain's `bindings/`, R-403.
+    pub fn bindings(&self) -> PathBuf {
+        self.std.with_file_name(BINDINGS_DIRECTORY)
+    }
 }
 
 /// `path` joined onto `current` without `.` and `..`, so two spellings of one file are one path. A `..` takes back the
@@ -61,12 +71,18 @@ fn path_normalize(files: &dyn FileSystem, current: &Path, path: &Path) -> PathBu
 /// when present, else the `std/` of the checkout the executable was built from, `checkout`. It is normalized onto the
 /// current directory as `project_root` is, so a `std` file given as the root is the one file an import of it names.
 pub fn std_directory(platform: &Platform, checkout: &Path) -> PathBuf {
+    toolchain_directory(platform, STD_VARIABLE, STD_DIRECTORY, checkout)
+}
+
+/// The toolchain's directory `name`, found as its `std/` is: what `variable` names, else the one beside the executable's
+/// directory, else `checkout`.
+pub fn toolchain_directory(platform: &Platform, variable: &str, name: &str, checkout: &Path) -> PathBuf {
     let environment = &platform.environment;
     let beside = || {
-        let beside = environment.executable_path().ok()?.parent()?.parent()?.join(STD_DIRECTORY);
+        let beside = environment.executable_path().ok()?.parent()?.parent()?.join(name);
         platform.files.exists(&beside).then_some(beside)
     };
-    let named = environment.variable(STD_VARIABLE).filter(|path| !path.is_empty()).map(PathBuf::from);
+    let named = environment.variable(variable).filter(|path| !path.is_empty()).map(PathBuf::from);
     let directory = named.or_else(beside).unwrap_or_else(|| checkout.to_path_buf());
     let current = environment.current_directory().unwrap_or_default();
     path_normalize(platform.files.as_ref(), &current, &directory)
@@ -87,21 +103,25 @@ pub enum ImportProblem {
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
+    /// One name both a shipped binding and a file or directory of the project have, R-021: the binding and the other.
+    Twice(PathBuf, PathBuf),
     /// The directory the path names, or one in it, does not list, with its OS error, R-380.
     Unreadable(PathBuf, String),
 }
 
-/// The two places an import's path may name: a file, and the directory whose scope it is when no file stands there.
+/// The places an import's path may name: a file, the directory whose scope it is when no file stands there, and, for
+/// one name alone, the binding of a shipped C library.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ImportPath {
     pub file: PathBuf,
     pub directory: PathBuf,
+    pub binding: Option<PathBuf>,
 }
 
 /// What an import's path names, from its literal's text alone: under `std/` for a first segment `std`, else from the project
 /// root, a file by its last segment with `.nl`; `std` alone is the toolchain's directory by its `index.nl`. Whether
 /// either exists is its read's to say, so a read that fails for another reason carries its OS error, R-380. A git
-/// path, whose first segment holds a dot, R-286, is P5's.
+/// path, whose first segment holds a dot, R-286, is P5's. One name alone may be a shipped binding's, R-403.
 pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportProblem> {
     let segments: Vec<&str> = text.split('/').collect();
     if segments.iter().any(|segment| matches!(*segment, "" | "." | "..") || segment.contains('\0')) {
@@ -119,7 +139,26 @@ pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportP
         Some((last, _)) => directory.with_file_name(format!("{last}.{SOURCE_EXTENSION}")),
         None => directory.join(INDEX_FILE),
     };
-    Ok(ImportPath { file, directory })
+    let binding = match segments[..] {
+        [name] if name != STD_DIRECTORY => Some(layout.bindings().join(format!("{name}.{INTERFACE_EXTENSION}"))),
+        _ => None,
+    };
+    Ok(ImportPath { file, directory, binding })
+}
+
+/// The binding an import names, `None` where it names something else. A name the project's root has too is refused,
+/// R-021: a file, or a directory holding one.
+fn binding_find(files: &dyn FileSystem, path: &ImportPath) -> Result<Option<PathBuf>, ImportProblem> {
+    let Some(binding) = path.binding.as_ref().filter(|binding| files.exists(binding)) else { return Ok(None) };
+    let holds_files = || directory_list(files, &path.directory).is_ok_and(|held| !held.files.is_empty());
+    let other = match files.exists(&path.file) {
+        true => Some(&path.file),
+        false => holds_files().then_some(&path.directory),
+    };
+    match other {
+        Some(other) => Err(ImportProblem::Twice(binding.clone(), other.clone())),
+        None => Ok(Some(binding.clone())),
+    }
 }
 
 /// What a directory's scope is made of, R-021: the directory and those in it, each with the files and directories its
@@ -179,11 +218,14 @@ fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryF
     Ok(found)
 }
 
-/// The files an import's path names, as a load reads them: the file where one stands, else those of the directory's
-/// scope, R-021, none where neither is there.
+/// The files an import's path names, as a load reads them: the file where one stands, a shipped library's binding, else
+/// those of the directory's scope, R-021, none where nothing is there.
 pub fn import_files(files: &dyn FileSystem, path: ImportPath) -> Vec<PathBuf> {
     if files.exists(&path.file) {
         return vec![path.file];
+    }
+    if let Ok(Some(binding)) = binding_find(files, &path) {
+        return vec![binding];
     }
     directory_list(files, &path.directory).map(|listed| listed.files).unwrap_or_default()
 }
@@ -201,6 +243,12 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Di
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` names a directory that does not read"))
                 .with_primary(span, "imported here")
                 .with_note(format!("`{}`: {error}", path.display()))
+        }
+        ImportProblem::Twice(binding, other) => {
+            Diagnostic::error(Code::NameTaken, format!("`{text}` names two scopes"))
+                .with_primary(span, "imported here")
+                .with_note(format!("the C library's binding `nya` ships, `{}`", binding.display()))
+                .with_note(format!("the project's own `{}`, which takes another name", other.display()))
         }
         ImportProblem::Missing(path) => Diagnostic::error(
             Code::ImportUnresolved,
@@ -279,8 +327,9 @@ impl Loaded {
             let summary = database.file_summary(file);
             for import in &summary.imports {
                 let Ok(path) = import_resolve(layout, summary.import_path(import)) else { continue };
-                // The file, or every file of the directory whose scope the import is.
-                let imported = match database.file(&path.file) {
+                // The file or the binding, or every file of the directory whose scope the import is.
+                let binding = || database.file(path.binding.as_ref()?);
+                let imported = match database.file(&path.file).or_else(binding) {
                     Some(file) => vec![file],
                     None => {
                         let within = |file: &SourceFile| database.path(*file).starts_with(&path.directory);
@@ -414,8 +463,15 @@ impl Loaded {
                 files.push(LoadedFile { file, round });
                 for import in &summary.imports {
                     let text = summary.import_path(import);
-                    match import_resolve(database.layout(), text) {
-                        Ok(path) => {
+                    let resolved = import_resolve(database.layout(), text)
+                        .and_then(|path| Ok((binding_find(platform.files.as_ref(), &path)?, path)));
+                    match resolved {
+                        Ok((Some(binding), _)) => {
+                            if known.insert(binding.clone()) {
+                                next.insert(binding, None);
+                            }
+                        }
+                        Ok((None, path)) => {
                             if known.insert(path.file.clone()) {
                                 next.insert(path.file, Some((file, *import, text.to_owned(), path.directory)));
                             }

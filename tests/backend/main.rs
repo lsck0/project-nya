@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use backend::codegen_llvm::{CodegenOptions, Object, module_generate};
 use backend::ir::{FunctionBuilder, Module, SymbolKind, Symbols, Type, Value};
-use backend::link::executable_link;
+use backend::link::{Libraries, executable_link};
 use harness::sim::{Platform, ProcessCommand, ProcessOutput, SimulatedConsole};
 
 pub const HELLO_OUTPUT: &[u8] = b"hello, world\n";
@@ -74,7 +74,8 @@ pub fn llc_run(platform: &Platform, arguments: Vec<String>) -> String {
 pub fn executable_build(platform: &Platform, name: &str, objects: &[Object]) -> PathBuf {
     let directory = Path::new(BUILD_DIRECTORY).join(name);
     let executable = directory.join(name);
-    executable_link(platform, objects, &directory.join("objects"), &executable).expect("the objects link");
+    executable_link(platform, objects, &Libraries::default(), &directory.join("objects"), &executable)
+        .expect("the objects link");
     executable
 }
 

@@ -36,8 +36,13 @@ pub(crate) fn import_scope(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
 /// `import_scope`'s body.
 pub(crate) fn import_scope_find(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
     let path = loader::import_resolve(layout(db), text).ok()?;
-    let file = file_at(db, &path.file).map(ScopeTarget::File);
-    file.or_else(|| Some(directory_scope(db, directory_at(db, &path.directory)?)))
+    if let Some(file) = file_at(db, &path.file) {
+        return Some(ScopeTarget::File(file));
+    }
+    if let Some(directory) = directory_at(db, &path.directory) {
+        return Some(directory_scope(db, directory));
+    }
+    file_at(db, path.binding.as_ref()?).map(ScopeTarget::File)
 }
 
 /// The other files a file imports directly, R-222, each once and in the order of its imports.

@@ -93,6 +93,44 @@ const main := fn() {
     );
 }
 
+/// A shipped library's binding is imported by its name alone, and a name the project's root has too is refused.
+#[test]
+fn a_shipped_binding_is_imported_by_its_name_alone() {
+    let platform = platform_with_std(Seed(0));
+    let write = |path: &Path, bytes: &[u8]| {
+        platform.files.write(path, bytes).expect("the simulated file system writes");
+    };
+    let binding = Path::new(STD_PATH).with_file_name("bindings").join("geometry.ni");
+    write(&binding, GEOMETRY);
+    let main = br#"scope main;
+
+const geometry := scope "geometry";
+
+const main := fn() {
+    let size := geometry.area(3, 4);
+};
+"#;
+    let (_, code, diagnostics) = check_run(&platform, main);
+    assert_eq!((code, diagnostics.len()), (0, 0), "the binding is a scope: {diagnostics:?}");
+    let nested = br#"scope main;
+
+const geometry := scope "bindings/geometry";
+
+const main := fn() {};
+"#;
+    let (_, code, _) = check_run(&platform, nested);
+    assert_eq!(code, 1, "a path of two segments names no binding");
+    for own in ["/project/geometry.nl", "/project/geometry/area.nl"] {
+        write(Path::new(own), b"scope area;\n");
+        let (_, code, diagnostics) = check_run(&platform, main);
+        assert_eq!(code, 1, "{own}: {diagnostics:?}");
+        let at_import = on_line(&diagnostics, 3);
+        assert_eq!(at_import.len(), 1, "{own}: {diagnostics:?}");
+        assert_eq!(at_import[0]["code"], "N0030", "{own}: {diagnostics:?}");
+        platform.files.remove_file(Path::new(own)).expect("the file is removed");
+    }
+}
+
 const SHAPES_PATH: &str = "/project/geometry/shapes.nl";
 const SHAPES: &[u8] = b"scope shapes;\n\nconst units := scope \"geometry/units\";\n\npub const area := fn(width: u32, height: u32) -> u32 {\n    return units.scale(width * height);\n};\n";
 const UNITS_PATH: &str = "/project/geometry/units.nl";

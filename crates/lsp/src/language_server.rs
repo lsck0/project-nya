@@ -144,6 +144,8 @@ fn frame_refusal(id: &Value, code: ErrorCode, message: &str) -> Vec<u8> {
 pub struct Settings {
     /// The `std/` of the checkout the executable was built from, for `loader::std_directory`.
     pub std_checkout: PathBuf,
+    /// The C libraries the toolchain ships for the host, R-403, for `Database::libraries_install`.
+    pub libraries: BTreeSet<String>,
     /// What a crash report records.
     pub context: CrashContext,
     /// `nya version`'s commit, the server's version in its answer to `initialize`.
@@ -232,6 +234,7 @@ struct Checked {
 /// What the server's thread and its jobs share.
 struct Shared {
     platform: Platform,
+    libraries: BTreeSet<String>,
     context: CrashContext,
     /// Every check of a text that makes the compiler panic meets the panic: one report, not one a keystroke.
     crashes: CrashesReported,
@@ -388,6 +391,7 @@ impl LanguageServer {
             shared: Arc::new(Shared {
                 platform: platform.clone(),
                 context: settings.context,
+                libraries: settings.libraries,
                 crashes: CrashesReported::default(),
                 connection,
                 checked: Mutex::default(),
@@ -892,7 +896,7 @@ impl Program {
     fn load(shared: &Shared, platform: &Platform, executor: &dyn Executor, std: &Path, root: &Path) -> Self {
         let (project, root) = loader::project_root(platform.files.as_ref(), root, Path::new("/"));
         let layout = Layout { std: std.to_path_buf(), project };
-        let loaded = Loaded::new(layout, executor.thread_count(), std::slice::from_ref(&root));
+        let loaded = loaded_empty(shared, layout, executor, &root);
         let mut program = Self { root, loaded, unfiled: BTreeSet::new(), failure: None };
         program.follow(shared, platform, executor);
         program
@@ -1018,7 +1022,7 @@ impl Program {
             // The parser crashed over the text before or the one after, and an edit compares both: a new database.
             let layout = self.loaded.database.layout().clone();
             self.close();
-            self.loaded = Loaded::new(layout, executor.thread_count(), std::slice::from_ref(&self.root));
+            self.loaded = loaded_empty(shared, layout, executor, &self.root);
         }
         if follow {
             self.follow(shared, platform, executor);
@@ -1046,6 +1050,13 @@ impl Program {
             Some(failed) => Reader::Failed(failed.clone()),
         }
     }
+}
+
+/// A program of `root` before its first load, which knows the C libraries the toolchain ships.
+fn loaded_empty(shared: &Shared, layout: Layout, executor: &dyn Executor, root: &PathBuf) -> Loaded {
+    let mut loaded = Loaded::new(layout, executor.thread_count(), std::slice::from_ref(root));
+    loaded.database.libraries_install(shared.libraries.clone());
+    loaded
 }
 
 /// The imports of a program that name no file it holds, `Program::unfiled`.
@@ -1552,7 +1563,12 @@ mod tests {
     fn settings() -> Settings {
         let root = PathBuf::from("/project");
         let context = CrashContext { compiler_version: String::new(), command: Vec::new(), seed: Seed(0), root };
-        Settings { std_checkout: PathBuf::from("/toolchain/std"), context, version: "test".to_owned() }
+        Settings {
+            std_checkout: PathBuf::from("/toolchain/std"),
+            libraries: BTreeSet::new(),
+            context,
+            version: "test".to_owned(),
+        }
     }
 
     fn notify(method: &str, params: Value) -> Message {

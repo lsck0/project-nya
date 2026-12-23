@@ -2,6 +2,7 @@
 //! once it ended, on the calling thread, so a script and a seed replay it. The client counts positions itself, in
 //! UTF-16, so the server's conversion is held to a second one.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -91,6 +92,7 @@ impl Script {
         }
         let settings = Settings {
             std_checkout: PathBuf::from(SESSION_STD_PATH),
+            libraries: BTreeSet::new(),
             context: CrashContext {
                 compiler_version: String::new(),
                 command: vec!["lsp".to_owned()],

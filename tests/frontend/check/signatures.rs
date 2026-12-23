@@ -2,8 +2,9 @@
 //! `@c_import` takes.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use harness::sim::Seed;
+use harness::sim::{Platform, Seed, SimulatedEnvironment};
 
 use super::super::check::{SOURCE_PATH, STD_PATH, check_error_text, check_run, codes_and_lines, platform_with_std};
 use super::super::database::{database_of, declared};
@@ -56,7 +57,8 @@ fn c_import_takes_the_c_library_alone_and_no_body() {
     let library = b"scope main;\n\n@c_import(.{ library = \"m\" }) const cosine_bits: fn(value: u64) -> u64;\n";
     let (_, code, diagnostics) = check_run(&platform, library);
     assert_eq!(code, 1, "{diagnostics:?}");
-    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "a single file links libc alone");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)], "no library `m` is shipped");
+    assert!(diagnostics[0]["message"].as_str().is_some_and(|message| message.contains("`m`")), "{diagnostics:?}");
     let body = b"scope main;\n\n@c_import const f := fn() {\n};\n";
     let (_, code, diagnostics) = check_run(&platform, body);
     assert_eq!(code, 1, "{diagnostics:?}");
@@ -200,4 +202,26 @@ fn the_float_types_are_known_and_a_later_type_names_its_phase() {
     let unknown = b"scope main;\n\nconst P := struct { x: f33; };\n";
     let (_, code, diagnostics) = check_run(&platform, unknown);
     assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0008".to_owned(), 3)]));
+}
+
+/// A library is shipped where the toolchain's archives hold it, R-403, and the error for any other names those.
+#[test]
+fn a_shipped_library_is_imported_by_its_name() {
+    let platform = platform_with_std(Seed(0));
+    let archive = Path::new(STD_PATH).with_file_name("archives").join("x86_64-linux-glibc/sdl/libsdl.a");
+    platform.files.write(&archive, b"").expect("the simulated file system writes");
+    let variables = [("NYA_STD", STD_PATH), ("NYA_ARCHIVES", "/toolchain/archives")];
+    assert!(archive.starts_with(variables[1].1), "{}", archive.display());
+    let variables = variables.map(|(name, value)| (name.to_owned(), value.to_owned())).to_vec();
+    let environment = Arc::new(SimulatedEnvironment::new(Vec::new(), variables, 1));
+    let platform = Platform { environment, ..platform };
+    let shipped = b"scope main;\n\n@c_import(.{ library = \"sdl\" }) const SDL_GetVersion: fn() -> s32;\n";
+    let (_, code, diagnostics) = check_run(&platform, shipped);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let other = b"scope main;\n\n@c_import(.{ library = \"sdl2\" }) const SDL_GetVersion: fn() -> s32;\n";
+    let (_, code, diagnostics) = check_run(&platform, other);
+    assert_eq!(code, 1, "{diagnostics:?}");
+    assert_eq!(codes_and_lines(&diagnostics), [("N0013".to_owned(), 3)]);
+    let message = diagnostics[0]["message"].as_str().expect("a message");
+    assert!(message.contains("`sdl2`") && message.contains("`sdl`"), "{message}");
 }

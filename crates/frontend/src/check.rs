@@ -79,7 +79,7 @@ pub const PRELUDE_FILE: &str = "core.nl";
 const META_FILE: &str = "meta.nl";
 
 /// The library a `@c_import` of a single file names, the platform's C library, R-057.
-const C_LIBRARY: &str = "c";
+pub const C_LIBRARY: &str = "c";
 
 /// How many constants, aliases and types may need each other in a row, R-198, the parser's `NESTING_MAX`: a query asks
 /// the next one's on the same stack, first when it runs and again when a later revision verifies it, so the depth has a
@@ -146,13 +146,16 @@ pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
     path_scope(db, &file.path(db).with_extension(""))
 }
 
-/// The scope path of a file's path without its extension or of a directory's: its path from the project root or, under
-/// `std/`, `std` and its path from there, `/` turned into `.`.
+/// The scope path of a file's path without its extension or of a directory's: its path from the project root, a shipped
+/// binding's from `bindings/` or, under `std/`, `std` and its path from there, `/` turned into `.`.
 fn path_scope(db: Db<'_>, path: &Path) -> String {
     let layout = layout(db);
     let (prefix, relative) = match path.strip_prefix(&layout.std) {
         Ok(relative) => (Some(loader::STD_DIRECTORY), relative),
-        Err(_) => (None, path.strip_prefix(&layout.project).unwrap_or(path)),
+        Err(_) => {
+            let own = path.strip_prefix(&layout.project).or_else(|_| path.strip_prefix(layout.bindings()));
+            (None, own.unwrap_or(path))
+        }
     };
     let segments = relative.iter().map(|segment| segment.to_string_lossy().into_owned());
     prefix.map(str::to_owned).into_iter().chain(segments).collect::<Vec<String>>().join(".")

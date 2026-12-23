@@ -23,7 +23,7 @@ mod places;
 mod program;
 mod scalars;
 
-pub use program::{entry_declared, program_lower};
+pub use program::{entry_declared, program_libraries, program_lower};
 pub use scalars::opcode_of;
 
 /// The machine class of a scalar.

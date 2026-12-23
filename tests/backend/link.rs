@@ -4,15 +4,16 @@
 //! objects of one name and a path that is not UTF-8 are refused, and an error before the linker runs removes the last
 //! build's executable too.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use backend::codegen_llvm::{CodegenOptions, Object, module_generate};
+use backend::codegen_llvm::{CodegenOptions, Object, Target, module_generate};
 use backend::ir::opcode::{Opcode, TrapKind};
 use backend::ir::{Class, FunctionBuilder, Module, SymbolIndex, SymbolKind, Symbols, Type, Value};
-use backend::link::{LINKER, LinkError, executable_link};
-use harness::sim::{Faults, Platform, ProcessCommand, ProcessOutput, Processes, Seed};
+use backend::link::{LINKER, Libraries, LinkError, executable_link, libraries_read, libraries_shipped};
+use harness::sim::{Faults, FileSystem, Platform, ProcessCommand, ProcessOutput, Processes, Seed};
 
 use fuzz::generate_ir::{hello_module, string_constant, string_layout};
 
@@ -461,7 +462,13 @@ fn two_objects_of_one_name_are_refused_before_any_write() {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let object = Object { name: "twice".to_owned(), bytes: vec![1, 2, 3], function_count: 1, text: None, passes: None };
     let objects = [object.clone(), object];
-    let result = executable_link(&platform, &objects, Path::new("/out/objects"), Path::new("/out/bin/main"));
+    let result = executable_link(
+        &platform,
+        &objects,
+        &Libraries::default(),
+        Path::new("/out/objects"),
+        Path::new("/out/bin/main"),
+    );
     assert_eq!(result, Err(LinkError::DuplicateObject { name: "twice".to_owned() }));
     assert!(!platform.files.exists(Path::new("/out/objects/twice.o")));
 }
@@ -472,7 +479,7 @@ fn a_path_that_is_not_utf8_is_a_write_error_not_a_lossy_argument() {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let object = Object { name: "main".to_owned(), bytes: vec![1], function_count: 1, text: None, passes: None };
     let directory = Path::new(std::ffi::OsStr::from_bytes(b"/out/\xffobjects"));
-    let result = executable_link(&platform, &[object], directory, Path::new("/out/bin/main"));
+    let result = executable_link(&platform, &[object], &Libraries::default(), directory, Path::new("/out/bin/main"));
     match result {
         Err(LinkError::Write { path, message }) => {
             assert_eq!(path, directory.join("main.o"));
@@ -499,7 +506,7 @@ fn a_link_that_fails_before_the_linker_runs_removes_the_last_executable() {
         let platform = Platform::simulated(Seed(0), Faults::NONE);
         platform.files.write(blocked, b"a file where the directory would be").expect("the file writes");
         platform.files.write(output, b"the last build").expect("the old executable writes");
-        let error = executable_link(&platform, &objects, directory, output).expect_err(case);
+        let error = executable_link(&platform, &objects, &Libraries::default(), directory, output).expect_err(case);
         assert_eq!(error.tool(), None, "{case} fails before the linker: {error}");
         assert!(!platform.files.exists(output), "{case} left the last build's executable: {error}");
     }
@@ -528,7 +535,8 @@ fn refused_objects_name_cc_and_the_symbol_and_remove_the_output() {
         let object = calling_object(name, symbol.as_bytes());
         let directory = Path::new(BUILD_DIRECTORY).join(name);
         let executable = directory.join(name);
-        let result = executable_link(&platform, &[object], &directory.join("objects"), &executable);
+        let result =
+            executable_link(&platform, &[object], &Libraries::default(), &directory.join("objects"), &executable);
         match &result {
             Err(LinkError::Refused { tool, stderr }) => {
                 assert_eq!(tool, LINKER);
@@ -570,7 +578,13 @@ fn a_linker_that_cannot_write_refuses_no_object() {
         let processes = Arc::new(FileSizeLimited { processes: platform.processes.clone(), blocks, signal });
         let limited = Platform { processes, ..platform.clone() };
         let directory = Path::new(BUILD_DIRECTORY).join(&name);
-        let result = executable_link(&limited, &[object], &directory.join("objects"), &directory.join(&name));
+        let result = executable_link(
+            &limited,
+            &[object],
+            &Libraries::default(),
+            &directory.join("objects"),
+            &directory.join(&name),
+        );
         match result {
             Err(LinkError::Failed { tool, code: Some(1), stderr }) => {
                 assert_eq!(tool, LINKER);
@@ -600,6 +614,124 @@ impl Processes for FileSizeLimited {
             directory: command.directory.clone(),
             environment: command.environment.clone(),
         })
+    }
+}
+
+/// Where the shipped archives of the simulated platform lie, one directory for each library of the target.
+const ARCHIVES: &str = "/toolchain/archives";
+
+fn archives_target() -> &'static Target {
+    Target::find("x86_64-linux").expect("the target table has the row")
+}
+
+/// Three shipped libraries: `font` takes `zip` and libm, `image` takes `zip` too, and `zip` takes libc's threads.
+fn archives_simulated() -> Platform {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    for (name, link) in [
+        ("font", "archive zip\nsystem m\n"),
+        ("image", "archive zip\nsystem m\nsystem dl\n"),
+        ("zip", "system pthread\n"),
+    ] {
+        let directory = Path::new(ARCHIVES).join(archives_target().archives_directory).join(name);
+        for (file, text) in [
+            ("link", link.to_owned()),
+            ("licences.txt", format!("{name}'s licence\n")),
+            (&format!("lib{name}.a"), String::new()),
+        ] {
+            platform.files.write(&directory.join(file), text.as_bytes()).expect("the simulated file system writes");
+        }
+    }
+    platform
+}
+
+fn names(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// A linker that keeps its arguments and writes the executable, or fails.
+struct RecordingLinker {
+    files: Arc<dyn FileSystem>,
+    arguments: Mutex<Vec<String>>,
+    code: i32,
+}
+
+impl Processes for RecordingLinker {
+    fn run(&self, command: &ProcessCommand) -> io::Result<ProcessOutput> {
+        let output = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1).expect("an output");
+        self.files.write(Path::new(output), b"linked")?;
+        *self.arguments.lock().unwrap_or_else(PoisonError::into_inner) = command.arguments.clone();
+        Ok(ProcessOutput { code: Some(self.code), stdout: Vec::new(), stderr: Vec::new() })
+    }
+}
+
+/// Links one object with the libraries `linked` names: the result, the linker's arguments, and the notices beside it.
+fn libraries_link(
+    platform: &Platform,
+    linked: &[&str],
+    code: i32,
+) -> (Result<(), LinkError>, Vec<String>, Option<String>) {
+    let linker = Arc::new(RecordingLinker { files: platform.files.clone(), arguments: Mutex::default(), code });
+    let platform = Platform { processes: linker.clone(), ..platform.clone() };
+    let libraries =
+        libraries_read(&platform, archives_target(), Path::new(ARCHIVES), &names(linked)).expect("the libraries read");
+    let object = Object { name: "main".to_owned(), bytes: vec![1], function_count: 1, text: None, passes: None };
+    let output = Path::new("/out/bin/main");
+    let result = executable_link(&platform, &[object], &libraries, Path::new("/out/objects"), output);
+    let arguments = linker.arguments.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let notices = platform.files.read(Path::new("/out/bin/main.licenses.txt")).ok();
+    (result, arguments, notices.map(|bytes| String::from_utf8(bytes).expect("the notices are UTF-8")))
+}
+
+#[test]
+fn shipped_libraries_link_after_the_objects_each_before_what_it_takes() {
+    let platform = archives_simulated();
+    assert_eq!(libraries_shipped(&platform, archives_target(), Path::new(ARCHIVES)), names(&["font", "image", "zip"]));
+    let nowhere = libraries_shipped(&platform, archives_target(), Path::new("/nowhere"));
+    assert_eq!(nowhere, names(&[]), "no archives are no libraries");
+    let (result, arguments, notices) = libraries_link(&platform, &["c", "font", "image"], 0);
+    assert_eq!(result, Ok(()));
+    let place = |end: &str| {
+        let places: Vec<usize> = (0..arguments.len()).filter(|&at| arguments[at].ends_with(end)).collect();
+        assert_eq!(places.len(), 1, "`{end}` stands once in {arguments:?}");
+        places[0]
+    };
+    let archives = [place("libfont.a"), place("libimage.a")];
+    assert!(archives.iter().all(|&at| place("main.o") < at && at < place("libzip.a")), "{arguments:?}");
+    assert!(place("--gc-sections") < place("-lm") && place("--as-needed") < place("-lm"), "{arguments:?}");
+    assert!(place("libzip.a") < place("-lm") && place("-lm") < place("-lpthread"), "{arguments:?}");
+    let notices = notices.expect("the notices stand beside the executable");
+    assert!(["font", "image", "zip"].iter().all(|name| notices.contains(&format!("{name}'s licence"))), "{notices}");
+}
+
+#[test]
+fn notices_stand_only_beside_an_executable_that_links_a_library() {
+    let platform = archives_simulated();
+    assert!(libraries_link(&platform, &["zip"], 0).2.is_some());
+    let (result, arguments, notices) = libraries_link(&platform, &["c"], 0);
+    assert_eq!((result, notices), (Ok(()), None), "a link of none removes the last link's notices");
+    assert!(!arguments.iter().any(|argument| argument.starts_with("-l") || argument.ends_with(".a")), "{arguments:?}");
+    assert!(libraries_link(&platform, &["zip"], 0).2.is_some());
+    let (result, _, notices) = libraries_link(&platform, &["zip"], 1);
+    assert!(matches!(result, Err(LinkError::Failed { .. })), "{result:?}");
+    assert_eq!(notices, None, "a failed link leaves no notices");
+    assert!(!platform.files.exists(Path::new("/out/bin/main")), "and no executable");
+}
+
+#[test]
+fn a_shipped_library_that_does_not_read_is_named() {
+    let platform = archives_simulated();
+    let read = |name: &str| libraries_read(&platform, archives_target(), Path::new(ARCHIVES), &names(&[name]));
+    match read("gone") {
+        Err(LinkError::Library { name, message }) => assert!(name == "gone" && message.contains("link"), "{message}"),
+        other => panic!("a missing library gave {other:?}"),
+    }
+    let link = Path::new(ARCHIVES).join("x86_64-linux-glibc/zip/link");
+    platform.files.write(&link, b"-lpthread\n").expect("the simulated file system writes");
+    match read("font") {
+        Err(LinkError::Library { name, message }) => {
+            assert!(name == "zip" && message.contains("-lpthread"), "{message}")
+        }
+        other => panic!("a `link` file of another form gave {other:?}"),
     }
 }
 

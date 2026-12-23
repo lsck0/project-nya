@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock};
 use backend::bind::header_bind;
 use backend::codegen_llvm::{CodegenOptions, modules_generate};
 use backend::codegen_spirv::{Form, shaders_generate};
-use backend::link::executable_link;
+use backend::link::{Libraries, executable_link};
 use backend::lower;
 use cli::LanguageServer;
 use frontend::check::{CheckedBody, Expression, Pattern, Statement, Target, Type};
@@ -448,6 +448,7 @@ pub fn codegen() {
     let linked = executable_link(
         &platform,
         black_box(&objects),
+        &Libraries::default(),
         Path::new(CODEGEN_OBJECT_DIRECTORY),
         Path::new(CODEGEN_EXECUTABLE_PATH),
     );

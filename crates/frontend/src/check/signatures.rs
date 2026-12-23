@@ -799,12 +799,18 @@ impl SignatureReader<'_> {
                         self.error(Code::MarkInvalid, message, span, "not read");
                         continue;
                     }
-                    if library != C_LIBRARY {
+                    let shipped = queries::libraries_shipped(self.db);
+                    if library != C_LIBRARY && !shipped.contains(&library) {
+                        let names: Vec<String> = shipped.iter().map(|name| format!("`{name}`")).collect();
+                        let known = match names.is_empty() {
+                            true => "no other is shipped with this `nya`".to_owned(),
+                            false => format!("`nya` ships {}", names.join(", ")),
+                        };
                         let message = format!(
-                            "a single file links the platform's C library alone, `{C_LIBRARY}`; `{library}` is a \
-                             library a `build.nl` links"
+                            "no C library is named `{library}`: `{C_LIBRARY}` is the platform's and {known}; \
+                             any other is one a `build.nl` links"
                         );
-                        self.error(Code::MarkInvalid, message, span, "another library");
+                        self.error(Code::MarkInvalid, message, span, "unknown library");
                         continue;
                     }
                     let symbol = symbol.unwrap_or_else(|| self.declared_name());

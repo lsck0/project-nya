@@ -1,11 +1,12 @@
 //! A checked program's modules: which functions each file's module holds, the entry among them, and where their trap
 //! sites stand.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::Implementation;
-use frontend::database::{Database, Declaration};
+use frontend::database::{Database, Declaration, name_text};
 use frontend::diagnostic::LineIndex;
 use frontend::loader::{self, Layout, Loaded};
 
@@ -71,6 +72,26 @@ pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) ->
     modules
 }
 
+/// The C libraries the lowered functions call into, R-057, by the name their `@c_import` states: what the link takes,
+/// R-403, since an object names the C symbols of every function in it.
+pub fn program_libraries(loaded: &Loaded) -> BTreeSet<String> {
+    let database = &loaded.database;
+    let mut libraries = BTreeSet::new();
+    for declaration in loaded.files.iter().flat_map(|loaded_file| database.declarations(loaded_file.file)) {
+        if database.function_code(declaration).is_none() {
+            continue;
+        }
+        for &callee in &database.body_check(declaration).callees {
+            let signature = database.declaration_signature(callee);
+            let Some(function) = signature.function() else { continue };
+            if let Implementation::CImport { library, .. } = &function.implementation {
+                libraries.insert(name_text(database, *library).to_owned());
+            }
+        }
+    }
+    libraries
+}
+
 /// The longest module name: a file name of 255 bytes, the most a file system takes, less `.<part>.o` of a split
 /// module's object, whose number has at most 8 digits for the `u32` functions a module counts.
 const MODULE_NAME_BYTES_MAX: usize = 255 - ".12345678.o".len();
@@ -79,13 +100,16 @@ const MODULE_NAME_HASH_BYTES: usize = 2 + 32;
 
 /// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
 /// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
-/// other byte; a file of the toolchain's `std/` opens with `std-_`, and one not ending in `.nl` ends in `-_`. No two
-/// paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over `MODULE_NAME_BYTES_MAX` keeps its start,
+/// other byte; a file of the toolchain's `std/` opens with `std-_`, one of its `bindings/` with `bindings-_`, and one
+/// not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over `MODULE_NAME_BYTES_MAX` keeps its start,
 /// cut between two bytes of the path, then `-h`, which no shorter name holds there, and the 128-bit hash of all of it.
 fn module_name(layout: &Layout, path: &Path) -> String {
-    let (mut name, relative) = match path.strip_prefix(&layout.std) {
-        Ok(relative) => (format!("{}-_", loader::STD_DIRECTORY), relative),
-        Err(_) => (String::new(), path.strip_prefix(&layout.project).unwrap_or(path)),
+    let (mut name, relative) = if let Ok(relative) = path.strip_prefix(&layout.std) {
+        (format!("{}-_", loader::STD_DIRECTORY), relative)
+    } else if let Ok(relative) = path.strip_prefix(layout.bindings()) {
+        (format!("{}-_", loader::BINDINGS_DIRECTORY), relative)
+    } else {
+        (String::new(), path.strip_prefix(&layout.project).unwrap_or(path))
     };
     let mut start_bytes = name.len();
     let bytes = relative.as_os_str().as_encoded_bytes();
