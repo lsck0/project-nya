@@ -173,6 +173,9 @@ operator whose declaration has a body, and for nothing the grammar already colou
   Phases table in the change that lands them: the last three P5, the text writer and the refusal of a secret P6.
 - P5's row closes parts of R-046, R-120, R-211, R-212, R-236 and R-253, which list no P5 test yet. They are written with
   P5's gate tests, before its first item, or `cargo xtask trace` fails once P5 is the current phase.
+- `&CONSTANT`, R-113, takes only an integer constant yet; `place_named` in `crates/frontend/src/check/places.rs` refuses
+  one of any other type. Until it takes them, `&$name` over such an operand of a template points to a temporary and not
+  to the constant's bytes, R-268: `operand_storage` in `check/names.rs` learns them in the same change.
 - C signatures with structs by value, R-303, P3: the back end lowers them, both ways and variadic, and the frontend's
   half waits for `wip/p3-values` on `master`. `c_import_types_check` in `check/signatures.rs` still refuses them.
   Missing: `FunctionInput` carrying a union's mark, a field's own alignment and an array's element, where
@@ -577,6 +580,8 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   associates and `N0022` for a second operator of a `.none` group; PROJECT_SPEC, Decisions.
 - 2026-12-23, `nya format` as a command: which files its paths reach, the replacing write, a difference under `+check`
   as a `difference` event with no code, the exit codes and the counts; R-336, PROJECT_SPEC, Decisions.
+- 2026-12-23, how a template's eager operand is held: what of it runs, when, and what each `$name` means; R-268,
+  PROJECT_SPEC, Decisions.
 - 2026-12-23, a function's largest stack, 2^31 - 1 bytes and `N0026`; R-330, PROJECT_SPEC, Decisions.
 - 2026-12-23, a type's largest size, 2^61 - 1 bytes and `N0025`, where `noreturn` stands, `f32` and `f64` known to the
   checker, and the phase a later type names; R-330, PROJECT_SPEC, Decisions.
