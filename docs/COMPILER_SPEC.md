@@ -488,9 +488,12 @@ of its operands, so one of `std/` is attached to the type of one of them, which 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
 
-Default arguments, R-063, belong to the declaration. Their expressions are checked once with the signature, in the
-declaring scope, and lowered at each call site as an inlined argument expression. A default changing is a signature
-change; it re-checks the callers that leave the argument out and no others.
+Default arguments, R-063, belong to the declaration. Their expressions are checked once with the signature, a generic
+function's once more with each instance, in the declaring scope, and lowered at each call site as an inlined argument
+expression. An argument, or an earlier default, that an inlined default reads is held in a local of the caller, which
+the call and the default both read; one that no default reads takes no local. The rows of a default carry the call's
+byte as their trap site, R-121. A default changing is a signature change; it re-checks the callers that leave the
+argument out and no others.
 
 The call graph and the `meta.tagged` sets are queries over per-instance `callees` and per-file tag lists. Nothing walks
 the whole reference graph on an update; Zig spends 31 of 37 ms of an update doing exactly that.

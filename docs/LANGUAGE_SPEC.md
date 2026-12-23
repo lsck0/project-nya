@@ -1917,8 +1917,13 @@ warn("low health");
 
 - [ ] **R-063** Only a trailing parameter may have a default, `amount: u32 = HEALTH_MAX - entity.health`, and a call may
       leave out any run of trailing defaulted parameters. A default is evaluated at the call site on every call, may
-      read the parameters before it and resolves other names where the function is declared. The default belongs to the
-      declaration, not the function type, so a function value takes every argument.
+      read the parameters before it and resolves other names where the function is declared. It reads a parameter as the
+      body does, the value its argument gave, or its own default where that was left out: each is evaluated once, in its
+      place, R-326, however many defaults read it, and what a later argument writes does not change it. A mistake in a
+      default, a check that reads only constants and compile time parameters and fails included, R-121, is the
+      declaration's, reported once there and at no call; one that only an instance has names the instance, R-143. A trap
+      of the default's own operations names the call, R-121. The default belongs to the declaration, not the function
+      type, so a function value takes every argument.
       `site: meta.Location = meta.caller()` is the call site; `!`, error chains and per call site arena attribution use
       it. An operator function may take defaulted parameters after its operands: an operator use leaves them to their
       defaults, and a call by name, `(_!)(result)`, may pass them, R-036. A default is part of the signature for R-016,
@@ -2949,18 +2954,19 @@ const crashed := fn(trap: *meta.Trap) -> noreturn {
       `+=` and an index's `[` included; a call's first byte, its callee path's, for the call's own checks, `alias` among
       them, R-087, R-192, and for a check inside a `std` function it reached, so `math.div_truncate(a, b)` names its
       `math`; a template's form as written, the `assert` or `while`, for a check the template makes, R-272, R-273, so a
-      failed `assert` names its `assert` keyword and a walk's check its `for`. A conversion `T.(x)` is the operator
-      `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two checks of `u8.(Score.(raw))` stand apart; a
-      `limit` trap's site is the operation that passed the bound, R-067: the recursive call for `depth`, the call for
-      `calls`, and the `while` or `loop` word for `iterations`, the line naming the entry's kind. A failed `requires`
-      entry's site is where the check runs and the fault lies, R-240, R-319: the call for an input entry, the `return`
-      statement for an entry naming the return, the writing statement or the outermost bare block for a struct, distinct
-      struct or variable clause, the literal for a build, the conversion into a distinct type and the store for a `*mut`
-      store. `meta.Trap.site` holds that site, and R-242's stack still shows the `std` frames, each marked inlined where
-      it was. A trap inside the handler prints the report and exits with status 70, without running it again. A trap
-      never unwinds, through nya or C frames: a trap inside a C callback symbolizes the C frames in its stack and ends
-      the process, and the one place a sound trap does not end the process is a `testing.boundary` in a `test` or `fuzz`
-      build, R-334.
+      failed `assert` names its `assert` keyword and a walk's check its `for`; the call that left the argument out, for
+      a check of a parameter's default itself, R-063, a function that the default calls being a frame of its own. A
+      conversion `T.(x)` is the operator `T.(_)`, R-044, its site the `.` that opens its `.(`, so the two checks of
+      `u8.(Score.(raw))` stand apart; a `limit` trap's site is the operation that passed the bound, R-067: the recursive
+      call for `depth`, the call for `calls`, and the `while` or `loop` word for `iterations`, the line naming the
+      entry's kind. A failed `requires` entry's site is where the check runs and the fault lies, R-240, R-319: the call
+      for an input entry, the `return` statement for an entry naming the return, the writing statement or the outermost
+      bare block for a struct, distinct struct or variable clause, the literal for a build, the conversion into a
+      distinct type and the store for a `*mut` store. `meta.Trap.site` holds that site, and R-242's stack still shows
+      the `std` frames, each marked inlined where it was. A trap inside the handler prints the report and exits with
+      status 70, without running it again. A trap never unwinds, through nya or C frames: a trap inside a C callback
+      symbolizes the C frames in its stack and ends the process, and the one place a sound trap does not end the process
+      is a `testing.boundary` in a `test` or `fuzz` build, R-334.
 - [ ] **R-325** A program's illegal behaviour is this closed list, each with what detects it: an access through a
       pointer whose target's lifetime ended, or outside the provenance it was derived from, R-327, found by
       AddressSanitizer modes, R-188, and the interpreter's reference mode, R-335; a data race on a non-atomic location,

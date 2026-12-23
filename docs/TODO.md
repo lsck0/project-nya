@@ -188,6 +188,26 @@ nothing the grammar already colours.
 
 ## Next
 
+- A parameter's default, R-063, for the plan of the next run. The parser reads it and nothing after it does: `nya check`
+  answers P2 at a function's parameter with one, and P5 at a macro's. It is the first stop of 10 of the 309 files of
+  `std/`, counted on 2026-12-23 on the P5 branches, below. Its gate tests are
+  `r063_trailing_defaults_are_left_out_and_resolve_where_declared` and
+  `r063_caller_default_is_the_call_the_operator_or_the_wrap_site`, P2's. Missing, 1 to 4 being the core:
+  1. a default read with the signature, and the error for one that is not trailing, R-143, or that stands in a function
+     type or a forward declaration, R-256;
+  2. a call that leaves out trailing arguments, the error for such a call that fits two overloads, R-186, and for a call
+     of a function value that leaves one out, R-143;
+  3. a default checked once, in the scope that declares it, with the parameters before it in reach, and an edit of it
+     checking again the callers that leave it out and no others, R-016;
+  4. its lowering at each call, each argument run once and a trap of the default naming the call, R-121;
+  5. the same for generic functions, attached functions, an operator's parameters after its operands, a default after a
+     variadic parameter, R-209, and the calls of macros listed below;
+  6. `meta.caller()` as a whole default, its site for an operator, `|>`, an implicit conversion, `!` and a macro, and
+     the error for it anywhere else;
+  7. the error for a named argument, `greeting = "hi"`, with its help to take an options struct, R-117.
+
+  No gate test holds that an argument read by a default runs once and keeps its value when a later one writes, that a
+  mistake in a default is one error however many calls leave it out, nor where a trap in a default stands.
 - Alternatives with a membership test, R-084, R-240: `requires (T: Numeric or T == b8)`. The parser reads no `T: Shape`
   inside parentheses, and without them it takes `Numeric or T == b8` as the shape, where R-240 has an error. The case is
   `Render.induced` in `std/html.nl`, `requires T: Numeric or T == b8 or T == char`, which needs the parentheses too.

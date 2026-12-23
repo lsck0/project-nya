@@ -8557,6 +8557,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   `an_operand_means_what_it_means_written_by_hand` compares every kind of operand in every kind of use with the code
   written by hand. Rejected: an address computed once before the quote for every place (a field that the quote never
   reads would cost its address, and a local would need a slot).
+- 2026-12-23, what a parameter's default reads, decided by the agent under the principles of R-063, R-121, R-326 and
+  R-142. R-063 let a default read the parameters before it and said neither whether the argument runs again nor where a
+  mistake or a trap in a default is reported. The argument, or an earlier default taken in its place, runs once and the
+  default reads its value, so `spawn(next())` calls `next` once whatever the defaults read, and `fn(a: s32, b: s32, c:
+  s32 = a)` called with `(count, bump(&mut count))` gives `c` what `count` held before `bump`. A default in error is one
+  error at the declaration, since every call that leaves it out would repeat it. A trap of the default's own operations
+  names the call: the default is evaluated there, and the caller wrote no other operation, which R-121 now says beside
+  the designer's sites; a trap inside a function that the default calls keeps that function's own site. Rejected: a
+  hidden function for each default (a call for a constant, and a second place for `meta.caller()`), and the default's
+  own line as the trap's site (it is the same for every call).
 - 2026-12-23, printing's writer at P5, decided by the designer: `io.Writer`'s `write` and the `format` of the integers,
   `b8`, `char` and `String`, R-209, come with `f"..."` at P5 instead of P7, since `io.println` formats an `f"..."`
   straight into a writer and has no other way to print a hole. The streams, output that is never lost and the exits 74
