@@ -6368,9 +6368,9 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-23, four file kinds, decided by the designer: `.nl` for the nya language, `.ni` for nya interface, `.nc` for
   nya configuration and `.ns` for nya serialization. `.nc` is expressive and hot reloadable, with fields that refer to
   other fields, a small Lua without Lua, and may load slower; `.ns` is the fast format, nyangine's `.nya` under a new
-  name; and `std/serde` holds JSON beside both. R-177, R-238, R-306, R-007, R-402, R-018, R-408 to R-412, File kinds,
-  the porting table, P5, P8. Reverses R-177's `.nc` of literals alone, read in one pass with no schema, where `400 * 2`
-  was an error, and nyangine's `.nya` files all becoming `.nc`.
+  name; and `std` holds JSON beside both, in `std/serde`. R-177, R-238, R-306, R-007, R-402, R-018, R-408 to R-412, File
+  kinds, the porting table, P5, P8. Reverses R-177's `.nc` of literals alone, read in one pass with no schema, where
+  `400 * 2` was an error, and nyangine's `.nya` files all becoming `.nc`.
   - `.ns`, decided by the agent, under the principles of R-177, R-072, R-042 and R-331, after nyangine's `serde_nya` and
     `serde_nya_binary`. Kept from nyangine: a text and a binary form of one value, a version and a checksum in the text
     header, a leading `0x89`, refusal of unknown flags, trailing bytes and duplicate fields, counts checked before
@@ -6483,12 +6483,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   whose names or bits the library checks itself. Under R-130: `wire`, first written as `std/net/wire`, is `std/wire`,
   since it reaches no network, and a pure module that writes a document would otherwise need the network's grant. Under
   R-409's "Hostile input costs no more than its size": `ns_dump` stops past 256 bytes of text for each byte of the file
-  and 65,536 more, since a small file can name a long field once and hold very many values of it; `ns_parse` still reads
-  such a file as its type. Under R-177's one form for each value: `text.Fixed` is written as the `String` it holds, so a
-  field may change between the two, and a text too long for it is refused, since a cut one would be written back over
-  the whole. Rejected: an exemption for `std/wire` in R-130 (a list of exceptions to read before a grant can be
-  trusted), one form for messages and files (a schema per message costs more than most messages, and a file without one
-  cannot be read after its type changes), and a redacted plain form (a message is only ever read back).
+  and 65,536 more, since a small file can name a long field once and hold very many values of it, and past 16 places for
+  a line to break for each byte and 4,096 more, since one byte can lie in a hundred structs of one field each;
+  `ns_parse` still reads such a file as its type. Under R-177's one form for each value: `text.Fixed` is written as the
+  `String` it holds, so a field may change between the two, and a text too long for it is refused, since a cut one would
+  be written back over the whole. Under the same: a ring, a queue, a heap, a cache and a pool are no `Serializable`,
+  since a document would hold their slots and not their values. Rejected: an exemption for `std/wire` in R-130 (a list
+  of exceptions to read before a grant can be trusted), one form for messages and files (a schema per message costs more
+  than most messages, and a file without one cannot be read after its type changes), and a redacted plain form (a
+  message is only ever read back).
 - 2026-12-23, a `Keyed` in a document, decided by the agent under the principles of R-177 and R-408, found by the review
   of the engine's port: `std/keyed`'s table is written by the names of its keys, as a struct is, in all but the plain
   form, whose two ends run one build. By position, a value added to the enum in the middle would hand every later value

@@ -7134,78 +7134,81 @@ ns 1 2 096b6a9c12d76735
       `char`, `b8`, enum or type with `parse` and `format` being a compile error, and in `.ns` and `.nc` a list of
       pairs, `.{ ("rope", 3) }`; it is written sorted by the text its key has in that format, in the binary form in
       `.ns` text, and a set by its element's, byte by byte and tags not looked at, so two writes of one value are equal,
-      and is read in any order, a key or a set's element given twice being `syntax`. A `Keyed(K, V)`, `std/keyed`'s
-      table of one `V` for each value of the enum `K`, is written in every format but the plain form, R-431, as a struct
-      with a field for each value of `K`, named as the value is, `.{ strength = 0.0, armor = 4.0 }`, since by position
-      its values would go to other keys once the enum changes; R-408 says what a key left out reads as. A `?T` is its
-      bare value or `.none`, in JSON `null`, and `.some(x)`, in JSON `{"some": x}`, only where that very value, written
-      bare, would read as an absent one or as a `.some`, as the `.none` inside a `??T` or an enum's value named `none`;
-      a reader takes `.some(x)` everywhere. A JSON string holding half a surrogate pair is `syntax` at its escape; `.{
-      surrogates = .replace }`, `serde.JsonOptions`, reads it as U+FFFD, and nothing is replaced unasked.
-      `unknown_fields = .skip` there steps over a member the type has no field for, for a peer that may send more than
-      the program knows, and `pretty = true` writes one member or element per line. A type holding a raw writing
-      pointer, a function value or a handle is a compile error at the call naming the field, unless it attaches
-      `Serializable` itself, R-237, by naming the type it is written as: `written_as: fn() -> type`, `written: fn(value:
-      *Self) -> W` and `from_written: fn(written: W) -> ?Self`, `.none` being `value_refused`. An `@opaque` type but a
-      set of `flags`, R-204, is read and written only through these three or its own `parse` and `format`, and without
-      them it is a compile error, since a document would forge what its module alone makes, R-133. So is, unless it
-      attaches one of these itself, a struct with a `b1` field that also has a `requires` clause or a `@niche`, and any
-      union that has one, since nothing can ask the clause before the value stands: a program reads the type without it
-      and makes the other from that. A `@c_union` is one too, as it does not say which variant it holds. `serde.Raw` is
-      any one JSON value kept as its text, for what a program passes on without knowing its shape: JSON holds it as it
-      stands and `.ns` and `.nc` as a string, checked to be one value. Nesting past 128 levels, `serde.DEPTH_MAX`, is
-      `limit_exceeded` in every format, inside a `serde.Raw` and a value stepped over too. `serde.Error` is a union of
-      `missing_field`, `unknown_field`, `type_differs`, `unknown_name`, a name an `.nc` expression uses that nothing
-      declares, `syntax`, a name given twice among it, `value_refused`, a value outside its type's range, one a
-      predicate refuses or an expression that would trap, with the `meta.TrapKind`, `cycle`, `redacted`,
-      `version_differs`, `corrupt`, `limit_exceeded` and `out_of_memory`; each carries a `serde.Failure`: `source`, the
-      file's name, `offset`, `line` and `column`, the field's `name` and its `path` from the root, `inventory[1].count`,
-      and `expected` and `found` as text, so printing one reads `settings.nc:3:20: window.width: expected u16, found
-      70000`. The bytes carry no name, so `ns_parse` takes a trailing `source: String = "", options: serde.NsOptions =
-      .{}`, and `json_parse` and `nc_parse` one in their options, `serde.JsonOptions` and `serde.NcOptions(T)`. The
-      place is the name for an unknown, repeated or undefined one, the stated type for a `type_differs`, or the value
-      where none is stated, the operator or literal for a `value_refused`, the name that closes the circle for a
-      `cycle`, the `}` that closes its struct, or the end of the file where none does, for a `missing_field`, and the
-      first byte that cannot stand for a `syntax`; in a binary file, whose line and column are 0, it is the value's
-      first byte. `found` shows a value tagged `#secret`, R-208, one inside it and one holding it as `<redacted>`, and
-      an error inside a secret has the secret's own first byte, `name`, `path` and type, and beyond its variant of
-      `serde.Error` tells nothing of what is wrong in it. Writing a type that holds one, in JSON or either form of
-      `.ns`, is a compile error at the call unless it passes `.redact` for `secrets`, `serde.json_write(&mut out, value,
-      .{}, .redact)`, for what is shown, or `.write`, for what is read back: a save that silently lost a password would
-      be as bad as a leak, so neither is the default, and a type without a secret needs nothing. What prints, logs,
-      dumps or lists a value passes `.redact` itself. What sends one makes no such choice for its caller: `std/http`'s
-      responses and its `client.post` take the same `$secrets`, `.refused` by default, so a handler that returns a type
-      with a secret does not compile until it says which it means. A type holds a secret where one is reached through
-      its fields, elements, payloads, options, pointers, `distinct`s and what it is written as. A map whose key, or a
-      set whose element, is or holds a secret is one secret as a whole, since its order and its keys would tell of it,
-      and so is a value that holds one and is written as another type or through `format`, unless the type it is written
-      as is or holds one itself, which then decides and so has to tag every secret it carries. Of a secret's value
-      nothing shows, no name, key, count, variant or position inside it, though its declared type may. Redacted, it is
-      `serde.REDACTED`, the string `"<redacted>"` in JSON and the bare word `<redacted>` in `.ns` text, and reading the
-      string where a secret belongs, or the word anywhere but in a value stepped over, is `redacted`, an error that says
-      the file was written without its secrets; `.write` of a secret whose own JSON is that very string is
-      `value_refused`, so the two are never confused. Input never traps, whatever its bytes. A `!` on such a failure at
-      compile time is an error at that offset of the file whose embedded bytes were read, R-143, no `source` needed, and
-      since the compiler reads such a file only through `file.embed`, R-105, it has no reader of its own for one.
-      `serde.mend(T, bytes, memory, source, defaults: ?*T = .none)` reads JSON and `.ns` text past what is wrong, for a
-      file a person edits, where one bad line must not lose the others: it returns `Result(serde.Mended(T),
-      serde.Error)`, the value and its `faults`, a `Slice(*serde.Fault)`, each a `serde.Error` and the text of the value
-      used in its place, `<redacted>` for one that is or holds a secret, a part that does not read taking its default,
-      from `defaults` or its struct, and an element that does not read being left out; what has no default breaks what
-      it stands in, and a root that breaks, a newer version, the binary form and `redacted` stay errors, the last since
-      the next save would lose the secret for good. Past 1000 faults it is `limit_exceeded`, and the value used is cut
-      to 64 bytes, as `found` and each name in a path are in every `serde.Failure`, so a report stays bounded. Where a
-      document of a type that holds a secret is not well formed, nobody can tell where the secret ends, so its faults
-      show nothing of the document. No other reader repairs anything, and the one other lenient read is of names: with
-      `skipped`, a `?*mut list.DynamicArray(serde.Error)` in `serde.JsonOptions` and `serde.NsOptions`, a name its enum
-      or union no longer has is stepped over, the element of a list, a set or a map it stands in being left out and a
-      field taking the default it declares, and the error it would have been goes into the list, as does that of a field
-      `unknown_fields` steps over. Where neither an element nor a field that declares a default is around it, an option
-      that declares none being no such field, it stays an error, and so does each past the 1000th in the list, while a
-      field past it is stepped over without a word. A field of a `Keyed` that names no value of `K` is `unknown_field`,
-      and with `skipped` it is stepped over as such a field is, no `unknown_fields` needed, and goes into the list once
-      for each type and name, however many tables hold it. That it needs nothing more is the acceptance test of R-072,
-      R-170 and R-225.
+      and is read in any order, a key or a set's element given twice being `syntax`, for an element at its set, whose
+      path and first byte it has. A `Keyed(K, V)`, `std/keyed`'s table of one `V` for each value of the enum `K`, is
+      written in every format but the plain form, R-431, as a struct with a field for each value of `K`, named as the
+      value is, `.{ strength = 0.0, armor = 4.0 }`, since by position its values would go to other keys once the enum
+      changes; R-408 says what a key left out reads as. A `?T` is its bare value or `.none`, in JSON `null`, and
+      `.some(x)`, in JSON `{"some": x}`, only where that very value, written bare, would read as an absent one or as a
+      `.some`, as the `.none` inside a `??T` or an enum's value named `none`; a reader takes `.some(x)` everywhere. A
+      JSON string holding half a surrogate pair is `syntax` at its escape; `.{ surrogates = .replace }`,
+      `serde.JsonOptions`, reads it as U+FFFD, and nothing is replaced unasked. `unknown_fields = .skip` there steps
+      over a member the type has no field for, for a peer that may send more than the program knows, and `pretty = true`
+      writes one member or element per line. A type holding a raw writing pointer, a function value or a handle is a
+      compile error at the call naming the field, unless it attaches `Serializable` itself, R-237, by naming the type it
+      is written as: `written_as: fn() -> type`, `written: fn(value: *Self) -> W` and `from_written: fn(written: W) ->
+      ?Self`, `.none` being `value_refused`. An `@opaque` type but a set of `flags`, R-204, is read and written only
+      through these three or its own `parse` and `format`, and without them it is a compile error, since a document
+      would forge what its module alone makes, R-133. So is, unless it attaches one of these itself, a struct with a
+      `b1` field that also has a `requires` clause or a `@niche`, and any union that has one, since nothing can ask the
+      clause before the value stands: a program reads the type without it and makes the other from that. A `@c_union` is
+      one too, as it does not say which variant it holds, and so are `container.Ring`, `container.Queue`,
+      `container.Heap`, `container.Cache` and `handle.Pool`, whose fields say how they hold their values and not which:
+      a program writes the values as a list. `serde.Raw` is any one JSON value kept as its text, for what a program
+      passes on without knowing its shape: JSON holds it as it stands and `.ns` and `.nc` as a string, checked to be one
+      value. Nesting past 128 levels, `serde.DEPTH_MAX`, is `limit_exceeded` in every format, inside a `serde.Raw` and a
+      value stepped over too. `serde.Error` is a union of `missing_field`, `unknown_field`, `type_differs`,
+      `unknown_name`, a name an `.nc` expression uses that nothing declares, `syntax`, a name given twice among it,
+      `value_refused`, a value outside its type's range, one a predicate refuses or an expression that would trap, with
+      the `meta.TrapKind`, `cycle`, `redacted`, `version_differs`, `corrupt`, `limit_exceeded` and `out_of_memory`; each
+      carries a `serde.Failure`: `source`, the file's name, `offset`, `line` and `column`, the field's `name` and its
+      `path` from the root, `inventory[1].count`, and `expected` and `found` as text, so printing one reads
+      `settings.nc:3:20: window.width: expected u16, found 70000`. The bytes carry no name, so `ns_parse` takes a
+      trailing `source: String = "", options: serde.NsOptions = .{}`, and `json_parse` and `nc_parse` one in their
+      options, `serde.JsonOptions` and `serde.NcOptions(T)`. The place is the name for an unknown, repeated or undefined
+      one, the stated type for a `type_differs`, or the value where none is stated, the operator or literal for a
+      `value_refused`, the name that closes the circle for a `cycle`, the `}` that closes its struct, or the end of the
+      file where none does, for a `missing_field`, and the first byte that cannot stand for a `syntax`; in a binary
+      file, whose line and column are 0, it is the value's first byte. `found` shows a value tagged `#secret`, R-208,
+      one inside it and one holding it as `<redacted>`, and an error inside a secret has the secret's own first byte,
+      `name`, `path` and type, and beyond its variant of `serde.Error` tells nothing of what is wrong in it. Writing a
+      type that holds one, in JSON or either form of `.ns`, is a compile error at the call unless it passes `.redact`
+      for `secrets`, `serde.json_write(&mut out, value, .{}, .redact)`, for what is shown, or `.write`, for what is read
+      back: a save that silently lost a password would be as bad as a leak, so neither is the default, and a type
+      without a secret needs nothing. What prints, logs, dumps or lists a value passes `.redact` itself. What sends one
+      makes no such choice for its caller: `std/http`'s responses and its `client.post` take the same `$secrets`,
+      `.refused` by default, so a handler that returns a type with a secret does not compile until it says which it
+      means. A type holds a secret where one is reached through its fields, elements, payloads, options, pointers,
+      `distinct`s and what it is written as. A map whose key, or a set whose element, is or holds a secret is one secret
+      as a whole, since its order and its keys would tell of it, and so is a value that holds one and is written as
+      another type or through `format`, unless the type it is written as is or holds one itself, which then decides and
+      so has to tag every secret it carries. Of a secret's value nothing shows, no name, key, count, variant or position
+      inside it, though its declared type may. Redacted, it is `serde.REDACTED`, the string `"<redacted>"` in JSON and
+      the bare word `<redacted>` in `.ns` text, and reading the string where a secret belongs, or the word anywhere but
+      in a value stepped over, is `redacted`, an error that says the file was written without its secrets; `.write` of a
+      secret whose own JSON is that very string is `value_refused`, so the two are never confused. Input never traps,
+      whatever its bytes. A `!` on such a failure at compile time is an error at that offset of the file whose embedded
+      bytes were read, R-143, no `source` needed, and since the compiler reads such a file only through `file.embed`,
+      R-105, it has no reader of its own for one. `serde.mend(T, bytes, memory, source, defaults: ?*T = .none)` reads
+      JSON and `.ns` text past what is wrong, for a file a person edits, where one bad line must not lose the others: it
+      returns `Result(serde.Mended(T), serde.Error)`, the value and its `faults`, a `Slice(*serde.Fault)`, each a
+      `serde.Error` and the text of the value used in its place, `<redacted>` for one that is or holds a secret, a part
+      that does not read taking its default, from `defaults` or its struct, and an element that does not read being left
+      out; what has no default breaks what it stands in, and a root that breaks, a newer version, the binary form and
+      `redacted` stay errors, the last since the next save would lose the secret for good. Past 1000 faults it is
+      `limit_exceeded`, and the value used is cut to 64 bytes, as `found` and each name in a path are in every
+      `serde.Failure`, so a report stays bounded. Where a document of a type that holds a secret is not well formed,
+      nobody can tell where the secret ends, so its faults show nothing of the document. No other reader repairs
+      anything, and the one other lenient read is of names: with `skipped`, a `?*mut list.DynamicArray(serde.Error)` in
+      `serde.JsonOptions` and `serde.NsOptions`, a name its enum or union no longer has is stepped over, the element of
+      a list, a set or a map it stands in being left out and a field taking the default it declares, and the error it
+      would have been goes into the list, as does that of a field `unknown_fields` steps over. Where neither an element
+      nor a field that declares a default is around it, an option that declares none being no such field, it stays an
+      error, and so does each past the 1000th in the list, while a field past it is stepped over without a word. A field
+      of a `Keyed` that names no value of `K` is `unknown_field`, and with `skipped` it is stepped over as such a field
+      is, no `unknown_fields` needed, and goes into the list once for each type and name, however many tables hold it,
+      and from a binary file whose schema names it in a type the read does not step over, even where no table does. That
+      it needs nothing more is the acceptance test of R-072, R-170 and R-225.
 - [ ] **R-408** A library, `std/serde`, not the language: an `.ns` file is nya serialization, one value of one type,
       written by a program and read back fast: a save, a level an editor writes, a cache, a recording, the build's
       output. It is read in one pass with no evaluation: no name refers to another, `400 * 2` is a `syntax` error, and
@@ -7296,20 +7299,21 @@ ns 1 2 096b6a9c12d76735
       `Result(void, serde.Error)`, needs no type: it writes the file as the text form, with the form, the versions, the
       sizes, the count of values and the schema as `//` lines under the first, and reads back as the same value. A file
       has a field's name once and its dump has it for every value, so a dump is at most 256 bytes for each byte of the
-      file and 65,536 more, `limit_exceeded` past that. The sizes and the count leave the secret values out, since a
-      size can tell a password's length. `serde.ns_difference(T, bytes, out)` compares the file's schema with `T`'s and
-      returns `Result(u32, serde.Error)`, the number of differences, writing one line for each: the field's path, its
-      type in the file and in `T`, and what a read does, `armor: absent in the file, u32 in the type, since 3: takes its
-      default`, `mana: u32 in the file, removed: skipped`, `camera.zoom: f64 in the file, f32 in the type: refused`; of
-      a `Keyed`'s key that is new it says that it takes its default, or that it is refused where `V` has none, and of
-      one that is gone that it is refused without `skipped`. A `type_differs` from `ns_parse` names both types the same
-      way. A value the schema marks secret, whatever it holds, is dumped as `<redacted>`, so reading a dump that holds
-      one is `redacted`, R-177. `nya query data <file>`, R-340, prints the dump, and with `-type <symbol>` the
-      differences. `benches/serde` measures, over a save of mixed records and a mesh of one `Plain` slice, bytes per
-      second for reading and writing each form, with an equal and with a differing schema, `json_parse` and `json_write`
-      over the same values, a plain copy of the bytes, and `nc_parse` over a theme of 200 fields. Its gates are orders,
-      never figures nobody measured: binary reads faster than text and text faster than JSON; the absolute budgets are
-      the first measurement's, at P8.
+      file and 65,536 more, and has at most 16 places where a line may break, each part of a struct, a tuple, a list, an
+      array or a set of `flags` and its two brackets, for each byte and 4,096 more, `limit_exceeded` past either. The
+      sizes and the count leave the secret values out, since a size can tell a password's length.
+      `serde.ns_difference(T, bytes, out)` compares the file's schema with `T`'s and returns `Result(u32, serde.Error)`,
+      the number of differences, writing one line for each: the field's path, its type in the file and in `T`, and what
+      a read does, `armor: absent in the file, u32 in the type, since 3: takes its default`, `mana: u32 in the file,
+      removed: skipped`, `camera.zoom: f64 in the file, f32 in the type: refused`; of a `Keyed`'s key that is new it
+      says that it takes its default, or that it is refused where `V` has none, and of one that is gone that it is
+      refused without `skipped`. A `type_differs` from `ns_parse` names both types the same way. A value the schema
+      marks secret, whatever it holds, is dumped as `<redacted>`, so reading a dump that holds one is `redacted`, R-177.
+      `nya query data <file>`, R-340, prints the dump, and with `-type <symbol>` the differences. `benches/serde`
+      measures, over a save of mixed records and a mesh of one `Plain` slice, bytes per second for reading and writing
+      each form, with an equal and with a differing schema, `json_parse` and `json_write` over the same values, a plain
+      copy of the bytes, and `nc_parse` over a theme of 200 fields. Its gates are orders, never figures nobody measured:
+      binary reads faster than text and text faster than JSON; the absolute budgets are the first measurement's, at P8.
 - [ ] **R-410** A library, `std/serde`, not the language: an `.nc` file is nya configuration, written by a person and
       read by a program: settings, themes, balance tables, a project's description. It is written in nya's own
       expression syntax, never a second language, and holds only what configuration needs. A file holds `const`
