@@ -288,6 +288,12 @@ examples/hello/main.nl`, prints `hello, world`.
   `nya` under a dotted path, no new rule and no reserved name, but it reads as somebody's repository; (c) `scope
   "std/engine/window"`, which puts it back into `std`. Recommended: (a), `engine/oracle/` moving to `tests/oracle/`.
   Nothing needs it before P12.
+- 2026-12-23, the edit that splits an unspaced run, R-257. Its text makes the help machine-applicable for every run that
+  names no operator, `x=-1`; the fold gives a certain edit only where the split is what the writer most likely meant,
+  and a suggested one for `a&&b`, `a**b`, the statement `x<-1;` and an assignment where none may stand, `f(x=-1)`.
+  Options: (a) R-257 says so, its machine-applicable help being for a run whose split has one likely reading; (b) every
+  split that folds is certain, and `nya fix` writes `a & &b`. Recommended: (a), what the fold does until this is
+  answered, since a certain edit is applied unseen.
 - 2026-12-23, `nya format` of a file with syntax errors. COMPILER_SPEC, Failure modes 4, leaves the file unchanged and
   names it, exit 1; PROJECT_SPEC's P1a text and the formatter's Decisions entry of 2026-12-22 say `nya format` never
   refuses a file, a statement with an error kept as written and the rest formatted. Options: (a) the command leaves the

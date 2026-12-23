@@ -5946,23 +5946,26 @@ confirmed it. Requirement ids point to where the rule lives now.
   group holds across its fixities, `(+++ _)` in one and `(_ +++ _)` in another an error naming both, and a prefix or a
   postfix may join none, prefix `-`; one `std/core` leaves without a group keeps none in the whole program, so a later
   mark on it is `N0024` at the mark, since a library would otherwise regroup every file's `-a * b`. An operator bound to
-  a named function, `const (_ <+> _) := join;`, joins its mark's group as any other: R-192 makes the symbol a function's
-  name and R-269 puts the mark on its declaration, whatever its value, which typing judges. A chain gives one error at
-  most, at the first operator that shows it, and has no tree. The parentheses of a prefix or a postfix are a certain
-  edit where one operand alone can stand in them and the chain then folds, `a == (not b)`, and a suggested one
-  elsewhere, `a == not b and c`; those between unrelated groups are always suggested, since two readings parse. The fold
-  reports an infix run nothing declares as `N0015`, with the edit that spaces `x=-1` into `x = -1`, certain where the
-  chain then folds and nothing else is as likely meant. Narrower than R-257's text, a split whose prefix is `&` or `*`
-  is suggested, `a&&b` and `a**b` being other languages' operators, unless it follows an assignment, `x=&y`; and a split
-  into an assignment is suggested outside a statement of its own, where none may stand. What a failure hides gives no
-  second error, R-380: with a file or an import missing, a symbol nothing declares, in any fixity, and one whose
+  a named function, `const (_ <+> _) := join;`, joins its mark's group as any other: the fold reads the name and the
+  mark, and typing judges the value, which R-192 now says. A chain gives one error at most, at the first operator that
+  shows it, and has no tree. The parentheses of a prefix or a postfix are a certain edit where one operand alone can
+  stand in them and the chain then folds, `a == (not b)`, and a suggested one elsewhere, `a == not b and c`; those
+  between unrelated groups are always suggested, since two readings parse. The fold reports an infix run nothing
+  declares as `N0015`, with the edit that spaces `x=-1` into `x = -1`, certain where the chain then folds and nothing
+  else is as likely meant. So a split is suggested whose prefix is `&` or `*`, `a&&b` and `a**b` being other languages'
+  operators, but after an assignment, `x=&y`; one that makes a whole statement a comparison, `x<-1;`; and one into an
+  assignment where none stands, as in an argument or `if`'s condition, a statement, a literal's field and `with`'s
+  operand being where one does. That is narrower than R-257's text, a question in `TODO.md`. What a failure hides gives
+  no second error, R-380: with a file or an import missing, a symbol nothing declares, in any fixity, and one whose
   declarations here name no group have an unknown group; a literal's entry that does not read is one error and the
-  others are read, and a literal whose `meta` names no declaration or an import that failed hides its file's groups. Two
-  groups that a missing relation could have joined, above or below the group that lost it, are unknown beside each
-  other, two of `std/core`'s excepted, which no other file relates. A group that relates two imported ones is judged by
-  the file's own relations: where an import cycle lets an imported group place itself on the file's, that is its own
-  placement. A chain that compares an unknown group has no tree and no error. A second group of one symbol in another
-  file names that file and line in a note. `-compiler_dump fold` is one event per chain with its `name`, `span` and
-  `tree`, the chain written with every pair of parentheses, null for one that did not fold. The `fold` bench folds with
-  the table built, and `precedence_table` has a bench and a budget of its own. Rejected: folding on past an error with a
-  guessed order, which types a tree the source does not state, and one diagnostic per pair of a chain.
+  others are read, and a literal whose `meta` names no declaration or an import that failed hides its file's groups; a
+  name that only a pattern may bind ends the run at P6, which reads patterns, R-212. Two groups that a missing relation
+  could have joined, above or below the group that lost it, are unknown beside each other, but not two that its file
+  could only have bridged, so an error in one file hides none about others' groups, R-142. A group declared twice has no
+  known associativity. A group that relates two imported ones is judged by the file's own relations: where an import
+  cycle lets an imported group place itself on the file's, that is its own placement. A chain that compares an unknown
+  group has no tree and no error. A second group of one symbol in another file names that file and line in a note.
+  `-compiler_dump fold` is one event per chain with its `name`, `span` and `tree`, the chain written with every pair of
+  parentheses, null for one that did not fold. The `fold` bench folds with the table built, and `precedence_table` has a
+  bench and a budget of its own. Rejected: folding on past an error with a guessed order, which types a tree the source
+  does not state, and one diagnostic per pair of a chain.

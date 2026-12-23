@@ -600,6 +600,10 @@ struct FoldProgram {
     meta_missing: Option<usize>,
     /// `ops.nl` imports `main.nl` too.
     cycle: bool,
+    /// The group whose entry names one that no scope declares, and whether in `higher_than`.
+    misspelt: Option<(usize, bool)>,
+    /// A relation left out of the graph because a group would bridge two others with it.
+    refused: Option<[usize; 2]>,
     /// The file that gives the prelude's ungrouped prefix a group.
     ungrouped_marked: Option<usize>,
     /// `main.nl` declares the first group's infix once more, without a mark.
@@ -615,24 +619,16 @@ impl FoldProgram {
         if if either { from % 2 == 1 } else { first > second } { from } else { to }
     }
 
-    /// Whether a path leads from `from` down to `to` that nowhere enters and leaves one file's groups by relations of
-    /// that file, `entered` when it came to `from` by one.
-    fn joins(&self, graph: &GroupGraph, from: usize, to: usize, entered: bool) -> bool {
-        graph.tighter.iter().filter(|edge| edge[0] == from).any(|&edge| {
-            let next = edge[1];
-            let [file, file_next] = [from, next].map(|group| self.owners[group]);
-            let stated = self.owners[self.stater(edge)];
-            if file == file_next {
-                return next == to || self.joins(graph, next, to, entered);
-            }
-            !(entered && stated == file) && (next == to || self.joins(graph, next, to, stated == file_next))
-        })
+    fn relations(&self, graph: &GroupGraph) -> Vec<([usize; 2], usize)> {
+        graph.tighter.iter().map(|&edge| (edge, self.owners[self.stater(edge)])).collect()
     }
 
     /// Whether a file's groups relate two it imports that nothing else joins, which R-269 refuses.
     fn bridges(&self, graph: &GroupGraph) -> bool {
+        let relations = self.relations(graph);
         let count = self.owners.len();
-        (0..count).any(|from| (0..count).any(|to| graph.above(from, to) && !self.joins(graph, from, to, false)))
+        (0..count)
+            .any(|from| (0..count).any(|to| graph.above(from, to) && !fold_joined(&self.owners, &relations, from, to)))
     }
 
     fn incomplete(&self) -> bool {
@@ -653,21 +649,34 @@ impl FoldProgram {
         let hidden = |group: usize| self.declared(group) == OperatorGroup::Hidden;
         let mut visible = graph.clone();
         visible.tighter.retain(|&[from, to]| !hidden(from) && !hidden(to));
+        // The entries that lost a group they stand above, and one they stand below.
+        let mut lost: Vec<(usize, bool)> = self.misspelt.into_iter().filter(|&(group, _)| !hidden(group)).collect();
         for &[from, to] in graph.tighter.iter().filter(|&&edge| !hidden(self.stater(edge))) {
             if hidden(to) {
-                visible.lost_below.push(from);
+                lost.push((from, true));
             }
             if hidden(from) {
-                visible.lost_above.push(to);
+                lost.push((to, false));
             }
         }
-        if self.literal_bad.is_some() {
-            // A nameless entry and one that did not read may join any two.
-            visible.lost_below = (0..self.owners.len()).collect();
+        let mut owners = self.owners.clone();
+        if let Some(file) = self.literal_bad {
+            // The entry that did not read is a group after the graph's own.
+            owners.push(file);
+            // A nameless entry may be one that places each other group of its literal.
+            lost.extend(
+                (0..owners.len()).filter(|&group| owners[group] == file).flat_map(|own| [(own, true), (own, false)]),
+            );
         }
-        if self.literal_bad != Some(FOLD_CORE) {
-            visible.whole = (0..self.owners.len()).filter(|&group| self.owners[group] == FOLD_CORE).collect();
+        let count = owners.len();
+        let mut relations = self.relations(&visible);
+        for (own, below) in lost {
+            let file = owners[own];
+            let named = (0..count).filter(|&other| other != own && (file != FOLD_CORE || owners[other] == FOLD_CORE));
+            relations.extend(named.map(|other| (if below { [own, other] } else { [other, own] }, file)));
         }
+        let pairs = (0..count).flat_map(|from| (0..count).map(move |to| [from, to]));
+        visible.lost = pairs.filter(|&[from, to]| from != to && fold_joined(&owners, &relations, from, to)).collect();
         visible
     }
 
@@ -680,6 +689,40 @@ impl FoldProgram {
             _ => Some(format!(".g{group}")),
         }
     }
+}
+
+/// Whether `relations`, each with the file that states it, join `from` to `to` below it by a path no file bridges,
+/// `owners` the file of each group:
+/// the relations between two files are the steps, and one follows another unless the file between them states both.
+fn fold_joined(owners: &[usize], relations: &[([usize; 2], usize)], from: usize, to: usize) -> bool {
+    let owner = |group: usize| owners[group];
+    let (within, across): (Vec<_>, Vec<_>) = relations.iter().partition(|([from, to], _)| owner(*from) == owner(*to));
+    let mut closed = vec![vec![false; owners.len()]; owners.len()];
+    for (above, row) in closed.iter_mut().enumerate() {
+        let mut open = vec![above];
+        while let Some(group) = open.pop() {
+            if !std::mem::replace(&mut row[group], true) {
+                open.extend(within.iter().filter(|(edge, _)| edge[0] == group).map(|(edge, _)| edge[1]));
+            }
+        }
+    }
+    let mut taken = vec![false; across.len()];
+    let mut steps: Vec<usize> = (0..across.len()).filter(|&step| closed[from][across[step].0[0]]).collect();
+    while let Some(step) = steps.pop() {
+        if std::mem::replace(&mut taken[step], true) {
+            continue;
+        }
+        let ([_, entry], stated) = across[step];
+        if closed[entry][to] {
+            return true;
+        }
+        let follows = |&next: &usize| {
+            let ([exit, _], next_stated) = across[next];
+            closed[entry][exit] && !(stated == owner(entry) && next_stated == owner(entry))
+        };
+        steps.extend((0..across.len()).filter(follows));
+    }
+    closed[from][to]
 }
 
 /// A graph whose relations all lead from an earlier group to a later one, so none closes a cycle, over the files of
@@ -700,21 +743,17 @@ fn fold_graph(choices: &mut Choices<'_>) -> (GroupGraph, FoldProgram) {
         overload_unmarked: choices.below(2) == 1,
         meta_missing: (choices.below(8) == 1).then(|| choices.below(FOLD_FILES)),
         cycle: choices.below(2) == 1,
+        misspelt: (choices.below(8) == 1).then(|| (choices.below(count as u64), choices.below(2) == 1)),
+        refused: None,
         ungrouped_marked: (choices.below(8) == 1).then(|| FOLD_LIBRARY + choices.below(2)),
     };
     // A file whose literal is not read has no bad entry in it.
     program.literal_bad = program.literal_bad.filter(|&file| program.meta_missing != Some(file));
-    let mut graph = GroupGraph {
-        associativities,
-        tighter: Vec::new(),
-        lost_below: Vec::new(),
-        lost_above: Vec::new(),
-        whole: Vec::new(),
-    };
+    let mut graph = GroupGraph { associativities, tighter: Vec::new(), lost: Vec::new() };
     for relation in relations {
         graph.tighter.push(relation);
         if program.bridges(&graph) {
-            graph.tighter.pop();
+            program.refused = graph.tighter.pop();
         }
     }
     (graph, program)
@@ -833,8 +872,10 @@ fn fold_files(planted: &GroupGraph, program: &FoldProgram) -> [String; FOLD_FILE
         for group in (0..program.owners.len()).filter(|&group| program.owners[group] == file) {
             let named = |higher: bool| -> String {
                 let states = |&&edge: &&[usize; 2]| program.stater(edge) == group && (edge[0] == group) == higher;
+                let misspelt = if program.misspelt == Some((group, higher)) { ".nope, " } else { "" };
                 let others = planted.tighter.iter().filter(states).map(|&[from, to]| if higher { to } else { from });
-                others.filter_map(|other| program.name(other, file)).map(|name| format!("{name}, ")).collect()
+                others.filter_map(|other| program.name(other, file)).map(|name| format!("{name}, ")).collect::<String>()
+                    + misspelt
             };
             let associativity = match planted.associativities[group] {
                 Associates::Left => "left",
@@ -909,21 +950,22 @@ pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
         let chains: String = chains.map(|chain| chain + "\n").collect();
         SourceText::read(format!("{main}{chains}").into_bytes())
     };
-    let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
-    let mut database = Database::new(layout, 1);
-    let std_path = Path::new(CHECK_STD_PATH);
     let main_path = PathBuf::from(CHECK_PATH);
-    let paths = [std_path.join("core.nl"), std_path.join("meta.nl"), "/project/ops.nl".into(), main_path.clone()];
-    let [core, meta, library] =
-        [core, "scope meta;\n".to_owned(), library].map(|text| SourceText::read(text.into_bytes()));
     let source = main_text(&mut chains.iter().map(|(_, text)| format!("{FOLD_CHAIN_PREFIX}{text}; }};")));
-    database.apply_edit(&paths, vec![core, meta, library, source]);
+    let mut database = fold_database(&core, &library, source);
     for &file in database.files() {
         let diagnostics = database.file_diagnostics(file);
         assert!(diagnostics.is_empty(), "{} parses: {diagnostics:?}", database.path(file).display());
     }
     let problems = database.precedence_table().problems().to_vec();
-    let expected = 2 * usize::from(program.literal_bad.is_some()) + usize::from(program.ungrouped_marked.is_some());
+    // The name no scope declares is one the file's bad entry may have declared, or the prelude's hidden literal.
+    let misspelt = program.misspelt.is_some_and(|(group, _)| {
+        let hides = |file: usize| program.literal_bad == Some(file) || program.meta_missing == Some(file);
+        !hides(program.owners[group]) && !hides(FOLD_CORE)
+    });
+    let expected = usize::from(misspelt)
+        + 2 * usize::from(program.literal_bad.is_some())
+        + usize::from(program.ungrouped_marked.is_some());
     if problems.len() != expected {
         return Err(format!("the program's groups give {problems:?}, {expected} expected"));
     }
@@ -974,7 +1016,38 @@ pub fn fold_compare(bytes: &[u8], plant: Option<Plant>) -> Result<u64, String> {
             }
         }
     }
+    fold_bridge_refused(graph, &program)?;
     Ok(chains.len() as u64)
+}
+
+fn fold_database(core: &str, library: &str, main: SourceText) -> Database {
+    let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    let std_path = Path::new(CHECK_STD_PATH);
+    let paths = [std_path.join("core.nl"), std_path.join("meta.nl"), "/project/ops.nl".into(), CHECK_PATH.into()];
+    let [core, meta, library] = [core, "scope meta;\n", library].map(|text| SourceText::read(text.as_bytes().to_vec()));
+    database.apply_edit(&paths, vec![core, meta, library, main]);
+    database
+}
+
+/// Puts the relation back that was left out for the bridge it made: where nothing of the program is missing, the table
+/// must end the run at it, as `TODO.md`'s question on bridging groups leaves it.
+fn fold_bridge_refused(mut graph: GroupGraph, program: &FoldProgram) -> Result<(), String> {
+    graph.tighter.extend(program.refused);
+    let whole = !program.incomplete() && program.literal_bad.is_none() && program.misspelt.is_none();
+    if !whole || !program.bridges(&graph) {
+        return Ok(());
+    }
+    static QUIET: std::sync::Once = std::sync::Once::new();
+    QUIET.call_once(not_supported_unwinds);
+    let [core, library, main] = fold_files(&graph, program);
+    let database = fold_database(&core, &library, SourceText::read(main.into_bytes()));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| database.precedence_table()));
+    match ran.map_err(|payload| payload.downcast::<NotSupported>()) {
+        Err(Ok(_)) => Ok(()),
+        Err(Err(payload)) => std::panic::resume_unwind(payload),
+        Ok(_) => Err(format!("{graph:?} over the files {:?} bridges two imported groups unseen", program.owners)),
+    }
 }
 
 /// The hygiene target's comparison over the templates and callers `bytes` generates, with `plant` put into the

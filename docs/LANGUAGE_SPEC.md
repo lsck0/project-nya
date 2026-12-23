@@ -3178,22 +3178,23 @@ pub const (_ and _) := fn(left: b8, $right: meta.Code) -> meta.Code {
       only as `(_?)` and `(?_)`. The single characters `+ - * / % < > ! & ^ | ~`, and `..` and `..=`, which hold a `.`,
       are `std/core`'s symbols outside that rule; any scope may overload them, R-186, and none may declare another
       single-character symbol or another symbol holding a `.`. A symbol binds by the precedence group its declaration
-      joins, `@precedence(group)`, R-269, and R-257 decides fixity from spacing. The compound assignments are R-116's
-      fixed list, each calling its operator, `a += b` being `a = a + b`. A symbol is seen where its declaring scope is
-      imported, R-222. Never redefined: `and`, `or` and `not` over `b8`, of which `and` and `or` short-circuit, R-101,
-      `=`, `.`, prefix `&` and prefix `*`, `|>` and `is`. The use is a plain call: go to definition, the debugger and
-      `std/check` see the function. A `(_ == _)` a type attaches is the decision a struct's equality needs, R-110. An
-      operator use's candidates are the operators attached to its operands' types, every operand's and not only the
-      first's, seen as R-222 says, and the free operators visible where it stands, an operand of type `*T` or `*mut T`
-      bringing `T`'s attachments as a receiver does, R-185, R-283, and R-186 picks the one that fits. So `count + 1`
-      over a `u32` meets only `u32.(_ + _)`. Two operand types join, a shift's excepted, R-116, into the one operand
-      type the other widens to, R-031, `u8` to `u64` or `s16` to `s32`, an error where neither widens to the other, and
-      widening never chooses between overloads, R-282: so `small + wide` over a `u8` and a `u16` is `u16.(_ + _)`,
-      `total * 10 + digit` over a `u32` and a `u8` resolves, and `let t: u64 = a * b` over two `u32` multiplies as
-      `u32`, then widens; `u8 + s8` widens neither way and is an error, a converted operand picking. A call by name
-      stays exact, R-186. A distinct type inherits its base's attached operators, R-033, never a free one over the base.
-      A free operator over the same operand types as an attached one is legal; a use that sees both cannot choose and is
-      the error of R-186, naming both.
+      joins, `@precedence(group)`, R-269, and R-257 decides fixity from spacing. Any constant so named may carry the
+      mark, `@precedence(.add) const (_ <+> _) := join;` included, whether its value is a function being typing's to
+      judge. The compound assignments are R-116's fixed list, each calling its operator, `a += b` being `a = a + b`. A
+      symbol is seen where its declaring scope is imported, R-222. Never redefined: `and`, `or` and `not` over `b8`, of
+      which `and` and `or` short-circuit, R-101, `=`, `.`, prefix `&` and prefix `*`, `|>` and `is`. The use is a plain
+      call: go to definition, the debugger and `std/check` see the function. A `(_ == _)` a type attaches is the
+      decision a struct's equality needs, R-110. An operator use's candidates are the operators attached to its
+      operands' types, every operand's and not only the first's, seen as R-222 says, and the free operators visible
+      where it stands, an operand of type `*T` or `*mut T` bringing `T`'s attachments as a receiver does, R-185, R-283,
+      and R-186 picks the one that fits. So `count + 1` over a `u32` meets only `u32.(_ + _)`. Two operand types join, a
+      shift's excepted, R-116, into the one operand type the other widens to, R-031, `u8` to `u64` or `s16` to `s32`, an
+      error where neither widens to the other, and widening never chooses between overloads, R-282: so `small + wide`
+      over a `u8` and a `u16` is `u16.(_ + _)`, `total * 10 + digit` over a `u32` and a `u8` resolves, and `let t: u64 =
+      a * b` over two `u32` multiplies as `u32`, then widens; `u8 + s8` widens neither way and is an error, a converted
+      operand picking. A call by name stays exact, R-186. A distinct type inherits its base's attached operators, R-033,
+      never a free one over the base. A free operator over the same operand types as an attached one is legal; a use
+      that sees both cannot choose and is the error of R-186, naming both.
 - [ ] **R-193** `container[key]` returns what the `(_[_])` operator returns, `?V` for a map. `container[key] = value`
       calls the `(_[_] = _)` operator where the container's family declares it, and otherwise writes through the
       writing `(_[_])`, R-278; the assignment shape takes only the rightmost index, so its left side resolves on its own

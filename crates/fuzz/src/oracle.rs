@@ -364,11 +364,8 @@ pub enum Associates {
 pub struct GroupGraph {
     pub associativities: Vec<Associates>,
     pub tighter: Vec<[usize; 2]>,
-    /// The groups whose entry lost, after an error of its own, a group it stands above, and one it stands below.
-    pub lost_below: Vec<usize>,
-    pub lost_above: Vec<usize>,
-    /// The groups between any two of which nothing is lost.
-    pub whole: Vec<usize>,
+    /// The pairs of groups, the tighter first, that a relation lost with an error of its own may have joined.
+    pub lost: Vec<[usize; 2]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -385,7 +382,8 @@ pub enum OperatorGroup {
     /// It joined none, or nothing declares it: tighter than every group.
     Ungrouped,
     Declared(usize),
-    /// A group whose entry did not read: tighter and looser than nothing known, itself included.
+    /// The group whose entry did not read, in `GroupGraph::lost` the one after the graph's own: its associativity is
+    /// not known either.
     Unread,
     /// A failed import or literal may declare it, so nothing about it is known.
     Hidden,
@@ -433,28 +431,6 @@ impl GroupGraph {
         self.tighter.iter().any(|&[tighter, looser]| tighter == from && (looser == to || self.above(looser, to)))
     }
 
-    /// Whether a path would lead from `from` down to `to` were each lost group the right one.
-    fn may_be_above(&self, from: usize, to: usize) -> bool {
-        let mut seen = vec![from];
-        let mut position = 0;
-        while let Some(&group) = seen.get(position) {
-            if self.lost_below.contains(&group) {
-                return true;
-            }
-            let below = self.tighter.iter().filter(|edge| edge[0] == group).map(|edge| edge[1]);
-            for next in below.chain(self.lost_above.iter().copied()) {
-                if next == to {
-                    return true;
-                }
-                if !seen.contains(&next) {
-                    seen.push(next);
-                }
-            }
-            position += 1;
-        }
-        false
-    }
-
     fn takes(&self, left: OperatorGroup, right: OperatorGroup) -> Takes {
         use OperatorGroup::{Declared, Hidden, Undeclared, Ungrouped, Unread};
         match (left, right) {
@@ -463,7 +439,9 @@ impl GroupGraph {
             (Ungrouped, Ungrouped) => Takes::Right,
             (Ungrouped, _) => Takes::Left,
             (_, Ungrouped) => Takes::Right,
-            (Unread, _) | (_, Unread) => Takes::Hidden,
+            (Unread, Unread) => Takes::Hidden,
+            (Unread, _) => self.takes(Declared(self.associativities.len()), right),
+            (_, Unread) => self.takes(left, Declared(self.associativities.len())),
             (Declared(left), Declared(right)) if left == right => match self.associativities[left] {
                 Associates::Left => Takes::Left,
                 Associates::Right => Takes::Right,
@@ -472,8 +450,7 @@ impl GroupGraph {
             (Declared(left), Declared(right)) if self.above(left, right) => Takes::Left,
             (Declared(left), Declared(right)) if self.above(right, left) => Takes::Right,
             (Declared(left), Declared(right))
-                if !(self.whole.contains(&left) && self.whole.contains(&right))
-                    && (self.may_be_above(left, right) || self.may_be_above(right, left)) =>
+                if self.lost.contains(&[left, right]) || self.lost.contains(&[right, left]) =>
             {
                 Takes::Hidden
             }
