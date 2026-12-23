@@ -1,15 +1,15 @@
-//! The change the gate judges, PROJECT_SPEC, Development: the commit it is measured against, the files there, and the
-//! dated Decisions entries it adds. `cargo xtask ci` resolves that commit once, before a step can write to a
+//! The change the gate judges, PROJECT_SPEC, Development: the commit it is measured against, and each of its steps, a
+//! commit or the working tree's edits, with the dated Decisions entries it adds. `cargo xtask ci` resolves that commit once, before a step can write to a
 //! tracked file, and hands it to every check as `--parent <sha>`; a check run by hand resolves it itself.
-//! `cargo xtask budgets` compares `benches/budgets.toml` with the parent's: a budget loosened, reset or dropped fails
-//! unless a dated decision of the change names its row.
+//! `cargo xtask budgets` compares `benches/budgets.toml` across each step: a budget loosened, reset or dropped fails
+//! unless a dated decision of the step or an earlier one of the change names its row.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
 use crate::trace::line_print;
-use crate::{BUDGETS_PATH, Failures, PROJECT_SPEC_PATH, file_read, toml_parse};
+use crate::{BUDGETS_PATH, Failures, PROJECT_SPEC_PATH, toml_parse};
 
 /// What `--parent` says for a change whose commit has no parent.
 pub const PARENT_NONE: &str = "none";
@@ -114,8 +114,42 @@ pub fn file_at(root: &Path, commit: &str, path: &str) -> Result<Option<String>, 
 pub struct Change {
     /// The parent's full id, `None` when the change's commit has none.
     pub parent: Option<String>,
-    /// The dated Decisions entries the change adds, one line each.
-    decisions: Vec<String>,
+    steps: Vec<Step>,
+}
+
+/// A commit of the change against its first parent, or the working tree, `after` `None`, against `HEAD`.
+struct Step {
+    before: String,
+    after: Option<String>,
+}
+
+/// The tree without a file, which the first commit is measured against.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// The steps from the parent to the working tree, oldest first. A clean tree at the trunk's remote does not say which
+/// commits were pushed together, and its last commit's entry may stand in the one before, so there every commit of the
+/// history is a step.
+fn steps_list(root: &Path, parent: &str) -> Result<Vec<Step>, Failures> {
+    let Some(head) = commit_resolve(root, "HEAD")? else { return Ok(Vec::new()) };
+    let mut steps = Vec::new();
+    if head != parent {
+        let landed = match commit_resolve(root, LANDED_REF)? {
+            Some(landed) => merge_base(root, &landed, &head)? == head,
+            None => false,
+        };
+        let before_change = format!("^{parent}");
+        let mut arguments = vec!["rev-list", "--reverse", "--topo-order", "--parents", &head];
+        if !landed {
+            arguments.push(&before_change);
+        }
+        for line in git(&arguments, root)?.lines() {
+            let mut ids = line.split(' ').map(str::to_owned);
+            let after = ids.next();
+            steps.push(Step { before: ids.next().unwrap_or_else(|| EMPTY_TREE.to_owned()), after });
+        }
+    }
+    steps.push(Step { before: head, after: None });
+    Ok(steps)
 }
 
 impl Change {
@@ -143,23 +177,53 @@ impl Change {
     }
 
     fn against(parent: Option<String>, root: &Path) -> Result<Self, Failures> {
-        let decisions = match &parent {
-            None => Vec::new(),
-            Some(parent) => {
-                decisions_added(&git(&["diff", "--no-color", "--no-ext-diff", parent, "--", PROJECT_SPEC_PATH], root)?)
+        let steps = parent.as_deref().map_or(Ok(Vec::new()), |parent| steps_list(root, parent))?;
+        Ok(Self { parent, steps })
+    }
+
+    /// Runs `check` over the texts of `paths` before and after each step that touches one, a missing file an empty text,
+    /// and whether a dated Decisions entry that the step or an earlier one adds names a word. An entry added later
+    /// excuses nothing: a commit that has not landed can still take it in.
+    pub fn steps_check(
+        &self,
+        root: &Path,
+        paths: &[&str],
+        check: impl Fn(&[String], &[String], &dyn Fn(&str) -> bool) -> Result<(), Failures>,
+    ) -> Result<(), Failures> {
+        let mut failures = Failures::default();
+        let mut decisions = Vec::new();
+        for step in &self.steps {
+            let revisions: Vec<&str> = [step.before.as_str()].into_iter().chain(step.after.as_deref()).collect();
+            let diff = |options: &[&str], paths: &[&str]| {
+                let fixed = ["diff", "--no-color", "--no-ext-diff"];
+                git(&[fixed.as_slice(), options, &revisions, &["--"], paths].concat(), root)
+            };
+            decisions.extend(decisions_added(&diff(&[], &[PROJECT_SPEC_PATH])?));
+            if diff(&["--name-only"], paths)?.is_empty() {
+                continue;
             }
-        };
-        Ok(Self { parent, decisions })
+            let texts = |revision: Option<&str>| -> Result<Vec<String>, Failures> {
+                paths.iter().map(|path| Ok(text_at(root, revision, path)?.unwrap_or_default())).collect()
+            };
+            let (before, after) = (texts(Some(&step.before))?, texts(step.after.as_deref())?);
+            let decides = |name: &str| decisions.iter().any(|entry| names(entry, name));
+            let Err(step_failures) = check(&before, &after, &decides) else { continue };
+            let place = step.after.as_ref().map(|commit| format!(", in {}", &commit[..12])).unwrap_or_default();
+            failures.lines.extend(step_failures.lines.into_iter().map(|line| line + &place));
+        }
+        failures.into_result()
     }
+}
 
-    /// The parent's text of `path`, `None` when it has none.
-    pub fn parent_file(&self, root: &Path, path: &str) -> Result<Option<String>, Failures> {
-        self.parent.as_ref().map_or(Ok(None), |parent| file_at(root, parent, path))
+/// The text of `path` at the revision, or in the working tree without one.
+fn text_at(root: &Path, revision: Option<&str>, path: &str) -> Result<Option<String>, Failures> {
+    if let Some(revision) = revision {
+        return file_at(root, revision, path);
     }
-
-    /// Whether a dated Decisions entry the change adds names `name`, as a whole word.
-    pub fn decides(&self, name: &str) -> bool {
-        self.decisions.iter().any(|entry| names(entry, name))
+    match std::fs::read_to_string(root.join(path)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(Failures::one("read", path, error)),
     }
 }
 
@@ -230,7 +294,7 @@ fn budget_loosened(key: &str, before: f64, now: Option<f64>) -> Option<String> {
     }
 }
 
-/// Fails every budget of the parent's `benches/budgets.toml` the change loosens and no decision of it names.
+/// Fails every budget `parent` holds that `now` loosens and `decides` does not name.
 fn budgets_check(parent: &toml::Table, now: &toml::Table, decides: impl Fn(&str) -> bool) -> Failures {
     let collect = |table| {
         let mut budgets = BTreeMap::new();
@@ -259,9 +323,14 @@ pub fn budgets_run(arguments: &[String]) -> Result<(), Failures> {
     if let Some(argument) = rest.first() {
         return Err(Failures::one("xtask", "budgets", format!("unknown argument {argument}")));
     }
-    let Some(parent) = change.parent_file(root, BUDGETS_PATH)? else { return Ok(()) };
-    let now = toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)?;
-    budgets_check(&toml_parse(BUDGETS_PATH, &parent)?, &now, |row| change.decides(row)).into_result()
+    budgets_steps_check(&change, root)
+}
+
+fn budgets_steps_check(change: &Change, root: &Path) -> Result<(), Failures> {
+    change.steps_check(root, &[BUDGETS_PATH], |before, after, decides| {
+        let [before, after] = [before, after].map(|texts| toml_parse(BUDGETS_PATH, &texts[0]));
+        budgets_check(&before?, &after?, decides).into_result()
+    })
 }
 
 /// A scratch repository under the workspace's `target/`, removed when dropped.
@@ -360,23 +429,18 @@ mod tests {
     fn change_keeps_the_parent_it_was_given_once_the_tree_is_dirty() {
         let scratch = Scratch::new("change");
         let root = &scratch.0;
-        write(root, PROJECT_SPEC_PATH, "## Decisions\n");
         write(root, BUDGETS_PATH, "");
         let first = scratch.commit("first");
-        write(root, PROJECT_SPEC_PATH, "## Decisions\n- 2026-12-23, `r001_a` is rewritten.\n");
-        scratch.commit("second");
-        let Ok((clean, _)) = Change::take("hash", &[], root) else { panic!("the parent resolves") };
-        assert_eq!(clean.parent.as_deref(), Some(first.as_str()));
-        assert!(clean.decides("r001_a"), "a committed change's decision counts");
-
-        // A step of the gate writes to a tracked file: the parent resolved before it still judges the commit.
         write(root, BUDGETS_PATH, "\n");
+        let second = scratch.commit("second");
+        // A step of the gate writes to a tracked file: the parent resolved before it still judges the commit.
+        write(root, BUDGETS_PATH, "\n\n");
         let arguments = ["--check", "--parent", &first].map(str::to_owned);
         let Ok((given, rest)) = Change::take("hash", &arguments, root) else { panic!("the parent is given") };
         assert_eq!((given.parent.as_deref(), rest), (Some(first.as_str()), vec!["--check".to_owned()]));
-        assert!(given.decides("r001_a"));
+        assert_eq!(given.steps.len(), 2, "the commit and the edit");
         let Ok((resolved, _)) = Change::take("hash", &[], root) else { panic!("the parent resolves") };
-        assert!(!resolved.decides("r001_a"), "a dirty tree is measured against HEAD, which holds the entry");
+        assert_eq!((resolved.parent.as_deref(), resolved.steps.len()), (Some(second.as_str()), 1));
 
         for (arguments, message) in [
             (vec!["--parent"], "ci: FAIL xtask hash --parent needs a commit or none"),
@@ -389,7 +453,7 @@ mod tests {
         let Ok((none, _)) = Change::take("hash", &["--parent".to_owned(), "none".to_owned()], root) else {
             panic!("none is a parent")
         };
-        assert!(none.parent.is_none() && matches!(none.parent_file(root, BUDGETS_PATH), Ok(None)));
+        assert!(none.parent.is_none() && none.steps.is_empty());
     }
 
     /// The parent, a failure its message.
@@ -471,6 +535,84 @@ mod tests {
         scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
         scratch.git(&["checkout", "--quiet", "master"]);
         assert_eq!(parent(), Some(landed), "the remote's later commits are not the change");
+    }
+
+    /// What `cargo xtask budgets` says of the tree, each line without what all share.
+    fn loosened(root: &Path) -> Vec<String> {
+        let (change, _) = Change::take("budgets", &[], root).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let failures = budgets_steps_check(&change, root).err().unwrap_or_default();
+        let shared = " without a dated Decisions entry naming stage.parse";
+        failures
+            .lines
+            .iter()
+            .map(|line| line.replace("ci: FAIL budgets stage.parse instructions ", "").replace(shared, ""))
+            .collect()
+    }
+
+    fn parse_budget(root: &Path, instructions: u32) {
+        write(root, BUDGETS_PATH, &format!("[stage.parse]\ninstructions = {instructions}\n"));
+    }
+
+    fn entry_add(root: &Path) {
+        write(root, PROJECT_SPEC_PATH, "## Decisions\n- 2026-12-23, `stage.parse` rises.\n");
+    }
+
+    #[test]
+    fn steps_check_judges_each_unlanded_commit_and_the_edits_beyond() {
+        let scratch = Scratch::new("steps");
+        let root = &scratch.0;
+        write(root, PROJECT_SPEC_PATH, "## Decisions\n");
+        scratch.commit("base");
+        scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
+        parse_budget(root, 50);
+        scratch.commit("frozen in the change itself");
+        parse_budget(root, 60);
+        assert_eq!(loosened(root), ["raised from 50 to 60"], "an edit");
+        parse_budget(root, 500);
+        let raise = scratch.commit("raised");
+        let raised = [format!("raised from 50 to 500, in {}", &raise[..12])];
+        assert_eq!(loosened(root), raised, "a commit");
+        entry_add(root);
+        assert_eq!(loosened(root), raised, "a later entry excuses nothing");
+        scratch.git(&["add", "--all"]);
+        scratch.git(&["commit", "--quiet", "--amend", "--message", "raised"]);
+        assert!(loosened(root).is_empty(), "the entry of the commit itself");
+        parse_budget(root, 600);
+        assert!(loosened(root).is_empty(), "the entry of an earlier unlanded commit");
+        scratch.commit("raised again");
+        std::fs::remove_file(root.join(BUDGETS_PATH)).expect("the budgets are there");
+        assert!(loosened(root).is_empty(), "the entry names the row a missing file drops");
+        scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
+        assert_eq!(loosened(root), ["dropped, 600 on the parent"], "a landed entry excuses no later change");
+    }
+
+    /// A clean tree at the remote says of every commit what the change said of it before its push.
+    #[test]
+    fn steps_check_says_the_same_before_and_after_the_push() {
+        for entry_first in [true, false] {
+            let scratch = Scratch::new(&format!("steps-push-{entry_first}"));
+            let root = &scratch.0;
+            write(root, PROJECT_SPEC_PATH, "## Decisions\n");
+            parse_budget(root, 50);
+            scratch.commit("base");
+            scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
+            if entry_first {
+                entry_add(root)
+            } else {
+                parse_budget(root, 500)
+            }
+            scratch.commit("first of the push");
+            if entry_first {
+                parse_budget(root, 500)
+            } else {
+                write(root, "file", "")
+            }
+            scratch.commit("last of the push");
+            let before = loosened(root);
+            assert_eq!(before.is_empty(), entry_first, "{before:?}");
+            scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
+            assert_eq!(loosened(root), before);
+        }
     }
 
     #[test]

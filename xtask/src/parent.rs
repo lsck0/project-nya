@@ -1,13 +1,16 @@
-//! `cargo xtask parent`: red on the parent, PROJECT_SPEC, Development. The parent is the change's, the last commit
-//! of `origin/master` before it, as `cargo xtask ci` resolved it at its start; it is checked out in a
-//! worktree under `target/` and built with the trunk's `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed
-//! test of the current phase that fails on the change and passes on the parent is a regression. A test the change adds
-//! under `tests/` runs against the parent's code, the change's `tests/` and test targets laid over the parent's tree,
-//! and one that passes there is vacuous: it fails the run when the change also touches a source outside `tests/`, a fix
-//! or feature whose test never failed, and is reported, `ci: vacuous <test>`, when the change touches only tests; a
-//! unit test inside a source file changes with its code, so it has no parent to run against. `cargo xtask ci fast`
-//! checks the tests outside the full tier on the development build, `cargo xtask ci full` every test, the full tier's
-//! in release against the parent's own release `nya`.
+//! `cargo xtask parent`: red on the parent, PROJECT_SPEC, Development. The parent is the change's, the last commit of
+//! `origin/master` before it, or, with nothing unlanded, `HEAD` under an edit and else `HEAD^`, as `cargo xtask ci`
+//! resolved it at its start; it is checked out in a worktree under `target/` and built with the trunk's
+//! `CARGO_TARGET_DIR`, so dependencies are not rebuilt. A listed test of the current phase that fails on the change and
+//! passes on the parent is a regression. A test the change adds under `tests/` runs against the parent's code, the
+//! change's `tests/` and test targets laid over the parent's tree, and one that passes there is vacuous: it fails the
+//! run when the change also touches a source outside `tests/`, a fix or feature whose test never failed, and is
+//! reported, `ci: vacuous <test>`, when the change touches only tests; a unit test inside a source file changes with
+//! its code, so it has no parent to run against. `cargo xtask ci fast` checks the tests outside the full tier on the
+//! development build, `cargo xtask ci full` every test, the full tier's in release against the parent's own release
+//! `nya`. It judges one tree against one commit: a test that an unlanded commit turned green and a later one broke is
+//! red on the parent and stays open, and at `origin/master` itself only the last commit's tests are judged, not those
+//! of a commit pushed with it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

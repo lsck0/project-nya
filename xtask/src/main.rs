@@ -190,15 +190,19 @@ struct FrozenGate {
     budgets: toml::Table,
 }
 
-/// The frozen gate tests of the working tree against their sources and against the change's parent: each listed test
-/// has its current hash under its phase, no hash stands for a test its phase does not list, and a test of the parent
-/// that the change drops, retags or rehashes carries a dated decision naming it.
-fn frozen_check(
-    now: &FrozenGate,
-    parent: Option<&FrozenGate>,
-    mut hash_of: impl FnMut(&ListedTest) -> Result<String, Failures>,
-    decides: impl Fn(&str) -> bool,
-) -> Failures {
+impl FrozenGate {
+    /// The gate two files' texts hold, `FROZEN_PATHS`' order.
+    fn parse(texts: &[String]) -> Result<Self, Failures> {
+        Ok(Self { tests: listed_tests_parse(&texts[0])?, budgets: toml_parse(BUDGETS_PATH, &texts[1])? })
+    }
+}
+
+/// The files that freeze a gate test.
+const FROZEN_PATHS: &[&str] = &[REQUIREMENTS_PATH, BUDGETS_PATH];
+
+/// The frozen gate tests of the working tree against their sources: each listed test has its current hash under its
+/// phase, and no hash stands for a test its phase does not list.
+fn frozen_check(now: &FrozenGate, mut hash_of: impl FnMut(&ListedTest) -> Result<String, Failures>) -> Failures {
     let mut failures = Failures::default();
     for test in &now.tests {
         let current = match hash_of(test) {
@@ -231,7 +235,13 @@ fn frozen_check(
             }
         }
     }
-    let Some(parent) = parent else { return failures };
+    failures
+}
+
+/// A test of `parent` that `now` drops, retags or rehashes carries a dated decision naming it.
+fn frozen_step_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&str) -> bool) -> Failures {
+    let mut failures = Failures::default();
+    let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
     for before in &parent.tests {
         let change = match listed.get(before.id.as_str()) {
             None => "dropped".to_owned(),
@@ -253,18 +263,14 @@ fn frozen_check(
 }
 
 fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
-    let root = Path::new(".");
     let now = FrozenGate { tests, budgets: toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)? };
-    let requirements = change.parent_file(root, REQUIREMENTS_PATH)?;
-    let budgets = change.parent_file(root, BUDGETS_PATH)?;
-    let parent = match requirements.zip(budgets) {
-        Some((requirements, budgets)) => {
-            Some(FrozenGate { tests: listed_tests_parse(&requirements)?, budgets: toml_parse(BUDGETS_PATH, &budgets)? })
-        }
-        None => None,
-    };
     let mut sources = TestSources::default();
-    frozen_check(&now, parent.as_ref(), |test| sources.hash(test), |function| change.decides(function)).into_result()
+    let mut failures = frozen_check(&now, |test| sources.hash(test));
+    let steps = change.steps_check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
+        frozen_step_check(&FrozenGate::parse(before)?, &FrozenGate::parse(after)?, decides).into_result()
+    });
+    failures.lines.extend(steps.err().unwrap_or_default().lines);
+    failures.into_result()
 }
 
 /// A `[table]` or `[[array]]` header line of bare dotted keys, so no line of a multi-line array is one.
@@ -321,7 +327,7 @@ fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
 }
 
 /// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
-/// `benches/budgets.toml` and those with the parent's, `hash --write` stores them there.
+/// `benches/budgets.toml` and those across each step of the change, `hash --write` stores them there.
 fn hash_run(arguments: &[String]) -> Result<(), Failures> {
     let tests = requirements_listed_tests()?;
     match arguments.first().map(String::as_str) {
@@ -890,7 +896,8 @@ mod tests {
             budgets_gate_hash(&now.budgets, &test.phase, &test.id)
                 .ok_or_else(|| Failures::one("frozen", &test.id, "is not hashed"))
         };
-        let failures = frozen_check(now, Some(parent), hash_of, |function| function == decided);
+        let mut failures = frozen_check(now, hash_of);
+        failures.lines.extend(frozen_step_check(parent, now, |function| function == decided).lines);
         failures.lines.iter().map(|line| line.trim_start_matches("ci: FAIL frozen ").to_owned()).collect()
     }
 

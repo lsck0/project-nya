@@ -1296,34 +1296,35 @@ target with the fixed seed budget, the unlisted tests of every file among them, 
 every test `tests/requirements.toml` lists; then the listed tests of each fast target together, `cargo test --test
 <file> -- --exact <name>...`, each result line classed by the first honesty rule, a listed test without one, each of a
 target that `[package.metadata.ci] alone` names, and every one where the wall-time clauses run or at a gate, run alone
-and classed by its exit status; the line budgets through `cargo xtask lines`; the budgets against the parent's, `cargo
-xtask budgets`: an `instructions`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or `survivors` of `benches/budgets.toml`
-raised or dropped, a measured `instructions` reset to 0 or a `one_mutation_pass_rate` lowered fails unless a dated
-Decisions entry the change adds names its row, `stage.lex`; the honesty checks below, frozen gate hashes and the
-`harness::not_supported` calls a search finds under `crates/` and in the files of the listed gate tests, where a stub
-stands, a test of the mechanism itself living in neither; the temporary markers below; the tool versions of `[tools]` on
-`PATH`; the structure checks of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's
-macros only in `crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the `nya`
-binary under its size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over
-`editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics
-the plugin receives with `nya check -format json`'s for each file, R-402; traceability and the tier check through `cargo
-xtask trace`; red on the parent through `cargo xtask parent`; and the days left. `cargo xtask ci full` runs the same
-steps and, before traceability, `cargo build --release --package cli --bin nya`, `NYA_BIN` then the release executable
-cargo names; the reference machine, the host's CPU compared with `[reference_machine]` and no other session's `fence`
-job running, exporting `NYA_REFERENCE=1` when both hold and printing `ci: skip reference` otherwise, since the wall-time
-clauses hold only on the idle reference machine; `cargo test --release` over the full tier's targets, then their listed
-tests the same way in release; `nya-sim` built in release with the `simulation` feature, which runs through the
-simulation tier's tests that spawn it, each a replayable seed, with no flag of its own; `cargo xtask fuzz-smoke`, every
-wrapper at once, one core each, 30 s of wall in all, an hour at a gate, once `fuzz/` exists; `cargo xtask bench --check`
-against `benches/budgets.toml`; `cargo xtask archives --check` from P8, the shipped C archives built twice and compared
-with `vendor/archives.toml`, R-404; and `cargo-mutants` from P2, so traceability and red on the parent see every tier's
-results. Off the reference machine the same steps run and the wall-time clauses skip, so `cargo xtask ci full` passes on
-any host. A step the Plan brings later prints `ci: skip <step>`; one that cannot run, its tool failing to build or its
-files gone, fails, a search that errors and a `[tools]` row that is missing among them, and a budget the bench step
-writes is a line, `ci: bench <row> budget <n> set to <m>`, since it is to be committed. Every failure is one line, `ci:
-FAIL <step> <path or test> <message>`, but that of building xtask itself, which is cargo's own error, and the last lines
-print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
-`PASS`. A hosted runner may later run the same command; it adds no step of its own.
+and classed by its exit status; the line budgets through `cargo xtask lines`; the budgets across each step of the
+change, a commit or the working tree's edits, `cargo xtask budgets`: an `instructions`, `lines`, `gate_ms`, `budget_ms`,
+`target_ms` or `survivors` of `benches/budgets.toml` raised or dropped, a measured `instructions` reset to 0 or a
+`one_mutation_pass_rate` lowered fails unless a dated Decisions entry that step or an earlier one adds names its row,
+`stage.lex`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds under
+`crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
+neither; the temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks of `cargo xtask
+structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros only in `crates/frontend/src/database.rs`
+from P2, every version in `Cargo.toml` an exact `=` pin, the `nya` binary under its size budget, the skill's command
+table equal to the CLI's from P5; `nvim --headless` over `editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`,
+never a skip, the headless test comparing the diagnostics the plugin receives with `nya check -format json`'s for each
+file, R-402; traceability and the tier check through `cargo xtask trace`; red on the parent through `cargo xtask
+parent`; and the days left. `cargo xtask ci full` runs the same steps and, before traceability, `cargo build --release
+--package cli --bin nya`, `NYA_BIN` then the release executable cargo names; the reference machine, the host's CPU
+compared with `[reference_machine]` and no other session's `fence` job running, exporting `NYA_REFERENCE=1` when both
+hold and printing `ci: skip reference` otherwise, since the wall-time clauses hold only on the idle reference machine;
+`cargo test --release` over the full tier's targets, then their listed tests the same way in release; `nya-sim` built in
+release with the `simulation` feature, which runs through the simulation tier's tests that spawn it, each a replayable
+seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one core each, 30 s of wall in all, an
+hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; `cargo xtask archives
+--check` from P8, the shipped C archives built twice and compared with `vendor/archives.toml`, R-404; and
+`cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off the reference machine the
+same steps run and the wall-time clauses skip, so `cargo xtask ci full` passes on any host. A step the Plan brings later
+prints `ci: skip <step>`; one that cannot run, its tool failing to build or its files gone, fails, a search that errors
+and a `[tools]` row that is missing among them, and a budget the bench step writes is a line, `ci: bench <row> budget
+<n> set to <m>`, since it is to be committed. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, but
+that of building xtask itself, which is cargo's own error, and the last lines print the timebox's days remaining from
+`TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. A hosted runner may later run the
+same command; it adds no step of its own.
 
 A gate's run is the `cargo xtask ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current
 phase, which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or
@@ -1354,22 +1355,28 @@ not, so its parent is the commit where `HEAD` left `origin/master`. With no comm
 a remote, which prints `ci: skip landed`, the parent is `HEAD` while a tracked file differs from it and `HEAD^`
 otherwise, untracked files alone leaving the last commit in the change. A history that cannot say what landed fails: a
 shallow clone, a remote whose `origin/master` was never fetched, and a `HEAD` sharing no commit with it. `cargo xtask
-ci` resolves the parent at its start. A listed test of the current phase that failed in the run and passes on the parent
-fails it as a regression. A test is added when no test of the parent in its target has the last segment of its name and
-none has its body, its tokens hashed as the gate hashes are, so a test renamed or moved is not added. A test the change
-adds under `tests/` runs against the parent's code, the change's `tests/` and `[[test]]` targets laid over the parent's
-tree, and one that passes there is vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`, when the change
-also touches a source outside `tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of
-tests alone gets the report `ci: vacuous <test>` without failing; a unit test inside a source file changes with its code
-and has no parent to run against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask ci full` the full
-tier's too, in release, with the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask trace`: every id
-`tests/requirements.toml` lists is a requirement the three specs define once, and each listed test is a `#[test]`
-function of a declared target, tagged with a phase of the Plan whose row closes its requirement; a tick holds only while
-every listed test of its requirement passes in the run, and under `cargo xtask ci fast`, where the full tier does not
-run, a tick held by a full-tier test prints `ci: skip trace` and is checked by `cargo xtask ci full`; every requirement
-a phase's row closes, up to the current phase, lists a test of that phase, so a gate naming no test fails; and no exit
-gate up to the current phase names a harness item, a backticked bench, test, fuzz target or xtask command, that only a
-later row's harness column adds.
+ci` resolves the parent at its start. The frozen gate tests and the budgets are compared at each commit from the parent
+to the working tree, and on a clean tree at `origin/master`, which does not say which commits were pushed together, at
+each commit of the history, so a push changes no verdict of theirs. Red on the parent judges one tree against one commit
+and says less: a test that one unlanded commit turned green and a later one broke is red on the parent, so it stays `ci:
+open`; and at `origin/master` it sees the last commit alone, neither the tests of a commit pushed with it nor that the
+source its test exercises came in that commit, so only the run before the push judges a change of several commits. A
+listed test of the current phase that failed in the run and passes on the parent fails it as a regression. A test is
+added when no test of the parent in its target has the last segment of its name and none has its body, its tokens hashed
+as the gate hashes are, so a test renamed or moved is not added. A test the change adds under `tests/` runs against the
+parent's code, the change's `tests/` and `[[test]]` targets laid over the parent's tree, and one that passes there is
+vacuous: it fails the run, `ci: FAIL parent <test> is vacuous, ...`, when the change also touches a source outside
+`tests/`, a file under `crates/`, `std/`, `xtask/`, `fuzz/` or `editors/`, and a change of tests alone gets the report
+`ci: vacuous <test>` without failing; a unit test inside a source file changes with its code and has no parent to run
+against. `cargo xtask ci fast` checks the fast tier's tests, `cargo xtask ci full` the full tier's too, in release, with
+the parent's own release `nya` as `NYA_BIN`. Traceability, `cargo xtask trace`: every id `tests/requirements.toml` lists
+is a requirement the three specs define once, and each listed test is a `#[test]` function of a declared target, tagged
+with a phase of the Plan whose row closes its requirement; a tick holds only while every listed test of its requirement
+passes in the run, and under `cargo xtask ci fast`, where the full tier does not run, a tick held by a full-tier test
+prints `ci: skip trace` and is checked by `cargo xtask ci full`; every requirement a phase's row closes, up to the
+current phase, lists a test of that phase, so a gate naming no test fails; and no exit gate up to the current phase
+names a harness item, a backticked bench, test, fuzz target or xtask command, that only a later row's harness column
+adds.
 
 The reference machine is the development desktop: AMD Ryzen 9 9950X3D, 16 cores and 32 threads, 64 GB, Linux as
 installed, idle, no other session's `fence` job running. P0's gate takes 2 CPU hours; each later gate's CPU hours are
@@ -1506,23 +1513,23 @@ Five rules keep agent-written code honest, `AGENTS.md` pointing to them, each ch
   `benches/budgets.toml`, one hash per test function: `cargo xtask hash` hashes the item text of each test
   `tests/requirements.toml` lists, its tokens with comments and whitespace dropped, keyed by the test's id, so a later
   phase adds tests to the file freely. The designer may review them at any time. A change to a hashed gate test fails CI
-  unless it carries a dated decision: against the parent commit, a listed test rehashed, tagged with another phase or
-  listed no longer needs a dated Decisions entry the change adds naming it, and a hash standing for a test its phase
-  does not list fails. A gate test is committed open: the commit holds the phase's gate tests and the public API they
-  call, each body returning the reported error `not supported yet: P<n>`, so they compile and fake nothing; a body that
-  cannot fail calls `harness::not_supported("P<n>")`, the one allowed panic: it panics with the payload
-  `NotSupported("P<n>")`, which the crash funnel's hook prints as `not supported yet: P<n>` and turns into exit 2 with
-  no crash report, and which fails an in-process test as any panic does, never ending the test binary; and `cargo xtask
-  ci` fails such a call once its phase has passed. A gate test drives only the public surface: `cli::run`, the fuzz
-  targets, the public API of `crates/harness` and `crates/fuzz`, the mutator and the job graph and trace sequences of
-  P0's harness clauses among it, `cargo xtask`, the R-378 checklist of `tests/checklist.rs` and the API of a later
-  phase's crate. `cargo xtask ci full` runs every test `tests/requirements.toml` lists, `cargo xtask ci fast` those of
-  the fast tier, and `cargo xtask ci` reads each listed test's result from its own result line, a pass counting only
-  from a test process that exited 0; a failing one tagged with the current phase of `TODO.md` or a later one prints `ci:
-  open <test>` and does not fail the run, and one tagged with a passed phase fails it. A test tagged with the current
-  phase that passes on the parent commit and fails on the change fails the run, checked in the parent worktree the
-  red-on-parent check builds. A phase writes all its gate tests in that commit, P0's hello at 1, 2 and the host's thread
-  count of week 4 among them.
+  unless it carries a dated decision: in each step of the change, every commit that has not landed and the edits beyond
+  the last, a listed test rehashed, tagged with another phase or listed no longer needs a dated Decisions entry naming
+  it that the step or an earlier one adds, and a hash standing for a test its phase does not list fails. A gate test is
+  committed open: the commit holds the phase's gate tests and the public API they call, each body returning the reported
+  error `not supported yet: P<n>`, so they compile and fake nothing; a body that cannot fail calls
+  `harness::not_supported("P<n>")`, the one allowed panic: it panics with the payload `NotSupported("P<n>")`, which the
+  crash funnel's hook prints as `not supported yet: P<n>` and turns into exit 2 with no crash report, and which fails an
+  in-process test as any panic does, never ending the test binary; and `cargo xtask ci` fails such a call once its phase
+  has passed. A gate test drives only the public surface: `cli::run`, the fuzz targets, the public API of
+  `crates/harness` and `crates/fuzz`, the mutator and the job graph and trace sequences of P0's harness clauses among
+  it, `cargo xtask`, the R-378 checklist of `tests/checklist.rs` and the API of a later phase's crate. `cargo xtask ci
+  full` runs every test `tests/requirements.toml` lists, `cargo xtask ci fast` those of the fast tier, and `cargo xtask
+  ci` reads each listed test's result from its own result line, a pass counting only from a test process that exited 0;
+  a failing one tagged with the current phase of `TODO.md` or a later one prints `ci: open <test>` and does not fail the
+  run, and one tagged with a passed phase fails it. A test tagged with the current phase that passes on the parent
+  commit and fails on the change fails the run, checked in the parent worktree the red-on-parent check builds. A phase
+  writes all its gate tests in that commit, P0's hello at 1, 2 and the host's thread count of week 4 among them.
 - A change adding a test for a fix or feature runs that test against the parent commit; one that passes there is
   vacuous, and fails the run when the change also touches sources outside `tests/`, a fix or feature whose test never
   failed, while a change of tests alone, a test tier or a characterization test over code that already works, has it
@@ -7138,3 +7145,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   parent or a nearer one and the third failed without a word. A repository without a remote has no landed commit to ask
   for: it keeps `HEAD` and `HEAD^` and prints `ci: skip landed`. Rejected: fetching from the gate (it would reach the
   network and move a ref other checkouts share).
+- 2026-12-23, each step of a change, decided by the agent under the principles of Development's honesty rules: `cargo
+  xtask hash --check` and `cargo xtask budgets` compare each unlanded commit with its first parent and the working tree
+  with `HEAD`, and a loosening needs its entry in the same step or an earlier unlanded one. Against the parent alone, a
+  gate test frozen in one unlanded commit was rewritten by the next unseen, since the parent lists no such test. A clean
+  tree at `origin/master` is judged over every commit of its history, for the ref says what landed and not what was
+  pushed together: against `HEAD^` an entry one commit before its raise no longer counted once pushed, and a raise in
+  the first of two commits was no longer seen. An `origin/master` behind what landed still lets a landed entry stand for
+  a new loosening of the same row, until it is fetched. Narrows the entries on an untracked file and on a change of
+  several commits, which hold for `cargo xtask parent` and `cargo xtask lines`. Rejected: the last push from the reflog
+  (another clone has none), and an entry added after its loosening (a commit that has not landed can still take it in).
