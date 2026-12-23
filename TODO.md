@@ -303,6 +303,17 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
 
 ## Questions
 
+- 2026-12-23, what P5 needs of the P6 row, R-408, R-277. `build.write_data` runs `serde.ns_write` at P5, which returns
+  `Result(void, serde.Error)` and passes failures up with `!`. `Result` and `!`, R-035 and R-036, and `noreturn`, R-060,
+  are in the P6 row, and so is the induction of shapes, R-237, by which a type is `Serializable`, that shape itself
+  being P8's. `std/list` needs a part of it at P5 too, whatever becomes of `write_data`: a list that grows returns
+  `Result(T, arena.OutOfMemory)`, and a P5 exit criterion fills a local `DynamicArray`, R-391. Options: (a) all of it
+  moves to P5, R-035, R-036, R-060 and R-237 with `Serializable`, which serves both; (b) `build.write_data`, the text
+  writer, R-177's refusal of a secret and their P5 exit fixture move to P6, with `Serializable` for writing, which
+  leaves `std/list` without its `Result` at P5; (c) `Result`, `!` and `noreturn` move to P5 for `std/list`, with what
+  they need of R-211, and `write_data` moves to P6 as in (b). Recommended: (c): `std/list` cannot do without the first,
+  and the second would pull the induction of shapes into P5 for one library call. It changes the phase order, so it
+  waits for the designer; the plan stays as it is until then.
 - 2026-12-23, the signatures of a durable workflow and of a job, R-224. The entry of 2026-12-22 on the names of `std`
   gives a workflow as `fn(run: *mut workflow.Run)` and leaves every signature beyond `Run` and `Queue.push` to the
   designer. That form has no result, so `!` cannot be used in a workflow's body, R-036, and carries no argument; and
