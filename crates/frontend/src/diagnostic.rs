@@ -1,8 +1,14 @@
-//! Diagnostics and the compiler's own renderer, R-140: a severity, a stable code, a message, labelled spans in any
-//! file, notes, help and edits, rendered by `diagnostic_render` over a per-file line index in the forms of R-336:
-//! `human` in rustc's layout, coloured on a terminal and plain otherwise, `short` one line per diagnostic and one more
-//! per secondary span, and `json` one `diagnostic` event. The event schema of R-336 lives here too; every other event
-//! of every command renders through `Event::render`, and `json_line` writes the JSON line of both.
+//! Diagnostics and their rendering, R-140, and the event schema of `-format json`, R-336.
+//!
+//! A stage builds a `Diagnostic`: a severity, a stable `Code`, a message, labelled spans in any file, notes, help and
+//! edits. `diagnostic_render` writes it in one of three forms:
+//!
+//! - `short`: one line, and one more per secondary span.
+//! - `json`: one `diagnostic` event, `json_line` escaping what drives a terminal.
+//! - `human`, by `human_render`, in rustc's layout and coloured on a terminal: `labels_place` finds each label's line,
+//!   then a `Page` takes the title, the labelled source lines, the notes and the edits, in that order.
+//!
+//! Every other event of every command renders through `Event::render`.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -103,19 +109,23 @@ impl Event {
 fn json_line(event: &Value) -> String {
     let mut line = event.to_string();
     if line.contains(is_control_past_c0) {
-        let mut escaped = String::with_capacity(line.len() + RENDERED_BYTES);
-        for character in line.chars() {
-            if is_control_past_c0(character) {
-                // Such a character stands only inside a string, where its escape means the same.
-                let _ = write!(escaped, "\\u{:04x}", u32::from(character));
-            } else {
-                escaped.push(character);
-            }
-        }
-        line = escaped;
+        line = controls_escape(&line);
     }
     line.push('\n');
     line
+}
+
+/// JSON text with each control past C0 as its escape: it stands only inside a string, where that means the same.
+fn controls_escape(json: &str) -> String {
+    let mut escaped = String::with_capacity(json.len() + RENDERED_BYTES);
+    for character in json.chars() {
+        if is_control_past_c0(character) {
+            let _ = write!(escaped, "\\u{:04x}", u32::from(character));
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
 }
 
 /// A file a span names. A renderer takes it as the index of a `SourceView` in the slice it is given; a diagnostic the
@@ -479,6 +489,15 @@ impl Diagnostic {
         Cow::Owned(format!("[{path}] {}", &self.message[..end]))
     }
 
+    /// Whether the labels and the edits lie in more than one file.
+    fn spans_several_files(&self) -> bool {
+        let label_files = self.labels.iter().map(|label| label.span.file);
+        let edit_files = self.edits.iter().map(|edit| edit.span.file);
+        let mut files = label_files.chain(edit_files);
+        let first = files.next();
+        files.any(|file| Some(file) != first)
+    }
+
     /// N0002, R-380: the one diagnostic of a file that exists and did not read, at its start, carrying the OS error.
     pub fn read_failed(file: FileId, path: &str, error: &dyn fmt::Display) -> Self {
         let message = format!("`{path}` did not read: {error}");
@@ -510,10 +529,11 @@ impl Diagnostic {
 
     /// Puts each span of the labels and the edits through `map`, as a caller holding the files they name places them.
     pub fn spans_map(&mut self, mut map: impl FnMut(Span) -> Span) {
-        for span in
-            self.labels.iter_mut().map(|label| &mut label.span).chain(self.edits.iter_mut().map(|edit| &mut edit.span))
-        {
-            *span = map(*span);
+        for label in &mut self.labels {
+            label.span = map(label.span);
+        }
+        for edit in &mut self.edits {
+            edit.span = map(edit.span);
         }
     }
 }
@@ -579,18 +599,18 @@ impl SourceView<'_> {
         bytes.strip_suffix(b"\r").unwrap_or(bytes)
     }
 
-    /// The bytes of line `number`, one the human form shows for `span`, that lie in the span, the blanks before its
-    /// end left out on its last line; and the number of that last line.
-    fn marked_on(&self, number: u32, span: Span) -> (Range<usize>, u32) {
+    /// What of line `number`, one the human form shows for `span`, lies in the span.
+    fn mark_on_line(&self, number: u32, span: Span) -> LineMark {
         let line = self.line(number);
-        let (start, end) = (self.lines.position(span.start), self.end_shown(span));
-        let marked_end = if number < end.line { line.len() } else { line.len().min((end.column - 1) as usize) };
-        let marked_start = if number == start.line {
+        let start = self.lines.position(span.start);
+        let end = self.end_shown(span);
+        let mark_end = if number < end.line { line.len() } else { line.len().min((end.column - 1) as usize) };
+        let mark_start = if number == start.line {
             (start.column - 1) as usize
         } else {
-            line[..marked_end].iter().position(|byte| !matches!(byte, b' ' | b'\t')).unwrap_or(0)
+            line[..mark_end].iter().position(|byte| !matches!(byte, b' ' | b'\t')).unwrap_or(0)
         };
-        (marked_start..marked_end, end.line)
+        LineMark { bytes: mark_start..mark_end, span_last_line: end.line }
     }
 
     /// Where the span ends as the human form shows it: past its last byte, a line break at its end left out.
@@ -605,7 +625,34 @@ impl SourceView<'_> {
     }
 }
 
-fn view<'a>(files: &'a [SourceView<'a>], file: FileId) -> Option<&'a SourceView<'a>> {
+/// The part of a line a span marks.
+struct LineMark {
+    /// In the line, the blanks before the span's end left out on its last line.
+    bytes: Range<usize>,
+    /// The number of the last line the span shows on.
+    span_last_line: u32,
+}
+
+/// The bytes of the lines `edit` touches that it keeps: those before it on its first line and after it on its last.
+struct EditContext<'source> {
+    before: &'source [u8],
+    after: &'source [u8],
+}
+
+impl<'source> EditContext<'source> {
+    fn around(file: &'source SourceView<'_>, edit: &Edit) -> Self {
+        let start = file.lines.position(edit.span.start);
+        let end = file.lines.position(edit.span.end);
+        let first_line = file.line(start.line);
+        let last_line = file.line(end.line);
+        Self {
+            before: first_line.get(..(start.column - 1) as usize).unwrap_or(first_line),
+            after: last_line.get((end.column - 1) as usize..).unwrap_or_default(),
+        }
+    }
+}
+
+fn source_view_find<'a>(files: &'a [SourceView<'a>], file: FileId) -> Option<&'a SourceView<'a>> {
     files.get(file.0 as usize)
 }
 
@@ -629,6 +676,11 @@ const CARETS: &str = "^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^";
 const DASHES: &str = "--------------------------------";
 const TILDES: &str = "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~";
 const ZEROS: &str = "0000";
+
+/// The gutter's end before a source line.
+const GUTTER_SOURCE: &str = " | ";
+/// The gutter's end before a note.
+const GUTTER_NOTE: &str = " = ";
 
 /// What a rendering usually takes, so its string grows once at most.
 const RENDERED_BYTES: usize = 1024;
@@ -676,7 +728,7 @@ const CONTEXT_BYTES_MAX: usize = 2 * LINE_CELLS_MAX * CELL_BYTES_MAX;
 
 /// How many terminal cells `bytes` shows as from the cell `start` of its line: a wide character two, a combining or
 /// zero-width one none, a tab as many as reach the next stop.
-fn cells(bytes: &[u8], start: usize) -> usize {
+fn cell_width(bytes: &[u8], start: usize) -> usize {
     if is_plain(bytes) {
         return bytes.len();
     }
@@ -700,21 +752,21 @@ impl Page {
         Self { output: String::with_capacity(RENDERED_BYTES), colour, width: 0 }
     }
 
-    fn style(&mut self, style: &str) {
+    fn style_write(&mut self, style: &str) {
         if self.colour {
             self.output.push_str(style);
         }
     }
 
     /// The compiler's own words, written as they are.
-    fn styled(&mut self, style: &str, words: &str) {
-        self.style(style);
+    fn styled_write(&mut self, style: &str, words: &str) {
+        self.style_write(style);
         self.output.push_str(words);
-        self.style(STYLE_END);
+        self.style_write(STYLE_END);
     }
 
     /// Text from outside the renderer on one line, each character as `character_shown` gives it.
-    fn text(&mut self, bytes: &[u8]) {
+    fn text_write(&mut self, bytes: &[u8]) {
         match std::str::from_utf8(bytes) {
             Ok(text) if is_plain(bytes) => self.output.push_str(text),
             _ => self.output.extend(String::from_utf8_lossy(bytes).chars().map(character_shown)),
@@ -722,7 +774,7 @@ impl Page {
     }
 
     /// `count` of a run's one character, taken from the run a slice at a time.
-    fn repeat(&mut self, run: &str, mut count: usize) {
+    fn run_write(&mut self, run: &str, mut count: usize) {
         while count > run.len() {
             self.output.push_str(run);
             count -= run.len();
@@ -731,28 +783,28 @@ impl Page {
     }
 
     /// The number in decimal: a rendering writes a dozen, which `write!` would make a third of its time.
-    fn number(&mut self, number: u32) {
-        let mut power = 10u32.pow(digits(number) as u32 - 1);
+    fn number_write(&mut self, number: u32) {
+        let mut power = 10u32.pow(digit_count(number) as u32 - 1);
         while power > 0 {
             self.output.push(char::from(b'0' + (number / power % 10) as u8));
             power /= 10;
         }
     }
 
-    fn line_end(&mut self) {
+    fn line_end_write(&mut self) {
         self.output.push('\n');
     }
 
     /// `path:line:column` of the span's first byte.
-    fn location(&mut self, files: &[SourceView<'_>], span: Span) {
-        match view(files, span.file) {
+    fn location_write(&mut self, files: &[SourceView<'_>], span: Span) {
+        match source_view_find(files, span.file) {
             Some(file) => {
                 let position = file.lines.position(span.start);
-                self.text(file.path.as_bytes());
+                self.text_write(file.path.as_bytes());
                 self.output.push(':');
-                self.number(position.line);
+                self.number_write(position.line);
                 self.output.push(':');
-                self.number(position.column);
+                self.number_write(position.column);
             }
             None => {
                 let _ = write!(self.output, "<file {}>", span.file.0);
@@ -761,68 +813,64 @@ impl Page {
     }
 
     /// `severity[code]: message`, a vendored package's message behind its path and capped, R-140.
-    fn title(&mut self, diagnostic: &Diagnostic) {
-        self.style(match diagnostic.severity {
-            Severity::Error => STYLE_ERROR,
-            Severity::Warning => STYLE_WARNING,
-        });
+    fn title_write(&mut self, diagnostic: &Diagnostic) {
+        self.style_write(severity_style(diagnostic.severity));
         self.output.push_str(diagnostic.severity.name());
         self.output.push_str("[N");
         let code = u32::from(diagnostic.code.number());
-        self.repeat(ZEROS, CODE_DIGITS.saturating_sub(digits(code)));
-        self.number(code);
+        self.run_write(ZEROS, CODE_DIGITS.saturating_sub(digit_count(code)));
+        self.number_write(code);
         self.output.push(']');
-        self.style(STYLE_END);
-        self.style(STYLE_MESSAGE);
+        self.style_write(STYLE_END);
+        self.style_write(STYLE_MESSAGE);
         self.output.push_str(": ");
-        self.text(diagnostic.message_shown().as_bytes());
-        self.style(STYLE_END);
-        self.line_end();
+        self.text_write(diagnostic.message_shown().as_bytes());
+        self.style_write(STYLE_END);
+        self.line_end_write();
     }
 
     /// The gutter without a number, then `mark`: ` | `, ` = `.
-    fn gutter(&mut self, mark: &str) {
-        self.style(STYLE_FRAME);
-        self.repeat(BLANKS, self.width);
+    fn gutter_write(&mut self, mark: &str) {
+        self.style_write(STYLE_FRAME);
+        self.run_write(BLANKS, self.width);
         self.output.push_str(mark);
-        self.style(STYLE_END);
+        self.style_write(STYLE_END);
     }
 
-    fn gutter_line(&mut self) {
-        self.gutter(" |");
-        self.line_end();
+    fn empty_gutter_write(&mut self) {
+        self.gutter_write(" |");
+        self.line_end_write();
     }
 
     /// A numbered line's gutter, the number right aligned.
-    fn gutter_numbered(&mut self, line: u32, style: &str, mark: &str) {
-        self.style(style);
-        self.repeat(BLANKS, self.width.saturating_sub(digits(line)));
-        self.number(line);
+    fn numbered_gutter_write(&mut self, line: u32, style: &str, mark: &str) {
+        self.style_write(style);
+        self.run_write(BLANKS, self.width.saturating_sub(digit_count(line)));
+        self.number_write(line);
         self.output.push_str(mark);
-        self.style(STYLE_END);
+        self.style_write(STYLE_END);
     }
 
     /// The bytes of `line` that `shown` leaves, `...` where it cuts, and the line's end.
-    fn source_line(&mut self, line: &[u8], shown: &Range<usize>) {
+    fn source_line_write(&mut self, line: &[u8], shown: &Range<usize>) {
         if shown.start > 0 {
             self.output.push_str(CUT);
         }
-        self.text(&line[shown.clone()]);
+        self.text_write(&line[shown.clone()]);
         if shown.end < line.len() {
             self.output.push_str(CUT);
         }
-        self.line_end();
+        self.line_end_write();
     }
 
     /// `mark` in `style` under the bytes `marked` of `line`, at least once, on the terminal cells they show at where
-    /// `source_line` wrote `shown` of it; the style is left open for what follows on the line. The tabs before the mark
-    /// stay tabs, so it holds its place whatever the terminal's stops are.
-    fn underline(&mut self, line: &[u8], shown: &Range<usize>, marked: &Range<usize>, style: &str, mark: &str) {
-        const MARK: &str = " | ";
-        self.gutter(MARK);
-        let mut cell = self.width + MARK.len();
+    /// `source_line_write` wrote `shown` of it; the style is left open for what follows on the line. The tabs before
+    /// the mark stay tabs, so it holds its place whatever the terminal's stops are.
+    fn underline_write(&mut self, line: &[u8], shown: &Range<usize>, marked: &Range<usize>, style: &str, mark: &str) {
+        self.gutter_write(GUTTER_SOURCE);
+        let mut cell = self.width + GUTTER_SOURCE.len();
         if shown.start > 0 {
-            self.repeat(BLANKS, CUT.len());
+            self.run_write(BLANKS, CUT.len());
             cell += CUT.len();
         }
         let start = marked.start.clamp(shown.start, shown.end);
@@ -830,121 +878,225 @@ impl Page {
         for (index, part) in line[shown.start..start].split(|byte| *byte == b'\t').enumerate() {
             if index > 0 {
                 self.output.push('\t');
-                cell += cells(b"\t", cell);
+                cell += cell_width(b"\t", cell);
             }
-            let blanks = cells(part, cell);
-            self.repeat(BLANKS, blanks);
+            let blanks = cell_width(part, cell);
+            self.run_write(BLANKS, blanks);
             cell += blanks;
         }
-        self.style(style);
-        self.repeat(mark, cells(&line[start..end], cell).max(1));
+        self.style_write(style);
+        self.run_write(mark, cell_width(&line[start..end], cell).max(1));
     }
 
-    /// The source lines of one file's labels, in line order, each underlined, `^` for the primary and `-` for the
-    /// others. A span over several lines is underlined on its first, which names its last, and on its last, which
-    /// carries the label; lines left out show as `...`.
-    fn snippet(&mut self, file: &SourceView<'_>, labels: &[Placed<'_>], severity: Severity) {
-        let mut line_last = None;
-        for group in labels.chunk_by(|left, right| left.line == right.line) {
-            let number = group[0].line;
-            if line_last.is_some_and(|last| number - last > 1) {
-                self.styled(STYLE_FRAME, CUT);
-                self.line_end();
+    /// The source lines of one file's labels, in line order, each underlined. A span over several lines is underlined
+    /// on its first, which names its last, and on its last, which carries the label; lines left out show as `...`.
+    fn snippet_write(&mut self, file: &SourceView<'_>, labels: &[Placed<'_>], severity: Severity) {
+        let mut previous_line = None;
+        for line_labels in labels.chunk_by(|left, right| left.line == right.line) {
+            let line = line_labels[0].line;
+            if previous_line.is_some_and(|previous| line - previous > 1) {
+                self.styled_write(STYLE_FRAME, CUT);
+                self.line_end_write();
             }
-            line_last = Some(number);
-            let line = file.line(number);
-            // A line too long to show whole is cut around the primary label, or the first one where it has none.
-            let head = group.iter().find(|placed| placed.label.primary).unwrap_or(&group[0]);
-            let shown = line_shown(line, file.marked_on(number, head.label.span).0.start);
-            self.gutter_numbered(number, STYLE_FRAME, " | ");
-            self.source_line(line, &shown);
-            for placed in group {
-                let label = placed.label;
-                let (style, mark) = match (label.primary, severity) {
-                    (true, Severity::Error) => (STYLE_ERROR, CARETS),
-                    (true, Severity::Warning) => (STYLE_WARNING, CARETS),
-                    (false, _) => (STYLE_FRAME, DASHES),
-                };
-                let (marked, line_end) = file.marked_on(number, label.span);
-                self.underline(line, &shown, &marked, style, mark);
-                if number < line_end {
-                    self.output.push_str(" continues to line ");
-                    self.number(line_end);
-                } else if !label.text.is_empty() {
-                    self.output.push(' ');
-                    self.text(label.text.as_bytes());
-                }
-                self.style(STYLE_END);
-                self.line_end();
+            previous_line = Some(line);
+            self.labelled_line_write(file, line, line_labels, severity);
+        }
+    }
+
+    /// One source line, then each of its labels underlined, `^` for the primary and `-` for the others.
+    fn labelled_line_write(&mut self, file: &SourceView<'_>, number: u32, labels: &[Placed<'_>], severity: Severity) {
+        let line = file.line(number);
+        // A line too long to show whole is cut around the primary label, or the first one where it has none.
+        let head = labels.iter().find(|placed| placed.label.primary).unwrap_or(&labels[0]);
+        let shown = line_shown(line, file.mark_on_line(number, head.label.span).bytes.start);
+        self.numbered_gutter_write(number, STYLE_FRAME, GUTTER_SOURCE);
+        self.source_line_write(line, &shown);
+        for placed in labels {
+            let label = placed.label;
+            let style = if label.primary { severity_style(severity) } else { STYLE_FRAME };
+            let underline = if label.primary { CARETS } else { DASHES };
+            let mark = file.mark_on_line(number, label.span);
+            self.underline_write(line, &shown, &mark.bytes, style, underline);
+            if number < mark.span_last_line {
+                self.output.push_str(" continues to line ");
+                self.number_write(mark.span_last_line);
+            } else if !label.text.is_empty() {
+                self.output.push(' ');
+                self.text_write(label.text.as_bytes());
             }
+            self.style_write(STYLE_END);
+            self.line_end_write();
         }
     }
 
     /// ` = note: text`, a text of several lines continued under its first.
-    fn note(&mut self, note: &Note) {
+    fn note_write(&mut self, note: &Note) {
         let (kind, style) = match note.kind {
             NoteKind::Note => ("note", STYLE_NOTE),
             NoteKind::Help => ("help", STYLE_HELP),
         };
+        const COLON: &str = ": ";
         for (index, line) in note.text.split('\n').enumerate() {
             if index == 0 {
-                self.gutter(" = ");
-                self.styled(style, kind);
-                self.output.push_str(": ");
+                self.gutter_write(GUTTER_NOTE);
+                self.styled_write(style, kind);
+                self.output.push_str(COLON);
             } else {
-                self.repeat(BLANKS, self.width + " = ".len() + kind.len() + ": ".len());
+                self.run_write(BLANKS, self.width + GUTTER_NOTE.len() + kind.len() + COLON.len());
             }
-            self.text(line.as_bytes());
-            self.line_end();
+            self.text_write(line.as_bytes());
+            self.line_end_write();
         }
     }
 
-    /// An edit as the lines it gives, a `|` line after them: added lines after `+`, removed ones after `-`, and any
-    /// other edit as the edited lines with `~` under the new text.
-    fn edit(&mut self, file: &SourceView<'_>, edit: &Edit) {
+    /// An edit as the lines it gives, a `|` line after them.
+    fn edit_write(&mut self, file: &SourceView<'_>, edit: &Edit) {
+        let shown = ShownEdit::from_edit(file, edit);
+        match shown.shape {
+            EditShape::Adds => self.added_lines_write(edit, shown.lines),
+            EditShape::Removes => self.removed_lines_write(file, shown.lines),
+            EditShape::Replaces => self.replaced_lines_write(file, edit, shown.lines),
+        }
+        self.empty_gutter_write();
+    }
+
+    /// The lines of the edit's text, after `+`.
+    fn added_lines_write(&mut self, edit: &Edit, numbers: Range<u32>) {
+        for (number, line) in numbers.zip(lines_split(edit.text.as_bytes())) {
+            self.numbered_gutter_write(number, STYLE_EDIT, " + ");
+            self.source_line_write(line, &line_shown(line, 0));
+        }
+    }
+
+    /// The file's lines, after `-`.
+    fn removed_lines_write(&mut self, file: &SourceView<'_>, numbers: Range<u32>) {
+        for number in numbers {
+            let line = file.line(number);
+            self.numbered_gutter_write(number, STYLE_ERROR, " - ");
+            self.source_line_write(line, &line_shown(line, 0));
+        }
+    }
+
+    /// The lines as the edit leaves them, `~` under the first line of the new text.
+    fn replaced_lines_write(&mut self, file: &SourceView<'_>, edit: &Edit, numbers: Range<u32>) {
         let text = edit.text.as_bytes();
-        let (shape, numbers) = edit_lines(file, edit);
-        match shape {
-            EditShape::Adds => {
-                for (number, line) in numbers.zip(text.split(|byte| *byte == b'\n')) {
-                    let line = line.strip_suffix(b"\r").unwrap_or(line);
-                    self.gutter_numbered(number, STYLE_EDIT, " + ");
-                    self.source_line(line, &line_shown(line, 0));
-                }
-            }
-            EditShape::Removes => {
-                for number in numbers {
-                    let line = file.line(number);
-                    self.gutter_numbered(number, STYLE_ERROR, " - ");
-                    self.source_line(line, &line_shown(line, 0));
-                }
-            }
-            EditShape::Replaces => {
-                let (start, end) = (file.lines.position(edit.span.start), file.lines.position(edit.span.end));
-                let (first, last) = (file.line(start.line), file.line(end.line));
-                let before = first.get(..(start.column - 1) as usize).unwrap_or(first);
-                let after = last.get((end.column - 1) as usize..).unwrap_or_default();
-                // Past `CONTEXT_BYTES_MAX` of a side every byte is cut away, so no more of the line is copied.
-                let before = &before[before.len().saturating_sub(CONTEXT_BYTES_MAX)..];
-                let after = &after[..after.len().min(CONTEXT_BYTES_MAX)];
-                let edited = [before, text, after].concat();
-                for (number, line) in numbers.zip(edited.split(|byte| *byte == b'\n')) {
-                    let line = line.strip_suffix(b"\r").unwrap_or(line);
-                    let marked_start = if number == start.line { before.len().min(line.len()) } else { 0 };
-                    let shown = line_shown(line, marked_start);
-                    self.gutter_numbered(number, STYLE_FRAME, " | ");
-                    self.source_line(line, &shown);
-                    if number == start.line {
-                        let written = text.split(|byte| *byte == b'\n').next().unwrap_or_default().len();
-                        self.underline(line, &shown, &(marked_start..marked_start + written), STYLE_EDIT, TILDES);
-                        self.style(STYLE_END);
-                        self.line_end();
-                    }
-                }
+        let context = EditContext::around(file, edit);
+        // Past `CONTEXT_BYTES_MAX` of a side every byte is cut away, so no more of the line is copied.
+        let before = &context.before[context.before.len().saturating_sub(CONTEXT_BYTES_MAX)..];
+        let after = &context.after[..context.after.len().min(CONTEXT_BYTES_MAX)];
+        let edited = [before, text, after].concat();
+        let first_number = numbers.start;
+        for (number, line) in numbers.zip(lines_split(&edited)) {
+            let is_first = number == first_number;
+            let text_start = if is_first { before.len().min(line.len()) } else { 0 };
+            let shown = line_shown(line, text_start);
+            self.numbered_gutter_write(number, STYLE_FRAME, GUTTER_SOURCE);
+            self.source_line_write(line, &shown);
+            if is_first {
+                let text_line = text.split(|byte| *byte == b'\n').next().unwrap_or_default();
+                let written = text_start..text_start + text_line.len();
+                self.underline_write(line, &shown, &written, STYLE_EDIT, TILDES);
+                self.style_write(STYLE_END);
+                self.line_end_write();
             }
         }
-        self.gutter_line();
     }
+
+    // The parts of the human form, in the order `human_render` writes them.
+
+    /// Each file's labels: where its first one lies, `-->` for the diagnostic's first file and `:::` for another, then
+    /// its underlined source lines.
+    fn labels_write(&mut self, diagnostic: &Diagnostic, placed: &[Placed<'_>], files: &[SourceView<'_>]) {
+        for file_labels in placed.chunk_by(|left, right| left.file_order == right.file_order) {
+            let file_id = file_labels[0].label.span.file;
+            // The primary label heads its file; another file is located at the label the diagnostic names first.
+            let labels_here = diagnostic.labels.iter().filter(|label| label.span.file == file_id);
+            let Some(head) = labels_here.min_by_key(|label| !label.primary) else { continue };
+            let arrow = if file_labels[0].file_order == 0 { "-->" } else { ":::" };
+            self.located_line_write(arrow, files, head.span);
+            if let Some(file) = source_view_find(files, file_id) {
+                self.empty_gutter_write();
+                self.snippet_write(file, file_labels, diagnostic.severity);
+            }
+        }
+    }
+
+    /// The gutter with `arrow`, then the span's `path:line:column`.
+    fn located_line_write(&mut self, arrow: &str, files: &[SourceView<'_>], span: Span) {
+        self.gutter_write(arrow);
+        self.output.push(' ');
+        self.location_write(files, span);
+        self.line_end_write();
+    }
+
+    /// The notes and the helps past the edits; each help before those heads its edit instead.
+    fn notes_write(&mut self, diagnostic: &Diagnostic) {
+        let mut helps_heading_edits = diagnostic.edits.len();
+        let mut is_first = true;
+        for note in &diagnostic.notes {
+            if note.kind == NoteKind::Help && helps_heading_edits > 0 {
+                helps_heading_edits -= 1;
+                continue;
+            }
+            if is_first {
+                self.empty_gutter_write();
+            }
+            is_first = false;
+            self.note_write(note);
+        }
+    }
+
+    /// Each edit under its help, a help several edits share once. Where the labels and edits lie in more than one file,
+    /// each edit names its own.
+    fn edits_write(&mut self, diagnostic: &Diagnostic, files: &[SourceView<'_>]) {
+        let mut helps = diagnostic.notes.iter().filter(|note| note.kind == NoteKind::Help);
+        let names_file = diagnostic.spans_several_files();
+        for (index, edit) in diagnostic.edits.iter().enumerate() {
+            let heading = match helps.next() {
+                Some(help) => Some(help.text.as_str()),
+                None if index == 0 => Some("apply this edit"),
+                None => None,
+            };
+            if let Some(heading) = heading {
+                self.styled_write(STYLE_HELP, "help");
+                self.output.push_str(": ");
+                self.text_write(heading.as_bytes());
+                self.line_end_write();
+            }
+            let Some(file) = source_view_find(files, edit.span.file) else {
+                self.edit_without_source_write(files, edit);
+                continue;
+            };
+            if names_file {
+                self.located_line_write("-->", files, edit.span);
+            }
+            if heading.is_some() || names_file {
+                self.empty_gutter_write();
+            }
+            self.edit_write(file, edit);
+        }
+    }
+
+    /// An edit of a file without a view: its place and its text on one line.
+    fn edit_without_source_write(&mut self, files: &[SourceView<'_>], edit: &Edit) {
+        self.gutter_write(GUTTER_NOTE);
+        self.location_write(files, edit.span);
+        self.output.push_str(": ");
+        self.text_write(edit.text.as_bytes());
+        self.line_end_write();
+    }
+}
+
+fn severity_style(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => STYLE_ERROR,
+        Severity::Warning => STYLE_WARNING,
+    }
+}
+
+/// The lines of `text`, each without its line break, `\r` included.
+fn lines_split(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|byte| *byte == b'\n').map(|line| line.strip_suffix(b"\r").unwrap_or(line))
 }
 
 /// The bytes of `line` a page shows: all of a line of at most `LINE_CELLS_MAX` cells and `CELL_BYTES_MAX` bytes for
@@ -953,35 +1105,58 @@ impl Page {
 fn line_shown(line: &[u8], mark: usize) -> Range<usize> {
     // A tab is one byte of several cells, so a short line may still be a wide one.
     let is_short = line.len() <= LINE_CELLS_MAX && !line.contains(&b'\t');
-    if is_short || line.len() <= LINE_CELLS_MAX * CELL_BYTES_MAX && cells(line, 0) <= LINE_CELLS_MAX {
+    if is_short || line.len() <= LINE_CELLS_MAX * CELL_BYTES_MAX && cell_width(line, 0) <= LINE_CELLS_MAX {
         return 0..line.len();
     }
-    let start = cells_step(line, mark.min(line.len()), LEAD_CELLS, false);
-    let end = cells_step(line, start, LINE_CELLS_MAX, true);
-    if end == line.len() { cells_step(line, end, LINE_CELLS_MAX, false)..end } else { start..end }
+    let start = cells_back(line, mark.min(line.len()), LEAD_CELLS);
+    let end = cells_forward(line, start, LINE_CELLS_MAX);
+    if end < line.len() {
+        return start..end;
+    }
+    cells_back(line, end, LINE_CELLS_MAX)..end
 }
 
-/// The byte `cells_max` cells of whole characters past `from`, or before it, or the line's end that way. A tab counts
-/// as the most it can show as, and a run of characters without a cell ends after `CELL_BYTES_MAX` bytes a cell.
-fn cells_step(line: &[u8], from: usize, cells_max: usize, forward: bool) -> usize {
-    let is_boundary = |at: usize| line.get(at).is_none_or(|byte| byte & 0xc0 != 0x80);
-    let (mut at, mut taken) = (from, 0);
-    loop {
-        let next = if forward {
-            (at + 1..=line.len()).find(|&next| is_boundary(next) || next - at == CELL_BYTES_MAX)
-        } else {
-            (0..at).rev().find(|&next| is_boundary(next) || at - next == CELL_BYTES_MAX)
-        };
-        let Some(next) = next else { return at };
-        taken += cells(&line[at.min(next)..at.max(next)], 0);
-        if taken > cells_max || next.abs_diff(from) > cells_max * CELL_BYTES_MAX {
-            return at;
+/// The byte `cells_max` cells of whole characters past `from`, or the line's end. A tab counts as the most it can show
+/// as, and a run of characters without a cell ends after `CELL_BYTES_MAX` bytes a cell.
+fn cells_forward(line: &[u8], from: usize, cells_max: usize) -> usize {
+    let character_end = |at: usize| {
+        (at + 1..=line.len()).find(|&next| is_character_boundary(line, next) || next - at == CELL_BYTES_MAX)
+    };
+    let mut at = from;
+    let mut cells_taken = 0;
+    while let Some(next) = character_end(at) {
+        cells_taken += cell_width(&line[at..next], 0);
+        if cells_taken > cells_max || next - from > cells_max * CELL_BYTES_MAX {
+            break;
         }
         at = next;
     }
+    at
 }
 
-fn digits(number: u32) -> usize {
+/// `cells_forward` the other way: the byte `cells_max` cells before `from`, or the line's start.
+fn cells_back(line: &[u8], from: usize, cells_max: usize) -> usize {
+    let character_start = |at: usize| {
+        (0..at).rev().find(|&previous| is_character_boundary(line, previous) || at - previous == CELL_BYTES_MAX)
+    };
+    let mut at = from;
+    let mut cells_taken = 0;
+    while let Some(previous) = character_start(at) {
+        cells_taken += cell_width(&line[previous..at], 0);
+        if cells_taken > cells_max || from - previous > cells_max * CELL_BYTES_MAX {
+            break;
+        }
+        at = previous;
+    }
+    at
+}
+
+/// Whether no UTF-8 character goes on at byte `at`.
+fn is_character_boundary(line: &[u8], at: usize) -> bool {
+    line.get(at).is_none_or(|byte| byte & 0xc0 != 0x80)
+}
+
+fn digit_count(number: u32) -> usize {
     number.checked_ilog10().map_or(1, |log| log as usize + 1)
 }
 
@@ -994,24 +1169,33 @@ enum EditShape {
     Replaces,
 }
 
-/// The edit's shape and the numbers of the lines `Page::edit` shows for it.
-fn edit_lines(file: &SourceView<'_>, edit: &Edit) -> (EditShape, Range<u32>) {
-    let (start, end) = (file.lines.position(edit.span.start), file.lines.position(edit.span.end));
-    let is_empty = edit.span.start == edit.span.end;
-    let breaks = u32::try_from(edit.text.matches('\n').count()).unwrap_or(u32::MAX);
-    if is_empty && start.column == 1 && edit.text.ends_with('\n') {
-        return (EditShape::Adds, start.line..start.line.saturating_add(breaks));
-    }
-    if edit.text.is_empty() && !is_empty {
-        let (first, last) = (file.line(start.line), file.line(end.line));
-        let before = first.get(..(start.column - 1) as usize).unwrap_or(first);
-        let after = last.get((end.column - 1) as usize..).unwrap_or_default();
-        let whole_lines = start.column == 1 && end.column == 1;
-        if whole_lines || before.trim_ascii().is_empty() && after.trim_ascii().is_empty() {
-            return (EditShape::Removes, start.line..end.line + u32::from(end.column > 1));
+/// An edit's shape and the numbers of the lines `Page::edit_write` shows for it.
+struct ShownEdit {
+    shape: EditShape,
+    lines: Range<u32>,
+}
+
+impl ShownEdit {
+    fn from_edit(file: &SourceView<'_>, edit: &Edit) -> Self {
+        let start = file.lines.position(edit.span.start);
+        let end = file.lines.position(edit.span.end);
+        let is_insertion = edit.span.start == edit.span.end;
+        let line_breaks = u32::try_from(edit.text.matches('\n').count()).unwrap_or(u32::MAX);
+        let text_last_line = start.line.saturating_add(line_breaks);
+        if is_insertion && start.column == 1 && edit.text.ends_with('\n') {
+            return Self { shape: EditShape::Adds, lines: start.line..text_last_line };
         }
+        if !is_insertion && edit.text.is_empty() {
+            let context = EditContext::around(file, edit);
+            let is_whole_lines = start.column == 1 && end.column == 1;
+            let leaves_blanks = context.before.trim_ascii().is_empty() && context.after.trim_ascii().is_empty();
+            if is_whole_lines || leaves_blanks {
+                let lines_end = if end.column > 1 { end.line + 1 } else { end.line };
+                return Self { shape: EditShape::Removes, lines: start.line..lines_end };
+            }
+        }
+        Self { shape: EditShape::Replaces, lines: start.line..text_last_line.saturating_add(1) }
     }
-    (EditShape::Replaces, start.line..start.line.saturating_add(breaks).saturating_add(1))
 }
 
 /// A line on which the human form shows a label: its span's first, and its last when that is another.
@@ -1031,11 +1215,11 @@ fn labels_place<'diagnostic>(
 ) -> Vec<Placed<'diagnostic>> {
     let mut placed: Vec<Placed<'diagnostic>> = Vec::with_capacity(diagnostic.labels.len());
     for label in &diagnostic.labels {
-        let known = placed.iter().find(|placed| placed.label.span.file == label.span.file);
-        let file_order = known.map(|placed| placed.file_order);
-        let file_order =
-            file_order.unwrap_or_else(|| placed.iter().map(|placed| placed.file_order + 1).max().unwrap_or(0));
-        let file = view(files, label.span.file);
+        let file_order = match placed.iter().find(|placed| placed.label.span.file == label.span.file) {
+            Some(known) => known.file_order,
+            None => placed.iter().map(|placed| placed.file_order + 1).max().unwrap_or(0),
+        };
+        let file = source_view_find(files, label.span.file);
         let line = file.map_or(0, |file| file.lines.position(label.span.start).line);
         placed.push(Placed { file_order, line, label });
         let line_end = file.map_or(0, |file| file.end_shown(label.span).line);
@@ -1047,88 +1231,28 @@ fn labels_place<'diagnostic>(
     placed
 }
 
-/// The human form, coloured when `colour` is set: rustc's layout, the title, `--> file:line:column`, the underlined
-/// source lines of each file, the notes, then each edit under its help, a help several edits share once, and a blank
-/// line after. A help past the edits stands with the notes. Where the labels and edits lie in more than one file, each
-/// edit names its own.
+/// The human form, coloured when `colour` is set: rustc's layout, the title, the underlined source lines of each file,
+/// the notes, then each edit under its help, and a blank line after.
 fn human_render(diagnostic: &Diagnostic, files: &[SourceView<'_>], colour: bool) -> String {
     let mut page = Page::new(colour);
-    page.title(diagnostic);
     let placed = labels_place(diagnostic, files);
-    let edits = diagnostic.edits.iter();
-    let edit_lines = edits.filter_map(|edit| view(files, edit.span.file).map(|file| edit_lines(file, edit).1.end - 1));
-    page.width = placed.iter().map(|placed| placed.line).chain(edit_lines).map(digits).max().unwrap_or(1);
-    for group in placed.chunk_by(|left, right| left.file_order == right.file_order) {
-        // The primary label heads its file; another file is located at the label the diagnostic names first.
-        let file_id = group[0].label.span.file;
-        let Some(head) =
-            diagnostic.labels.iter().filter(|label| label.span.file == file_id).min_by_key(|label| !label.primary)
-        else {
-            continue;
-        };
-        page.gutter(if group[0].file_order == 0 { "-->" } else { ":::" });
-        page.output.push(' ');
-        page.location(files, head.span);
-        page.line_end();
-        if let Some(file) = view(files, file_id) {
-            page.gutter_line();
-            page.snippet(file, group, diagnostic.severity);
-        }
-    }
-    let heading_count = diagnostic.edits.len();
-    let mut helps_seen = 0;
-    let mut notes_shown = 0;
-    for note in &diagnostic.notes {
-        if note.kind == NoteKind::Help {
-            helps_seen += 1;
-            if helps_seen <= heading_count {
-                continue;
-            }
-        }
-        if notes_shown == 0 {
-            page.gutter_line();
-        }
-        notes_shown += 1;
-        page.note(note);
-    }
-    let mut helps = diagnostic.notes.iter().filter(|note| note.kind == NoteKind::Help);
-    let labels_spans = diagnostic.labels.iter().map(|label| label.span);
-    let mut spans = labels_spans.chain(diagnostic.edits.iter().map(|edit| edit.span));
-    let file_first = spans.next().map(|span| span.file);
-    let has_other_files = spans.any(|span| Some(span.file) != file_first);
-    for (index, edit) in diagnostic.edits.iter().enumerate() {
-        let help = helps.next().map(|note| note.text.as_str());
-        let heading = help.or_else(|| (index == 0).then_some("apply this edit"));
-        if let Some(heading) = heading {
-            page.styled(STYLE_HELP, "help");
-            page.output.push_str(": ");
-            page.text(heading.as_bytes());
-            page.line_end();
-        }
-        match view(files, edit.span.file) {
-            Some(file) => {
-                if has_other_files {
-                    page.gutter("-->");
-                    page.output.push(' ');
-                    page.location(files, edit.span);
-                    page.line_end();
-                }
-                if heading.is_some() || has_other_files {
-                    page.gutter_line();
-                }
-                page.edit(file, edit);
-            }
-            None => {
-                page.gutter(" = ");
-                page.location(files, edit.span);
-                page.output.push_str(": ");
-                page.text(edit.text.as_bytes());
-                page.line_end();
-            }
-        }
-    }
-    page.line_end();
+    page.width = digit_count(line_number_max(diagnostic, &placed, files));
+    page.title_write(diagnostic);
+    page.labels_write(diagnostic, &placed, files);
+    page.notes_write(diagnostic);
+    page.edits_write(diagnostic, files);
+    page.line_end_write();
     page.output
+}
+
+/// The greatest line number the human form shows, 0 for none.
+fn line_number_max(diagnostic: &Diagnostic, placed: &[Placed<'_>], files: &[SourceView<'_>]) -> u32 {
+    let label_line_max = placed.iter().map(|placed| placed.line).max().unwrap_or(0);
+    let edit_last_line = |edit: &Edit| {
+        source_view_find(files, edit.span.file).map(|file| ShownEdit::from_edit(file, edit).lines.end - 1)
+    };
+    let edit_line_max = diagnostic.edits.iter().filter_map(edit_last_line).max().unwrap_or(0);
+    label_line_max.max(edit_line_max)
 }
 
 /// `-format human`, R-140, without colour.
@@ -1147,16 +1271,16 @@ pub fn render_terminal(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> Str
 pub fn render_short(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> String {
     let mut page = Page::new(false);
     if let Some(primary) = diagnostic.primary() {
-        page.location(files, primary.span);
+        page.location_write(files, primary.span);
         page.output.push_str(": ");
     }
-    page.title(diagnostic);
+    page.title_write(diagnostic);
     for label in diagnostic.labels.iter().filter(|label| !label.primary) {
         page.output.push_str("    ");
-        page.location(files, label.span);
+        page.location_write(files, label.span);
         page.output.push_str(": note: ");
-        page.text(label.text.as_bytes());
-        page.line_end();
+        page.text_write(label.text.as_bytes());
+        page.line_end_write();
     }
     page.output
 }
@@ -1173,7 +1297,7 @@ pub fn diagnostic_render(diagnostic: &Diagnostic, files: &[SourceView<'_>], form
 /// A span's fields of R-336, the same set for every span: a file without a `SourceView` gives `null` for the fields
 /// only its text could give.
 pub fn span_json(files: &[SourceView<'_>], span: Span) -> serde_json::Map<String, Value> {
-    let file = view(files, span.file);
+    let file = source_view_find(files, span.file);
     let start = file.map(|file| file.lines.position(span.start));
     let end = file.map(|file| file.lines.position(span.end));
     let mut fields = serde_json::Map::new();
@@ -1190,35 +1314,9 @@ pub fn span_json(files: &[SourceView<'_>], span: Span) -> serde_json::Map<String
 
 /// The `diagnostic` event of R-336 as the JSON value of its line, envelope included.
 pub fn diagnostic_json(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> Value {
-    let spans: Vec<Value> = diagnostic
-        .labels
-        .iter()
-        .map(|label| {
-            let mut fields = span_json(files, label.span);
-            fields.insert("label".to_owned(), label.text.clone().into());
-            fields.insert("primary".to_owned(), label.primary.into());
-            Value::Object(fields)
-        })
-        .collect();
-    let notes: Vec<Value> = diagnostic
-        .notes
-        .iter()
-        .map(|note| {
-            let kind = if note.kind == NoteKind::Help { "help" } else { "note" };
-            json!({ "kind": kind, "text": note.text })
-        })
-        .collect();
-    let edits: Vec<Value> = diagnostic
-        .edits
-        .iter()
-        .map(|edit| {
-            json!({
-                "applicability": edit.applicability.name(),
-                "span": Value::Object(span_json(files, edit.span)),
-                "text": edit.text,
-            })
-        })
-        .collect();
+    let spans: Vec<Value> = diagnostic.labels.iter().map(|label| label_json(label, files)).collect();
+    let notes: Vec<Value> = diagnostic.notes.iter().map(note_json).collect();
+    let edits: Vec<Value> = diagnostic.edits.iter().map(|edit| edit_json(edit, files)).collect();
     let mut fields = Map::new();
     fields.insert("severity".to_owned(), diagnostic.severity.name().into());
     fields.insert("code".to_owned(), diagnostic.code.to_string().into());
@@ -1228,6 +1326,26 @@ pub fn diagnostic_json(diagnostic: &Diagnostic, files: &[SourceView<'_>]) -> Val
     fields.insert("edits".to_owned(), edits.into());
     fields.insert("source".to_owned(), diagnostic.origin.name().into());
     Event::new("diagnostic", fields, "").json()
+}
+
+fn label_json(label: &Label, files: &[SourceView<'_>]) -> Value {
+    let mut fields = span_json(files, label.span);
+    fields.insert("label".to_owned(), label.text.clone().into());
+    fields.insert("primary".to_owned(), label.primary.into());
+    Value::Object(fields)
+}
+
+fn note_json(note: &Note) -> Value {
+    let kind = if note.kind == NoteKind::Help { "help" } else { "note" };
+    json!({ "kind": kind, "text": note.text })
+}
+
+fn edit_json(edit: &Edit, files: &[SourceView<'_>]) -> Value {
+    json!({
+        "applicability": edit.applicability.name(),
+        "span": Value::Object(span_json(files, edit.span)),
+        "text": edit.text,
+    })
 }
 
 /// The `diagnostic` event as one JSON line.
@@ -1403,9 +1521,9 @@ mod tests {
             let human = human_over(&source, &error_at(&source, "xyz"));
             let lines: Vec<&str> = human.lines().collect();
             let (code, mark) = (lines[3], lines[4]);
-            assert!(cells(code.as_bytes(), 0) <= "1 | ".len() + 2 * CUT.len() + LINE_CELLS_MAX, "{human}");
+            assert!(cell_width(code.as_bytes(), 0) <= "1 | ".len() + 2 * CUT.len() + LINE_CELLS_MAX, "{human}");
             let marked = code.find("xyz").expect("the marked text shows");
-            assert_eq!(mark.find('^'), Some(cells(&code.as_bytes()[..marked], 0)), "{human}");
+            assert_eq!(mark.find('^'), Some(cell_width(&code.as_bytes()[..marked], 0)), "{human}");
             assert!(mark.ends_with("^^^ here"), "{human}");
             assert_eq!((code.starts_with("1 | ..."), code.ends_with(CUT)), (before > 0, after > 0), "{human}");
         }
