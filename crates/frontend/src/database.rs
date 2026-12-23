@@ -178,7 +178,8 @@ pub struct TemplateCopyId {
     pub shape: u32,
 }
 
-/// The declaration's index in its interner: a key within one run, never an order, since ids differ between runs.
+/// The declaration's index in its interner: a key within one run, never an order anything shows, since ids differ
+/// between runs.
 pub fn declaration_index(declaration: Declaration) -> u32 {
     salsa::plumbing::AsId::as_id(&declaration).index()
 }
@@ -341,13 +342,13 @@ pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declarat
     let _span = harness::probe!("declaration_syntax");
     if let Some(owner) = declaration.owner(db) {
         let summary = body_summary(db, owner);
-        let entry = summary.names.declared(db, declaration)?;
+        let entry = summary.names.declared(declaration)?;
         let syntax = declaration_syntax(db, owner)?;
         return Some(Arc::new(subtree_copy(&syntax.tree, &syntax.source, entry.node, None)));
     }
     let file = declaration.file(db);
     let summary = file_summary(db, file);
-    let entry = summary.declared(db, declaration)?;
+    let entry = summary.declared(declaration)?;
     let parsed = file_parse(db, file);
     let copy = subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None);
     Some(Arc::new(DeclarationSyntax { fault: entry.fault, ..copy }))
@@ -1358,10 +1359,10 @@ impl Database {
     pub fn declaration_start(&self, declaration: Declaration) -> Option<u32> {
         match declaration.owner(self) {
             Some(owner) => {
-                let start = body_summary(self, owner).names.declared(self, declaration)?.start;
+                let start = body_summary(self, owner).names.declared(declaration)?.start;
                 Some(self.declaration_start(owner)? + start)
             }
-            None => self.file_summary(declaration.file(self)).declared(self, declaration).map(|entry| entry.start),
+            None => self.file_summary(declaration.file(self)).declared(declaration).map(|entry| entry.start),
         }
     }
 
@@ -2109,6 +2110,9 @@ pub struct FileSummary {
     pub entries: Vec<DeclarationEntry>,
     /// The entries' indices sorted by stable key, name, signature and ordinal, for `find`.
     pub order: Vec<u32>,
+    /// The entries' indices sorted by `declaration_index`, for `declared` alone: the order differs between runs, so
+    /// nothing else reads it.
+    by_declaration: Vec<u32>,
     pub imports: Vec<Import>,
     pub text: String,
     pub diagnostics: Arc<Vec<Diagnostic>>,
@@ -2148,6 +2152,8 @@ impl FileSummary {
                 Declaration::new(db, file, owner, name, signature_join(entry.signature), entry.ordinal)
             })
             .collect();
+        self.by_declaration = (0..self.declarations.len() as u32).collect();
+        self.by_declaration.sort_unstable_by_key(|&index| declaration_index(self.declarations[index as usize]));
     }
 
     /// Sorts `order` by stable key, for `find`.
@@ -2160,8 +2166,10 @@ impl FileSummary {
     }
 
     /// The entry of a declaration of this scope.
-    fn declared(&self, db: &dyn salsa::Database, declaration: Declaration) -> Option<&DeclarationEntry> {
-        self.find(declaration_name(db, declaration), declaration.signature(db), declaration.ordinal(db))
+    fn declared(&self, declaration: Declaration) -> Option<&DeclarationEntry> {
+        let key_of = |&index: &u32| declaration_index(self.declarations[index as usize]);
+        let place = self.by_declaration.binary_search_by_key(&declaration_index(declaration), key_of).ok()?;
+        self.entries.get(self.by_declaration[place] as usize)
     }
 
     /// The entry of a stable key, by binary search over `order`.
