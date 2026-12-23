@@ -7035,6 +7035,20 @@ const command_run := fn(name: String) -> b8 {
       `Slice(*String)`, `.{ "north", "south" }`; `meta.enum_make` takes names or fields, a field giving its name, and
       `meta.union_make` over fields gives each variant its field's type as payload and over names a `void` payload, as
       `meta.struct_make` takes fields, R-171.
+- [ ] **R-420** `meta.variant_make(T, variant, payload)` returns the value of the union `T` that holds `payload` in
+      `variant`, an entry of `meta.variants(T)`, as `meta.struct_make` and its siblings, R-170, build types and
+      `meta.field_set` writes a field. The payload's type is `variant.type`, `void` for a variant without one, and any
+      other is a compile error at the argument. An entry of `meta.variants` reads `.name`, `.type`, `.marks`, `.tags`,
+      `.documentation` and `.span` as an entry of `meta.fields` does, R-072. A deserializer, R-177, and the subcommands
+      of R-424 need it: both choose a variant by a name read at run time.
+- [ ] **R-421** `meta.field_default(field)` returns `?F`, `F` the field's type: its declared default, `.none` for a
+      field without one, the value a literal that leaves the field out holds. It is a constant, so `if let .some(value)
+      := meta.field_default(field)` folds. Reading a config, R-177, and a command line, R-423, fill what the input
+      leaves out by it.
+- [ ] **R-422** `meta.tag_span(target, Tag)` returns `?meta.Span`, the span of the `Tag` on a field, a variant or a
+      declaration, `.none` without one. `meta.tag_find` returns the tag's value, which has no span, while R-175 says a
+      check reaches the span through it; a `@check` that rejects one of two tags reports at that tag, R-143, as R-178's
+      duplicate environment variable does.
 - [ ] **R-171** A library, `std/meta`, not the language: `meta.Field(T)` is `meta.enum_make` over `meta.fields(T)`,
       R-170, the enum of `T`'s field names, so `.votes` where a `meta.Field(Post)` is expected names the field `votes`
       of `Post` and a misspelt one is a compile error. Queries, validation rules, form bindings and sort keys name
@@ -7508,16 +7522,82 @@ ns 1 2 096b6a9c12d76735
       auto-correction, only suggestions, and duplicate or reserved names fail the build: a duplicate is two fields whose
       `#cli.Flag.{ environment }` name the same variable, an error at the second tag, or two flags of one name, which
       `#cli.Flatten` can bring together, an error at the field it tags, and the reserved names are `help` and
-      `completions`, the parser's own flags, an error at the field name, R-143. `-help`, from the fields' `///` lines,
-      and `-completions <shell>`, its value of the enum `{ bash, zsh, nushell }` in the `-name value` form, print to
-      standard output and exit 0, the latter that shell's one script, any other word being a usage error, exit 64; a
-      usage error prints the closest flag and the usage line to standard error and exits 64 from inside `cli.parse`,
-      which so takes no `!`, R-242, while `cli.parse_from(T, arguments)`, `arguments` a `Slice(*String)` as
-      `context.environment.arguments` is, so `cli.parse(T)` is `cli.parse_from(T, context.environment.arguments)`
-      exiting on its usage error, returns `Result(T, union { usage: cli.Usage; })`, `cli.Usage` the struct of the
-      message and the flag, which attaches `const cli.Usage.exit_code: u8 = 64;`, R-242. A program started with an
-      argument that is not UTF-8 stops before `main` with exit 64. Parsing, help and completions are derived at compile
-      time. That it needs nothing more is the acceptance test of R-170, R-175 and R-243.
+      `completions`, the parser's own flags, and `version` where R-425 gives a program one, an error at the field name,
+      R-143. `-help`, from the fields' `///` lines, and `-completions <shell>`, its value of the enum `{ bash, zsh,
+      nushell }` in the `-name value` form, print to standard output and exit 0, the latter that shell's one script, any
+      other word being a usage error, exit 64; a usage error prints the closest flag and the usage line to standard
+      error and exits 64 from inside `cli.parse`, which so takes no `!`, R-242, while `cli.parse_from(T, arguments)`,
+      `arguments` a `Slice(*String)` as `context.environment.arguments` is, so `cli.parse(T)` is `cli.parse_from(T,
+      context.environment.arguments)` exiting on its usage error, returns `Result(T, union { usage: cli.Usage; })`,
+      `cli.Usage` the struct of R-426, which attaches `const cli.Usage.exit_code: u8 = 64;`, R-242. A program started
+      with an argument that is not UTF-8 stops before `main` with exit 64. Parsing, help and completions are derived at
+      compile time. That it needs nothing more is the acceptance test of R-170, R-175 and R-243. R-423 to R-429 extend
+      it to the power of Rust's clap.
+- [ ] **R-423** `std/cli` reads from a field's type what it can. Beside R-178's rules: a `?T` is optional and `.none`
+      without a default; an enum takes its value names, lists them in help and completions, and explains them by their
+      own `///` lines; a `T[N]` takes the next `N` words at each use, a positional one too, the words after its first
+      whatever sign they start with, and fewer are a usage error; a distinct type's `requires`, R-240, or a type's own
+      `parse`, R-234, validates; values that together break the `requires` of the struct they are read into are a usage
+      error that names the entry, never a trap, and a union with a `requires` or a `@niche`, an `@opaque` struct and one
+      with a `b1` field are refused while compiling; the first paragraph of `///` is the short help and all of it the
+      full help. A repeated flag that is no slice keeps its last value. A tag says only the rest. `#cli.Flag.{ name,
+      aliases, environment, value, plus, delimiter, hint, section, hidden }`: a name for a reserved word such as `type`,
+      other names, R-178's variable, the value's name in help, what `+name` stands for on a flag that is no boolean, the
+      `char` that splits one word into a slice's elements, the `cli.Hint` for completions (`automatic`, `nothing`,
+      `files`, `directories`, `pattern: String`, `programs`, `users`, `hosts`), the heading in help, and whether help
+      leaves it out. `#cli.Positional.{ verbatim = true }` takes every word from its place on, flags included;
+      `#cli.Trailing` takes the words after `--`, which are positional without it. `#cli.Counted` on an integer adds one
+      at each `+name`, `-name 3` setting it. `#cli.Flatten` puts a struct's fields among the flags around it, so
+      programs share them; on a `?S` they are all or nothing, so one of them given makes those without a default
+      required. `#cli.OneOf` on a union makes each variant a flag of which a line takes exactly one, at most one on a
+      `?U`. A one-letter flag is a name or alias like any other, `-v`, never a second kind, and letters do not bundle.
+- [ ] **R-424** Subcommands in `std/cli` nest: the variants of a union field without a tag are the commands, a `?U`
+      making the command optional, and a command's struct may hold such a field again. A command also takes the flags of
+      every struct above it, so `main add -verbose false` sets the program's `verbose`; a name or variable used twice
+      along one path is therefore the compile error of R-178. `#cli.Command.{ name, aliases, section, hidden }` tags a
+      variant. `#cli.External` on a variant of type `Slice(*String)` takes a command no other variant names and every
+      word after it, for programs found at run time. A word is a positional or a command, never both: a struct with both
+      is a compile error. A line without a required command prints the short help to standard error and exits 64.
+- [ ] **R-425** `#cli.Program.{ name, version, author, after_help }` on the struct describes the program, and `-version`
+      exists, and is then a reserved name, only where `version` is given. `-help` prints the full help and `-h` the
+      short one unless the program has a flag `h`; both after a command describe that command. Help lists commands,
+      arguments, flags and shared flags, or the tag's own sections, in declaration order, each with its values, default
+      and variable, and colours by R-317's rule. It wraps no line, which the terminal does. `cli.help(T)`,
+      `cli.manual(T)`, a manual page in roff for a build to install, and `cli.completions(T, shell)` return the texts.
+      Completions offer nested commands, both forms of a boolean, enum values and each hint.
+- [ ] **R-426** `cli.Usage` is `.{ kind, flag, argument, message }`: `kind` one of `unknown`, `missing`, `value`,
+      `conflict` and `invalid`, and `argument` the index of the argument at fault, `.none` for one that is missing or
+      came from the environment, so a test compares fields and no text. The message shows the line up to that argument
+      with carets under it, then the closest name and the usage line. `--name`, `--name=value` and `-name=value` are
+      unknown flags whose closest name is `-name`. `cli.invalid(&options, .field, message)` makes the usage error of a
+      rule no type states, pointing at the word that gave the field, and `cli.exit(usage)` prints one and exits 64.
+      `cli.parse_from` depends on its arguments and `context.environment` alone, so a line replays in a test.
+- [ ] **R-427** Every parsed value knows its origin. `cli.source(&options, .field)` returns `cli.Source`, a union of
+      `default`, `environment: String`, the variable, and `line: u64`, the argument's index; `cli.values(&options)`
+      lists every field as `cli.Value.{ flag, written, source }`, which prints as `-scale 5 (environment SCALE)`;
+      `cli.given` is a source other than `default`. `cli.command_line()` is the last parsed line as a shell reads it,
+      with the variables it read in front. `cli.parse` writes it to the crash report, R-208, as the note `command line`,
+      and to the log, R-265, at `debug`, as the program's first record. A value whose field or type is tagged `#secret`
+      reads `<redacted>` in all of these, in help's defaults and in usage errors, where an unknown flag's `=value` and a
+      word that follows a secret read so too, and a usage error leaves out every argument after the one at fault, which
+      was not read yet.
+- [ ] **R-428** `cli.Diagnostics`, the one field of R-178 that gives a program its development flags, in detail. `-help`
+      lists them under the section `diagnostics`. The seed holds for the calling thread and for those it starts later,
+      R-200, and a run without `-seed` draws a seed of one `u64`, so that every run can be repeated; either goes to the
+      log at `debug`, R-265, and into the crash report, R-208. A level that does not read, a `-trace_file` that does not
+      open and a `-replay` that names no recording are usage errors.
+- [ ] **R-429** `cli.form(T, name, documentation)` returns a `cli.Form`, a constant with the `parameters` of one
+      command, for a program that reads commands from lines of its own, as `std/console` does. `form.read(T, words)`
+      returns `Result(T, union { usage: cli.Usage; })` and never prints, exits, reads the environment or writes
+      `context.cli`; `-help`, `-version` and `-completions` are unknown flags there unless `T` declares them. No word
+      makes it trap, since a peer may have sent it. `form.usage()` and `form.help()` return the texts without the
+      parser's own flags, and `form.shown(words)` the line for a log, `#secret` values as `<redacted>`, and where a form
+      with secrets does not read, everything from the mistake on. `form.invalid(T, words, .field, message)` makes the
+      usage error of a rule no type states, as `cli.invalid` does for `cli.parse`. A name used twice fails the build at
+      the call, and so does, here and at `cli.parse`, a flag, command or program name of anything but ASCII letters,
+      digits, `_`, `-` and `.`, since names stand in completion scripts. Reading takes time by the length of the line,
+      for `cli.parse` too. What a form returns lives in `context.temporary`. Every text of `std/cli` that shows a word
+      escapes its control characters.
 
 # File kinds
 

@@ -64959,6 +64959,72 @@ stderr:
 diagnostics:
 ```
 
+### A union value made from an entry of its variants
+
+`meta.variant_make` builds the union that holds the payload in the variant the entry names.
+
+<!-- case: s17_variant_made_by_entry | requires: R-420, R-072, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Shape := union {
+    empty;
+    side: u32;
+};
+
+const SIDE := meta.variants(Shape)[1];
+
+const main := fn() {
+    let shape := meta.variant_make(Shape, SIDE, 4);
+    if let .side(length) := shape {
+        io.println(f"{SIDE.name} {length}");
+    }
+};
+```
+```expected
+exit: 0
+stdout:
+| side 4
+stderr:
+diagnostics:
+```
+
+### A field's default read through reflection
+
+`meta.field_default` is `.none` for a field without a default.
+
+<!-- case: s17_field_default_read_through_reflection | requires: R-421, R-072, R-209 | phase: P7 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ io, meta } := scope "std";
+
+const Options := struct {
+    name: String;
+    level: u32 = 7;
+};
+
+const NAME := meta.fields(Options)[0];
+const LEVEL := meta.fields(Options)[1];
+
+const main := fn() {
+    if let .some(level) := meta.field_default(LEVEL) {
+        io.println(f"{level}");
+    }
+    io.println(f"{meta.field_default(NAME) is .none}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 7
+| true
+stderr:
+diagnostics:
+```
+
 ## Reflection and debugging
 
 ### Field names walked in declaration order
@@ -77473,6 +77539,123 @@ exit: 0
 stdout:
 | answer: 42
 stderr:
+```
+
+### A command takes the flags of the struct above it
+
+`+verbose` belongs to the program and stands after the command too.
+
+<!-- case: s22_r424_command_takes_the_flags_above_it | requires: R-424, R-178, R-209 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const .{ cli, io } := scope "std";
+
+const Add := struct {
+    #cli.Positional
+    name: String;
+};
+
+const Options := struct {
+    verbose: b8 = false;
+    command: union { add: Add; list; };
+};
+
+const main := fn() {
+    let options := cli.parse(Options);
+    if let .add(added) := options.command {
+        io.println(f"{added.name} {options.verbose}");
+    }
+};
+```
+```expected
+command: nya run main.nl -- add milk +verbose
+exit: 0
+stdout:
+| milk true
+```
+
+### Options that break the requires of their struct are a usage error
+
+Each value reads, but together they break the clause, so the program exits 64 and no trap runs.
+
+<!-- case: s22_r423_broken_requires_is_a_usage_error | requires: R-423, R-240, R-178 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const cli := scope "std/cli";
+
+const Window := struct requires first <= last {
+    first: u32 = 0;
+    last: u32 = 10;
+};
+
+const main := fn() {
+    let window := cli.parse(Window);
+};
+```
+```expected
+command: nya run main.nl -- -first 20
+exit: 64
+stdout:
+```
+
+### A value knows where it came from
+
+One value comes from the line, the other from its field's default.
+
+<!-- case: s22_r427_source_of_a_value | requires: R-427, R-178, R-209 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const .{ cli, io } := scope "std";
+
+const Options := struct {
+    scale: u32 = 1;
+    level: u32 = 1;
+};
+
+const main := fn() {
+    let options := cli.parse(Options);
+    io.println(f"{cli.source(&options, .scale) is .line(_)} {cli.source(&options, .level) is .default}");
+};
+```
+```expected
+command: nya run main.nl -- -scale 5
+exit: 0
+stdout:
+| true true
+```
+
+### A form reads a line of the program's own
+
+`form.read` returns the usage error and never exits.
+
+<!-- case: s22_r429_form_reads_a_line_without_exiting | requires: R-429, R-426, R-209 | phase: P7 | kind: command -->
+```nya path=main.nl
+scope main;
+
+const .{ cli, io } := scope "std";
+
+const Say := struct {
+    count: u32 = 1;
+};
+
+const SAY := cli.form(Say, "say", "Says it.");
+
+const main := fn() {
+    if let .value(say) := SAY.read(Say, .{ "-count", "3" }) {
+        io.println(f"{say.count}");
+    }
+    io.println(f"{SAY.read(Say, .{ "-count", "many" }) is .error(_)}");
+};
+```
+```expected
+command: nya run main.nl
+exit: 0
+stdout:
+| 3
+| true
 ```
 
 ## Diagnostics
