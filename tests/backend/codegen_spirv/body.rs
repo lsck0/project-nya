@@ -37,7 +37,7 @@ fn tool_run(platform: &Platform, program: &str, arguments: &[&str], module: &Pat
 
 /// Every reader R-094 names takes the shader: `spirv-val` for Vulkan 1.0, SPIRV-Cross back to Vulkan's GLSL, and
 /// naga to WGSL from the module whose textures stand apart from their samplers. Returns the WGSL.
-pub(super) fn readers_take(name: &str, shader: &Shader) -> Result<String, String> {
+pub fn readers_take(name: &str, shader: &Shader) -> Result<String, String> {
     let platform = Platform::real();
     let directory = Path::new(BUILD_DIRECTORY).join("spirv");
     let mut wgsl = String::new();
@@ -178,6 +178,11 @@ fn draw_run(
 /// of its size, upright and opaque, through SDL's GPU API.
 #[test]
 fn the_image_shaders_draw_the_picture_on_a_device() {
+    picture_assert_drawn("drawn", &image_vertex(), &image_fragment());
+}
+
+/// The two shaders of the image program draw a picture upright and opaque.
+pub fn picture_assert_drawn(name: &str, vertex: &Shader, fragment: &Shader) {
     const SIDE: usize = 16;
     let platform = Platform::real();
     let mut picture: Vec<u8> = Vec::with_capacity(4 * SIDE * SIDE);
@@ -186,8 +191,8 @@ fn the_image_shaders_draw_the_picture_on_a_device() {
             picture.extend([(16 * row) as u8, (16 * column) as u8, (row * column) as u8, 128]);
         }
     }
-    let read = bytes_write(&platform, "picture", &picture);
-    let drawn = draw_run(&platform, "drawn", [&image_vertex(), &image_fragment()], (SIDE, &read), "attribute");
+    let read = bytes_write(&platform, &format!("{name}.picture"), &picture);
+    let drawn = draw_run(&platform, name, [vertex, fragment], (SIDE, &read), "attribute");
     for alpha in picture.iter_mut().skip(3).step_by(4) {
         *alpha = 255;
     }

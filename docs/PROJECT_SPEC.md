@@ -202,6 +202,7 @@ crates/
     lower/scalars.rs        constants, scalar intrinsics and conversions
     lower/vectors.rs        vectors and matrices: lanes through slots, operators column by column, R-045
     lower/program.rs        a checked program's modules, the entry and the trap sites' positions
+    lower/shader.rs         a `@shader` entry and what it reaches, for the SPIR-V backend, R-090
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
     codegen_llvm/c_call.rs  values crossing to and from C, and the function C calls around an exported one, R-058

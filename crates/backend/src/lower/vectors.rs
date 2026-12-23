@@ -5,7 +5,6 @@ use frontend::check::Shape;
 use frontend::lang::{Intrinsic, Lanes, Operation};
 
 use super::places::is_empty;
-use super::scalars::opcode_of;
 use super::{Lowerer, class_of, ir_type};
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, Type, Value};
@@ -193,7 +192,7 @@ impl Lowerer<'_, '_> {
                 _ => (shape, value),
             })
             .collect();
-        let opcode = opcode_of(intrinsic.operation);
+        let opcode = self.opcode(intrinsic.operation);
         let vector = vector_type(lanes);
         let apply = |lowerer: &mut Self, column: u32| {
             let each: Vec<Value> =

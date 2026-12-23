@@ -4,7 +4,7 @@
 use frontend::check::Shape;
 use frontend::lang::{Intrinsic, Operation, Scalar};
 
-use super::{Lowerer, class_of, ir_type};
+use super::{Arithmetic, Lowerer, class_of, ir_type};
 use crate::ir::opcode::Opcode;
 use crate::ir::{Class, SymbolKind, Type, Value};
 
@@ -39,7 +39,27 @@ pub const fn opcode_of(operation: Operation) -> Opcode {
     }
 }
 
+/// The row of an integer operation that wraps where `opcode` traps; any other row is its own.
+const fn wrapping(opcode: Opcode) -> Opcode {
+    match opcode {
+        Opcode::Add => Opcode::AddWrap,
+        Opcode::Subtract => Opcode::SubtractWrap,
+        Opcode::Multiply => Opcode::MultiplyWrap,
+        Opcode::Divide => Opcode::DivideWrap,
+        Opcode::Remainder => Opcode::RemainderWrap,
+        _ => opcode,
+    }
+}
+
 impl Lowerer<'_, '_> {
+    /// The row an operation is lowered to under the function's arithmetic.
+    pub(super) fn opcode(&self, operation: Operation) -> Opcode {
+        match self.arithmetic {
+            Arithmetic::Checked => opcode_of(operation),
+            Arithmetic::Wrapping => wrapping(opcode_of(operation)),
+        }
+    }
+
     /// A number literal of its type's class, by its bits' index, a float's its IEEE 754 encoding.
     pub(super) fn number(&mut self, shape: Shape, bits: u32) -> Value {
         let Some(class) = ir_type(shape).as_class() else { panic!("a number literal's type is no scalar class") };
@@ -49,7 +69,7 @@ impl Lowerer<'_, '_> {
     /// An intrinsic over its operands, whose check traps at the copy's byte `site`, R-121.
     pub(super) fn intrinsic(&mut self, intrinsic: Intrinsic, arguments: [u32; 2], site: u32) -> Option<Value> {
         let values = self.list(arguments)?;
-        let opcode = opcode_of(intrinsic.operation);
+        let opcode = self.opcode(intrinsic.operation);
         let outer = self.builder.site_set(site);
         if let Some(value) = self.lanes_intrinsic(intrinsic, arguments, &values) {
             self.builder.site_set(outer);

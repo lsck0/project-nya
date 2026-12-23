@@ -4,8 +4,8 @@
 //! A place is a `ptr`, or such a value, whose bytes a `field` or a `load` reads where they are.
 //!
 //! This file walks the body's rows; `lower/` lowers them, a file per item of P1a: `places.rs`, `calls.rs`, `control.rs`
-//! and `scalars.rs`, and `program.rs` gathers a program's modules. A row whose item has not landed reports not supported
-//! yet.
+//! and `scalars.rs`; `program.rs` gathers a program's modules and `shader.rs` a `@shader` entry's functions. A row
+//! whose item has not landed reports not supported yet.
 
 use std::collections::BTreeMap;
 
@@ -15,6 +15,7 @@ use frontend::database::FunctionCode;
 use frontend::lang::{self, Scalar};
 use harness::log::Level;
 
+use crate::codegen_spirv::{BLOCK_NONE, Region, RegionKind};
 use crate::ir::opcode::TrapKind;
 use crate::ir::{
     Class, DataRelocation, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value,
@@ -26,10 +27,12 @@ mod matching;
 mod places;
 mod program;
 mod scalars;
+mod shader;
 mod vectors;
 
 pub use program::{entry_declared, module_name, program_libraries, program_lower};
 pub use scalars::opcode_of;
+pub use shader::shader_lower;
 
 /// The machine class of a scalar.
 pub fn class_of(scalar: Scalar) -> Class {
@@ -131,8 +134,31 @@ pub fn functions_sites_place(module: &mut Module, position: impl Fn(usize, u32) 
     }
 }
 
+/// What an integer operation does past its type's range.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Arithmetic {
+    /// It traps, R-032.
+    Checked,
+    /// It wraps, and a division gives what WGSL's does: the code a `@shader` entry reaches, R-095.
+    Wrapping,
+}
+
+/// A lowered function, and for a shader the regions of its blocks, `codegen_spirv::Region`, outer before inner.
+struct LoweredFunction {
+    function: IrFunction,
+    regions: Vec<Region>,
+}
+
 /// Lowers one checked function, its symbols added to `table`.
 pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunction {
+    function_lower_with_regions(input, table, Arithmetic::Checked).function
+}
+
+fn function_lower_with_regions(
+    input: &FunctionInput,
+    table: &mut SymbolTable,
+    arithmetic: Arithmetic,
+) -> LoweredFunction {
     let symbol = table.add(SymbolKind::Function, input.symbol.as_bytes());
     let _span = harness::probe!("lower", u64::from(symbol.0));
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter)).collect();
@@ -154,6 +180,8 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
         places_computed: Vec::new(),
         cleanups: Vec::new(),
         exits: vec![None; input.body.targets.len()],
+        arithmetic,
+        regions: Vec::new(),
     };
     let mut position = 0;
     for (local, parameter) in parameters.iter().enumerate() {
@@ -164,7 +192,7 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
     lowerer.body();
     harness::log!(Level::Debug, "lower.function", text = &input.symbol);
     harness::counter!("lower.expressions", input.body.expressions.len() as u64);
-    lowerer.builder.finish()
+    LoweredFunction { function: lowerer.builder.finish(), regions: lowerer.regions }
 }
 
 /// A shape's IR type: its class, or its aggregate's layout by its index in the input, which is its layout's index in
@@ -204,14 +232,88 @@ struct Lowerer<'input, 'table> {
     cleanups: Vec<control::Cleanup>,
     /// Where a `break` and a `continue` of each target go, once its lowering has begun.
     exits: Vec<Option<control::Exit>>,
+    arithmetic: Arithmetic,
+    regions: Vec<Region>,
+}
+
+/// Where the paths out of a region meet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RegionExit {
+    /// At the block begun after it.
+    NextBlock,
+    /// No path goes on from it.
+    Nowhere,
+}
+
+/// A region whose blocks are being lowered, by its index.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct OpenRegion {
+    index: usize,
 }
 
 impl Lowerer<'_, '_> {
+    /// Opens a region at the block being lowered. Only a shader's regions are kept, since no one reads a host
+    /// function's.
+    fn region_open(&mut self, kind: RegionKind) -> OpenRegion {
+        let index = self.regions.len();
+        if self.arithmetic == Arithmetic::Wrapping {
+            let start = self.builder.block_index();
+            self.regions.push(Region { kind, start, end: BLOCK_NONE, merge: BLOCK_NONE, again: BLOCK_NONE });
+        }
+        OpenRegion { index }
+    }
+
+    /// Ends a region after the block lowered last.
+    fn region_close(&mut self, open: OpenRegion, exit: RegionExit) {
+        let end = self.builder.block_index() + 1;
+        let Some(region) = self.regions.get_mut(open.index) else { return };
+        region.end = end;
+        region.merge = match exit {
+            RegionExit::NextBlock => end,
+            RegionExit::Nowhere => BLOCK_NONE,
+        };
+    }
+
+    /// `region_close` of a block around what several paths leave for the block after it. Where one construct fills it,
+    /// that one takes its exit, so no path leaves two regions at one place.
+    fn region_around_close(&mut self, open: OpenRegion, exit: RegionExit) {
+        self.region_close(open, exit);
+        let Some(&around) = self.regions.get(open.index) else { return };
+        let Some(inside) = self.regions.get_mut(open.index + 1) else { return };
+        let fills = inside.start == around.start && inside.end == around.end && inside.merge == BLOCK_NONE;
+        if fills && inside.kind != RegionKind::Loop {
+            inside.merge = around.merge;
+            self.regions.remove(open.index);
+        }
+    }
+
+    /// Says that the block being lowered is where a loop goes on to its next iteration.
+    fn region_repeats_here(&mut self, open: OpenRegion) {
+        let again = self.builder.block_index();
+        if let Some(region) = self.regions.get_mut(open.index) {
+            region.again = again;
+        }
+    }
+
     /// Lowers an expression where it stands and gives the value its place wants, `Value::NONE` for one without bytes.
     /// `None` says the path ended inside it, R-060: the block has its terminator, so every row that takes operands stops
     /// at the first `None`, and what would follow is never lowered. A trap stands where a callee that promised not to
     /// return did.
     fn expression(&mut self, expression: u32) -> Option<Value> {
+        let value = self.value_before_conversion(expression)?;
+        let index = expression as usize;
+        let shape = self.input.shapes[index];
+        Some(match self.input.conversions[index] {
+            Conversion::Same if matches!(shape, Shape::Void | Shape::Never) => Value::NONE,
+            Conversion::Same => value,
+            Conversion::Pointee(pointee) => self.pointee_read(value, pointee),
+            Conversion::Widen(scalar) => self.widen(value, scalar),
+            Conversion::Parts(to) => self.parts_convert(shape, value, to),
+        })
+    }
+
+    /// An expression's value in its own type, before the conversion its place asks for.
+    fn value_before_conversion(&mut self, expression: u32) -> Option<Value> {
         let index = expression as usize;
         let shape = self.input.shapes[index];
         let site = self.input.body.sites[index];
@@ -251,14 +353,7 @@ impl Lowerer<'_, '_> {
         if self.builder.is_terminated() {
             return None;
         }
-        let value = value?;
-        Some(match self.input.conversions[index] {
-            Conversion::Same if matches!(shape, Shape::Void | Shape::Never) => Value::NONE,
-            Conversion::Same => value,
-            Conversion::Pointee(pointee) => self.pointee_read(value, pointee),
-            Conversion::Widen(scalar) => self.widen(value, scalar),
-            Conversion::Parts(to) => self.parts_convert(shape, value, to),
-        })
+        value
     }
 
     /// `meta.trap`, whose message is a string's bytes, R-121.

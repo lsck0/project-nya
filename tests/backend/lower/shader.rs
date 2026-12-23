@@ -1,0 +1,196 @@
+//! `crates/backend/src/lower/shader.rs`: entries written in nya, lowered to a `Shader` and compiled. The image program's
+//! vertex entry draws the picture on a device as the one built by hand does, and every form of control flow gives a
+//! module each reader takes, R-090, R-094.
+
+use std::path::{Path, PathBuf};
+
+use backend::codegen_spirv::{Binding, Mark, RegionKind, Shader, Stage};
+use backend::lower::{function_hash, shader_lower};
+use frontend::loader::{self, Layout};
+use fuzz::generate_shader::image_fragment;
+use harness::jobs::SimulatedExecutor;
+use harness::sim::{Faults, Platform, Seed};
+
+use crate::codegen_spirv::body::{picture_assert_drawn, readers_take};
+
+const ROOT_PATH: &str = "/project/main.nl";
+/// The scope whose marks the compiler owns, R-092: a mark needs no declaration of the file.
+const GPU: &str = "scope gpu;\n";
+
+/// The entry `name` of a program that checks, over the checkout's `std/`.
+fn entry_lower(source: &str, name: &str) -> Shader {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let write = |path: &Path, bytes: &[u8]| {
+        platform.files.write(path, bytes).expect("the simulated file system writes");
+    };
+    let std = Path::new("/toolchain/std");
+    for file in ["core.nl", "io.nl", "meta.nl"] {
+        let bytes = Platform::real().files.read(&Path::new("std").join(file)).expect("std reads");
+        write(&std.join(file), &bytes);
+    }
+    write(&std.join("gpu.nl"), GPU.as_bytes());
+    write(Path::new(ROOT_PATH), source.as_bytes());
+    let layout = Layout { std: std.to_owned(), project: PathBuf::from("/project") };
+    let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
+    loaded.database.code_hasher_install(function_hash);
+    let database = &loaded.database;
+    let mut entry = None;
+    for &file in database.files() {
+        let diagnostics = database.file_check_diagnostics(file);
+        assert!(diagnostics.is_empty(), "{}: {diagnostics:?}", database.path(file).display());
+        if database.path(file) == Path::new(ROOT_PATH) {
+            let mut declarations = database.declarations(file).into_iter();
+            entry = declarations.find(|&declaration| database.declaration_key(declaration).name == name);
+        }
+    }
+    let entry = entry.unwrap_or_else(|| panic!("the program declares `{name}`"));
+    shader_lower(&loaded, entry, |path| path.to_string_lossy().into_owned(), true)
+        .unwrap_or_else(|| panic!("`{name}` is an entry"))
+}
+
+const IMAGE_VERTEX: &str = "scope main;
+
+const gpu := scope \"std/gpu\";
+
+const Corner := struct {
+    position: f32x2;
+};
+
+const Varying := struct {
+    @gpu.position position: f32x4;
+    uv: f32x2;
+};
+
+@shader(.vertex)
+const picture_vertex := fn(corner: Corner) -> Varying {
+    let x := corner.position.x;
+    let y := corner.position.y;
+    return .{ position = .{ x, y, 0, 1 }, uv = .{ 0.5 + 0.5 * x, 0.5 - 0.5 * y } };
+};
+";
+
+#[test]
+fn the_image_vertex_entry_in_nya_draws_the_picture_on_a_device() {
+    let vertex = entry_lower(IMAGE_VERTEX, "picture_vertex");
+    assert_eq!((vertex.name.as_str(), vertex.stage), ("picture_vertex", Stage::Vertex));
+    assert_eq!(vertex.parameters[0].binding, Binding::Input(vec![Mark::Location]));
+    assert_eq!(vertex.result, [Mark::Position, Mark::Location]);
+    let wgsl = readers_take("nya_image_vertex", &vertex).unwrap_or_else(|error| panic!("{error}"));
+    for name in ["Corner", "Varying", "uv"] {
+        assert!(wgsl.contains(name), "the shader keeps the name `{name}`, R-094:\n{wgsl}");
+    }
+    picture_assert_drawn("nya_image", &vertex, &image_fragment());
+}
+
+/// One vertex entry whose helper is `body`, from a `u32` to a `u32`.
+fn helper_program(body: &str) -> String {
+    format!(
+        "scope main;
+
+const gpu := scope \"std/gpu\";
+
+const mixed := fn(value: u32) -> u32 {{
+{body}}};
+
+@shader(.vertex)
+const entry := fn(@gpu.vertex_index vertex: u32) -> @gpu.position f32x4 {{
+    let placed := mixed(vertex);
+    return if placed > 3 {{ .{{ 0, 0, 0, 1 }} }} else {{ .{{ 1, 0, 0, 1 }} }};
+}};
+"
+    )
+}
+
+/// A helper's body and the kinds of region it has.
+struct Form {
+    name: &'static str,
+    body: &'static str,
+    regions: &'static [RegionKind],
+}
+
+const FORMS: &[Form] = &[
+    Form {
+        name: "early_return",
+        body: "    if value > 9 {
+        return 1;
+    }
+    return value + 2;
+",
+        regions: &[RegionKind::If],
+    },
+    Form {
+        name: "loop_left_early",
+        body: "    let mut left := value;
+    let mut sum: u32 = 0;
+    loop limit iterations 100 {
+        if left == 0 {
+            break;
+        }
+        left -= 1;
+        if left % 3 == 0 {
+            continue;
+        }
+        if sum > 40 {
+            return sum;
+        }
+        sum += left;
+    }
+    return sum;
+",
+        regions: &[RegionKind::Loop, RegionKind::If],
+    },
+    Form {
+        name: "labelled_block",
+        body: "    let found: u32 = block:outer {
+        loop {
+            if value > 7 {
+                break outer 5;
+            }
+            break;
+        }
+        value * 2
+    };
+    return found;
+",
+        regions: &[RegionKind::Block, RegionKind::Loop, RegionKind::If],
+    },
+    Form {
+        name: "guarded_switch",
+        body: "    return switch value {
+        case 0, 1 { 4 }
+        case 2 if value + 1 > 7 { 5 }
+        case _ if value > 60 { 6 }
+        case _ { value }
+    };
+",
+        regions: &[RegionKind::Block, RegionKind::Switch, RegionKind::If],
+    },
+    Form {
+        name: "deferred",
+        body: "    let mut count := value;
+    {
+        defer count += 1;
+        if count > 4 {
+            return count;
+        }
+        count *= 2;
+    }
+    return count;
+",
+        regions: &[RegionKind::If],
+    },
+];
+
+#[test]
+fn every_form_of_control_flow_gives_a_module_the_readers_take() {
+    for form in FORMS {
+        let shader = entry_lower(&helper_program(form.body), "entry");
+        assert_eq!(shader.parameters[0].binding, Binding::VertexIndex);
+        assert_eq!(shader.result, [Mark::Position]);
+        let kinds: Vec<RegionKind> = shader.regions.iter().flatten().map(|region| region.kind).collect();
+        for kind in form.regions {
+            assert!(kinds.contains(kind), "{} has a {kind:?}: {:?}", form.name, shader.regions);
+        }
+        readers_take(form.name, &shader).unwrap_or_else(|error| panic!("{error}\n{:?}", shader.regions));
+    }
+}

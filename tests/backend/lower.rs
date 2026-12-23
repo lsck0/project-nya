@@ -38,6 +38,7 @@ mod operands;
 mod places;
 mod program;
 mod scalars;
+mod shader;
 mod twins;
 mod values;
 mod vectors;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use harness::sim::{Faults, FileSystem, Platform, RealFileSystem, Seed, SimulatedConsole, SimulatedEnvironment};
 
-mod body;
+pub mod body;
 mod number;
 mod regions;
 mod words;

@@ -7,10 +7,14 @@
 //!
 //! A `defer` begins a cleanup scope, R-056, and each exit of its block lowers the deferred block once more, its own
 //! expansion, so a deferred statement is evaluated where the exit is and no path carries a flag of which exit it takes.
+//!
+//! Each construct notes the blocks it covers as a region, which the SPIR-V backend writes a shader's by, R-090.
 
-use frontend::check::{DeferWhen, Shape, Statement, Target};
+use frontend::check::{DeferWhen, Expression, Shape, Statement, Target};
+use frontend::lang::Scalar;
 
-use super::{Lowerer, ir_type};
+use super::{Arithmetic, Lowerer, OpenRegion, RegionExit, ir_type};
+use crate::codegen_spirv::RegionKind;
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, CleanupScope, Label, Type, Value};
 
@@ -23,10 +27,18 @@ pub(super) struct Entry {
     cleanups: usize,
 }
 
+impl RegionExit {
+    /// The exit of a region whose paths go on at `entry`, the next block to begin.
+    pub(super) fn through(entry: &Entry) -> Self {
+        if entry.entered { Self::NextBlock } else { Self::Nowhere }
+    }
+}
+
 /// A block that repeats over a number.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Counted {
     entry: Entry,
+    region: OpenRegion,
     pub(super) value: Value,
 }
 
@@ -41,7 +53,7 @@ pub(super) struct Cleanup {
 /// Where the paths out of a construct meet, with the value each hands on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Join {
-    entry: Entry,
+    pub(super) entry: Entry,
     /// The value's type, `void` for none.
     result: Type,
     /// The slot an aggregate is handed on in.
@@ -169,12 +181,14 @@ impl Lowerer<'_, '_> {
             let (mut runs, mut after) = (self.entry(), self.entry());
             let (run, skip) = ((Self::enter(&mut runs), &[][..]), (Self::enter(&mut after), &[][..]));
             let (then, otherwise) = if cleanup.when == DeferWhen::Error { (run, skip) } else { (skip, run) };
+            let region = self.region_open(RegionKind::If);
             self.builder.branch(failed, then, otherwise);
             self.entry_begin(runs, &[]);
             self.deferred_run(cleanup.block);
             if !self.builder.is_terminated() {
                 self.jump(&mut after);
             }
+            self.region_close(region, RegionExit::NextBlock);
             self.entry_begin(after, &[]);
         }
         self.cleanups = live;
@@ -224,13 +238,15 @@ impl Lowerer<'_, '_> {
         let entry = self.entry();
         self.builder.jump(entry.label.block(), &[first]);
         self.entry_begin(entry, &[Type::class(Class::U64)]);
-        Counted { entry, value: self.builder.argument(0) }
+        let region = self.region_open(RegionKind::Loop);
+        Counted { entry, region, value: self.builder.argument(0) }
     }
 
     /// Repeats the block over `next` while `more` holds, and goes on after it.
     pub(super) fn count_end(&mut self, counted: Counted, more: Value, next: Value) {
         let after = self.entry();
         self.builder.branch(more, (counted.entry.label.block(), &[next]), (after.label.block(), &[]));
+        self.region_close(counted.region, RegionExit::NextBlock);
         self.entry_begin(after, &[]);
     }
 
@@ -288,6 +304,7 @@ impl Lowerer<'_, '_> {
     /// `break`s that name it, R-284.
     pub(super) fn block_value(&mut self, shape: Shape, block: u32, target: Option<u32>) -> Option<Value> {
         let Some(target) = target else { return self.block_run(block) };
+        let region = self.region_open(RegionKind::Block);
         let join = self.join_open(shape);
         self.exits[target as usize] = Some(Exit { join, again: None });
         let value = self.block_run(block);
@@ -295,16 +312,41 @@ impl Lowerer<'_, '_> {
         if let Some(value) = value {
             self.join_enter(&mut join, value);
         }
+        self.region_close(region, RegionExit::through(&join.entry));
         self.join_close(join)
+    }
+
+    /// The class of a count: a shader's sizes have 32 bits, R-091.
+    fn count_class(&self) -> Class {
+        match self.arithmetic {
+            Arithmetic::Checked => Class::U64,
+            Arithmetic::Wrapping => Class::U32,
+        }
+    }
+
+    /// The bound of a loop as a count. The checker holds a shader's to 32 bits.
+    fn loop_limit_count(&mut self, limit: u32) -> Option<Value> {
+        if self.arithmetic == Arithmetic::Checked {
+            return self.expression(limit);
+        }
+        if let Expression::Integer(bits) = self.input.body.expressions[limit as usize] {
+            return Some(self.builder.integer(Class::U32, self.input.body.integers[bits as usize]));
+        }
+        let bound = self.value_before_conversion(limit)?;
+        if self.input.shapes[limit as usize] == Shape::Scalar(Scalar::U32) {
+            return Some(bound);
+        }
+        Some(self.widen(bound, Scalar::U32))
     }
 
     /// A `loop`, whose `limit iterations` counts the back edges down and traps at the copy's byte `site` on the one past
     /// its bound, a `continue`'s among them, R-067.
     pub(super) fn repeat(&mut self, block: u32, target: u32, site: u32) -> Option<Value> {
-        let count = Type::class(Class::U64);
+        let count_class = self.count_class();
+        let count = Type::class(count_class);
         let remaining = match self.input.body.targets[target as usize] {
             Target::Loop { limit: Some(limit) } => {
-                let limit = self.expression(limit)?;
+                let limit = self.loop_limit_count(limit)?;
                 let slot = self.builder.local(count);
                 self.builder.store(count, slot, limit);
                 Some(slot)
@@ -316,6 +358,7 @@ impl Lowerer<'_, '_> {
         let mut head = self.entry();
         self.jump(&mut head);
         self.entry_begin(head, &[]);
+        let region = self.region_open(RegionKind::Loop);
         let again = if remaining.is_some() { self.entry() } else { head };
         self.exits[target as usize] = Some(Exit { join, again: Some(again) });
         let ends = self.block_run(block);
@@ -326,17 +369,19 @@ impl Lowerer<'_, '_> {
         }
         if let Some(remaining) = remaining.filter(|_| again.entered) {
             self.entry_begin(again, &[]);
+            self.region_repeats_here(region);
             let left = self.builder.load(count, remaining);
-            let zero = self.builder.integer(Class::U64, 0);
+            let zero = self.builder.integer(count_class, 0);
             let holds = self.builder.compare(Opcode::NotEqual, left, zero);
             let outer = self.builder.site_set(site);
             self.builder.check(holds, TrapKind::Limit, None);
             self.builder.site_set(outer);
-            let one = self.builder.integer(Class::U64, 1);
+            let one = self.builder.integer(count_class, 1);
             let left = self.builder.binary(Opcode::SubtractWrap, count, left, one);
             self.builder.store(count, remaining, left);
             self.jump(&mut head);
         }
+        self.region_close(region, RegionExit::through(&exit.join.entry));
         self.join_close(exit.join)
     }
 

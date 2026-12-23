@@ -13,6 +13,9 @@
 //! 4. `arm_lower` writes the guard and the block of the arm.
 //!
 //! Each clause and each arm stands once in the code, however the patterns overlap.
+//!
+//! For a shader each IR `switch` or branch is a region, and so is all that may go on at one block, which begins right
+//! behind it: the join, a shared arm, the arms after a guard, the clauses after a group.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -21,7 +24,8 @@ use frontend::check::{Arm, Guard, Pattern, Shape};
 
 use super::control::{Entry, Join};
 use super::places::is_empty;
-use super::{Lowerer, ir_type};
+use super::{Lowerer, OpenRegion, RegionExit, ir_type};
+use crate::codegen_spirv::RegionKind;
 use crate::ir::opcode::{Opcode, TrapKind};
 use crate::ir::{Class, Type, Value};
 
@@ -82,6 +86,8 @@ struct Group {
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct SharedArm {
     entry: Entry,
+    /// Around what may go on at the arm.
+    region: OpenRegion,
     /// Where each pattern leaves the value of a local they all bind.
     slots: BTreeMap<u32, Value>,
 }
@@ -106,6 +112,13 @@ struct Matching<'input> {
     join: Join,
     /// Where the `switch` stands.
     site: u32,
+}
+
+impl TestedValue {
+    /// The region of the instruction `tested_value_branch` ends the block with.
+    fn region_kind(self) -> RegionKind {
+        if self.class == Class::B8 { RegionKind::If } else { RegionKind::Switch }
+    }
 }
 
 impl Subjects {
@@ -150,6 +163,7 @@ impl Lowerer<'_, '_> {
             join: self.join_open(shape),
             site,
         };
+        let region = self.region_open(RegionKind::Block);
         let mut start = 0;
         while start < arms.len() {
             let guarded = arms[start..].iter().position(|arm| arm.guards[0] != arm.guards[1]);
@@ -157,12 +171,14 @@ impl Lowerer<'_, '_> {
             self.arms_until_guard_lower(&mut matching, start..end);
             let guard_failed = matching.entries[matching.guard_failed];
             if !guard_failed.entered {
+                self.region_around_close(region, RegionExit::through(&matching.join.entry));
                 return self.join_close(matching.join);
             }
             self.entry_begin(guard_failed, &[]);
             start = end;
         }
         self.none_taken_trap(site);
+        self.region_around_close(region, RegionExit::through(&matching.join.entry));
         self.join_close(matching.join)
     }
 
@@ -175,8 +191,9 @@ impl Lowerer<'_, '_> {
 
     /// The arms of a range, all but the last without a guard.
     fn arms_until_guard_lower(&mut self, matching: &mut Matching<'_>, arms: Range<usize>) {
+        let region = self.region_open(RegionKind::Block);
         let mut clauses = Vec::new();
-        for index in arms {
+        for index in arms.clone() {
             let patterns = matching.arms[index].patterns;
             for pattern in patterns[0]..patterns[1] {
                 clauses.push(Clause {
@@ -185,6 +202,10 @@ impl Lowerer<'_, '_> {
                     names: Vec::new(),
                 });
             }
+        }
+        // The shared arms follow in order, so the region before the last one lies around those before the others.
+        for index in arms.rev() {
+            let patterns = matching.arms[index].patterns;
             if patterns[1] - patterns[0] > 1 {
                 let shared = self.shared_arm(patterns[0]);
                 matching.shared.insert(index, shared);
@@ -194,8 +215,10 @@ impl Lowerer<'_, '_> {
         matching.entries.push(self.entry());
         self.matching_clause_branch(matching, clauses, matching.guard_failed);
         for (index, shared) in std::mem::take(&mut matching.shared) {
+            self.region_around_close(shared.region, RegionExit::through(&shared.entry));
             self.shared_arm_lower(matching, index, &shared);
         }
+        self.region_around_close(region, RegionExit::through(&matching.entries[matching.guard_failed]));
         matching.subjects.parts_forget(1);
     }
 
@@ -230,10 +253,17 @@ impl Lowerer<'_, '_> {
             matching.entries.len() - 1
         };
         let groups = self.clauses_group_by_value(clauses, tested);
-        self.groups_branch_by_value(matching, groups, tested, group_failed);
-        if group_failed != none_matched && matching.entries[group_failed].entered {
-            self.entry_begin(matching.entries[group_failed], &[]);
-            self.matching_clause_branch(matching, later, none_matched);
+        if group_failed == none_matched {
+            self.groups_branch_by_value(matching, groups, tested, none_matched);
+        } else {
+            let region = self.region_open(RegionKind::Block);
+            self.groups_branch_by_value(matching, groups, tested, group_failed);
+            let later_entry = matching.entries[group_failed];
+            self.region_around_close(region, RegionExit::through(&later_entry));
+            if later_entry.entered {
+                self.entry_begin(later_entry, &[]);
+                self.matching_clause_branch(matching, later, none_matched);
+            }
         }
         matching.subjects.parts_forget(count);
     }
@@ -243,7 +273,9 @@ impl Lowerer<'_, '_> {
         if !clauses.is_empty() {
             let none_matched = matching.entries.len();
             matching.entries.push(self.entry());
+            let region = self.region_open(RegionKind::Block);
             self.matching_clause_branch(matching, clauses, none_matched);
+            self.region_around_close(region, RegionExit::through(&matching.entries[none_matched]));
             if !matching.entries[none_matched].entered {
                 return;
             }
@@ -289,6 +321,7 @@ impl Lowerer<'_, '_> {
             entries.push(entry);
         }
         let tested_value = self.tested_value_load(matching.subjects.get(tested));
+        let region = self.region_open(tested_value.region_kind());
         self.tested_value_branch(tested_value, &cases, &mut matching.entries[none_matched]);
         for (group, entry) in groups.iter_mut().zip(entries) {
             if !entry.entered {
@@ -302,6 +335,7 @@ impl Lowerer<'_, '_> {
             self.matching_clause_branch(matching, std::mem::take(&mut group.clauses), none_matched);
             matching.subjects.parts_forget(count);
         }
+        self.region_close(region, RegionExit::Nowhere);
     }
 
     /// The shared arm of a clause whose one test is all that stands before it.
@@ -467,7 +501,7 @@ impl Lowerer<'_, '_> {
                 Pattern::Any | Pattern::Integer(_) | Pattern::Boolean(_) | Pattern::Variant { payload: None, .. } => {}
             }
         }
-        SharedArm { entry: self.entry(), slots }
+        SharedArm { entry: self.entry(), region: self.region_open(RegionKind::Block), slots }
     }
 
     fn shared_arm_lower(&mut self, matching: &mut Matching<'_>, arm: usize, shared: &SharedArm) {
@@ -517,13 +551,24 @@ impl Lowerer<'_, '_> {
 
     /// An arm's guard and block, whose value it hands to the join.
     fn arm_lower(&mut self, matching: &mut Matching<'_>, arm: usize) {
+        let mut guard_regions: Vec<OpenRegion> = Vec::new();
+        self.arm_lower_in_regions(matching, arm, &mut guard_regions);
+        for region in guard_regions {
+            self.region_close(region, RegionExit::Nowhere);
+        }
+    }
+
+    /// `arm_lower`, the region of each branch of the guard added to `guard_regions`, which end where the arm does.
+    fn arm_lower_in_regions(&mut self, matching: &mut Matching<'_>, arm: usize, guard_regions: &mut Vec<OpenRegion>) {
         let input = self.input;
         let arm = matching.arms[arm];
         for guard in &input.body.guards[arm.guards[0] as usize..arm.guards[1] as usize] {
             let otherwise = &mut matching.entries[matching.guard_failed];
             let is_open = match *guard {
-                Guard::Condition(condition) => self.guard_condition_lower(condition, otherwise),
-                Guard::Let { value, pattern } => self.guard_let_lower(value, pattern, otherwise, matching.site),
+                Guard::Condition(condition) => self.guard_condition_lower(condition, otherwise, guard_regions),
+                Guard::Let { value, pattern } => {
+                    self.guard_let_lower(value, pattern, otherwise, matching.site, guard_regions)
+                }
             };
             if !is_open {
                 return;
@@ -535,16 +580,28 @@ impl Lowerer<'_, '_> {
     }
 
     /// Goes on where the condition holds and else at `otherwise`; `false` when it ended the path.
-    fn guard_condition_lower(&mut self, condition: u32, otherwise: &mut Entry) -> bool {
+    fn guard_condition_lower(
+        &mut self,
+        condition: u32,
+        otherwise: &mut Entry,
+        guard_regions: &mut Vec<OpenRegion>,
+    ) -> bool {
         let Some(condition) = self.expression(condition) else { return false };
         let holds = self.truth(condition);
-        self.continue_where(holds, otherwise);
+        guard_regions.push(self.continue_where(holds, otherwise));
         true
     }
 
     /// Goes on with the pattern's names where the value matches it and else at `otherwise`; `false` when the path
     /// ended. A value the pattern cannot read traps at `site`, the `switch`'s.
-    fn guard_let_lower(&mut self, value: u32, pattern: u32, otherwise: &mut Entry, site: u32) -> bool {
+    fn guard_let_lower(
+        &mut self,
+        value: u32,
+        pattern: u32,
+        otherwise: &mut Entry,
+        site: u32,
+        guard_regions: &mut Vec<OpenRegion>,
+    ) -> bool {
         let shape = self.wanted_shape(value);
         let Some(value) = self.expression(value) else { return false };
         let mut subjects = Subjects::from_whole_value(value, shape);
@@ -558,18 +615,20 @@ impl Lowerer<'_, '_> {
             let tested = self.tested_value_load(subjects.get(test.subject));
             let wanted = self.builder.integer(tested.class, self.pattern_constant(test.pattern));
             let holds = self.builder.compare(Opcode::Equal, tested.value, wanted);
-            self.continue_where(holds, otherwise);
+            guard_regions.push(self.continue_where(holds, otherwise));
             self.passed_test_replace_by_payload(&mut subjects, &mut clause, test.subject);
         }
         self.clause_names_define(&subjects, &clause);
         true
     }
 
-    /// Goes on where `holds` and else at `otherwise`.
-    fn continue_where(&mut self, holds: Value, otherwise: &mut Entry) {
+    /// Goes on where `holds` and else at `otherwise`; the region of the branch lasts for as long as its path.
+    fn continue_where(&mut self, holds: Value, otherwise: &mut Entry) -> OpenRegion {
+        let region = self.region_open(RegionKind::If);
         let mut then = self.entry();
         self.builder.branch(holds, (Self::enter(&mut then), &[]), (Self::enter(otherwise), &[]));
         self.entry_begin(then, &[]);
+        region
     }
 }
 

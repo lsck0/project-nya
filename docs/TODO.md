@@ -353,6 +353,13 @@ waits for that.
   rearrange, so none of these compares a sum of several; a mark that forbids it, as GLSL's `precise`, is not planned.
 - `crates/backend/src/codegen_spirv.rs` and its directory were written before AGENTS.md's rules on readable Rust and
   have not been swept for names, order and destructuring.
+- P10, the checker's side of shaders, wip/p10-shader-check, on a merge of the shader backend and wip/p3-values. There:
+  the `@shader` and `@gpu` marks of vertex and fragment entries, what R-091 forbids over all an entry reaches, `N0039`, and
+  the lowering of an entry with its table of regions. The image program's vertex shader, written in nya, draws the exact
+  picture on lavapipe. Open, each reported or `not_supported` until then: compute entries with `@gpu.storage`,
+  `@gpu.texture`, `@gpu.invocation`, `@gpu.workgroup` and `@gpu.layout`; the fragment shader, which waits for
+  `requires is_texel(Texel)`, a call at compile time, generic intrinsics and `meta.in_shader()`; `gpu.spirv(entry)`,
+  which waits for constants of slice and struct type; R-091's registry callback, whose call the checker does not take yet.
 - P1a's exit, clauses of its row no gate test holds yet, their tests to be written after its features: `first_light`'s
   output equal to its C twin's `main.c`; `hello` to an object for every target row; the CI check finding `inkwell` and
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
