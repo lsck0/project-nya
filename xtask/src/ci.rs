@@ -112,6 +112,8 @@ const TEMPORARY: &str = concat!("temporary", "(");
 const IGNORED: &str = concat!("#[", "ignore");
 const MARKER_PATTERN: &str = r"\b(TO[D]O|FIX[M]E|XX[X]|HA[C]K)\b|\btemporary\([^)]*\)|#\[[i]gnore";
 const NOT_SUPPORTED_PATTERN: &str = r#"not_supported\("(P\d+[ab]?)"\)"#;
+/// How a comment names the file at `TODO_PATH`.
+const TODO_NAME: &str = "TODO.md";
 /// Has cargo print a line before each test process it starts, which `targets_started` reads.
 const TARGET_RUNNER: &str = concat!(
     r#"target.'cfg(all())'.runner = ["sh", "-c", "#,
@@ -1210,7 +1212,7 @@ struct TemporaryMarker<'a> {
 /// Why a line `MARKER_PATTERN` matched fails; `None` for a temporary its open row allows and for a line whose only
 /// marker is the name of `TODO.md`, the file that holds where work stands.
 fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<String> {
-    let line = line.replace(TODO_PATH, "");
+    let line = line.replace(TODO_NAME, "");
     if line.contains(IGNORED) {
         return Some("an ignored test".to_owned());
     }
@@ -1834,7 +1836,7 @@ mod tests {
     /// may write a tracked file, and every check of the change is handed it.
     #[test]
     fn steps_run_resolves_the_parent_before_any_step_and_hands_it_to_each_check() {
-        let (scratch, mut ci) = stand_in("ci-full", Mode::Full, "echo x >> TODO.md", "");
+        let (scratch, mut ci) = stand_in("ci-full", Mode::Full, "echo x >> docs/TODO.md", "");
         let root = ci.root.clone();
         write(&root, ".gitignore", "*.log\nbin/\n");
         write(&root, TODO_PATH, "phase: P0\nstarted: 2026-12-22\ntimebox_days: 100000\ngate: P0\n\n");
@@ -2010,6 +2012,7 @@ mod tests {
             ("// temporary@(passed): until P0", Some("temporary@(passed) has no open row in the temporaries table")),
             ("// temporary@(first_one)", Some("a temporary marker is `// temporary@(<name>): until P<n>`")),
             ("see TODO.md", None),
+            ("see docs/TODO.md", None),
             ("// TO@DO: x", Some("a TO@DO, FIX@ME, XX@X or HA@CK marker")),
             ("#@[ignore]", Some("an ignored test")),
         ] {
@@ -2034,7 +2037,10 @@ mod tests {
         };
         assert_eq!(ran(header, "2027-02-15"), ["ci: P0 days remaining -27 of 28, designer days 2"]);
         let stopped = ran(header, "2027-02-16");
-        assert!(stopped[1].starts_with("ci: FAIL timebox TODO.md P0 ran 56 days, twice its timebox"), "{stopped:?}");
+        assert!(
+            stopped[1].starts_with("ci: FAIL timebox docs/TODO.md P0 ran 56 days, twice its timebox"),
+            "{stopped:?}"
+        );
         assert!(stopped[1].contains("dated 2027-02-16 or later"), "{stopped:?}");
         assert_eq!(ran(&format!("{header}timebox_decision: 2027-02-16\n"), "2027-02-20").len(), 1);
         assert_eq!(ran(&format!("{header}timebox_decision: 2027-02-15\n"), "2027-02-20").len(), 2);

@@ -955,7 +955,12 @@ mod tests {
     fn sources_changed_reads_only_paths_under_a_source_root() {
         let paths = |list: &[&str]| list.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>();
         assert!(!sources_changed(&paths(&[])));
-        assert!(!sources_changed(&paths(&["tests/lex.rs", "docs/PROJECT_SPEC.md", "TODO.md", "benches/budgets.toml"])));
+        assert!(!sources_changed(&paths(&[
+            "tests/lex.rs",
+            "docs/PROJECT_SPEC.md",
+            "docs/TODO.md",
+            "benches/budgets.toml"
+        ])));
         assert!(!sources_changed(&paths(&["cratesque/lib.rs", "tests/crates/lib.rs"])));
         for source in ["crates/frontend/src/syntax.rs", "std/io.nl", "xtask/src/parent.rs", "fuzz/Cargo.toml"] {
             assert!(sources_changed(&paths(&["tests/lex.rs", source])), "{source}");

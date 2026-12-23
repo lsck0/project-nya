@@ -15,7 +15,7 @@ use regex::Regex;
 use serde_json::Value;
 
 const DOCUMENT_PATH: &str = "tests/golden/language.md";
-const TODO_PATH: &str = "TODO.md";
+const TODO_PATH: &str = "docs/TODO.md";
 const STD_DIRECTORY: &str = "std";
 const PHASES: [&str; 15] =
     ["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];

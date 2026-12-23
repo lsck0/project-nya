@@ -44,7 +44,7 @@ use counts::{Counts, bench_id, counts_measure};
 const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
 const BUDGETS_PATH: &str = "benches/budgets.toml";
 const PROJECT_SPEC_PATH: &str = "docs/PROJECT_SPEC.md";
-const TODO_PATH: &str = "TODO.md";
+const TODO_PATH: &str = "docs/TODO.md";
 const PHASES: &[&str] =
     &["P0", "P1a", "P1b", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P12", "P13"];
 

@@ -468,7 +468,7 @@ fn an_edit_of_a_document_compiles_no_bench_again() {
     }
     let touch = ProcessCommand {
         program: "touch".into(),
-        arguments: vec!["TODO.md".to_owned()],
+        arguments: vec!["docs/TODO.md".to_owned()],
         directory: None,
         environment: Vec::new(),
     };

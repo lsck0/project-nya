@@ -83,6 +83,7 @@ The repository is `project-nya`, developed as Plan: Development says.
 
 ```
 docs/
+  TODO.md                   where work stands: the header the gate reads, phase, start date, timebox; its open tasks
   LANGUAGE_SPEC.md          how the language and its nya command work
   COMPILER_SPEC.md          how the compiler is built
   PROJECT_SPEC.md           conventions, layout, plan and every decision; the three are the whole truth
@@ -96,7 +97,6 @@ AGENTS.md                   commands, each week's passing command, the seed repl
                             gotchas
 LICENSE                     the MIT licence of the whole repository
 README.md                   the front page, written by the designer only
-TODO.md                     where work stands: the header the gate reads, phase, start date, timebox; its open tasks
 Cargo.toml                  the workspace of the crates below and xtask, `exclude = ["fuzz"]`, and the root package
                             nya-tests owning tests/ and benches/
 devenv.nix                  the development shell: Rust, LLVM, clang, lld and every tool at the pins of Dependencies
@@ -8429,3 +8429,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   and R-091: it is refused as an error, by itself and as a field of a struct. SPIR-V has no union, and a struct with
   every member at offset 0 is none: Vulkan allows no members that overlap in a buffer, and in a local each member would
   keep bytes of its own, so what one writes another would not read.
+- 2026-12-24, where `TODO.md` lies, decided by the designer: it moves from the root into `docs/`, beside the specs. The
+  gate, the golden document's runner and the checklist read `docs/TODO.md`; the specs, the comments and the entries above
+  go on naming it `TODO.md`, the only file of that name.

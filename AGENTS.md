@@ -28,7 +28,7 @@ Ids `R-NNN` are one space across the three. A requirement is done, `- [x]`, only
 
 ## Where the work stands
 
-`TODO.md` at the root holds the current phase, its start date and timebox, the open spec gaps and questions for the
+`docs/TODO.md` holds the current phase, its start date and timebox, the open spec gaps and questions for the
 designer, and the stopping point of the last session. Read it first; update it before you stop. If it does not exist,
 the project is at its start: create it with the header below, P0's timebox being 28 days from the first commit, then
 `## Now`, `## Next`, `## Spec gaps decided by the agent`, `## Questions` and `## Last stop`. `cargo xtask ci` reads the
