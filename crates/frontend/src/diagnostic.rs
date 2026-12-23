@@ -146,6 +146,11 @@ impl Span {
     pub fn new(file: FileId, start: u32, end: u32) -> Self {
         Self { file, start, end: end.max(start) }
     }
+
+    /// The bytes from the first of the two to the last, both of one file.
+    pub fn joined(self, other: Self) -> Self {
+        Self { file: self.file, start: self.start.min(other.start), end: self.end.max(other.end) }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

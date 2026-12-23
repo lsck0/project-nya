@@ -297,7 +297,7 @@ impl SignatureReader<'_> {
             NodeKind::Identifier | NodeKind::Member => {
                 let Some(names) = path_names(view, node) else { harness::not_supported("P1a") };
                 let (first, span) = names[0];
-                if let Some(bound) = local_named(self.db, self.scope, self.locals, first) {
+                if let Some(bound) = local_named(self.db, self.scope, self.locals, first, view.mark(node)) {
                     self.diagnostics.push(local_type_error(first, span, bound.span));
                     return Type::ERROR;
                 }

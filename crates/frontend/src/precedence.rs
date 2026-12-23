@@ -863,7 +863,7 @@ struct NamedGroup {
 /// Joins the files' groups and operators into the table.
 struct TableBuilder<'files> {
     files: &'files [Arc<FilePrecedence>],
-    /// The file each import of each file names: `None` when the program does not hold it.
+    /// What each import of each file names: `None` when the program does not hold it.
     imported: Vec<Vec<Option<Imported>>>,
     /// The first file is the prelude, whose groups every file sees.
     has_prelude: bool,
@@ -1422,9 +1422,12 @@ impl FoldedChains {
 
     /// The bytes a tree spans in the copy, its operators included.
     pub fn span(&self, tree: &SyntaxTree, folded: FoldRef) -> TextRange {
-        let Some(leftmost) = self.outermost_node(folded, |node| node.left) else { return [0, 0] };
-        let Some(rightmost) = self.outermost_node(folded, |node| node.right) else { return [0, 0] };
-        [tree.byte_range(leftmost).start, tree.byte_range(rightmost).end]
+        self.edges(folded).map_or([0, 0], |[first, last]| [tree.byte_range(first).start, tree.byte_range(last).end])
+    }
+
+    /// The first and the last node a tree writes, operators among them; `None` for an absent operand.
+    pub fn edges(&self, folded: FoldRef) -> Option<[NodeIndex; 2]> {
+        Some([self.outermost_node(folded, |node| node.left)?, self.outermost_node(folded, |node| node.right)?])
     }
 
     /// The syntax node at the end of the side `child` descends: an operand, or an operator with none there.
@@ -1441,6 +1444,18 @@ impl FoldedChains {
                     }
                 }
             }
+        }
+    }
+
+    /// The indices of an operator's whole tree in `nodes`, the operator's own last.
+    pub fn tree_nodes(&self, operator: u32) -> std::ops::Range<usize> {
+        let mut first = operator;
+        loop {
+            let node = &self.nodes[first as usize];
+            first = match (node.left.get(), node.right.get()) {
+                (Folded::Operator(index), _) | (_, Folded::Operator(index)) => index,
+                _ => return first as usize..operator as usize + 1,
+            };
         }
     }
 

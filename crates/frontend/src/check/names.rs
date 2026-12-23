@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use super::scopes::{self, signature_told};
 use super::{
-    BodyChecker, Db, Expression, Implementation, Local, NEEDS_MAX, Place, SignatureKind, Statement, Type, View,
-    name_lost, prelude,
+    BodyChecker, BodyConstants, Db, Expression, Implementation, Local, NEEDS_MAX, Place, SignatureKind, Statement,
+    Type, View, name_lost, prelude,
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name};
 use crate::database::{
@@ -559,29 +559,40 @@ pub(super) fn first_names(db: Db<'_>, alias: Declaration) -> Vec<Declaration> {
 /// The names of `name` or `scope.name` with their spans, R-143; `None` for any other expression.
 pub(super) fn path_names<'syntax>(view: &View<'syntax>, node: NodeIndex) -> Option<Vec<(&'syntax str, Span)>> {
     let name = |token: TokenIndex| {
-        let range = view.tree.tokens.range(token);
         let text = std::str::from_utf8(view.tree.tokens.text(token, view.source)).unwrap_or_default();
-        (text, Span::new(FileId(0), range.start, range.end))
+        (text, view.place(token))
     };
     queries::path_tokens(view.tree, node).map(|tokens| tokens.into_iter().map(name).collect())
 }
 
-/// A name bound in a body: its text, the local it is and where it is bound.
+/// What a name bound in a body stands for.
 #[derive(Clone, Copy)]
-pub(super) struct Bound<'checker> {
-    pub text: &'checker str,
-    pub local: u32,
-    pub span: Span,
+pub(super) enum Binding {
+    Local(u32),
+    /// The place of a template's eager operand, which its `$name` is and no copy of its value, R-268.
+    Place(u32),
 }
 
-/// The local a name means in a scope, `None` when none has it or when its binding is R-210's error, which it names.
+/// A name bound in a body: its text and the expansion that wrote it, which make its identity, R-271, what it stands for
+/// and where it is bound.
+#[derive(Clone, Copy)]
+pub(super) struct Bound<'checker> {
+    text: &'checker str,
+    mark: u32,
+    binding: Binding,
+    pub(super) span: Span,
+}
+
+/// The local that a name written by the expansion `mark` means in a scope, `None` when none has it or when its binding
+/// is R-210's error, which it names.
 pub(super) fn local_named<'names>(
     db: Db<'_>,
     scope: Scope,
     names: &'names [Bound<'names>],
     name: &str,
+    mark: u32,
 ) -> Option<&'names Bound<'names>> {
-    let bound = names.iter().rfind(|bound| bound.text == name)?;
+    let bound = names.iter().rfind(|bound| bound.text == name && bound.mark == mark)?;
     scopes::local_shadow_error(db, scope, name, bound.span).is_none().then_some(bound)
 }
 
@@ -640,41 +651,51 @@ impl<'checker> BodyChecker<'checker> {
     /// returns the scope around it. A constant bound twice in the block or shadowing a name around it is R-210's error.
     pub(super) fn scope_enter(&mut self, block: NodeIndex) -> Scope {
         let around = self.scope;
-        let Some((owner, summary)) = &self.constants else { return around };
-        let Some(index) = summary.blocks.iter().position(|declaring| declaring.node == block) else { return around };
-        let (owner, index) = (*owner, index as u32);
+        let Some(constants) = self.constants.as_ref().filter(|_| self.view.mark(block) == 0) else { return around };
+        let Ok(index) = constants.block_starts.binary_search(&self.view.start(block)) else { return around };
+        let (owner, index) = (constants.function, index as u32);
         self.scope.block = Some((owner, index));
-        let shadowed = |name: &str, span: Span| match self.names.iter().rfind(|bound| bound.text == name) {
-            Some(bound) => Some(
-                Diagnostic::error(Code::NameTaken, format!("`{name}` shadows a local"))
-                    .with_primary(span, "bound again here")
-                    .with_secondary(bound.span, "first bound here"),
-            ),
-            None => scopes::shadow_error(self.db, around, name, span),
-        };
+        let shadowed =
+            |name: &str, span: Span| match self.names.iter().rfind(|bound| bound.text == name && bound.mark == 0) {
+                Some(bound) => Some(
+                    Diagnostic::error(Code::NameTaken, format!("`{name}` shadows a local"))
+                        .with_primary(span, "bound again here")
+                        .with_secondary(bound.span, "first bound here"),
+                ),
+                None => scopes::shadow_error(self.db, around, name, span),
+            };
         let table = queries::body_declarations(self.db, owner);
         let errors = scopes::names_diagnostics(self.db, &table.names, |name| table.named(name, index), shadowed);
         self.body.diagnostics.extend(errors);
         around
     }
 
-    /// Binds a name to a local in the block being checked, a parameter's in the function's own. What R-210 refuses is
-    /// an error naming both bindings, and the name still binds, so its uses are not errors too: a name bound twice in
-    /// one block, one shadowing an outer `let mut`, one shadowing a constant. A name of the prelude it may take.
-    pub(super) fn name_bind(&mut self, name: NodeIndex, local: u32) {
-        let text = self.view.token_text(name);
-        // The discard binds nothing, R-061.
-        if text == "_" {
-            return;
-        }
+    /// Where a name of the node is looked up past the locals: the block being checked, or the scope of the template
+    /// that wrote it, R-271.
+    pub(super) fn scope_at(&self, node: NodeIndex) -> Scope {
+        let template = self.view.expanded.and_then(|expanded| expanded.definition(node));
+        template.map_or(self.scope, |template| Scope::of(self.db, template))
+    }
+
+    /// Where what the checker finds of a node is recorded: nowhere for one a template wrote, whose use alone stands in
+    /// the file.
+    pub(super) fn seen_at(&self, node: NodeIndex) -> Seen<'checker> {
+        if self.view.is_written(node) { self.seen } else { Seen::NOTHING }
+    }
+
+    /// Binds a name in the block being checked, a parameter's in the function's own. What R-210 refuses is an error
+    /// naming both bindings, and the name still binds, so its uses are not errors too: a name bound twice in one block,
+    /// one shadowing an outer `let mut`, one shadowing a constant. A name of the prelude it may take.
+    pub(super) fn name_bind(&mut self, name: NodeIndex, binding: Binding) {
+        let (text, mark) = (self.view.token_text(name), self.view.mark(name));
         let span = self.view.token_span(name);
-        let outer = self.names.iter().rposition(|bound| bound.text == text);
+        let outer = self.names.iter().rposition(|bound| bound.text == text && bound.mark == mark);
         let refused = outer.and_then(|position| {
             let bound = self.names[position];
             if position >= self.block_names {
                 return Some((format!("`{text}` is bound twice in one block"), bound.span));
             }
-            let mutable = self.body.locals[bound.local as usize].mutable;
+            let mutable = matches!(bound.binding, Binding::Local(local) if self.body.locals[local as usize].mutable);
             mutable.then(|| (format!("`{text}` shadows an outer `let mut`"), bound.span))
         });
         if let Some((message, first)) = refused {
@@ -682,16 +703,20 @@ impl<'checker> BodyChecker<'checker> {
                 .with_primary(span, "bound again here")
                 .with_secondary(first, "first bound here");
             self.body.diagnostics.push(error);
-        } else if let Some(error) = scopes::local_shadow_error(self.db, self.scope, text, span) {
+        } else if let Some(error) = scopes::local_shadow_error(self.db, self.scope_at(name), text, span) {
             self.body.diagnostics.push(error);
         }
-        self.names.push(Bound { text, local, span });
+        self.names.push(Bound { text, mark, binding, span });
     }
 
     /// `let name := value`, `let mut` when it may be written, R-047.
-    pub(super) fn let_check(&mut self, statement: NodeIndex) -> Statement {
+    /// `None` for one that only names a place.
+    pub(super) fn let_check(&mut self, statement: NodeIndex) -> Option<Statement> {
         for slot in [3, 4] {
             if self.view.slot(statement, slot).is_some() {
+                if self.view.is_incomplete() {
+                    return Some(Statement::Expression(self.error_expression()));
+                }
                 harness::not_supported("P1b");
             }
         }
@@ -705,7 +730,7 @@ impl<'checker> BodyChecker<'checker> {
             if let Some(value) = self.view.slot(statement, 2) {
                 self.expression_check(value, None);
             }
-            return Statement::Expression(self.value_waits("P6"));
+            return Some(Statement::Expression(self.value_waits("P6")));
         }
         let mutable = self.view.follows_mut(name);
         let declared = self.view.slot(statement, 1).map(|node| self.type_read(node));
@@ -723,12 +748,19 @@ impl<'checker> BodyChecker<'checker> {
                 self.error_expression()
             }
         };
+        let is_operand =
+            self.view.expanded.is_some_and(|expanded| expanded.temporaries.binary_search(&statement).is_ok());
+        if let (true, Expression::Read(place)) = (is_operand, self.body.expressions[checked as usize])
+            && let Some((place, pointer)) = self.place_held(place)
+        {
+            self.name_bind(name, Binding::Place(place));
+            return pointer;
+        }
         let local_type = declared.unwrap_or(self.type_of(checked));
-        self.body.locals.push(Local { local_type, mutable, addressed: false });
-        let local = (self.body.locals.len() - 1) as u32;
-        self.seen.local(self.view.token_span(name), local, local_type, true);
-        self.name_bind(name, local);
-        Statement::Let { local, value: checked }
+        let local = self.local_push(local_type, mutable);
+        self.seen_at(name).local(self.view.token_span(name), local, local_type, true);
+        self.name_bind(name, Binding::Local(local));
+        Some(Statement::Let { local, value: checked })
     }
 
     /// The error of a `let mut` from an untyped value that states no type, R-210, its help naming the first type the
@@ -771,10 +803,11 @@ impl<'checker> BodyChecker<'checker> {
     /// type, and its value is known only at run time, R-210. The constant's own check finds nothing there and leaves
     /// saying so to this one, which knows where the local is bound.
     pub(super) fn constant_locals_check(&mut self, statement: NodeIndex) {
-        let Some((_, summary)) = &self.constants else { return };
-        let entry = |used: &LocalUse| &summary.names.entries[used.entries[0] as usize];
-        let first = summary.local_uses.partition_point(|used| entry(used).start < self.view.start(statement));
-        for used in summary.local_uses[first..].iter().take_while(|used| entry(used).node == statement) {
+        let Some(BodyConstants { summary, .. }) = &self.constants else { return };
+        let start_of = |used: &LocalUse| summary.names.entries[used.entries[0] as usize].start;
+        let start = self.view.start(statement);
+        let first = summary.local_uses.partition_point(|used| start_of(used) < start);
+        for used in summary.local_uses[first..].iter().take_while(|used| start_of(used) == start) {
             let text = summary.names.text_of(used.name);
             let [span, bound] = [used.span, used.bound].map(|[start, end]| Span::new(FileId(0), start, end));
             if scopes::local_shadow_error(self.db, self.scope, text, bound).is_some() {
@@ -791,27 +824,61 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    pub(super) fn local_find(&self, name: &str) -> Option<u32> {
-        self.names.iter().rev().find(|bound| bound.text == name).map(|bound| bound.local)
+    pub(super) fn local_push(&mut self, local_type: Type, mutable: bool) -> u32 {
+        self.body.locals.push(Local { local_type, mutable, addressed: false });
+        (self.body.locals.len() - 1) as u32
+    }
+
+    /// The place as each use of an operand's name reads it, and the statement that holds the pointer it lies behind, so
+    /// that one is evaluated once; `None` for a value without storage.
+    fn place_held(&mut self, place: u32) -> Option<(u32, Option<Statement>)> {
+        let written = self.body.place_types[place as usize];
+        match self.body.places[place as usize] {
+            Place::Local(_) | Place::Constant(_) => Some((place, None)),
+            Place::Value(_) => None,
+            Place::Pointee(pointer) => {
+                let pointer_type = self.type_of(pointer);
+                let local = self.local_push(pointer_type, false);
+                let held = self.place_push(Place::Local(local), pointer_type);
+                let read = self.push(Expression::Read(held), pointer_type);
+                let pointee = self.place_push(Place::Pointee(read), written);
+                Some((pointee, Some(Statement::Let { local, value: pointer })))
+            }
+            Place::Field { place: outer, index } => {
+                let (outer, pointer) = self.place_held(outer)?;
+                Some((self.place_push(Place::Field { place: outer, index }, written), pointer))
+            }
+        }
+    }
+
+    /// What the name the node starts with is bound to, innermost first; `None` when no local or operand has it.
+    pub(super) fn local_find(&self, node: NodeIndex) -> Option<Binding> {
+        let (text, mark) = (self.view.token_text(node), self.view.mark(node));
+        self.names.iter().rev().find(|bound| bound.text == text && bound.mark == mark).map(|bound| bound.binding)
     }
 
     pub(super) fn identifier_check(&mut self, node: NodeIndex) -> u32 {
         let name = self.view.token_text(node);
-        if let Some(local) = self.local_find(name) {
-            let local_type = self.body.locals[local as usize].local_type;
-            self.seen.local(self.view.token_span(node), local, local_type, false);
-            let place = self.place_push(Place::Local(local), local_type);
-            return self.push(Expression::Read(place), local_type);
+        if let Some(binding) = self.local_find(node) {
+            let place = match binding {
+                Binding::Local(local) => {
+                    let local_type = self.body.locals[local as usize].local_type;
+                    self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
+                    self.place_push(Place::Local(local), local_type)
+                }
+                Binding::Place(place) => place,
+            };
+            return self.push(Expression::Read(place), self.body.place_types[place as usize]);
         }
-        let found = self.name_resolve(name, self.view.token_span(node));
+        let found = self.name_resolve(node);
         self.declaration_value(found, name, node)
     }
 
     /// What a name that is no local finds, a use of the alias it goes through recorded.
-    pub(super) fn name_resolve(&self, name: &str, span: Span) -> Found {
-        let declared = name_declared(self.db, self.scope, name);
+    pub(super) fn name_resolve(&self, node: NodeIndex) -> Found {
+        let declared = name_declared(self.db, self.scope_at(node), self.view.token_text(node));
         if let Some(alias) = alias_of(&declared) {
-            self.seen.uses(span, Target::Declaration(alias));
+            self.seen_at(node).uses(self.view.token_span(node), Target::Declaration(alias));
         }
         alias_follow(self.db, declared)
     }
@@ -835,7 +902,7 @@ impl<'checker> BodyChecker<'checker> {
                 return self.error_expression();
             }
         };
-        self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
+        self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(named.first()));
         let signature = queries::declaration_signature(self.db, named.first());
         match &signature.kind {
             // An alias is followed before it is asked, so one that stands here names nothing.
@@ -865,16 +932,16 @@ impl<'checker> BodyChecker<'checker> {
     /// The names of the path a node writes and how far it leads; `None` for one whose first name is a local and for any
     /// other expression.
     fn path_follow(&self, node: NodeIndex) -> Option<(Vec<(&'checker str, Span)>, Walk)> {
-        let names = path_names(&self.view, node).filter(|names| self.local_find(names[0].0).is_none())?;
+        let names = path_names(&self.view, node).filter(|_| self.local_find(node).is_none())?;
         let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
-        let walk = path_walk(self.db, self.scope, &texts);
+        let walk = path_walk(self.db, self.scope_at(node), &texts);
         Some((names, walk))
     }
 
     /// `path_follow`, its names recorded.
     pub(super) fn path_find(&self, node: NodeIndex) -> Option<(Vec<(&'checker str, Span)>, Walk)> {
         let (names, walk) = self.path_follow(node)?;
-        path_seen(self.db, self.seen, names.iter().map(|(_, span)| *span), &walk);
+        path_seen(self.db, self.seen_at(node), names.iter().map(|(_, span)| *span), &walk);
         Some((names, walk))
     }
 
@@ -900,8 +967,7 @@ impl<'checker> BodyChecker<'checker> {
     /// The name after a member's `.`, which R-143 points at, or any other node's last token, and its span.
     pub(super) fn member_name(&self, node: NodeIndex) -> (&'checker str, Span) {
         let last = self.view.tree.last_token(node);
-        let range = self.view.tree.tokens.range(last);
         let text = std::str::from_utf8(self.view.tree.tokens.text(last, self.view.source)).unwrap_or_default();
-        (text, Span::new(FileId(0), range.start, range.end))
+        (text, self.view.place(last))
     }
 }

@@ -1438,7 +1438,7 @@ pub(crate) fn expansion_build(db: Db<'_>, declaration: Declaration) -> Option<Ex
     let syntax = queries::declaration_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None)?;
     if queries::prelude_templates(db).entries.is_empty() {
         // `std/core` did not load, which is its one diagnostic, R-380.
-        return None;
+        return Some(Expansion { incomplete: true, ..Expansion::default() });
     }
     let mut finder = UseFinder::new(db, file, &syntax, Reading::Written);
     finder.uses_find();
@@ -2248,7 +2248,8 @@ impl Expanded {
         self.place(self.syntax.tree.main_token(node))
     }
 
-    fn place(&self, token: TokenIndex) -> Span {
+    /// Where a diagnostic about the token points, as `token_span` says.
+    pub(crate) fn place(&self, token: TokenIndex) -> Span {
         self.place_by(&self.expansions, token)
     }
 
@@ -3260,7 +3261,7 @@ impl Expanded {
                     let name = String::from_utf8_lossy(node_text(&self.syntax, label));
                     let message = format!("`break {name}` leaves a loop, which has no value");
                     Some(
-                        Diagnostic::error(Code::KindWrong, message)
+                        Diagnostic::error(Code::JumpInvalid, message)
                             .with_primary(at, "takes no value here")
                             .with_help("a labelled block around the loop, `block:name { ... }`, leaves with one"),
                     )
@@ -3269,7 +3270,7 @@ impl Expanded {
                     let name = String::from_utf8_lossy(node_text(&self.syntax, label));
                     let message = format!("`continue {name}` names a block, which has no next iteration");
                     Some(
-                        Diagnostic::error(Code::KindWrong, message)
+                        Diagnostic::error(Code::JumpInvalid, message)
                             .with_primary(at, "leave the block with `break`")
                             .with_help("`break` leaves a labelled block"),
                     )
@@ -3278,13 +3279,13 @@ impl Expanded {
                     let name = String::from_utf8_lossy(node_text(&self.syntax, label));
                     let message = format!("no loop around this `{word}` is named `{name}`");
                     Some(
-                        Diagnostic::error(Code::NameUnknown, message)
+                        Diagnostic::error(Code::JumpInvalid, message)
                             .with_primary(at, format!("`{name}` names no loop here"))
                             .with_help(format!("a loop is named by its `for` variable or a label, `while:{name}`")),
                     )
                 }
                 None => Some(
-                    Diagnostic::error(Code::UnexpectedToken, format!("`{word}` stands outside a loop"))
+                    Diagnostic::error(Code::JumpInvalid, format!("`{word}` stands outside a loop"))
                         .with_primary(at, "no loop of this function is around it"),
                 ),
             };
@@ -3538,13 +3539,13 @@ mod tests {
     #[test]
     fn a_jump_without_a_target_is_one_error() {
         let outside = codes("break;");
-        assert_eq!(outside, [(Code::UnexpectedToken, "`break` stands outside a loop".to_owned())]);
+        assert_eq!(outside, [(Code::JumpInvalid, "`break` stands outside a loop".to_owned())]);
         assert_eq!(codes("for a in b { const leave := fn() { break; }; }"), outside, "`fn` resets the loop");
         assert_eq!(codes("while (if a { break; } else { b }) {}"), outside, "the condition is outside its loop");
-        let unknown = [(Code::NameUnknown, "no loop around this `continue` is named `cell`".to_owned())];
+        let unknown = [(Code::JumpInvalid, "no loop around this `continue` is named `cell`".to_owned())];
         assert_eq!(codes("for row in rows { continue cell; }"), unknown);
         assert_eq!(codes("for (cell, other) in rows { continue cell; }"), unknown, "a tuple labels nothing");
-        assert_eq!(codes("block:done { continue done; }")[0].0, Code::KindWrong);
+        assert_eq!(codes("block:done { continue done; }")[0].0, Code::JumpInvalid);
     }
 
     #[test]

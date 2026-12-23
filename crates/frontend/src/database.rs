@@ -963,7 +963,7 @@ impl Database {
                 diagnostics.push(self.precedence_diagnostic(problem));
             }
         }
-        for &declaration in &self.file_summary(file).declarations {
+        for declaration in self.declarations(file) {
             let folded = self.expression_fold(declaration);
             let start = self.declaration_start(declaration).unwrap_or(0);
             diagnostics.extend(folded.diagnostics.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, start)));

@@ -29,11 +29,10 @@ pub(super) struct Join {
 
 /// A loop or labelled block around the statement being checked, which a `break` in it leaves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct OpenTarget<'checker> {
+pub(super) struct OpenTarget {
+    node: NodeIndex,
     /// Its index in `CheckedBody::targets`.
     target: u32,
-    label: Option<&'checker str>,
-    is_loop: bool,
     /// Its join's index in `BodyChecker::joins`.
     join: usize,
 }
@@ -44,7 +43,7 @@ pub(super) struct OpenScope {
     outer: usize,
 }
 
-impl<'checker> BodyChecker<'checker> {
+impl BodyChecker<'_> {
     /// The function's block, the last of the body's, which ends in `return` or an expression of `noreturn` unless the
     /// function returns `void`, and never in a value, R-050.
     pub(super) fn function_block_check(&mut self, block: NodeIndex) {
@@ -253,11 +252,9 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     fn labeled_block_check(&mut self, node: NodeIndex, wanted: Wanted) -> u32 {
-        let (label, Some(block)) = (self.view.slot(node, 0), self.view.slot(node, 1)) else {
-            return self.error_expression();
-        };
+        let Some(block) = self.view.slot(node, 1) else { return self.error_expression() };
         let join = self.join_open(wanted);
-        let target = self.target_open(Target::Block, label, join);
+        let target = self.target_open(Target::Block, node, join);
         let block = self.block_check(block, join);
         self.open_targets.pop();
         self.join_close(Expression::Block { block, target: Some(target) }, node)
@@ -265,12 +262,10 @@ impl<'checker> BodyChecker<'checker> {
 
     /// A `loop`, `void` when a `break` leaves it and `noreturn` when none does, R-284: only a `break` reaches its join.
     fn loop_check(&mut self, node: NodeIndex) -> u32 {
-        let (label, Some(block)) = (self.view.slot(node, 0), self.view.slot(node, 2)) else {
-            return self.error_expression();
-        };
+        let Some(block) = self.view.slot(node, 2) else { return self.error_expression() };
         let limit = self.view.slot(node, 1).and_then(|limit| self.loop_limit_check(limit));
         let join = self.join_open(Wanted::Nothing);
-        let target = self.target_open(Target::Loop { limit }, label, join);
+        let target = self.target_open(Target::Loop { limit }, node, join);
         let repeated = self.join_open(Wanted::Nothing);
         let block = self.block_check(block, repeated);
         self.joins.pop();
@@ -308,12 +303,10 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    fn target_open(&mut self, target: Target, label: Option<NodeIndex>, join: usize) -> u32 {
+    fn target_open(&mut self, target: Target, node: NodeIndex, join: usize) -> u32 {
         self.body.targets.push(target);
         let index = (self.body.targets.len() - 1) as u32;
-        let label = label.map(|label| self.view.token_text(label));
-        let is_loop = matches!(target, Target::Loop { .. });
-        self.open_targets.push(OpenTarget { target: index, label, is_loop, join });
+        self.open_targets.push(OpenTarget { node, target: index, join });
         index
     }
 
@@ -346,59 +339,34 @@ impl<'checker> BodyChecker<'checker> {
                 self.constant_locals_check(statement);
                 None
             }
-            NodeKind::Declaration => Some(self.let_check(statement)),
+            NodeKind::Declaration => self.let_check(statement),
             _ => harness::not_supported("P1a"),
         }
     }
 
-    /// The loop or labelled block a `break` or `continue` acts on, R-284: the innermost loop, or the innermost target of
-    /// its label.
-    fn jump_target(&mut self, statement: NodeIndex) -> Option<OpenTarget<'checker>> {
-        let word = self.view.token_text(statement);
-        let Some(label) = self.view.slot(statement, 0) else {
-            let innermost = self.open_targets.iter().rev().find(|target| target.is_loop).copied();
-            if innermost.is_none() {
-                let message = format!("a `{word}` without a label acts on a loop, and none is around it");
-                self.error(Code::JumpInvalid, message, self.view.token_span(statement), "in no loop");
-            }
-            return innermost;
-        };
-        let name = self.view.token_text(label);
-        let named = self.open_targets.iter().rev().find(|target| target.label == Some(name)).copied();
-        if named.is_none() {
-            let message = format!("no loop or block around this `{word}` has the label `{name}`");
-            self.error(Code::JumpInvalid, message, self.view.token_span(label), "no such label");
-        }
-        named
-    }
-
-    /// `break`, `break name`, `break name value` and `continue`, R-284.
+    /// `break`, `break name`, `break name value` and `continue`, R-284, each on the loop or labelled block the
+    /// expansion found for it, which reports one that has none.
     fn jump_check(&mut self, statement: NodeIndex) -> Option<Statement> {
-        let target = self.jump_target(statement);
+        let left = self.view.expanded.and_then(|expanded| expanded.jump_target(statement));
+        let target = self.open_targets.iter().rev().find(|target| Some(target.node) == left).copied();
         let value = self.view.slot(statement, 1);
         let Some(target) = target else {
-            value.map(|value| self.expression_check(value, None));
+            if let Some(value) = value {
+                self.expression_check(value, None);
+                // The value a loop lacks is the expansion's error, so the loop's place does not miss it too, R-380.
+                for open in &self.open_targets {
+                    if matches!(self.body.targets[open.target as usize], Target::Loop { .. }) {
+                        self.joins[open.join].reached = true;
+                        self.joins[open.join].reported = true;
+                    }
+                }
+            }
             return None;
         };
         if self.view.kind(statement) == NodeKind::Continue {
-            if !target.is_loop {
-                let message = "`continue` repeats a loop, and this label is a block's".to_owned();
-                let span = self.view.token_span(self.view.slot(statement, 0).unwrap_or(statement));
-                self.error(Code::JumpInvalid, message, span, "a block");
-                return None;
-            }
             return Some(Statement::Continue { target: target.target });
         }
         if let Some(value) = value {
-            if target.is_loop {
-                let message = "a `break` hands a value only to a labelled block, `block:name { ... }`".to_owned();
-                self.error(Code::JumpInvalid, message, self.view.token_span(value), "a loop has no value");
-                self.expression_check(value, None);
-                // The value the loop lacks is this error, so the loop's place does not miss it too, R-380.
-                self.joins[target.join].reached = true;
-                self.joins[target.join].reported = true;
-                return None;
-            }
             // The value may end the path below its top, `break a id(exit(1))`, and then nothing arrives.
             self.path_ended = false;
             let checked = self.join_value(target.join, value);

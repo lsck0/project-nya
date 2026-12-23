@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use super::integers::Operand;
 use super::patterns::variant_find;
 use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
 use crate::database::{self as queries, name_text};
-use crate::diagnostic::{Code, FileId, Span};
+use crate::diagnostic::{Code, Span};
+use crate::precedence::{FoldRef, Folded};
 use crate::query::Target;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
 
@@ -96,25 +98,30 @@ impl BodyChecker<'_> {
         if self.view.kind(node) != NodeKind::Chain {
             return None;
         }
-        let children = self.view.children(node);
-        let at = children.iter().position(|&child| self.assigns(child))?;
-        if self.view.token_text(children[at]) != "=" {
-            for side in [&children[..at], &children[at + 1..]] {
-                self.run_check(side, None);
-            }
+        let operator = self.view.children(node).into_iter().find(|&child| self.assigns(child))?;
+        let folded = self.folded;
+        let assigned = match folded.root(node).map(FoldRef::get) {
+            Some(Folded::Operator(root)) => folded.nodes[root as usize],
+            _ => return Some(Statement::Expression(self.chain_check(node))),
+        };
+        // `=` binds loosest and never chains, so any other root stands beside a second one, the parser's error, R-116.
+        if assigned.operator != operator {
+            return Some(Statement::Expression(self.error_expression()));
+        }
+        let written = self.fold_check(assigned.left, None);
+        if self.view.token_text(operator) != "=" {
+            self.fold_check(assigned.right, None);
             return Some(Statement::Expression(self.value_waits("P2")));
         }
-        let (target, value) = (&children[..at], &children[at + 1..]);
-        let written = self.run_check(target, None);
-        let place = self.place_named(written, target);
-        let writable = place.is_some_and(|place| self.place_writable(place, self.run_span(target)));
         let never = self.type_of(written).is_never(self.db);
+        let place = self.place_named(written, Self::node_named(assigned.left), self.fold_span(assigned.left));
+        let writable = place.is_some_and(|place| self.place_writable(place, self.fold_span(assigned.left)));
         // A target that never returns gives the value no type to take, and one in error takes any without a word.
         let place_type = match place {
             Some(place) => Some(self.body.place_types[place as usize]),
             None => (!never).then_some(Type::ERROR),
         };
-        let value = self.run_check(value, place_type);
+        let value = self.fold_check(assigned.right, place_type);
         Some(match place {
             Some(place) if writable => Statement::Assign { place, value },
             None if never => {
@@ -125,11 +132,11 @@ impl BodyChecker<'_> {
         })
     }
 
-    /// The bytes of neighbouring nodes of a chain.
-    pub(super) fn run_span(&self, nodes: &[NodeIndex]) -> Span {
-        match nodes {
-            [first, .., last] => Span { end: self.view.span(*last).end, ..self.view.span(*first) },
-            _ => nodes.first().map_or(Span::new(FileId(0), 0, 0), |&node| self.view.span(node)),
+    /// The node an operand is written as, `None` for an operator's result.
+    fn node_named(operand: FoldRef) -> Option<NodeIndex> {
+        match operand.get() {
+            Folded::Syntax(node) => Some(node),
+            Folded::Absent | Folded::Operator(_) => None,
         }
     }
 
@@ -141,15 +148,14 @@ impl BodyChecker<'_> {
         self.body.places[place as usize]
     }
 
-    /// The place `checked`, written as neighbouring nodes of a chain, names, R-113: a local, a pointee, a field of
-    /// either, or a constant's bytes. `None` for a `noreturn` value, which ends the path before any place is wanted, and
-    /// after the error of what is none of them.
-    fn place_named(&mut self, checked: u32, nodes: &[NodeIndex]) -> Option<u32> {
+    /// The place `checked`, written as the node `named` or as an operator's result at `span`, names, R-113: a local, a
+    /// pointee, a field of either, or a constant's bytes. `None` for a `noreturn` value, which ends the path before any
+    /// place is wanted, and after the error of what is none of them.
+    fn place_named(&mut self, checked: u32, mut named: Option<NodeIndex>, span: Span) -> Option<u32> {
         let written = self.type_of(checked);
         if written.is_error() || written.is_never(self.db) {
             return None;
         }
-        let mut named = nodes.first().copied().filter(|_| nodes.len() == 1);
         while let Some(node) = named.filter(|&node| self.view.kind(node) == NodeKind::Paren) {
             named = self.view.slot(node, 0);
         }
@@ -165,7 +171,7 @@ impl BodyChecker<'_> {
                 let message = "this is a value and no place: a place is a local, a field or what a pointer points to, \
                                R-113"
                     .to_owned();
-                self.error(Code::PlaceInvalid, message, self.run_span(nodes), "no place");
+                self.error(Code::PlaceInvalid, message, span, "no place");
                 None
             }
         }
@@ -191,18 +197,40 @@ impl BodyChecker<'_> {
         false
     }
 
-    /// A chain of prefix operators and their operand: `&place`, `&mut place` and `*pointer`, R-113, which no `std`
-    /// declares, R-192.
-    pub(super) fn prefix_check(&mut self, nodes: &[NodeIndex]) -> u32 {
-        let [operator, operand @ ..] = nodes else { return self.error_expression() };
-        if operand.is_empty() {
-            return self.operator_alone(*operator);
+    /// A prefix operator over the operand `side` holds: `&place`, `&mut place` and `*pointer`, R-113, which no `std`
+    /// declares, R-192, neighbouring symbols one token, or the `-` of a negated number. The others are overloads of
+    /// R-192's.
+    pub(super) fn prefix_check(&mut self, operator: NodeIndex, side: FoldRef, operand: Operand) -> Operand {
+        let symbol = self.view.token_text(operator);
+        let written = Self::node_named(side);
+        if let ("-", Some(number)) = (symbol, written.filter(|&node| self.view.kind(node) == NodeKind::Number)) {
+            return Operand::Negated { operator, number };
         }
-        let symbol = self.view.token_text(*operator);
         if symbol.bytes().any(|byte| !matches!(byte, b'&' | b'*')) {
             harness::not_supported("P1a");
         }
-        self.pointer_operator_check(symbol, *operator, operand)
+        if symbol.contains("**") {
+            let message = "an expression reads through one pointer; bind the inner one to a `let`".to_owned();
+            self.error(Code::PlaceInvalid, message, self.view.token_span(operator), "a second level");
+            return Operand::Checked(self.error_expression());
+        }
+        let marked = written
+            .filter(|&node| symbol.ends_with('&') && self.view.kind(node) == NodeKind::Mut)
+            .and_then(|node| self.view.slot(node, 0));
+        let mut checked = match marked {
+            Some(place) => self.expression_check(place, None),
+            None => self.operand_value(operand, None),
+        };
+        let span = marked.map_or_else(|| self.fold_span(side), |place| self.view.span(place));
+        let mut named = marked.or(written);
+        for (index, byte) in symbol.bytes().enumerate().rev() {
+            checked = match byte {
+                b'&' => self.address_of(checked, named, span, marked.is_some() && index + 1 == symbol.len()),
+                _ => self.pointee_of(checked, operator),
+            };
+            named = None;
+        }
+        Operand::Checked(checked)
     }
 
     /// An operator without an operand, as `x = &;` holds: R-257 reads it as one that takes none, and no declaration of
@@ -224,40 +252,13 @@ impl BodyChecker<'_> {
         self.error_expression()
     }
 
-    /// The operators `symbol` spells before `operand`, the outermost first: neighbouring symbols are one token.
-    fn pointer_operator_check(&mut self, symbol: &str, operator: NodeIndex, operand: &[NodeIndex]) -> u32 {
-        let (outer, inner) = symbol.split_at(1);
-        if outer == "*" && inner.starts_with('*') {
-            let message = "an expression reads through one pointer; bind the inner one to a `let`".to_owned();
-            self.error(Code::PlaceInvalid, message, self.view.token_span(operator), "a second level");
-            return self.error_expression();
-        }
-        let marked = match operand {
-            [node] if inner.is_empty() && outer == "&" && self.view.kind(*node) == NodeKind::Mut => {
-                self.view.slot(*node, 0)
-            }
-            _ => None,
-        };
-        let named = marked.map_or(operand.to_vec(), |place| vec![place]);
-        let checked = if inner.is_empty() {
-            self.run_check(&named, None)
-        } else {
-            self.pointer_operator_check(inner, operator, operand)
-        };
-        if outer == "&" {
-            self.address_of(checked, &named, marked.is_some())
-        } else {
-            self.pointee_of(checked, operator)
-        }
-    }
-
-    /// The pointer to the place `checked`, written as `nodes`, names.
-    fn address_of(&mut self, checked: u32, nodes: &[NodeIndex], mutable: bool) -> u32 {
+    /// The pointer to the place `checked`, written as `named` or an operator's result at `span`, names.
+    fn address_of(&mut self, checked: u32, named: Option<NodeIndex>, span: Span, mutable: bool) -> u32 {
         if self.type_of(checked).is_never(self.db) {
             return checked;
         }
-        let Some(place) = self.place_named(checked, nodes) else { return self.error_expression() };
-        if mutable && !self.place_writable(place, self.run_span(nodes)) {
+        let Some(place) = self.place_named(checked, named, span) else { return self.error_expression() };
+        if mutable && !self.place_writable(place, span) {
             return self.error_expression();
         }
         if let Place::Local(local) = self.place_root(place) {
@@ -374,16 +375,16 @@ impl BodyChecker<'_> {
         for item in items {
             let children = self.view.children(item);
             let named = match children.as_slice() {
-                [key, operator, value @ ..]
+                [key, operator, ..]
                     if self.view.kind(item) == NodeKind::Chain
                         && self.view.kind(*key) == NodeKind::Identifier
                         && self.view.token_text(*operator) == "=" =>
                 {
-                    Some((*key, value))
+                    Some((*key, *operator))
                 }
                 _ => None,
             };
-            let Some((key, value)) = named else {
+            let Some((key, operator)) = named else {
                 // `x` for `x = x`, R-102, and a positional value, R-118.
                 if is_struct {
                     self.value_waits("P3");
@@ -408,10 +409,16 @@ impl BodyChecker<'_> {
                 _ => {}
             }
             if let (Some(owner), Some(index)) = (written.as_named(self.db), index) {
-                self.seen.uses(span, Target::Field { owner, index: index as u32 });
+                self.seen_at(key).uses(span, Target::Field { owner, index: index as u32 });
             }
             let field_type = index.map_or(Type::ERROR, |index| fields[index].field_type);
-            let checked = self.run_check(value, Some(field_type));
+            let folded = self.folded;
+            let checked = match folded.root(item).map(FoldRef::get) {
+                Some(Folded::Operator(root)) if folded.nodes[root as usize].operator == operator => {
+                    self.fold_check(folded.nodes[root as usize].right, Some(field_type))
+                }
+                _ => self.chain_check(item),
+            };
             pairs.extend([index.unwrap_or_default() as u32, checked]);
         }
         if !names_valid {

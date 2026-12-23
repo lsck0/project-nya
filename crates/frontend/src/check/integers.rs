@@ -3,13 +3,13 @@
 
 use super::names::Found;
 use super::{
-    Associativity, BodyChecker, Expression, OperatorMatches, SignatureKind, SymbolGroup, Type, View, name_lost,
-    prelude, prelude_broken,
+    BodyChecker, Expression, OperatorMatches, SignatureKind, Type, View, name_lost, prelude, prelude_broken,
 };
 use crate::database::{self as queries, SourceFile};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{EXPONENT_MAX, Form, INTEGER_BITS_MAX, Number, NumberFault};
 use crate::lang::{self, Integer, Scalar, StringProblem};
+use crate::precedence::{FoldRef, Folded};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -103,6 +103,17 @@ pub(super) enum Operand {
     Checked(u32),
     Node(NodeIndex),
     Literal(NodeIndex),
+    /// A number with a `-` before it, which is one literal.
+    Negated {
+        operator: NodeIndex,
+        number: NodeIndex,
+    },
+}
+
+impl Operand {
+    fn is_literal(self) -> bool {
+        matches!(self, Self::Literal(_) | Self::Negated { .. })
+    }
 }
 
 impl<'checker> BodyChecker<'checker> {
@@ -243,11 +254,11 @@ impl<'checker> BodyChecker<'checker> {
         }
         match queries::declaration_signature(self.db, named.first()).kind {
             SignatureKind::Integer { value, declared: None } => {
-                self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
+                self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(named.first()));
                 Some(UntypedNumber::Integer(value))
             }
             SignatureKind::Float { literal, declared: None } => {
-                self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
+                self.seen_at(node).uses(self.view.last_token_span(node), Target::Declaration(named.first()));
                 Some(UntypedNumber::Written(queries::name_text(self.db, literal)))
             }
             _ => None,
@@ -272,7 +283,7 @@ impl<'checker> BodyChecker<'checker> {
                 None => self.error_expression(),
             },
         };
-        self.seen.typed(|| self.view.span(node), self.type_of(checked));
+        self.seen_at(node).typed(|| self.view.span(node), self.type_of(checked));
         checked
     }
 
@@ -457,7 +468,7 @@ impl<'checker> BodyChecker<'checker> {
         match (found.first, found.count) {
             (Some(entry), 1) => {
                 let form = Span::new(FileId(0), self.view.span(type_node).end, self.view.span(value).start);
-                self.seen.uses(form, Target::Declaration(entry.declaration));
+                self.seen_at(node).uses(form, Target::Declaration(entry.declaration));
                 self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node))
             }
             (None, _) if lost => self.error_expression(),
@@ -497,71 +508,70 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// A chain, R-269: a negated literal, prefix operators before one operand, R-113, or one binary operator repeated,
-    /// folded as its group associates, so a second operator of a group of `associativity = .none` is an error; chains of
-    /// several operators wait for P1b's precedence pass. Prefix operators bind tighter than every binary one.
-    pub(super) fn chain_check(&mut self, children: &[NodeIndex]) -> u32 {
-        let view = &self.view;
-        // An assignment inside an expression is the parser's error, R-116.
-        if children.iter().any(|&child| self.assigns(child)) {
+    /// An operator chain, R-269, by the tree the precedence stage folded it into. One that did not fold has its error
+    /// there and no value here, and its operands are checked alone, so their own mistakes are reported.
+    pub(super) fn chain_check(&mut self, chain: NodeIndex) -> u32 {
+        let Some(root) = self.folded.root(chain) else {
+            for operand in self.view.children(chain) {
+                if self.view.kind(operand) != NodeKind::Operator {
+                    self.operand_alone(self.operand_of(operand));
+                }
+            }
             return self.error_expression();
-        }
-        let operators: Vec<NodeIndex> = children.iter().copied().filter(|&child| view.is_infix(child)).collect();
-        let operands: Vec<&[NodeIndex]> = children.split(|&child| view.is_infix(child)).collect();
-        let Some(&first) = operators.first() else { return self.prefix_check(children) };
-        // An operator without one of its operands is the parser's error.
-        if operands.iter().any(|operand| operand.is_empty()) {
-            return self.error_expression();
-        }
-        let symbol = view.token_text(first);
-        if operators.iter().any(|&operator| view.token_text(operator) != symbol) {
-            harness::not_supported("P1b");
-        }
-        // `std/core` alone declares binary operators until P2, so its group is the symbol's.
-        let group = || prelude(self.db).map(|core| queries::file_operators(self.db, core).group(symbol));
-        let associativity = match operators.len() {
-            1 => Associativity::Left,
-            _ => match group().unwrap_or(SymbolGroup::Undeclared) {
-                SymbolGroup::Grouped(associativity) => associativity,
-                // The first operator already has no declaration, its one error whichever way the chain folds.
-                SymbolGroup::Undeclared => Associativity::Left,
-                SymbolGroup::Ungrouped => harness::not_supported("P1b"),
-            },
         };
-        let folded = match associativity {
-            Associativity::Left => {
-                let mut left = self.operand_run(operands[0]);
-                for (index, right) in operands.iter().enumerate().skip(1) {
-                    let right = self.operand_run(right);
-                    left = Operand::Checked(self.binary_check(left, right, operators[index - 1]));
-                }
-                left
-            }
-            Associativity::Right => {
-                let mut right = self.operand_run(operands[operands.len() - 1]);
-                for index in (0..operands.len() - 1).rev() {
-                    let left = self.operand_run(operands[index]);
-                    right = Operand::Checked(self.binary_check(left, right, operators[index]));
-                }
-                right
-            }
-            Associativity::None => {
-                let message = format!(
-                    "`{symbol}` does not chain: its precedence group is `associativity = .none`; parenthesize \
-                     one pair"
-                );
-                self.error(Code::ChainInvalid, message, self.view.token_span(operators[1]), "a second operator");
-                for operand in operands {
-                    let operand = self.operand_run(operand);
-                    self.operand_alone(operand);
-                }
-                return self.error_expression();
-            }
-        };
-        match folded {
-            Operand::Checked(checked) => checked,
-            Operand::Node(_) | Operand::Literal(_) => self.error_expression(),
+        self.fold_check(root, None)
+    }
+
+    /// A tree of a folded chain, the whole of it or what stands after its `=`, checked as `expression_check` does.
+    pub(super) fn fold_check(&mut self, root: FoldRef, expected: Option<Type>) -> u32 {
+        match self.fold_operand(root) {
+            Operand::Checked(checked) => self.value_place(checked, self.fold_span(root), expected),
+            Operand::Node(node) | Operand::Literal(node) => self.expression_check(node, expected),
+            Operand::Negated { operator, number } => self.negated_check(operator, number, expected),
         }
+    }
+
+    /// The number after a `-`, one literal with it.
+    fn negated_check(&mut self, operator: NodeIndex, number: NodeIndex, expected: Option<Type>) -> u32 {
+        self.number_check(self.view.span(operator).joined(self.view.span(number)), number, true, expected)
+    }
+
+    /// The bytes a tree of a folded chain spans.
+    pub(super) fn fold_span(&self, root: FoldRef) -> Span {
+        let edges = self.folded.edges(root);
+        edges.map_or(Span::new(FileId(0), 0, 0), |[first, last]| self.view.span(first).joined(self.view.span(last)))
+    }
+
+    /// Checks a tree's operators, each after its operands, without recursion, since a chain has any length.
+    fn fold_operand(&mut self, root: FoldRef) -> Operand {
+        let last = match root.get() {
+            Folded::Operator(last) => last,
+            Folded::Syntax(node) => return self.operand_of(node),
+            Folded::Absent => panic!("a folded operator has each operand its fixity takes"),
+        };
+        let folded = self.folded;
+        let nodes = folded.tree_nodes(last);
+        let first = nodes.start;
+        let mut operands: Vec<Operand> = Vec::with_capacity(nodes.len());
+        for node in &folded.nodes[nodes] {
+            let [left, right] = [node.left, node.right].map(|side| match side.get() {
+                Folded::Absent => None,
+                Folded::Syntax(operand) => Some(self.operand_of(operand)),
+                Folded::Operator(index) => Some(operands[index as usize - first]),
+            });
+            let symbol = self.view.token_text(node.operator);
+            // An assignment inside an expression is the parser's error, R-116, and a word left as written the
+            // expansion's.
+            let is_reported = self.assigns(node.operator)
+                || self.view.is_incomplete() && symbol.starts_with(|first: char| first.is_ascii_alphabetic());
+            operands.push(match (left, right) {
+                _ if is_reported => Operand::Checked(self.error_expression()),
+                (Some(left), Some(right)) => Operand::Checked(self.binary_check(left, right, node.operator)),
+                (None, Some(operand)) => self.prefix_check(node.operator, node.right, operand),
+                _ => harness::not_supported("P2"),
+            });
+        }
+        operands[operands.len() - 1]
     }
 
     /// An operand of a chain that folds to no value, checked alone so its own mistakes are reported once.
@@ -570,18 +580,13 @@ impl<'checker> BodyChecker<'checker> {
             Operand::Literal(literal) => {
                 self.literal_check(literal, Some(Type::ERROR));
             }
+            Operand::Negated { operator, number } => {
+                self.negated_check(operator, number, Some(Type::ERROR));
+            }
             Operand::Checked(_) => {}
             Operand::Node(node) => {
                 self.expression_check(node, Some(Type::ERROR));
             }
-        }
-    }
-
-    /// An operand of a chain with the prefix operators before it, which are checked at once.
-    fn operand_run(&mut self, nodes: &[NodeIndex]) -> Operand {
-        match nodes {
-            [node] => self.operand_of(*node),
-            _ => Operand::Checked(self.run_check(nodes, None)),
         }
     }
 
@@ -624,16 +629,19 @@ impl<'checker> BodyChecker<'checker> {
     /// `left op right` through the one operator declaration over the operands' types, a literal taking the other
     /// operand's type, R-261.
     pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
-        if let (Operand::Literal(left), Operand::Literal(right)) = (left, right) {
+        if left.is_literal() && right.is_literal() {
             // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float's
             // fold is P3's.
             for literal in [left, right] {
-                self.operand_alone(Operand::Literal(literal));
+                self.operand_alone(literal);
             }
-            let is_float = [left, right].into_iter().any(|literal| self.is_float_literal(literal));
+            let is_float = [left, right].into_iter().any(|literal| match literal {
+                Operand::Literal(node) | Operand::Negated { number: node, .. } => self.is_float_literal(node),
+                Operand::Node(_) | Operand::Checked(_) => false,
+            });
             return self.value_waits(if is_float { "P3" } else { "P2" });
         }
-        let literal_first = matches!(left, Operand::Literal(_)) && !matches!(right, Operand::Literal(_));
+        let literal_first = left.is_literal() && !right.is_literal();
         let (left, right) = if literal_first {
             let right = self.operand_value(right, None);
             let left = self.operand_value(left, Some(self.type_of(right)));
@@ -666,7 +674,7 @@ impl<'checker> BodyChecker<'checker> {
         let span = self.view.token_span(operator);
         match (found.first, found.count) {
             (Some(entry), 1) => {
-                self.seen.uses(span, Target::Declaration(entry.declaration));
+                self.seen_at(operator).uses(span, Target::Declaration(entry.declaration));
                 self.operator_call(entry.declaration, vec![left, right], self.view.start(operator))
             }
             (None, _) if lost => self.error_expression(),
@@ -751,12 +759,16 @@ impl<'checker> BodyChecker<'checker> {
         match operand {
             Operand::Checked(checked) => checked,
             Operand::Node(node) => self.expression_check(node, None),
-            Operand::Literal(node) => {
+            Operand::Literal(_) | Operand::Negated { .. } => {
                 let read = other.map(|other| other.pointee(self.db).map_or(other, |(pointee, _)| pointee));
                 // Beside an error a literal takes the error, silent but for its own text, and never `s32`, R-380.
                 let is_number = |read: &Type| read.as_scalar().is_some_and(|scalar| scalar != Scalar::B8);
                 let into = read.filter(|read| read.is_error() || is_number(read));
-                self.literal_check(node, into)
+                match operand {
+                    Operand::Negated { operator, number } => self.negated_check(operator, number, into),
+                    Operand::Literal(node) => self.literal_check(node, into),
+                    _ => panic!("the arm takes literals alone"),
+                }
             }
         }
     }

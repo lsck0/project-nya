@@ -20,15 +20,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use self::names::Scope;
+use self::names::{Binding, Scope};
 use crate::database::{
     self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, Program,
     SourceFile, SyntaxFault, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::expand::{self, Expanded};
 use crate::lang::{self, Intrinsic, Scalar};
 use crate::layout::{self, LayoutKind};
 use crate::loader::{self, Layout};
+use crate::precedence::{self, FoldedChains};
 use crate::query::Seen;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
@@ -53,7 +55,7 @@ pub use input::{
 pub(crate) use input::{c_imports_clashing, function_input_build, name_last, written_as};
 pub(crate) use names::{Found, alias_target_build, function_duplicated};
 pub(crate) use operators::operators_build;
-pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
+pub use operators::{OperatorEntry, OperatorMatches, Operators};
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build, import_scope,
@@ -238,17 +240,52 @@ pub(crate) fn language_items_build(db: Db<'_>) -> LanguageItems {
 
 // ------------------------------------------------------------------------------------------------- syntax helpers
 
-/// A declaration's copy, read through its tree.
+/// A declaration read through its tree: its copy as written, or in core forms, whose positions are still the copy's.
 #[derive(Clone, Copy)]
 struct View<'syntax> {
     tree: &'syntax SyntaxTree,
     source: &'syntax [u8],
+    expanded: Option<&'syntax Expanded>,
     fault: SyntaxFault,
 }
 
 impl<'syntax> View<'syntax> {
     fn new(syntax: &'syntax DeclarationSyntax) -> Self {
-        Self { tree: &syntax.tree, source: &syntax.source, fault: syntax.fault }
+        Self { tree: &syntax.tree, source: &syntax.source, expanded: None, fault: syntax.fault }
+    }
+
+    fn core(expanded: &'syntax Expanded) -> Self {
+        Self { expanded: Some(expanded), ..Self::new(&expanded.syntax) }
+    }
+
+    /// Where a token stands in the copy, the word of the template's use for one a template wrote, R-272.
+    fn place(&self, token: TokenIndex) -> Span {
+        match self.expanded {
+            Some(expanded) => expanded.place(token),
+            None => {
+                let range = self.tree.tokens.range(token);
+                Span::new(FileId(0), range.start, range.end)
+            }
+        }
+    }
+
+    /// The expansion that wrote the node's first token, 0 for the user: two names are one when their texts and marks
+    /// are, R-271.
+    fn mark(&self, node: NodeIndex) -> u32 {
+        self.expanded.map_or(0, |expanded| expanded.mark(node))
+    }
+
+    /// Whether the user wrote the node, its first token and its last, and no template did.
+    fn is_written(&self, node: NodeIndex) -> bool {
+        self.expanded.is_none_or(|expanded| {
+            let ends = [self.tree.main_token(node), self.tree.last_token(node)];
+            ends.into_iter().all(|token| expanded.origins[token.0 as usize].expansion == 0)
+        })
+    }
+
+    /// Whether a form or operator stays as written, for a diagnostic given elsewhere.
+    fn is_incomplete(&self) -> bool {
+        self.expanded.is_some_and(|expanded| expanded.incomplete)
     }
 
     fn kind(&self, node: NodeIndex) -> NodeKind {
@@ -286,25 +323,22 @@ impl<'syntax> View<'syntax> {
 
     /// The node's whole span in the copy.
     fn span(&self, node: NodeIndex) -> Span {
-        let range = self.tree.byte_range(node);
-        Span::new(FileId(0), range.start, range.end)
+        self.place(self.tree.main_token(node)).joined(self.place(self.tree.last_token(node)))
     }
 
     /// The span of the node's main token, where R-143 points an error about it.
     fn token_span(&self, node: NodeIndex) -> Span {
-        let range = self.tree.tokens.range(self.tree.main_token(node));
-        Span::new(FileId(0), range.start, range.end)
+        self.place(self.tree.main_token(node))
     }
 
     /// The span of the node's last token, a block's closing `}`.
     fn last_token_span(&self, node: NodeIndex) -> Span {
-        let range = self.tree.tokens.range(self.tree.last_token(node));
-        Span::new(FileId(0), range.start, range.end)
+        self.place(self.tree.last_token(node))
     }
 
     /// The byte where the node starts in the copy.
     fn start(&self, node: NodeIndex) -> u32 {
-        self.tree.byte_range(node).start
+        self.token_span(node).start
     }
 
     /// The byte where the first significant token after the node starts, the `.` of a conversion's `.(` after its type.
@@ -312,7 +346,7 @@ impl<'syntax> View<'syntax> {
         let tokens = &self.tree.tokens;
         let after = (self.tree.last_token(node).0 + 1..tokens.kinds.len() as u32).map(TokenIndex);
         let next = after.into_iter().find(|&token| !tokens.kind(token).is_trivia());
-        next.map_or_else(|| self.tree.byte_range(node).end, |token| tokens.range(token).start)
+        next.map_or_else(|| self.span(node).end, |token| self.place(token).start)
     }
 
     /// Whether `mut` stands before the node, as in `let mut name`.
@@ -687,8 +721,11 @@ struct BodyChecker<'checker> {
     /// Where the names of the block being checked are looked up past its locals.
     scope: Scope,
     /// The body's constants, when it declares any.
-    constants: Option<(Declaration, Arc<BodySummary>)>,
+    constants: Option<BodyConstants>,
+    /// The declaration in core forms, so no form of a template and no lazy operator reaches the checker.
     view: View<'checker>,
+    /// The view's operator chains as trees, R-269.
+    folded: &'checker FoldedChains,
     body: CheckedBody,
     /// The names in scope, innermost last, with their locals.
     names: Vec<names::Bound<'checker>>,
@@ -698,7 +735,7 @@ struct BodyChecker<'checker> {
     /// Where the paths out of each block, `switch` and `loop` around the statement being checked meet, innermost last.
     joins: Vec<control::Join>,
     /// The loops and labelled blocks around the statement being checked, innermost last.
-    open_targets: Vec<control::OpenTarget<'checker>>,
+    open_targets: Vec<control::OpenTarget>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -708,6 +745,15 @@ struct BodyChecker<'checker> {
     seen: Seen<'checker>,
     /// Each callee's index in `CheckedBody::callees`, by its declaration's index.
     callee_indices: BTreeMap<u32, u32>,
+}
+
+/// The constants a function's body declares. The core tree has other nodes than the copy the summary is of, so what is
+/// in both is found by the byte it starts at in the copy.
+struct BodyConstants {
+    function: Declaration,
+    summary: Arc<BodySummary>,
+    /// Where each of `BodySummary::blocks` starts, ascending.
+    block_starts: Vec<u32>,
 }
 
 /// The body of a declared type: no rows, and the errors of its layout, a cycle's, R-198, or its size's, R-330.
@@ -772,11 +818,12 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     if function.implementation != Implementation::Body {
         return CheckedBody::default();
     }
-    let Some(syntax) = queries::declaration_syntax(db, declaration) else { return CheckedBody::refused(Vec::new()) };
-    let view = View::new(&syntax);
-    if view.fault != SyntaxFault::None {
+    let (Some(syntax), Some(expanded)) =
+        (queries::declaration_syntax(db, declaration), expand::expanded_build(db, declaration))
+    else {
         return CheckedBody::refused(Vec::new());
-    }
+    };
+    let view = View::core(&expanded);
     let Some(literal) = view.declaration().and_then(|node| view.slot(node, 2)) else {
         return CheckedBody::refused(Vec::new());
     };
@@ -789,14 +836,21 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     if view.kind(block) != NodeKind::Block {
         harness::not_supported("P6");
     }
-    let constants =
-        queries::constants_within(view.tree, block).then(|| (declaration, queries::body_summary(db, declaration)));
+    let constants = queries::constants_within(view.tree, block).then(|| {
+        let summary = queries::body_summary(db, declaration);
+        let written = View::new(&syntax);
+        let block_starts = summary.blocks.iter().map(|declaring| written.start(declaring.node)).collect();
+        BodyConstants { function: declaration, summary, block_starts }
+    });
+    // Its diagnostics are the copy's, which `Database::file_fold_diagnostics` gives, or a template's.
+    let folded = precedence::chains_fold(&expanded.syntax, &queries::precedence_table(db));
     let mut checker = BodyChecker {
         db,
         scope: Scope::around(db, declaration),
         constants,
         view,
-        body: CheckedBody::default(),
+        folded: &folded,
+        body: CheckedBody { diagnostics: expanded.diagnostics.clone(), ..CheckedBody::default() },
         names: Vec::new(),
         block_names: 0,
         result: function.result,
@@ -812,7 +866,7 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
         checker.body.locals.push(Local { local_type: *parameter_type, mutable: false, addressed: false });
         let name = parameter_nodes.get(index).and_then(|&parameter| checker.view.slot(parameter, 0));
         if let Some(name) = name {
-            checker.name_bind(name, index as u32);
+            checker.name_bind(name, Binding::Local(index as u32));
         }
     }
     checker.function_block_check(block);
@@ -886,8 +940,8 @@ impl BodyChecker<'_> {
 
     /// A type written in the body, its diagnostics the body's.
     fn type_read(&mut self, node: NodeIndex) -> Type {
-        let (written, mut diagnostics) =
-            signatures::type_read(self.db, self.scope, self.view, &self.names, node, self.seen);
+        let (scope, seen) = (self.scope_at(node), self.seen_at(node));
+        let (written, mut diagnostics) = signatures::type_read(self.db, scope, self.view, &self.names, node, seen);
         self.body.diagnostics.append(&mut diagnostics);
         written
     }
@@ -904,7 +958,7 @@ impl BodyChecker<'_> {
             return self.literal_check(node, expected);
         }
         let checked = self.value_check(node, expected);
-        self.seen.typed(|| self.view.span(node), self.type_of(checked));
+        self.seen_at(node).typed(|| self.view.span(node), self.type_of(checked));
         self.value_place(checked, self.view.span(node), expected)
     }
 
@@ -915,22 +969,6 @@ impl BodyChecker<'_> {
             self.coerce_at(checked, span, expected);
         }
         checked
-    }
-
-    /// Checks neighbouring nodes of a flat chain as one expression, what stands after the `=` of an assignment or of a
-    /// field in a literal.
-    fn run_check(&mut self, nodes: &[NodeIndex], expected: Option<Type>) -> u32 {
-        match nodes {
-            [] => self.error_expression(),
-            [node] => self.expression_check(*node, expected),
-            [operator, number] if self.negates(*operator, *number) => {
-                self.number_check(self.run_span(nodes), *number, true, expected)
-            }
-            _ => {
-                let checked = self.chain_check(nodes);
-                self.value_place(checked, self.run_span(nodes), expected)
-            }
-        }
     }
 
     /// A value of `expected` where it is wanted, the one place an implicit conversion is chosen; the error type, a
@@ -994,9 +1032,10 @@ impl BodyChecker<'_> {
             NodeKind::EnumLiteral => self.variant_check(node, None, expected),
             NodeKind::Literal => self.struct_check(node, expected),
             NodeKind::Convert => self.convert_check(node),
-            NodeKind::Chain => self.chain_check(&self.view.children(node)),
+            NodeKind::Chain => self.chain_check(node),
             NodeKind::Mut => self.value_waits("P1a"),
             NodeKind::Annotated => harness::not_supported("P1a"),
+            NodeKind::Form if self.view.is_incomplete() => self.error_expression(),
             NodeKind::Index | NodeKind::Form => harness::not_supported("P1b"),
             NodeKind::OperatorName | NodeKind::MemberOperator | NodeKind::Distinct => harness::not_supported("P2"),
             NodeKind::Character | NodeKind::Function => harness::not_supported("P3"),

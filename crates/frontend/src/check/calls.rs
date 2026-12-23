@@ -52,11 +52,11 @@ impl BodyChecker<'_> {
         let (found, name, span) = match self.view.kind(callee) {
             NodeKind::Identifier => {
                 let name = self.view.token_text(callee);
-                if self.local_find(name).is_some() {
+                if self.local_find(callee).is_some() {
                     return self.callee_value_check(callee);
                 }
                 let span = self.view.token_span(callee);
-                (self.name_resolve(name, span), name, span)
+                (self.name_resolve(callee), name, span)
             }
             NodeKind::Member => {
                 let (name, span) = self.member_name(callee);
@@ -138,7 +138,7 @@ impl BodyChecker<'_> {
         self.path_ended |= signatures.iter().all(|(_, function)| function.result.is_never(self.db));
         let span = self.callee_span(callee);
         if let [(declaration, function)] = signatures.as_slice() {
-            self.seen.uses(span, Target::Declaration(*declaration));
+            self.seen_at(callee).uses(span, Target::Declaration(*declaration));
             if function.parameters.len() != arguments.len() {
                 if self.overload_lost(callee, *declaration) {
                     return self.arguments_alone(&arguments, true);
@@ -224,7 +224,7 @@ impl BodyChecker<'_> {
         let name = declaration_name(self.db, found);
         // A type's member, `Counter.doubled`, is lost by its own name.
         let name = name.rsplit_once('.').map_or(name, |(_, member)| member);
-        let (declaring, own) = (found.file(self.db), self.scope.file);
+        let (declaring, own) = (found.file(self.db), self.scope_at(callee).file);
         let is_bare = self.view.kind(callee) == NodeKind::Identifier;
         name_lost(self.db, declaring, name) || is_bare && declaring != own && name_lost(self.db, own, name)
     }
@@ -283,7 +283,7 @@ impl BodyChecker<'_> {
         let (chosen, more) = (fitting.next(), fitting.count());
         match (chosen, more) {
             (Some((declaration, function)), 0) => {
-                self.seen.uses(self.callee_span(callee), Target::Declaration(*declaration));
+                self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(*declaration));
                 let checked: Vec<u32> = arguments
                     .iter()
                     .zip(&values)

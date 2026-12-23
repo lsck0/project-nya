@@ -6,10 +6,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::control::Wanted;
-use super::names::{Found, name_find};
-use super::{
-    Arm, BodyChecker, Db, Expression, Guard, Local, Pattern, Signature, SignatureKind, Type, VariantSignature,
-};
+use super::names::{Binding, Found, name_find};
+use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, Signature, SignatureKind, Type, VariantSignature};
 use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{Integer, Scalar};
@@ -307,9 +305,8 @@ impl BodyChecker<'_> {
     }
 
     fn pattern_bind(&mut self, name: NodeIndex, bound: Type) -> u32 {
-        self.body.locals.push(Local { local_type: bound, mutable: false, addressed: false });
-        let local = (self.body.locals.len() - 1) as u32;
-        self.name_bind(name, local);
+        let local = self.local_push(bound, false);
+        self.name_bind(name, Binding::Local(local));
         local
     }
 
@@ -376,8 +373,8 @@ impl BodyChecker<'_> {
     /// Whether a name is a number's constant, which a pattern matches by value, R-212, instead of binding the name.
     fn names_number(&self, node: NodeIndex) -> bool {
         let name = self.view.token_text(node);
-        let Found::Declarations(named) = name_find(self.db, self.scope, name) else { return false };
-        self.local_find(name).is_none()
+        let Found::Declarations(named) = name_find(self.db, self.scope_at(node), name) else { return false };
+        self.local_find(node).is_none()
             && matches!(
                 queries::declaration_signature(self.db, named.first()).kind,
                 SignatureKind::Integer { .. } | SignatureKind::Float { .. }
@@ -448,8 +445,7 @@ impl BodyChecker<'_> {
             Expression::Error => {
                 // An unknown name in parentheses stands for its block as a refused pattern's does.
                 let name = self.unwrapped(node);
-                let unknown = self.view.kind(name) == NodeKind::Identifier
-                    && self.local_find(self.view.token_text(name)).is_none();
+                let unknown = self.view.kind(name) == NodeKind::Identifier && self.local_find(name).is_none();
                 let bound = unknown.then_some((name, Type::ERROR));
                 return PatternRead { row: None, bound };
             }
