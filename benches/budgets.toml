@@ -190,7 +190,7 @@ paths = ["crates/lsp/src/**"]
 lines = 1500
 paths = ["crates/documentation/src/**"]
 [component.generator]           # Line budgets: generator, fuzzer, reducer, brute-force oracles
-lines = 8000
+lines = 12000
 paths = ["crates/fuzz/src/**"]
 [component.neovim]              # Line budgets: Neovim plugin, R-402
 lines = 1000

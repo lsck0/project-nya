@@ -7545,3 +7545,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   brought to it file by file: behaviour, output, messages and dumps stay as they are, tests change only where they name
   a renamed function, no instruction count rises and the line budgets hold; a rename that crosses crates is a commit of
   its own. Rejected: a limit on a function's length, clippy's `too_many_lines` among them (it splits what reads well).
+- 2026-12-23, the line budget of the generator, fuzzer, reducer and oracles, decided by the designer:
+  `component.generator` rises from 8,000 to 12,000 lines, COMPILER_SPEC, Line budgets, and the total from 143.5k to
+  147.5k. The reason put to the designer: the open work comes to about 10,000 lines by an estimate, and 8,000 would mean
+  deleting about 2,000 lines of working tests. Measured with the interpreter's generator alone: 8,184. Added by the
+  agent, under the principle that a budget holds what its component needs: a generator is still cut to what its coverage
+  needs.

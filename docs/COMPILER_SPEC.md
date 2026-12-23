@@ -2018,8 +2018,8 @@ move, destroy and alias checks, plus the rows for the LLVM facade and `nya bind`
 total to 100.5k. Moving control flow, arrays and slices into `std` and adding expansion raise it to 102.5k, and moving
 every target, shaders, bare metal and the debugger into v1 raises it to 110.5k. Writing the five research notes of
 2026-12-20 into the spec raises it to 130k, the generator's typed model of 2026-12-22, R-346, to 131.5k, and its
-re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k. Each raise is a
-dated decision in Decisions.
+re-derivation of 2026-12-22, which added the formatter, Neovim and path map rows, to 143.5k and 1k, and the
+generator's row of 2026-12-23 to 147.5k. Each raise is a dated decision in Decisions.
 
 Each row is calibrated against the prototypes' code lines per component, counted by `tokei` over `src/`, code only,
 set against how much of that component's v1 scope they cover, then the v1 scope bottom-up (design repo:
@@ -2051,15 +2051,15 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 | hot reload, compiler side | `crates/backend/src/hot.rs` | 2.5k | measured 0.1 to 0.17k for one patch path; revisions, coalescing, deleted-function stubs, signature patches with the caller frame check, the socket and token |
 | language server | `crates/lsp/src/**` | 7k | measured 0.17 to 0.26k for diagnostics and hover; completion with speculative expansion, definition, references, rename, symbols, semantic tokens, formatting, code actions, the custom requests, cancellation, the macro host |
 | `nya doc` | `crates/documentation/src/**` | 1.5k | unmeasured |
-| generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 8k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k |
-| total, Rust and C++ | | 143.5k | |
+| generator with its typed model, fuzzer, reducer, brute-force oracles | `crates/fuzz/src/**` | 12k | measured 0.26 to 1.29k, 1.2k for the P1a slice's generator and model; this repository's P1a generator without its model 2.06k, 2026-12-22; the generator and model grow with every phase to the whole language, 5k; the brute-force resolver, the exhaustiveness enumerator and the reference scope-set resolver 1.2k; 20 target bodies 1k; reducer and mutator 0.8k; measured 8.18k on 2026-12-23 with the generator of the interpreter's bodies, about 10k estimated with the generators of the open work |
+| total, Rust and C++ | | 147.5k | |
 | Neovim plugin, R-402 | `editors/nvim/**` | 1k | filetype, parser build and registration, `vim.lsp.config`, format on save and the `:Nya` commands with the quickfix list, about 0.55k of Lua; highlight, injection, fold and text object queries about 0.3k, the text objects' Lua about 0.1k; its headless test outside |
 
 R-378's per-stage dumps, probes, log events and counters are inside each stage's row, about 5% of it. `std`, the
 tree-sitter grammar, `xtask`, the checklist test and every other test stand outside the budget; the executor side of hot
 reload, `std/hot`, is nya and counts under `std`.
 
-The total aims at 100k lines; a little past it is fine, and 143.5k of Rust and C++ with 1k for the Neovim plugin is
+The total aims at 100k lines; a little past it is fine, and 147.5k of Rust and C++ with 1k for the Neovim plugin is
 accepted. A component past its own budget still fails CI until a dated decision raises that budget.
 
 ## Security
