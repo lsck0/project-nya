@@ -332,27 +332,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   they need of R-211, and `write_data` moves to P6 as in (b). Recommended: (c): `std/list` cannot do without the first,
   and the second would pull the induction of shapes into P5 for one library call. It changes the phase order, so it
   waits for the designer; the plan stays as it is until then.
-- 2026-12-23, the signatures of a durable workflow and of a job, R-224. The entry of 2026-12-22 on the names of `std`
-  gives a workflow as `fn(run: *mut workflow.Run)` and leaves every signature beyond `Run` and `Queue.push` to the
-  designer. That form has no result, so `!` cannot be used in a workflow's body, R-036, and carries no argument; and
-  nothing says whether the queue takes a plain job, one function without steps, as nyangine's `db_jobs` does. Options:
-  (a), which replaces that form: a workflow is a `fn(run: *mut workflow.Run, argument: T) -> Result(R, error.Error)`
-  tagged `#workflow.Workflow.{ version }`, a job a `fn(attempt: *mut workflow.Attempt, argument: T) -> Result(R,
-  error.Error)` tagged `#workflow.Job`, the argument left out where there is none, `R` `void` where there is no result,
-  both stored through `std/serde`, R-177, any other signature an error at the tag, R-175; (b) the form as it stands for
-  a workflow, its argument read with `run.argument(T)` and a failure told with `run.fail(reason)`, and for a job a
-  `fn(attempt: *mut workflow.Attempt)` with the same two calls, a wrong argument type found only at run time; (c) (b)
-  without jobs, a job being a workflow of one step. Recommended: (a), what `std/workflow` on `wip/std-workflow` is
-  written with until this is answered, since the compiler then checks each push against its target.
-- 2026-12-23, how a durable workflow takes back a finished step, R-224. No spec says that it can, and nyangine's cannot.
-  Options: (a) `run.undo(name, target, argument)` registers a compensation, a tagged function, R-175, with an argument
-  stored through `std/serde`, R-177; when the run fails or is cancelled its compensations run as jobs of the same queue,
-  one at a time, the last registered first, as `defer` does, R-056; (b) a closure in place of the tagged function, which
-  R-053 rules out, since its environment ends with the call it was passed into while a run may be taken back after its
-  process ended; (c) no compensations: a program catches the failure in a workflow and calls its own steps, which does
-  nothing where the workflow's code changed or a person cancelled the run. Recommended: (a), as `std/workflow` on
-  `wip/std-workflow` has it until this is answered. One at a time, since each may rest on what an earlier step did. It
-  needs the job of the question above.
 - 2026-12-23, the edit that splits an unspaced run, R-257. Its text makes the help machine-applicable for every run that
   names no operator, `x=-1`; the fold gives a certain edit only where the split is what the writer most likely meant,
   and a suggested one for `a&&b`, `a**b`, the statement `x<-1;` and an assignment where none may stand, `f(x=-1)`.
