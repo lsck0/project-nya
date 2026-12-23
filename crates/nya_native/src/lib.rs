@@ -2009,6 +2009,7 @@ mod llvm {
                 }
                 for function in &passes.before {
                     let before = &function.text;
+                    assert!(before.contains("entry:"), "a block shows its name: {before}");
                     assert!(passes.text_before.contains(before.trim()), "{before} in {}", passes.text_before);
                 }
                 let before = &passes.before[1].text;

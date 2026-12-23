@@ -2579,6 +2579,7 @@ fn llvm_dumps_show_the_module_and_each_function_across_the_passes() {
     for function in &functions {
         let before = function["before"].as_str().expect("the module defines it");
         assert!(text.contains(before.trim()), "the function as its module holds it: {before}");
+        assert!(before.contains("entry:"), "a block shows its name: {before}");
         assert_eq!(function["before"], function["after"], "`-O0` runs no pass");
     }
     for stage in ["llvm", "llvm_passes"] {
