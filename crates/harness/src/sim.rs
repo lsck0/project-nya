@@ -625,7 +625,7 @@ impl RealFileSystem {
 impl FileSystem for RealFileSystem {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         let bytes = std::fs::read(path)?;
-        crate::trace::input_record(path, &bytes);
+        crate::trace::input_hash_record(path, &bytes);
         Ok(bytes)
     }
 
@@ -1135,7 +1135,7 @@ impl FileSystem for SimulatedFileSystem {
         if short && !bytes.is_empty() {
             return Err(error_short_read(path, state.random.below(bytes.len() as u64), bytes.len()));
         }
-        crate::trace::input_record(path, bytes);
+        crate::trace::input_hash_record(path, bytes);
         Ok(bytes.clone())
     }
 
@@ -1225,7 +1225,7 @@ impl FileSystem for FailingReads {
             Some((_, ReadFailure::Error)) => Err(io::Error::from_raw_os_error(READ_ERROR_CODE)),
             Some((_, ReadFailure::Short)) => {
                 // Outside the session: the caller gets an error, so the file is no input of the run.
-                let _outside = crate::trace::session_leave();
+                let _outside = crate::trace::thread_session_suspend();
                 let length = self.inner.read(path)?.len();
                 Err(error_short_read(path, length as u64 / 2, length))
             }

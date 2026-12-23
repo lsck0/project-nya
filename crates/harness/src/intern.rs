@@ -495,7 +495,7 @@ fn cache_with<Output>(work: impl FnOnce(&mut ThreadCache) -> Output) -> Option<O
 
 /// Records the calling thread's interning counts since its last record into its trace session, each counter only when
 /// it moved, and drops them outside a session; the trace calls it before the thread's session changes.
-pub(crate) fn counters_record() {
+pub(crate) fn thread_counts_record() {
     let Some(counts) = cache_with(|cache| std::mem::take(&mut cache.counts)) else {
         return;
     };
@@ -620,14 +620,14 @@ mod tests {
     }
 
     #[test]
-    fn counters_record_takes_the_thread_counts_once() {
+    fn thread_counts_record_takes_the_thread_counts_once() {
         let interner = NameInterner::new();
-        counters_record();
+        thread_counts_record();
         interner.intern("counted");
         interner.intern("counted");
         let counts = cache_with(|cache| cache.counts).map(|counts| (counts.cache_hits, counts.cache_misses));
         assert_eq!(counts, Some((1, 1)));
-        counters_record();
+        thread_counts_record();
         assert_eq!(cache_with(|cache| cache.counts.cache_hits + cache.counts.cache_misses), Some(0));
     }
 }

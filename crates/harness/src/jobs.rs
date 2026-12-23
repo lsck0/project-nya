@@ -203,20 +203,20 @@ pub trait Executor: Send + Sync {
 /// spawner's `crash::catch` will report prints nothing on the worker.
 #[derive(Clone)]
 pub struct JobContext {
-    trace: crate::trace::Inherited,
+    trace: crate::trace::SpawnerSession,
     panic_reported: bool,
 }
 
 impl JobContext {
     /// The calling thread's context: the trace session it records into and whether its panics are reported.
     pub fn capture() -> Self {
-        Self { trace: crate::trace::inherited_capture(), panic_reported: crate::crash::reported_capture() }
+        Self { trace: crate::trace::spawner_session_capture(), panic_reported: crate::crash::reported_capture() }
     }
 
     /// Makes the calling thread run under this context until the guard drops.
     pub fn install(&self) -> JobContextGuard {
         JobContextGuard {
-            _trace: crate::trace::inherited_enter(&self.trace),
+            _trace: crate::trace::spawner_session_install(&self.trace),
             _reported: crate::crash::reported_enter(self.panic_reported),
         }
     }
@@ -224,7 +224,7 @@ impl JobContext {
 
 /// Restores, when dropped, the context the thread ran under before `install`.
 pub struct JobContextGuard {
-    _trace: crate::trace::InheritedGuard,
+    _trace: Option<crate::trace::PreviousSession>,
     _reported: crate::crash::ReportedGuard,
 }
 

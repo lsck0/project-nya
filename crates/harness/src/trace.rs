@@ -1,14 +1,26 @@
-//! Spans, log events and counters as 32-byte events in per-thread rings, COMPILER_SPEC, Tracing. The probe macro
-//! opens a span and is the fault injection point; a session collects the events of the threads running its work and
-//! writes them in Chrome's trace format.
+//! Spans, log events and counters as 32-byte events in per-thread rings, COMPILER_SPEC, Tracing.
+//!
+//! A traced run goes through these steps:
+//!
+//! 1. `session_begin` makes the calling thread record into a new session.
+//! 2. `spawner_session_capture` and `spawner_session_install` make a job record into its spawner's session.
+//! 3. `probe!` opens a span through `span_begin`, which is also where a fault is injected; `log_record` and
+//!    `counter_record` record log events and counters.
+//! 4. `ThreadRing::event_record` keeps each event in the ring of the thread that recorded it.
+//! 5. `Session::end` stops the recording, and `Trace::from_rings` collects every thread's events.
+//! 6. `Trace::chrome_json` writes them in Chrome's trace format.
+//!
+//! A crash report reads a session that still runs, through `crash_trace`, `open_spans_snapshot` and
+//! `input_hashes_snapshot`.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::thread::ThreadId;
 
+use crate::jobs::lock;
 use crate::log::Level;
 use crate::sim::Clock;
 
@@ -86,10 +98,317 @@ fn name_text(name: TraceName) -> &'static str {
     NAMES.read().unwrap_or_else(PoisonError::into_inner).get(name.0 as usize).copied().unwrap_or_default()
 }
 
+// --------------------------------------------------------------------------------------------------------- sessions
+
+pub struct SessionOptions {
+    pub clock: Arc<dyn Clock>,
+    /// The probe `-compiler_fault` names: reaching it panics.
+    pub fault_probe: Option<String>,
+    pub log_level: Level,
+}
+
+/// The events recorded on the calling thread, and on every thread running a job spawned under it, until `end`.
+pub struct Session {
+    previous: PreviousSession,
+    shared: Arc<SessionShared>,
+    thread_bound: PhantomData<*const ()>,
+}
+
+pub fn session_begin(options: SessionOptions) -> Session {
+    let shared = Arc::new(SessionShared {
+        clock: options.clock,
+        fault_probe: options.fault_probe,
+        log_level: options.log_level,
+        rings: Mutex::new(Vec::new()),
+        inputs: Mutex::new(BTreeMap::new()),
+    });
+    let previous = thread_session_replace(Some(ThreadSession::new(&shared)));
+    Session { previous, shared, thread_bound: PhantomData }
+}
+
+impl Session {
+    pub fn end(self) -> Trace {
+        drop(self.previous);
+        Trace::from_rings(&self.shared, None)
+    }
+}
+
+/// The session a thread records into, and its ring there once it recorded an event.
+struct ThreadSession {
+    session: Arc<SessionShared>,
+    ring: Option<SharedRing>,
+}
+
+thread_local! {
+    /// The calling thread's session; `None` outside every session.
+    static CURRENT: RefCell<Option<ThreadSession>> = const { RefCell::new(None) };
+}
+
+impl ThreadSession {
+    fn new(session: &Arc<SessionShared>) -> Self {
+        Self { session: Arc::clone(session), ring: None }
+    }
+
+    /// The thread's ring, looked up at its first event; `None` past `SESSION_THREAD_LIMIT` threads.
+    fn ring_or_register(&mut self) -> Option<&SharedRing> {
+        if self.ring.is_none() {
+            self.ring = Some(thread_ring_find_or_register(&self.session)?);
+        }
+        self.ring.as_ref()
+    }
+
+    fn event_record(&mut self, record: &EventRecord<'_>) -> Option<()> {
+        self.ring_or_register()?;
+        let timestamp_ns = self.session.clock.now_ns();
+        lock(self.ring.as_ref()?).event_record(timestamp_ns, record);
+        Some(())
+    }
+}
+
+/// Makes the calling thread record into `next` until the returned guard drops.
+fn thread_session_replace(next: Option<ThreadSession>) -> PreviousSession {
+    // The interner batches its counts per thread: they belong to the session they were made in.
+    crate::intern::thread_counts_record();
+    PreviousSession { session: CURRENT.with(|current| current.replace(next)) }
+}
+
+/// Makes the thread record into its previous session again when dropped.
+pub(crate) struct PreviousSession {
+    session: Option<ThreadSession>,
+}
+
+impl Drop for PreviousSession {
+    fn drop(&mut self) {
+        crate::intern::thread_counts_record();
+        CURRENT.with(|current| current.replace(self.session.take()));
+    }
+}
+
+/// Runs `work` on the calling thread's session; `None` outside one or while it is borrowed.
+fn thread_session_with<Output>(work: impl FnOnce(&mut ThreadSession) -> Option<Output>) -> Option<Output> {
+    CURRENT.try_with(|current| work(current.try_borrow_mut().ok()?.as_mut()?)).ok().flatten()
+}
+
+/// What the threads of the calling thread's session share; `None` outside one or while it is borrowed.
+fn thread_session_shared() -> Option<Arc<SessionShared>> {
+    CURRENT
+        .try_with(|current| current.try_borrow().ok()?.as_ref().map(|thread| Arc::clone(&thread.session)))
+        .ok()
+        .flatten()
+}
+
+/// Whether the calling thread records into a session: the compiler is running, and a simulated read is a fault point.
+pub fn session_is_active() -> bool {
+    thread_session_shared().is_some()
+}
+
+/// The session of the thread that spawns a job, carried to the thread that runs it, `jobs::JobContext`.
+#[derive(Clone)]
+pub(crate) struct SpawnerSession {
+    session: Option<Arc<SessionShared>>,
+}
+
+pub(crate) fn spawner_session_capture() -> SpawnerSession {
+    SpawnerSession { session: thread_session_shared() }
+}
+
+/// Makes the calling thread record into the spawner's session, or into none for a job spawned outside every session,
+/// until the guard drops; no guard when it records there already.
+pub(crate) fn spawner_session_install(spawner: &SpawnerSession) -> Option<PreviousSession> {
+    let recording = CURRENT.with(|current| current.borrow().as_ref().map(|thread| Arc::as_ptr(&thread.session)));
+    if recording == spawner.session.as_ref().map(Arc::as_ptr) {
+        return None;
+    }
+    Some(thread_session_replace(spawner.session.as_ref().map(ThreadSession::new)))
+}
+
+/// Makes the calling thread record into no session until the guard drops.
+pub(crate) fn thread_session_suspend() -> Option<PreviousSession> {
+    spawner_session_install(&SpawnerSession { session: None })
+}
+
+// -------------------------------------------------------------------------------------------------------- recording
+
+/// What to record of one event; the ring adds the time and the thread.
+struct EventRecord<'text> {
+    kind: EventKind,
+    level: Level,
+    name: TraceName,
+    arguments: [u64; 2],
+    text: Option<&'text str>,
+}
+
+/// Closes its span when dropped.
+pub struct SpanGuard {
+    name: TraceName,
+    /// `None` when the span recorded nothing.
+    open: Option<OpenSpan>,
+}
+
+struct OpenSpan {
+    /// The thread's open spans below this one.
+    depth: usize,
+    ring: SharedRing,
+}
+
+/// Opens a span and injects the session's fault there, inside the span, so its unwinding closes it; `probe!` registers
+/// the name once per call site.
+pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
+    let mut is_fault_probe = false;
+    let open = thread_session_with(|thread| {
+        let open = span_open(thread, name, argument)?;
+        is_fault_probe = thread.session.fault_probe.as_deref().is_some_and(|probe| probe == name_text(name));
+        Some(open)
+    });
+    let span = SpanGuard { name, open };
+    if is_fault_probe {
+        panic!("fault injected at probe {}", name_text(name));
+    }
+    span
+}
+
+/// Records the span's begin and adds it to the thread's open spans.
+fn span_open(thread: &mut ThreadSession, name: TraceName, argument: u64) -> Option<OpenSpan> {
+    let begin =
+        EventRecord { kind: EventKind::SpanBegin, level: Level::Trace, name, arguments: [argument, 0], text: None };
+    thread.ring_or_register()?;
+    let timestamp_ns = thread.session.clock.now_ns();
+    let ring = thread.ring.as_ref()?;
+    let mut thread_ring = lock(ring);
+    thread_ring.event_record(timestamp_ns, &begin);
+    let depth = thread_ring.open_spans.len();
+    thread_ring.open_spans.push(name);
+    Some(OpenSpan { depth, ring: Arc::clone(ring) })
+}
+
+impl Drop for SpanGuard {
+    fn drop(&mut self) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
+        let end = EventRecord {
+            kind: EventKind::SpanEnd,
+            level: Level::Trace,
+            name: self.name,
+            arguments: [0, 0],
+            text: None,
+        };
+        thread_session_with(|thread| thread.event_record(&end));
+        lock(&open.ring).open_spans.truncate(open.depth);
+    }
+}
+
+/// `let _span = probe!("lex");` or `probe!("lex", bytes)`: opens a span until the guard drops.
+#[macro_export]
+macro_rules! probe {
+    ($name:literal) => {
+        $crate::probe!($name, 0)
+    };
+    ($name:literal, $argument:expr) => {{
+        static NAME: ::std::sync::OnceLock<$crate::trace::TraceName> = ::std::sync::OnceLock::new();
+        $crate::trace::span_begin(*NAME.get_or_init(|| $crate::trace::name_register($name)), $argument)
+    }};
+}
+
+/// A log event, recorded when the calling thread's session takes its level.
+pub(crate) fn log_record(level: Level, name: TraceName, arguments: [u64; 2], text: Option<&str>) {
+    thread_session_with(|thread| {
+        if level > thread.session.log_level {
+            return None;
+        }
+        thread.event_record(&EventRecord { kind: EventKind::Log, level, name, arguments, text })
+    });
+}
+
+/// A counter's addition, recorded at every level as spans are.
+pub(crate) fn counter_record(name: TraceName, value: u64) {
+    let addition =
+        EventRecord { kind: EventKind::Counter, level: Level::Trace, name, arguments: [value, 0], text: None };
+    thread_session_with(|thread| thread.event_record(&addition));
+}
+
 // ------------------------------------------------------------------------------------------------------------ rings
 
-fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+type SharedRing = Arc<Mutex<ThreadRing>>;
+
+/// A thread's ring beside its id, so registering a thread searches the ids without locking a ring.
+struct RegisteredRing {
+    thread_id: ThreadId,
+    ring: SharedRing,
+}
+
+/// What every thread recording into one session shares.
+struct SessionShared {
+    clock: Arc<dyn Clock>,
+    fault_probe: Option<String>,
+    log_level: Level,
+    rings: Mutex<Vec<RegisteredRing>>,
+    /// The xxh3 of each file's bytes at its last read, for the crash report.
+    inputs: Mutex<BTreeMap<PathBuf, u64>>,
+}
+
+impl SessionShared {
+    /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads.
+    fn ring_register(&self) -> Option<SharedRing> {
+        let thread_id = std::thread::current().id();
+        let mut rings = lock(&self.rings);
+        if let Some(registered) = rings.iter().find(|registered| registered.thread_id == thread_id) {
+            return Some(Arc::clone(&registered.ring));
+        }
+        let thread = u8::try_from(rings.len()).ok()?;
+        let ring = Arc::new(Mutex::new(ThreadRing::new(thread, RING_CAPACITY, TEXT_CAPACITY)));
+        rings.push(RegisteredRing { thread_id, ring: Arc::clone(&ring) });
+        Some(ring)
+    }
+
+    /// Every registered thread's ring, in order of first event; the list is free again when this returns.
+    fn rings_registered(&self) -> Vec<SharedRing> {
+        lock(&self.rings).iter().map(|registered| Arc::clone(&registered.ring)).collect()
+    }
+}
+
+/// The calling thread's ring in `session`, taken from the thread's last ring when that was this session's, so a worker
+/// running many jobs of one session registers once.
+fn thread_ring_find_or_register(session: &Arc<SessionShared>) -> Option<SharedRing> {
+    if let Some(ring) = last_ring_in_session(session) {
+        return Some(ring);
+    }
+    let ring = session.ring_register()?;
+    last_ring_store(session, &ring);
+    Some(ring)
+}
+
+/// The session and ring a thread last registered in, weak so an ended session frees its rings; the weak session keeps
+/// its address from being reused while `last_ring_in_session` compares against it.
+struct LastRing {
+    session: Weak<SessionShared>,
+    ring: Weak<Mutex<ThreadRing>>,
+}
+
+thread_local! {
+    static LAST_RING: RefCell<Option<LastRing>> = const { RefCell::new(None) };
+}
+
+fn last_ring_in_session(session: &Arc<SessionShared>) -> Option<SharedRing> {
+    LAST_RING
+        .try_with(|last| {
+            let last = last.try_borrow().ok()?;
+            let last = last.as_ref()?;
+            if !std::ptr::eq(last.session.as_ptr(), Arc::as_ptr(session)) {
+                return None;
+            }
+            last.ring.upgrade()
+        })
+        .ok()
+        .flatten()
+}
+
+fn last_ring_store(session: &Arc<SessionShared>, ring: &SharedRing) {
+    let _ = LAST_RING.try_with(|last| {
+        if let Ok(mut last) = last.try_borrow_mut() {
+            *last = Some(LastRing { session: Arc::downgrade(session), ring: Arc::downgrade(ring) });
+        }
+    });
 }
 
 /// Where the oldest entry of a ring lies that keeps `kept` of its `written` entries.
@@ -106,7 +425,8 @@ struct ThreadRing {
     text_capacity: usize,
     text: Vec<u8>,
     text_written: u64,
-    stack: Vec<TraceName>,
+    /// The names of the open spans, innermost last.
+    open_spans: Vec<TraceName>,
 }
 
 impl ThreadRing {
@@ -119,8 +439,26 @@ impl ThreadRing {
             text_capacity,
             text: Vec::new(),
             text_written: 0,
-            stack: Vec::new(),
+            open_spans: Vec::new(),
         }
+    }
+
+    /// Keeps the record as an event of this thread, its text in the text ring.
+    fn event_record(&mut self, timestamp_ns: u64, record: &EventRecord<'_>) {
+        let mut arguments = record.arguments;
+        if let Some(text) = record.text {
+            let (offset, length) = self.text_push(text);
+            arguments = [length, offset];
+        }
+        self.event_push(Event {
+            timestamp_ns,
+            arguments,
+            name: record.name,
+            kind: record.kind,
+            level: record.level as u8,
+            has_text: record.text.is_some(),
+            thread: self.thread,
+        });
     }
 
     fn event_push(&mut self, event: Event) {
@@ -165,260 +503,6 @@ impl ThreadRing {
     }
 }
 
-type SharedRing = Arc<Mutex<ThreadRing>>;
-
-/// A thread's ring beside its id, so registering a thread searches the ids without locking a ring.
-struct RegisteredRing {
-    thread_id: ThreadId,
-    ring: SharedRing,
-}
-
-/// What every thread recording into one session shares.
-struct SessionShared {
-    clock: Arc<dyn Clock>,
-    fault_probe: Option<String>,
-    log_level: Level,
-    rings: Mutex<Vec<RegisteredRing>>,
-    /// The xxh3 of each file's bytes at its last read, for the crash report.
-    inputs: Mutex<BTreeMap<PathBuf, u64>>,
-}
-
-impl SessionShared {
-    /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads.
-    fn ring_register(&self) -> Option<SharedRing> {
-        let thread_id = std::thread::current().id();
-        let mut rings = lock(&self.rings);
-        if let Some(registered) = rings.iter().find(|registered| registered.thread_id == thread_id) {
-            return Some(Arc::clone(&registered.ring));
-        }
-        let thread = u8::try_from(rings.len()).ok()?;
-        let ring = Arc::new(Mutex::new(ThreadRing::new(thread, RING_CAPACITY, TEXT_CAPACITY)));
-        rings.push(RegisteredRing { thread_id, ring: Arc::clone(&ring) });
-        Some(ring)
-    }
-
-    /// Every registered thread's ring, in order of first event; the list is free again when this returns.
-    fn rings_registered(&self) -> Vec<SharedRing> {
-        lock(&self.rings).iter().map(|registered| Arc::clone(&registered.ring)).collect()
-    }
-}
-
-/// The session the thread records into, and its ring once it recorded an event.
-#[derive(Clone)]
-struct ThreadSlot {
-    session: Arc<SessionShared>,
-    ring: Option<SharedRing>,
-}
-
-impl ThreadSlot {
-    /// The session and the thread's ring in it, looked up at the slot's first event.
-    fn parts(&mut self) -> Option<(&SessionShared, &SharedRing)> {
-        if self.ring.is_none() {
-            self.ring = Some(thread_ring_of(&self.session)?);
-        }
-        Some((&self.session, self.ring.as_ref()?))
-    }
-}
-
-/// The calling thread's ring in `session`, taken from the thread's last ring when that was this session's, so a worker
-/// running many jobs of one session registers once.
-fn thread_ring_of(session: &Arc<SessionShared>) -> Option<SharedRing> {
-    if let Some(ring) = last_ring_of(session) {
-        return Some(ring);
-    }
-    let ring = session.ring_register()?;
-    last_ring_store(session, &ring);
-    Some(ring)
-}
-
-/// The session and ring a thread last registered in, weak so an ended session frees its rings; the weak session keeps
-/// its address from being reused while `last_ring_of` compares against it.
-struct LastRing {
-    session: Weak<SessionShared>,
-    ring: Weak<Mutex<ThreadRing>>,
-}
-
-thread_local! {
-    static CURRENT: RefCell<Option<ThreadSlot>> = const { RefCell::new(None) };
-    static LAST_RING: RefCell<Option<LastRing>> = const { RefCell::new(None) };
-}
-
-fn last_ring_of(session: &Arc<SessionShared>) -> Option<SharedRing> {
-    LAST_RING
-        .try_with(|last| {
-            let last = last.try_borrow().ok()?;
-            let last = last.as_ref()?;
-            if !std::ptr::eq(last.session.as_ptr(), Arc::as_ptr(session)) {
-                return None;
-            }
-            last.ring.upgrade()
-        })
-        .ok()
-        .flatten()
-}
-
-fn last_ring_store(session: &Arc<SessionShared>, ring: &SharedRing) {
-    let _ = LAST_RING.try_with(|last| {
-        if let Ok(mut last) = last.try_borrow_mut() {
-            *last = Some(LastRing { session: Arc::downgrade(session), ring: Arc::downgrade(ring) });
-        }
-    });
-}
-
-/// What to record of one event; the ring adds the time and the thread.
-struct Record<'text> {
-    kind: EventKind,
-    level: Level,
-    name: TraceName,
-    arguments: [u64; 2],
-    text: Option<&'text str>,
-}
-
-/// Records the event into the calling thread's session, a log event only at or below the session's level, then
-/// gives `after` the session, the ring and its locked contents; `None` when nothing was recorded.
-fn record<Output>(
-    entry: Record<'_>,
-    after: impl FnOnce(&SessionShared, &SharedRing, &mut ThreadRing) -> Output,
-) -> Option<Output> {
-    CURRENT
-        .try_with(|current| {
-            let mut current = current.try_borrow_mut().ok()?;
-            let slot = current.as_mut()?;
-            if entry.kind == EventKind::Log && entry.level > slot.session.log_level {
-                return None;
-            }
-            let (session, ring) = slot.parts()?;
-            let timestamp_ns = session.clock.now_ns();
-            let mut thread_ring = lock(ring);
-            let mut arguments = entry.arguments;
-            if let Some(text) = entry.text {
-                let (offset, length) = thread_ring.text_push(text);
-                arguments = [length, offset];
-            }
-            let event = Event {
-                timestamp_ns,
-                arguments,
-                name: entry.name,
-                kind: entry.kind,
-                level: entry.level as u8,
-                has_text: entry.text.is_some(),
-                thread: thread_ring.thread,
-            };
-            thread_ring.event_push(event);
-            if entry.kind == EventKind::SpanBegin {
-                thread_ring.stack.push(entry.name);
-            }
-            Some(after(session, ring, &mut thread_ring))
-        })
-        .ok()
-        .flatten()
-}
-
-/// A log event, recorded when the calling thread's session takes its level.
-pub(crate) fn log_record(level: Level, name: TraceName, arguments: [u64; 2], text: Option<&str>) {
-    record(Record { kind: EventKind::Log, level, name, arguments, text }, |_, _, _| ());
-}
-
-/// A counter's addition, recorded at every level as spans are.
-pub(crate) fn counter_record(name: TraceName, value: u64) {
-    let counter = Record { kind: EventKind::Counter, level: Level::Trace, name, arguments: [value, 0], text: None };
-    record(counter, |_, _, _| ());
-}
-
-// --------------------------------------------------------------------------------------------------------- sessions
-
-pub struct SessionOptions {
-    pub clock: Arc<dyn Clock>,
-    /// The probe `-compiler_fault` names: reaching it panics.
-    pub fault_probe: Option<String>,
-    pub log_level: crate::log::Level,
-}
-
-/// The events recorded on the calling thread, and on every thread running a job spawned under it, until `end`.
-pub struct Session {
-    shared: Arc<SessionShared>,
-    /// The calling thread's session before this one, restored at `end`; `None` once restored.
-    previous: Option<Option<ThreadSlot>>,
-    thread_bound: PhantomData<*const ()>,
-}
-
-pub fn session_begin(options: SessionOptions) -> Session {
-    let shared = Arc::new(SessionShared {
-        clock: options.clock,
-        fault_probe: options.fault_probe,
-        log_level: options.log_level,
-        rings: Mutex::new(Vec::new()),
-        inputs: Mutex::new(BTreeMap::new()),
-    });
-    let previous = current_replace(Some(ThreadSlot { session: Arc::clone(&shared), ring: None }));
-    Session { shared, previous: Some(previous), thread_bound: PhantomData }
-}
-
-/// Makes `slot` the calling thread's session and returns the one it replaces, first recording into that one the
-/// counts the thread batches outside its ring, the interner's, so a count reaches only the session it was made in and
-/// counts made outside every session reach none.
-fn current_replace(slot: Option<ThreadSlot>) -> Option<ThreadSlot> {
-    crate::intern::counters_record();
-    CURRENT.with(|current| current.replace(slot))
-}
-
-impl Session {
-    pub fn end(mut self) -> Trace {
-        self.detach();
-        Trace::collect(&self.shared, None)
-    }
-
-    fn detach(&mut self) {
-        if let Some(previous) = self.previous.take() {
-            current_replace(previous);
-        }
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.detach();
-    }
-}
-
-/// The calling thread's session, carried into a job spawned from it, `jobs::JobContext`.
-#[derive(Clone)]
-pub(crate) struct Inherited {
-    session: Option<Arc<SessionShared>>,
-}
-
-pub(crate) fn inherited_capture() -> Inherited {
-    Inherited { session: session_current() }
-}
-
-/// Records the calling thread into the inherited session, or into none for a job spawned outside every session, until
-/// the guard drops.
-pub(crate) struct InheritedGuard {
-    previous: Option<Option<ThreadSlot>>,
-}
-
-pub(crate) fn inherited_enter(inherited: &Inherited) -> InheritedGuard {
-    let recording = CURRENT.with(|current| current.borrow().as_ref().map(|slot| Arc::as_ptr(&slot.session)));
-    if recording == inherited.session.as_ref().map(Arc::as_ptr) {
-        return InheritedGuard { previous: None };
-    }
-    let slot = inherited.session.as_ref().map(|session| ThreadSlot { session: Arc::clone(session), ring: None });
-    InheritedGuard { previous: Some(current_replace(slot)) }
-}
-
-/// Records the calling thread into no session until the guard drops.
-pub(crate) fn session_leave() -> InheritedGuard {
-    inherited_enter(&Inherited { session: None })
-}
-
-impl Drop for InheritedGuard {
-    fn drop(&mut self) {
-        if let Some(previous) = self.previous.take() {
-            current_replace(previous);
-        }
-    }
-}
-
 // ------------------------------------------------------------------------------------------------------------ trace
 
 /// One thread's kept text bytes; `offset` is the ring offset of `bytes[0]`.
@@ -443,7 +527,7 @@ pub struct Trace {
 
 impl Trace {
     /// Every thread's events, or, with a `limit`, the last that many over all threads, merged by time.
-    fn collect(shared: &SessionShared, limit: Option<usize>) -> Self {
+    fn from_rings(shared: &SessionShared, limit: Option<usize>) -> Self {
         let rings = shared.rings_registered();
         let mut events: Vec<Event> = Vec::new();
         let mut texts = Vec::with_capacity(rings.len());
@@ -574,118 +658,58 @@ pub fn chrome_counter_total(chrome: &serde_json::Value, counter: &str) -> Option
         .max()
 }
 
+// ----------------------------------------------------------------------------------------------------- crash report
+
 /// The last `CRASH_EVENT_COUNT` events of the calling thread's session, `None` outside one.
-pub(crate) fn crash_events() -> Option<Trace> {
-    let session = session_current()?;
-    Some(Trace::collect(&session, Some(CRASH_EVENT_COUNT)))
-}
-
-/// Whether the calling thread records into a session: the compiler is running, and a simulated read is a fault point.
-pub fn session_is_active() -> bool {
-    session_current().is_some()
-}
-
-/// The calling thread's session, `None` outside one or while its slot is borrowed.
-fn session_current() -> Option<Arc<SessionShared>> {
-    CURRENT.try_with(|current| current.try_borrow().ok()?.as_ref().map(|slot| Arc::clone(&slot.session))).ok().flatten()
+pub(crate) fn crash_trace() -> Option<Trace> {
+    let session = thread_session_shared()?;
+    Some(Trace::from_rings(&session, Some(CRASH_EVENT_COUNT)))
 }
 
 /// Every thread's open spans in the calling thread's session. The panic hook calls this, and it waits for each lock it
-/// takes: a thread holds the ring list, a ring or the names only for a few copies that cannot panic outside `record`,
-/// and a panic inside `record` finds no session here, its slot being borrowed, so the hook never waits for its own
-/// thread. It holds one lock at a time, so threads that panic together wait for each other and none loses a stack.
-pub(crate) fn stacks_snapshot() -> Vec<ThreadStack> {
-    let Some(session) = session_current() else {
+/// takes: a thread holds the ring list, a ring or the names only for a few copies that cannot panic outside an event's
+/// recording, and a panic inside that finds no session here, the thread's being borrowed, so the hook never waits for
+/// its own thread. It holds one lock at a time, so threads that panic together wait for each other and none loses a
+/// stack.
+pub(crate) fn open_spans_snapshot() -> Vec<ThreadStack> {
+    let Some(session) = thread_session_shared() else {
         return Vec::new();
     };
-    let stacks: Vec<(u8, Vec<TraceName>)> = session
-        .rings_registered()
-        .iter()
-        .map(|ring| {
-            let ring = lock(ring);
-            (ring.thread, ring.stack.clone())
-        })
-        .collect();
-    // Read after the stacks, so every name on them is registered.
-    let names = names_snapshot();
-    let probe_name = |name: TraceName| names.get(name.0 as usize).copied().unwrap_or_default();
-    stacks
-        .into_iter()
-        .map(|(thread, stack)| ThreadStack { thread, probes: stack.into_iter().map(probe_name).collect() })
-        .collect()
+    session.rings_registered().iter().map(open_spans_read).collect()
+}
+
+fn open_spans_read(ring: &SharedRing) -> ThreadStack {
+    let thread_ring = lock(ring);
+    let thread = thread_ring.thread;
+    let open_spans = thread_ring.open_spans.clone();
+    // The names have a lock of their own.
+    drop(thread_ring);
+    ThreadStack { thread, probes: open_spans.into_iter().map(name_text).collect() }
 }
 
 /// Keeps the hash of a file the calling thread's session read, for the crash report; outside a session, nothing. The
 /// lock is taken for the insert alone, so jobs that read side by side hash side by side.
-pub(crate) fn input_record(path: &Path, bytes: &[u8]) {
-    if let Some(session) = session_current() {
+pub(crate) fn input_hash_record(path: &Path, bytes: &[u8]) {
+    if let Some(session) = thread_session_shared() {
         let hash = xxhash_rust::xxh3::xxh3_64(bytes);
         let path = path.to_path_buf();
         lock(&session.inputs).insert(path, hash);
     }
 }
 
-/// Each file the calling thread's session read, with the xxh3 of its bytes, in path order.
-pub(crate) fn inputs_snapshot() -> Vec<(PathBuf, u64)> {
-    session_current().map_or_else(Vec::new, |session| {
-        lock(&session.inputs).iter().map(|(path, hash)| (path.clone(), *hash)).collect()
-    })
+/// A file a session read, with the xxh3 of its bytes.
+pub(crate) struct InputHash {
+    pub(crate) path: PathBuf,
+    pub(crate) xxh3: u64,
 }
 
-// ------------------------------------------------------------------------------------------------------------ spans
-
-/// Closes its span when dropped.
-pub struct SpanGuard {
-    name: TraceName,
-    /// `None` when the span recorded nothing.
-    open: Option<OpenSpan>,
-}
-
-struct OpenSpan {
-    /// The thread's open spans below this one.
-    depth: usize,
-    ring: SharedRing,
-}
-
-impl Drop for SpanGuard {
-    fn drop(&mut self) {
-        let Some(open) = self.open.take() else {
-            return;
-        };
-        let span_end =
-            Record { kind: EventKind::SpanEnd, level: Level::Trace, name: self.name, arguments: [0, 0], text: None };
-        record(span_end, |_, _, _| ());
-        lock(&open.ring).stack.truncate(open.depth);
-    }
-}
-
-/// Opens a span and injects the session's fault there, inside the span, so its unwinding closes it; `probe!` registers
-/// the name once per call site.
-pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
-    let span_begin =
-        Record { kind: EventKind::SpanBegin, level: Level::Trace, name, arguments: [argument, 0], text: None };
-    let mut is_fault_probe = false;
-    let open = record(span_begin, |session, ring, thread_ring| {
-        is_fault_probe = session.fault_probe.as_deref().is_some_and(|probe| probe == name_text(name));
-        OpenSpan { depth: thread_ring.stack.len() - 1, ring: Arc::clone(ring) }
-    });
-    let span = SpanGuard { name, open };
-    if is_fault_probe {
-        panic!("fault injected at probe {}", name_text(name));
-    }
-    span
-}
-
-/// `let _span = probe!("lex");` or `probe!("lex", bytes)`: opens a span until the guard drops.
-#[macro_export]
-macro_rules! probe {
-    ($name:literal) => {
-        $crate::probe!($name, 0)
+/// Each file the calling thread's session read, in path order.
+pub(crate) fn input_hashes_snapshot() -> Vec<InputHash> {
+    let Some(session) = thread_session_shared() else {
+        return Vec::new();
     };
-    ($name:literal, $argument:expr) => {{
-        static NAME: ::std::sync::OnceLock<$crate::trace::TraceName> = ::std::sync::OnceLock::new();
-        $crate::trace::span_begin(*NAME.get_or_init(|| $crate::trace::name_register($name)), $argument)
-    }};
+    let inputs = lock(&session.inputs);
+    inputs.iter().map(|(path, xxh3)| InputHash { path: path.clone(), xxh3: *xxh3 }).collect()
 }
 
 #[cfg(test)]
@@ -744,7 +768,7 @@ mod tests {
             session_begin(SessionOptions { clock: Arc::new(ZeroClock), fault_probe: None, log_level: Level::Trace });
         let name = name_register("trace.unit.reenter");
         counter_record(name, 1);
-        let first = last_ring_of(&session.shared).map(|ring| Arc::as_ptr(&ring));
+        let first = last_ring_in_session(&session.shared).map(|ring| Arc::as_ptr(&ring));
         CURRENT.with(|current| {
             if let Some(slot) = current.borrow_mut().as_mut() {
                 slot.ring = None;
@@ -752,7 +776,7 @@ mod tests {
         });
         counter_record(name, 2);
         assert_eq!(lock(&session.shared.rings).len(), 1);
-        assert_eq!(last_ring_of(&session.shared).map(|ring| Arc::as_ptr(&ring)), first);
+        assert_eq!(last_ring_in_session(&session.shared).map(|ring| Arc::as_ptr(&ring)), first);
         assert!(first.is_some());
         assert_eq!(session.end().events.len(), 2);
     }
@@ -764,7 +788,7 @@ mod tests {
         counter_record(name_register("trace.unit.other"), 1);
         drop(first.end());
         let second = session_begin(options());
-        assert!(last_ring_of(&second.shared).is_none());
+        assert!(last_ring_in_session(&second.shared).is_none());
         drop(second.end());
     }
 

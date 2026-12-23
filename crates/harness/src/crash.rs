@@ -116,7 +116,7 @@ pub fn hook_install() {
             let record = PanicRecord {
                 message: payload_message(info.payload()),
                 location: info.location().map(|location| location.to_string()),
-                stacks: trace::stacks_snapshot(),
+                stacks: trace::open_spans_snapshot(),
             };
             let stored = PANIC_LAST.try_with(|last| last.try_borrow_mut().map(|mut last| *last = Some(record)));
             drop(stored);
@@ -165,7 +165,7 @@ pub(crate) fn panic_catch<Output>(work: impl FnOnce() -> Output) -> Result<Outpu
         let message = payload_message(payload.as_ref());
         Caught::Panic(match seen {
             Some(record) if record.message == message => record,
-            _ => PanicRecord { message, location: None, stacks: trace::stacks_snapshot() },
+            _ => PanicRecord { message, location: None, stacks: trace::open_spans_snapshot() },
         })
     })
 }
@@ -196,7 +196,7 @@ pub fn signal_report(signal: &str, outside: CrashContext, platform: &Platform) -
     let running = lock(&RUNNING).take();
     let entered = running.as_ref().map(|(_, session)| session.install());
     let message = format!("the compiler was stopped by {signal}");
-    let record = PanicRecord { message, location: None, stacks: trace::stacks_snapshot() };
+    let record = PanicRecord { message, location: None, stacks: trace::open_spans_snapshot() };
     let context = running.as_ref().map_or(&outside, |(context, _)| context);
     let reported = report_write(context, platform, record);
     drop(entered);
@@ -212,12 +212,14 @@ fn report_json(context: &CrashContext, record: &PanicRecord) -> String {
         .iter()
         .map(|stack| serde_json::json!({ "thread": stack.thread, "probes": stack.probes }))
         .collect();
-    let events: Vec<serde_json::Value> = trace::crash_events()
+    let events: Vec<serde_json::Value> = trace::crash_trace()
         .map(|trace| trace.events.iter().map(|event| trace.event_json(event)).collect())
         .unwrap_or_default();
-    let inputs: Vec<serde_json::Value> = trace::inputs_snapshot()
+    let inputs: Vec<serde_json::Value> = trace::input_hashes_snapshot()
         .iter()
-        .map(|(path, hash)| serde_json::json!({ "path": path.to_string_lossy(), "xxh3": format!("{hash:016x}") }))
+        .map(
+            |input| serde_json::json!({ "path": input.path.to_string_lossy(), "xxh3": format!("{:016x}", input.xxh3) }),
+        )
         .collect();
     let report = serde_json::json!({
         "compiler_version": context.compiler_version,
