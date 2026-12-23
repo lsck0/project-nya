@@ -183,6 +183,16 @@ corpus waits for the question on where its table is printed, Questions.
 
 - `crates/fuzz/src/generate.rs` drawing `not` before `(`, `.name` and prefix symbols, once `std/core` declares
   `(not _)` at P1a: until then a program holding one would not check.
+- `tests/frontend/check.rs`, `r014_frontend_over_a_million_generated_lines_under_one_second_on_one_core`: writes a
+  corpus of a million lines in each `cargo xtask ci fast`; its share of `ci: took` is unmeasured.
+- `benches/budgets.toml`, `[stage.parse]`, `speedup_8`: still 0; the first `cargo xtask ci full` on the idle reference
+  machine sets it, and that change is to be committed.
+- `xtask/src/parent.rs`, `vacuous_push`: an added test whose name cargo's own configuration hides on the parent reads as
+  red there, so a vacuous one passes unseen.
+- `xtask/src/ci.rs`, `not_run_line`: counts the shuttle test but points to `cargo xtask parent --tier full`, which
+  leaves it out; only `cargo xtask ci full` runs it.
+- `xtask/src/change.rs`, `steps_list`: a loosening that landed without a Decisions entry fails a later branch that
+  merges the trunk; it fails closed.
 
 ## Spec gaps decided by the agent
 
