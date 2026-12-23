@@ -6122,11 +6122,15 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       release root, R-248, and its table calls become direct calls the optimizer inlines; a `with` on that field
       anywhere reachable keeps it indirect, and a reachable `log.level_set`, R-265, keeps the level a load. That they
       need nothing more is the acceptance test of R-053, R-130 and R-200. Durable workflows live in `std/workflow`,
-      `workflow.Queue`, `#workflow.Workflow` and `workflow.Run`, a workflow being a `fn(run: *mut workflow.Run)` tagged
-      `#workflow.Workflow.{ version }` and enqueued with `workflow.Queue.push`, and `std/job` stays the thread pool, so
-      the two names never differ by one letter. `context.environment` is a read-only pointer, `*Environment`: a store
-      through it is R-047's store through a reading pointer, at the assignment's target place, and `with
-      context.environment = &other` replaces the pointer for a block, which only `testing.main` and the test runner use.
+      `workflow.Queue`, `#workflow.Workflow` and `workflow.Run`, a workflow being a `fn(run: *mut workflow.Run,
+      argument: T) -> Result(R, error.Error)` tagged `#workflow.Workflow.{ version }`, and a job, one function without
+      steps, a `fn(attempt: *mut workflow.Attempt, argument: T) -> Result(R, error.Error)` tagged `#workflow.Job`. The
+      argument is left out where there is none, `R` is `void` where there is no result, both are stored through
+      `std/serde`, R-177, and any other signature is an error at the tag, R-175. `workflow.Queue.push` enqueues either
+      and checks the argument's type against the target. `std/job` stays the thread pool, so the two names never differ
+      by one letter. `context.environment` is a read-only pointer, `*Environment`: a store through it is R-047's store
+      through a reading pointer, at the assignment's target place, and `with context.environment = &other` replaces the
+      pointer for a block, which only `testing.main` and the test runner use.
 - [ ] **R-263** A function value of a type other than `c_fn` comes at run time only from naming a function, so
       a call through a value of type `F` reaches every function the program names as an `F` value, `$` arguments
       excluded, R-053. A library, `std/registry`, not the language, builds on that: `registry.Entry(F)` is

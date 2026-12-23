@@ -99218,3 +99218,52 @@ const name_from_line_first := fn() {
 command: nya test main.nl
 exit: 0
 ```
+
+### A workflow takes an argument and returns a result
+
+Both are stored through `std/serde`.
+
+<!-- case: s32_workflow_signature_checks | requires: R-224, R-175 | phase: P11 | kind: check -->
+```nya path=main.nl
+scope main;
+
+const .{ error, workflow } := scope "std";
+
+const Order := struct { id: u32; };
+
+#workflow.Workflow.{ version = 1 }
+const order_fill := fn(run: *mut workflow.Run, order: Order) -> Result(u32, error.Error) {
+    return .value(order.id);
+};
+
+const main := fn() {};
+```
+```expected
+exit: 0
+diagnostics:
+```
+
+### A workflow without a result
+
+The older form `fn(run: *mut workflow.Run)` is an error at the tag.
+
+<!-- case: s32_workflow_without_a_result_error | requires: R-224, R-175 | phase: P11 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const .{ error, workflow } := scope "std";
+
+const Order := struct { id: u32; };
+
+#workflow.Workflow.{ version = 1 }
+const order_fill := fn(run: *mut workflow.Run) {};
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:7:1
+```

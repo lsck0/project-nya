@@ -7283,3 +7283,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   `store` past the edge traps as `load` does; `gather` in the order the GPUs give; `ddx`, `ddy`, `fwidth` and `discard`
   under `sample`'s rule for fragment entries; and what each does on the CPU. New golden cases:
   `s31_texture_store_and_size_on_the_cpu`, `s31_ddx_in_a_compute_entry_error`.
+- 2026-12-23, the signatures of a durable workflow and of a job, decided by the designer: "Workflows are `fn(run: *mut
+  workflow.Run, argument: T) -> Result(R, error.Error)`, jobs the same with `workflow.Attempt`. Replaces the older
+  `fn(run: *mut workflow.Run)`." R-224, P11. Reverses the form `fn(run: *mut workflow.Run)` of the entry of 2026-12-22
+  on the names of `std`, which has no result, so `!` could not be used in the body, R-036, and carries no argument; it
+  also gives the signatures that entry left to the designer. Taken with it by the agent, under the principles of R-175
+  and R-177: the tag `#workflow.Job`, what is left out where there is no argument or result, and the errors at the tag
+  and at `push`. New golden cases: `s32_workflow_signature_checks`, `s32_workflow_without_a_result_error`. Rejected:
+  that form with `run.argument(T)` and `run.fail(reason)` (a wrong argument type is found only at run time), and no
+  jobs, a job being a workflow of one step.
