@@ -3800,7 +3800,7 @@ mod tests {
         for body in ["for x in xs { break x 3; }", "while:x a { break x 3; }", "loop:x { break x 3; }"] {
             let found = codes(body);
             assert_eq!(found.len(), 1, "{body}: {found:?}");
-            assert_eq!(found[0].0, Code::KindWrong, "{body}");
+            assert_eq!(found[0].0, Code::JumpInvalid, "{body}");
         }
         assert_eq!(codes("let y := block:x { for a in b { break x 3; } 4 };"), []);
     }
