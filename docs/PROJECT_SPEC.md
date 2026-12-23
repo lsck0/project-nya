@@ -6279,3 +6279,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   from the trace and never from the row, so they stay open on them unchanged. Rejected: a constant zero from today's
   code generation (a stub faking a result: nothing counts a fallback or starts an LLJIT yet), and a checklist that
   excepts a counter by phase (it changes a frozen gate test and lets a row name what no run emits).
+- 2026-12-23, no struct update, decided by the agent under the principles of R-118 and R-278: a prefix `..` beside a
+  named field, `.{ health = 3, ..base }`, parsed as a positional range that no struct takes. The parser now refuses it
+  with `N0003`, whose help names a copy into a `let mut`. Without a named field `..3` stays an ordinary item, the ranges
+  of `.{ ..3, ..count }`, and the checker judges it by the literal's type: `.{ health, ..base }`, whose bare name the
+  parser cannot tell from a list's item, R-102, is the checker's to refuse where a struct is expected, with the same
+  help.

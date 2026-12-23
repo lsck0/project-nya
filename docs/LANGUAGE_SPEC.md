@@ -2496,13 +2496,14 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       are untyped literals or constants; one holding a run time value converts only where R-044 lets a run time value
       in.
 - [ ] **R-118** Positional `.{ a, b }` builds only arrays, slices, vectors and a type whose `(.{ _ })` hook takes a
-      list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. A union
-      value is its variant, `.some(3)`, `.circle(.{ radius = 2 })`, or `.none` for a variant without payload, R-211.
-      Written through its type, `Shape.circle(.{ radius = 2 })` or `Option(u32).none`, it builds where no type is
-      expected, as `T.{ ... }` does, R-102. A variant with a payload is also a function value,
-      `Shape.circle: fn(payload: Circle) -> Shape`, so `Json.array <$> items` and `iter.map(Shape.circle)` need no
-      wrapper; a variant without payload stays a constant. An attachment named like a variant is an error, as one named
-      like a field is, R-185.
+      list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. No literal
+      takes fields from another value: `.{ health = 3, ..base }` is an error, and the way is a copy, `let mut enemy :=
+      base;`, whose fields are then assigned. A union value is its variant, `.some(3)`, `.circle(.{ radius = 2 })`, or
+      `.none` for a variant without payload, R-211. Written through its type, `Shape.circle(.{ radius = 2 })` or
+      `Option(u32).none`, it builds where no type is expected, as `T.{ ... }` does, R-102. A variant with a payload is
+      also a function value, `Shape.circle: fn(payload: Circle) -> Shape`, so `Json.array <$> items` and
+      `iter.map(Shape.circle)` need no wrapper; a variant without payload stays a constant. An attachment named like a
+      variant is an error, as one named like a field is, R-185.
 - [ ] **R-049** A struct literal names every field that has no default. Adding a field without a default breaks every
       literal that builds the struct.
 - [ ] **R-105** `file.embed(path)` returns a file's bytes as a compile time `Slice(*u8)`, the path relative to the

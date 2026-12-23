@@ -1274,6 +1274,23 @@ fn parse_reports_a_requires_after_a_limit_and_keeps_the_tree_whole() {
 }
 
 #[test]
+fn parse_refuses_another_value_s_fields_in_a_struct_literal() {
+    for literal in [".{ health = 3, ..base }", "Player.{ ..base, health = 3 }", ".{ health = 3, ..team.first() }"] {
+        let source = format!("scope main;\nconst f := fn(base: Player) {{ let enemy: Player = {literal}; }};\n");
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        let [diagnostic] = tree.diagnostics.as_slice() else { panic!("{literal}: {:?}", tree.diagnostics) };
+        assert_eq!(diagnostic.code, Code::UnexpectedToken);
+        assert_eq!(diagnostic.message, "a struct literal takes no fields from another value");
+        let span = diagnostic.primary().map(|label| label.span).expect("a primary label");
+        assert!(source[span.start as usize..span.end as usize].starts_with(".."), "{literal}: {span:?}");
+        assert!(diagnostic.notes.iter().any(|note| note.text.contains("`let mut`")), "{literal}: {diagnostic:?}");
+        assert_eq!(print(&tree, source.as_bytes()).as_deref(), Ok(source.as_bytes()));
+    }
+    let ranges = b"scope main;\nconst f := fn() { let ends: RangeTo(u64)[2] = .{ ..3, ..count }; };\n";
+    assert!(parse(ranges, FileId(0), "main").diagnostics.is_empty(), "positional items are ranges, R-278");
+}
+
+#[test]
 fn parse_reports_touching_form_operands_and_empty_list_items() {
     for source in
         [&b"scope main;\nf a'c';\n"[..], b"scope main;\nconst x := f(a, ,);\n", b"scope main;\nconst x := f(,);\n"]

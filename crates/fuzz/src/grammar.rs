@@ -735,6 +735,12 @@ impl GrammarTree {
                 "operator" if at > 0 && source[at as usize - 1] == b':' && text[0] != b'.' => {
                     Some(format!("the `:` before {at} is part of the operator, R-257"))
                 }
+                "struct_literal" | "typed_literal" => {
+                    let is_spread = |child: usize| self.text(child, source).starts_with(b"..");
+                    let names_field = self.children(index).any(|child| self.name(child) == "field_initializer");
+                    (names_field && self.children(index).any(is_spread))
+                        .then(|| format!("the struct literal at {at} takes another value's fields, R-118"))
+                }
                 "limit_entry" => {
                     let touches = self.touches_string(index, source);
                     touches.then(|| format!("the limit at {at} touches its bound, R-067"))

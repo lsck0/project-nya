@@ -2581,7 +2581,7 @@ impl Parser<'_> {
                 TokenKind::Dot => match self.kind_at(1) {
                     TokenKind::BraceOpen => {
                         self.advance();
-                        let items = self.list(NodeKind::ItemList, TokenKind::BraceClose, Item::Initializer).0;
+                        let items = self.literal_items();
                         node = self.node(NodeKind::Literal, first, [node, items]);
                     }
                     TokenKind::ParenOpen if self.operator_name_at(1) => {
@@ -2688,7 +2688,7 @@ impl Parser<'_> {
             TokenKind::Invalid | TokenKind::InvalidUtf8 | TokenKind::TooLarge => self.leaf(NodeKind::Error),
             TokenKind::Dot if self.kind_at(1) == TokenKind::BraceOpen => self.nested(|parser| {
                 parser.advance();
-                let items = parser.list(NodeKind::ItemList, TokenKind::BraceClose, Item::Initializer).0;
+                let items = parser.literal_items();
                 parser.node(NodeKind::Literal, first, [0, items])
             }),
             TokenKind::Dot => {
@@ -2834,6 +2834,27 @@ impl Parser<'_> {
         self.eat(TokenKind::ParenClose);
         self.nodes_drop(start);
         self.node(NodeKind::OperatorName, first, [0, 0])
+    }
+
+    /// The items of a `.{ }`. A `..base` beside a named field is no item: a struct names its fields, R-118, and takes
+    /// none from another value.
+    fn literal_items(&mut self) -> u32 {
+        let list = self.list(NodeKind::ItemList, TokenKind::BraceClose, Item::Initializer).0;
+        let spread = self
+            .tree
+            .children(NodeIndex(list))
+            .map(|item| self.tree.byte_range(item))
+            .find(|range| self.source.get(range.start as usize..).is_some_and(|text| text.starts_with(b"..")));
+        if let Some(range) = spread
+            && self.tree.children(NodeIndex(list)).any(|item| self.tree.is_assignment(item, self.source))
+        {
+            let message = "a struct literal takes no fields from another value";
+            let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+                .with_primary(Span::new(self.file, range.start, range.end), "no field of this literal")
+                .with_help("copy the value into a `let mut` and assign the fields that differ");
+            self.tree.diagnostics.push(diagnostic);
+        }
+        list
     }
 
     /// A bracketed list from its opener to `close`, items split by `,`, a trailing one allowed; returns the node and
