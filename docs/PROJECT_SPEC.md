@@ -8302,6 +8302,12 @@ confirmed it. Requirement ids point to where the rule lives now.
     in both directions at `-O0` and `-O2` with every byte of a field compared. Left out are what the IR cannot state,
     bit-fields and arrays of one element, and a variadic `f16` on `aarch64-windows`. Controls leave out a mark or change
     a field's class and must fail by that comparison.
+  - Three tests of the scalars alone went or moved with it. That a narrow scalar is extended as clang does,
+    `narrow_c_scalars_extend_as_clang_does`, is held by `c_calls_compile_to_clangs_instructions_on_every_target`, now in
+    `tests/backend/codegen_llvm/c_call.rs`, over every scalar class, and by the `zeroext` and `signext` that
+    `every_generated_call_is_written_as_clang_writes_it` compares. The refusal of a 128-bit scalar on `x86_64-windows`
+    went with its reason; that such a scalar crosses there as clang passes and returns it is held by the second of the
+    two, whose signatures draw both 128-bit types on every target row.
   - `aarch64` aligns no vector over 16 bytes, nya each by its size. The classifier takes the lesser alignment, which the
     passing states, and nya copies a vector that C hands it aligned less. A record that holds one is laid out otherwise
     by C and stays an error.
