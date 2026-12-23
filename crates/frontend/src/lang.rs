@@ -1,0 +1,650 @@
+//! Language items and intrinsics, COMPILER_SPEC, Language items: the item table, R-401, each row's name, contract and
+//! the phase its check lands; the checks of the rows hello reaches, `void`, `noreturn`, `string` and `precedence`; the
+//! scalar intrinsics of R-247 by name; and the native implementations, week 4's one being the scalars' integer literal
+//! hook, `IntegerLiteral.from_integer_literal` on each integer scalar, R-310, which the `language_item` fuzz target
+//! holds equal to its hand-written oracle.
+
+use std::fmt;
+
+// ---------------------------------------------------------------------------------------------------------- scalars
+
+/// A scalar the checker types, R-030: `b8` and the integers. `b1`, the floats and the vectors join with their phases.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Scalar {
+    B8,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    S8,
+    S16,
+    S32,
+    S64,
+    S128,
+}
+
+impl Scalar {
+    pub const ALL: &[Scalar] = &[
+        Self::B8,
+        Self::U8,
+        Self::U16,
+        Self::U32,
+        Self::U64,
+        Self::U128,
+        Self::S8,
+        Self::S16,
+        Self::S32,
+        Self::S64,
+        Self::S128,
+    ];
+    pub const INTEGERS: &[Scalar] =
+        &[Self::U8, Self::U16, Self::U32, Self::U64, Self::U128, Self::S8, Self::S16, Self::S32, Self::S64, Self::S128];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::B8 => "b8",
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::U64 => "u64",
+            Self::U128 => "u128",
+            Self::S8 => "s8",
+            Self::S16 => "s16",
+            Self::S32 => "s32",
+            Self::S64 => "s64",
+            Self::S128 => "s128",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|scalar| scalar.name() == name)
+    }
+
+    /// The width in bits.
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::B8 | Self::U8 | Self::S8 => 8,
+            Self::U16 | Self::S16 => 16,
+            Self::U32 | Self::S32 => 32,
+            Self::U64 | Self::S64 => 64,
+            Self::U128 | Self::S128 => 128,
+        }
+    }
+
+    pub fn is_integer(self) -> bool {
+        self != Self::B8
+    }
+
+    pub fn is_signed(self) -> bool {
+        matches!(self, Self::S8 | Self::S16 | Self::S32 | Self::S64 | Self::S128)
+    }
+
+    /// Whether every value of `self` converts into `to` exactly, R-031: a wider integer of the same signedness, or an
+    /// unsigned integer into a strictly wider signed one. `b8` widens into nothing.
+    pub fn widens_to(self, to: Scalar) -> bool {
+        if !self.is_integer() || !to.is_integer() || self == to {
+            return false;
+        }
+        match (self.is_signed(), to.is_signed()) {
+            (false, false) | (true, true) => to.bits() > self.bits(),
+            (false, true) => to.bits() > self.bits(),
+            (true, false) => false,
+        }
+    }
+
+    /// The smallest and the largest value of an integer scalar.
+    pub fn range(self) -> (Integer, Integer) {
+        let bits = self.bits();
+        if self.is_signed() {
+            let magnitude = 1u128 << (bits - 1);
+            (Integer::negative(magnitude), Integer::positive(magnitude - 1))
+        } else {
+            (Integer::positive(0), Integer::positive(u128::MAX >> (128 - bits)))
+        }
+    }
+}
+
+impl fmt::Display for Scalar {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
+
+// --------------------------------------------------------------------------------------------- the literal mirror
+
+/// An exact integer as `meta.Integer` holds one, within the 129 bits every integer scalar's values need: a sign and a
+/// magnitude, zero never negative.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Integer {
+    pub negative: bool,
+    pub magnitude: u128,
+}
+
+impl Integer {
+    pub fn positive(magnitude: u128) -> Self {
+        Self { negative: false, magnitude }
+    }
+
+    /// The negation of `magnitude`, zero staying positive.
+    pub fn negative(magnitude: u128) -> Self {
+        Self { negative: magnitude != 0, magnitude }
+    }
+}
+
+impl fmt::Display for Integer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.negative {
+            formatter.write_str("-")?;
+        }
+        write!(formatter, "{}", self.magnitude)
+    }
+}
+
+/// `literal.Error`, R-310, as the scalars' hook gives it: an integer scalar refuses only a value past its range.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LiteralError {
+    OutOfRange { minimum: Integer, maximum: Integer },
+}
+
+/// `T.from_integer_literal(value)` for an integer scalar `T`, R-310, the native mirror of its `std` body: the value's
+/// two's complement bits in `T`'s width, zero above it, or `.out_of_range` with `T`'s bounds. `b8` meets no
+/// `IntegerLiteral`, R-030, so the checker never asks it.
+pub fn integer_literal(scalar: Scalar, value: Integer) -> Result<u128, LiteralError> {
+    let (minimum, maximum) = scalar.range();
+    let fits = if value.negative {
+        minimum.negative && value.magnitude <= minimum.magnitude
+    } else {
+        value.magnitude <= maximum.magnitude
+    };
+    if !fits || !scalar.is_integer() {
+        return Err(LiteralError::OutOfRange { minimum, maximum });
+    }
+    let mask = u128::MAX >> (128 - scalar.bits());
+    let bits = if value.negative { value.magnitude.wrapping_neg() } else { value.magnitude };
+    Ok(bits & mask)
+}
+
+/// Why a number token is no integer literal week 4 reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NumberProblem {
+    /// A byte the token's form does not allow, at its offset in the token, R-262.
+    Malformed(u32),
+    /// A float, `1.5` or `1e9`, which R-043's float types take at P3.
+    Float,
+    /// An integer past the 128 bits of the widest scalar: every scalar refuses it.
+    TooWide,
+}
+
+/// The exact value of an integer token by R-262: decimal without a leading `0` unless it is `0`, or `0x`, `0o` or
+/// `0b` digits, `_` only between two digits.
+pub fn integer_parse(text: &[u8]) -> Result<Integer, NumberProblem> {
+    let (radix, digits_start) = match text {
+        [b'0', b'x' | b'X', ..] => (16, 2),
+        [b'0', b'o' | b'O', ..] => (8, 2),
+        [b'0', b'b' | b'B', ..] => (2, 2),
+        _ => (10, 0),
+    };
+    let is_float = |byte: &u8| *byte == b'.' || (radix == 10 && matches!(byte, b'e' | b'E'));
+    if text.iter().any(is_float) || (radix == 16 && text.iter().any(|byte| matches!(byte, b'p' | b'P'))) {
+        return Err(NumberProblem::Float);
+    }
+    let digits = &text[digits_start..];
+    if digits.is_empty() {
+        return Err(NumberProblem::Malformed(text.len() as u32));
+    }
+    if radix == 10 && digits.len() > 1 && digits[0] == b'0' {
+        return Err(NumberProblem::Malformed(1));
+    }
+    let mut magnitude: u128 = 0;
+    let mut too_wide = false;
+    for (index, byte) in digits.iter().enumerate() {
+        let offset = (digits_start + index) as u32;
+        if *byte == b'_' {
+            let between =
+                index > 0 && digits[index - 1] != b'_' && digits.get(index + 1).is_some_and(|next| *next != b'_');
+            if !between {
+                return Err(NumberProblem::Malformed(offset));
+            }
+            continue;
+        }
+        let Some(digit) = char::from(*byte).to_digit(radix) else { return Err(NumberProblem::Malformed(offset)) };
+        match magnitude.checked_mul(u128::from(radix)).and_then(|shifted| shifted.checked_add(u128::from(digit))) {
+            Some(next) => magnitude = next,
+            None => too_wide = true,
+        }
+    }
+    if too_wide { Err(NumberProblem::TooWide) } else { Ok(Integer::positive(magnitude)) }
+}
+
+// --------------------------------------------------------------------------------------------------- string literal
+
+/// Why a string literal's text is refused, R-106, at a byte offset in the token.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StringProblem {
+    /// A `\` followed by no escape of R-106; the offset and the escape's length.
+    UnknownEscape(u32, u32),
+    /// A `\u{...}` that is no Unicode scalar value.
+    InvalidScalar(u32, u32),
+    /// Bytes that are no UTF-8.
+    InvalidUtf8(u32),
+}
+
+/// The bytes of a `"..."` token, its quotes stripped and its escapes of R-106 applied: `\n`, `\t`, `\0`, `\\`, `\"`,
+/// `\'` and `\u{...}`. The result is valid UTF-8 or a problem.
+pub fn string_decode(token: &[u8]) -> Result<Vec<u8>, StringProblem> {
+    let inner = token.get(1..token.len().saturating_sub(1)).unwrap_or_default();
+    let mut bytes = Vec::with_capacity(inner.len());
+    let mut index = 0;
+    while index < inner.len() {
+        let offset = index as u32 + 1;
+        if inner[index] != b'\\' {
+            bytes.push(inner[index]);
+            index += 1;
+            continue;
+        }
+        let escaped = match inner.get(index + 1) {
+            Some(b'n') => b'\n',
+            Some(b't') => b'\t',
+            Some(b'0') => 0,
+            Some(b'\\') => b'\\',
+            Some(b'"') => b'"',
+            Some(b'\'') => b'\'',
+            Some(b'u') => {
+                let close = inner[index..].iter().position(|byte| *byte == b'}').map(|close| index + close);
+                let digits = match close {
+                    Some(close) if inner.get(index + 2) == Some(&b'{') => &inner[index + 3..close],
+                    _ => return Err(StringProblem::UnknownEscape(offset, 2)),
+                };
+                let length = (close.unwrap_or(index) + 1 - index) as u32;
+                let valid_digits = (1..=6).contains(&digits.len()) && digits.iter().all(u8::is_ascii_hexdigit);
+                let value = valid_digits
+                    .then(|| u32::from_str_radix(std::str::from_utf8(digits).unwrap_or_default(), 16).ok())
+                    .flatten()
+                    .and_then(char::from_u32);
+                let Some(character) = value else { return Err(StringProblem::InvalidScalar(offset, length)) };
+                let mut buffer = [0; 4];
+                bytes.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes());
+                index += length as usize;
+                continue;
+            }
+            Some(other) => {
+                let width = utf8_width(*other);
+                return Err(StringProblem::UnknownEscape(offset, 1 + width));
+            }
+            None => return Err(StringProblem::UnknownEscape(offset, 1)),
+        };
+        bytes.push(escaped);
+        index += 2;
+    }
+    if let Err(error) = std::str::from_utf8(&bytes) {
+        let decoded = error.valid_up_to();
+        return Err(StringProblem::InvalidUtf8(source_offset(inner, decoded) + 1));
+    }
+    Ok(bytes)
+}
+
+/// The bytes a UTF-8 sequence starting with `first` takes, 1 for a byte no sequence starts with.
+fn utf8_width(first: u8) -> u32 {
+    match first {
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        0xf0..=0xf7 => 4,
+        _ => 1,
+    }
+}
+
+/// The offset in the token's inner text of the `decoded`-th decoded byte; escapes before it all decode to valid
+/// UTF-8, so the first invalid byte is a raw one and the walk is exact.
+fn source_offset(inner: &[u8], decoded: usize) -> u32 {
+    let mut produced = 0;
+    let mut index = 0;
+    while index < inner.len() && produced < decoded {
+        if inner[index] == b'\\' && inner.get(index + 1) == Some(&b'u') {
+            let close = inner[index..].iter().position(|byte| *byte == b'}').map_or(inner.len(), |close| index + close);
+            let digits = std::str::from_utf8(&inner[(index + 3).min(close)..close]).unwrap_or_default();
+            let width = u32::from_str_radix(digits, 16).ok().and_then(char::from_u32).map_or(1, char::len_utf8);
+            produced += width;
+            index = close + 1;
+        } else {
+            produced += 1;
+            index += if inner[index] == b'\\' { 2 } else { 1 };
+        }
+    }
+    index as u32
+}
+
+// -------------------------------------------------------------------------------------------------- the item table
+
+/// What kind of declaration a row takes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ItemKind {
+    Type,
+    Function,
+    Constant,
+    Marks,
+}
+
+/// One row of COMPILER_SPEC's item table: its name in `@lang(.name)`, the declaration's kind, its contract, and the
+/// phase whose checker first reaches it, when its row is checked; a row of a later phase met in `std` ends the run
+/// there as not supported yet, so no item is used unchecked.
+pub struct ItemRow {
+    pub name: &'static str,
+    pub kind: ItemKind,
+    pub contract: &'static str,
+    pub phase: &'static str,
+}
+
+const fn row(name: &'static str, kind: ItemKind, contract: &'static str, phase: &'static str) -> ItemRow {
+    ItemRow { name, kind, contract, phase }
+}
+
+/// Every row, in the table's order, R-401.
+pub const ITEMS: &[ItemRow] = &[
+    row("void", ItemKind::Type, "struct without fields", "P0"),
+    row("noreturn", ItemKind::Type, "union without variants", "P0"),
+    row("branch", ItemKind::Type, "union with `.proceed: T` and `.stop: R`", "P6"),
+    row("option", ItemKind::Type, "union `some` (`@implicit`), `none`", "P6"),
+    row("result", ItemKind::Type, "union `value` (`@implicit`), `error`", "P6"),
+    row("error", ItemKind::Type, "struct; every error union converts to it", "P6"),
+    row("trace", ItemKind::Type, "struct of the ring index and generation, R-242", "P10"),
+    row("string", ItemKind::Type, "struct of a `*u8` start and a `u64` count, valid UTF-8, R-107", "P0"),
+    row("char", ItemKind::Type, "struct of one `u32` field, `@niche(0x110000)`, R-108", "P3"),
+    row("slice", ItemKind::Type, "`start`, `count`", "P1b"),
+    row("literal_struct", ItemKind::Function, "macro over `meta.Literal`", "P1b"),
+    row("integer_literal", ItemKind::Function, "`fn(value: meta.Integer) -> Result(Self, literal.Error)`", "P5"),
+    row("float_literal", ItemKind::Function, "`fn(value: meta.Number) -> Result(Self, literal.Error)`", "P5"),
+    row("widen", ItemKind::Function, "`@implicit` over `types.converts`", "P2"),
+    row("converts", ItemKind::Function, "`fn(from: type, to: type) -> b8`, coinductive", "P2"),
+    row("subtype", ItemKind::Function, "as `converts`", "P2"),
+    row("fallible", ItemKind::Function, "`fn(value: *Self) -> b8`", "P3"),
+    row("sendable", ItemKind::Type, "shape", "P9"),
+    row("context", ItemKind::Type, "struct; fields `#context.Field`, `#context.State`", "P5"),
+    row("root", ItemKind::Function, "`fn(mode: build.Mode)` calling `main`, test or bench root", "P5"),
+    row("location", ItemKind::Type, "struct of file, line, column", "P2"),
+    row("trap", ItemKind::Type, "enum of kinds; handler `fn(trap: *meta.Trap) -> noreturn`", "P1a"),
+    row("boundary", ItemKind::Function, "one function per run", "P7"),
+    row("test", ItemKind::Type, "the tag type", "P7"),
+    row("tag_key", ItemKind::Type, "tag struct without fields", "P6"),
+    row("precedence", ItemKind::Constant, "the literal of `meta.precedence_groups(.{ … })`, never evaluated", "P0"),
+    row("gpu", ItemKind::Marks, "marks", "P10"),
+];
+
+pub fn item_row(name: &str) -> Option<&'static ItemRow> {
+    ITEMS.iter().find(|row| row.name == name || (row.name == "gpu" && name.starts_with("gpu_")))
+}
+
+// ------------------------------------------------------------------------------------------------------- intrinsics
+
+/// A scalar intrinsic's operation, `<scalar>.<opcode>` of COMPILER_SPEC, Intrinsics: each a row of nya IR's opcode
+/// table by the same name, which the lowering maps one to one.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Operation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    And,
+    Or,
+    Xor,
+    CompareEq,
+    CompareNe,
+    CompareLt,
+    CompareLe,
+    CompareGt,
+    CompareGe,
+    Convert,
+}
+
+impl Operation {
+    pub const ALL: &[Operation] = &[
+        Self::Add,
+        Self::Sub,
+        Self::Mul,
+        Self::Div,
+        Self::Rem,
+        Self::And,
+        Self::Or,
+        Self::Xor,
+        Self::CompareEq,
+        Self::CompareNe,
+        Self::CompareLt,
+        Self::CompareLe,
+        Self::CompareGt,
+        Self::CompareGe,
+        Self::Convert,
+    ];
+
+    /// The opcode's name in nya IR's table.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Sub => "sub",
+            Self::Mul => "mul",
+            Self::Div => "div",
+            Self::Rem => "rem",
+            Self::And => "and",
+            Self::Or => "or",
+            Self::Xor => "xor",
+            Self::CompareEq => "compare_eq",
+            Self::CompareNe => "compare_ne",
+            Self::CompareLt => "compare_lt",
+            Self::CompareLe => "compare_le",
+            Self::CompareGt => "compare_gt",
+            Self::CompareGe => "compare_ge",
+            Self::Convert => "convert",
+        }
+    }
+
+    pub fn is_compare(self) -> bool {
+        matches!(
+            self,
+            Self::CompareEq | Self::CompareNe | Self::CompareLt | Self::CompareLe | Self::CompareGt | Self::CompareGe
+        )
+    }
+
+    /// Whether the scalar takes the operation: arithmetic, bitwise and order on integers, `==` and `!=` on `b8` too,
+    /// R-030.
+    fn takes(self, scalar: Scalar) -> bool {
+        scalar.is_integer() || matches!(self, Self::CompareEq | Self::CompareNe)
+    }
+}
+
+/// A scalar intrinsic: its operation over its operand scalar, and for `convert` the target.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Intrinsic {
+    pub operation: Operation,
+    pub operand: Scalar,
+    pub target: Scalar,
+}
+
+impl Intrinsic {
+    /// The signature its row gives: two operands of the operand scalar, or one for `convert`, and the result, `b8` for
+    /// a compare, R-030.
+    pub fn signature(self) -> (Vec<Scalar>, Scalar) {
+        match self.operation {
+            Operation::Convert => (vec![self.operand], self.target),
+            operation if operation.is_compare() => (vec![self.operand, self.operand], Scalar::B8),
+            _ => (vec![self.operand, self.operand], self.operand),
+        }
+    }
+}
+
+/// Why an intrinsic's name is refused.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IntrinsicProblem {
+    /// No row of the table lists the name.
+    Unknown,
+    /// The family or opcode is listed but lands at a later phase.
+    Later(&'static str),
+}
+
+/// The families of the table beside the scalar operations, and the phase each lands.
+const FAMILIES: &[(&str, &str)] = &[
+    ("atomic.", "P9"),
+    ("volatile.", "P8"),
+    ("cpu.", "P3"),
+    ("meta.", "P1a"),
+    ("literal.", "P5"),
+    ("build.", "P5"),
+    ("bench.", "P7"),
+    ("gpu.", "P10"),
+];
+
+/// The scalar opcodes week 4's intrinsics do not reach yet and the phase each lands: the shifts over R-116's `$U`, the
+/// wrapping and checked rows behind R-116 and R-032, `not` behind `~`, and the lossy conversions of `std/convert`.
+const OPCODES_LATER: &[(&str, &str)] = &[
+    ("add_wrap", "P2"),
+    ("sub_wrap", "P2"),
+    ("mul_wrap", "P2"),
+    ("add_overflow", "P3"),
+    ("sub_overflow", "P3"),
+    ("mul_overflow", "P3"),
+    ("shl", "P5"),
+    ("shr", "P5"),
+    ("not", "P2"),
+    ("convert_wrap", "P2"),
+    ("convert_round", "P3"),
+    ("convert_truncate", "P3"),
+    ("convert_saturate", "P2"),
+    ("reduce_and", "P3"),
+    ("reduce_or", "P3"),
+];
+
+/// The scalar names the table's operations take beside week 4's: `b1`, the floats and the vectors.
+const SCALARS_LATER: &[(&str, &str)] = &[("b1", "P3"), ("f16", "P3"), ("f32", "P3"), ("f64", "P3")];
+
+/// The intrinsic an `@intrinsic("name")` names, R-247.
+pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
+    if let Some((_, phase)) = FAMILIES.iter().find(|(prefix, _)| name.starts_with(prefix)) {
+        return Err(IntrinsicProblem::Later(phase));
+    }
+    let parts: Vec<&str> = name.split('.').collect();
+    let scalar_of = |part: &str| match Scalar::from_name(part) {
+        Some(scalar) => Ok(scalar),
+        None => match SCALARS_LATER.iter().find(|(later, _)| *later == part) {
+            Some((_, phase)) => Err(IntrinsicProblem::Later(phase)),
+            None => Err(IntrinsicProblem::Unknown),
+        },
+    };
+    match parts.as_slice() {
+        [operand, opcode] => {
+            let operand = scalar_of(operand)?;
+            let Some(operation) = Operation::ALL.iter().copied().find(|operation| operation.name() == *opcode) else {
+                return match OPCODES_LATER.iter().find(|(later, _)| later == opcode) {
+                    Some((_, phase)) => Err(IntrinsicProblem::Later(phase)),
+                    None => Err(IntrinsicProblem::Unknown),
+                };
+            };
+            if operation == Operation::Convert || !operation.takes(operand) {
+                return Err(IntrinsicProblem::Unknown);
+            }
+            Ok(Intrinsic { operation, operand, target: operand })
+        }
+        [operand, opcode, target] if opcode.starts_with("convert") => {
+            let (operand, target) = (scalar_of(operand)?, scalar_of(target)?);
+            if *opcode != "convert" {
+                let later = OPCODES_LATER.iter().find(|(later, _)| later == opcode);
+                return later.map_or(Err(IntrinsicProblem::Unknown), |(_, phase)| Err(IntrinsicProblem::Later(phase)));
+            }
+            if !operand.is_integer() || !target.is_integer() || operand == target {
+                return Err(IntrinsicProblem::Unknown);
+            }
+            Ok(Intrinsic { operation: Operation::Convert, operand, target })
+        }
+        _ => Err(IntrinsicProblem::Unknown),
+    }
+}
+
+const _: () = assert!(size_of::<Scalar>() == 1);
+const _: () = assert!(size_of::<Integer>() == 32);
+const _: () = assert!(size_of::<Operation>() == 1);
+const _: () = assert!(size_of::<Intrinsic>() == 3);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literals_fit_their_scalars_only() {
+        assert_eq!(integer_literal(Scalar::U8, Integer::positive(255)), Ok(255));
+        assert!(integer_literal(Scalar::U8, Integer::positive(256)).is_err());
+        assert_eq!(integer_literal(Scalar::S8, Integer::negative(128)), Ok(0x80));
+        assert!(integer_literal(Scalar::S8, Integer::positive(128)).is_err());
+        assert!(integer_literal(Scalar::U32, Integer::negative(1)).is_err());
+        assert_eq!(integer_literal(Scalar::U128, Integer::positive(u128::MAX)), Ok(u128::MAX));
+        assert_eq!(integer_literal(Scalar::S128, Integer::negative(1 << 127)), Ok(1 << 127));
+        assert!(integer_literal(Scalar::B8, Integer::positive(0)).is_err(), "b8 takes no integer literal");
+        let Err(LiteralError::OutOfRange { minimum, maximum }) =
+            integer_literal(Scalar::S16, Integer::positive(1 << 20))
+        else {
+            panic!("out of range")
+        };
+        assert_eq!((minimum.to_string(), maximum.to_string()), ("-32768".to_owned(), "32767".to_owned()));
+    }
+
+    #[test]
+    fn numbers_parse_by_r262() {
+        assert_eq!(integer_parse(b"1_000"), Ok(Integer::positive(1000)));
+        assert_eq!(integer_parse(b"0xFF_ff"), Ok(Integer::positive(0xffff)));
+        assert_eq!(integer_parse(b"0o17"), Ok(Integer::positive(15)));
+        assert_eq!(integer_parse(b"0b101"), Ok(Integer::positive(5)));
+        assert_eq!(integer_parse(b"0"), Ok(Integer::positive(0)));
+        assert_eq!(integer_parse(b"0755"), Err(NumberProblem::Malformed(1)));
+        assert_eq!(integer_parse(b"12km"), Err(NumberProblem::Malformed(2)));
+        assert_eq!(integer_parse(b"1__0"), Err(NumberProblem::Malformed(1)));
+        assert_eq!(integer_parse(b"1_"), Err(NumberProblem::Malformed(1)));
+        assert_eq!(integer_parse(b"0x"), Err(NumberProblem::Malformed(2)));
+        assert_eq!(integer_parse(b"1.5"), Err(NumberProblem::Float));
+        assert_eq!(integer_parse(b"1e9"), Err(NumberProblem::Float));
+        assert_eq!(integer_parse(b"340282366920938463463374607431768211456"), Err(NumberProblem::TooWide));
+    }
+
+    #[test]
+    fn strings_decode_every_escape_and_refuse_the_rest() {
+        assert_eq!(string_decode(br#""a\n\t\0\\\"\'""#), Ok(b"a\n\t\0\\\"'".to_vec()));
+        assert_eq!(string_decode(br#""\u{1F600}""#), Ok("\u{1F600}".as_bytes().to_vec()));
+        assert_eq!(string_decode(br#""a\q""#), Err(StringProblem::UnknownEscape(2, 2)));
+        assert_eq!(string_decode(br#""\u{D800}""#), Err(StringProblem::InvalidScalar(1, 8)));
+        assert_eq!(string_decode(br#""\u{}""#), Err(StringProblem::InvalidScalar(1, 4)));
+        assert_eq!(string_decode(b"\"ab\xff\""), Err(StringProblem::InvalidUtf8(3)));
+        assert_eq!(string_decode(b"\"\\u{e9}\xff\""), Err(StringProblem::InvalidUtf8(7)));
+    }
+
+    #[test]
+    fn intrinsics_parse_by_their_rows() {
+        let add = Intrinsic { operation: Operation::Add, operand: Scalar::U8, target: Scalar::U8 };
+        assert_eq!(intrinsic_parse("u8.add"), Ok(add));
+        assert_eq!(intrinsic_parse("b8.compare_eq").map(|intrinsic| intrinsic.signature().1), Ok(Scalar::B8));
+        assert_eq!(intrinsic_parse("b8.add"), Err(IntrinsicProblem::Unknown), "b8 has no arithmetic");
+        assert_eq!(intrinsic_parse("b8.compare_lt"), Err(IntrinsicProblem::Unknown), "b8 has no order");
+        let widen = Intrinsic { operation: Operation::Convert, operand: Scalar::U8, target: Scalar::U16 };
+        assert_eq!(intrinsic_parse("u8.convert.u16"), Ok(widen));
+        assert_eq!(intrinsic_parse("u8.frobnicate"), Err(IntrinsicProblem::Unknown));
+        assert_eq!(intrinsic_parse("u32.shl"), Err(IntrinsicProblem::Later("P5")));
+        assert_eq!(intrinsic_parse("f32.add"), Err(IntrinsicProblem::Later("P3")));
+        assert_eq!(intrinsic_parse("meta.element"), Err(IntrinsicProblem::Later("P1a")));
+        assert_eq!(intrinsic_parse("u8.convert_wrap.u16"), Err(IntrinsicProblem::Later("P2")));
+    }
+
+    #[test]
+    fn widening_keeps_every_value() {
+        assert!(Scalar::U32.widens_to(Scalar::U64) && Scalar::U32.widens_to(Scalar::S64));
+        assert!(!Scalar::U32.widens_to(Scalar::S32) && !Scalar::S8.widens_to(Scalar::U16));
+        assert!(!Scalar::U64.widens_to(Scalar::U32) && !Scalar::B8.widens_to(Scalar::U8));
+        assert!(Scalar::INTEGERS.iter().all(|scalar| !scalar.widens_to(*scalar)));
+    }
+
+    #[test]
+    fn every_row_has_a_phase_and_a_unique_name() {
+        for (index, row) in ITEMS.iter().enumerate() {
+            assert!(row.phase.starts_with('P'), "{}", row.name);
+            assert!(ITEMS[..index].iter().all(|earlier| earlier.name != row.name), "{} twice", row.name);
+        }
+        assert!(item_row("gpu_layout").is_some_and(|row| row.name == "gpu"));
+        assert!(item_row("frobnicate").is_none());
+    }
+}

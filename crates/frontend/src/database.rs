@@ -20,7 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use harness::intern::{NameId, NameInterner};
 use salsa::{Durability, Setter as _};
 
-use crate::diagnostic::{Diagnostic, FileId};
+use crate::check::{self, CheckedBody, FunctionInput, LanguageItems, Operators, Signature};
+use crate::diagnostic::{Diagnostic, FileId, Span};
 use crate::loader::Layout;
 use crate::syntax::{NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, parse};
 
@@ -59,11 +60,14 @@ pub struct SourceFile {
     pub text: SourceText,
 }
 
-/// The program's file set, sorted by path, the one input whole-program queries read.
+/// The program's file set, sorted by path, the one input whole-program queries read, and the layout its imports
+/// resolve under, set once.
 #[salsa::input(singleton, debug)]
 pub struct Program {
     #[returns(ref)]
     pub files: Vec<SourceFile>,
+    #[returns(ref)]
+    pub layout: Layout,
 }
 
 /// A declaration's id: the index of its interned key. The interner never collects, so every generation stays 0 and
@@ -99,6 +103,11 @@ pub struct Declaration {
     pub ordinal: u32,
 }
 
+/// The declaration's index in its interner: a key within one run, never an order, since ids differ between runs.
+pub fn declaration_index(declaration: Declaration) -> u32 {
+    salsa::plumbing::AsId::as_id(&declaration).index()
+}
+
 const _: () = assert!(size_of::<SourceText>() == 24);
 const _: () = assert!(size_of::<SourceFile>() == 8);
 const _: () = assert!(size_of::<Declaration>() == 4);
@@ -109,6 +118,30 @@ const _: () = assert!(size_of::<Declaration>() == 4);
 struct Names {
     #[returns(ref)]
     interner: Arc<NameInterner>,
+}
+
+/// The hash of a function's lowered code, which the driver installs, since the lowering is the back end's and the
+/// front end names it only through this, COMPILER_SPEC, Salsa; set once and never written again.
+pub type FunctionHash = fn(&FunctionInput) -> u128;
+
+#[salsa::input(singleton)]
+struct CodeHasher {
+    hash: Option<FunctionHash>,
+}
+
+/// The id of `name` in the database's interner, for what a signature names: a parameter, a field, a C symbol.
+pub fn name_intern(db: &dyn salsa::Database, name: &str) -> NameId {
+    Names::get(db).interner(db).intern(name)
+}
+
+/// The spelling of an id `name_intern` returned.
+pub fn name_text(db: &dyn salsa::Database, name: NameId) -> &str {
+    Names::get(db).interner(db).name(name)
+}
+
+/// The declaration's name, as the database's interner spells it.
+pub fn declaration_name(db: &dyn salsa::Database, declaration: Declaration) -> &str {
+    name_text(db, declaration.name(db))
 }
 
 /// Where `file_parse` counts the trees it holds, set once by `Database::new` and never written again, so no query
@@ -124,14 +157,14 @@ struct TreeLedger {
 /// The file's tree; a file that did not read is an empty file without diagnostics, R-380. Kept under an LRU of one
 /// file per thread, read only by `file_summary` and `declaration_syntax`, R-003.
 #[salsa::tracked(returns(clone), lru = 1)]
-fn file_parse(db: &dyn salsa::Database, file: SourceFile) -> Arc<HeldTree> {
+pub(crate) fn file_parse(db: &dyn salsa::Database, file: SourceFile) -> Arc<HeldTree> {
     let _span = harness::probe!("file_parse");
     let count = TreeLedger::get(db).count(db).clone();
     Arc::new(HeldTree::new(tree_of(file.path(db), file.text(db)), count))
 }
 
 #[salsa::tracked(returns(clone))]
-fn file_summary(db: &dyn salsa::Database, file: SourceFile) -> Arc<FileSummary> {
+pub(crate) fn file_summary(db: &dyn salsa::Database, file: SourceFile) -> Arc<FileSummary> {
     let _span = harness::probe!("file_summary");
     let parsed = file_parse(db, file);
     let mut summary = summary_build(&parsed.tree, file.text(db).bytes());
@@ -148,7 +181,7 @@ fn file_summary(db: &dyn salsa::Database, file: SourceFile) -> Arc<FileSummary> 
 }
 
 #[salsa::tracked(returns(clone))]
-fn file_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> Arc<Vec<Diagnostic>> {
+pub(crate) fn file_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> Arc<Vec<Diagnostic>> {
     let _span = harness::probe!("file_diagnostics");
     match file.text(db) {
         SourceText::Failed(error) => {
@@ -159,20 +192,84 @@ fn file_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> Arc<Vec<Diagn
 }
 
 #[salsa::tracked(returns(clone))]
-fn declaration_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
+pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
     let _span = harness::probe!("declaration_syntax");
     let file = declaration.file(db);
     let summary = file_summary(db, file);
-    let name = Names::get(db).interner(db).name(declaration.name(db));
-    let entry = summary.find(name, declaration.signature(db), declaration.ordinal(db))?;
+    let entry = summary.find(declaration_name(db, declaration), declaration.signature(db), declaration.ordinal(db))?;
     let parsed = file_parse(db, file);
     Some(Arc::new(subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None)))
 }
 
 #[salsa::tracked(returns(clone))]
-fn signature_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
+pub(crate) fn signature_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
     let _span = harness::probe!("signature_syntax");
     declaration_syntax(db, declaration).map(|syntax| Arc::new(signature_of(&syntax)))
+}
+
+/// The declaration table of a file's scope, a file being a scope, R-026: its declarations by name, position-free,
+/// COMPILER_SPEC, Salsa. Every name lookup of the checker reads it in place of the summary, so an edit that moves
+/// declarations without changing them leaves it equal and nothing below it executes, R-381.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn scope_declarations(db: &dyn salsa::Database, file: SourceFile) -> Arc<DeclarationTable> {
+    let _span = harness::probe!("scope_declarations");
+    let summary = file_summary(db, file);
+    let broken = !file_diagnostics(db, file).is_empty();
+    let mut names = DeclarationTable { broken, ..DeclarationTable::default() };
+    for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
+        let name = text_push(&mut names.text, summary.text_of(entry.name));
+        names.entries.push(NameEntry { name, declaration, kind: entry.kind, public: entry.public });
+    }
+    let mut order: Vec<u32> = (0..names.entries.len() as u32).collect();
+    order.sort_by(|&left, &right| names.name_of(left).cmp(names.name_of(right)).then(left.cmp(&right)));
+    names.order = order;
+    Arc::new(names)
+}
+
+/// The prelude, `std/core.nl`, when the program holds it, R-258, found once per file set.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn prelude(db: &dyn salsa::Database) -> Option<SourceFile> {
+    let _span = harness::probe!("prelude");
+    check::prelude_find(db)
+}
+
+/// The language items of `std`'s `@lang` marks, from syntax alone, R-401.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn language_items(db: &dyn salsa::Database) -> Arc<LanguageItems> {
+    let _span = harness::probe!("language_items");
+    Arc::new(check::language_items_build(db))
+}
+
+/// Reads the declaration's `signature_syntax`, the `scope_declarations` of the scopes its names reach, the language
+/// items and the signatures of the imports it names, nothing positioned, R-381.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
+    let _span = harness::probe!("declaration_signature");
+    Arc::new(check::signature_build(db, declaration))
+}
+
+/// Every operator declaration of the program and its index, for the choice of operators and conversions.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn operators(db: &dyn salsa::Database) -> Arc<Operators> {
+    let _span = harness::probe!("operators");
+    Arc::new(check::operators_build(db))
+}
+
+#[salsa::tracked(returns(clone))]
+pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> Arc<CheckedBody> {
+    let _span = harness::probe!("body_check");
+    let body = check::body_build(db, declaration);
+    harness::counter!("check.expressions", body.expressions.len() as u64);
+    Arc::new(body)
+}
+
+/// The hash of the function's lowered code, `None` for a declaration that lowers to no function or when no lowering
+/// is installed, as on the check-only path.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn function_code(db: &dyn salsa::Database, declaration: Declaration) -> Option<u128> {
+    let _span = harness::probe!("function_code");
+    let hash = (*CodeHasher::get(db).hash(db))?;
+    check::function_input_build(db, declaration).map(|input| hash(&input))
 }
 
 /// The trees `file_parse` holds across every handle of one database: how many and their bytes now, and the peak of
@@ -271,7 +368,6 @@ fn tree_bytes(tree: &SyntaxTree) -> u64 {
 #[derive(Clone)]
 pub struct Database {
     storage: salsa::Storage<Self>,
-    layout: Arc<Layout>,
     cache_hits: Arc<AtomicU64>,
 }
 
@@ -311,20 +407,117 @@ pub struct DeclarationKey<'database> {
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize) -> Self {
-        let mut database = Self {
-            storage: salsa::Storage::new(Some(Box::new(query_event))),
-            layout: Arc::new(layout),
-            cache_hits: Arc::default(),
-        };
-        Program::new(&database, Vec::new());
+        let mut database =
+            Self { storage: salsa::Storage::new(Some(Box::new(query_event))), cache_hits: Arc::default() };
+        let _program = Program::builder(Vec::new(), layout).layout_durability(Durability::HIGH).new(&database);
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
+        let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
         file_parse::set_lru_capacity(&mut database, threads.max(1));
         database
     }
 
     pub fn layout(&self) -> &Layout {
-        &self.layout
+        Program::get(self).layout(self)
+    }
+
+    /// Installs the lowering whose hash `function_code` answers, once, before any query asks it.
+    pub fn code_hasher_install(&mut self, hash: FunctionHash) {
+        CodeHasher::get(self).set_hash(self).with_durability(Durability::HIGH).to(Some(hash));
+    }
+
+    pub fn language_items(&self) -> Arc<LanguageItems> {
+        self.asked(|database| language_items(database))
+    }
+
+    pub fn declaration_signature(&self, declaration: Declaration) -> Arc<Signature> {
+        self.asked(|database| declaration_signature(database, declaration))
+    }
+
+    pub fn body_check(&self, declaration: Declaration) -> Arc<CheckedBody> {
+        self.asked(|database| body_check(database, declaration))
+    }
+
+    pub fn function_code(&self, declaration: Declaration) -> Option<u128> {
+        self.asked(|database| function_code(database, declaration))
+    }
+
+    /// Asks every declaration's `function_code`, which lowers each function of a program that checked to nya IR and
+    /// hashes it, PROJECT_SPEC, Week 4; returns how many lowered.
+    pub fn functions_lower(&self) -> u64 {
+        let _span = harness::probe!("functions_lower");
+        let mut lowered = 0;
+        for &file in self.files() {
+            for &declaration in &self.file_summary(file).declarations {
+                lowered += u64::from(self.function_code(declaration).is_some());
+            }
+        }
+        harness::counter!("check.functions_lowered", lowered);
+        lowered
+    }
+
+    /// Counts what a check read, the declarations of every file and the cache hits so far; returns the declarations.
+    pub fn check_count(&self) -> u64 {
+        let declarations: u64 =
+            self.files().iter().map(|&file| self.file_summary(file).declarations.len() as u64).sum();
+        harness::counter!("check.declarations", declarations);
+        harness::counter!("check.cache_hits", self.cache_hits());
+        declarations
+    }
+
+    /// What the lowering reads for a function whose body checked clean, outside salsa, for the driver's module jobs,
+    /// which lower again what `function_code` hashed, COMPILER_SPEC, Salsa.
+    pub fn function_input(&self, declaration: Declaration) -> Option<FunctionInput> {
+        check::function_input_build(self, declaration)
+    }
+
+    /// The declaration's diagnostics from its signature and its body, moved from its copy into its file.
+    pub fn declaration_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
+        let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
+        let signature = self.declaration_signature(declaration);
+        let body = self.body_check(declaration);
+        let moved = |diagnostic: &Diagnostic| {
+            let mut diagnostic = diagnostic.clone();
+            for label in &mut diagnostic.labels {
+                label.span = Span::new(label.span.file, label.span.start + start, label.span.end + start);
+            }
+            for edit in &mut diagnostic.edits {
+                edit.span = Span::new(edit.span.file, edit.span.start + start, edit.span.end + start);
+            }
+            diagnostic
+        };
+        signature.diagnostics.iter().chain(&body.diagnostics).map(moved).collect()
+    }
+
+    /// The checker's diagnostics of a file, in position order; none for a file that did not read or parse, whose own
+    /// diagnostics are its one report, R-380.
+    pub fn file_check_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        if check::file_broken(self, file) {
+            return Vec::new();
+        }
+        let summary = self.file_summary(file);
+        let mut diagnostics: Vec<Diagnostic> =
+            summary.declarations.iter().flat_map(|&declaration| self.declaration_diagnostics(declaration)).collect();
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        diagnostics
+    }
+
+    /// Where the declaration's copy starts in its file.
+    pub fn declaration_start(&self, declaration: Declaration) -> Option<u32> {
+        let summary = self.file_summary(declaration.file(self));
+        summary
+            .find(declaration_name(self, declaration), declaration.signature(self), declaration.ordinal(self))
+            .map(|entry| entry.start)
+    }
+
+    /// The scope path of a file, R-025.
+    pub fn scope_path(&self, file: SourceFile) -> String {
+        check::scope_path(self, file)
+    }
+
+    /// The function's stable symbol, R-025.
+    pub fn function_symbol(&self, declaration: Declaration) -> String {
+        check::function_symbol(self, declaration)
     }
 
     /// The program's files, sorted by path.
@@ -405,7 +598,7 @@ impl Database {
     pub fn declaration_key(&self, declaration: Declaration) -> DeclarationKey<'_> {
         DeclarationKey {
             path: declaration.file(self).path(self),
-            name: Names::get(self).interner(self).name(declaration.name(self)),
+            name: declaration_name(self, declaration),
             signature: declaration.signature(self),
             ordinal: declaration.ordinal(self),
         }
@@ -468,9 +661,10 @@ impl Database {
     }
 
     fn durability(&self, path: &Path) -> Durability {
-        if path.starts_with(&self.layout.std) {
+        let layout = self.layout();
+        if path.starts_with(&layout.std) {
             Durability::HIGH
-        } else if path.starts_with(self.layout.project.join(crate::loader::VENDOR_DIRECTORY)) {
+        } else if path.starts_with(layout.project.join(crate::loader::VENDOR_DIRECTORY)) {
             Durability::MEDIUM
         } else {
             Durability::LOW
@@ -542,7 +736,51 @@ pub struct DeclarationEntry {
     pub ordinal: u32,
     /// Its signature syntax hash when it is a function, else 0, held as two words.
     pub signature: [u64; 2],
+    /// Where its copy starts in the file, its first token's byte.
+    pub start: u32,
     pub kind: DeclarationKind,
+    /// Whether it is `pub`, which an import's member names need, R-021.
+    pub public: bool,
+}
+
+/// A declaration of a scope's `DeclarationTable`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NameEntry {
+    /// Its name in `DeclarationTable::text`.
+    pub name: [u32; 2],
+    pub declaration: Declaration,
+    pub kind: DeclarationKind,
+    pub public: bool,
+}
+
+/// A file scope's declarations in source order with their names, kinds and visibility, sorted by name so an overload
+/// set is a range, and whether the file did not read or parse: the summary without positions.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DeclarationTable {
+    pub entries: Vec<NameEntry>,
+    /// The entries' indices sorted by name, then source order, for `named`.
+    pub order: Vec<u32>,
+    pub text: String,
+    pub broken: bool,
+}
+
+impl DeclarationTable {
+    fn name_of(&self, index: u32) -> &str {
+        let range = self.entries[index as usize].name;
+        self.text.get(range[0] as usize..range[1] as usize).unwrap_or_default()
+    }
+
+    /// The indices into `order` of the declarations named `name`, by binary search, source order within.
+    pub fn named(&self, name: &str) -> std::ops::Range<usize> {
+        let start = self.order.partition_point(|&index| self.name_of(index) < name);
+        let end = start + self.order[start..].partition_point(|&index| self.name_of(index) == name);
+        start..end
+    }
+
+    /// The entry at a position of `order`.
+    pub fn ordered(&self, position: usize) -> &NameEntry {
+        &self.entries[self.order[position] as usize]
+    }
 }
 
 /// A `scope "path"` of a file, anywhere in it.
@@ -555,6 +793,7 @@ pub struct Import {
 }
 
 const _: () = assert!(size_of::<DeclarationEntry>() == 40);
+const _: () = assert!(size_of::<NameEntry>() == 16);
 const _: () = assert!(size_of::<Import>() == 16);
 const _: () = assert!(size_of::<DeclarationKind>() == 1);
 
@@ -694,12 +933,15 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
         let signature =
             if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
         let ordinal = ordinals.entry((name_text, signature)).or_insert(0);
+        let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
         summary.entries.push(DeclarationEntry {
             node: statement,
             name,
             ordinal: *ordinal,
             signature: signature_split(signature),
+            start: tree.byte_range(statement).start,
             kind,
+            public,
         });
         *ordinal += 1;
     }

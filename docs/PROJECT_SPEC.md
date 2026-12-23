@@ -425,9 +425,12 @@ and the agent never reads the design repository. The bundle holds:
   2 brings the grammar to the first line and `;` everywhere, and it becomes the parser's differential oracle, R-007.
 - `examples/hello/main.nl`, opening with `scope main;` and printing through `io.print_line`, and `main.expected`,
   `hello, world` and a newline: the first golden program.
-- `tests/examples.rs`: the prototype's five golden tests as a reference, which week 4 rewrites over the new CLI and
-  only then declares as a target. They show hello's output, `nya format +check` finding no difference over `std/` and
-  `examples/`, `nya doc` writing a page, tree-sitter parsing every file, and `check` naming `file:line:column`.
+- `tests/examples.rs`: the prototype's five golden tests as a reference, which week 4 rewrote over the new CLI and
+  declared as a target, building each example from a copy under `target/examples`. They showed hello's output, `nya
+  format +check` finding no difference over `std/` and `examples/`, `nya doc` writing a page, tree-sitter parsing
+  every file, and `check` naming `file:line:column`; the rewrite holds the first two and the last, while `nya doc`,
+  R-006, waits for P2, which brings the command, and tree-sitter's parse, R-007, for P1a's parser differential, which
+  parses every file against the grammar, each written with its phase.
 
 The prototype's CLI shape, salsa wiring and language server glue are not available; the requirements state what the
 new files must do. `examples/overview.nl`, with the overview page's generator and its template, stays in the design
@@ -1047,8 +1050,9 @@ The items land in dependency order, each adding the queries it serves; the hello
   `database.rs`.
 - `crates/backend/src/ir.rs`, `ir/opcode.rs` and `lower.rs`: nya IR over what week 4 checks, `const`, `field`, `load`,
   `call`, `call_c`, `return`, the integer arithmetic, bitwise and `compare_` rows, `convert` and `convert_wrap`, each a
-  row of the opcode table, the one input of `codegen_llvm.rs`; they join the code generation row, fuzzed by `codegen`
-  over generated IR and reached by `check`, which lowers every success from here. P1a adds its core's opcodes, and P3
+  row of the opcode table, the one input of `codegen_llvm.rs`; `ir.rs` and `ir/opcode.rs` join the code generation
+  row, fuzzed by `codegen` over generated IR, and `lower.rs` the `check` row, whose bench lowers hello, reached by
+  `check`, which lowers every success from here. P1a adds its core's opcodes, and P3
   the rest, the verifier and the interpreter; `crates/backend` joins the workspace here, and the `function_code` query
   joins `database.rs`.
 - `crates/backend/src/codegen_llvm.rs`: one LLVM module per file at `-O0`, through the LLVM facade of
@@ -1286,6 +1290,7 @@ fails an `#[ignore]` test.
 | `type_substitution`       | P3         | the interpreter                                                            |
 | `print_line_function`     | P5         | R-209's `io.print_line` macro                                              |
 | `print_line_write_results` | P7 | `print_line`'s own exits through `context.processes`, R-224, 141 on a broken pipe and 74 on another write failure, and the short-write loop |
+| `type_key`                | P1a        | `check.rs`'s `Type` a `TypeId` of the type pool, COMPILER_SPEC             |
 
 The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
 tagged with the phase that delivers it, and its runner, `tests/golden.rs::golden_document_cases_of_the_phase_pass`,
@@ -3996,7 +4001,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   function is one block until P1a brings jump and branch`. An aggregate argument passes as the address of its bytes, its
   parameter an LLVM `ptr`, as hello's `io.print_line(String)` needs, and a call's aggregate argument agrees with its
   parameter by layout contents, size, alignment and fields, so a `ptr` or another layout is refused where the definition
-  takes an aggregate; only an aggregate result waits, reported as `not supported yet: P1a`. A `call_c` takes scalars, an
+  takes an aggregate; an aggregate result is the address of its bytes too, codegen giving the callee a second hidden
+  `ptr` after the context, the caller's stack slot, which `return` fills field by field, and the slot the call's value,
+  a result agreeing with its definition by layout contents as an argument does. A `call_c` takes scalars, an
   aggregate C argument reported as needing R-303's classification, P8. `b1` is no parameter, result or argument of any
   call, since LLVM holds it only in branches, R-294. `and`, `or`, `xor` and `not` take integers and `b1`, as the table's
   row says, `b8` reaching them through `convert`. A module's name is letters, digits, `_` and `-`; a C function's symbol
@@ -5507,6 +5514,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   declaration writes no member. Rejected: reserved words as members of a declaration (an exception to R-122), and other
   names for them, as `bound` for the trap kind.
 
+
 - 2026-12-23, three features' phases, by the designer: the basic literals of structs and unions land at P1a, R-102 and
   R-118, `.{ x = 1, y = 2 }` with named fields where a type is expected, `T.{ x = 1, y = 2 }`, and the variants `.idle`
   and `.counted(25)`, since P1a's gate builds structs and unions and cannot without them; the bare field name, arrays,
@@ -5521,3 +5529,53 @@ confirmed it. Requirement ids point to where the rule lives now.
   `r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand`. Phases, P1a and P3. Reverses the
   program generator's subset entry of 2026-12-22 where it lands R-102 whole at P3. Rejected: rewriting
   P1a's gate tests without a union value (nya has no other way to build one).
+- 2026-12-22, week 4's checker, lowering and first executable: decided by the agent, under the principles of R-378
+  (every stage measured and dumped), R-337 (what a phase cannot do is a reported error naming the phase) and the
+  loader's entry above. `std/core.nl` is the prelude: the loader adds it to the first round only when it exists, so
+  `scope main;` without a `std/` still checks, and a prelude that did not read or parse makes every miss of what it
+  would declare silent, its read being the one diagnostic. The checker skips a file that did not read or parse, so a
+  failed read stays one diagnostic. Types are values of `check.rs`'s `Type`, a base and pointer levels, until P1a's type
+  pool, the `type_key` temporary. The checker's codes are `N0008` to `N0020`, from an unknown name to an unknown field.
+  An integer constant without a declared type is untyped wherever it is named, `N` or `scope.N`: it takes its
+  place's type, chooses an overload and joins an operator as a literal does, R-261, its range checked at the use,
+  R-310; one with a declared type holds a value of it, its range checked at the declaration.
+  A chain mixing operators is P1b's precedence pass and reports `not supported yet: P1b`; assignment reports P1a and
+  floats P3; a function returning `String`, as R-106's literal test does, lowers through codegen's result address, since
+  the lowering takes what week 4 checks. The lowering reads one `FunctionInput` per checked function, its callees and
+  struct layouts beside it, and `function_code` hashes it through an installed hasher, so the frontend never depends on
+  the backend. Names resolve through `scope_declarations(file)`, a file's scope being its `DeclarationTable` of R-026,
+  the summary without positions, so an inserted line executes no signature or body check, R-381; operators and
+  conversions through one index of `operators`, keyed by symbol and operand types. A conversion `T.(_)` is declared by
+  the scope of `T` or of its source, the scalars counting as `std/core`'s, R-044, and an intrinsic `T.(_)` widens,
+  R-031, while a binary operator declared outside `std/core` reports P2, which brings user operators and their
+  visibility, R-192, R-222. `@intrinsic` outside `std`, a `@c_import` library other than `c` in a single file, R-057,
+  and either mark beside a body are errors at the mark; a constant's value other than an integer, a type or a function
+  is P3's compile time evaluation, R-070. `T.(x)` over a value already of type `T` calls a declared `T.(_)` like any
+  other, and `std/core` declares none. `nya build` writes objects to `out/cache` and the executable to `out/bin` beside
+  the root file; `nya run` builds, then runs it, each stream's bytes an `output` event, the program's exit code its own.
+  The linker writes `out/cache/<stem>.<16 hex digits>.link`, its digits from the platform's `Entropy`, and a link
+  that succeeds renames it onto `out/bin/<stem>` through `FileSystem::rename`, one step on the real and the simulated
+  file system, so a reader or a start of the executable meets the old one or the new one whole while another build
+  links; a failed link removes its own file and the executable. A process's builds hold one lock only while they link,
+  since the objects in `out/cache` are shared by name; the run holds none, and two processes building one project are
+  not ordered. A root file without `main := fn()` is one error, `N0021`, at the root file's start, counted in the
+  summary. Rejected: a checker that reports into a broken file (a second diagnostic for one failed read), and one lock
+  over each link and run (a reader outside the call, a test reading the executable after `cli::run` returns, still
+  met a half-written file while another thread linked). `nya check` lowers every function of a program that checked through
+  `function_code`, as the Plan orders, counted as `check.functions_lowered`, and generates no code; `-compiler_dump
+  codegen` prints the lowered modules' instructions.
+- 2026-12-23, week 4's chains, choices and lowering input, decided by the agent under the principles of R-269, R-031,
+  R-186, R-337 and R-378: a chain of one operator repeated folds as the symbol's precedence group associates, read
+  from the `precedence` item's literal by `operators`, the group's `associativity` alone, the graph staying P1b's fold;
+  a second operator of a `.none` group, `a == b == c` or `a < b < c`, is one error at it, `N0022`, and a symbol whose
+  declarations name no group the item holds reports P1b. Where several overloads take a call's arguments, which only a
+  literal's class or the result type can tell apart, and where two integer operands have no operator but one widens
+  into the other, the call reports P2, which brings R-186's parameter choice and R-031's operand join; two integer
+  types neither widening into the other stay `N0015`. The checker answers the lowering's layout: `FunctionInput`
+  carries the shape of each parameter, the result and each expression, its callees' symbols in one text and its
+  structs' fields in one array, so the lowering reads no type; operators keep their symbols and parameters in one text
+  and one type array, the prelude is the query `prelude`, and the lowering's opcode is a match over the operation. The
+  `check` bench lowers hello through `function_code` and `module_lower`, so `crates/backend/src/lower.rs` joins the
+  `check` row, whose trace names the lowering's probes, log and counter and the check's counts. Rejected: folding
+  every chain from the left (`a == b == c` checked over `b8`), and an `OverloadAmbiguous` error for a call the spec
+  accepts.

@@ -142,18 +142,24 @@ impl Loaded {
 /// The first import that named a pending file: its importing file, the import and its text.
 type Importer = (SourceFile, Import, String);
 
-/// Loads the program of `root`: the fixpoint of COMPILER_SPEC, Packages and the loader. An imported file whose read
-/// finds nothing is the import's diagnostic, `N0007`, unless a directory stands there, P5's; any other failed read is
-/// the file's own diagnostic, carrying its OS error, R-380. A job that crashed ends the load once its round's other
-/// jobs finished, through the crash funnel, which keeps the job's own panic.
+/// Loads the program of `root` and the prelude, `std/core.nl`, R-258: the fixpoint of COMPILER_SPEC, Packages and the
+/// loader. A prelude that does not exist loads nothing, nor one that vanishes before its read, and a name it would
+/// declare is the checker's to miss. An imported file whose read finds nothing is the import's diagnostic, `N0007`,
+/// unless a directory stands there, P5's; any other failed read is the file's own diagnostic, carrying its OS error,
+/// R-380. A job that crashed ends the load once its round's other jobs finished, through the crash funnel, which keeps
+/// the job's own panic.
 pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: &Path) -> Loaded {
     let _span = harness::probe!("load");
+    let prelude = layout.std.join(crate::check::PRELUDE_FILE);
     let mut database = Database::new(layout, executor.thread_count());
     let mut files = Vec::new();
     let mut import_diagnostics = Vec::new();
     let mut known: BTreeSet<PathBuf> = BTreeSet::from([root.to_path_buf()]);
     let mut refused: BTreeSet<String> = BTreeSet::new();
     let mut pending: BTreeMap<PathBuf, Option<Importer>> = BTreeMap::from([(root.to_path_buf(), None)]);
+    if platform.files.exists(&prelude) && known.insert(prelude.clone()) {
+        pending.insert(prelude.clone(), None);
+    }
     let mut round: u32 = 0;
     while !pending.is_empty() {
         let _round = harness::probe!("load.round", u64::from(round));
@@ -163,6 +169,9 @@ pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: 
         let mut texts = Vec::with_capacity(reads.len());
         for ((path, importer), read) in pending.into_iter().zip(reads) {
             match (read, importer) {
+                (Err(error), None) if path == prelude && error.kind() == io::ErrorKind::NotFound => {
+                    harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
+                }
                 (Err(error), Some((file, import, text))) if error.kind() == io::ErrorKind::NotFound => {
                     if platform.files.read_dir(&path.with_extension("")).is_ok() {
                         harness::not_supported("P5");

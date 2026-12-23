@@ -2,19 +2,23 @@
 //! property breaks. `fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::VerifyError;
 use frontend::database::{Database, DeclarationSyntax, SourceFile, SourceText};
-use frontend::loader::Layout;
+use frontend::lang::{self, Integer, LiteralError, Scalar};
+use frontend::loader::{self, Layout};
+use harness::crash::{NotSupported, not_supported};
+use harness::jobs::SimulatedExecutor;
 #[cfg(feature = "backend")]
 use harness::jobs::ThreadExecutor;
-use harness::not_supported;
 #[cfg(feature = "backend")]
-use harness::sim::{Random, Seed};
+use harness::sim::Random;
+use harness::sim::Seed;
+use harness::sim::{Faults, FileSystem, Platform, RealFileSystem};
 
 #[cfg(feature = "backend")]
 use crate::executors::LoweringBug;
@@ -128,9 +132,9 @@ pub fn parse(bytes: &[u8]) {
 }
 
 /// Each native mirror of a language item equals its hand-written oracle and, from P5, its interpreted `std` body, R-401:
-/// `language_item_against` with each oracle.
-pub fn language_item(_bytes: &[u8]) {
-    not_supported("P0")
+/// `language_item_against` with each oracle that has landed, the hand-written one until P5.
+pub fn language_item(bytes: &[u8]) {
+    language_item_against(bytes, LanguageItemOracle::HandWritten)
 }
 
 /// Memo on, off and randomly evicted give the same type identities, constant bytes and diagnostics over the program
@@ -140,10 +144,41 @@ pub fn memo_identity(_bytes: &[u8]) {
 }
 
 /// Each native mirror of a language item, over the types and literals `bytes` generate, gives what `oracle` gives.
-pub fn language_item_against(_bytes: &[u8], oracle: LanguageItemOracle) {
+pub fn language_item_against(bytes: &[u8], oracle: LanguageItemOracle) {
     match oracle {
-        LanguageItemOracle::HandWritten => not_supported("P0"),
+        LanguageItemOracle::HandWritten => language_item_hand_written(bytes),
         LanguageItemOracle::Interpreted => not_supported("P5"),
+    }
+}
+
+/// Week 4's mirror against its hand-written oracle: the integer scalars' `from_integer_literal`, R-310. The first byte
+/// picks the scalar, the second the sign and the value's form, a power of two moved by up to 7 from the third byte or
+/// the next 16 bytes' value, little endian, so the bounds are met.
+fn language_item_hand_written(bytes: &[u8]) {
+    let byte = |index: usize| bytes.get(index).copied().unwrap_or(0);
+    let scalar = Scalar::INTEGERS[usize::from(byte(0)) % Scalar::INTEGERS.len()];
+    let negative = byte(1) & 1 == 1;
+    let magnitude = if byte(1) & 2 == 2 {
+        let power = 1u128.checked_shl(u32::from(byte(2) % 128)).unwrap_or(0);
+        let moved = u128::from(byte(1) >> 2 & 7);
+        if byte(1) & 32 == 32 { power.wrapping_sub(moved) } else { power.wrapping_add(moved) }
+    } else {
+        let mut value = [0u8; 16];
+        for (slot, byte) in value.iter_mut().zip(bytes.iter().skip(2)) {
+            *slot = *byte;
+        }
+        u128::from_le_bytes(value)
+    };
+    let value = if negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) };
+    let mirror = lang::integer_literal(scalar, value);
+    let oracle = integer_literal_oracle(scalar, value.negative, magnitude);
+    match (mirror, oracle) {
+        (Ok(bits), Some(expected)) => assert_eq!(bits, expected, "{scalar} from {value}"),
+        (Err(LiteralError::OutOfRange { minimum, maximum }), None) => {
+            let (low, high) = integer_bounds_oracle(scalar);
+            assert_eq!((minimum.to_string(), maximum.to_string()), (low, high), "{scalar}'s bounds");
+        }
+        (mirror, oracle) => panic!("{scalar} from {value}: the mirror gives {mirror:?}, the oracle {oracle:?}"),
     }
 }
 
@@ -235,6 +270,128 @@ pub fn canonical_encoding(_bytes: &[u8]) {
 /// into read-only data that loads back equal, byte-equal at 1 and 8 threads, R-290.
 pub fn serialize_constant(_bytes: &[u8]) {
     not_supported("P3")
+}
+
+/// The oracle of `from_integer_literal`, written apart from the mirror over Rust's own integer conversions: the
+/// value's bits in the scalar's width, or `None` when it does not fit.
+fn integer_literal_oracle(scalar: Scalar, negative: bool, magnitude: u128) -> Option<u128> {
+    let signed: Option<i128> = if negative {
+        if magnitude == 1 << 127 { Some(i128::MIN) } else { i128::try_from(magnitude).ok().map(|value| -value) }
+    } else {
+        i128::try_from(magnitude).ok()
+    };
+    let unsigned = (!negative).then_some(magnitude);
+    match scalar {
+        Scalar::U8 => unsigned.and_then(|value| u8::try_from(value).ok()).map(u128::from),
+        Scalar::U16 => unsigned.and_then(|value| u16::try_from(value).ok()).map(u128::from),
+        Scalar::U32 => unsigned.and_then(|value| u32::try_from(value).ok()).map(u128::from),
+        Scalar::U64 => unsigned.and_then(|value| u64::try_from(value).ok()).map(u128::from),
+        Scalar::U128 => unsigned,
+        Scalar::S8 => signed.and_then(|value| i8::try_from(value).ok()).map(|value| u128::from(value as u8)),
+        Scalar::S16 => signed.and_then(|value| i16::try_from(value).ok()).map(|value| u128::from(value as u16)),
+        Scalar::S32 => signed.and_then(|value| i32::try_from(value).ok()).map(|value| u128::from(value as u32)),
+        Scalar::S64 => signed.and_then(|value| i64::try_from(value).ok()).map(|value| u128::from(value as u64)),
+        Scalar::S128 => signed.map(|value| value as u128),
+        Scalar::B8 => None,
+    }
+}
+
+/// The scalar's bounds as Rust writes them.
+fn integer_bounds_oracle(scalar: Scalar) -> (String, String) {
+    let pair = |low: &dyn ToString, high: &dyn ToString| (low.to_string(), high.to_string());
+    match scalar {
+        Scalar::U8 => pair(&u8::MIN, &u8::MAX),
+        Scalar::U16 => pair(&u16::MIN, &u16::MAX),
+        Scalar::U32 => pair(&u32::MIN, &u32::MAX),
+        Scalar::U64 => pair(&u64::MIN, &u64::MAX),
+        Scalar::U128 => pair(&u128::MIN, &u128::MAX),
+        Scalar::S8 => pair(&i8::MIN, &i8::MAX),
+        Scalar::S16 => pair(&i16::MIN, &i16::MAX),
+        Scalar::S32 => pair(&i32::MIN, &i32::MAX),
+        Scalar::S64 => pair(&i64::MIN, &i64::MAX),
+        Scalar::S128 => pair(&i128::MIN, &i128::MAX),
+        Scalar::B8 => pair(&0, &0),
+    }
+}
+
+const CHECK_PATH: &str = "/project/main.nl";
+
+const CHECK_STD_PATH: &str = "/toolchain/std";
+
+/// The checkout's `std/` files, read once.
+fn std_files() -> &'static [(PathBuf, Vec<u8>)] {
+    static FILES: OnceLock<Vec<(PathBuf, Vec<u8>)>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let files = RealFileSystem::new();
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
+        let mut found: Vec<(PathBuf, Vec<u8>)> = files
+            .read_dir(&directory)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.file_name()?.to_owned();
+                Some((Path::new(CHECK_STD_PATH).join(name), files.read(&path).ok()?))
+            })
+            .collect();
+        found.sort();
+        found
+    })
+}
+
+/// Lets a later phase's not supported yet unwind quietly to the target that catches it, every other panic still
+/// reaching the hook before it, libFuzzer's, which aborts: a wrapper whose target catches `NotSupported` calls this
+/// from its `init`, since libFuzzer's hook aborts before any `catch_unwind` sees the panic.
+pub fn not_supported_unwinds() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !info.payload().is::<NotSupported>() {
+            previous(info);
+        }
+    }));
+}
+
+/// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
+/// yet; every diagnostic points inside its file; and every function that checks clean lowers to IR the verifier
+/// accepts, one module per file.
+pub fn check(bytes: &[u8]) {
+    let ran = std::panic::catch_unwind(|| check_run(bytes));
+    if let Err(payload) = ran
+        && payload.downcast_ref::<NotSupported>().is_none()
+    {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+fn check_run(bytes: &[u8]) {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    for (path, text) in std_files() {
+        platform.files.write(path, text).expect("the simulated file system writes");
+    }
+    platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
+    let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
+    let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH));
+    let database = &loaded.database;
+    for &file in database.files() {
+        let length = database.text(file).bytes().len() as u32;
+        for diagnostic in database.file_check_diagnostics(file) {
+            for label in &diagnostic.labels {
+                assert!(label.span.start <= label.span.end && label.span.end <= length, "{diagnostic:?}");
+            }
+        }
+    }
+    #[cfg(feature = "backend")]
+    for &file in database.files() {
+        let inputs: Vec<_> = database
+            .file_summary(file)
+            .declarations
+            .iter()
+            .filter_map(|&declaration| database.function_input(declaration))
+            .collect();
+        let module = backend::lower::module_lower("check", &inputs, None);
+        if let Err(error) = backend::ir::module_verify(&module) {
+            panic!("a function that checked lowers to IR the verifier refuses: {error}");
+        }
+    }
 }
 
 /// No panic; the module the input's seed generates verifies, and LLVM's verifier and code generation accept it, giving

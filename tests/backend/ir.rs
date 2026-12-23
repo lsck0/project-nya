@@ -76,7 +76,7 @@ fn verifier_rejects_mixed_operand_classes() {
 }
 
 #[test]
-fn verifier_rejects_a_b1_parameter_and_an_aggregate_result() {
+fn verifier_rejects_a_b1_parameter_and_an_aggregate_result_returned_empty() {
     let module = function_module(&[Type::class(Class::B1)], Type::VOID, |_, _| None);
     assert!(rule_broken(&module).contains("parameter"));
     let mut symbols = Symbols::default();
@@ -84,7 +84,18 @@ fn verifier_rejects_a_b1_parameter_and_an_aggregate_result() {
     let mut builder = FunctionBuilder::new(symbol, &[], Type::layout(0));
     string_layout(&mut builder);
     builder.return_value(None);
-    assert!(rule_broken(&one_function(symbols, builder.finish())).contains("not supported yet: P1a"));
+    assert!(rule_broken(&one_function(symbols, builder.finish())).contains("the function's result type"));
+}
+
+#[test]
+fn verifier_accepts_an_aggregate_result_returned_by_its_layout() {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.f");
+    let mut builder = FunctionBuilder::new(symbol, &[Type::layout(0)], Type::layout(0));
+    string_layout(&mut builder);
+    let text = builder.parameter(0);
+    builder.return_value(Some(text));
+    assert_eq!(module_verify(&one_function(symbols, builder.finish())), Ok(()));
 }
 
 #[test]

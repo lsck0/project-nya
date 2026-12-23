@@ -7,7 +7,6 @@ use fuzz::fuzz::{MutationRun, mutation_run};
 use fuzz::model::first_light_case;
 use fuzz::targets::Plant;
 use fuzz::targets::{OverloadVerdict, Resolution};
-use harness::crash::NotSupported;
 use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTest, ci_budget, seeded_run, seeds_pick};
 
 const HELLO_PATH: &str = "examples/hello/main.nl";
@@ -223,10 +222,45 @@ fn parse_target_holds_on_every_single_byte_and_every_prefix_of_hello() {
 }
 
 #[test]
-fn language_item_target_is_not_supported_until_week_4() {
-    let payload = catch_unwind(|| fuzz::targets::language_item(b"")).err();
-    let phase = payload.as_ref().and_then(|payload| payload.downcast_ref::<NotSupported>());
-    assert_eq!(phase, Some(&NotSupported("P0")));
+fn language_item_target_holds_at_every_scalar_bound() {
+    for scalar in 0..10u8 {
+        for power in [0u8, 7, 8, 15, 16, 31, 32, 63, 64, 127] {
+            for form in [2u8, 3, 2 | 4, 3 | 4, 2 | 32 | 4, 3 | 32 | 4] {
+                fuzz::targets::language_item(&[scalar, form, power]);
+            }
+        }
+        fuzz::targets::language_item(&[scalar]);
+        fuzz::targets::language_item(&[scalar, 1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+    }
+    fuzz::targets::language_item(b"");
+}
+
+const CHECK_INPUTS: &[&[u8]] = &[
+    b"",
+    b"scope main;\n",
+    b"scope main;\nconst add := fn(a: u32, b: u32) -> u32 {\n    return a + b + 1;\n};\n",
+    b"scope main;\nconst f := fn(x: u64) -> u8 {\n    return u8.(x);\n};\n",
+    b"scope main;\nconst f := fn() -> u8 {\n    return 300;\n};\n",
+    b"scope main;\nconst f := fn() { let x := missing; };\n",
+    b"scope main;\n@lang(.void) const v := struct {};\n",
+    b"scope main;\nconst LIMIT := 7;\nconst f := fn() -> u16 { return LIMIT; };\n",
+    b"scope main;\nconst f := fn() -> String { return \"a\\q\"; };\n",
+    b"scope main;\nconst f := fn() { if 1 { } };\n",
+];
+
+#[test]
+fn check_target_holds_on_edge_inputs() {
+    for input in CHECK_INPUTS {
+        fuzz::targets::check(input);
+    }
+}
+
+#[test]
+fn check_target_holds_over_every_prefix_of_hello() {
+    let hello = RealFileSystem::new().read(Path::new(HELLO_PATH)).expect("hello reads");
+    for end in 0..=hello.len() {
+        fuzz::targets::check(&hello[..end]);
+    }
 }
 
 /// The `.nl` files under `directory`, sorted, leaving out a project's generated `out/`.
@@ -698,4 +732,12 @@ fn r186_overload_target_reports_a_flipped_return_type_choice() {
         let flipped = fuzz::targets::overload_compare(&input, return_type_choice_flip);
         assert!(flipped.is_err(), "seed {seed}: a flipped choice of {:?} passed as {flipped:?}", agreed.two_pass);
     }
+}
+
+/// The `fuzz-smoke` finding of the `check` target: `std/core.nl` itself as the checked root, which reaches a later
+/// phase's not supported yet, the one panic the target lets pass.
+#[test]
+fn check_target_takes_std_core_as_its_root() {
+    let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("std/core.nl reads");
+    fuzz::targets::check(&core);
 }

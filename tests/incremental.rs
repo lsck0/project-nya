@@ -6,7 +6,8 @@
 //! edit's `function_code` is counted in `nya lsp`, whose check-only path lowers nothing, waits on the designer, TODO.md,
 //! Questions.
 //! Beneath them, the database's own firewall over `declaration_syntax` and `signature_syntax` after `apply_edit`,
-//! counted from the query spans each tracked function's first statement records, so a memo hit records nothing.
+//! counted from the query spans each tracked function's first statement records, so a memo hit records nothing, and
+//! over the checker's queries, which an inserted line leaves unexecuted past `scope_declarations`.
 
 mod session;
 
@@ -195,6 +196,11 @@ fn every_query_ask(database: &Database) {
 
 /// How often each query of `DATABASE_QUERIES` executed while `work` ran, from the spans of a trace session.
 fn database_executions(work: impl FnOnce()) -> BTreeMap<&'static str, usize> {
+    database_executions_of(DATABASE_QUERIES, work)
+}
+
+/// How often each of `queries` executed while `work` ran.
+fn database_executions_of(queries: &[&'static str], work: impl FnOnce()) -> BTreeMap<&'static str, usize> {
     let session = session_begin(SessionOptions {
         clock: Platform::simulated(Seed(0), Faults::NONE).clock,
         fault_probe: None,
@@ -202,7 +208,7 @@ fn database_executions(work: impl FnOnce()) -> BTreeMap<&'static str, usize> {
     });
     work();
     let trace = session.end();
-    DATABASE_QUERIES
+    queries
         .iter()
         .map(|&query| {
             let count = trace
@@ -280,4 +286,31 @@ fn signature_edit_executes_the_signature_of_its_new_key_alone() {
     });
     assert_eq!(changed, ["scale", "scale"], "the old key goes and the new one comes");
     assert_eq!(counts, expected(main_declarations, 1), "only the new key's signature syntax executes");
+}
+
+/// The checker's queries, which read names through `scope_declarations` and never a summary's positions.
+const CHECK_QUERIES: &[&str] = &["scope_declarations", "declaration_signature", "body_check"];
+
+/// Asks every declaration's signature and body check.
+fn every_check_ask(database: &Database) {
+    for &file in database.files() {
+        for &declaration in &database.file_summary(file).declarations {
+            database.declaration_signature(declaration);
+            database.body_check(declaration);
+        }
+    }
+}
+
+#[test]
+fn inserted_line_executes_no_signature_or_body_check() {
+    let mut loaded = program_load();
+    every_check_ask(&loaded.database);
+    let edited =
+        DATABASE_MAIN.replacen("scope main;\n", "scope main;\n\n// an inserted line above every declaration\n", 1);
+    let counts = database_executions_of(CHECK_QUERIES, || {
+        main_edit(&mut loaded, &edited);
+        every_check_ask(&loaded.database);
+    });
+    let expected = BTreeMap::from([("scope_declarations", 1), ("declaration_signature", 0), ("body_check", 0)]);
+    assert_eq!(counts, expected, "the moved declarations' names are equal, so no check executes again");
 }

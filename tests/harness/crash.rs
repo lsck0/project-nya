@@ -46,6 +46,13 @@ impl FileSystem for MemoryFiles {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.files.lock().unwrap().remove(path).map(drop).ok_or_else(|| io::ErrorKind::NotFound.into())
     }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut files = self.files.lock().unwrap();
+        let bytes = files.remove(from).ok_or(io::ErrorKind::NotFound)?;
+        files.insert(to.to_owned(), bytes);
+        Ok(())
+    }
 }
 
 /// The platform parts the crash funnel never reaches: each fails the test when called.

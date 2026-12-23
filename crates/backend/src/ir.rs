@@ -312,6 +312,10 @@ const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Symbol>() == 12);
 const _: () = assert!(size_of::<IrFunction>() == 104);
 
+const _: () = assert!(size_of::<CallType>() == 32);
+
+const _: () = assert!(size_of::<InstructionItem>() == 56);
+
 impl Module {
     /// The bytes of the symbol function `index` defines, empty for an index out of range.
     pub fn function_name(&self, index: u32) -> &[u8] {
@@ -638,10 +642,8 @@ enum CallType {
     Layout(u128),
 }
 
-const _: () = assert!(size_of::<CallType>() == 32);
-
-/// A call signature: parameter types and the result class.
-type Signature = (Vec<CallType>, Class);
+/// A call signature: parameter types and the result, `void` as its class.
+type Signature = (Vec<CallType>, CallType);
 
 /// Checks every rule of the module; the first broken one is the error.
 pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
@@ -756,6 +758,11 @@ impl FunctionVerifier<'_> {
         }
     }
 
+    /// The type a function's or a call's result crosses as: `void`, or a type that crosses calls; `None` for another.
+    fn result_type(layouts: &[u128], result: Type) -> Option<CallType> {
+        if result.is_void() { Some(CallType::Class(Class::Void)) } else { Self::call_type(layouts, result) }
+    }
+
     fn layouts_verify(&self) -> Result<(), VerifyError> {
         for (index, layout) in self.function.layouts.iter().enumerate() {
             if !layout.align.is_power_of_two() || layout.size % u64::from(layout.align) != 0 {
@@ -787,14 +794,8 @@ impl FunctionVerifier<'_> {
     fn verify(&self, signatures: &mut BTreeMap<SymbolIndex, Signature>) -> Result<(), VerifyError> {
         self.layouts_verify()?;
         let function = self.function;
-        let result = function.result.as_class().filter(|class| *class == Class::Void || Self::crosses_calls(*class));
-        if result.is_none() {
-            let rule = if function.result.as_layout().is_some() {
-                "a function returning an aggregate: not supported yet: P1a"
-            } else {
-                "a function returns void or a scalar other than b1"
-            };
-            return Err(self.error(None, rule));
+        if Self::result_type(self.layouts, function.result).is_none() {
+            return Err(self.error(None, "a function returns void, a scalar other than b1, or an aggregate"));
         }
         if function.blocks.len() != 1 {
             return Err(self.error(None, "a function is one block until P1a brings jump and branch"));
@@ -1026,10 +1027,8 @@ impl FunctionVerifier<'_> {
         let Some(symbol) = self.module.symbols.get(callee).filter(|symbol| symbol.kind == SymbolKind::Function) else {
             return fail("the callee is a nya function's symbol");
         };
-        let Some(result) =
-            instruction.type_word.as_class().filter(|class| *class == Class::Void || Self::crosses_calls(*class))
-        else {
-            return fail("a call returns void or a scalar other than b1; an aggregate result is P1a");
+        let Some(result) = Self::result_type(self.layouts, instruction.type_word) else {
+            return fail("a call returns void, a scalar other than b1, or an aggregate");
         };
         let arguments =
             self.function.list(instruction.operands[1]).ok_or_else(|| self.error(Some(index), "no argument list"))?;
@@ -1047,7 +1046,8 @@ impl FunctionVerifier<'_> {
             let callee_layouts = self.layout_hashes.get(*callee_index as usize).map_or(&[][..], Vec::as_slice);
             let defined_parameters: Option<Vec<CallType>> =
                 callee.parameters().iter().map(|parameter| Self::call_type(callee_layouts, Type(*parameter))).collect();
-            let agrees = defined_parameters.as_ref() == Some(&parameters) && callee.result.as_class() == Some(result);
+            let agrees = defined_parameters.as_ref() == Some(&parameters)
+                && Self::result_type(callee_layouts, callee.result) == Some(result);
             if !agrees {
                 return fail("the call's arguments and result match the callee's definition, an aggregate by layout");
             }
@@ -1249,8 +1249,6 @@ pub struct InstructionItem {
     /// The instruction as one line of text, `%3 = call_c s64 %2(%0, %1)`.
     pub text: String,
 }
-
-const _: () = assert!(size_of::<InstructionItem>() == 56);
 
 impl InstructionItem {
     /// The fields of the item's `dump` event.

@@ -1,8 +1,9 @@
 //! Failing reads, R-380: the simulated file system fails 30% of the reads a run makes with `EIO`, and a further 10%
 //! read short, over 200 seeds; a file that exists and does not read is one diagnostic naming its path and the OS error,
 //! however often it is imported; a failed import binds its names to `Error`, so nothing cascades, and the run never
-//! crashes. Beside it, `nya check` over the loader's generated project: its `load` dump says which files it read,
-//! which the closure of their imports must match.
+//! crashes. Beside it, `nya check` over the loader's generated project beside the checkout's `std/`: its `load` dump
+//! says which files it read, which the closure of their imports must match, and a failed read gives no checker
+//! diagnostic, since what the file declares is not missed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -15,7 +16,7 @@ use harness::sim::{
     SimulatedEnvironment, seeded_run,
 };
 
-use super::{PART_COUNT, ROOT_PATH, part_imports, part_path, project_write};
+use super::{PART_COUNT, ROOT_PATH, part_imports, part_path, project_write, std_write};
 
 const STD_PATH: &str = "/toolchain/std";
 const STD_SOURCE_DIRECTORY: &str = "std";
@@ -67,6 +68,10 @@ impl FileSystem for RecordedReads {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.inner.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
     }
 
     fn fault_points_reseed(&self, seed: Seed) {
@@ -146,8 +151,20 @@ const EIO_PER_MILLE: u16 = 300;
 const EXIT_SUCCESS: u64 = 0;
 const EXIT_PROGRAM: u64 = 1;
 
-/// The files `nya check` must have loaded: the root and every file a file that read imports.
+/// The files `nya check` must have loaded: the root, the prelude, and every file a file that read imports, the
+/// prelude's `std/meta` among them.
 fn closure(read: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
+    let core = Path::new(STD_PATH).join("core.nl");
+    let mut loaded = project_closure(read);
+    loaded.insert(core.clone());
+    if read.contains(&core) {
+        loaded.insert(Path::new(STD_PATH).join("meta.nl"));
+    }
+    loaded
+}
+
+/// The project's files that must have loaded: the root and every part a file that read imports.
+fn project_closure(read: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
     let index_of = |path: &Path| (0..PART_COUNT).find(|&index| part_path(index) == path);
     let mut loaded = BTreeSet::from([PathBuf::from(ROOT_PATH)]);
     let mut pending = vec![PathBuf::from(ROOT_PATH)];
@@ -172,7 +189,7 @@ fn closure(read: &BTreeSet<PathBuf>) -> BTreeSet<PathBuf> {
 fn eio_case(seed: Seed) -> Result<usize, String> {
     let console = Arc::new(SimulatedConsole::new());
     let faults = Faults { read_error_per_mille: EIO_PER_MILLE, ..Faults::NONE };
-    let platform = Platform { console: console.clone(), ..Platform::simulated(seed, faults) };
+    let platform = std_write(Platform { console: console.clone(), ..Platform::simulated(seed, faults) });
     project_write(&platform);
     let arguments = ["check", ROOT_PATH, "-compiler_dump", "load", "-format", "json"].map(str::to_owned);
     cli::run(&arguments, &platform);

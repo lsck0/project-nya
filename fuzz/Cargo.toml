@@ -37,3 +37,17 @@ path = "fuzz_targets/incremental_edit.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "language_item"
+path = "fuzz_targets/language_item.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "check"
+path = "fuzz_targets/check.rs"
+test = false
+doc = false
+bench = false

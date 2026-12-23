@@ -23,18 +23,30 @@
 //! made any other way, R-263.
 //!
 //! P5's instances and symbols the lowering emits and the clause, predicate and bound checks it places.
+//!
+//! Over checked programs, hello and the checkout's `std/` lower to modules the verifier accepts, and their one module
+//! links and prints hello; a function's hash is its IR's, so moving its file's lines keeps it and changing its body
+//! does not; an integer program lowers to the exit code it computes, and a `String` result reaches its caller.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use harness::sim::{Platform, ProcessCommand, ProcessOutput, Random, SeededTest, SimulatedConsole, seeded_run};
+use backend::ir::module_verify;
+use backend::lower::{function_hash, module_lower};
+use frontend::database::{Database, SourceText};
+use frontend::loader::Layout;
+use harness::sim::{
+    FileSystem, Platform, ProcessCommand, ProcessOutput, Random, RealFileSystem, SeededTest, SimulatedConsole,
+    seeded_run,
+};
 use serde_json::Value;
 
 use crate::lines::line_of;
 use crate::{
-    BUILD_DIRECTORY, PROGRAM_DIRECTORY, ProgramRun, arguments, console_events, executable_run, platform_real_captured,
-    program_build, program_run, program_source, project_run, source_run, source_run_with, source_write,
+    BUILD_DIRECTORY, HELLO_OUTPUT, PROGRAM_DIRECTORY, ProgramRun, arguments, console_events, executable_run,
+    module_run, platform_real_captured, program_build, program_run, program_source, project_run, source_run,
+    source_run_with, source_write,
 };
 
 /// The status a trap ends the process with, which no `exit_code` uses, R-121.
@@ -1600,6 +1612,7 @@ fn r347_verifier_runs_after_every_lowering_in_the_compilers_debug_build() {
 /// `test`, `bench`, `fuzz` and `coverage` build through `nya test`, `nya bench` and `nya fuzz`, whose gates at P7 run
 /// these programs too.
 const MODES: &[&str] = &["debug", "dev", "release", "profile"];
+
 /// The modes a program runs in when its clause names no mode.
 const MODES_FIRST_AND_LAST: &[&str] = &["debug", "release"];
 
@@ -4332,4 +4345,101 @@ const main := fn(builder: *mut build.Builder) {
         (1, vec![(Some("error"), line_of("const job")), (Some("error"), line_of("let ring"))]),
         "clauses over a type's and a scope's parameters fail the build whatever `checks` says: {events:?}"
     );
+}
+
+const ROOT_PATH: &str = "/project/main.nl";
+
+const HELLO: &[u8] = include_bytes!("../../examples/hello/main.nl");
+
+/// A database holding the checkout's `std/` at `/toolchain/std` and `source` at `ROOT_PATH`.
+fn database_with(source: &[u8]) -> Database {
+    let files = RealFileSystem::new();
+    let mut std_paths = files.read_dir(Path::new("std")).expect("std/ lists");
+    std_paths.sort();
+    let mut paths: Vec<PathBuf> = std_paths
+        .iter()
+        .map(|path| Path::new("/toolchain/std").join(path.file_name().expect("a std file has a name")))
+        .collect();
+    let mut texts: Vec<SourceText> =
+        std_paths.iter().map(|path| SourceText::read(files.read(path).expect("a std file reads"))).collect();
+    paths.push(PathBuf::from(ROOT_PATH));
+    texts.push(SourceText::read(source.to_vec()));
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    database.code_hasher_install(function_hash);
+    database.apply_edit(&paths, texts);
+    database
+}
+
+/// Every function of every file lowered into one module, its entry the root file's `main`.
+fn program_module(database: &Database, name: &str) -> backend::ir::Module {
+    let mut inputs = Vec::new();
+    let mut entry = None;
+    for &file in database.files() {
+        let path = database.path(file);
+        assert!(database.file_diagnostics(file).is_empty(), "{} parses clean", path.display());
+        assert!(database.file_check_diagnostics(file).is_empty(), "{} checks clean", path.display());
+        for &declaration in &database.file_summary(file).declarations {
+            let Some(input) = database.function_input(declaration) else { continue };
+            if database.path(file) == Path::new(ROOT_PATH) && database.declaration_key(declaration).name == "main" {
+                entry = Some(inputs.len() as u32);
+            }
+            inputs.push(input);
+        }
+    }
+    module_lower(name, &inputs, entry)
+}
+
+/// The `function_code` hash of the root file's declaration `name`.
+fn root_hash(database: &Database, name: &str) -> Option<u128> {
+    let root = database.file(Path::new(ROOT_PATH))?;
+    let declaration = *database
+        .file_summary(root)
+        .declarations
+        .iter()
+        .find(|&&declaration| database.declaration_key(declaration).name == name)?;
+    database.function_code(declaration)
+}
+
+#[test]
+fn hello_lowers_verifies_and_prints_hello() {
+    let module = program_module(&database_with(HELLO), "lower_hello");
+    assert_eq!(module_verify(&module), Ok(()));
+    let output = module_run(module);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, HELLO_OUTPUT);
+}
+
+#[test]
+fn a_string_result_reaches_its_caller_through_its_slot() {
+    let source = b"scope main;\n\nconst io := scope \"std/io\";\n\n\
+        const greeting := fn() -> String {\n    return \"hello, world\";\n};\n\n\
+        const same := fn(text: String) -> String {\n    return text;\n};\n\n\
+        const main := fn() {\n    io.print_line(same(greeting()));\n};\n";
+    let module = program_module(&database_with(source), "lower_string_result");
+    assert_eq!(module_verify(&module), Ok(()));
+    let output = module_run(module);
+    assert_eq!(output.code, Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.stdout, HELLO_OUTPUT);
+}
+
+#[test]
+fn integer_arithmetic_lowers_to_the_exit_code_it_computes() {
+    let source = b"scope main;\n\n@c_import(.{ library = \"c\" })\nconst exit: fn(status: s32) -> noreturn;\n\n\
+        const twice := fn(value: u8) -> u8 {\n    return value + value;\n};\n\n\
+        const main := fn() {\n    exit(s32.(twice(21)));\n};\n";
+    let module = program_module(&database_with(source), "lower_exit");
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module_run(module).code, Some(42));
+}
+
+#[test]
+fn function_hash_holds_across_moved_lines_and_changes_with_the_body() {
+    let source = "scope main;\n\nconst f := fn(value: u32) -> u32 {\n    return value + 1;\n};\n";
+    let hash = root_hash(&database_with(source.as_bytes()), "f");
+    assert!(hash.is_some(), "f lowers");
+    let moved = source.replacen("scope main;\n", "scope main;\n\nconst g := 3;\n", 1);
+    assert_eq!(root_hash(&database_with(moved.as_bytes()), "f"), hash, "moving the lines keeps the hash");
+    let changed = source.replacen("+ 1", "+ 2", 1);
+    assert_ne!(root_hash(&database_with(changed.as_bytes()), "f"), hash, "a changed body changes the hash");
 }

@@ -57,8 +57,10 @@ impl fmt::Display for LinkError {
 impl std::error::Error for LinkError {}
 
 /// Links `objects` into the executable at `output`, writing each object to `object_directory/<module>.o` through the
-/// platform's files first. The output path is emptied before the link and removed when it fails, so a failed link
-/// never leaves an executable that looks current.
+/// platform's files first. The linker writes a path of its own under `object_directory`, `<output name>.<16 hex
+/// digits>.link`, the digits drawn from the platform's entropy, and a link that succeeds renames it onto `output` in
+/// one step, so a reader or a start of `output` meets the old executable or the new one whole while another link
+/// writes. A failed link removes its own path and `output`, so it never leaves an executable that looks current.
 pub fn executable_link(
     platform: &Platform,
     objects: &[Object],
@@ -72,7 +74,7 @@ pub fn executable_link(
     if let Some(pair) = order.windows(2).find(|pair| pair[0].name == pair[1].name) {
         return Err(LinkError::DuplicateObject { name: pair[0].name.clone() });
     }
-    let mut arguments = vec!["-o".to_owned(), path_text(output)?];
+    let mut arguments = Vec::with_capacity(order.len() + 2);
     let mut bytes = 0u64;
     for object in order {
         let path = object_directory.join(format!("{}.o", object.name));
@@ -84,14 +86,48 @@ pub fn executable_link(
         bytes += object.bytes.len() as u64;
         arguments.push(text);
     }
-    platform
-        .files
-        .write(output, &[])
-        .map_err(|error| LinkError::Write { path: output.to_path_buf(), message: error.to_string() })?;
+    let linked = link_path(platform, object_directory, output);
+    arguments.extend(["-o".to_owned(), path_text(&linked)?]);
+    let result = linker_run(platform, arguments).and_then(|()| {
+        platform
+            .files
+            .rename(&linked, output)
+            .map_err(|error| LinkError::Write { path: output.to_path_buf(), message: error.to_string() })
+    });
+    match &result {
+        Ok(()) => harness::log!(Level::Debug, "link.linked", object_count, bytes),
+        Err(error) => harness::log!(Level::Debug, "link.failed", text = &error.to_string()),
+    }
+    harness::counter!("link.objects", object_count);
+    harness::counter!("link.bytes", bytes);
+    if result.is_err() {
+        for path in [linked.as_path(), output] {
+            // The failure is already the error; a file that will not go is reported beside it in the log.
+            if platform.files.exists(path)
+                && let Err(error) = platform.files.remove_file(path)
+            {
+                harness::log!(Level::Warn, "link.output_kept", text = &error.to_string());
+            }
+        }
+    }
+    result
+}
+
+/// The path the linker writes before the rename onto `output`: under `object_directory`, named by `output`'s file
+/// name and 16 hex digits of the platform's entropy, so two links of one output never write one file.
+fn link_path(platform: &Platform, object_directory: &Path, output: &Path) -> PathBuf {
+    let mut digits = [0u8; 8];
+    platform.entropy.fill(&mut digits);
+    let name = output.file_name().map_or_else(|| "executable".into(), |name| name.to_string_lossy());
+    object_directory.join(format!("{name}.{:016x}.link", u64::from_le_bytes(digits)))
+}
+
+/// Runs the linker with `arguments`, its spawn failure or its failure the error naming it.
+fn linker_run(platform: &Platform, arguments: Vec<String>) -> Result<(), LinkError> {
     // temporary(system_cc_link): until P8
     let command =
         ProcessCommand { program: PathBuf::from(LINKER), arguments, directory: None, environment: Vec::new() };
-    let result = match platform.processes.run(&command) {
+    match platform.processes.run(&command) {
         Err(error) => Err(LinkError::Spawn { tool: LINKER.to_owned(), message: error.to_string() }),
         Ok(ran) if ran.code == Some(0) => Ok(()),
         Ok(ran) => Err(LinkError::Failed {
@@ -99,20 +135,7 @@ pub fn executable_link(
             code: ran.code,
             stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
         }),
-    };
-    match &result {
-        Ok(()) => harness::log!(Level::Debug, "link.linked", object_count, bytes),
-        Err(error) => harness::log!(Level::Debug, "link.failed", text = &error.to_string()),
     }
-    harness::counter!("link.objects", object_count);
-    harness::counter!("link.bytes", bytes);
-    if result.is_err() && platform.files.exists(output) {
-        // The failure is already the error; a placeholder that will not go is reported beside it in the log.
-        if let Err(error) = platform.files.remove_file(output) {
-            harness::log!(Level::Warn, "link.output_kept", text = &error.to_string());
-        }
-    }
-    result
 }
 
 /// The path as the linker's argument; one that is not UTF-8 is a write error, never a lossy stand-in.

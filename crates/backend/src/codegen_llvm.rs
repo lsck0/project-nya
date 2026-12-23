@@ -289,8 +289,20 @@ fn value_type(value_type: Type) -> ValueType {
     }
 }
 
+/// The LLVM result of a function or call returning `result`: none for `void` and for an aggregate, which the caller's
+/// stack slot receives through the result address.
 fn result_type(result: Type) -> Option<ValueType> {
-    (!result.is_void()).then(|| value_type(result))
+    (!result.is_void() && result.as_layout().is_none()).then(|| value_type(result))
+}
+
+/// A nya function's LLVM parameters before its own: the context pointer, R-315, then, when it returns an aggregate,
+/// the address its result is copied to.
+fn leading_parameters(result: Type) -> Vec<ValueType> {
+    let mut parameters = vec![ValueType::Pointer];
+    if result.as_layout().is_some() {
+        parameters.push(ValueType::Pointer);
+    }
+    parameters
 }
 
 /// How a C scalar narrower than 32 bits is widened, as clang classifies it.
@@ -304,6 +316,14 @@ fn extension(class: Class) -> Extension {
 
 fn invalid(message: &str) -> NativeError {
     NativeError { message: format!("verified IR broke a rule codegen relies on: {message}") }
+}
+
+/// What every instruction of a function body reads: its context pointer and, for an aggregate result, the address
+/// the caller's slot gives.
+#[derive(Clone, Copy)]
+struct Frame {
+    context: ValueId,
+    result_address: Option<ValueId>,
 }
 
 /// Writes one part's functions into its LLVM module.
@@ -349,9 +369,10 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         Ok(())
     }
 
-    /// A nya function's LLVM parameters, the context pointer first, R-315, and its result.
+    /// A nya function's LLVM parameters, the context pointer first, R-315, and the result address of an aggregate
+    /// result after it, and its LLVM result.
     fn signature(function: &IrFunction) -> (Vec<ValueType>, Option<ValueType>) {
-        let mut parameters = vec![ValueType::Pointer];
+        let mut parameters = leading_parameters(function.result);
         parameters.extend(function.parameters().iter().map(|parameter| value_type(Type(*parameter))));
         (parameters, result_type(function.result))
     }
@@ -385,7 +406,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let signature = match self.ordered.definition(self.module.symbols.symbol_bytes(entry)) {
             Some(definition) => Self::signature(definition),
             None => {
-                let mut parameters = vec![ValueType::Pointer];
+                let mut parameters = leading_parameters(instruction.type_word);
                 for argument in arguments {
                     parameters.push(value_type(Self::operand(function, values, *argument)?.1));
                 }
@@ -442,15 +463,18 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         let llvm_function = self.nya_function_declare(function.symbol, &Self::signature(function))?;
         self.writer.body_begin(llvm_function)?;
         let context = self.writer.parameter(0)?;
+        let leading = leading_parameters(function.result).len() as u32;
+        let result_address = if leading > 1 { Some(self.writer.parameter(1)?) } else { None };
         let block = function.entry().ok_or_else(|| invalid("a function without a block"))?;
         // A block argument's value sits at its position, an instruction's after the arguments.
         let mut values: Vec<Option<(ValueId, Type)>> =
             Vec::with_capacity(block.argument_count as usize + function.instructions.len());
         for (position, parameter) in function.parameters().iter().enumerate() {
-            values.push(Some((self.writer.parameter(position as u32 + 1)?, Type(*parameter))));
+            values.push(Some((self.writer.parameter(position as u32 + leading)?, Type(*parameter))));
         }
+        let frame = Frame { context, result_address };
         for (index, instruction) in function.instructions.iter().enumerate() {
-            let value = match self.instruction_write(function, instruction, &values, context)? {
+            let value = match self.instruction_write(function, instruction, &values, frame)? {
                 Some(value) => {
                     let value_type = function.value_type(Value(index as u32));
                     Some((value, value_type.ok_or_else(|| invalid("an instruction value without an IR type"))?))
@@ -458,6 +482,31 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 None => None,
             };
             values.push(value);
+        }
+        Ok(())
+    }
+
+    /// Copies an aggregate of `layout_type` field by field from one address to another, a nested aggregate through its
+    /// own fields.
+    fn aggregate_copy(
+        &mut self,
+        function: &IrFunction,
+        layout_type: Type,
+        from: ValueId,
+        to: ValueId,
+    ) -> Result<(), NativeError> {
+        let layout = function.layout(layout_type).ok_or_else(|| invalid("an aggregate without a layout"))?;
+        for index in 0..layout.field_count {
+            let field = function.field(layout, index).ok_or_else(|| invalid("a layout without its fields"))?;
+            let field_from = self.writer.offset_address(from, field.offset)?;
+            let field_to = self.writer.offset_address(to, field.offset)?;
+            match field.field_type.as_class() {
+                Some(class) => {
+                    let value = self.writer.load(value_type(field.field_type), field_from, class.bytes())?;
+                    self.writer.store(value, field_to, class.bytes())?;
+                }
+                None => self.aggregate_copy(function, field.field_type, field_from, field_to)?,
+            }
         }
         Ok(())
     }
@@ -471,8 +520,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
         function: &IrFunction,
         instruction: &Instruction,
         values: &[Option<(ValueId, Type)>],
-        context: ValueId,
+        frame: Frame,
     ) -> Result<Option<ValueId>, NativeError> {
+        let context = frame.context;
         let [first, second] = instruction.operands;
         let operand = |operand: u32| Self::operand(function, values, operand);
         let binary = |writer: &mut ModuleWriter<'_>, operation: IntegerOperation| {
@@ -484,10 +534,16 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let list = function.list(second).ok_or_else(|| invalid("a call without arguments"))?;
                 let callee = self.callee_declare(function, instruction, values, list)?;
                 let mut arguments = vec![context];
+                let result_slot = match function.layout(instruction.type_word) {
+                    Some(layout) => Some(self.writer.stack_slot(layout.size, layout.align)?),
+                    None => None,
+                };
+                arguments.extend(result_slot);
                 for argument in list {
                     arguments.push(operand(*argument)?.0);
                 }
-                return self.writer.call(callee, &arguments);
+                let returned = self.writer.call(callee, &arguments)?;
+                return Ok(result_slot.or(returned));
             }
             Opcode::Add | Opcode::Sub | Opcode::Mul => {
                 let class = Self::class_of(instruction.type_word)?;
@@ -624,8 +680,14 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 );
             }
             Opcode::Return => {
-                let returned = if first == Value::NONE.0 { None } else { Some(operand(first)?.0) };
-                self.writer.return_value(returned)?;
+                let returned = if first == Value::NONE.0 { None } else { Some(operand(first)?) };
+                match (returned, frame.result_address) {
+                    (Some((address, layout_type)), Some(result_address)) => {
+                        self.aggregate_copy(function, layout_type, address, result_address)?;
+                        self.writer.return_value(None)?;
+                    }
+                    (returned, _) => self.writer.return_value(returned.map(|(value, _)| value))?,
+                }
                 return Ok(None);
             }
         };

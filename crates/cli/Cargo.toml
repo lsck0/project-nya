@@ -9,6 +9,7 @@ name = "nya"
 path = "src/main.rs"
 
 [dependencies]
+backend.workspace = true
 frontend.workspace = true
 harness.workspace = true
 lsp-server.workspace = true

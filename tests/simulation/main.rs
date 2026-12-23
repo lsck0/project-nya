@@ -346,6 +346,13 @@ pub fn part_imports(index: Option<usize>) -> Vec<usize> {
     }
 }
 
+/// The checkout's `std/` files on the platform at `STD_PATH`, and the platform's environment naming it.
+pub fn std_write(platform: Platform) -> Platform {
+    directory_copy_onto(&platform, Path::new("std"), Path::new(STD_PATH));
+    let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
+    Platform { environment: Arc::new(environment), ..platform }
+}
+
 pub fn project_write(platform: &Platform) {
     let file = |index: Option<usize>| {
         let name = index.map_or("main".to_owned(), |index| format!("part_{index}"));
@@ -500,6 +507,71 @@ fn format_schedules() {
     });
 }
 
+/// Hello and a program of every form week 4 checks, beside the checkout's `std/`, under one seed's schedule: per
+/// file, its path, its diagnostics' codes and positions, and each function's lowering input, or the crash.
+fn check_outcome(platform: &Platform, schedule: Seed) -> Result<Vec<String>, String> {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    let session =
+        session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });
+    let executor = SimulatedExecutor::new(schedule);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let loaded = loader::load(platform, &executor, layout, Path::new(ROOT_PATH));
+        let database = &loaded.database;
+        let mut lines = Vec::new();
+        for loaded_file in &loaded.files {
+            let file = loaded_file.file;
+            let mut line = format!("{}", database.path(file).display());
+            for diagnostic in loaded.diagnostics(file).iter().chain(&database.file_check_diagnostics(file)) {
+                let start = diagnostic.primary().map_or(0, |label| label.span.start);
+                line.push_str(&format!(" | {} {start}", diagnostic.code));
+            }
+            for &declaration in &database.file_summary(file).declarations {
+                if let Some(input) = database.function_input(declaration) {
+                    line.push_str(&format!(" | {} {:?}", input.symbol, input.body.statements));
+                }
+            }
+            lines.push(line);
+        }
+        lines
+    }));
+    session.end();
+    outcome.map_err(|_| format!("the check crashed under schedule {schedule:?}"))
+}
+
+const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\nconst LIMIT := 7;\n\n\
+    const Pair := struct {\n    left: u32;\n    right: u64;\n};\n\n\
+    const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + LIMIT;\n};\n\n\
+    const wrong := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n\n\
+    const main := fn() {\n    io.print_line(\"hello, world\");\n};\n";
+
+/// The checker over `std/` and a program under seeded schedules gives one outcome, the one of the first schedule;
+/// under the standard faults it never crashes, and a file that failed to read gives its one diagnostic and the
+/// checker none for it.
+#[test]
+fn check_schedules() {
+    let reference_platform = std_write(Platform::simulated(Seed(0), Faults::NONE));
+    reference_platform.files.write(Path::new(ROOT_PATH), CHECK_SOURCE.as_bytes()).expect("the file system writes");
+    let reference = check_outcome(&reference_platform, Seed(0)).expect("the fault-free check runs");
+    assert!(
+        reference[0].contains(&format!("{} ", Code::ConversionInvalid)),
+        "the narrowing is one error: {reference:?}"
+    );
+    let test = SeededTest::new("simulation", "check_schedules", 100);
+    seeded_run(&test, |seed| {
+        if check_outcome(&reference_platform, seed)? != reference {
+            return Err(format!("the check differs under schedule {seed:?}"));
+        }
+        let faulted = std_write(Platform::simulated(seed, Faults::STANDARD));
+        faulted.files.write(Path::new(ROOT_PATH), CHECK_SOURCE.as_bytes()).expect("the file system writes");
+        for line in check_outcome(&faulted, seed)? {
+            if line.contains(&Code::ReadFailed.to_string()) && line.matches(" | N").count() != 1 {
+                return Err(format!("a failed read gives more than its one diagnostic under {seed:?}: {line}"));
+            }
+        }
+        Ok(())
+    });
+}
+
 /// Seeded modules of hello's shape: each function writes a text through `write`, sums and converts its parameters
 /// and calls the function before it; the first module holds the entry.
 fn codegen_corpus() -> Vec<Arc<Module>> {
@@ -549,9 +621,9 @@ fn objects_bytes(results: Vec<Result<Object, backend::codegen_llvm::CodegenError
     results.into_iter().map(|result| result.map_err(|error| error.to_string())).collect()
 }
 
-/// The simulated files with the fault point the link step meets: each write fails with `ENOSPC` at
-/// `LINK_WRITE_ERROR_PER_MILLE`, drawn from the seed, and the first failing path is kept for the test to check the
-/// error against.
+/// The simulated files with the fault points the link step meets: each write and each rename fails with `ENOSPC` at
+/// `LINK_WRITE_ERROR_PER_MILLE`, drawn from the seed, and the first failing path, a rename's target, is kept for the
+/// test to check the error against.
 struct WriteFaultedFiles {
     files: Arc<dyn FileSystem>,
     random: Mutex<Random>,
@@ -582,6 +654,14 @@ impl FileSystem for WriteFaultedFiles {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.files.remove_file(path)
     }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if self.random.lock().unwrap_or_else(PoisonError::into_inner).happens(LINK_WRITE_ERROR_PER_MILLE) {
+            self.failed.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| to.to_path_buf());
+            return Err(io::Error::from_raw_os_error(LINK_WRITE_ERROR_CODE));
+        }
+        self.files.rename(from, to)
+    }
 }
 
 /// What the scripted linker does when it is run.
@@ -598,8 +678,11 @@ const LINKER_OUTCOMES: [LinkerOutcome; 4] =
 
 const LINKER_STDERR: &str = "ld: scripted failure";
 
+/// A linker that gives `outcome` and, when it succeeds, writes an empty executable at its `-o` path into `files`, as
+/// `cc` does.
 struct ScriptedProcesses {
     outcome: LinkerOutcome,
+    files: Arc<dyn FileSystem>,
 }
 
 impl Processes for ScriptedProcesses {
@@ -611,17 +694,22 @@ impl Processes for ScriptedProcesses {
                 io::ErrorKind::NotFound,
                 format!("{}: no such file or directory", command.program.display()),
             )),
-            LinkerOutcome::Exit(0) => Ok(ProcessOutput { code: Some(0), stdout: Vec::new(), stderr: Vec::new() }),
+            LinkerOutcome::Exit(0) => {
+                let output = command.arguments.iter().skip_while(|argument| *argument != "-o").nth(1);
+                let output = output.ok_or_else(|| io::Error::other("the linker was given no `-o` path"))?;
+                self.files.write(Path::new(output), &[])?;
+                Ok(ProcessOutput { code: Some(0), stdout: Vec::new(), stderr: Vec::new() })
+            }
             LinkerOutcome::Exit(code) => Ok(failed(Some(code))),
             LinkerOutcome::Signal => Ok(failed(None)),
         }
     }
 }
 
-/// Links `objects` on the simulated platform of `seed` whose linker gives `outcome` and whose writes fail at the
-/// seeded rate, and checks the result against the fault met: a failed write is the write error naming its path, a
-/// linker that did not start or failed is the error naming `cc`, every failure leaves no executable, and a link that
-/// succeeds wrote every object.
+/// Links `objects` on the simulated platform of `seed` whose linker gives `outcome` and whose writes and renames fail
+/// at the seeded rate, and checks the result against the fault met: a failed write or rename is the write error naming
+/// its path, a linker that did not start or failed is the error naming `cc`, every failure leaves no executable, and a
+/// link that succeeds wrote every object and left no temporary output beside them.
 fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<(), String> {
     let simulated = Platform::simulated(seed, Faults::STANDARD);
     let files = Arc::new(WriteFaultedFiles {
@@ -629,7 +717,11 @@ fn link_check(seed: Seed, outcome: LinkerOutcome, objects: &[Object]) -> Result<
         random: Mutex::new(Random::from_seed(seed.stream(LINK_FAULT_STREAM))),
         failed: Mutex::new(None),
     });
-    let platform = Platform { files: files.clone(), processes: Arc::new(ScriptedProcesses { outcome }), ..simulated };
+    let platform = Platform {
+        files: files.clone(),
+        processes: Arc::new(ScriptedProcesses { outcome, files: simulated.files.clone() }),
+        ..simulated
+    };
     let output = Path::new(CODEGEN_EXECUTABLE_PATH);
     let session =
         session_begin(SessionOptions { clock: platform.clock.clone(), fault_probe: None, log_level: Level::Error });

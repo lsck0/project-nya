@@ -43,6 +43,7 @@ pub struct EventKind {
 pub const EVENT_KINDS: &[EventKind] = &[
     EventKind { name: "diagnostic", fields: &["severity", "code", "message", "spans", "notes", "edits", "source"] },
     EventKind { name: "dump", fields: &["stage"] },
+    EventKind { name: "output", fields: &["stream", "text"] },
     EventKind { name: "version", fields: &["commit", "dirty", "built", "mode"] },
     EventKind { name: "summary", fields: &["command", "exit_code", "counts", "time_ms", "trust"] },
 ];
@@ -146,6 +147,36 @@ pub enum Code {
     DocCommentAboveScopeLine = 6,
     /// An import naming no file, or no path from the project root, R-021, reported once at the import, R-380.
     ImportUnresolved = 7,
+    /// A name no scope declares, R-258.
+    NameUnknown = 8,
+    /// A value of another type than its place takes.
+    TypeMismatch = 9,
+    /// A number or string literal its rules refuse, R-262, R-106, or out of its type's range, R-310.
+    LiteralInvalid = 10,
+    /// A `T.(x)` no declaration converts, R-044, R-031.
+    ConversionInvalid = 11,
+    /// A call whose arguments no overload takes.
+    ArgumentsInvalid = 12,
+    /// A mark that is unknown, misplaced or malformed, R-401, R-247, R-057.
+    MarkInvalid = 13,
+    /// A language item missing, declared twice, or against its row, R-401.
+    LanguageItemInvalid = 14,
+    /// An operator no declaration gives for its operands.
+    OperatorUnknown = 15,
+    /// A `return` against its function's result, or a body ending without one.
+    ReturnInvalid = 16,
+    /// A name of another kind than its place takes: a type as a value, a value as a type.
+    KindWrong = 17,
+    /// More than one overload takes the arguments, R-186.
+    OverloadAmbiguous = 18,
+    /// A function declared without a body or a mark that gives one, R-057.
+    BodyMissing = 19,
+    /// A field its struct does not declare.
+    FieldUnknown = 20,
+    /// A program built or run whose root file declares no `main := fn()`, R-337.
+    EntryMissing = 21,
+    /// A second operator of a precedence group that does not chain, `associativity = .none`, R-269.
+    ChainInvalid = 22,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -162,6 +193,21 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::InvalidToken, summary: "invalid token" },
     CodeEntry { code: Code::DocCommentAboveScopeLine, summary: "doc comment above the scope line" },
     CodeEntry { code: Code::ImportUnresolved, summary: "unresolved import" },
+    CodeEntry { code: Code::NameUnknown, summary: "unknown name" },
+    CodeEntry { code: Code::TypeMismatch, summary: "mismatched types" },
+    CodeEntry { code: Code::LiteralInvalid, summary: "invalid literal" },
+    CodeEntry { code: Code::ConversionInvalid, summary: "invalid conversion" },
+    CodeEntry { code: Code::ArgumentsInvalid, summary: "invalid arguments" },
+    CodeEntry { code: Code::MarkInvalid, summary: "invalid mark" },
+    CodeEntry { code: Code::LanguageItemInvalid, summary: "invalid language item" },
+    CodeEntry { code: Code::OperatorUnknown, summary: "unknown operator" },
+    CodeEntry { code: Code::ReturnInvalid, summary: "invalid return" },
+    CodeEntry { code: Code::KindWrong, summary: "wrong kind of name" },
+    CodeEntry { code: Code::OverloadAmbiguous, summary: "ambiguous overload" },
+    CodeEntry { code: Code::BodyMissing, summary: "missing body" },
+    CodeEntry { code: Code::FieldUnknown, summary: "unknown field" },
+    CodeEntry { code: Code::EntryMissing, summary: "missing main" },
+    CodeEntry { code: Code::ChainInvalid, summary: "operator does not chain" },
 ];
 
 impl Code {
@@ -336,6 +382,14 @@ impl Diagnostic {
     pub fn read_failed(file: FileId, path: &str, error: &dyn fmt::Display) -> Self {
         Self::error(Code::ReadFailed, format!("`{path}` did not read: {error}"))
             .with_primary(Span::new(file, 0, 0), "the read failed here")
+    }
+
+    /// N0021, R-337: the one diagnostic of a program built or run whose root file declares no `main := fn()`, at the
+    /// root file's start.
+    pub fn entry_missing(file: FileId, path: &str) -> Self {
+        Self::error(Code::EntryMissing, format!("`{path}` declares no `main := fn()` to run"))
+            .with_primary(Span::new(file, 0, 0), "the program's root file")
+            .with_help("declare `const main := fn() { ... };` in this file")
     }
 
     fn title(&self) -> String {

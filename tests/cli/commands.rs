@@ -44,6 +44,16 @@ fn arguments(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
 }
 
+/// The real platform with its console captured, for the lines that build and run hello.
+fn platform_real() -> (Platform, Arc<SimulatedConsole>) {
+    let console = Arc::new(SimulatedConsole::new());
+    (Platform { console: console.clone(), ..Platform::real() }, console)
+}
+
+/// Where the schema test builds a copy of hello, so no other test's build of `examples/hello` races its `out/`.
+const HELLO_PATH: &str = "target/cli_events/main.nl";
+const HELLO_SOURCE: &[u8] = include_bytes!("../../examples/hello/main.nl");
+
 /// A simulated platform holding the one source file, with its console.
 fn platform_simulated() -> (Platform, Arc<SimulatedConsole>) {
     let console = Arc::new(SimulatedConsole::new());
@@ -181,14 +191,19 @@ fn every_event_kind_matches_the_schema() {
         &["check", SOURCE_PATH, "-compiler_dump", "tokens", "-format", "json"],
         &["check", "/project/other.nl", "-format", "json"],
         &["frobnicate", "-format", "json"],
+        &["run", HELLO_PATH, "-format", "json"],
     ];
     let mut seen = Vec::new();
     for line in lines {
-        let (platform, console) = platform_simulated();
-        platform
-            .files
-            .write(Path::new("/project/other.nl"), b"const x := 1;\n")
-            .expect("the simulated file system writes");
+        let (platform, console) = if line[0] == "run" { platform_real() } else { platform_simulated() };
+        if line[0] == "run" {
+            platform.files.write(Path::new(HELLO_PATH), HELLO_SOURCE).expect("the copy of hello writes");
+        } else {
+            platform
+                .files
+                .write(Path::new("/project/other.nl"), b"const x := 1;\n")
+                .expect("the simulated file system writes");
+        }
         cli::run(&arguments(line), &platform);
         for event in json_events(&console) {
             let name = event["event"].as_str().expect("every event names its kind");
@@ -361,8 +376,23 @@ fn check_dumps(source: &[u8], stage: &str) -> (u8, Vec<serde_json::Value>) {
 }
 
 #[test]
+fn check_lowers_a_program_that_checks_and_dumps_its_ir() {
+    let source = b"scope main;\nconst twice := fn(value: u32) -> u32 {\n    return twice(value);\n};\n";
+    let (code, dumps) = check_dumps(source, "codegen");
+    assert_eq!(code, 0);
+    assert!(!dumps.is_empty(), "a program that checks lowers");
+    assert!(dumps.iter().all(|dump| dump["stage"] == "codegen"), "{dumps:?}");
+    assert!(dumps.iter().all(|dump| dump["function"].as_str().is_some_and(|name| name.contains("twice"))), "{dumps:?}");
+    let opcodes: Vec<&str> = dumps.iter().filter_map(|dump| dump["opcode"].as_str()).collect();
+    assert_eq!(opcodes.last(), Some(&"return"), "the body ends in its return: {opcodes:?}");
+    let wrong = b"scope main;\nconst low := fn(count: u64) -> u8 {\n    return count;\n};\n";
+    let (code, dumps) = check_dumps(wrong, "codegen");
+    assert_eq!((code, dumps.len()), (1, 0), "a program with an error lowers nothing");
+}
+
+#[test]
 fn check_dumps_one_event_per_syntax_node() {
-    let source = b"scope main;\nconst x := f(a, 1);\n";
+    let source = b"scope main;\nconst f := fn(a: u32, b: u32) -> u32 {\n    return f(a, 1);\n};\n";
     let (code, dumps) = check_dumps(source, "syntax");
     assert_eq!(code, 0);
     let tree = frontend::syntax::parse(source, frontend::diagnostic::FileId(0), "main");
@@ -374,10 +404,10 @@ fn check_dumps_one_event_per_syntax_node() {
 
 #[test]
 fn check_dumps_the_formatted_lines_with_an_erroneous_statement_as_written() {
-    let (code, dumps) = check_dumps(b"scope main;\nconst x:=f(a,1);\n", "format");
+    let (code, dumps) = check_dumps(b"scope main;\nconst x:=2;\n", "format");
     assert_eq!(code, 0);
     let texts: Vec<&str> = dumps.iter().filter_map(|dump| dump["text"].as_str()).collect();
-    assert_eq!(texts, ["scope main;", "const x := f(a, 1);"]);
+    assert_eq!(texts, ["scope main;", "const x := 2;"]);
     assert!(dumps.iter().all(|dump| dump["stage"] == "format" && dump["level"] == 0));
     let (code, dumps) = check_dumps(b"scope main;\nconst y:=1;\nconst x :=  (;\n", "format");
     let texts: Vec<&str> = dumps.iter().filter_map(|dump| dump["text"].as_str()).collect();
@@ -911,6 +941,38 @@ fn r337_failed_linker_spawn_exits_3() {
         assert_eq!(diagnostics.len(), 1, "one diagnostic naming the tool: {diagnostics:?}");
         let message = diagnostics[0]["message"].as_str().expect("a message");
         assert!(message.contains(&tool), "the diagnostic names `{tool}`: {message}");
+        assert!(!platform.files.exists(Path::new(EXECUTABLE_SIMULATED_PATH)), "no executable is written");
+    }
+}
+
+/// A root without `main` is one coded error at the root file, counted in the summary, R-337, R-380.
+#[test]
+fn build_and_run_of_a_root_without_main_report_one_counted_error() {
+    let source = b"scope main;\n\nconst twice := fn(value: u32) -> u32 {\n    return value + value;\n};\n";
+    for command in ["build", "run"] {
+        let console = Arc::new(SimulatedConsole::new());
+        let platform = platform_simulated_with_std(console.clone());
+        platform.files.write(Path::new(SOURCE_PATH), source).expect("the simulated file system writes");
+        let line = [command, SOURCE_PATH, "-format", "json"];
+        let code = cli::run(&arguments(&line), &platform);
+        let events = json_run_check(&line, code, &console);
+        assert_eq!(code, EXIT_PROGRAM, "nya {command} of a root without `main`");
+        let diagnostics: Vec<&serde_json::Value> =
+            events.iter().filter(|event| event["event"] == "diagnostic").collect();
+        assert_eq!(diagnostics.len(), 1, "one diagnostic: {diagnostics:?}");
+        assert_eq!(
+            (diagnostics[0]["severity"].as_str(), diagnostics[0]["code"].as_str()),
+            (Some("error"), Some("N0021"))
+        );
+        let spans = diagnostics[0]["spans"].as_array().expect("spans");
+        assert!(spans.iter().any(|span| span["primary"] == true && span["file"] == SOURCE_PATH), "{spans:?}");
+        let summary = events.last().expect("a summary");
+        assert_eq!(summary["counts"]["errors"], 1, "the summary counts the error: {summary}");
+        assert!(
+            console.error().is_empty(),
+            "nothing beside the diagnostic: {}",
+            String::from_utf8_lossy(&console.error())
+        );
         assert!(!platform.files.exists(Path::new(EXECUTABLE_SIMULATED_PATH)), "no executable is written");
     }
 }

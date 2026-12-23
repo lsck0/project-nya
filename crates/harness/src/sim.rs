@@ -132,6 +132,9 @@ pub trait FileSystem: Send + Sync {
     fn symlink(&self, _target: &Path, _link: &Path) -> io::Result<()> {
         crate::not_supported("P5")
     }
+    /// Moves the file at `from` to `to` in one step, replacing a file at `to` and creating `to`'s parent directories,
+    /// so a reader of `to` meets the old file or the new one whole, never a part of either.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// Restarts the draws of the fault points from `seed`, as `-compiler_seed` asks; a file system without fault
     /// points has nothing to reseed.
     fn fault_points_reseed(&self, _seed: Seed) {}
@@ -139,10 +142,6 @@ pub trait FileSystem: Send + Sync {
     /// token are `0o140600` and `0o100600`.
     fn mode(&self, _path: &Path) -> io::Result<u32> {
         crate::crash::not_supported("P4")
-    }
-    /// Renames `from` to `to`, replacing `to`: the last step of an editor's rename save.
-    fn rename(&self, _from: &Path, _to: &Path) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "not supported yet: P4"))
     }
     /// Watches each of `directories` non-recursively, since a watch on a file ends at its first rename save, through
     /// `notify-debouncer-full` with a 1 ms window, polling the files the directories hold every second where inotify
@@ -375,6 +374,13 @@ impl FileSystem for RealFileSystem {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if let Some(parent) = to.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::rename(from, to)
     }
 }
 
@@ -642,6 +648,20 @@ fn error_short_read(path: &Path, read: u64, length: usize) -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, format!("{}: short read, {read} of {length} bytes", path.display()))
 }
 
+/// Whether a file may be placed at `path`: no file lies below it and none of its ancestors is a file.
+fn file_place_check(files: &BTreeMap<PathBuf, Vec<u8>>, path: &Path) -> io::Result<()> {
+    if directory_holds_files(files, path) {
+        return Err(io::Error::new(io::ErrorKind::IsADirectory, format!("{}: is a directory", path.display())));
+    }
+    if let Some(ancestor) = path.ancestors().skip(1).find(|ancestor| files.contains_key(*ancestor)) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("{}: {} is a file", path.display(), ancestor.display()),
+        ));
+    }
+    Ok(())
+}
+
 fn error_not_found(path: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, format!("{}: no such file or directory", path.display()))
 }
@@ -674,16 +694,21 @@ impl FileSystem for SimulatedFileSystem {
 
     fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         let mut state = lock(&self.state);
-        if directory_holds_files(&state.files, path) {
-            return Err(io::Error::new(io::ErrorKind::IsADirectory, format!("{}: is a directory", path.display())));
-        }
-        if let Some(ancestor) = path.ancestors().skip(1).find(|ancestor| state.files.contains_key(*ancestor)) {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                format!("{}: {} is a file", path.display(), ancestor.display()),
-            ));
-        }
+        file_place_check(&state.files, path)?;
         state.files.insert(path.to_path_buf(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut state = lock(&self.state);
+        if !state.files.contains_key(from) {
+            return Err(error_not_found(from));
+        }
+        if from != to {
+            file_place_check(&state.files, to)?;
+            let bytes = state.files.remove(from).ok_or_else(|| error_not_found(from))?;
+            state.files.insert(to.to_path_buf(), bytes);
+        }
         Ok(())
     }
 
@@ -763,6 +788,10 @@ impl FileSystem for FailingReads {
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.inner.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
     }
 
     fn fault_points_reseed(&self, seed: Seed) {

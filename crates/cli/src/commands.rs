@@ -69,7 +69,7 @@ pub struct Command {
 pub const FORMATS: &[&str] = &["human", "short", "json"];
 pub const LOG_LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 /// The stages whose data `-compiler_dump` prints, R-378.
-pub const DUMP_STAGES: &[&str] = &["tokens", "syntax", "format", "load"];
+pub const DUMP_STAGES: &[&str] = &["tokens", "syntax", "format", "load", "check", "codegen"];
 pub const MODES: &[&str] = &["debug", "dev", "release", "profile"];
 pub const LOG_VARIABLE: &str = "NYA_COMPILER_LOG";
 
@@ -93,8 +93,9 @@ pub const COMMON_FLAGS: &[Flag] = &[
     },
 ];
 
-const MODE: Flag = flag("mode", FlagValue::Choice(MODES), "the build mode");
-const TARGET: Flag = flag("target", FlagValue::Text("target"), "the target pair, the host's by default");
+const MODE: Flag = Flag { phase: Some("P3"), ..flag("mode", FlagValue::Choice(MODES), "the build mode") };
+const TARGET: Flag =
+    Flag { phase: Some("P8"), ..flag("target", FlagValue::Text("target"), "the target pair, the host's by default") };
 const ONLY: Flag = flag("only", FlagValue::Text("symbol"), "the one stable symbol to run, R-025");
 const MATCH: Flag = flag("match", FlagValue::Text("text"), "run those whose symbol contains the text");
 const PATH: Positional = positional("path", false, false);
@@ -110,17 +111,24 @@ pub const COMMANDS: &[Command] = &[
         exclusive: &[],
         program_arguments: false,
         hidden: false,
-        phase: Some("P0"),
+        phase: None,
     },
     Command {
         name: "run",
         summary: "build and run, recording every effect with -record, R-165",
         positionals: &[PATH],
-        flags: &[MODE, TARGET, flag("record", FlagValue::Text("file"), "record every effect to the file, R-165")],
+        flags: &[
+            MODE,
+            TARGET,
+            Flag {
+                phase: Some("P10"),
+                ..flag("record", FlagValue::Text("file"), "record every effect to the file, R-165")
+            },
+        ],
         exclusive: &[],
         program_arguments: true,
         hidden: false,
-        phase: Some("P0"),
+        phase: None,
     },
     Command {
         name: "watch",
@@ -763,7 +771,8 @@ mod tests {
         assert_eq!(parsed("check x").expect("parses").phase_needed(), None);
         assert_eq!(parsed("check x +strict").expect("parses").phase_needed(), Some("P2"));
         assert_eq!(parsed("version +skill").expect("parses").phase_needed(), Some("P5"));
-        assert_eq!(parsed("build").expect("parses").phase_needed(), Some("P0"));
+        assert_eq!(parsed("build").expect("parses").phase_needed(), None);
+        assert_eq!(parsed("build x -mode release").expect("parses").phase_needed(), Some("P3"));
         assert_eq!(parsed("lsp").expect("parses").phase_needed(), Some("P2"));
     }
 

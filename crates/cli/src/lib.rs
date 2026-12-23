@@ -7,9 +7,15 @@ pub mod commands;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
+use backend::ir::Module;
+use backend::link::executable_link;
+use backend::lower;
 
 use frontend::database::SourceText;
-use frontend::diagnostic::{Diagnostic, LineIndex, Severity, SourceView, diagnostic_event};
+use frontend::diagnostic::{Diagnostic, FileId, LineIndex, Severity, SourceView, diagnostic_event};
 pub use frontend::diagnostic::{Event, Format, JSON_VERSION};
 use frontend::format::{self, Refusal};
 use frontend::loader::{self, Layout, Loaded};
@@ -17,7 +23,7 @@ use frontend::syntax::SyntaxTree;
 use harness::crash::{self, Crash, CrashContext};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
-use harness::sim::{Console, Platform, Seed};
+use harness::sim::{Console, Platform, ProcessCommand, Seed};
 use harness::trace::{self, SessionOptions};
 use serde_json::{Map, Value, json};
 
@@ -249,7 +255,7 @@ fn shell_quote(word: &str) -> String {
 /// The stages whose data each landed command can dump, R-378.
 fn dump_stages(command: &str) -> &'static [&'static str] {
     match command {
-        "check" => &["tokens", "syntax", "format", "load"],
+        "check" | "build" | "run" => &["tokens", "syntax", "format", "load", "check", "codegen"],
         _ => &[],
     }
 }
@@ -297,7 +303,9 @@ fn command_run(
         return Outcome::exit(EXIT_USAGE);
     }
     match name {
-        "check" => check(invocation, target, platform, executor, output),
+        "check" => check(invocation, target, platform, executor, output).0,
+        "build" => build(invocation, target, platform, executor, output, false),
+        "run" => build(invocation, target, platform, executor, output, true),
         "version" => {
             let _span = harness::probe!("version");
             output.event(&version_event());
@@ -307,27 +315,32 @@ fn command_run(
     }
 }
 
-/// `nya check <file>`: loads the file and every file its imports reach, then reports each file's diagnostics in path
-/// order, R-380. `-compiler_dump format` also lays each file out as `nya format` would, writing nothing.
+/// `nya check <file>`: loads the file and every file its imports reach, checks every declaration, then reports each
+/// file's diagnostics in path order, its own, its imports' and the checker's, R-380, and lowers every function of a
+/// program that checked. `-compiler_dump format` also lays
+/// each file out as `nya format` would, writing nothing; `check` dumps each declaration's signature, and `codegen`
+/// each lowered function's instructions. The load is returned beside the outcome for `build`.
 fn check(
     invocation: &Invocation,
     target: &Target,
     platform: &Platform,
     executor: &dyn Executor,
     output: &Output<'_>,
-) -> Outcome {
+) -> (Outcome, Option<(Loaded, PathBuf)>) {
     let _span = harness::probe!("check");
+    let name = invocation.command.name;
     let (project, root) = match target {
         Target::Nothing | Target::Directory => harness::not_supported("P5"),
         Target::Missing => {
             let path_text = invocation.positionals.first().map_or("", String::as_str);
-            output.error(&format!("nya check: `{path_text}` does not exist"));
-            return Outcome::exit(EXIT_USAGE);
+            output.error(&format!("nya {name}: `{path_text}` does not exist"));
+            return (Outcome::exit(EXIT_USAGE), None);
         }
         Target::File { project, root } => (project.clone(), root),
     };
     let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
-    let loaded = loader::load(platform, executor, layout, root);
+    let mut loaded = loader::load(platform, executor, layout, root);
+    loaded.database.code_hasher_install(lower::function_hash);
     match invocation.text("compiler_dump") {
         Some(stage @ ("tokens" | "syntax" | "format")) => trees_dump(&loaded, stage, output),
         Some("load") => load_dump(&loaded, output),
@@ -335,21 +348,223 @@ fn check(
     }
     let mut outcome = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 0), ("warnings", 0)] };
     for &file in loaded.database.files() {
-        let diagnostics = loaded.diagnostics(file);
+        let mut diagnostics = loaded.diagnostics(file);
+        diagnostics.extend(loaded.database.file_check_diagnostics(file));
         if diagnostics.is_empty() {
             continue;
         }
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         let path = loaded.database.path(file).to_string_lossy();
         let source = loaded.database.text(file).bytes();
         let lines = LineIndex::new(source);
         let views = [SourceView { path: &path, source, lines: &lines }];
-        let reported = diagnostics_report(&diagnostics, &views, output);
-        outcome.exit_code = outcome.exit_code.max(reported.exit_code);
-        for (total, (_, count)) in outcome.counts.iter_mut().zip(reported.counts) {
-            total.1 += count;
+        outcome = outcomes_join(outcome, diagnostics_report(&diagnostics, &views, output));
+    }
+    let declarations = loaded.database.check_count();
+    harness::log!(Level::Debug, "check.program", declarations, outcome.counts[0].1);
+    if outcome.exit_code == EXIT_SUCCESS {
+        loaded.database.functions_lower();
+    }
+    match invocation.text("compiler_dump") {
+        Some("check") => check_dump(&loaded, output),
+        Some("codegen") if outcome.exit_code == EXIT_SUCCESS => {
+            for module in modules_lower(&loaded, root) {
+                for item in module.items() {
+                    output.event(&dump_event("codegen", item.fields(), &item.line()));
+                }
+            }
+        }
+        _ => {}
+    }
+    let root = root.clone();
+    (outcome, Some((loaded, root)))
+}
+
+/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature
+/// and its body's size.
+fn check_dump(loaded: &Loaded, output: &Output<'_>) {
+    let database = &loaded.database;
+    for loaded_file in &loaded.files {
+        let file = loaded_file.file;
+        let path = database.path(file).to_string_lossy().into_owned();
+        for &declaration in &database.file_summary(file).declarations {
+            let signature = database.declaration_signature(declaration);
+            let body = database.body_check(declaration);
+            let key = database.declaration_key(declaration);
+            let described = signature.describe(database);
+            let line = format!(
+                "{path} {} {described} statements {} expressions {}",
+                key.name,
+                body.statements.len(),
+                body.expressions.len()
+            );
+            let mut fields = Map::new();
+            fields.insert("path".to_owned(), path.clone().into());
+            fields.insert("name".to_owned(), key.name.into());
+            fields.insert("ordinal".to_owned(), key.ordinal.into());
+            fields.insert("signature".to_owned(), described.into());
+            fields.insert("statements".to_owned(), body.statements.len().into());
+            fields.insert("expressions".to_owned(), body.expressions.len().into());
+            output.event(&dump_event("check", fields, &line));
         }
     }
+}
+
+/// One module per file that declares a function to lower, in load order, its functions in source order; the root
+/// file's module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts
+/// the query the build loop keys on, COMPILER_SPEC, Salsa.
+fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
+    let database = &loaded.database;
+    let mut modules = Vec::new();
+    for loaded_file in &loaded.files {
+        let file = loaded_file.file;
+        let mut inputs = Vec::new();
+        let mut entry = None;
+        for &declaration in &database.file_summary(file).declarations {
+            if database.function_code(declaration).is_none() {
+                continue;
+            }
+            let Some(input) = database.function_input(declaration) else { continue };
+            let returns_void = database.declaration_signature(declaration).function().is_some_and(|function| {
+                function.result.as_named().is_some_and(|result| Some(result) == database.language_items().void)
+            });
+            let is_main = database.declaration_key(declaration).name == ROOT_FUNCTION
+                && input.parameters.is_empty()
+                && returns_void;
+            if database.path(file) == root && is_main && entry.is_none() {
+                entry = Some(inputs.len() as u32);
+            }
+            inputs.push(input);
+        }
+        if inputs.is_empty() {
+            continue;
+        }
+        let name = database.scope_path(file).replace('.', "-");
+        modules.push(Arc::new(lower::module_lower(&name, &inputs, entry)));
+    }
+    modules
+}
+
+/// Held by each `build` and `run` of this process while it links, so one thread never rewrites an object in
+/// `out/cache` another thread's linker reads; the executable needs no lock, since each link writes a path of its own
+/// and renames it onto `out/bin/<stem>` in one step. The load, check, lowering, code generation and the run hold no
+/// lock, and another process's build of the same project is not ordered against it.
+static OUT_WRITER: Mutex<()> = Mutex::new(());
+
+/// The function the root file's module enters, until the `root` item lands at P5.
+const ROOT_FUNCTION: &str = "main";
+/// Where a build writes its objects and its executable, under the project root, R-021.
+const OBJECT_DIRECTORY: &str = "out/cache";
+const EXECUTABLE_DIRECTORY: &str = "out/bin";
+
+/// `nya build <file>`, and `nya run <file>` when `run`: checks the program, then lowers each file to a module,
+/// generates each through `jobs::map`, links `out/bin/<root stem>` and, for `run`, runs it.
+fn build(
+    invocation: &Invocation,
+    target: &Target,
+    platform: &Platform,
+    executor: &dyn Executor,
+    output: &Output<'_>,
+    run: bool,
+) -> Outcome {
+    let _span = harness::probe!("build");
+    let name = invocation.command.name;
+    let (outcome, loaded) = check(invocation, target, platform, executor, output);
+    let Some((loaded, root)) = loaded.filter(|_| outcome.exit_code == EXIT_SUCCESS) else { return outcome };
+    let modules = modules_lower(&loaded, &root);
+    if !modules.iter().any(|module| module.entry.is_some()) {
+        return entry_missing_report(&loaded, &root, outcome, output);
+    }
+    let mut objects = Vec::with_capacity(modules.len());
+    for result in modules_generate(executor, modules, &CodegenOptions::host()) {
+        match result {
+            Ok(object) => objects.push(object),
+            // LLVM failing on the module is the environment's, exit 3; a module the verifier refuses or a job that
+            // panicked is the compiler's own fault, exit 4, R-337.
+            Err(error) => {
+                output.error(&format!("nya {name}: {error}"));
+                let failed = Outcome { exit_code: EXIT_SUCCESS, counts: vec![("errors", 1), ("warnings", 0)] };
+                let exit_code = match error {
+                    CodegenError::Native { .. } => EXIT_ENVIRONMENT,
+                    CodegenError::Invalid(_) | CodegenError::Crashed { .. } => EXIT_INTERNAL,
+                };
+                return outcomes_join(outcome, Outcome { exit_code, ..failed });
+            }
+        }
+    }
+    let project = &loaded.database.layout().project;
+    let stem = root.file_stem().map_or("main".into(), |stem| stem.to_string_lossy().into_owned());
+    let executable = project.join(EXECUTABLE_DIRECTORY).join(stem);
+    let linked = {
+        let _out = OUT_WRITER.lock().unwrap_or_else(PoisonError::into_inner);
+        executable_link(platform, &objects, &project.join(OBJECT_DIRECTORY), &executable)
+    };
+    if let Err(error) = linked {
+        output.error(&format!("nya {name}: {error}"));
+        let failed = Outcome { exit_code: EXIT_ENVIRONMENT, counts: vec![("errors", 1), ("warnings", 0)] };
+        return outcomes_join(outcome, failed);
+    }
+    if run { program_run(invocation, &executable, platform, output) } else { outcome }
+}
+
+/// A root file without `main`: its one N0021 error, written and counted into `outcome`, R-337, R-380.
+fn entry_missing_report(loaded: &Loaded, root: &Path, outcome: Outcome, output: &Output<'_>) -> Outcome {
+    let file = loaded.database.file(root).expect("the root file that checked is loaded");
+    let path = root.to_string_lossy();
+    let source = loaded.database.text(file).bytes();
+    let lines = LineIndex::new(source);
+    let views = [SourceView { path: &path, source, lines: &lines }];
+    let reported = diagnostics_report(&[Diagnostic::entry_missing(FileId(0), &path)], &views, output);
+    outcomes_join(outcome, reported)
+}
+
+/// One outcome of two: the higher exit code and each count summed.
+fn outcomes_join(mut outcome: Outcome, other: Outcome) -> Outcome {
+    outcome.exit_code = outcome.exit_code.max(other.exit_code);
+    for (total, (_, count)) in outcome.counts.iter_mut().zip(other.counts) {
+        total.1 += count;
+    }
     outcome
+}
+
+/// `nya run`'s second half: runs the executable with the program's arguments, writes its standard output and error
+/// as one `output` event each, R-336, and exits with its exit code, R-337.
+fn program_run(invocation: &Invocation, executable: &Path, platform: &Platform, output: &Output<'_>) -> Outcome {
+    let _span = harness::probe!("run");
+    let command = ProcessCommand {
+        program: executable.to_path_buf(),
+        arguments: invocation.program_arguments.clone(),
+        directory: None,
+        environment: Vec::new(),
+    };
+    let ran = match platform.processes.run(&command) {
+        Ok(ran) => ran,
+        Err(error) => {
+            output.error(&format!("nya run: `{}` did not start: {error}", executable.display()));
+            return Outcome::exit(EXIT_ENVIRONMENT);
+        }
+    };
+    for (stream, bytes) in [("stdout", &ran.stdout), ("stderr", &ran.stderr)] {
+        if !bytes.is_empty() {
+            output.event(&output_event(stream, bytes));
+        }
+    }
+    match ran.code {
+        Some(code) => Outcome::exit(u8::try_from(code).unwrap_or(EXIT_PROGRAM)),
+        None => {
+            output.error(&format!("nya run: `{}` was ended by a signal", executable.display()));
+            Outcome::exit(EXIT_PROGRAM)
+        }
+    }
+}
+
+/// What a program wrote to one stream, R-336: under `short` and `human` its bytes as written.
+pub fn output_event(stream: &str, bytes: &[u8]) -> Event {
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    let mut fields = Map::new();
+    fields.insert("stream".to_owned(), stream.into());
+    fields.insert("text".to_owned(), text.clone().into());
+    Event { kind: "output", fields, short: text.clone(), human: text }
 }
 
 /// `-compiler_dump tokens`, `syntax` or `format`: every loaded file's tokens, nodes or formatted lines, in load order,

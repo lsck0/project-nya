@@ -2180,6 +2180,10 @@ impl FileSystem for Refusing {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.files.remove_file(path)
     }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.files.rename(from, to)
+    }
 }
 
 #[test]

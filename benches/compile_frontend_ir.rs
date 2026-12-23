@@ -30,6 +30,7 @@ fn input_prepare(name: &str) -> inputs::Measured {
 #[bench::language_server_edit(args = ("language_server_edit"), setup = input_prepare)]
 #[bench::generate(args = ("generate"), setup = input_prepare)]
 #[bench::load(args = ("load"), setup = input_prepare)]
+#[bench::check(args = ("check"), setup = input_prepare)]
 fn input(measured: inputs::Measured) -> inputs::Kept {
     measured()
 }

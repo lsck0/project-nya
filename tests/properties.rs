@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use frontend::database::{Database, SourceText};
 use frontend::diagnostic::FileId;
 use frontend::format::{format, print};
+use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
 use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
 use fuzz::generate::{GenerateOptions, program_generate};
@@ -795,6 +796,61 @@ fn load_declarations_position_free() {
         }
         if copies(&database) != before {
             return Err(format!("the copies of {input:?} moved with their file"));
+        }
+        Ok(())
+    });
+}
+
+/// The checkout's `std/` files as `/toolchain/std` holds them, and their texts.
+fn std_texts() -> (Vec<PathBuf>, Vec<SourceText>) {
+    let files = RealFileSystem::new();
+    let mut paths = files.read_dir(std::path::Path::new("std")).expect("std/ lists");
+    paths.sort();
+    let texts = paths.iter().map(|path| SourceText::read(files.read(path).expect("a std file reads"))).collect();
+    let paths = paths
+        .iter()
+        .map(|path| PathBuf::from("/toolchain/std").join(path.file_name().expect("a std file has a name")))
+        .collect();
+    (paths, texts)
+}
+
+/// Whether a value lies in a scalar's range, from the bit width alone.
+fn in_range(scalar: Scalar, negative: bool, magnitude: u128) -> bool {
+    let bits = scalar.bits();
+    match (scalar.is_signed(), negative) {
+        (false, true) => magnitude == 0,
+        (false, false) => bits == 128 || magnitude < 1u128 << bits,
+        (true, true) => magnitude <= 1u128 << (bits - 1),
+        (true, false) => magnitude < 1u128 << (bits - 1),
+    }
+}
+
+/// An integer literal returned as an integer scalar checks clean exactly when it lies in the scalar's range, and is
+/// one error otherwise, R-261, R-310.
+#[test]
+fn check_literals_take_their_type_or_one_error() {
+    let test = SeededTest::new("properties", "check_literals_take_their_type_or_one_error", 500);
+    let (std_paths, std_texts) = std_texts();
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let scalar = Scalar::INTEGERS[random.below(Scalar::INTEGERS.len() as u64) as usize];
+        let shift = random.below(129) as u32;
+        let magnitude = 1u128.checked_shl(shift).unwrap_or(0).wrapping_add(random.below(5) as u128).wrapping_sub(2);
+        let negative = random.below(2) == 1 && magnitude != 0;
+        let value = if negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) };
+        let source = format!("scope main;\n\nconst f := fn() -> {scalar} {{\n    return {value};\n}};\n");
+        let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+        let mut database = Database::new(layout, 1);
+        let mut paths = std_paths.clone();
+        let mut texts = std_texts.clone();
+        paths.push(PathBuf::from("/project/main.nl"));
+        texts.push(SourceText::read(source.clone().into_bytes()));
+        database.apply_edit(&paths, texts);
+        let main = database.file(std::path::Path::new("/project/main.nl")).ok_or("main is held")?;
+        let diagnostics = database.file_check_diagnostics(main);
+        let expected = usize::from(!in_range(scalar, negative, magnitude));
+        if diagnostics.len() != expected {
+            return Err(format!("{source:?} gives {diagnostics:?}, {expected} expected"));
         }
         Ok(())
     });

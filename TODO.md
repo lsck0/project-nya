@@ -83,6 +83,16 @@ singleton `Program`, `file_parse`, `file_summary`, `file_diagnostics`, `declarat
 `tests/frontend/database.rs`, `tests/frontend/loader.rs`, `tests/incremental.rs` and `tests/simulation/eio.rs`. A
 declaration's name is a `NameId` of the database's interner.
 
+Week 4's checker and first executable landed on 2026-12-23 from `wip/chain-check`: `check.rs` and `lang.rs`, the
+`[stage.check]` row, with `prelude`, `language_items`, `scope_declarations`, `declaration_signature`, `operators`,
+`body_check` and `function_code` in `database.rs`; the loader adding the prelude, `std/core.nl`; `lower.rs` from checked
+bodies to nya IR, an aggregate result through codegen's hidden result address; `nya check` lowering every function of a
+program that checks and dumping `check` and `codegen`; `nya build` and `nya run` with `examples/hello`; the
+`language_item` and `check` fuzz targets with their wrappers; `FileSystem::rename` for the link; `tests/examples.rs`
+over the new CLI. The checker's codes follow master's `N0007`: `N0008` to `N0020`, `N0021` for a root without `main`,
+`N0022` for a second operator of a `.none` group. The week's command, `cargo run --package cli --bin nya -- run
+examples/hello/main.nl`, prints `hello, world`.
+
 ## Next
 
 - The grammar's loader, `crates/nya_native`'s `tree_sitter` feature, PROJECT_SPEC, Decisions, 2026-12-23: the
@@ -93,14 +103,10 @@ declaration's name is a `NameId` of the database's interner.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
-  The row fails the checklist on one item until `check.rs` and `lower.rs` land: `-compiler_dump codegen` gives no dump
-  event, since `nya check` over hello reaches no IR before the lowering; `Module::items` is the dump's data, and `check`
-  adds `codegen` to its dump stages when it lowers. The `codegen` target's `cargo fuzz` wrapper is still to land beside
-  `lex.rs` and `parse.rs` in `fuzz/fuzz_targets/`. Open around it: `lower.rs` with `check.rs`; `nya build` and `nya
-  run` calling `modules_generate` and `executable_link`; the diagnostic code a `LinkError` becomes when `nya build`
-  reports it, COMPILER_SPEC's failed spawn naming the tool, held until then by `codegen_schedules`
-  checking the error names `cc`; `check` lowering and generating every success; FastISel fallbacks counted, R-294; the
-  trap kind reaching the crash handler, R-158.
+  The `codegen` target's `cargo fuzz` wrapper is still to land beside `lex.rs` and `parse.rs` in
+  `fuzz/fuzz_targets/`. Open around it: the diagnostic code a `LinkError` becomes when `nya build` reports it,
+  COMPILER_SPEC's failed spawn naming the tool, `nya build` printing it as an error line meanwhile; FastISel fallbacks
+  counted, R-294; the trap kind reaching the crash handler, R-158.
 - `r378_checklist_passes_over_every_crate` stays open until the `load`, `check` and `codegen` stage rows pass,
   weeks 3 and 4.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line; the
@@ -244,6 +250,14 @@ declaration's name is a `NameId` of the database's interner.
   per-file `FileId(0)`, the declaration key, the LRU of one tree per thread enforced per batch of jobs, the root's path
   from the project root, the name a `NameId` of one interner per database, the fuzz target `incremental_edit`;
   PROJECT_SPEC, Decisions.
+- 2026-12-22, week 4's checker, lowering and first executable: the prelude loaded beside the root when it exists, a
+  broken file left unchecked, `check.rs`'s `Type` the temporary `type_key`, codes `N0008` to `N0020`, later phases'
+  forms reported as not supported, `FunctionInput` and the installed hasher of `function_code`, `nya check` lowering
+  every function of a program that checks, an aggregate result through codegen's hidden result address, the `out/`
+  paths of `nya build` and `nya run`, the link to a path of its own renamed onto the executable through the new
+  `FileSystem::rename`, the lock over the link alone, `N0021` for a root without `main`, an untyped integer constant
+  taking its place's type as a literal does, a chain folded as its `precedence` group associates and `N0022` for a
+  second operator of a `.none` group; PROJECT_SPEC, Decisions.
 
 ## Questions
 
@@ -1284,3 +1298,14 @@ document; no compiler code, since P6 has not started.
 of an anonymous struct's identity; a struct a function body builds keeps R-071's key; anonymous structs convert field by
 field and never to or from a nominal one; a type with a member named by a reserved word is a language item the compiler
 supplies. Two P6 gate tests and four golden cases joined; no compiler code.
+2026-12-23: landed `wip/chain-check`, week 4's checker, lowering, `nya build`, `nya run` and hello, as one commit on
+master after the `test(p1a)` commit listing the examples' format check case for R-004. Ported onto master's loader:
+a declaration's name read through the interner, the checker's codes renumbered to `N0008` to `N0022` after master's
+`N0007`, the `language_item` target as `language_item_against` with the hand-written oracle, `FileSystem::rename`
+replacing the P4 default. Three review rounds' findings fixed: a value or argument that widens into its place and a
+`*mut T` where `*T` is wanted report P2 and P1a; an aggregate `@c_import` reports P8; a codegen failure is a reported
+error, exit 3 or 4, counted with the link's; a `main` with a result is `N0021`; signatures hold `NameId`s; a literal
+past 128 bits names its place's range; pointer types are named outermost first; the `check` wrapper lets a later
+phase's not supported unwind past libFuzzer's hook. `./ci full` passed, the reference, nya-sim and mutants steps
+skipped, and ratcheted `[stage.check]` to 14832266; 18 of P0's 21 listed tests pass, open being `r145_runner`, the
+golden phase cases and `r378_checklist_passes_over_every_crate`.

@@ -36,6 +36,18 @@ log = ["load.round", "load.file"]
 counters = ["load.files", "load.bytes", "load.declarations", "load.rounds", "load.cache_hits", "load.trees_peak", "load.tree_bytes_peak"]
 dump = "load"
 
+[stage.check]
+sources = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/backend/src/lower.rs"]
+bench = "compile_frontend::check"
+gate = "compile_frontend::check"
+instructions = 14832266
+fuzz = "check"
+tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
+probes = ["scope_declarations", "prelude", "language_items", "declaration_signature", "body_check", "function_code", "functions_lower", "lower", "lower.module"]
+log = ["check.input", "lower.function"]
+counters = ["check.expressions", "check.inputs", "check.declarations", "check.cache_hits", "check.functions_lowered", "lower.expressions"]
+dump = "check"
+
 [stage.harness]
 infrastructure = true
 sources = ["crates/harness/src/**"]

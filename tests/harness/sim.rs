@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use harness::log::Level;
 use harness::sim::{
-    Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random, Seed,
-    SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full, ci_gate,
-    directory_copy, directory_files, files_remove, seeded_run, seeds_pick, splitmix64_next, wall_time_clause_runs,
+    Clock, Console, Faults, FileSystem, GATE_INPUT_FACTOR, GATE_SEED_FACTOR, Platform, ProcessCommand, Random,
+    RealFileSystem, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedFileSystem, ci_budget, ci_full,
+    ci_gate, directory_copy, directory_files, files_remove, seeded_run, seeds_pick, splitmix64_next,
+    wall_time_clause_runs,
 };
 use harness::trace::{SessionOptions, session_begin};
 
@@ -148,6 +149,36 @@ fn simulated_file_system_lists_directories_sorted() {
     files.remove_file(Path::new("/p/b.nl")).expect("the file is removed");
     assert!(!files.exists(Path::new("/p/b.nl")));
     assert_eq!(files.remove_file(Path::new("/p/b.nl")).map_err(|error| error.kind()), Err(io::ErrorKind::NotFound));
+}
+
+/// `rename` moves a file in one step onto its target, replacing a file there, on the simulated and the real file
+/// system alike; a missing source, a directory target and a file standing in for a directory are errors that move
+/// nothing.
+#[test]
+fn file_systems_rename_onto_a_target_and_refuse_what_cannot_move() {
+    let directory = PathBuf::from("target/harness_rename");
+    let real = RealFileSystem::new();
+    if real.exists(&directory.join("bin/main")) {
+        real.remove_file(&directory.join("bin/main")).expect("the last run's target is removed");
+    }
+    let simulated = SimulatedFileSystem::new(Seed(0), Faults::NONE);
+    for (files, root) in [(&real as &dyn FileSystem, directory.as_path()), (&simulated, Path::new("/p"))] {
+        let (from, to) = (root.join("cache/main.link"), root.join("bin/main"));
+        files.write(&from, b"new").expect("the source writes");
+        files.rename(&from, &to).expect("the rename creates the target's directory");
+        assert_eq!((files.exists(&from), files.read(&to).ok()), (false, Some(b"new".to_vec())));
+        files.write(&from, b"newer").expect("the source writes again");
+        files.rename(&from, &to).expect("the rename replaces the target");
+        assert_eq!(files.read(&to).ok(), Some(b"newer".to_vec()));
+        let missing = files.rename(&from, &to).map_err(|error| error.kind());
+        assert_eq!(missing, Err(io::ErrorKind::NotFound), "a missing source moves nothing");
+        assert_eq!(files.read(&to).ok(), Some(b"newer".to_vec()));
+        files.write(&from, b"a").expect("the source writes");
+        assert!(files.rename(&from, &root.join("bin")).is_err(), "a directory is no target");
+        assert!(files.rename(&from, &to.join("below")).is_err(), "a file is no directory");
+        assert_eq!(files.read(&from).ok(), Some(b"a".to_vec()), "a refused rename keeps its source");
+        files.remove_file(&from).expect("the source is removed");
+    }
 }
 
 #[test]

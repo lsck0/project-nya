@@ -118,6 +118,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 name = "backend"
 version = "0.0.0"
 dependencies = [
+ "frontend",
  "harness",
  "nya_native",
  "serde_json",
@@ -288,6 +289,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 name = "cli"
 version = "0.0.0"
 dependencies = [
+ "backend",
  "frontend",
  "harness",
  "lsp-server",
