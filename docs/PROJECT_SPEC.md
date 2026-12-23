@@ -7277,3 +7277,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   value, not as a `switch` case." R-304, R-086, P8. Taken with it by the agent, under the principles of R-046: the first
   name in C's order is the enum's own, so coverage counts each value once, and the constant is one of R-086's. New
   golden cases: `s16_second_enum_name_is_a_value`, `s16_second_enum_name_as_case_error`.
+- 2026-12-23, the names in a shader, decided by the designer: "Shader names `size`, `gather`, `store`, `gpu.ddx`,
+  `gpu.ddy`, `gpu.fwidth`, `gpu.discard`." R-092, R-094, R-095, P10; COMPILER_SPEC, Intrinsics. It answers the question
+  on storage textures with functions, not an index. Taken with it by the agent, under the principles of R-091 and R-092:
+  `store` past the edge traps as `load` does; `gather` in the order the GPUs give; `ddx`, `ddy`, `fwidth` and `discard`
+  under `sample`'s rule for fragment entries; and what each does on the CPU. New golden cases:
+  `s31_texture_store_and_size_on_the_cpu`, `s31_ddx_in_a_compute_entry_error`.

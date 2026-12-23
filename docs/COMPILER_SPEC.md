@@ -921,7 +921,7 @@ address comparison, lowering to `equal` on `ptr`, R-110. A new name is a row cha
 | `meta` results     | `meta.Use := struct { span: meta.Span; user: meta.Declaration; field: ?String; }`, `field` the field that the same word names in a `.{ width }`; `meta.Body := struct { statements: Slice(*meta.Node); expressions: Slice(*meta.Expression); stores: Slice(*meta.Expression); }`, R-244; `meta.Origin := enum u8 { own; handed; foreign; }`, what the handle field `meta.Expression.origin` gives, R-244; `meta.Written := struct { form: String; span: meta.Span; sign_span: meta.Span; operands: Slice(**meta.Written); type_span: ?meta.Span; expression: ?meta.Expression; callee: ?meta.Declaration; expected: ?type; reads_expected: b8; }`, a piece of a body as it was written, before any template was expanded, R-268, `expected` the type its place states and `reads_expected` whether that type had a part in what stands there | `std/meta` | what `meta.uses(declaration) -> Slice(*meta.Use)`, `meta.body(function) -> meta.Body` and `meta.written(function) -> Slice(*meta.Written)`, over a `meta.Scope` too, return, built by the checker for `@check` functions, R-244 to R-246; beside them `meta.names_bound(scope) -> Slice(*String)`, every name a file declares or binds, once each |
 | `build`            | `build.Message`, `build.Mode`, `build.Target`, `build.mode`, `build.target`, the `next` of `build.messages` | `std/build` | the build loop and the build options, R-197, R-260 |
 | bench              | `bench.keep`                                                                                | `std/bench`  | an optimizer barrier, R-167                              |
-| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read`, `gpu.sample`, `gpu.sample_level`, `gpu.load` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091; the three reads behind `Texture2D`'s functions, whose CPU run is nya, R-092, R-095 |
+| GPU                | `gpu.spirv`, `gpu.wgsl`, `gpu.hlsl`, `gpu.dxil`, `gpu.trap_read`, `gpu.sample`, `gpu.sample_level`, `gpu.load`, `gpu.gather`, `gpu.store`, `gpu.size`, `gpu.ddx`, `gpu.ddy`, `gpu.fwidth`, `gpu.discard` and the shader builtins    | `std/gpu`    | the SPIR-V backend, naga and SDL_shadercross, R-090 to R-094; `gpu.trap_read` a run time decode over the entry's site table, R-091; the texture calls behind `Texture2D`'s functions, whose CPU run is nya, R-092, R-095 |
 
 An intrinsic with an effect is declared `.{ effect = true }`, R-247: atomics, volatile access, `meta.trap`, `meta.check`
 and the cycle counter, `cpu.cycles`; `#pure` and R-130 read that flag.
@@ -1354,7 +1354,10 @@ the `Lod` operand, both on the combined image sampler. `load` is `OpImageFetch` 
 `OpImage` takes the image out of the pair, and `OpImageRead` without `Lod` on a read-write one. Each gives four
 components, of which the backend keeps the texel type's lanes. The `bounds` check before a `load` compares `level` with
 `OpImageQueryLevels` and then `at` with `OpImageQuerySizeLod`, or `at` with `OpImageQuerySize` on a read-write texture,
-which needs the `ImageQuery` capability, R-094, declared only then.
+which needs the `ImageQuery` capability, R-094, declared only then. `gather` is `OpImageGather` of component 0 on the
+combined image sampler. `store` is `OpImageWrite` behind the same check, and `size` the `OpImageQuerySizeLod` of level 0
+or the `OpImageQuerySize`. `gpu.ddx`, `gpu.ddy`, `gpu.fwidth` and `gpu.discard` are `OpDPdx`, `OpDPdy`, `OpFwidth` and
+`OpKill`, which need no capability beyond `Shader`.
 
 A shader's GPU run is compared with its CPU run within the bounds the Vulkan specification's "Precision and Operation of
 SPIR-V Instructions" gives a conforming device, R-090, copied here per operation, for 32-bit floats:

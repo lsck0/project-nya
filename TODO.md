@@ -344,12 +344,6 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   (b) `replay` alone, for a recording `nya run` made of the same build, which also needs R-165 to say that `nya run` and
   `nya build` share a build id for the same sources and mode. Recommended: (a), since a crash worth replaying happens in
   the built program.
-- 2026-12-23, how a shader reads and writes a storage texture, R-092. The mark, the type and the format are stated, the
-  call or index that loads or stores a texel is not. Options: (a) `image.load(position)` and `image.store(position,
-  texel)`, functions of `gpu.Texture2D`; (b) an index, `image[position] = texel`, as a slice's. Recommended: (a), since
-  an index promises a `bounds` trap, R-121, whose check needs the texture's size, and SPIR-V reads that only with the
-  `ImageQuery` capability, which is not in R-094's subset; under (a) a load outside the texture gives zero and a store
-  there does nothing.
 - 2026-12-23, how `build.nl` names a library file of the developer's, R-233 and R-405. `build.link_optional(builder, .{
   name })` has no field for the file Steam's SDK brings, so nothing says what lies beside the executable or in the
   `.apk`. Options: (a) `build.link_optional(builder, .{ name, path })`, `path` the library file for the build's target,

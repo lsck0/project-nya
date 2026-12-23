@@ -96350,6 +96350,60 @@ stderr:
 diagnostics:
 ```
 
+### A texture is stored to and measured on the CPU
+
+`store` writes the texel, and `size` gives the width and height.
+
+<!-- case: s31_texture_store_and_size_on_the_cpu | requires: R-092, R-095, R-209 | phase: P10 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const .{ gpu, io } := scope "std";
+
+const main := fn() {
+    let mut texels: f32[4] = .{ 0.0, 1.0, 2.0, 3.0 };
+    let mut image: gpu.Texture2D(f32) = .{ texels = texels[..], width = 2, height = 2 };
+    let target := &mut image;
+    target.store(.{ 1, 0 }, 7.0);
+    let size := target.size();
+    io.println(f"{texels[1]} {size.x} {size.y}");
+};
+```
+```expected
+exit: 0
+stdout:
+| 7.0 2 2
+stderr:
+diagnostics:
+```
+
+### ddx in a compute entry
+
+A compute entry has no neighbouring pixels, so the error stands at the entry's name.
+
+<!-- case: s31_ddx_in_a_compute_entry_error | requires: R-092, R-091 | phase: P10 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const gpu := scope "std/gpu";
+
+@shader(.compute) @gpu.workgroup(8)
+const slope := fn(@gpu.invocation id: u32x3) {
+    _ = gpu.ddx(f32.(1.0));
+};
+
+const SLOPE_SPIRV := gpu.spirv(slope);
+
+const main := fn() {};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:6:7
+```
+
 ## Every kind of program
 
 ### Tagged commands dispatch by name
