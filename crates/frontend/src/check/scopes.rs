@@ -11,7 +11,7 @@ use super::names::{
     Named, Scope, first_names, member_name, member_owner, path_names, path_walk, target_walk, type_members,
 };
 use super::{
-    Db, NEEDS_MAX, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at,
+    Db, NEEDS_MAX, Type, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at,
     file_broken, layout, prelude, program_files, scope_path,
 };
 use crate::database::{
@@ -200,7 +200,8 @@ pub(super) fn names_diagnostics(
         }
         let first = names.ordered(run.start);
         let Some(first_span) = declaration_name_span(db, first.declaration) else { continue };
-        diagnostics.extend(run.skip(1).filter_map(|position| twice_error(db, first, names.ordered(position))));
+        diagnostics.extend(run.clone().skip(1).filter_map(|position| twice_error(db, first, names.ordered(position))));
+        overloads_unique_check(db, run.map(|position| names.ordered(position)));
         diagnostics.extend(shadowed(name, first_span));
     }
     for &position in &names.members {
@@ -225,6 +226,29 @@ fn twice_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagn
     let span = declaration_name_span(db, entry.declaration)?;
     let message = format!("`{}` is declared twice in one scope", declaration_name(db, entry.declaration));
     Some(shadowing(db, message, span, first.declaration))
+}
+
+/// Refuses two functions of one name that differ in neither their parameters nor their result, until their error,
+/// R-186, lands.
+fn overloads_unique_check<'names>(db: Db<'_>, entries: impl Iterator<Item = &'names NameEntry>) {
+    let functions: Vec<Declaration> =
+        entries.filter(|entry| entry.kind == DeclarationKind::Function).map(|entry| entry.declaration).collect();
+    // One function has no other to equal, so its signature is not asked for its name.
+    if functions.len() < 2 {
+        return;
+    }
+    let mut overloads: Vec<(Vec<Type>, Type)> = Vec::new();
+    for declaration in functions {
+        let signature = queries::declaration_signature(db, declaration);
+        let Some(function) = signature.function().filter(|_| signature.diagnostics.is_empty()) else { continue };
+        let overload = (function.parameters.clone(), function.result);
+        // A type of a file that did not parse is in error without a word here, R-380, and equals no other.
+        let is_error = overload.1.is_error() || overload.0.contains(&Type::ERROR);
+        if !is_error && overloads.contains(&overload) {
+            harness::not_supported("P2");
+        }
+        overloads.push(overload);
+    }
 }
 
 /// `scope_diagnostics`'s body.
