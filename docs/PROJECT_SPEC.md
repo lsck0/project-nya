@@ -7226,3 +7226,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   golden cases: `s13_string_over_several_lines`, `s13_string_line_join`, `s13_string_blank_after_join_error`. Rejected:
   keeping the indentation of a joined line (each split would put its blanks into the text), and a raw string of its own
   (a second literal for one type).
+- 2026-12-23, a copy of a struct with changes, decided by the designer: "`.{ volume = 0.0, ..options }` copies a struct
+  with changes." R-118, R-049; P3 with R-118's rest. Reverses the entry of 2026-12-23 "no struct update", decided by the
+  agent, whose help named a copy into a `let mut`; its reading of `..3` among positional items stays. Taken with it by
+  the agent, under the principles of R-102 (the type comes from the place), R-240 and R-278: once and last, the exact
+  type, the order of evaluation, no use of defaults, and which types take none. The parser keeps reading `..value` as an
+  item with the prefix `..`, so the tree-sitter grammar needs no new rule, and `N0003` for it goes, with the frontend
+  test that holds it. New golden cases: `s13_struct_takes_the_rest_from_a_value`,
+  `s13_struct_rest_before_a_field_error`, `s13_struct_rest_of_another_type_error`. Rejected: `..value` first, or several
+  (which one wins would have to be learnt), and a value of another type with the same fields (it would convert one
+  struct into another unseen).

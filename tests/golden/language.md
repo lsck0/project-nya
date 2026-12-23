@@ -48003,6 +48003,95 @@ diagnostics:
 - error main.nl:3:20
 ```
 
+### A struct takes the rest of its fields from a value
+
+The fields a literal does not name come from the value behind `..`, never from their defaults.
+
+<!-- case: s13_struct_takes_the_rest_from_a_value | requires: R-118, R-049, R-102, R-209 | phase: P5 | kind: run -->
+```nya path=main.nl
+scope main;
+
+const io := scope "std/io";
+
+const Options := struct {
+    name: String;
+    volume: f32 = 1.0;
+    is_looped: b8 = false;
+};
+
+const main := fn() {
+    let options: Options = .{ name = "rain", volume = 0.5, is_looped = true };
+    let quiet: Options = .{ volume = 0.0, ..options };
+    io.println(f"{quiet.name} {quiet.volume} {quiet.is_looped}");
+    io.println(f"{options.volume}");
+};
+```
+```expected
+exit: 0
+stdout:
+| rain 0.0 true
+| 0.5
+stderr:
+diagnostics:
+```
+
+### A field behind the rest of a struct
+
+`..value` stands last, so a field behind it is an error at the field.
+
+<!-- case: s13_struct_rest_before_a_field_error | requires: R-118 | phase: P3 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Player := struct {
+    health: u32;
+    armour: u32;
+};
+
+const main := fn() {
+    let base: Player = .{ health = 1, armour = 2 };
+    let next: Player = .{ ..base, health = 3 };
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:10:35
+```
+
+### The rest of a struct from another type
+
+The value has exactly the literal's type; the same fields under another name are not enough.
+
+<!-- case: s13_struct_rest_of_another_type_error | requires: R-118, R-033 | phase: P3 | kind: error -->
+```nya path=main.nl
+scope main;
+
+const Player := struct {
+    health: u32;
+    armour: u32;
+};
+
+const Enemy := struct {
+    health: u32;
+    armour: u32;
+};
+
+const main := fn() {
+    let base: Enemy = .{ health = 1, armour = 2 };
+    let next: Player = .{ health = 3, ..base };
+};
+```
+```expected
+exit: 1
+stdout:
+stderr:
+diagnostics:
+- error main.nl:15:39
+```
+
 ## Methods and overloading
 
 ### Method call on a writing receiver

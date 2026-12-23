@@ -2563,16 +2563,25 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       are untyped literals or constants; one holding a run time value converts only where R-044 lets a run time value
       in.
 - [ ] **R-118** Positional `.{ a, b }` builds only arrays, slices, vectors and a type whose `(.{ _ })` hook takes a
-      list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. No literal
-      takes fields from another value: `.{ health = 3, ..base }` is an error, and the way is a copy, `let mut enemy :=
-      base;`, whose fields are then assigned. A union value is its variant, `.some(3)`, `.circle(.{ radius = 2 })`, or
-      `.none` for a variant without payload, R-211. Written through its type, `Shape.circle(.{ radius = 2 })` or
-      `Option(u32).none`, it builds where no type is expected, as `T.{ ... }` does, R-102. A variant with a payload is
-      also a function value, `Shape.circle: fn(payload: Circle) -> Shape`, so `Json.array <$> items` and
-      `iter.map(Shape.circle)` need no wrapper; a variant without payload stays a constant. An attachment named like a
-      variant is an error, as one named like a field is, R-185.
-- [ ] **R-049** A struct literal names every field that has no default. Adding a field without a default breaks every
-      literal that builds the struct. The fields of a bound C struct have zeros as defaults, R-304.
+      list, R-249, R-280. Structs name their fields, a bare name standing for the field of that name, R-102. A struct
+      literal may take the fields it does not name from another value of its type, `.{ volume = 0.0, ..options }`:
+      `..value` stands once and last, a trailing comma allowed as anywhere, and an item behind it is an error at that
+      item. `value` is any expression of exactly the literal's type, never converted, so what a pointer points to is
+      written `..(*pointer)`; the literal's type comes from its place or from `T.{ ... }`, never from `value`, R-102.
+      The named fields are evaluated as written, then `value`, once, also where every field is named; each field not
+      named is copied from it, and no declared default is used. The clause of the struct is checked once, on the
+      finished value, R-240. The other items are named fields: a positional one beside `..value` is an error at it, and
+      `..` alone, the rest of a pattern, R-212, is an error that says so. An array, a slice, a vector, a matrix, a
+      union, a `@c_union`, an optional and an anonymous struct take no `..value`; where the expected type builds from a
+      list, `..3` is a range as ever, `.{ ..3, ..count }`, R-278, so the type decides, not the parser. A union value is
+      its variant, `.some(3)`, `.circle(.{ radius = 2 })`, or `.none` for a variant without payload, R-211. Written
+      through its type, `Shape.circle(.{ radius = 2 })` or `Option(u32).none`, it builds where no type is expected, as
+      `T.{ ... }` does, R-102. A variant with a payload is also a function value, `Shape.circle: fn(payload: Circle) ->
+      Shape`, so `Json.array <$> items` and `iter.map(Shape.circle)` need no wrapper; a variant without payload stays a
+      constant. An attachment named like a variant is an error, as one named like a field is, R-185.
+- [ ] **R-049** A struct literal names every field that has no default, unless it ends in `..value`, R-118, which gives
+      the rest. Adding a field without a default breaks every literal that builds the struct. The fields of a bound C
+      struct have zeros as defaults, R-304.
 - [ ] **R-105** `file.embed(path)` returns a file's bytes as a compile time `Slice(*u8)`, the path relative to the
       calling file, and the file becomes an input of that constant. It is `std/file`'s, a bodiless intrinsic, reached
       through `const file := scope "std/file";`, and the one `std/file` function compile time code may reach, R-077. The
