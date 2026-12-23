@@ -191,7 +191,7 @@ impl Change {
     /// Runs `check` over the texts of `paths` before and after, a missing file an empty text, and whether the dated
     /// Decisions entries added between the two name a word. The whole change, its base against the working tree as its
     /// files stand, is judged always. Each unlanded commit and the edits are judged beside it, by their own entries and
-    /// those of the commits before, only for what a later one hides from the whole: a gate test frozen in one and
+    /// those of the commits before that the tree still holds, only for what a later one hides from the whole: a gate test frozen in one and
     /// rewritten in the next is new to both. A failure of the whole is said once, without its commit. Gives whether
     /// nothing differs from the trunk's remote, so that nothing was judged.
     pub fn check(
@@ -215,14 +215,21 @@ impl Change {
         }
         let mut failures = check(&before, &after, &|name| decided.names(name)).err().unwrap_or_default();
         let whole = failures.lines.clone();
+        let standing = dated_entries(&text_at(step, root, None, PROJECT_SPEC_PATH)?.unwrap_or_default());
         let mut earlier = Vec::new();
         for Step { before, after } in &self.steps {
-            earlier.push(Decisions::between(step, root, before, after.as_deref())?);
+            let stood = dated_entries(&text_at(step, root, Some(before), PROJECT_SPEC_PATH)?.unwrap_or_default());
+            earlier.push((Decisions::between(step, root, before, after.as_deref())?, stood));
             let (texts_before, texts_after) = (texts(Some(before))?, texts(after.as_deref())?);
             if texts_before == texts_after {
                 continue;
             }
-            let decides = |name: &str| earlier.iter().any(|decisions| decisions.names(name));
+            // An entry taken out again once it was used decides nothing: the tree still has to name the word more often
+            // than what stood before the entry did.
+            let decides = |name: &str| {
+                let stands = |stood: &str| names_count(&standing, name) > names_count(stood, name);
+                earlier.iter().any(|(decisions, stood)| decisions.names(name) && stands(stood))
+            };
             let hidden = check(&texts_before, &texts_after, &decides).err().unwrap_or_default().lines;
             let hidden = hidden.into_iter().filter(|line| !whole.contains(line));
             let place = after.as_deref().map_or("the working tree", |commit| &commit[..12]);
@@ -288,7 +295,7 @@ impl Decisions {
                 continue;
             }
             let text = line.get(1..).unwrap_or_default();
-            dated = text.strip_prefix("- ").map_or(dated && text.starts_with("  "), date_leads);
+            dated = entry_continues(text, dated);
             if dated && line.starts_with('+') {
                 added.extend([text, "\n"]);
             }
@@ -300,6 +307,24 @@ impl Decisions {
     pub fn names(&self, name: &str) -> bool {
         names_count(&self.added, name) > names_count(&self.removed, name)
     }
+}
+
+/// The dated entries of a whole file, as `Decisions::parse` takes them out of a diff.
+fn dated_entries(text: &str) -> String {
+    let mut dated = false;
+    let mut entries = String::new();
+    for line in text.lines() {
+        dated = entry_continues(line, dated);
+        if dated {
+            entries.extend([line, "\n"]);
+        }
+    }
+    entries
+}
+
+/// Whether a line belongs to a dated entry, `dated` saying whether the line before it does.
+fn entry_continues(line: &str, dated: bool) -> bool {
+    line.strip_prefix("- ").map_or(dated && line.starts_with("  "), date_leads)
 }
 
 /// Whether `text` starts with `YYYY-MM-DD,`.
@@ -708,6 +733,11 @@ mod tests {
         parse_budget(root, 600);
         scratch.commit("raised again");
         assert!(loosened(root).is_empty(), "the entry of an earlier unlanded commit");
+        entries_write(root, "- 2026-12-01, another.\n");
+        assert_eq!(loosened(root).len(), 2, "an entry taken out once it was used: {:?}", loosened(root));
+        scratch.commit("the entry gone");
+        assert_eq!(loosened(root).len(), 2, "{:?}", loosened(root));
+        scratch.git(&["reset", "--quiet", "--hard", "HEAD^"]);
         land(&scratch);
         assert_eq!(loosened(root), [NOTHING_LINE]);
         parse_budget(root, 700);
