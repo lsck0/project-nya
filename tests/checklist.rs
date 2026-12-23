@@ -817,6 +817,79 @@ fn structure_finds_llvm_crates_only_in_nya_native() {
     structure_finds("llvm_fence", LLVM_ALLOWED, &planted, &named);
 }
 
+const LLVM_PREFIX_VARIABLE: &str = "LLVM_SYS_231_PREFIX";
+const LLVM_RULE_DIRECTORY: &str = "target/checklist/llvm_rule";
+
+/// The LLVM version rule of COMPILER_SPEC, Dependencies, R-069: `crates/nya_native/build.rs`, compiled as cargo would
+/// and run alone, passes the devenv's prefix and stops with the spec's line on another point release, on a prefix
+/// without `llvm-config` and without a prefix, and never reads the `llvm-config` a `PATH` offers.
+#[test]
+fn llvm_build_stops_on_every_version_but_the_pinned_one() {
+    let platform = Platform::real();
+    let variable = |name: &str| platform.environment.variable(name);
+    let current = platform.environment.current_directory().expect("the current directory reads");
+    let directory = current.join(LLVM_RULE_DIRECTORY);
+    let script = directory.join("build_script");
+    let run = |program: &Path, arguments: &[&str], environment: Vec<(String, String)>| {
+        let arguments = arguments.iter().map(|argument| (*argument).to_owned()).collect();
+        let command = ProcessCommand { program: program.to_path_buf(), arguments, directory: None, environment };
+        platform.processes.run(&command).unwrap_or_else(|error| panic!("{} runs: {error}", program.display()))
+    };
+    let script_text = script.to_str().expect("the build directory is UTF-8");
+    platform.files.write(&directory.join("made"), b"").expect("the directory is made");
+    let compiled = run(
+        Path::new(&variable("RUSTC").unwrap_or_else(|| "rustc".to_owned())),
+        &[
+            "--edition",
+            "2024",
+            "--cfg",
+            "feature=\"llvm\"",
+            "-Clinker=clang",
+            "-Clink-arg=-fuse-ld=mold",
+            "-o",
+            script_text,
+            "crates/nya_native/build.rs",
+        ],
+        Vec::new(),
+    );
+    assert_eq!(compiled.code, Some(0), "build.rs compiles: {}", String::from_utf8_lossy(&compiled.stderr));
+
+    // `sh` writes the fake `llvm-config` and starts the script, since `Processes` neither marks a file executable nor
+    // removes a variable.
+    let shell = |prefix: &str, line: &str| {
+        let environment = vec![(LLVM_PREFIX_VARIABLE.to_owned(), prefix.to_owned())];
+        run(Path::new("sh"), &["-c", line, "sh", script_text], environment)
+    };
+    let other = directory.join("other");
+    let other = other.to_str().expect("the build directory is UTF-8");
+    let written = shell(
+        other,
+        "mkdir -p \"$LLVM_SYS_231_PREFIX/bin\" && cd \"$LLVM_SYS_231_PREFIX/bin\" && \
+         printf '#!/bin/sh\\necho 23.1.6\\n' > llvm-config && chmod +x llvm-config",
+    );
+    assert_eq!(written.code, Some(0), "the other llvm-config is written");
+    let pinned = variable(LLVM_PREFIX_VARIABLE).expect("the devenv exports the prefix");
+    let empty = directory.join("empty");
+    let missing = "LLVM_SYS_231_PREFIX unset: enter the devenv, devenv shell";
+    let required = "23.1.7 required: the devenv's LLVM, PROJECT_SPEC Week 1";
+    let on_path = format!("PATH=\"{pinned}/bin:$PATH\" exec \"$1\"");
+    for (prefix, line, code, message) in [
+        (pinned.as_str(), "exec \"$1\"", 0, ""),
+        (other, "exec \"$1\"", 1, "LLVM 23.1.6 found, "),
+        (other, on_path.as_str(), 1, "LLVM 23.1.6 found, "),
+        (empty.to_str().expect("the build directory is UTF-8"), "exec \"$1\"", 1, "LLVM none ("),
+        ("", on_path.as_str(), 1, missing),
+        ("", "unset LLVM_SYS_231_PREFIX; exec \"$1\"", 1, missing),
+    ] {
+        let ran = shell(prefix, line);
+        let error = String::from_utf8_lossy(&ran.stderr).into_owned();
+        assert_eq!(ran.code, Some(code), "prefix `{prefix}`, `{line}`: {error}");
+        assert!(error.contains(message), "prefix `{prefix}`, `{line}` says `{message}`: {error}");
+        let versioned = message.starts_with("LLVM ");
+        assert_eq!(error.contains(required), versioned, "prefix `{prefix}`, `{line}` names the pin: {error}");
+    }
+}
+
 /// The items of `benches/compile_time_execution`, a compile time corpus taken from nyangine, COMPILER_SPEC, nya IR:
 /// its books read by a reader the bench writes, since `std/serde` is P8's, its SoA tables, its tag sets and one shader.
 const COMPILE_TIME_ITEMS: &[&str] = &["books", "soa_tables", "tag_sets", "shader"];
