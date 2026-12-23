@@ -257,6 +257,73 @@ Known wrong or unproven in the library of `std/`, found by reading:
 - `std/file.nl`, `name_draw`: with no entropy and a clock that stands, a second try draws the same name.
 - `std/file.nl`, the leftovers of a crash: the owner of the directory could put a pipe in place of one.
 
+### Open in engine/
+
+No file of `engine/` has been type checked, compiled or run: it is read, formatted and its names resolve against the
+`std/` of `wip/std-library`, whose `core.nl`, `io.nl` and `meta.nl` have to reach the trunk first, with
+`wip/std-prelude`. Nothing below holds a phase; each is a point a review left, by file and place.
+
+- All of it: no script has looked for an integer passed or assigned where a float is wanted, R-031.
+- All of it: no in-game console yet; nothing uses `std/console`, `std/control`, `std/mcp` or `std/share`.
+- To run once it compiles: a lost audio device on pipewire, `ui/page.nl` in a real browser, a composition of ibus and
+  fcitx with a press inside the field, every file of `ui/themes` against the least contrast, and a cut, a hit stop and
+  an inertial change back in `skeleton/player.nl`.
+- `asset/index.nl`, `Loading.decoding_begin`: a small embedded image first used in a frame waits there while the loaders
+  hold all of `decoding_bytes_max`; decoded pixels behind a slow load are bounded by `LOADS_MAX` alone.
+- `asset/index.nl`, `UPLOAD_BYTES_MAX`: one model with `keeps_vertices`, or an image decoded while compiling, passes it.
+- `audio/index.nl`, `State.silence_watch`: counts the seconds of `update`, not the clock; a device that takes over a
+  second to call starts late in what plays; `context.live` does not show it.
+- `audio/index.nl`, `start`: fails without a device, and one plugged in later is not found.
+- `audio/realtime.nl`: takes `std`'s `#realtime` once the tag is there.
+- `audio`: a sound played faster than it was made folds high frequencies back.
+- `behaviour/tree.nl`, `Crowd.tree_set`, `reload` and `restore`: leave their names and report in the crowd's memory.
+- `event.nl`: a handler above order 0 with a loop of its own can leave a key down; a hook due at the end is dropped.
+- `gameplay/save_slot.nl`, `Slots.meta_in`: an unknown `Kind` in a save becomes `.manual` without a word.
+- `gpu/pipeline.nl`: the warning past `VARIANTS_MAX` comes at each eviction, a shape refused after a patch is not
+  logged, and `stage_of` relies on an order of `ShaderInfo.bindings` that `std/gpu` does not promise.
+- `gpu/traps.nl`, `reports_read`: the log lacks the trap's message, and nothing gives its `index` and `length`.
+- `gpu/device.nl`: some lines are still logged after a lost device; `transfer_bytes` is near, not exact.
+- `gpu/screen.nl`: `Screen.close` does not see the traps of an open frame.
+- `input.nl`: a second binding pressed while the first is held can give one step a press without the action held.
+- `nav/place.nl`, `holds_for`: a route from a plain message with `is_planned` and no corners traps; none is sent today.
+- `physics/world.nl`: `World.remove` walks all joints and `windows_close` all bodies; no fuzz target over
+  sizes and units.
+- `render2d/canvas.nl`: a canvas that fills up within a frame draws a later lower layer over an earlier higher one.
+- `render3d/effect.nl`, the two `meta.enum_value(DebugView....)`: a `u8` in shader code, which SPIR-V has only with
+  `Int8`, unless the compiler folds the constant; a `u32` constant of the file would settle it, R-091.
+- `render3d`: a NaN in a bone's turn or a plant's `frequency` or `phase` makes those vertices vanish uncounted.
+- `settings.nl`, `app/session.nl`: `wip/engine-app-session` follows; until then a crash loses a session's recording, and
+  a settings file of a newer version is set aside whole.
+- `shown.nl`, `NAMES_MAX`: holds bones too, so many models fill it, and later ids are shown as numbers.
+- `skeleton/player.nl`, `root_travel`: wrong for a root bone whose parent is turned at rest.
+- `skeleton/player.nl`, `FADES_MAX`: a fifth change within one fade jumps; `play(B, 0)` then `play(C, 0.2)` before an
+  update cuts to C.
+- `story/timeline.nl`: an edit that takes a wait away and puts a new cue before a changed one plays that one again;
+  `stage_id` has no golden test, though saves hold its hash.
+- `tween.nl`: with two tweens waiting for one value and the later cancelled, a repeated `to` writes at once.
+- `tween/transition.nl`: a corrected step that asks for something new and then for something old ends on the new one;
+  after `game_reset` a wish can be lost where the old game had over 64.
+- `ui/cells.nl`: the QR code of a disabled widget is dimmed; the colour picker walks cells outside its clip.
+- `ui/core.nl`, `State.list_begin`: composed letters, delete, a held eraser and backspace with a modifier write into a
+  row that is out of view; only the innermost list is known, so a number typed in a list inside a list can be dropped.
+- `ui/core.nl`, `typing_row` and `typing_waiting`: `typing_end` or `focus_reset` in the pass after can drop a typed
+  number or leave a waiting field to take the keyboard; letters between two fields' passes are lost.
+- `ui/desktop`: `node.nl`, `chart.nl` and `code_editor.nl` lack roles, the first two keyboard use; `file_picker.nl` asks
+  the disk on the interface's thread; `code_editor.nl` wraps the whole text twice a frame.
+- `ui/edit.nl`: an edit over `UNDO_BYTES_MAX` clears the history without a word.
+- `ui/entry.nl`: a number or secret that waited loses what is typed in the pass it starts in.
+- `ui/index.nl`, `typing_tell` and a password field: a composition the input method commits late could put part of the
+  password into the next field, where it can be read; suspected, first to be tried.
+- `ui/index.nl`: `text_area` takes up to 4 GiB and wraps it in every pass; carets go by code point.
+- `ui/page.nl`: past 4096 pixels a window keeps the browser's size and refuses a wheel; escape keeps a typed number.
+- `ui/shapes.nl`: `panel_draw` without room draws its title over the buttons, `qr_draw` nothing; the caret's blink
+  ignores reduced motion; a line joins across a value that is not finite.
+- `ui/style.nl`, `Style.problem`: checks neither variants, skins nor upper bounds.
+- `ui/tiles.nl`: traps where a program sets the public `view_count` past 256 itself.
+- `world`, a live `.lasting` entity: a hanging chain of n costs about n * n / 2 steps a digest.
+- `world`, `event.nl`, projectiles and checkpoints: their copies do not note whose they are, as `rewind/kept.nl` asks.
+- `world/value.nl`, `handles_replace`: converts into a distinct type of another module, which R-044 mostly refuses.
+
 ## Spec gaps decided by the agent
 
 - 2026-12-23, nya IR's remaining rows: vectors as type words, where `f16` stands, the module's own fused multiply-add,
