@@ -172,6 +172,40 @@ impl NameInterner {
         interned.entry.id
     }
 
+    /// The shard's entry for `name`, inserting it with the next id when the shard has none.
+    fn shard_find_or_insert(&self, hash: u64, name: &str) -> ShardEntry {
+        let mut shard = lock(&self.shards[shard_index(hash)].0);
+        if let Some(entry) = shard.table.find(hash, |entry| self.entry_holds_name(entry, hash, name)) {
+            return ShardEntry { entry: *entry, inserted_bytes: None };
+        }
+        let id = self.id_allocate();
+        self.name_store(id, name);
+        let entry = Entry { hash, id };
+        shard.table.insert_unique(hash, entry, |entry| entry.hash);
+        let name_bytes = name.len() as u64;
+        shard.name_bytes += name_bytes;
+        ShardEntry { entry, inserted_bytes: Some(name_bytes) }
+    }
+
+    /// Whether `entry` is the one of `name`, whose hash is `hash`; its slot is set before any table holds it.
+    fn entry_holds_name(&self, entry: &Entry, hash: u64, name: &str) -> bool {
+        entry.hash == hash && self.name_get(entry.id) == Some(name)
+    }
+
+    fn id_allocate(&self) -> NameId {
+        let index = self.name_count.fetch_add(1, Ordering::Relaxed);
+        match u32::try_from(index) {
+            Ok(index) => NameId(index),
+            Err(_) => panic!("the name interner is full: all {NAME_COUNT_MAX} NameIds are taken"),
+        }
+    }
+
+    fn name_store(&self, id: NameId, name: &str) {
+        let (chunk, slot) = chunk_locate(id.0);
+        let slots = self.chunks[chunk].get_or_init(|| chunk_allocate(chunk));
+        assert!(slots[slot].set(Box::from(name)).is_ok(), "NameId {} was handed out twice", id.0);
+    }
+
     /// The name of an id this interner returned, without a lock. Panics on an id it never returned.
     pub fn name(&self, id: NameId) -> &str {
         match self.name_get(id) {
@@ -225,194 +259,9 @@ impl NameInterner {
         }
         statistics
     }
-
-    /// Whether `entry` is the one of `name`, whose hash is `hash`; its slot is set before any table holds it.
-    fn entry_holds_name(&self, entry: &Entry, hash: u64, name: &str) -> bool {
-        entry.hash == hash && self.name_get(entry.id) == Some(name)
-    }
-
-    /// The shard's entry for `name`, inserting it with the next id when the shard has none.
-    fn shard_find_or_insert(&self, hash: u64, name: &str) -> ShardEntry {
-        let mut shard = lock(&self.shards[shard_index(hash)].0);
-        if let Some(entry) = shard.table.find(hash, |entry| self.entry_holds_name(entry, hash, name)) {
-            return ShardEntry { entry: *entry, inserted_bytes: None };
-        }
-        let id = self.id_allocate();
-        self.name_store(id, name);
-        let entry = Entry { hash, id };
-        shard.table.insert_unique(hash, entry, |entry| entry.hash);
-        let name_bytes = name.len() as u64;
-        shard.name_bytes += name_bytes;
-        ShardEntry { entry, inserted_bytes: Some(name_bytes) }
-    }
-
-    fn name_store(&self, id: NameId, name: &str) {
-        let (chunk, slot) = chunk_locate(id.0);
-        let slots = self.chunks[chunk].get_or_init(|| chunk_allocate(chunk));
-        assert!(slots[slot].set(Box::from(name)).is_ok(), "NameId {} was handed out twice", id.0);
-    }
-
-    fn id_allocate(&self) -> NameId {
-        let index = self.name_count.fetch_add(1, Ordering::Relaxed);
-        match u32::try_from(index) {
-            Ok(index) => NameId(index),
-            Err(_) => panic!("the name interner is full: all {NAME_COUNT_MAX} NameIds are taken"),
-        }
-    }
 }
 
-// ------------------------------------------------------------------------------------------------------- type pool
-
-const ROOT_BITS: u32 = 12;
-const ROOT_COUNT: usize = 1 << ROOT_BITS;
-const LEVEL_BITS: u32 = 2;
-const CHILD_COUNT: usize = 1 << LEVEL_BITS;
-
-struct HashedKey<Key> {
-    hash: u64,
-    key: Key,
-}
-
-/// A key with its hash, set once by the thread that took the node's id, and the links below it: an id plus one, 0 for
-/// none.
-struct KeyNode<Key> {
-    key: OnceLock<HashedKey<Key>>,
-    children: [AtomicU32; CHILD_COUNT],
-}
-
-const _: () = assert!(size_of::<KeyNode<()>>() == 32);
-
-/// Canonical type keys to `TypeId`s and back, shared by every thread of a session, no operation taking a lock, since
-/// every checking thread interns. The keys lie in a hash trie: a key's hash picks a root, then a child per level, two
-/// bits each.
-pub struct TypePool<Key> {
-    /// The ids taken, those of nodes that lost their race among them.
-    taken: AtomicU64,
-    /// The keys linked, each once.
-    linked: AtomicU64,
-    chunks: [OnceLock<Box<[KeyNode<Key>]>>; CHUNK_COUNT],
-    roots: Box<[AtomicU32]>,
-}
-
-const _: fn() = || {
-    fn shared<Value: Send + Sync>() {}
-    shared::<TypePool<u64>>();
-};
-
-impl<Key: Hash + Eq> TypePool<Key> {
-    /// A pool holding `seeds`, distinct keys, whose ids are 0, 1, 2 and on in their order, the same in every process.
-    pub fn new(seeds: impl IntoIterator<Item = Key>) -> Self {
-        const { assert!(!std::mem::needs_drop::<Key>(), "a key owns no memory, so `bytes` counts all the pool holds") }
-        let pool = Self {
-            taken: AtomicU64::new(0),
-            linked: AtomicU64::new(0),
-            chunks: [const { OnceLock::new() }; CHUNK_COUNT],
-            roots: (0..ROOT_COUNT).map(|_| AtomicU32::new(0)).collect(),
-        };
-        for (index, seed) in seeds.into_iter().enumerate() {
-            let id = pool.intern(seed);
-            assert!(id.0 as usize == index, "the pool's seeds are distinct");
-        }
-        pool
-    }
-
-    /// The id of `key`, the same for every call with an equal key on any thread. An empty link is claimed by
-    /// compare-and-swap once the node's key is set; a thread losing the race compares its key with the winner's and
-    /// takes its id or goes on below it, its own node left unlinked, its id never returned. Panics once every id is
-    /// taken.
-    pub fn intern(&self, key: Key) -> TypeId {
-        let mut hasher = FxHasher::default();
-        key.hash(&mut hasher);
-        let hash = hasher.finish();
-        let mut link = &self.roots[hash as usize & (ROOT_COUNT - 1)];
-        let mut hash_bits_used = ROOT_BITS;
-        // The key moves into a node of its own at the first empty link, so one of the two is always set.
-        let mut key = Some(key);
-        let mut own_id = None;
-        loop {
-            let mut linked = link.load(Ordering::Acquire);
-            if linked == 0 {
-                let id = match own_id.or_else(|| key.take().map(|key| self.key_node_create(hash, key))) {
-                    Some(id) => id,
-                    None => panic!("a key is written to one node"),
-                };
-                own_id = Some(id);
-                match self.key_node_link(link, id) {
-                    Ok(()) => return id,
-                    Err(winner) => linked = winner,
-                }
-            }
-            let linked_id = TypeId(linked - 1);
-            let node = self.key_node(linked_id);
-            let sought = key.as_ref().or_else(|| own_id.map(|id| self.key(id)));
-            if node.key.get().is_some_and(|held| held.hash == hash && Some(&held.key) == sought) {
-                return linked_id;
-            }
-            let child = hash.checked_shr(hash_bits_used).unwrap_or(0) as usize & (CHILD_COUNT - 1);
-            link = &node.children[child];
-            hash_bits_used += LEVEL_BITS;
-        }
-    }
-
-    /// Links the node of `id` into the empty `link`; the error is the link of the thread that was faster.
-    fn key_node_link(&self, link: &AtomicU32, id: TypeId) -> Result<(), u32> {
-        link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire)?;
-        self.linked.fetch_add(1, Ordering::Relaxed);
-        crate::counter!("intern.types", 1u64);
-        Ok(())
-    }
-
-    fn key_node(&self, id: TypeId) -> &KeyNode<Key> {
-        let (chunk, slot) = chunk_locate(id.0);
-        match self.chunks[chunk].get().and_then(|nodes| nodes.get(slot)) {
-            Some(node) => node,
-            None => panic!("TypeId {} was never returned by this pool", id.0),
-        }
-    }
-
-    /// Takes the next id and sets its node's key, linked nowhere yet.
-    fn key_node_create(&self, hash: u64, key: Key) -> TypeId {
-        let index = self.taken.fetch_add(1, Ordering::Relaxed);
-        let Some(id) = u32::try_from(index).ok().filter(|index| *index != u32::MAX) else {
-            panic!("the type pool is full: every TypeId is taken")
-        };
-        let (chunk, slot) = chunk_locate(id);
-        let nodes = self.chunks[chunk].get_or_init(|| {
-            let slots = chunk_slots(chunk);
-            crate::log!(Level::Debug, "intern.type_chunk", chunk as u64, slots as u64);
-            let bytes = (slots * size_of::<KeyNode<Key>>()) as u64;
-            crate::counter!("intern.type_bytes", bytes);
-            (0..slots)
-                .map(|_| KeyNode { key: OnceLock::new(), children: [const { AtomicU32::new(0) }; CHILD_COUNT] })
-                .collect()
-        });
-        assert!(nodes[slot].key.set(HashedKey { hash, key }).is_ok(), "TypeId {id} was handed out twice");
-        TypeId(id)
-    }
-
-    /// The key of an id this pool returned, without a lock. Panics on an id it never returned.
-    pub fn key(&self, id: TypeId) -> &Key {
-        match self.key_node(id).key.get() {
-            Some(held) => &held.key,
-            None => panic!("TypeId {} was never returned by this pool", id.0),
-        }
-    }
-
-    /// The distinct keys interned.
-    pub fn type_count(&self) -> u64 {
-        self.linked.load(Ordering::Relaxed)
-    }
-
-    /// The chunks' and roots' bytes, every node counted whether set or not, its row of R-003's memory table: all the
-    /// pool holds, since `new` takes no key that owns memory beside its node.
-    pub fn bytes(&self) -> u64 {
-        let chunks = self.chunks.iter().enumerate().filter(|(_, nodes)| nodes.get().is_some());
-        let nodes: usize = chunks.map(|(chunk, _)| chunk_slots(chunk)).sum();
-        (nodes * size_of::<KeyNode<Key>>() + ROOT_COUNT * size_of::<AtomicU32>()) as u64
-    }
-}
-
-// ------------------------------------------------------------------------------------------------------ per thread
+// ---------------------------------------------------------------------------------------------------- thread cache
 
 /// The counts a thread made in its current trace session, or outside every session, and has not yet recorded:
 /// `intern.cache_hits`, `intern.cache_misses`, `intern.names` and `intern.bytes`, the names' bytes, which never shrink
@@ -513,6 +362,157 @@ pub(crate) fn thread_counts_record() {
     if counts.names > 0 {
         crate::counter!("intern.names", counts.names);
         crate::counter!("intern.bytes", counts.bytes);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------- type pool
+
+const ROOT_BITS: u32 = 12;
+const ROOT_COUNT: usize = 1 << ROOT_BITS;
+const LEVEL_BITS: u32 = 2;
+const CHILD_COUNT: usize = 1 << LEVEL_BITS;
+
+struct HashedKey<Key> {
+    hash: u64,
+    key: Key,
+}
+
+/// A key with its hash, set once by the thread that took the node's id, and the links below it: an id plus one, 0 for
+/// none.
+struct KeyNode<Key> {
+    key: OnceLock<HashedKey<Key>>,
+    children: [AtomicU32; CHILD_COUNT],
+}
+
+const _: () = assert!(size_of::<KeyNode<()>>() == 32);
+
+/// Canonical type keys to `TypeId`s and back, shared by every thread of a session, no operation taking a lock, since
+/// every checking thread interns. The keys lie in a hash trie: a key's hash picks a root, then a child per level, two
+/// bits each.
+pub struct TypePool<Key> {
+    /// The ids taken, those of nodes that lost their race among them.
+    taken: AtomicU64,
+    /// The keys linked, each once.
+    linked: AtomicU64,
+    chunks: [OnceLock<Box<[KeyNode<Key>]>>; CHUNK_COUNT],
+    roots: Box<[AtomicU32]>,
+}
+
+const _: fn() = || {
+    fn shared<Value: Send + Sync>() {}
+    shared::<TypePool<u64>>();
+};
+
+impl<Key: Hash + Eq> TypePool<Key> {
+    /// A pool holding `seeds`, distinct keys, whose ids are 0, 1, 2 and on in their order, the same in every process.
+    pub fn new(seeds: impl IntoIterator<Item = Key>) -> Self {
+        const { assert!(!std::mem::needs_drop::<Key>(), "a key owns no memory, so `bytes` counts all the pool holds") }
+        let pool = Self {
+            taken: AtomicU64::new(0),
+            linked: AtomicU64::new(0),
+            chunks: [const { OnceLock::new() }; CHUNK_COUNT],
+            roots: (0..ROOT_COUNT).map(|_| AtomicU32::new(0)).collect(),
+        };
+        for (index, seed) in seeds.into_iter().enumerate() {
+            let id = pool.intern(seed);
+            assert!(id.0 as usize == index, "the pool's seeds are distinct");
+        }
+        pool
+    }
+
+    /// The id of `key`, the same for every call with an equal key on any thread. An empty link is claimed by
+    /// compare-and-swap once the node's key is set; a thread losing the race compares its key with the winner's and
+    /// takes its id or goes on below it, its own node left unlinked, its id never returned. Panics once every id is
+    /// taken.
+    pub fn intern(&self, key: Key) -> TypeId {
+        let mut hasher = FxHasher::default();
+        key.hash(&mut hasher);
+        let hash = hasher.finish();
+        let mut link = &self.roots[hash as usize & (ROOT_COUNT - 1)];
+        let mut hash_bits_used = ROOT_BITS;
+        // The key moves into a node of its own at the first empty link, so one of the two is always set.
+        let mut key = Some(key);
+        let mut own_id = None;
+        loop {
+            let mut linked = link.load(Ordering::Acquire);
+            if linked == 0 {
+                let id = match own_id.or_else(|| key.take().map(|key| self.key_node_create(hash, key))) {
+                    Some(id) => id,
+                    None => panic!("a key is written to one node"),
+                };
+                own_id = Some(id);
+                match self.key_node_link(link, id) {
+                    Ok(()) => return id,
+                    Err(winner) => linked = winner,
+                }
+            }
+            let linked_id = TypeId(linked - 1);
+            let node = self.key_node(linked_id);
+            let sought = || key.as_ref().or_else(|| own_id.map(|id| self.key(id)));
+            if node.key.get().is_some_and(|held| held.hash == hash && Some(&held.key) == sought()) {
+                return linked_id;
+            }
+            let child = hash.checked_shr(hash_bits_used).unwrap_or(0) as usize & (CHILD_COUNT - 1);
+            link = &node.children[child];
+            hash_bits_used += LEVEL_BITS;
+        }
+    }
+
+    /// Links the node of `id` into the empty `link`; the error is the link of the thread that was faster.
+    fn key_node_link(&self, link: &AtomicU32, id: TypeId) -> Result<(), u32> {
+        link.compare_exchange(0, id.0 + 1, Ordering::AcqRel, Ordering::Acquire)?;
+        self.linked.fetch_add(1, Ordering::Relaxed);
+        crate::counter!("intern.types", 1u64);
+        Ok(())
+    }
+
+    fn key_node(&self, id: TypeId) -> &KeyNode<Key> {
+        let (chunk, slot) = chunk_locate(id.0);
+        match self.chunks[chunk].get().and_then(|nodes| nodes.get(slot)) {
+            Some(node) => node,
+            None => panic!("TypeId {} was never returned by this pool", id.0),
+        }
+    }
+
+    /// Takes the next id and sets its node's key, linked nowhere yet.
+    fn key_node_create(&self, hash: u64, key: Key) -> TypeId {
+        let index = self.taken.fetch_add(1, Ordering::Relaxed);
+        let Some(id) = u32::try_from(index).ok().filter(|index| *index != u32::MAX) else {
+            panic!("the type pool is full: every TypeId is taken")
+        };
+        let (chunk, slot) = chunk_locate(id);
+        let nodes = self.chunks[chunk].get_or_init(|| {
+            let slots = chunk_slots(chunk);
+            crate::log!(Level::Debug, "intern.type_chunk", chunk as u64, slots as u64);
+            let bytes = (slots * size_of::<KeyNode<Key>>()) as u64;
+            crate::counter!("intern.type_bytes", bytes);
+            (0..slots)
+                .map(|_| KeyNode { key: OnceLock::new(), children: [const { AtomicU32::new(0) }; CHILD_COUNT] })
+                .collect()
+        });
+        assert!(nodes[slot].key.set(HashedKey { hash, key }).is_ok(), "TypeId {id} was handed out twice");
+        TypeId(id)
+    }
+
+    /// The key of an id this pool returned, without a lock. Panics on an id it never returned.
+    pub fn key(&self, id: TypeId) -> &Key {
+        match self.key_node(id).key.get() {
+            Some(held) => &held.key,
+            None => panic!("TypeId {} was never returned by this pool", id.0),
+        }
+    }
+
+    /// The distinct keys interned.
+    pub fn type_count(&self) -> u64 {
+        self.linked.load(Ordering::Relaxed)
+    }
+
+    /// The chunks' and roots' bytes, every node counted whether set or not, its row of R-003's memory table: all the
+    /// pool holds, since `new` takes no key that owns memory beside its node.
+    pub fn bytes(&self) -> u64 {
+        let chunks = self.chunks.iter().enumerate().filter(|(_, nodes)| nodes.get().is_some());
+        let nodes: usize = chunks.map(|(chunk, _)| chunk_slots(chunk)).sum();
+        (nodes * size_of::<KeyNode<Key>>() + ROOT_COUNT * size_of::<AtomicU32>()) as u64
     }
 }
 
