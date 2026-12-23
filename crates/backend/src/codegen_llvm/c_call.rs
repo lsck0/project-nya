@@ -133,8 +133,8 @@ impl<'part> PartWriter<'part, '_, '_> {
         Ok(Some(slot.address))
     }
 
-    /// Appends the LLVM values by which C takes or gets back `value` to `llvm_values`: the value itself, the address of its bytes, or
-    /// one value for each part.
+    /// Appends the LLVM values by which C takes or gets back `value` to `llvm_values`: the value itself, the address of
+    /// its bytes, or one value for each part.
     fn value_to_c(
         &mut self,
         c_value: &CValue<'_>,
