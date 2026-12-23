@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::integers::{number_literal, number_problem_describe, string_problem_text};
+use super::integers::{number_literal, string_problem_text, too_wide_text};
 use super::names::{
     Bound, Found, Scope, Walk, local_named, local_type_error, path_names, path_seen, path_walk, target_walk,
 };
@@ -982,10 +982,10 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
                     reader.integer_constant_read(value, declared, reader.view.token_span(number))
                 }
                 Err(NumberProblem::Float) => harness::not_supported("P1a"),
-                Err(problem) => {
-                    let (message, span, label) =
-                        number_problem_describe(problem, &reader.view, number, negative, declared);
-                    reader.error(Code::LiteralInvalid, message, span, label);
+                Err(NumberProblem::Malformed) => SignatureKind::Error,
+                Err(NumberProblem::TooWide) => {
+                    let (message, label) = too_wide_text(&reader.view, number, negative, declared);
+                    reader.error(Code::LiteralInvalid, message, reader.view.token_span(number), label);
                     SignatureKind::Error
                 }
             }

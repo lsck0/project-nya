@@ -17,7 +17,7 @@ use frontend::format::{format, print};
 use frontend::lang::{Integer, Scalar};
 use frontend::loader::Layout;
 use frontend::query::{definition, references, symbol_find};
-use frontend::syntax::{SyntaxTree, TokenKind, lex, parse};
+use frontend::syntax::{SyntaxTree, TokenKind, lex, number_fault, parse};
 use fuzz::checkout::{std_reached, std_write};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::grammar::{Agreement, parse_compare};
@@ -51,6 +51,10 @@ const PIECES: &[&[u8]] = &[
     b"..=",
     b"1_000",
     b"12km",
+    b"0755",
+    b".5",
+    b"5.",
+    b"0x1.8",
     b"\"",
     b"\"a\\\"b\"",
     b"\\",
@@ -139,6 +143,84 @@ fn lex_lossless() {
     seeded_run(&test, |seed: Seed| {
         let mut random = Random::from_seed(seed);
         lossless_check(&input_draw(&mut random))
+    });
+}
+
+/// The bytes a number token is drawn from: digits of every base, its prefixes, exponents, `_`, `.`, signs and a suffix.
+const NUMBER_BYTES: &[u8] = b"0011577899afF_xobepEP.+-km";
+const NUMBER_LENGTH_MAX: u64 = 10;
+
+/// R-262's forms read by splitting the text at its exponent and its `.`, the oracle of `number_fault`'s scan.
+fn number_is_literal(text: &str) -> bool {
+    let digits = |text: &str, radix: u32| {
+        !text.is_empty()
+            && text.split('_').all(|part| !part.is_empty() && part.chars().all(|digit| digit.is_digit(radix)))
+    };
+    let float = |text: &str, radix: u32, exponent: [char; 2]| {
+        let (mantissa, power) = text.split_once(exponent).map_or((text, None), |(left, right)| (left, Some(right)));
+        let (whole, fraction) = mantissa.split_once('.').map_or((mantissa, None), |(left, right)| (left, Some(right)));
+        let power_valid = power.is_none_or(|power| digits(power.strip_prefix(['+', '-']).unwrap_or(power), 10));
+        let zero_leads = radix == 10 && whole.len() > 1 && whole.starts_with('0');
+        let power_present = radix == 10 || fraction.is_none() || power.is_some();
+        digits(whole, radix)
+            && fraction.is_none_or(|text| digits(text, radix))
+            && power_valid
+            && power_present
+            && !zero_leads
+    };
+    match text.as_bytes() {
+        [b'0', b'x', ..] => float(&text[2..], 16, ['p', 'P']),
+        [b'0', b'o', ..] => digits(&text[2..], 8),
+        [b'0', b'b', ..] => digits(&text[2..], 2),
+        _ => float(text, 10, ['e', 'E']),
+    }
+}
+
+#[test]
+fn number_literals_parse_or_give_one_error_in_the_token() {
+    let test = SeededTest {
+        target: "properties",
+        name: "number_literals_parse_or_give_one_error_in_the_token",
+        seeds_full: 10_000,
+    };
+    seeded_run(&test, |seed: Seed| {
+        let mut random = Random::from_seed(seed);
+        let mut text = random.below(10).to_string();
+        for _ in 0..random.below(NUMBER_LENGTH_MAX) {
+            text.push(char::from(NUMBER_BYTES[random.below(NUMBER_BYTES.len() as u64) as usize]));
+        }
+        let literal = number_is_literal(&text);
+        if number_fault(text.as_bytes()).is_none() != literal {
+            return Err(format!("{text}: the oracle says {literal}, the scan {:?}", number_fault(text.as_bytes())));
+        }
+        if lex(text.as_bytes()).items(text.as_bytes()).filter(|token| token.kind != TokenKind::Eof).count() != 1 {
+            return Ok(());
+        }
+        // A `.` before or after the number that misses its digit is the number's, and still one error.
+        let (dot_leads, dot_trails) = (random.below(4) == 0, random.below(4) == 0);
+        let written = format!("{}{text}{}", if dot_leads { "." } else { "" }, if dot_trails { "." } else { "" });
+        let literal = literal && !dot_leads && !dot_trails;
+        let contexts = [("", ";"), ("f(", ", 1);"), ("x > ", " and y;")];
+        let (before, after) = contexts[random.below(contexts.len() as u64) as usize];
+        let prefix = format!("scope main;\nconst value := {before}");
+        let source = format!("{prefix}{written}{after}\n");
+        let diagnostics = parse(source.as_bytes(), FileId(0), "main").diagnostics;
+        let inside = |at: u32| (prefix.len()..prefix.len() + written.len()).contains(&(at as usize));
+        let one = match diagnostics.as_slice() {
+            [] if literal => return Ok(()),
+            [one] if !literal && one.code == Code::LiteralInvalid && inside(one.labels[0].span.start) => one,
+            others => return Err(format!("{source}, a literal: {literal}, gives {others:?}")),
+        };
+        let mut fixed = source.clone();
+        for edit in one.edits.iter().rev() {
+            fixed.replace_range(edit.span.start as usize..edit.span.end as usize, &edit.text);
+        }
+        let left = parse(fixed.as_bytes(), FileId(0), "main").diagnostics;
+        if one.edits.is_empty() || left.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("the fix of {source} writes {fixed}, which gives {left:?}"))
+        }
     });
 }
 

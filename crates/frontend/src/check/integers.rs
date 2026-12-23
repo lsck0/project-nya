@@ -12,50 +12,23 @@ use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
-/// A number's problem as its diagnostic writes it: the message, where it stands and its label. A malformed one stands at
-/// its first wrong byte and names it, R-262. A literal past 128 bits is out of the range of every integer type, so with
-/// its place's integer type, `target`, known it names that type's range, R-310.
-pub(super) fn number_problem_describe(
-    problem: NumberProblem,
+/// The message and label of a literal past 128 bits, out of the range of every integer type: with its place's integer
+/// type, `target`, known it names that type's range, R-310.
+pub(super) fn too_wide_text(
     view: &View<'_>,
     number: NodeIndex,
     negative: bool,
     target: Option<Type>,
-) -> (String, Span, &'static str) {
-    let span = view.token_span(number);
-    let literal = view.token_text(number);
-    match problem {
-        NumberProblem::Malformed(offset) => {
-            let wrong = view.token_bytes(number)[offset as usize];
-            let base = match lang::integer_radix(view.token_bytes(number)) {
-                2 => "binary",
-                8 => "octal",
-                16 => "hexadecimal",
-                _ => "decimal",
-            };
-            let message = match wrong {
-                b'_' => "`_` stands only between two digits".to_owned(),
-                b'0' => "a decimal literal starts with no `0`; `0o` starts an octal one".to_owned(),
-                _ => format!("`{}` is no {base} digit", char::from(wrong)),
-            };
-            let start = span.start + offset;
-            (message, Span::new(span.file, start, start + 1), "the first wrong byte")
-        }
-        NumberProblem::DigitsMissing => (format!("`{literal}` has no digits after its prefix"), span, "no digits"),
-        NumberProblem::TooWide => {
-            let scalar = target.and_then(Type::as_scalar).filter(|scalar| scalar.is_integer());
-            let bounds = scalar.and_then(|scalar| {
-                lang::integer_literal(scalar, Integer::negative(u128::MAX)).err().map(|error| (scalar, error))
-            });
-            if let Some((scalar, lang::LiteralError::OutOfRange { minimum, maximum })) = bounds {
-                let sign = if negative { "-" } else { "" };
-                let message = format!("`{sign}{literal}` is out of the range of `{scalar}`, {minimum} to {maximum}");
-                return (message, span, "out of range");
-            }
-            ("this integer passes 128 bits, which no integer type holds".to_owned(), span, "too wide")
-        }
-        NumberProblem::Float => ("this number is a float".to_owned(), span, "a float"),
+) -> (String, &'static str) {
+    let scalar = target.and_then(Type::as_scalar).filter(|scalar| scalar.is_integer());
+    let bounds = scalar.and_then(|scalar| {
+        lang::integer_literal(scalar, Integer::negative(u128::MAX)).err().map(|error| (scalar, error))
+    });
+    if let Some((scalar, lang::LiteralError::OutOfRange { minimum, maximum })) = bounds {
+        let literal = format!("{}{}", if negative { "-" } else { "" }, view.token_text(number));
+        return (format!("`{literal}` is out of the range of `{scalar}`, {minimum} to {maximum}"), "out of range");
     }
+    ("this integer passes 128 bits, which no integer type holds".to_owned(), "too wide")
 }
 
 /// A chain's operand being folded: checked, a node not yet checked, or a literal not yet typed, R-261.
@@ -263,15 +236,15 @@ impl BodyChecker<'_> {
                 let has_place = expected.is_some_and(|expected| !expected.is_error());
                 return self.value_waits(if has_place { "P1a" } else { "P3" });
             }
+            Err(NumberProblem::Malformed) => return self.error_expression(),
             // A literal is exact up to R-262's limit, so with no type to pass it is not wrong yet.
             Err(NumberProblem::TooWide) if expected.is_some_and(|expected| expected.is_error()) => {
                 return self.error_expression();
             }
-            Err(problem) => {
+            Err(NumberProblem::TooWide) => {
                 // Only a place's own type has a range to name; with none, no candidate or default decided one.
-                let (message, span, label) = number_problem_describe(problem, &self.view, number, negative, expected);
-                let span = if problem == NumberProblem::TooWide { at } else { span };
-                self.error(Code::LiteralInvalid, message, span, label);
+                let (message, label) = too_wide_text(&self.view, number, negative, expected);
+                self.error(Code::LiteralInvalid, message, at, label);
                 return self.error_expression();
             }
         };

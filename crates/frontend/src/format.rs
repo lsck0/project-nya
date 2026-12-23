@@ -14,7 +14,7 @@ use std::ops::Range;
 use harness::log::Level;
 
 use crate::diagnostic::{Code, FileId};
-use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, parse};
+use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, number_fault, parse};
 
 /// The column budget of a line, R-004.
 pub const WIDTH_MAX: usize = 120;
@@ -166,9 +166,9 @@ fn tokens_compared(tree: &SyntaxTree) -> impl Iterator<Item = TokenIndex> + '_ {
 
 /// A number literal's spelling as `nya format` writes it, R-262: hex digits uppercase, the base prefix and the
 /// exponent letter lowercase, every other byte as written. A token that is no literal of R-262's forms stays as
-/// written, since the checker reports it.
+/// written, since the parser reports it.
 pub fn number_canonical(text: &[u8]) -> impl Iterator<Item = u8> + '_ {
-    let valid = number_valid(text);
+    let valid = number_fault(text).is_none();
     let hexadecimal = valid && matches!(text.get(1), Some(b'x' | b'X'));
     let exponent = text.iter().position(|&byte| matches!(byte, b'p' | b'P')).filter(|_| hexadecimal);
     let digits_end = exponent.unwrap_or(text.len());
@@ -177,46 +177,6 @@ pub fn number_canonical(text: &[u8]) -> impl Iterator<Item = u8> + '_ {
         _ if hexadecimal && (2..digits_end).contains(&index) => byte.to_ascii_uppercase(),
         _ => byte.to_ascii_lowercase(),
     })
-}
-
-/// Whether `text` is a number literal of R-262: decimal, `0x`, `0o` or `0b` integers, decimal floats with a fraction,
-/// an exponent or both, and hexadecimal floats with their binary exponent, `_` only between two digits.
-fn number_valid(text: &[u8]) -> bool {
-    fn digits(text: &[u8], radix: u32) -> bool {
-        let digit = |byte: &u8| char::from(*byte).is_digit(radix);
-        text.first().is_some_and(digit)
-            && text.last().is_some_and(digit)
-            && text.iter().all(|byte| digit(byte) || *byte == b'_')
-            && !text.windows(2).any(|pair| pair == b"__")
-    }
-    fn exponent(text: &[u8]) -> bool {
-        digits(text.strip_prefix(b"+").or_else(|| text.strip_prefix(b"-")).unwrap_or(text), 10)
-    }
-    fn split(text: &[u8], at: impl Fn(u8) -> bool) -> (&[u8], Option<&[u8]>) {
-        match text.iter().position(|&byte| at(byte)) {
-            Some(position) => (&text[..position], Some(&text[position + 1..])),
-            None => (text, None),
-        }
-    }
-    match text {
-        [b'0', b'x' | b'X', rest @ ..] => {
-            let (mantissa, power) = split(rest, |byte| matches!(byte, b'p' | b'P'));
-            let (whole, fraction) = split(mantissa, |byte| byte == b'.');
-            digits(whole, 16)
-                && fraction.is_none_or(|fraction| digits(fraction, 16) && power.is_some())
-                && power.is_none_or(exponent)
-        }
-        [b'0', b'o' | b'O', rest @ ..] => digits(rest, 8),
-        [b'0', b'b' | b'B', rest @ ..] => digits(rest, 2),
-        _ => {
-            let (mantissa, power) = split(text, |byte| matches!(byte, b'e' | b'E'));
-            let (whole, fraction) = split(mantissa, |byte| byte == b'.');
-            digits(whole, 10)
-                && (whole == b"0" || !whole.starts_with(b"0"))
-                && fraction.is_none_or(|fraction| digits(fraction, 10))
-                && power.is_none_or(exponent)
-        }
-    }
 }
 
 /// A comment without the spaces, tabs and `\r` at its end.
@@ -515,12 +475,12 @@ impl<'tree> Layout<'tree> {
 
     /// Marks each statement holding a syntax error, a child of the file, a block or a struct's members, so it is kept
     /// as written and its file formatted around it: the innermost one holding an `Error` node, and the innermost ones
-    /// on either side of each diagnostic's position. The scope line's own diagnostics, N0001 and N0006, leave
-    /// the structure whole and mark nothing.
+    /// on either side of each diagnostic's position. The scope line's own diagnostics, N0001 and N0006, and a
+    /// malformed number's, N0010, leave the structure whole and mark nothing.
     fn as_written_mark(&mut self) {
         let tree = self.tree;
         let structural = |diagnostic: &&crate::diagnostic::Diagnostic| {
-            !matches!(diagnostic.code, Code::MissingScopeLine | Code::DocCommentAboveScopeLine)
+            !matches!(diagnostic.code, Code::MissingScopeLine | Code::DocCommentAboveScopeLine | Code::LiteralInvalid)
         };
         let has_errors = tree.kinds.contains(&NodeKind::Error);
         if !has_errors && !tree.diagnostics.iter().any(|diagnostic| structural(&diagnostic)) {
@@ -1452,6 +1412,7 @@ mod tests {
             "scope main;\nconst f := fn() {\n    go();\n    let y :=  x'c' ;\n    stop();\n};\n"
         );
         assert_eq!(stable("scope main;\n}  const b:=2;\n"), "scope main;\n}  const b := 2;\n");
+        assert_eq!(stable("scope  if;\nconst b:=2;\n"), "scope  if;\nconst b := 2;\n");
         assert_eq!(format(b"const x:=1;", FileId(0), "main").as_deref(), Ok(&b"const x := 1;\n"[..]));
         assert_eq!(format(b"", FileId(0), "main").as_deref(), Ok(&b""[..]));
         assert!(Refusal::Unstable("a fault".to_owned()).to_string().contains("a fault"));

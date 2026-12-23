@@ -438,6 +438,134 @@ fn hexadecimal_fraction(source: &[u8], position: usize) -> bool {
     end > position && matches!(source.get(end), Some(b'p' | b'P'))
 }
 
+/// Why a number token is no literal of R-262.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NumberFault {
+    /// The byte at this offset is the first one no form of R-262 takes there.
+    WrongByte(u32),
+    /// A decimal opens with a `0` before another digit, `0755` or `0_755`.
+    LeadingZero,
+    /// A hexadecimal float without its binary exponent, `0x1.8`.
+    ExponentMissing,
+    /// The token ends where a digit must follow, `0x` or `1e+`.
+    DigitMissing,
+}
+
+/// Where a number stands, which decides what its check takes in and what its fix may write.
+#[derive(Clone, Copy)]
+enum NumberPlace {
+    /// Where an operand starts, with the `.` before or after it that misses its digit, `.5` and `5.`.
+    Operand { dot_leads: bool, dot_trails: bool },
+    /// A tuple's field after a `.`, a decimal integer.
+    Member,
+}
+
+/// The radix a number token's prefix states and the length of that prefix, R-262.
+pub fn number_radix(text: &[u8]) -> (u32, usize) {
+    match text {
+        [b'0', b'x' | b'X', ..] => (16, 2),
+        [b'0', b'o' | b'O', ..] => (8, 2),
+        [b'0', b'b' | b'B', ..] => (2, 2),
+        _ => (10, 0),
+    }
+}
+
+/// What keeps `text`, one number token, from being a literal of R-262, `None` for a literal: a decimal, `0x`, `0o` or
+/// `0b` integer, a decimal float with a fraction, an exponent or both, or a hexadecimal float with its binary
+/// exponent, `_` only between two digits. The parser reports it, and the checker and the formatter read it.
+pub fn number_fault(text: &[u8]) -> Option<NumberFault> {
+    let digits_plain = text.first().is_some_and(|&first| first != b'0' || text.len() == 1);
+    if digits_plain && text.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let (radix, prefix) = number_radix(text);
+    let zero_leads = text.first() == Some(&b'0')
+        && text[1..].iter().find(|&&byte| byte != b'_').is_some_and(|byte| byte.is_ascii_digit());
+    if radix == 10 && zero_leads {
+        return Some(NumberFault::LeadingZero);
+    }
+    let parts = || -> Result<(), NumberFault> {
+        let mut end = digits_end(text, prefix, radix)?;
+        let has_fraction = matches!(radix, 10 | 16) && text.get(end) == Some(&b'.');
+        if has_fraction {
+            end = digits_end(text, end + 1, radix)?;
+        }
+        let exponent = match text.get(end) {
+            None if has_fraction && radix == 16 => return Err(NumberFault::ExponentMissing),
+            None => return Ok(()),
+            Some(b'e' | b'E') => radix == 10,
+            Some(b'p' | b'P') => radix == 16,
+            Some(_) => false,
+        };
+        if !exponent {
+            return Err(NumberFault::WrongByte(end as u32));
+        }
+        let sign = usize::from(matches!(text.get(end + 1), Some(b'+' | b'-')));
+        let end = digits_end(text, end + 1 + sign, 10)?;
+        if end < text.len() { Err(NumberFault::WrongByte(end as u32)) } else { Ok(()) }
+    };
+    parts().err()
+}
+
+/// The end of the run of digits and `_` from `start`, which holds a digit and each `_` between two of them.
+fn digits_end(text: &[u8], start: usize, radix: u32) -> Result<usize, NumberFault> {
+    let digit = |index: usize| text.get(index).is_some_and(|&byte| char::from(byte).is_digit(radix));
+    let mut end = start;
+    while end < text.len() {
+        let separator = text[end] == b'_' && end > start && digit(end - 1) && digit(end + 1);
+        if !digit(end) && !separator {
+            break;
+        }
+        end += 1;
+    }
+    match text.get(end) {
+        None if end == start => Err(NumberFault::DigitMissing),
+        Some(b'_') => Err(NumberFault::WrongByte(end as u32)),
+        Some(_) if end == start => Err(NumberFault::WrongByte(end as u32)),
+        _ => Ok(end),
+    }
+}
+
+/// The spelling the fix of `0755` writes: the octal `0o755` C reads, or the decimal without its zeros where the digits
+/// or the form are not octal's; `None` where neither is a literal.
+fn leading_zero_fix(text: &str) -> Option<(Applicability, String)> {
+    let rest = text.trim_start_matches(['0', '_']);
+    let octal = format!("0o{rest}");
+    if number_fault(octal.as_bytes()).is_none() {
+        return Some((Applicability::Certain, octal));
+    }
+    let zero = if rest.starts_with(|first: char| first.is_ascii_digit()) { "" } else { "0" };
+    let decimal = format!("{zero}{rest}");
+    number_fault(decimal.as_bytes()).is_none().then_some((Applicability::Suggested, decimal))
+}
+
+/// The conversion the fix of a suffix writes, `km.(12)` for `12km`: the suffix as a type's name over the literal before
+/// it. A suffix on a number of another base is one only as a scalar's name, `0xFFu32`, since `0xFG` is a wrong digit.
+fn suffix_fix(text: &str, at: u32) -> Option<String> {
+    let (number, suffix) = text.split_at_checked(at as usize)?;
+    let scalar = suffix
+        .strip_prefix(['u', 's', 'f'])
+        .is_some_and(|bits| !bits.is_empty() && bits.bytes().all(|byte| byte.is_ascii_digit()));
+    let named = suffix.starts_with(|first: char| first.is_ascii_alphabetic()) && stem_is_identifier(suffix);
+    let suffixed =
+        number_fault(number.as_bytes()).is_none() && named && (number_radix(number.as_bytes()).0 == 10 || scalar);
+    suffixed.then(|| format!("{suffix}.({number})"))
+}
+
+/// What the byte at `offset` of a number is wrong in: its exponent, a decimal integer in either base, or its base.
+fn wrong_byte_describe(text: &str, offset: usize) -> String {
+    let (before, rest) = text.split_at_checked(offset).unwrap_or((text, ""));
+    let byte = rest.chars().next().unwrap_or(' ');
+    let base = match number_radix(text.as_bytes()).0 {
+        _ if byte == '_' => return "`_` stands only between two digits".to_owned(),
+        16 if !before.contains(['p', 'P']) => "hexadecimal",
+        8 => "octal",
+        2 => "binary",
+        _ => "decimal",
+    };
+    format!("`{byte}` is no {base} digit")
+}
+
 /// A string from just past its opening `"`: `escapes` lets `\` take the next byte, R-106; a prefixed literal's raw
 /// text has `\"` as its one escape, R-195. Invalid UTF-8 inside stays in the token, for the checker to report.
 fn string_scan(
@@ -508,17 +636,20 @@ fn non_ascii_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
 }
 
 /// N0001 from the tokens alone, R-238: the file's first token that is not a comment opens its scope line, `scope`, a
-/// name and `;`, or `(` for parameters, or `requires`. A missing `;` is a `certain` fix where the line ends after the
-/// name, `suggested` before a declaration on it, and none before anything else, the rest of a mistyped name. A scope
-/// line standing below moves up where the line belongs, below the file's comments and above the `///` of the
-/// declaration there, R-122; otherwise the fix inserts `scope <stem>;` there, `certain` only when the stem is an
-/// identifier and no `scope name` the parser could read as a misplaced scope line stands below.
+/// name and `;`, or `(` for parameters, or `requires`. A reserved word in the name's place states the line too, and the
+/// parser reports the word, R-122. A missing `;` is a `certain` fix where the line ends after the name, `suggested`
+/// before a declaration on it, and none before anything else, the rest of a mistyped name. A scope line standing below
+/// moves up where the line belongs, below the file's comments and above the `///` of the declaration there, R-122;
+/// otherwise the fix inserts `scope <stem>;` there, `certain` only when the stem is an identifier and no `scope name`
+/// the parser could read as a misplaced scope line stands below.
 pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &str) -> Option<Diagnostic> {
     let first = tokens.significant(TokenIndex(0));
     let name = tokens.significant(TokenIndex(first.0 + 1));
     let after = tokens.significant(TokenIndex(name.0 + 1));
-    let opens_scope = tokens.kind(first) == TokenKind::Scope && tokens.kind(name) == TokenKind::Identifier;
-    if opens_scope && matches!(tokens.kind(after), TokenKind::Semicolon | TokenKind::ParenOpen | TokenKind::Requires) {
+    let scope_first = tokens.kind(first) == TokenKind::Scope;
+    let named = tokens.kind(name) == TokenKind::Identifier;
+    let goes_on = matches!(tokens.kind(after), TokenKind::Semicolon | TokenKind::ParenOpen | TokenKind::Requires);
+    if scope_first && goes_on && (named || tokens.kind(name).is_keyword()) {
         return None;
     }
     // A `scope name` the move below cannot take may still read as a misplaced scope line, so inserting is no
@@ -530,7 +661,7 @@ pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &s
     let applicability =
         if stem_is_identifier(stem) && !scope_name_follows { Applicability::Certain } else { Applicability::Suggested };
     let diagnostic = Diagnostic::error(Code::MissingScopeLine, "missing scope line");
-    if opens_scope {
+    if scope_first && named {
         let end = tokens.range(name).end;
         let line_ends = tokens.kind(after) == TokenKind::Eof
             || source[end as usize..tokens.range(after).start as usize].contains(&b'\n');
@@ -1820,10 +1951,202 @@ impl Parser<'_> {
         }
     }
 
+    /// A number where an operand starts, with a `.` beside no digit taken in, `.5`, `5.` or `0755.`, R-262: a `Number`
+    /// leaf, or one `Error` leaf over its tokens where such a `.` stands.
+    fn number(&mut self) -> u32 {
+        let first = self.token(0);
+        let dot_leads = self.eat(TokenKind::Dot);
+        let digits = self.advance();
+        if dot_leads {
+            // After `(` or `,` the digits lex as a member's, so the rest of the literal, `e-3`, is tokens of its own.
+            let start = self.tree.tokens.range(TokenIndex(digits)).start;
+            let end = number_end(self.source, start as usize, &[]) as u32;
+            while self.peek() != TokenKind::Eof && self.tree.tokens.range(TokenIndex(self.token(0))).end <= end {
+                self.advance();
+            }
+        }
+        let dot_trails = self.dot_without_digit_at(0);
+        if dot_trails {
+            self.advance();
+        }
+        self.number_check(first, NumberPlace::Operand { dot_leads, dot_trails });
+        self.node(if dot_leads || dot_trails { NodeKind::Error } else { NodeKind::Number }, first, [0, 0])
+    }
+
+    /// Whether the token at `offset` is a `.` touching the number before it that opens no suffix: what opens one, a
+    /// field, a conversion or a literal, touches its `.`, so in `x > 5. and y` the `.` is the number's.
+    fn dot_without_digit_at(&self, offset: usize) -> bool {
+        let next = self.kind_at(offset + 1);
+        let suffix =
+            matches!(next, TokenKind::BraceOpen | TokenKind::ParenOpen | TokenKind::Identifier | TokenKind::Number)
+                || next.is_keyword();
+        self.kind_at(offset) == TokenKind::Dot && self.adjacent(offset) && !(suffix && self.adjacent(offset + 1))
+    }
+
+    /// Reports the number from the token `first` to the last one consumed when it is no literal of R-262, once, at its
+    /// first wrong byte or at the `.` that misses a digit, with its fix. The number is judged with that digit, a `0`,
+    /// in place, so an edit always writes a literal or a conversion of one.
+    fn number_check(&mut self, first: u32, place: NumberPlace) {
+        let start = self.tree.tokens.range(TokenIndex(first)).start;
+        let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
+        let text = self.source.get(start as usize..end as usize).unwrap_or_default();
+        let (dot_leads, dot_trails) = match place {
+            NumberPlace::Operand { dot_leads, dot_trails } => (dot_leads, dot_trails),
+            NumberPlace::Member => (false, false),
+        };
+        if !dot_leads && !dot_trails && number_fault(text).is_none() {
+            return;
+        }
+        let zero = |missing: bool| if missing { "0" } else { "" };
+        let text = format!("{}{}{}", zero(dot_leads), String::from_utf8_lossy(text), zero(dot_trails));
+        let span = |start: u32, end: u32| Span::new(self.file, start, end);
+        let literal = span(start, end);
+        let error = |message: &str, label: &str, primary: Span| {
+            Diagnostic::error(Code::LiteralInvalid, message).with_primary(primary, label)
+        };
+        let dot_error = |dot: u32| {
+            let message = "a float has a digit on both sides of its `.`";
+            error(message, "a digit is missing beside this", span(dot, dot + 1))
+        };
+        let conversion = |diagnostic: Diagnostic, fix: String| {
+            let help = format!("convert the number, `{fix}`");
+            diagnostic.with_help(help).with_edit(Applicability::Suggested, literal, fix)
+        };
+        let diagnostic = match number_fault(text.as_bytes()) {
+            None => {
+                let (dot, at) = if dot_leads { (start, start) } else { (end - 1, end) };
+                dot_error(dot).with_help("write the `0`").with_edit(Applicability::Certain, span(at, at), "0")
+            }
+            Some(fault) if dot_leads => {
+                let fix = match fault {
+                    NumberFault::WrongByte(offset) => suffix_fix(&text, offset),
+                    _ => None,
+                };
+                let diagnostic = dot_error(start);
+                match fix {
+                    Some(fix) => conversion(diagnostic, fix),
+                    None => diagnostic,
+                }
+            }
+            Some(NumberFault::LeadingZero) => {
+                let message = "a decimal literal starts with no `0`; `0o` starts an octal one";
+                let diagnostic = error(message, "a leading `0`", span(start, start + 1));
+                match leading_zero_fix(&text) {
+                    Some((applicability, fix)) => {
+                        // A tuple's field is a decimal integer, so its fix never writes an octal.
+                        let (applicability, fix) = match place {
+                            NumberPlace::Member => (Applicability::Suggested, fix.replacen("0o", "", 1)),
+                            NumberPlace::Operand { .. } => (applicability, fix),
+                        };
+                        diagnostic.with_help(format!("write `{fix}`")).with_edit(applicability, literal, fix)
+                    }
+                    None => diagnostic,
+                }
+            }
+            Some(NumberFault::ExponentMissing) => {
+                let message = "a hexadecimal float ends in its binary exponent, `p` and a decimal integer";
+                let fix = format!("{}p0", zero(dot_trails));
+                error(message, "no `p` exponent", literal).with_help(format!("append `{fix}`")).with_edit(
+                    Applicability::Certain,
+                    span(end, end),
+                    fix,
+                )
+            }
+            Some(NumberFault::DigitMissing) => {
+                let message = match number_radix(text.as_bytes()) {
+                    (_, prefix) if prefix == text.len() => format!("`{text}` has no digits after its prefix"),
+                    _ => "this number ends where a digit must follow".to_owned(),
+                };
+                error(&message, "no digit at its end", literal)
+            }
+            Some(NumberFault::WrongByte(offset)) => {
+                let message = wrong_byte_describe(&text, offset as usize);
+                let at = start + offset;
+                match suffix_fix(&text, offset) {
+                    Some(fix) => conversion(error(&message, "a number takes no suffix", span(at, at + 1)), fix),
+                    None => error(&message, "the first wrong byte", span(at, at + 1)),
+                }
+            }
+        };
+        self.tree.diagnostics.push(diagnostic);
+    }
+
+    /// Whether a reserved word stands at `offset` as a declared name, followed by what follows one, R-122.
+    fn reserved_name_at(&self, offset: usize) -> bool {
+        let follows = matches!(
+            self.kind_at(offset + 1),
+            TokenKind::Colon | TokenKind::ColonEqual | TokenKind::Semicolon | TokenKind::Comma | TokenKind::ParenClose
+        );
+        self.kind_at(offset).is_keyword() && (follows || self.symbol_at(offset + 1, b"="))
+    }
+
+    /// Whether the token here is its statement's last, a `;` or `}` after it.
+    fn statement_ends_after(&self) -> bool {
+        matches!(self.kind_at(1), TokenKind::Semicolon | TokenKind::BraceClose)
+    }
+
+    /// Whether a statement can open here, so a `;` before it separates two. A reserved word that ends its statement
+    /// opens one only where it is a whole one, `break;`, and an operator may be a misspaced infix one.
+    fn statement_starts(&self) -> bool {
+        match self.peek() {
+            TokenKind::Return | TokenKind::Break | TokenKind::Continue | TokenKind::True | TokenKind::False => true,
+            TokenKind::Symbol => false,
+            kind if kind.is_keyword() && self.statement_ends_after() => false,
+            TokenKind::Pub | TokenKind::Const | TokenKind::Let | TokenKind::Defer => true,
+            _ => self.operand_starts(0, NORMAL),
+        }
+    }
+
+    /// Reports a reserved word standing where a jump's label does, on its line, R-122: one that
+    /// ends the statement or opens none. It stays for `semicolon_expect` to skip with the rest of its line, and any
+    /// other word opens the next statement, after a missing `;`.
+    fn reserved_word_refuse(&mut self, what: &str) {
+        let stands = self.statement_ends_after() || !self.statement_starts();
+        if self.peek().is_keyword() && !self.newline_before(0) && stands {
+            self.name_expected(what);
+        }
+    }
+
+    /// Reports the token here, which stands where a name does, as `expected` does, a reserved word as one, R-122.
+    fn name_expected(&mut self, what: &str) {
+        let word = self.peek().is_keyword().then(|| self.found_describe());
+        if self.expected(what)
+            && let (Some(word), Some(diagnostic)) = (word, self.tree.diagnostics.last_mut())
+        {
+            diagnostic.message = format!("expected {what}, found the reserved word {word}");
+        }
+    }
+
+    /// The error node of a reserved word standing as a declared name, after `$` or `mut` too, reported once and passed
+    /// over so what follows it still parses, R-122; 0 where none stands. `let true := f() else` matches the value
+    /// `true`, R-276, and names nothing.
+    fn reserved_name(&mut self, what: &str) -> u32 {
+        let modifier = match self.peek() {
+            TokenKind::Dollar => Some(NodeKind::CompileTime),
+            TokenKind::Mut => Some(NodeKind::Mut),
+            _ => None,
+        };
+        let value_pattern = matches!(self.peek(), TokenKind::True | TokenKind::False)
+            && self.kind_at(1) == TokenKind::ColonEqual
+            && self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Let;
+        let modifier = modifier.filter(|_| self.reserved_name_at(1));
+        if modifier.is_none() && (value_pattern || !self.reserved_name_at(0)) {
+            return 0;
+        }
+        let first = self.token(0);
+        if modifier.is_some() {
+            self.advance();
+        }
+        self.name_expected(what);
+        let word = self.leaf(NodeKind::Error);
+        modifier.map_or(word, |kind| self.node(kind, first, [word, 0]))
+    }
+
     /// A statement's `;`; when it is missing, the diagnostic stands at the empty span after the statement, where its fix
     /// inserts it, R-141. The fix is certain where the line, the block or the file ends there; a statement that goes on
     /// on the same line may lack an operator or a comma instead, so its fix is suggested and it is skipped to its end.
     /// A `limit` it goes on with starts no statement, so no `;` before it helps: the error is the reserved word, R-122.
+    /// Any other reserved word that opens no statement, `1 else;`, is what is wrong too and stands in the error.
     fn semicolon_expect(&mut self) {
         if self.eat(TokenKind::Semicolon) {
             return;
@@ -1831,6 +2154,8 @@ impl Parser<'_> {
         let goes_on = !self.newline_before(0) && !matches!(self.peek(), TokenKind::Eof | TokenKind::BraceClose);
         if goes_on && self.peek() == TokenKind::Limit {
             self.limit_misplaced();
+        } else if goes_on && self.peek().is_keyword() && !self.statement_starts() {
+            self.name_expected("`;`");
         } else if self.expected("`;`") {
             let applicability = if goes_on { Applicability::Suggested } else { Applicability::Certain };
             let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
@@ -2015,7 +2340,9 @@ impl Parser<'_> {
     fn file_parse(&mut self) {
         let root = self.node(NodeKind::File, 0, [0, 0]);
         let mark = self.stack.len();
-        if self.peek() == TokenKind::Scope && self.kind_at(1) == TokenKind::Identifier {
+        // Where N0001 reports nothing the file opens with its scope line, a reserved word as its name included.
+        let named = self.kind_at(1) == TokenKind::Identifier || !self.scope_line_reported;
+        if self.peek() == TokenKind::Scope && named {
             let line = self.scope_line(self.scope_line_reported);
             self.stack.push(line);
             self.recovery_push();
@@ -2034,7 +2361,12 @@ impl Parser<'_> {
     fn scope_line(&mut self, semicolon_reported: bool) -> u32 {
         let first = self.advance();
         let mark = self.stack.len();
-        let name = self.leaf(NodeKind::Identifier);
+        let name = if self.name_at(0) {
+            self.leaf(NodeKind::Identifier)
+        } else {
+            self.name_expected("a name");
+            self.leaf(NodeKind::Error)
+        };
         self.stack.push(name);
         let parameters = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
             self.list(NodeKind::ParameterList, TokenKind::ParenClose, Item::Parameter).0
@@ -2139,14 +2471,24 @@ impl Parser<'_> {
             TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration(),
             TokenKind::Return => {
                 self.advance();
-                let value = if self.statement_ends() { 0 } else { self.value_expect() };
+                let value = if self.statement_ends() { 0 } else { self.chain(NORMAL) };
+                let next_opens = self.newline_before(0)
+                    || self.peek().is_keyword() && !self.statement_ends_after() && self.statement_starts();
+                if value == 0 && !self.statement_ends() && !next_opens {
+                    self.name_expected("a value");
+                }
                 self.semicolon_expect();
                 self.node(NodeKind::Return, first, [value, 0])
             }
             TokenKind::Break | TokenKind::Continue => {
                 let kind = if self.peek() == TokenKind::Break { NodeKind::Break } else { NodeKind::Continue };
                 self.advance();
-                let label = if self.name_at(0) { self.leaf(NodeKind::Identifier) } else { 0 };
+                let label = if self.name_at(0) {
+                    self.leaf(NodeKind::Identifier)
+                } else {
+                    self.reserved_word_refuse("a label");
+                    0
+                };
                 let value = if kind == NodeKind::Break && label != 0 && !self.statement_ends() {
                     self.value_expect()
                 } else {
@@ -2186,7 +2528,8 @@ impl Parser<'_> {
                 if expression == 0 {
                     self.expected("a statement");
                     // A reserved word standing as a name, `limit = 3;`, takes the rest of its line with it.
-                    self.recovery_pending = self.peek().is_keyword() && self.kind_at(1) == TokenKind::Symbol;
+                    self.recovery_pending =
+                        self.peek().is_keyword() && self.kind_at(1) == TokenKind::Symbol || self.reserved_name_at(0);
                     return 0;
                 }
                 // A label after the clause, `loop limit none :outer {`, is one error, its line skipped with it.
@@ -2256,7 +2599,9 @@ impl Parser<'_> {
         let mark = self.stack.len();
         let is_let = !self.eat(TokenKind::Pub) && self.eat(TokenKind::Let);
         if is_let {
-            self.eat(TokenKind::Mut);
+            if !self.reserved_name_at(0) {
+                self.eat(TokenKind::Mut);
+            }
         } else if !self.eat(TokenKind::Const) {
             self.expected("`const`");
             self.eat(TokenKind::Let);
@@ -2286,6 +2631,10 @@ impl Parser<'_> {
     /// What a declaration names or takes apart: an operand, but no type's own expression, whose word is no name, R-122.
     /// A `const` names what it declares, so no literal stands there as one does in a `let` that takes a value apart.
     fn pattern(&mut self, what: &str, is_let: bool, read: fn(&mut Self) -> u32) -> u32 {
+        let word = self.reserved_name(what);
+        if word != 0 {
+            return word;
+        }
         let unnamed = match self.peek() {
             TokenKind::Scope | TokenKind::Struct | TokenKind::Union | TokenKind::Enum => true,
             TokenKind::Pub | TokenKind::Distinct => self.distinct_starts(0),
@@ -2423,7 +2772,7 @@ impl Parser<'_> {
             return self.node(NodeKind::Annotated, first, [annotations, item]);
         }
         if self.peek() != TokenKind::Identifier {
-            self.expected("a field");
+            self.name_expected("a field");
             self.recovery_pending = true;
             return 0;
         }
@@ -2919,7 +3268,10 @@ impl Parser<'_> {
             TokenKind::Let => context.bindings,
             TokenKind::Dot if !self.operator_at(offset) => {
                 let next = self.kind_at(offset + 1);
-                next == TokenKind::BraceOpen || next == TokenKind::Identifier || next.is_keyword()
+                next == TokenKind::BraceOpen
+                    || next == TokenKind::Identifier
+                    || next.is_keyword()
+                    || next == TokenKind::Number && self.adjacent(offset + 1)
             }
             TokenKind::Symbol | TokenKind::Dot => self.operator_at(offset) && !self.spaced_right(offset),
             _ => false,
@@ -2992,7 +3344,10 @@ impl Parser<'_> {
                     }
                     kind if kind == TokenKind::Identifier || kind == TokenKind::Number || kind.is_keyword() => {
                         self.advance();
-                        self.advance();
+                        let name = self.advance();
+                        if kind == TokenKind::Number {
+                            self.number_check(name, NumberPlace::Member);
+                        }
                         node = self.node(NodeKind::Member, first, [node, 0]);
                     }
                     _ => {
@@ -3077,7 +3432,7 @@ impl Parser<'_> {
         let first = self.token(0);
         match self.peek() {
             TokenKind::Identifier => self.leaf(NodeKind::Identifier),
-            TokenKind::Number => self.leaf(NodeKind::Number),
+            TokenKind::Number => self.number(),
             TokenKind::String | TokenKind::StringUnterminated => self.leaf(NodeKind::String),
             TokenKind::PrefixedString | TokenKind::PrefixedStringUnterminated => self.leaf(NodeKind::PrefixedString),
             TokenKind::Character | TokenKind::CharacterUnterminated => self.leaf(NodeKind::Character),
@@ -3088,6 +3443,7 @@ impl Parser<'_> {
                 let items = parser.literal_items();
                 parser.node(NodeKind::Literal, first, [0, items])
             }),
+            TokenKind::Dot if self.kind_at(1) == TokenKind::Number && self.adjacent(1) => self.number(),
             TokenKind::Dot => {
                 self.advance();
                 if self.peek() == TokenKind::Identifier || self.peek().is_keyword() {
@@ -3385,10 +3741,12 @@ impl Parser<'_> {
         }
         let mark = self.stack.len();
         let items = self.tree.named_items.len();
-        let name = self.chain(OPERAND);
+        let name = match self.reserved_name("a parameter") {
+            0 => self.chain(OPERAND),
+            word => word,
+        };
         self.items_place(items, ItemPlace::Pattern);
         if name == 0 {
-            self.expected("a parameter");
             return 0;
         }
         self.stack.push(name);
@@ -4584,7 +4942,65 @@ mod tests {
     }
 
     #[test]
-    fn missing_semicolon_suggests_one_and_parses_on() {
+    fn a_scope_line_naming_a_reserved_word_is_one_error_at_the_word() {
+        for word in TokenKind::KEYWORD_TEXTS {
+            for rest in [";", "(size: u32 = 1);"] {
+                let source = format!("// c\nscope {word}{rest}\nconst x := 1;\n");
+                assert_eq!(one_fix(&source), (Code::UnexpectedToken, 11, vec![], source.clone()));
+                let tree = parse(source.as_bytes(), FileId(0), "main");
+                assert_eq!(tree.diagnostics[0].message, format!("expected a name, found the reserved word `{word}`"));
+                let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
+                assert_eq!(kinds, [NodeKind::ScopeLine, NodeKind::Declaration], "{source:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reserved_word_as_a_returned_value_is_one_error_at_it() {
+        for word in ["limit", "in", "case", "else", "and", "requires", "pub", "const", "defer", "break"] {
+            let source = format!("scope main;\nconst f := fn() {{\n    return {word};\n    stop();\n}};\n");
+            let at = source.find(&format!(" {word};")).unwrap_or_default() + 1;
+            assert_eq!(one_fix(&source), (Code::UnexpectedToken, at, vec![], source.clone()));
+            let message = &parse(source.as_bytes(), FileId(0), "main").diagnostics[0].message;
+            assert_eq!(*message, format!("expected a value, found the reserved word `{word}`"));
+        }
+        for next in ["let b := 2;", "defer f();"] {
+            for space in [" ", "\n"] {
+                let source = format!("scope main;\n{{ return{space}{next} }}\n");
+                assert_eq!(one_fix(&source).3, source.replace("return", "return;"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_that_opens_no_statement_gets_no_semicolon() {
+        for (body, wrong) in [
+            ("let x := 1 limit;", "limit"),
+            ("return 3 limit;", "limit"),
+            ("let x := 1 if;", "if"),
+            ("let x := 1);", ");"),
+            ("let x := 1, y;", ", y"),
+        ] {
+            let source = format!("scope main;\n{body}\nstop();\n");
+            let at = source.find(wrong).unwrap_or_default();
+            assert_eq!(one_fix(&source), (Code::UnexpectedToken, at, vec![], source.clone()), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_reserved_word_opening_a_statement_as_a_name_is_one_error_at_it() {
+        for word in ["limit", "else", "in", "case", "and", "requires"] {
+            for rest in [";", " := 3;", ": u32 = 3;", " = 3;"] {
+                let source = format!("scope main;\n{word}{rest}\nstop();\n");
+                assert_eq!(one_fix(&source), (Code::UnexpectedToken, 12, vec![], source.clone()));
+                let (statements, _) = statements(&format!("{word}{rest}\nstop();\n"));
+                assert_eq!(statements.len(), 2, "the word's line and the next statement: {statements:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn missing_semicolon_is_an_error_after_its_statement_and_parses_on() {
         let body = "let a := 1\nlet b := 2;";
         let (statements, codes) = statements(body);
         assert_eq!(codes, [Code::UnexpectedToken]);
@@ -4592,7 +5008,13 @@ mod tests {
         let source = format!("scope main;\n{body}");
         let tree = parse(source.as_bytes(), FileId(0), "main");
         let edit = tree.diagnostics.first().and_then(|diagnostic| diagnostic.edits.first());
-        assert_eq!(edit.map(|edit| (edit.span.start, edit.text.as_str())), Some((22, ";")));
+        let certain = Applicability::Certain;
+        assert_eq!(
+            edit.map(|edit| (edit.span.start, edit.text.as_str(), edit.applicability)),
+            Some((22, ";", certain))
+        );
+        let primary = tree.diagnostics[0].labels[0].span;
+        assert_eq!((primary.start, primary.end), (22, 22), "the empty span after the statement's last token, R-141");
     }
 
     #[test]
@@ -4616,6 +5038,226 @@ mod tests {
         assert_eq!(codes, [Code::InvalidToken]);
         let tree = parse("scope main;\nconst x := 1 \u{e9};\n".as_bytes(), FileId(0), "main");
         assert_eq!(tree.diagnostics.iter().filter(|diagnostic| diagnostic.code == Code::InvalidToken).count(), 1);
+    }
+
+    /// The one diagnostic of `source`: its code, start, and the source with its edits applied.
+    fn one_fix(source: &str) -> (Code, usize, Vec<Applicability>, String) {
+        let tree = parse(source.as_bytes(), FileId(0), "main");
+        assert!(tree.spans_walk(|_| {}).is_ok(), "{source:?} keeps a tree");
+        assert_eq!(tree.diagnostics.len(), 1, "{source:?} is one error: {:?}", tree.diagnostics);
+        let diagnostic = &tree.diagnostics[0];
+        let mut fixed = source.to_owned();
+        for edit in diagnostic.edits.iter().rev() {
+            fixed.replace_range(edit.span.start as usize..edit.span.end as usize, &edit.text);
+        }
+        let applicabilities = diagnostic.edits.iter().map(|edit| edit.applicability).collect();
+        (diagnostic.code, diagnostic.labels[0].span.start as usize, applicabilities, fixed)
+    }
+
+    #[test]
+    fn number_fault_names_the_first_wrong_byte() {
+        for literal in [
+            "0",
+            "7",
+            "10",
+            "1_000_000",
+            "0xFF_FF",
+            "0XfF",
+            "0o755",
+            "0b10",
+            "1.5",
+            "0.5",
+            "1e9",
+            "2.5e-3",
+            "1E+5",
+            "0x1p-126",
+            "0x1.8p3",
+            "0x1.FFFFFEp127",
+            "0x1e5",
+            "1_0.2_0e1_0",
+        ] {
+            assert_eq!(number_fault(literal.as_bytes()), None, "{literal}");
+        }
+        for (text, fault) in [
+            ("12km", NumberFault::WrongByte(2)),
+            ("1.5f32", NumberFault::WrongByte(3)),
+            ("0b102", NumberFault::WrongByte(4)),
+            ("0b1.0", NumberFault::WrongByte(3)),
+            ("0o78", NumberFault::WrongByte(3)),
+            ("0xFG", NumberFault::WrongByte(3)),
+            ("1__0", NumberFault::WrongByte(1)),
+            ("1_", NumberFault::WrongByte(1)),
+            ("0x_F", NumberFault::WrongByte(2)),
+            ("12_e3", NumberFault::WrongByte(2)),
+            ("1e_5", NumberFault::WrongByte(2)),
+            ("1e5x", NumberFault::WrongByte(3)),
+            ("0x1p2F", NumberFault::WrongByte(5)),
+            ("1p3", NumberFault::WrongByte(1)),
+            ("0755", NumberFault::LeadingZero),
+            ("0_1", NumberFault::LeadingZero),
+            ("0_", NumberFault::WrongByte(1)),
+            ("0_km", NumberFault::WrongByte(1)),
+            ("01.5", NumberFault::LeadingZero),
+            ("0x1.8", NumberFault::ExponentMissing),
+            ("0x", NumberFault::DigitMissing),
+            ("1e", NumberFault::DigitMissing),
+            ("0x1p-", NumberFault::DigitMissing),
+        ] {
+            assert_eq!(number_fault(text.as_bytes()), Some(fault), "{text}");
+        }
+    }
+
+    #[test]
+    fn malformed_number_is_one_error_whose_fix_writes_a_literal() {
+        let certain = Applicability::Certain;
+        let suggested = Applicability::Suggested;
+        for (wrong, offset, applicability, fixed) in [
+            ("0755", 0, certain, "0o755"),
+            ("0_755", 0, certain, "0o755"),
+            ("089", 0, suggested, "89"),
+            ("00", 0, suggested, "0"),
+            ("00.5", 0, suggested, "0.5"),
+            ("12km", 2, suggested, "km.(12)"),
+            ("1.5f32", 3, suggested, "f32.(1.5)"),
+            ("0xFFu32", 4, suggested, "u32.(0xFF)"),
+            ("0x1.8", 0, certain, "0x1.8p0"),
+            ("5.", 1, certain, "5.0"),
+            (".5", 0, certain, "0.5"),
+            ("(.5)", 1, certain, "(0.5)"),
+            ("(.5e3)", 1, certain, "(0.5e3)"),
+            ("f(5., 1)", 3, certain, "f(5.0, 1)"),
+            ("-.5", 1, certain, "-0.5"),
+            ("1 + 5.", 5, certain, "1 + 5.0"),
+            ("pair.01", 5, suggested, "pair.1"),
+            ("x > 5. and y", 5, certain, "x > 5.0 and y"),
+            ("x > 5. or y", 5, certain, "x > 5.0 or y"),
+            ("5. in y", 1, certain, "5.0 in y"),
+            ("(5. , 1)", 2, certain, "(5.0 , 1)"),
+            ("5.\n", 1, certain, "5.0\n"),
+            ("0755.", 0, suggested, "755.0"),
+            ("x > 0755. and y", 4, suggested, "x > 755.0 and y"),
+            ("0xFF.", 0, certain, "0xFF.0p0"),
+            (".5f32", 0, suggested, "f32.(0.5)"),
+            (".5km", 0, suggested, "km.(0.5)"),
+            ("(.5km)", 1, suggested, "(km.(0.5))"),
+            ("(.5e-3)", 1, certain, "(0.5e-3)"),
+        ] {
+            let source = |value: &str| format!("scope main;\nconst x := {value};\n");
+            let start = source(wrong).find(wrong).unwrap_or_default();
+            let expected = (Code::LiteralInvalid, start + offset, vec![applicability], source(fixed));
+            assert_eq!(one_fix(&source(wrong)), expected, "{wrong}");
+            assert_eq!(codes_of(&source(fixed)), [], "the fix of {wrong} parses");
+        }
+        for (wrong, offset) in [
+            ("0b102", 4),
+            ("0xFG", 3),
+            ("1__0", 1),
+            ("0755km", 0),
+            ("12in", 2),
+            ("0x", 0),
+            (".5__0", 0),
+            (".5e", 0),
+            (".5.", 0),
+            (".5.6", 0),
+            ("1.5.", 3),
+            ("1e5.", 3),
+            ("12km.", 2),
+            ("1__0.", 1),
+        ] {
+            let source = format!("scope main;\nconst x := {wrong};\n");
+            assert_eq!(one_fix(&source), (Code::LiteralInvalid, 23 + offset, vec![], source.clone()), "{wrong}");
+        }
+        for (wrong, fixed) in [
+            ("if x == 5. { f(); }", "if x == 5.0 { f(); }"),
+            ("if x > 5. {}", "if x > 5.0 {}"),
+            ("while x < 5. limit iterations 3 {}", "while x < 5.0 limit iterations 3 {}"),
+            ("loop limit iterations 5. { }", "loop limit iterations 5.0 { }"),
+            ("switch 5. { }", "switch 5.0 { }"),
+            ("switch x { case 5. { } }", "switch x { case 5.0 { } }"),
+        ] {
+            let source = |statement: &str| format!("scope main;\n{statement}\n");
+            let dot = source(wrong).find("5.").unwrap_or_default() + 1;
+            let expected = (Code::LiteralInvalid, dot, vec![certain], source(fixed));
+            assert_eq!(one_fix(&source(wrong)), expected, "{wrong}");
+            assert_eq!(codes_of(&source(fixed)), [], "the fix of {wrong} parses");
+        }
+        let broken = parse(b"scope main;\nlet a := 5.\nf();\n", FileId(0), "main").diagnostics;
+        let found: Vec<(Code, u32)> = broken.iter().map(|error| (error.code, error.labels[0].span.start)).collect();
+        assert_eq!(found, [(Code::LiteralInvalid, 22), (Code::UnexpectedToken, 23)], "the `5.` and the missing `;`");
+        for body in ["const x := 5.abs();", "const x := 0..5;", "const x := pair.1.2;", "const x := s[5..];"] {
+            assert_eq!(codes_of(&format!("scope main;\n{body}\n")), [], "{body}");
+        }
+    }
+
+    #[test]
+    fn wrong_byte_message_names_the_part_it_stands_in() {
+        for (text, message) in [
+            ("0o78", "`8` is no part of an octal number"),
+            ("0b102", "`2` is no part of a binary number"),
+            ("0xFG", "`G` is no part of a hexadecimal number"),
+            ("12km", "`k` is no part of a decimal number"),
+            ("0x1p2F", "`F` is no part of an exponent, a decimal integer"),
+            ("1e5x", "`x` is no part of an exponent, a decimal integer"),
+            ("0xEG", "`G` is no part of a hexadecimal number"),
+            ("1__0", "`_` stands only between two digits of a number"),
+        ] {
+            let tree = parse(format!("scope main;\nconst x := {text};\n").as_bytes(), FileId(0), "main");
+            let messages: Vec<&str> = tree.diagnostics.iter().map(|error| error.message.as_str()).collect();
+            assert_eq!(messages, [message], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_missing_semicolon_after_a_jump_keeps_the_next_statement() {
+        for jump in ["break", "continue"] {
+            for next in ["let b := 2;", "if x { }", "return;", "break;", "limit = 3;"] {
+                let source = format!("scope main;\nloop {{ {jump}\n{next} }}\n");
+                let tree = parse(source.as_bytes(), FileId(0), "main");
+                let error = &tree.diagnostics[0];
+                let after = source.find(jump).unwrap_or_default() + jump.len();
+                assert_eq!(error.labels[0].span.start as usize, after, "{source:?}: {:?}", tree.diagnostics);
+                let edits: Vec<(u32, &str)> =
+                    error.edits.iter().map(|edit| (edit.span.start, edit.text.as_str())).collect();
+                assert_eq!(edits, [(after as u32, ";")], "{source:?}");
+                assert_eq!(tree.diagnostics.len(), 1, "{source:?}: {:?}", tree.diagnostics);
+            }
+            let on_line = format!("scope main;\nloop {{ {jump} let b := 2; }}\n");
+            assert_eq!(one_fix(&on_line).3, on_line.replace(jump, &format!("{jump};")));
+            for label in ["if", "limit", "loop"] {
+                let source = format!("scope main;\nloop {{ {jump} {label}; }}\n");
+                let at = source.find(&format!(" {label};")).unwrap_or_default() + 1;
+                assert_eq!(one_fix(&source), (Code::UnexpectedToken, at, vec![], source.clone()), "a bad label");
+            }
+        }
+    }
+
+    #[test]
+    fn a_reserved_word_standing_as_a_name_is_one_error_at_it() {
+        for word in TokenKind::KEYWORD_TEXTS {
+            for (before, after) in [
+                ("const ", ": u32 = 1;"),
+                ("const ", " := 1;"),
+                ("const Pair := struct { ", ": u32; };"),
+                ("const Shape := union { ", "; };"),
+                ("const f := fn(", ": u32) { };"),
+                ("const f := fn(a: u32, ", ") { };"),
+                ("const f := fn($", ": type) { };"),
+                ("const f := fn(mut ", ": u32) { };"),
+                ("let mut ", ": u32 = 1;"),
+            ] {
+                let source = format!("scope main;\n{before}{word}{after}\nconst next := 2;\n");
+                let tree = parse(source.as_bytes(), FileId(0), "main");
+                let starts: Vec<u32> =
+                    tree.diagnostics.iter().map(|diagnostic| diagnostic.labels[0].span.start).collect();
+                assert_eq!(starts, [12 + before.len() as u32], "{source:?}: {:?}", tree.diagnostics);
+                let last = tree.child_last(SyntaxTree::ROOT).map(|node| sexp(&tree, source.as_bytes(), node));
+                assert_eq!(last.as_deref(), Some("(declaration identifier:next number:2)"), "{source:?}");
+            }
+        }
+        for body in ["let x := if;", "f(while);", "return tail;", "let true := f() else { return; };"] {
+            let expected = usize::from(!body.contains("else"));
+            assert_eq!(codes_of(&format!("scope main;\n{body}\n")).len(), expected, "{body}");
+        }
     }
 
     fn codes_of(source: &str) -> Vec<Code> {

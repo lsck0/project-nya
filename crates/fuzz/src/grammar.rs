@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-use frontend::diagnostic::{Code, FileId};
+use frontend::diagnostic::{Code, Diagnostic, FileId};
 use frontend::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind, parse};
 
 /// The named nodes of a tree-sitter tree in source order, a parent before its children, as parallel arrays: the kind's
@@ -1365,6 +1365,9 @@ pub enum Agreement {
     SkippedReservedAfterBlock,
     /// The hand parser alone bounds nesting, R-378, and reports nothing else in it.
     SkippedNesting,
+    /// `5. x`: a `.` beside a number that misses its digit, which the hand parser alone judges, R-262: the grammar reads
+    /// a member's.
+    SkippedNumberDot,
 }
 
 impl Agreement {
@@ -1373,13 +1376,34 @@ impl Agreement {
     }
 }
 
+/// The errors of `tree` that refuse its source: all but a malformed number's, which the hand parser judges, R-262, and
+/// the grammar does not, R-007. The tree around such a number is whole, so it is compared; a bare `.` at a number, whose
+/// tree holds an error node, stays refused.
+fn structure_errors(tree: &SyntaxTree) -> impl Iterator<Item = &Diagnostic> {
+    let whole = (0..tree.count()).all(|node| tree.kind(NodeIndex(node)) != NodeKind::Error);
+    let at_number = |error: &Diagnostic| {
+        let start = error.primary().map(|label| label.span.start);
+        start.is_some_and(|start| {
+            (0..tree.tokens.count())
+                .map(TokenIndex)
+                .any(|token| tree.tokens.kind(token) == TokenKind::Number && tree.tokens.range(token).contains(&start))
+        })
+    };
+    tree.diagnostics.iter().filter(move |error| !(whole && error.code == Code::LiteralInvalid && at_number(error)))
+}
+
 /// The parser differential's comparison, R-007: both parsers accept `source` and give equal outlines, or both refuse
 /// it. `Err` names the disagreement, unless an open question alone causes it.
 pub fn parse_compare(source: &[u8]) -> Result<Agreement, String> {
     let tree = parse(source, FileId(0), "main");
     trees_compare(&tree_sitter_parse(source)?, &tree, source).or_else(|disagreement| {
-        if !tree.diagnostics.is_empty() && tree.diagnostics.iter().all(|error| error.code == Code::NestingTooDeep) {
-            return Ok(Agreement::SkippedNesting);
+        let mut errors = structure_errors(&tree).peekable();
+        if let Some(&first) = errors.peek()
+            && matches!(first.code, Code::NestingTooDeep | Code::LiteralInvalid)
+            && errors.all(|error| error.code == first.code)
+        {
+            let nesting = first.code == Code::NestingTooDeep;
+            return Ok(if nesting { Agreement::SkippedNesting } else { Agreement::SkippedNumberDot });
         }
         let Some(settled) = question_settle(&tree, source) else { return Err(disagreement) };
         let Settled { question, source: settled, breaks } = settled;
@@ -1388,8 +1412,9 @@ pub fn parse_compare(source: &[u8]) -> Result<Agreement, String> {
         // The hand parser reads the excused bytes as it reads the settled ones, so no error of its own hides in them.
         let mut own = HandOutline::of(&tree, source);
         own.breaks_insert(&breaks);
-        let own_agrees = tree.diagnostics.is_empty() == settled_tree.diagnostics.is_empty()
-            && (!tree.diagnostics.is_empty() || own == HandOutline::of(&settled_tree, &settled));
+        let refused = |tree: &SyntaxTree| structure_errors(tree).next().is_some();
+        let own_agrees = refused(&tree) == refused(&settled_tree)
+            && (refused(&tree) || own == HandOutline::of(&settled_tree, &settled));
         let problem = || "the hand parser reads an excused run or line otherwise than its settled text".to_owned();
         own_agrees.then_some(question).ok_or_else(problem)
     })
@@ -1401,7 +1426,7 @@ pub fn trees_compare(grammar: &GrammarTree, tree: &SyntaxTree, source: &[u8]) ->
         Some(range) => Some(format!("an error node at {}..{}", range.start, range.end)),
         None => grammar.refusal(source),
     };
-    let reported = tree.diagnostics.first().map(|diagnostic| {
+    let reported = structure_errors(tree).next().map(|diagnostic| {
         let start = diagnostic.primary().map(|label| label.span.start).unwrap_or_default();
         format!("{} at {start}", diagnostic.message)
     });

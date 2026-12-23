@@ -7887,3 +7887,32 @@ confirmed it. Requirement ids point to where the rule lives now.
   wrong. Rejected: every such line writes `: b8`, a word that tells the reader nothing. The exception is the word `true`
   or `false` alone, the agent's reading of the decision, which was asked about that form: a constant expression that
   folds to a truth, `(2 < 3) and true`, still states its type, `let mut ready: b8 = (2 < 3) and true;`, as `2 + 3` does.
+- 2026-12-23, malformed numbers and reserved names in the parser, decided by the agent under the principles of R-262,
+  R-122, R-141, R-142 and R-276: the lexer keeps one wide number token and the parser judges it where an operand or a
+  tuple field takes it, `syntax::number_fault`, the one reading of R-262's forms, which the formatter's respelling and
+  the checker's `integer_parse` use in place of their own. A malformed number is `N0010`, invalid literal, once per
+  number, and the tree around it is whole, so the checker checks the rest of its body and its file, and the formatter
+  writes the number as written and formats its statement. `5.` and `.5` stand at their `.`, one error node over the
+  whole number: a `.` touching a number is the number's unless a field, a conversion or a literal touches it in turn, so
+  `x > 5. and y` and `if x == 5. {` hold the float `5.`, where `x. y` stays a member. Such a number is judged with its
+  missing `0` in place, so one with a second fault, `.5__0` or `1.5.`, is still one error, and an edit writes a literal
+  or a conversion of one. A number that ends where a digit must follow, `0x` or `1e+`, has no wrong byte and stands at
+  its first byte, as `0x1.8` does. A float's whole part takes no leading `0` either, `01.5`, R-262's text saying so now.
+  Fixes: `0755` writes `0o755`, `0x1.8` appends `p0`, `5.` and `.5` gain their `0`, all `certain`; digits no octal has,
+  `089`, floats, `01.5` and `0755.`, which writes `755.0`, and a tuple field `pair.01` drop their zeros, `suggested`,
+  since the author may have meant either; a suffix writes the conversion `km.(12)`, `f32.(0.5)` for `.5f32`, its name
+  read as a type's, `suggested`, since no such type need exist, and one on a `0x`, `0o` or `0b` number only when it is a
+  scalar's name, `0xFFu32`, since `0xFG` is a wrong digit. Whether `0X`, `0B`, `0O` and `E` are spellings stays the
+  designer's question in `TODO.md`; the parser takes them meanwhile, as the lexer and the formatter do. A reserved word
+  standing where a `const`, `let` or parameter states its name, after `$` or `mut` too, is one `N0003` at it naming it a
+  reserved word, passed over as an error node, so what follows still parses, and so is one standing as the label of a
+  `break` or `continue` or the value of a `return`, on its line, that ends the statement, before its `;` or `}`, or that
+  opens none, as `limit`; any other keyword there opens the next statement after a missing `;`. One that opens a
+  statement as a name, `limit := 3;`, takes its line with it, and one as the scope line's name, `scope if;`, is one
+  `N0003` at it and no `N0001`, since the line is there; `let true := f() else { ... }` matches a value, R-276, and
+  names nothing. Where a statement goes on on its line with a reserved word that opens none, `1 else;`, that word is
+  what is wrong, so the error stands at it, R-143, without a `;` to insert, as it does at a `limit`. Rejected: the
+  faults as token kinds of the lexer (a branch per form in its hottest loop, and tokens the formatter would have to
+  unify again), and a malformed number as `N0003` or `N0005` (its structure is whole, and the grammar, which judges no
+  number, R-007, accepts it, so the parser differential compares the two trees around one, and skips a bare `.` beside a
+  number, which the grammar reads as a member's).

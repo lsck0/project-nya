@@ -6,6 +6,8 @@
 
 use std::fmt;
 
+use crate::syntax::{number_fault, number_radix};
+
 // ---------------------------------------------------------------------------------------------------------- scalars
 
 /// A scalar the checker types, R-030, R-043: `b8`, the integers, and `f32` and `f64`, which float literals take, R-262.
@@ -185,56 +187,28 @@ pub fn integer_literal(scalar: Scalar, value: Integer) -> Result<u128, LiteralEr
 /// Why a number token is no integer literal week 4 reads.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NumberProblem {
-    /// A byte the token's form does not allow, at its offset in the token, R-262.
-    Malformed(u32),
-    /// A prefix without digits, `0x`, which has no wrong byte.
-    DigitsMissing,
+    /// No literal of R-262, which the parser reports.
+    Malformed,
     /// A float, `1.5` or `1e9`, which R-043's float types take at P3.
     Float,
     /// An integer past the 128 bits of the widest scalar: every scalar refuses it.
     TooWide,
 }
 
-/// The radix a number token's prefix states, 10 without one.
-pub fn integer_radix(text: &[u8]) -> u32 {
-    match text {
-        [b'0', b'x' | b'X', ..] => 16,
-        [b'0', b'o' | b'O', ..] => 8,
-        [b'0', b'b' | b'B', ..] => 2,
-        _ => 10,
-    }
-}
-
 /// The exact value of an integer token by R-262: decimal without a leading `0` unless it is `0`, or `0x`, `0o` or
 /// `0b` digits, `_` only between two digits.
 pub fn integer_parse(text: &[u8]) -> Result<Integer, NumberProblem> {
-    let radix = integer_radix(text);
-    let digits_start = if radix == 10 { 0 } else { 2 };
-    let is_float = |byte: &u8| *byte == b'.' || (radix == 10 && matches!(byte, b'e' | b'E'));
-    if text.iter().any(is_float) || (radix == 16 && text.iter().any(|byte| matches!(byte, b'p' | b'P'))) {
+    if number_fault(text).is_some() {
+        return Err(NumberProblem::Malformed);
+    }
+    let (radix, digits_start) = number_radix(text);
+    let is_float = |byte: &u8| *byte == b'.' || matches!((radix, byte), (10, b'e' | b'E') | (16, b'p' | b'P'));
+    if text.iter().any(is_float) {
         return Err(NumberProblem::Float);
-    }
-    let digits = &text[digits_start..];
-    if digits.is_empty() {
-        return Err(NumberProblem::DigitsMissing);
-    }
-    // `0755` and `0_1`; in `0km` the `0` is whole and `k` the wrong byte.
-    if radix == 10 && matches!(digits, [b'0', b'0'..=b'9', ..] | [b'0', b'_', b'0'..=b'9', ..]) {
-        return Err(NumberProblem::Malformed(0));
     }
     let mut magnitude: u128 = 0;
     let mut too_wide = false;
-    for (index, byte) in digits.iter().enumerate() {
-        let offset = (digits_start + index) as u32;
-        if *byte == b'_' {
-            let is_digit = |byte: &u8| char::from(*byte).is_digit(radix);
-            let between = index > 0 && is_digit(&digits[index - 1]) && digits.get(index + 1).is_some_and(is_digit);
-            if !between {
-                return Err(NumberProblem::Malformed(offset));
-            }
-            continue;
-        }
-        let Some(digit) = char::from(*byte).to_digit(radix) else { return Err(NumberProblem::Malformed(offset)) };
+    for digit in text[digits_start..].iter().filter_map(|byte| char::from(*byte).to_digit(radix)) {
         match magnitude.checked_mul(u128::from(radix)).and_then(|shifted| shifted.checked_add(u128::from(digit))) {
             Some(next) => magnitude = next,
             None => too_wide = true,
@@ -701,15 +675,9 @@ mod tests {
         assert_eq!(integer_parse(b"0o17"), Ok(Integer::positive(15)));
         assert_eq!(integer_parse(b"0b101"), Ok(Integer::positive(5)));
         assert_eq!(integer_parse(b"0"), Ok(Integer::positive(0)));
-        assert_eq!(integer_parse(b"0755"), Err(NumberProblem::Malformed(0)));
-        assert_eq!(integer_parse(b"0_1"), Err(NumberProblem::Malformed(0)));
-        assert_eq!(integer_parse(b"0km"), Err(NumberProblem::Malformed(1)));
-        assert_eq!(integer_parse(b"0_"), Err(NumberProblem::Malformed(1)));
-        assert_eq!(integer_parse(b"1_km"), Err(NumberProblem::Malformed(1)));
-        assert_eq!(integer_parse(b"12km"), Err(NumberProblem::Malformed(2)));
-        assert_eq!(integer_parse(b"1__0"), Err(NumberProblem::Malformed(1)));
-        assert_eq!(integer_parse(b"1_"), Err(NumberProblem::Malformed(1)));
-        assert_eq!(integer_parse(b"0x"), Err(NumberProblem::DigitsMissing));
+        for malformed in ["0755", "0_1", "0km", "12km", "1_km", "1__0", "1_", "0_", "0x"] {
+            assert_eq!(integer_parse(malformed.as_bytes()), Err(NumberProblem::Malformed), "{malformed}");
+        }
         assert_eq!(integer_parse(b"1.5"), Err(NumberProblem::Float));
         assert_eq!(integer_parse(b"1e9"), Err(NumberProblem::Float));
         assert_eq!(integer_parse(b"340282366920938463463374607431768211456"), Err(NumberProblem::TooWide));

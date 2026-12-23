@@ -2064,6 +2064,8 @@ fn fault_tokens(tree: &SyntaxTree) -> Vec<u32> {
         let semicolon = matches!(diagnostic.edits.as_slice(), [edit] if edit.text == ";");
         match diagnostic.code {
             Code::MissingScopeLine | Code::DocCommentAboveScopeLine => {}
+            // A malformed number keeps its node, and one ending in a bare `.` is an `Error` node, a fault already.
+            Code::LiteralInvalid => {}
             Code::InvalidToken => reported.push(token),
             _ => {
                 // A missing `;` is reported right after its statement, before the trivia the next token follows.
@@ -2181,7 +2183,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
     let faults = fault_tokens(tree);
     for statement in tree.children(SyntaxTree::ROOT) {
         if tree.kind(statement) == NodeKind::ScopeLine {
-            if let Some(name) = tree.slot(statement, 0) {
+            if let Some(name) = tree.slot(statement, 0).filter(|&name| tree.kind(name) == NodeKind::Identifier) {
                 let scope_name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
                 summary.scope_name = text_push(&mut summary.text, &scope_name);
                 let bytes = tree.byte_range(name);

@@ -122,6 +122,15 @@ at 1 and 8 threads, and `cargo xtask bench --check` gates the ratio as `[stage.p
 `cargo xtask ci full` on the idle reference machine writes it, and that change is committed. The memory breakdown on the
 corpus waits for the question on where its table is printed, Questions.
 
+P1a's parser half landed on 2026-12-23 from `wip/p1a-syntax-core`: malformed numbers with their fixes, R-262, and
+reserved words refused as names, R-122. It passes `r262_malformed_number_is_an_error_at_its_first_wrong_byte` and
+`r122_reserved_words_are_no_names_and_limit_words_are`; R-007's four grammar tests in `tests/properties.rs`, the
+`std/core` operator fixture among them, passed before it. Open for the checker: `5.0` into `u32`, the exact values of
+`exact.rs`, which `r262_leading_zero_bare_dots_and_suffixes_are_errors_with_a_fix` and `check::r262_*` need, and `loop`,
+which `r122_limit_is_no_name_anywhere` needs. The parser differential reads a file whose only diagnostics are `N0010` on
+a number token as accepted by both, except at a `.` that misses its digit, `5.`, `.5` or `5. and y`, whose nodes are
+error nodes and where the grammar still reads `5. and` as a member.
+
 ## Next
 
 - `nya fix` over several files where a later phase stops the program, R-141: `main.nl` holds
@@ -512,6 +521,9 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   `r186_return_type_overloads_carry_their_return_type_in_the_stable_symbol`,
   `r031_std_convert_names_its_check_or_its_rounding` and `r043_std_convert_from_a_float_checks_rounds_and_saturates`,
   must join `run_output`'s texts before their phase lands, a dated entry naming each.
+- 2026-12-23, malformed numbers and reserved names in the parser: `number_fault` the one reading of R-262's forms,
+  `N0010` with its fixes and their applicabilities, a float's whole part without a leading `0`, a reserved word as a
+  name one `N0003`, a missing `;` at the byte after its statement with a `certain` fix; PROJECT_SPEC, Decisions.
 - 2026-12-23, P1a's diagnostic model: the colours of the terminal form, control characters shown as pictures, notes of
   several lines, a help past the edits, secondary spans of cached results named by declaration or file, and the `render`
   fuzz target; underlines measured in terminal cells by the new dependency `unicode-width`, and a span over several

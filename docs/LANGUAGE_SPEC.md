@@ -2520,22 +2520,23 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       one token and `0xFF.abs()` a member call on `0xFF`. It is then one of these forms, and anything else in the token
       is a compile error naming the first wrong byte: an integer, decimal without a leading `0` unless it is `0` itself,
       `0x` hexadecimal, `0o` octal or `0b` binary; a float, decimal with a `.` between digits, an exponent `e`, or both,
-      `1.5`, `1e9`, `2.5e-3`, or hexadecimal with a binary exponent `p`, which it must have, as C's, `0x1.8p3`,
-      `0x1p-126`, `0x1.FFFFFEp127`, so a port keeps C's exact constants, R-190. `_` stands only between two digits,
-      `1_000_000`, `0xFF_FF`. `.5`, `5.`, `0755` and a suffix such as `12km` or `1.5f32` are errors with a fix, `0o755`
-      or `Kilometers.(12)`, so `0..5` and `x.0` lex one way, and after a member `.` only a decimal integer lexes, so
-      `pair.1.2` is two fields. A literal's value is exact: an integer of at most 65,536 bits, a float an exact rational
-      whose binary exponent is at most 100,000 in magnitude, a nonzero value's magnitude lying within 2^-100000 to
-      2^100000, as the integer bound counts bits, and folding past either bound, R-261, is a compile error naming
-      the operation. Its type comes from its place, R-261, converting through R-310 once per type and value. A decimal
-      float rounds to nearest even into a binary float type, `0.1` and `16777217.0` into `f32` included, and is an error
-      only when it overflows the type; a hexadecimal float, an integer literal into a float type and a float literal
-      into an integer type are exact or a compile error naming the nearest values, so `16777217` into `f32` fails and
-      `const NS: u64 = 1e9;` holds. `nya format` writes hex digits uppercase and prefixes and exponents lowercase. Other
-      spellings, other bases among them, are prefixed literals, R-195, `base36"ZZ"`, and a complex number is written
-      with `std/math`'s constant, `3 + 4 * math.i`. Its primary span starts at that first wrong byte, a decimal's
-      leading `0` at that `0`; a hex float without its `p`, `0x1.8`, has no wrong byte and stands at the literal's first
-      byte, a certain fix inserting `p0` at its end, and a prefix without digits, `0x`, stands there too.
+      its whole part without a leading `0` as an integer's, `1.5`, `1e9`, `2.5e-3`, or hexadecimal with a binary
+      exponent `p`, which it must have, as C's, `0x1.8p3`, `0x1p-126`, `0x1.FFFFFEp127`, so a port keeps C's exact
+      constants, R-190. `_` stands only between two digits, `1_000_000`, `0xFF_FF`. `.5`, `5.`, `0755` and a suffix such
+      as `12km` or `1.5f32` are errors with a fix, `0o755` or `Kilometers.(12)`, so `0..5` and `x.0` lex one way, and
+      after a member `.` only a decimal integer lexes, so `pair.1.2` is two fields. A literal's value is exact: an
+      integer of at most 65,536 bits, a float an exact rational whose binary exponent is at most 100,000 in magnitude, a
+      nonzero value's magnitude lying within 2^-100000 to 2^100000, as the integer bound counts bits, and folding past
+      either bound, R-261, is a compile error naming the operation. Its type comes from its place, R-261, converting
+      through R-310 once per type and value. A decimal float rounds to nearest even into a binary float type, `0.1` and
+      `16777217.0` into `f32` included, and is an error only when it overflows the type; a hexadecimal float, an integer
+      literal into a float type and a float literal into an integer type are exact or a compile error naming the nearest
+      values, so `16777217` into `f32` fails and `const NS: u64 = 1e9;` holds. `nya format` writes hex digits uppercase
+      and prefixes and exponents lowercase. Other spellings, other bases among them, are prefixed literals, R-195,
+      `base36"ZZ"`, and a complex number is written with `std/math`'s constant, `3 + 4 * math.i`. Its primary span
+      starts at that first wrong byte, a decimal's leading `0` at that `0`; a hex float without its `p`, `0x1.8`, has no
+      wrong byte and stands at the literal's first byte, a certain fix inserting `p0` at its end, and a prefix
+      without digits, `0x`, stands there too.
 - [ ] **R-100** `'c'` is a character constant of one Unicode scalar value or one escape, untyped like an integer
       literal. Its escapes are R-106's and `\x00` to `\x7F`, so `'\u{1F600}'` and `'\x7F'` are characters, and `'ab'` is
       a compile error, never C's `int`. A character literal is an integer literal of its scalar value for typing, R-310,
