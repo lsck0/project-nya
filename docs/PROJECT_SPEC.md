@@ -111,6 +111,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
                             finished feature and each gate
   src/change.rs             the change the gate judges: its parent commit, its dated decisions, the budgets it loosens
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side, kept under target/ by hash
+  src/archives.rs           the shipped C archives from vendor/<name>/SOURCE, built, hashed and compared, R-404
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
   src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
@@ -814,7 +815,8 @@ joins, and `out/bin/` takes each target's form, R-288: the `NativeActivity` `.ap
 executable, R-301, and the `none` image with its builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and
 every `vendor/` set gains its `SOURCE`, R-302. The binder itself and `bindings/sdl.ni` land ahead of P8, Decisions,
 2026-12-23, for the end goal of one `.nl` file showing one image through SDL's GPU API; P8 brings the other targets'
-C headers and the other libraries. P8's work may run beside P5 to P7 once P3 is done, on a separate worker,
+C headers and the other libraries. SDL's archive for `x86_64` Linux with glibc, `cargo xtask archives` and the link of
+a shipped library through `system_cc_link` are done ahead too. P8's work may run beside P5 to P7 once P3 is done, on a separate worker,
 but its gate waits for P5: C sources, a `none` executable's memory layout and the grant of `std/jit` are stated in
 `build.nl`, R-013, R-181, R-182. `std/serde` lands whole here: `.ns` in both forms, the `.nc` evaluator and, over it,
 `std/config`'s watched files, R-408 to R-412, R-430, R-431.
@@ -8526,3 +8528,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   row rises. The crate measures 3,710 lines with the report, which names the address of a block, assembly, a section and
   linkage, all LLVM's types. ORC and lld each still come back to the designer with a measured number; the row reserves
   no room for them.
+- 2026-12-23, SDL's archive ahead of P8, decided by the agent, under the principles of R-403 and R-404. One `.nl` file
+  that shows an image through SDL needs a shipped library linked before lld arrives, so SDL for `x86_64` Linux with
+  glibc comes now, through `system_cc_link`; the other libraries and targets, the glibc floor, the musl archives,
+  compression and the named error for two libraries that share a symbol stay P8's. `vendor/sdl/` holds upstream's `src/`
+  and `include/` whole at the pin, their git tree hashes in `SOURCE`, which `cargo xtask archives` checks before it
+  compiles, and what `cmake` and `wayland-scanner` would generate, checked in per target. One patch turns SDL's dynamic
+  API table off: the table names every function of SDL, so section collection keeps all of them. A program that calls
+  `SDL_GetVersion` alone is 3 636 560 bytes with the table and 23 032 without. The archive is compiled with the devenv's
+  unwrapped clang, since the wrapper adds flags of its own, against `NYA_ARCHIVE_HEADERS`, the desktop libraries'
+  headers of the pinned nixpkgs, which `devenv.nix` joins; none of those libraries is linked, SDL opens them at run
+  time. Rejected: a download at build time (R-404 keeps the source in `vendor/`), and a list of the shipped libraries in
+  the compiler (R-403 has none).

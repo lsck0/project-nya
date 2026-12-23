@@ -1418,6 +1418,14 @@ of the shipped C libraries, R-403, whose archives `cargo xtask archives` builds,
 `@c_import`'s library to `build.nl`'s own archives first and a shipped one second, and hands lld the shipped archives in
 the order their `SOURCE`s state.
 
+The shipped archives lie in `archives/<arch>-<os>-<libc>/<name>/` of the toolchain: `lib<name>.a`; `link`, a line
+`archive <name>` or `system <name>` for each of what follows it on the link line, in order; and `licences.txt`. The
+directory is the one `NYA_ARCHIVES` names, else `../archives` beside the `nya` executable, else the checkout's
+`target/archives`, which `cargo xtask archives` writes. The driver installs the names it finds there in the database,
+since a query reads no file, and the checker refuses an `@c_import` of any other name but `c`. A link takes the
+libraries the lowered functions call into and no others, after the objects, each before what it needs, with unreached
+sections collected. Until lld arrives the same archives go to `system_cc_link`.
+
 ### The SPIR-V backend
 
 A shader is a function with the `@shader` mark. The GPU backend lowers to SPIR-V, which needs structured control flow
@@ -2385,7 +2393,10 @@ too, their versions in `benches/budgets.toml [tools]` and checked by `cargo xtas
 and `cargo xtask fuzz-smoke`, its directory named in `NYA_FUZZ_TOOLCHAIN`, the `tree-sitter` CLI 0.26.9, `cargo-fuzz`
 0.13.2, `cargo-mutants` 27.1.0, valgrind 3.25.1, which `gungraun` runs under, Neovim 0.13.0, nixpkgs'
 `neovim-unwrapped`, for the plugin's headless test in `cargo xtask ci` from P0, R-402, PROJECT_SPEC, Decisions, mold,
-ripgrep and git. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine.
+ripgrep and git. There is no rustup and no `rust-toolchain.toml`, and no tool comes from the machine. For
+`cargo xtask archives`, R-404, the devenv exports `NYA_ARCHIVE_CLANG`, its clang without Nix's wrapper, whose own flags
+would end in the archives, and `NYA_ARCHIVE_HEADERS`, one prefix joining glibc's headers and those of the desktop
+libraries SDL opens at run time.
 
 Further dependencies, pinned exactly at the versions measured 2026-12-22 on rustc 1.100.1: `crossbeam-deque` 0.8.8 for
 the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`
