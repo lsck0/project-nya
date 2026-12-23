@@ -1627,7 +1627,7 @@ fn parenthesized(diagnostic: Diagnostic, applicability: Applicability, grouped: 
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::*;
     use crate::database::{Database, SourceText};
@@ -2053,6 +2053,12 @@ mod tests {
         assert_eq!(found.iter().map(|found| found.code).collect::<Vec<_>>(), [Code::PrecedenceInvalid], "{found:?}");
         let start = found[0].primary().expect("a primary label").span.start as usize;
         assert!(library[start..].starts_with(".add"), "at the mark: {found:?}");
+        let other = &found[0].labels[1];
+        let core_file =
+            database.diagnostic_file(database.file(Path::new("/project/ops.nl")).expect("loaded"), other.span.file);
+        assert_eq!(database.path(core_file), Path::new(CORE), "the prelude's declaration is labelled in its own file");
+        let declared = &core()[other.span.start as usize..];
+        assert!(declared.lines().next().is_some_and(|line| line.contains("(- _)")), "at the declaration: {found:?}");
         assert_eq!(problems(&database, MAIN), []);
         assert_eq!(tree(&database, "value").as_deref(), Some("((-a) * b)"));
     }

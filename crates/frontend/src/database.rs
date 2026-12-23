@@ -578,27 +578,16 @@ impl Database {
         diagnostics
     }
 
-    /// A problem of the precedence table in its declaration's file; another file's place is named in a note, since a
-    /// file's diagnostics render over that file alone.
+    /// A problem of the precedence table in its declaration's file, the other place labelled in the file it stands in.
     fn precedence_diagnostic(&self, problem: &precedence::Problem) -> Diagnostic {
-        let span_of = |place: precedence::Place| {
-            let start = self.declaration_start(place.declaration).unwrap_or(0);
-            Span::new(FileId(0), start + place.span[0], start + place.span[1])
-        };
-        let diagnostic = Diagnostic::error(Code::PrecedenceInvalid, problem.message.clone())
-            .with_primary(span_of(problem.place), problem.label);
-        match problem.other {
-            None => diagnostic,
-            Some(other) if other.declaration.file(self) == problem.place.declaration.file(self) => {
-                diagnostic.with_secondary(span_of(other), "the other one")
-            }
-            Some(other) => {
-                let file = other.declaration.file(self);
-                let before = file.text(self).bytes().iter().take(span_of(other).start as usize);
-                let line = before.filter(|&&byte| byte == b'\n').count() + 1;
-                diagnostic.with_note(format!("the other one is at `{}`, line {line}", file.path(self).display()))
-            }
+        let span_of = |file: FileId, place: precedence::Place| Span::new(file, place.span[0], place.span[1]);
+        let mut diagnostic = Diagnostic::error(Code::PrecedenceInvalid, problem.message.clone())
+            .with_primary(span_of(FileId(0), problem.place), problem.label);
+        if let Some(other) = problem.other {
+            let file = declaration_file_id(other.declaration);
+            diagnostic = diagnostic.with_secondary(span_of(file, other), "the other one");
         }
+        self.diagnostic_moved(&diagnostic, self.declaration_start(problem.place.declaration).unwrap_or(0))
     }
 
     pub fn body_check(&self, declaration: Declaration) -> Arc<CheckedBody> {
@@ -715,7 +704,7 @@ impl Database {
     }
 
     /// The error of a declaration that duplicates one above it, R-186, at the later name and naming the earlier. It is
-    /// the file's, not the declaration's: it holds the place of another, which no position-free query may.
+    /// the file's, not the declaration's, whose own result says nothing of its neighbours.
     pub fn duplicate_diagnostic(&self, declaration: Declaration) -> Option<Diagnostic> {
         let earlier = check::function_duplicated(self, declaration)?;
         let own = check::declaration_name_span(self, declaration)?;
