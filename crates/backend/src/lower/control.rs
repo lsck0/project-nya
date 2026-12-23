@@ -474,6 +474,9 @@ impl Lowerer<'_, '_> {
 
     /// Whether a `b8` is `true`, as a `b1`.
     fn truth(&mut self, value: Value) -> Value {
+        if let Some(truth) = self.builder.widened_from(value) {
+            return truth;
+        }
         let zero = self.builder.integer(Class::B8, 0);
         self.builder.compare(Opcode::NotEqual, value, zero)
     }

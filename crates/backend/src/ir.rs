@@ -970,6 +970,15 @@ impl FunctionBuilder {
         self.function.c_symbol = Some(symbol);
     }
 
+    /// The `b1` a `b8` was widened from, where the function says so: a branch on a compare needs no second one.
+    pub fn widened_from(&self, value: Value) -> Option<Value> {
+        let widening = self.function.instruction(value.as_instruction()?)?;
+        let narrow = Value(widening.operands[0]);
+        let is_widened = widening.opcode == Opcode::Convert
+            && self.function.value_type(narrow).is_some_and(|narrow| narrow == Type::class(Class::B1));
+        is_widened.then_some(narrow)
+    }
+
     /// Appends an instruction to the block begun last; its value is its index.
     pub fn instruction_push(&mut self, opcode: Opcode, type_word: Type, operands: [u32; 2]) -> Value {
         let index = self.function.instructions.len() as u32;
