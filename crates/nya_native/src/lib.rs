@@ -4,6 +4,8 @@
 
 #[cfg(feature = "clang")]
 pub mod c_abi;
+#[cfg(feature = "clang")]
+pub mod clang;
 
 #[cfg(feature = "llvm")]
 pub use llvm::*;

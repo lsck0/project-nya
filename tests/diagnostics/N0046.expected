@@ -1,0 +1,7 @@
+warning[N0046]: `print_all` is not bound: nya has no `va_list`
+ --> tests/diagnostics/N0046.h:3:5
+  |
+3 | int print_all(const char *format, va_list arguments);
+  |     ^^^^^^^^^ left out of the interface
+
+bind: warnings 1

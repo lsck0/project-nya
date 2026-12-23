@@ -37,7 +37,6 @@ const COMMANDS_LATER: &[&[&str]] = &[
     &["eval", "1", "-in", SOURCE_PATH],
     &["mcp"],
     &["update", "github.com/lsck0/sdl"],
-    &["bind", "/project/sdl.h"],
     &["debug", SOURCE_PATH],
     &["crash", "/project/report.json"],
     &["version", "+skill"],

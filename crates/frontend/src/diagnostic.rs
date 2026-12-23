@@ -262,6 +262,10 @@ pub enum Code {
     /// A C function two `@c_import` declarations give different signatures, both called, on a target whose objects type
     /// each import, R-057.
     ImportSignatures = 45,
+    /// A declaration of a C header that no interface can hold, or not with all C says of it, R-304.
+    DeclarationUnbound = 46,
+    /// A C header clang does not compile, for one target or for any, R-304.
+    HeaderInvalid = 47,
 }
 
 /// The digits every code is written with, R-145.
@@ -319,6 +323,8 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::NeedsTooLong, summary: "too many values or types needed in a row" },
     CodeEntry { code: Code::SymbolTaken, summary: "two declarations of one symbol" },
     CodeEntry { code: Code::ImportSignatures, summary: "two signatures of one C function" },
+    CodeEntry { code: Code::DeclarationUnbound, summary: "C declaration not bound as it is" },
+    CodeEntry { code: Code::HeaderInvalid, summary: "C header does not compile" },
 ];
 
 impl Code {

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use backend::bind::header_bind;
 use backend::codegen_llvm::{CodegenOptions, Object, TARGETS, modules_generate};
 use backend::codegen_spirv::{Form, shaders_generate};
 use backend::ir::opcode::Opcode;
@@ -22,13 +23,14 @@ use editor::{
     span_count,
 };
 use frontend::database::SourceText;
-use frontend::diagnostic::{Code, FileId, Label};
+use frontend::diagnostic::{Code, FileId, Label, Severity};
 use frontend::format::{Refusal, format};
 use frontend::interpret::{Cause, Code as FunctionCode, Evaluation, arguments_join};
 use frontend::loader::{self, Layout};
 use frontend::query::names_dump;
 use frontend::syntax::{SyntaxTree, Tokens, lex, parse};
 use fuzz::checkout;
+use fuzz::generate_header::header_random;
 use fuzz::generate_shader::{DEPTH_DRIVEN, shader_random};
 use harness::intern::{NameId, NameInterner, TypeId, TypePool};
 use harness::jobs::{SimulatedExecutor, ThreadExecutor, map};
@@ -1443,7 +1445,49 @@ fn shader_schedules() {
         Ok(())
     });
 }
+// --------------------------------------------------------------------------------------------- nya bind, R-227, R-304
 
+const BIND_HEADER_PATH: &str = "/project/include/generated/main.h";
+const BIND_INCLUDED_PATH: &str = "/project/include/generated/types.h";
+
+/// A generated header, split over two files, binds to the files of one thread under every schedule; under the seed's
+/// read faults it binds to the same files or, where a read failed or came short, ends in an error, and a header no
+/// target reads whole never gives an interface.
+#[test]
+fn bind_schedules() {
+    let test = SeededTest { target: "simulation", name: "bind_schedules", seeds_full: 200 };
+    seeded_run(&test, |seed| {
+        let types = header_random(&mut Random::from_seed(seed));
+        let main = "#include <generated/types.h>\n#define MAIN_LIMIT 4\nint main_read(int count);\n";
+        let platform = Platform::simulated(seed, Faults::NONE);
+        let write = |platform: &Platform| {
+            platform.files.write(Path::new(BIND_HEADER_PATH), main.as_bytes()).expect("the header writes");
+            platform.files.write(Path::new(BIND_INCLUDED_PATH), types.as_bytes()).expect("the header writes");
+        };
+        write(&platform);
+        let header = Path::new(BIND_HEADER_PATH);
+        let reference = header_bind(&platform, &ThreadExecutor::new(1), header).map_err(|error| error.to_string())?;
+        if reference.interfaces.is_empty() {
+            return Err(format!("the header does not bind: {:?}\n{types}", reference.diagnostics));
+        }
+        let scheduled =
+            header_bind(&platform, &SimulatedExecutor::new(seed), header).map_err(|error| error.to_string())?;
+        if scheduled != reference {
+            return Err(format!("the binding under schedule {seed:?} differs from one thread's"));
+        }
+        let faulty = Platform::simulated(seed, Faults::STANDARD);
+        write(&faulty);
+        let bound = header_bind(&faulty, &SimulatedExecutor::new(seed), header).map_err(|error| error.to_string())?;
+        let has_error = bound.diagnostics.iter().any(|found| found.severity == Severity::Error);
+        if has_error != bound.interfaces.is_empty() {
+            return Err(format!("an error gives no interface and only one does: {:?}", bound.diagnostics));
+        }
+        if !has_error && bound.interfaces != reference.interfaces {
+            return Err("a fault changed the interface without an error".to_owned());
+        }
+        Ok(())
+    });
+}
 // ------------------------------------------------------------------------------------- hot reload, R-019, R-353
 
 const HOT_SOURCE_PATH: &str = "/project/main.nl";

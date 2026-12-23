@@ -198,13 +198,13 @@ const ring := scope "lib/ring"(.{ slots = 1024 });
 ```
 
 ```nya
-// vendor/c/physics.ni, written by `nya bind physics.h`
+// vendor/physics.ni, written by `nya bind physics.h`
 scope physics;
 
 @c_layout
-pub const Body := struct { position: f32[3] = .{ 0.0, 0.0, 0.0 }; velocity: f32[3] = .{ 0.0, 0.0, 0.0 }; };
-@c_import(.{ library = "physics", symbol = "physics_step" })
-pub const step: fn(body: *mut Body, seconds: f32);
+pub const Body := struct { position: f32[3] = .{}; velocity: f32[3] = .{}; };
+@c_import(.{ library = "physics" })
+pub const physics_step: fn(body: ?*mut Body, seconds: f32);
 ```
 
 - [ ] **R-238** Scopes are first class, beside types and functions: a value of type `scope` at compile time, holding
@@ -3841,6 +3841,11 @@ pub const version_get := fn() -> Version {
       may be null is `?*T`, R-254, and a string literal passes as `*u8` as it is, R-106. Every `@c_import` is an effect
       a grant names, `std/crypto`'s excepted, R-130: a module that reaches one is granted its library as
       `"c/<library>"`, so a simulation lists every C call and swaps or fixes it.
+      An `@c_import` is a constant like any other, so `const world_step := box2d.b2World_Step;` names the same function,
+      its call the same direct call with the same effect. A symbol a library exports and no header declares is declared
+      by hand where it is used, its types the binding's, `@c_import(.{ library = "box3d" }) const b3GetWorldFromId:
+      fn(id: box3d.b3WorldId) -> ?*mut b3World;`, a type no header declares `@opaque`; nothing checks such a signature,
+      R-325.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no
@@ -3850,6 +3855,10 @@ pub const version_get := fn() -> Version {
       Under ORC a `c_fn` is the fixed address of a per-slot trampoline that jumps through the function's slot, R-019,
       so C may store it across patches; a changed signature reruns `main`, R-029. In a constant it is stored by stable
       symbol, R-290.
+      A `c_fn` C returned or stored is called as a function is, `draw(user, count)`, through the C calling convention,
+      R-303, the optional one a header's pointer binds as, `?c_fn(...)`, R-304, by a pattern first. Nothing says what it
+      reaches, so its call has the effects of an unknown C function: the module that makes it is granted a C library,
+      R-130.
 - [ ] **R-227** `nya bind header.h` writes the `.ni` interface of a C header to `vendor/<header stem>.ni`, `nya bind
       physics.h` writing `vendor/physics.ni`, checked in and reviewed like code, those of the shipped libraries standing
       under the toolchain's `bindings/`, R-403, and `build.c_header(executable, path)` writes the C header of every
@@ -3917,6 +3926,57 @@ pub const version_get := fn() -> Version {
       has no default, so a literal names it, R-049: a `@c_union`, an enum that names no zero, and a struct or an array
       that holds one of these; `meta.zero(T)` gives such a struct whole, R-117. The fields of a `@c_union` have no
       defaults.
+
+      The files are written under `vendor/`, R-227, named by the header's file stem in lowercase, R-306, so `SDL.h`
+      gives `vendor/sdl.ni`, and a `<...>` include resolves against the header's include root, the nearest directory
+      above it named `include` or else its own directory, before the C headers `nya` ships for the target, R-013. A
+      `.ni` holds the declarations of the bound header and of every header under its include root that it includes,
+      directly or through another, so `SDL.h`'s binding holds all of SDL; a declaration of a header outside that root,
+      the C headers `nya` ships among them, is bound only where a bound declaration reaches it, a record reached only
+      through a pointer as an opaque type.
+      One C form has one nya form, and nothing is left out in silence: each declaration without a form is a `warning` at
+      its name saying why, and so is what a bound one loses: `volatile`, a function declared without its parameters,
+      `int f();`, an alignment below its type's, a name nya cannot spell. Only an object-like macro clang evaluates to
+      no constant is left to `-compiler_dump bind`. A target the header does not compile for has no interface and is a
+      `warning` naming it and clang's first error; the bind fails with clang's errors where no target compiles.
+      Names are upstream's whole, `SDL_CreateWindow`, `SDL_GPU_SHADERSTAGE_VERTEX`, with a `_` behind a reserved word or
+      a name nya gives a type, `s64_`, but a typedef that means the same type is that type; a tag whose name C also
+      gives something else takes its keyword in front, `struct_stat`. A name that is still taken gets one more `_`,
+      settled before anything is written, so every reference means the declaration it names, and is a `warning` at the C
+      name it no longer has. The library of each `@c_import` is the header's stem.
+      A pointer is `?*mut T`, and `?*T` to `const`, since C never says whether it may be null, R-254. `void *` is `?*mut
+      u8`, `const void *` is `?*u8`, and `char *` and an array of `char` are bytes in the same way, `?*mut u8` and
+      `u8[16]`, as a string literal is, R-106; a `char` by itself is a `c_char`. A list is what C declares, a pointer
+      beside its count, `data: ?*mut ?*mut ufbx_node; count: u64;`, never a `Slice`, since no header says which field
+      counts which. A function pointer is `?c_fn(fn(...) -> R)`.
+      `int32_t`, `uint8_t`, `size_t` and the C library's other fixed typedefs are the nya type of that width, `unsigned
+      int` is `u32` and `long long` is `s64`; a typedef the header declares is an alias, `pub const SDL_WindowFlags :=
+      Uint64;`.
+      An enum is open over clang's integer type, R-037, `enum open u32 { ... }`, or the matching signed one, `u8` for
+      C's `_Bool`, each value written out. The names of an enum without one are constants, and an enum only declared is
+      `@opaque`.
+      A struct is `@c_layout`, `@align(n)` before it where C aligns it whole and before a field C aligns by itself, by
+      an attribute or a typedef's, a union is `@c_union`, and a type without a body is `@opaque`. An anonymous member is
+      a field `anonymous_<position>` marked `@c_promoted`, and its type, like that of a member of an unnamed type, is
+      named after its owner and field, `ufbx_vec3_anonymous_0`; its own name and those of all members found through it,
+      at any depth, are distinct. `bits(n)` is C's `unsigned int` bit-field of `n` bits. A struct whose fields these
+      rules would not put where clang does, packed or with a bit-field of another type or aligned below its type, keeps
+      its size and alignment as one field, `bytes: u8[size]`, and an array without a length is left out, each with a
+      `warning`. A function that takes or gives such bytes by value is left out too, since C passes a struct by what its
+      fields are, R-303. So is one that takes or gives by value what C passes otherwise than a struct of the same
+      offsets: a struct that is `packed` or has an array without elements or an unnamed bit-field, a
+      `transparent_union`, and whatever holds one of these. A function that takes a pointer to any of them is bound. A
+      pointer to data aligned below its type has no form.
+      An object-like macro is a constant of the type C gives it, a value written through `INT64_C` or `UINT64_C` being
+      `s64` or `u64` on every target and a string a `*u8`; a cast and another macro's name in it are clang's to
+      evaluate, so `CURL_SOCKET_BAD` binds as `-1`. A macro that expands to `__LINE__`, `__FILE__` or another value of
+      the place it is used at is no constant, and one whose value has no literal, a pointer, an infinity, a wide string
+      or 128 bits, is left out with a `warning`. An `extern const` variable is an `@c_import` of its type; a variable C
+      may write is left out with a `warning`.
+      A function whose body the header holds, `static inline`, is in no library, so the bind writes `<stem>.inline.c`
+      beside the `.ni`, one definition for each, `nya_inline_<name>`, that calls it, never a macro of its name, and the
+      `.ni` imports that symbol under the function's own name. The library's build compiles the file with its own
+      sources, as the shipped libraries' does, R-404. An inline function that is variadic is left out with a `warning`.
 
 ### Library configuration and privacy
 

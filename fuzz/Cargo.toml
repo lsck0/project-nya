@@ -13,7 +13,7 @@ cargo-fuzz = true
 [features]
 # The compiled grammar, which only the parser differential reads, COMPILER_SPEC, Fuzzing.
 tree_sitter = ["fuzz/tree_sitter"]
-# LLVM, for the targets whose bodies reach the backend, each naming it in its `required-features`.
+# LLVM and clang, for the targets whose bodies reach the backend, each naming it in its `required-features`.
 backend = ["fuzz/backend"]
 
 [dependencies]
@@ -89,6 +89,14 @@ path = "fuzz_targets/fold.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "bind"
+path = "fuzz_targets/bind.rs"
+test = false
+doc = false
+bench = false
+required-features = ["backend"]
 
 [[bin]]
 name = "query"

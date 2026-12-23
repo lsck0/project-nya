@@ -52,13 +52,22 @@ mod llvm {
 mod clang {
     use std::path::Path;
 
-    const SHIM_PATHS: [&str; 1] = ["src/c_abi.cpp"];
+    const SHIM_PATHS: [&str; 2] = ["src/c_abi.cpp", "src/clang.cpp"];
+    /// Where a clang of major version 23 keeps its resource headers under its prefix.
+    const RESOURCE_HEADERS: &str = "lib/clang/23/include";
+    /// The C library headers the devenv gives, `devenv.nix`.
+    const C_LIBRARY_VARIABLE: &str = "NYA_C_LIBRARY_HEADERS";
 
-    /// Compiles the shims and links clang.
+    /// Compiles the shims, links clang and records the header directories `clang.rs` names.
     pub fn shim_build(prefix: &Path) -> Result<(), String> {
         for path in SHIM_PATHS {
             println!("cargo::rerun-if-changed={path}");
         }
+        println!("cargo::rerun-if-env-changed={C_LIBRARY_VARIABLE}");
+        let c_library = std::env::var(C_LIBRARY_VARIABLE)
+            .map_err(|_| format!("{C_LIBRARY_VARIABLE} unset: enter the devenv, devenv shell"))?;
+        println!("cargo::rustc-env=NYA_CLANG_HEADERS={}", prefix.join(RESOURCE_HEADERS).display());
+        println!("cargo::rustc-env={C_LIBRARY_VARIABLE}={c_library}");
         cc::Build::new()
             .cpp(true)
             .compiler("clang++")

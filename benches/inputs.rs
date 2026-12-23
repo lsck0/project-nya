@@ -8,6 +8,7 @@ use std::hint::black_box;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
+use backend::bind::header_bind;
 use backend::codegen_llvm::{CodegenOptions, modules_generate};
 use backend::codegen_spirv::{Form, shaders_generate};
 use backend::link::executable_link;
@@ -62,6 +63,7 @@ pub const INPUTS: &[Input] = &[
     Input { name: "mutate", run: mutate, prepare: None, items: MUTATION_COUNT },
     Input { name: "codegen", run: codegen, prepare: None, items: CODEGEN_FUNCTION_COUNT },
     Input { name: "shader", run: shader, prepare: None, items: SHADER_COUNT + 2 },
+    Input { name: "bind", run: bind, prepare: Some(bind_prepare), items: BIND_DECLARATIONS },
     Input { name: "render", run: render, prepare: None, items: RENDER_DIAGNOSTICS },
     Input { name: "intern", run: intern, prepare: Some(intern_prepare), items: INTERN_DRAW_COUNT },
     Input { name: "type_intern", run: type_intern, prepare: None, items: TYPE_DRAW_COUNT },
@@ -407,7 +409,40 @@ pub fn shader() {
         black_box(result.unwrap_or_else(|error| panic!("the shader input compiles: {error}")));
     }
 }
+// --------------------------------------------------------------------------------------------------------------- bind
 
+/// The records and functions of `bind`'s header.
+const BIND_DECLARATIONS: u64 = 400;
+const BIND_HEADER_PATH: &str = "/project/bench.h";
+
+/// A header of records, each holding the one before and named by a function, a macro of each kind among them.
+fn bind_header() -> String {
+    let mut header = String::from("#define BENCH_LIMIT 16\n#define BENCH_TWICE(x) ((x) * 2)\n");
+    for index in 0..BIND_DECLARATIONS / 2 {
+        let held = index.checked_sub(1).map_or("int first".to_owned(), |held| format!("Record{held} *next"));
+        header.push_str(&format!(
+            "typedef struct Record{index} {{ {held}; char name[16]; unsigned int low : 3; long count; }} Record{index};\n\
+             int record{index}_read(const Record{index} *record, unsigned long mask);\n"
+        ));
+    }
+    header
+}
+
+/// Writes the header outside the count, leaving the bind to measure.
+fn bind_prepare() -> Measured {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let path = Path::new(BIND_HEADER_PATH);
+    platform.files.write(path, bind_header().as_bytes()).unwrap_or_else(|error| panic!("the header writes: {error}"));
+    Box::new(move || {
+        let binding = header_bind(&platform, &ThreadExecutor::new(1), path);
+        Box::new(black_box(binding.unwrap_or_else(|error| panic!("the header binds: {error}"))))
+    })
+}
+
+/// Binds the header for every target of R-012, clang's reading of it counted too.
+pub fn bind() {
+    bind_prepare()();
+}
 // ------------------------------------------------------------------------------------------------------------- render
 
 /// The diagnostics of R-140's renderer clause, 10k in under 10 ms.

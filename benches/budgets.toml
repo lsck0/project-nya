@@ -141,13 +141,14 @@ tests = ["tests/cli/main.rs"]
 infrastructure = true
 sources = ["crates/fuzz/src/**"]
 bench = "compile_frontend::mutate"
-instructions = 781452597
+instructions = 773398975
 tests = ["tests/fuzz/main.rs"]
 
 [component.cli]                 # Line budgets: CLI and driver
 lines = 4500
 paths = ["crates/cli/src/lib.rs", "crates/cli/src/commands.rs", "crates/cli/src/queries.rs",
-         "crates/cli/src/format_command.rs", "crates/cli/src/fix_command.rs", "crates/cli/src/bin/**",
+         "crates/cli/src/format_command.rs", "crates/cli/src/fix_command.rs", "crates/cli/src/bind_command.rs",
+         "crates/cli/src/bin/**",
          "crates/nya/src/main.rs"]
 [component.harness]             # Line budgets: harness
 lines = 4000
@@ -253,6 +254,18 @@ counters = [
     "codegen.fastisel_fallbacks_apart",
 ]
 dump = "codegen"
+
+[stage.bind]
+sources = ["crates/backend/src/bind.rs", "crates/cli/src/bind_command.rs", "crates/fuzz/src/generate_header.rs"]
+bench = "compile_frontend::bind"
+gate = "compile_frontend::bind"
+instructions = 646155815
+fuzz = "bind"
+tests = { unit = "crates/backend/src/bind.rs", property = "tests/backend/bind.rs::bind_random_headers_agree_with_clang", simulation = "tests/simulation/main.rs::bind_schedules" }
+probes = ["bind", "bind.read", "bind.write"]
+log = ["bind.target", "bind.skipped"]
+counters = ["bind.targets", "bind.bytes", "bind.cache_hits", "bind.declarations", "bind.skipped"]
+dump = "bind"
 
 # The groups and operator heads of `std/core`, beside the `fold` row, whose bench has them read.
 [bench.precedence_table]

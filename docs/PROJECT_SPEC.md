@@ -201,6 +201,7 @@ crates/
     lib.rs                  `cli::run`, the library `nya`, `nya-sim` and the tests call, Source layout, and
                             `cli::language_server`, `nya lsp`'s entry over an `lsp_server::Connection`, R-005
     commands.rs             every command and Jai-style flag once: parsing, help and completions, R-001, R-178
+    bind_command.rs         nya bind's files under vendor/ and its diagnostics, R-227, R-304
     fix_command.rs          nya fix: rounds of certain edits over files held in memory, all written or none, R-141
     format_command.rs       nya format's files: the walk, in place, +check and standard input, R-004
     queries.rs              the query table behind nya query, nya eval, nya doc and nya mcp, R-340, R-351
@@ -215,6 +216,7 @@ crates/
     src/generate_body.rs    checked bodies written row by row, and seeded programs of them beside their model, R-080
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
     src/generate_shader.rs  the image example's shaders as nya IR and seeded compute entries, behind it too
+    src/generate_header.rs  a seeded generator of C headers for `nya bind`, behind the `backend` feature
     src/model.rs            the generator's own typed model and the C twin clang builds, an oracle outside the checker
     src/differential.rs     the build the differentials compare: an object for tests/c_abi/, a planted lowering bug
     src/executors.rs        the interpreter, its reference mode and LLVM -O0 over one program's calls, a planted
@@ -235,10 +237,12 @@ crates/
     src/signal.c            behind `signal`, the crash funnel's signal handler, COMPILER_SPEC, Failure modes 9, which
                             hands a fatal signal to the thread that reports it
     src/c_abi.rs c_abi.cpp  C signatures classified by clang into flat tables, behind the `clang` feature, R-303
+    src/clang.rs clang.cpp  a C header read by clang into flat tables, behind the `clang` feature, R-304
 std/                        the standard library, in nya (see below); no engine module is in it
 bindings/                   raw bindings of the shipped C libraries, one each, sdl.ni and a sdl.<arch>-<os>.ni for each
                             target that differs, R-304, written by nya bind and imported by name alone,
-                            `scope "sdl"`, R-403
+                            `scope "sdl"`, R-403, and beside it the C of the header's inline functions,
+                            sdl.inline.c, R-304
 engine/                     the engine, in nya, shipped along with the language beside std/ and not in it
   <module>/                 one file or directory per module, as in std/, imported as `scope "engine/window"`, R-021;
                             the section `engine` below lists them
@@ -280,7 +284,8 @@ tests/
   session.rs                the editor sessions of R-003's, R-381's, R-071's, R-175's and R-370's tests, included by
                             incremental.rs, simulation/ and frontend/, no target
   properties.rs             parse, print, format and grammar agreement; the canonical encoding, R-289
-  diagnostics/              one .nl, one .expected per code, N0001 on, a .read_fails for a failing read, R-145
+  diagnostics/              one .nl, or .h for a code of `nya bind`, and one .expected per code, N0001 on, a
+                            .read_fails for a failing read, R-145
   diagnostics.rs
   golden/language.md        the golden document: every feature and use case of nya as cases, each its files and its
                             expected outcome, in LANGUAGE_SPEC's order, Decisions, 2026-12-22, the golden document
@@ -307,7 +312,8 @@ tests/
                             and classifier.rs, clang's classification of generated signatures against the declarations
                             it writes itself
   bind/                     nya bind over the headers of every shipped library, every offset checked by clang and the
-                            output equal to bindings/, R-304, R-403
+                            output equal to bindings/, R-304, R-403; from the binder's landing the
+                            headers of SDL3, ufbx and Box3D in bind/<library>/, which backend/bind.rs proves
   shipped/                  one program per shipped library and target, linked and run, two builds of each archive
                             compared, R-403, R-404
 benches/                    harness = false benchmarks, one per pipeline stage and per budget row of R-014
@@ -796,7 +802,9 @@ Dependencies, which every `nya` built for someone else also needs; until here de
 under the version rule. Cross builds start with the Linux pairs under `qemu-user`, then each other runner of R-287
 joins, and `out/bin/` takes each target's form, R-288: the `NativeActivity` `.apk`, R-300, the manifested Windows
 executable, R-301, and the `none` image with its builtins, R-305. `nya bind` writes its `.ni` per target, R-304, and
-every `vendor/` set gains its `SOURCE`, R-302. P8's work may run beside P5 to P7 once P3 is done, on a separate worker,
+every `vendor/` set gains its `SOURCE`, R-302. The binder itself and `bindings/sdl.ni` land ahead of P8, Decisions,
+2026-12-23, for the end goal of one `.nl` file showing one image through SDL's GPU API; P8 brings the other targets'
+C headers and the other libraries. P8's work may run beside P5 to P7 once P3 is done, on a separate worker,
 but its gate waits for P5: C sources, a `none` executable's memory layout and the grant of `std/jit` are stated in
 `build.nl`, R-013, R-181, R-182. `std/serde` lands whole here: `.ns` in both forms, the `.nc` evaluator and, over it,
 `std/config`'s watched files, R-408 to R-412, R-430, R-431.
@@ -1525,6 +1533,7 @@ xtask ci` fails an `#[ignore]` test.
 | `println_write_results`   | P7         | the own exits of `println` and `print` through `context.processes`, R-224, 141 on a broken pipe and 74 on another write failure, and the short-write loop |
 | `c_scalar_classes`        | P3         | clang's classification of every C signature, R-303                         |
 | `trap_without_report`     | P1a        | the default handler's trap line, `nya.trap_sites` and status 101, R-121    |
+| `devenv_c_headers`        | P8         | the C headers `nya` ships per target, R-011, R-013; until then `nya bind` reads the devenv's glibc's, for `x86_64-linux` alone |
 
 The golden document, `tests/golden/language.md`, holds every feature and use case of the language as cases, each
 tagged with the phase that delivers it, and its runner, `tests/golden.rs::golden_document_cases_of_the_phase_pass`,
@@ -8019,3 +8028,44 @@ confirmed it. Requirement ids point to where the rule lives now.
   second text on the `llvm` event (its readers would hold every module twice), the module after the code generator's own
   passes (they rewrite it for one machine, and clang shows no such form), and a flag naming one function (the symbol on
   each event selects it).
+- 2026-12-23, the C binder pulled forward and its forms, decided by the agent under the principles of R-304, R-254,
+  R-057 and "nothing is skipped in silence". `nya bind` lands before P8, since the one-file image program needs SDL's
+  binding: it reads the header through the devenv's shared clang behind `crates/nya_native`'s `clang` feature, with the
+  C library's headers of `x86_64-linux` alone, the temporary `devenv_c_headers`. R-304 now states one nya form for each
+  C form, R-201 that a `c_fn` from C is called, and R-057 that an import is renamed as any constant and declared by hand
+  where no header names it; the example of R-238 follows, an upstream name staying whole. The `.ni` text is the only
+  thing the compiler reads, so its rules must give clang's layout: the binder computes each struct by them, compares
+  with clang's record layout, and writes bytes where they differ, and `tests/backend/bind.rs` writes each struct back
+  as C from the `.ni` alone and has clang assert every size, alignment and offset, over SDL3, ufbx, Box3D and generated
+  headers. Each target takes the features and the sign of `char` clang's driver gives it; Microsoft's bit-field layout
+  comes with the Windows triple. A field aligned by itself keeps `@align` on the field, since C's calls tell it from a
+  struct aligned whole. Every name is settled before a line is written, over the whole tree of `@c_promoted` members, so
+  a clash renames a declaration and never redirects a reference. A type that no nya type says whole is bound where a
+  call through it stays right, `volatile` and `f()`, and refused where it would not, a `transparent_union` or a pointer
+  below its alignment. Types and records are settled in table order until nothing changes, since recursion over a
+  header's nesting doubles its cost at each level or ends the stack, and a declarator past a thousand `*` and `[` is an
+  error, since clang itself recurses over them. An inline function gets a C definition with a linkable name rather than
+  a warning, since ufbx's vertex accessors and Box3D's math are inline and a port wrote them again by hand. A macro's
+  value comes from a second parse holding one `__auto_type` declaration per macro, so clang alone evaluates casts and
+  other macros. `DeclarationUnbound`, `N0046`, and `HeaderInvalid`, `N0047`, are the two codes, under `json` on standard
+  output as every event and else on standard error, R-336. The budget of `[stage.bind]` is its first count,
+  646,155,815 instructions. Rejected: a `Slice` for a pointer beside a count, a guess;
+  translating inline bodies to nya, a second C front end; binding the constants of a `static const` struct, left out
+  with a warning.
+- 2026-12-23, `nya bind` leaves the commands of a later phase, decided by the agent under the principles of R-337: it
+  runs now, so its row leaves the table `COMMANDS_LATER` that the P0 gate test
+  `r337_declared_commands_exit_2_until_their_phase` reads. The test's body and so its frozen hash in
+  `benches/budgets.toml` stay as they are. Rejected: keeping the row, which would hold a working command to "not
+  supported yet".
+- 2026-12-23, a struct literal and `@c_promoted`, decided by the agent under the principle of one way to write a thing:
+  a literal names the marked field, `.{ anonymous_0 = ... }`, never the members found through it, and `meta.fields`
+  lists the marked field alone. Rejected: C's `.x = 1` through an anonymous member, a second spelling of the same
+  literal.
+- 2026-12-23, what `nya bind` refuses by value and what it renames, decided by the agent under the principles of R-303,
+  R-304 and "nothing is skipped in silence". Clang passes a struct that is `packed` or has an array without elements or
+  an unnamed bit-field, and a `transparent_union`, otherwise than a struct of the same offsets, and a `.ni` has no form
+  that says so: each function that takes or gives one by value, or a struct holding one, is left out with a `warning`,
+  the same four the compiler's C classifier refuses. A name changed by a clash is a `warning` too, since whoever writes
+  C's name from the header would reach the other declaration, and the marked fields' names join those of their whole
+  tree, so R-227 needs no exception. A builtin that clang declares by itself is no function of the library. Rejected: a
+  new mark in the `.ni` for each of the four, syntax for structs that hardly any library passes by value.

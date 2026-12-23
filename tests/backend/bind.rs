@@ -1,0 +1,730 @@
+//! `crates/backend/src/bind.rs`, `nya bind` over C, R-227, R-304: every form it writes against its text; the headers of SDL3, ufbx and Box3D, as
+//! nyangine vendors them with their `SOURCE`, R-302, and generated headers, each bound record written back as a C
+//! struct from the `.ni` alone, so clang, compiling it beside the header, holds every size, alignment and offset of it
+//! to its own; and `bindings/sdl.ni` as the header it was written from gives it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use backend::bind::{Binding, header_bind};
+use frontend::diagnostic::{Code, FileId, Severity};
+use frontend::format::format;
+use frontend::syntax::{TokenKind, parse};
+use fuzz::generate_header::{header_random, platform_with_clang_headers};
+use harness::jobs::ThreadExecutor;
+use harness::sim::{Faults, Platform, Random, Seed, SeededTest, directory_copy, files_remove, seeded_run};
+
+/// Where the proofs over the real C library are written, under the build's own directory.
+const PROOF_DIRECTORY: &str = "target/bind_proofs";
+
+fn bind(platform: &Platform, header: &Path) -> Binding {
+    header_bind(platform, &ThreadExecutor::new(4), header).unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The binding of one simulated header `/project/<name>.h`.
+pub fn bind_text(name: &str, header: &str) -> Binding {
+    let platform = platform_with_clang_headers();
+    let path = PathBuf::from(format!("/project/{name}.h"));
+    platform.files.write(&path, header.as_bytes()).expect("the simulated file system writes");
+    bind(&platform, &path)
+}
+
+fn text_of<'binding>(binding: &'binding Binding, file_name: &str) -> &'binding str {
+    let found = binding.interfaces.iter().find(|interface| interface.file_name == file_name);
+    found
+        .map(|interface| interface.text.as_str())
+        .unwrap_or_else(|| panic!("no {file_name}: {:?}", binding.diagnostics))
+}
+
+fn is_formatted(text: &str, stem: &str) -> Result<(), String> {
+    let tree = parse(text.as_bytes(), FileId(0), stem);
+    if !tree.diagnostics.is_empty() {
+        return Err(format!("the interface does not parse: {:?}\n{text}", tree.diagnostics));
+    }
+    match format(text.as_bytes(), FileId(0), stem) {
+        Ok(formatted) if formatted == text.as_bytes() => Ok(()),
+        other => Err(format!("the interface is not formatted: {:?}\n{text}", other.map(String::from_utf8))),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------- forms
+
+/// Every form of R-304 once, on every target alike but where it says so.
+const FORMS_HEADER: &str = r#"
+#include <stdint.h>
+#include <stddef.h>
+typedef struct Opaque Opaque;
+typedef uint32_t FormsFlags;
+#define FORMS_LIMIT 16
+#define FORMS_WIDE UINT64_C(0x20)
+#define FORMS_NAME "a \"name\""
+#define FORMS_TWICE(x) ((x) * 2)
+#define FORMS_ATTRIBUTE __attribute__((unused))
+typedef enum FormsKind { FORMS_NONE, FORMS_SOME = 4, FORMS_ALSO = 4 } FormsKind;
+enum { FORMS_UNNAMED = 7 };
+typedef struct FormsList { struct FormsList **data; size_t count; } FormsList;
+typedef struct FormsVector { union { struct { float x, y; }; float v[2]; }; } FormsVector;
+typedef struct FormsRecord {
+    char name[8];
+    const char *title;
+    void *data;
+    FormsKind kind;
+    unsigned int low : 3;
+    unsigned int high : 5;
+    int32_t grid[2][3];
+    void (*done)(void *user, int count);
+} FormsRecord;
+#pragma pack(push, 1)
+typedef struct FormsPacked { char tag; int count; } FormsPacked;
+#pragma pack(pop)
+typedef union FormsEvent { uint32_t type; FormsRecord record; } FormsEvent;
+extern const FormsVector forms_origin;
+extern int forms_count;
+Opaque *forms_open(const char *path, FormsFlags in);
+int forms_print(const char *format, ...);
+int forms_unpack(FormsPacked packed);
+static inline float forms_get(const FormsVector *vector, size_t index) { return vector->v[index]; }
+"#;
+
+const FORMS_INTERFACE: &str = r#"
+@opaque
+pub const Opaque := struct {};
+
+pub const FormsFlags := u32;
+pub const FORMS_LIMIT: c_int = 16;
+pub const FORMS_WIDE: u64 = 32;
+pub const FORMS_NAME: *u8 = "a \"name\"";
+
+pub const FormsKind := enum open u32 {
+    FORMS_NONE = 0;
+    FORMS_SOME = 4;
+};
+pub const FormsKind.FORMS_ALSO: FormsKind = .FORMS_SOME;
+
+pub const FORMS_UNNAMED: c_int = 7;
+
+@c_layout
+pub const FormsList := struct {
+    data: ?*mut ?*mut FormsList = .none;
+    count: u64 = 0;
+};
+
+@c_layout
+pub const FormsVector := struct {
+    @c_promoted anonymous_0: FormsVector_anonymous_0;
+};
+
+@c_union
+pub const FormsVector_anonymous_0 := union {
+    @c_promoted anonymous_0_: FormsVector_anonymous_0_anonymous_0_;
+    v: f32[2];
+};
+
+@c_layout
+pub const FormsVector_anonymous_0_anonymous_0_ := struct {
+    x: f32 = 0.0;
+    y: f32 = 0.0;
+};
+
+@c_layout
+pub const FormsRecord := struct {
+    name: u8[8] = .{};
+    title: ?*u8 = .none;
+    data: ?*mut u8 = .none;
+    kind: FormsKind = .FORMS_NONE;
+    low: bits(3) = 0;
+    high: bits(5) = 0;
+    grid: s32[2][3] = .{};
+    done: ?c_fn(fn(argument_0: ?*mut u8, argument_1: c_int)) = .none;
+};
+
+@c_layout
+pub const FormsPacked := struct {
+    bytes: u8[5] = .{};
+};
+
+@c_union
+pub const FormsEvent := union {
+    type: u32;
+    record: FormsRecord;
+};
+
+@c_import(.{ library = "forms" })
+pub const forms_origin: FormsVector;
+
+@c_import(.{ library = "forms" })
+pub const forms_open: fn(path: ?*u8, in_: FormsFlags) -> ?*mut Opaque;
+
+@c_import(.{ library = "forms", variadic = true })
+pub const forms_print: fn(format: ?*u8) -> c_int;
+
+@c_import(.{ library = "forms", symbol = "nya_inline_forms_get" })
+pub const forms_get: fn(vector: ?*FormsVector, index: u64) -> f32;
+"#;
+
+#[test]
+fn r304_every_form_binds_as_stated() {
+    let binding = bind_text("forms", FORMS_HEADER);
+    let text = text_of(&binding, "forms.ni");
+    is_formatted(text, "forms").unwrap_or_else(|problem| panic!("{problem}"));
+    let (_, body) = text.split_once("scope forms;\n").expect("the interface states its scope");
+    assert_eq!(body, FORMS_INTERFACE, "the forms of the interface");
+    let wrappers = text_of(&binding, "forms.inline.c");
+    assert!(
+        wrappers.ends_with(
+            "#include \"forms.h\"\n\nfloat nya_inline_forms_get(const FormsVector *a0, size_t a1) { return \
+             (forms_get)(a0, a1); }\n"
+        ),
+        "the inline function has a definition a linker sees: {wrappers}"
+    );
+    // What is left out is told, but for a macro that is no constant.
+    let told: Vec<&str> = binding.diagnostics.iter().map(|diagnostic| diagnostic.message.as_str()).collect();
+    assert!(binding.diagnostics.iter().all(|found| found.severity == Severity::Warning), "{told:?}");
+    for name in ["FORMS_TWICE", "FormsPacked", "forms_count", "forms_unpack"] {
+        assert!(told.iter().any(|message| message.contains(&format!("`{name}`"))), "{name} is told: {told:?}");
+    }
+    assert!(!told.iter().any(|message| message.contains("FORMS_ATTRIBUTE")), "{told:?}");
+}
+
+#[test]
+fn r304_a_header_no_target_compiles_is_an_error() {
+    let binding = bind_text("broken", "typedef struct Broken { Missing field; } Broken;\n");
+    assert_eq!(binding.interfaces, []);
+    let found: Vec<_> = binding.diagnostics.iter().map(|found| (found.severity, found.code)).collect();
+    assert_eq!(found, [(Severity::Error, Code::HeaderInvalid)], "once for every target alike");
+}
+
+/// Headers whose C has no direct form or a trap in it, each with lines of its interface and what is told of it.
+const EDGES: &[(&str, &[&str], &[&str])] = &[
+    // An array without a length still aligns and sizes its struct.
+    (
+        "struct Tail { int count; void *items[]; };",
+        &["@align(8)\n@c_layout\npub const Tail := struct {\n    count: c_int = 0;\n};"],
+        &["`Tail.items`"],
+    ),
+    // A typedef's own alignment, which an alias does not carry.
+    (
+        "typedef int Wide __attribute__((aligned(16)));\nstruct Held { char tag; Wide wide; };",
+        &["@c_layout\npub const Held := struct {\n    tag: c_char = 0;\n    @align(16) wide: Wide = 0;\n};"],
+        &["`Wide` is bound, but"],
+    ),
+    // C passes these two in different registers on aarch64, so each keeps its alignment where C has it.
+    (
+        "struct Inner { _Alignas(16) long long a; long long b; };\n\
+         struct __attribute__((aligned(16))) Outer { long long a, b; };",
+        &[
+            "@c_layout\npub const Inner := struct {\n    @align(16) a: s64 = 0;\n    b: s64 = 0;\n};",
+            "@align(16)\n@c_layout\npub const Outer := struct {\n    a: s64 = 0;",
+        ],
+        &[],
+    ),
+    ("extern const int renamed asm(\"other\");", &["symbol = \"other\" })\npub const renamed: c_int;"], &[]),
+    // Tags and constants share a scope.
+    (
+        "enum { Color = 3 };\nstruct Color { int red; };",
+        &["pub const Color: c_int = 3;", "pub const struct_Color := "],
+        &[],
+    ),
+    // Two C names nya spells alike stay two, and whatever refers to one names that one.
+    (
+        "extern int in(void);\nextern int in_(void);",
+        &["symbol = \"in\" })\npub const in__: fn() -> c_int;", "\" })\npub const in_: fn() -> c_int;"],
+        &["another declaration has its name in nya, so it is `in__`"],
+    ),
+    (
+        "struct opts { struct { int fd; } file; };\nstruct opts_file { char path[256]; long size; };",
+        &[
+            "    file: opts_file_ = .{};",
+            "opts_file_ := struct {\n    fd: c_int",
+            "opts_file := struct {\n    path: u8[256]",
+        ],
+        &[],
+    ),
+    (
+        "typedef int struct_stat;\nstruct stat { int a[9]; };\nint stat(const char *p);\nvoid f(struct_stat x);\n\
+         void g(struct stat *x);",
+        &[
+            "pub const struct_stat := c_int;",
+            "struct_stat_ := struct {",
+            "fn(x: struct_stat);",
+            "x: ?*mut struct_stat_",
+        ],
+        &["`stat`"],
+    ),
+    ("struct words { int in; int in_; };", &["    in__: c_int = 0;\n    in_: c_int = 0;"], &["`words.in`"]),
+    (
+        "struct na\u{ef}ve { int gr\u{f6}\u{df}e; int ok; };",
+        &["pub const struct_0 := struct {\n    unspelled_0: c_int = 0;\n    ok: c_int = 0;"],
+        &["so it is `struct_0`", "so it is `unspelled_0`"],
+    ),
+    // Members of unnamed members share the outer struct's names, each unnamed member keeping its own.
+    (
+        "struct Deep { int in; union { struct { int in_; int kept; }; long whole; }; struct { int last; }; };",
+        &[
+            "    in_: c_int = 0;\n    @c_promoted anonymous_1: Deep_anonymous_1;\n    @c_promoted anonymous_2: Deep_anonymous_2 = .{};",
+            "    @c_promoted anonymous_0: Deep_anonymous_1_anonymous_0;",
+            "    in__: c_int = 0;\n    kept: c_int = 0;",
+        ],
+        &["so it is `in__`"],
+    ),
+    (
+        "struct prom { union { int a; float b; }; int anonymous_0; };",
+        &["    @c_promoted anonymous_0_: prom_anonymous_0_;\n    anonymous_0: c_int = 0;"],
+        &[],
+    ),
+    // What clang declares by itself for a body is no function of the library.
+    (
+        "static inline int zeros(unsigned x) { int y; return __builtin_add_overflow(x, 1, &y) + __builtin_clz(x); }",
+        &["pub const zeros: fn(x: u32) -> c_int;"],
+        &[],
+    ),
+    ("enum Truth : _Bool { NO, YES };", &["pub const Truth := enum open u8 {\n    NO = 0;\n    YES = 1;\n};"], &[]),
+    // A tag without a body is told of as one with a body is.
+    (
+        "typedef int struct_stat;\nstruct stat;\nint stat(struct stat *s, struct_stat q);\ntypedef int enum_col;\n\
+         enum col;\nint col(enum col *p);\nstruct na\u{ef}ve;\nvoid nv(struct na\u{ef}ve *p);\nenum \u{fc};",
+        &["pub const struct_stat_ := struct {};", "pub const enum_col_ := struct {};", "p: ?*mut struct_1"],
+        &["so it is `struct_stat_`", "so it is `enum_col_`", "so it is `struct_1`", "so it is `enum_1`"],
+    ),
+    // The last declaration of a function has what every one before it says.
+    (
+        "int proto();\nint proto(const char *name, int flags);\nint old();\nstatic inline int body() { return 1; }",
+        &[
+            "pub const proto: fn(name: ?*u8, flags: c_int) -> c_int;",
+            "pub const old: fn() -> c_int;",
+            "pub const body: fn()",
+        ],
+        &["`old` is bound, but not as C has it"],
+    ),
+    (
+        "static inline int dbl(int x) { return x * 2; }\n#define dbl(x) (dbl(x) + 1)",
+        &["pub const dbl: fn(x: c_int) -> c_int;"],
+        &["the function-like macro over the declaration"],
+    ),
+    // A constant without a literal is told of; what clang does not evaluate is the dump's.
+    (
+        "#define ALL ((void *)-1)\n#define WIDE L\"abc\"\n#define BYTES \"\\xff\\xfe\"\n#define TENTH 0.1L\n\
+         #define ENDLESS __builtin_inff()\n#define HUGE ((unsigned __int128)1 << 100)\nint call(void);\n\
+         #define RENAMED call\n#define OTHER unknown",
+        &["pub const call"],
+        &["`ALL`", "`WIDE`", "`BYTES`", "`TENTH`", "`ENDLESS`", "`HUGE`"],
+    ),
+    (
+        "extern const volatile int hardware;\nvoid poke(volatile unsigned *at);",
+        &["pub const poke: fn(at: ?*mut u32);"],
+        &["`hardware` is not bound", "`volatile`"],
+    ),
+    (
+        "typedef int low __attribute__((aligned(1)));\nint read_low(const low *at);",
+        &["pub const low := c_int;"],
+        &["`low` is bound, but", "`read_low` is not bound"],
+    ),
+    (
+        "typedef union { int *whole; float *real; } Any __attribute__((transparent_union));\nvoid any(Any any);",
+        &["pub const Any := union {"],
+        &["`any` is not bound"],
+    ),
+    // Each lies as a plainer struct does and is passed otherwise, and so is what holds it; a pointer to it is fine.
+    (
+        "struct Gap { float a; unsigned : 16; float b; };\nstruct Tail { float a, b; char last[]; };\n\
+         typedef union { int *whole; float *real; } Any __attribute__((transparent_union));\n\
+         struct Holds { Any any; };\nstruct Gaps { struct Gap gaps[2]; };\nstruct Outer { struct Tail tail; };\nstruct None { float a, b; char z[0]; };\n\
+         struct Zero { float a; int : 0; float b; };\n\
+         struct __attribute__((packed, aligned(16))) Pack { __int128 a; };\nvoid by_gap(struct Gap x);\n\
+         void by_tail(struct Tail x);\nvoid by_holds(struct Holds x);\nvoid by_gaps(struct Gaps x);\nvoid by_outer(struct Outer x);\n\
+         void by_none(struct None x);\nvoid by_zero(struct Zero x);\nvoid by_pack(struct Pack x);\n\
+         struct Gap give_gap(void);\nvoid to_gap(struct Gap *x, struct Holds *y);",
+        &["pub const to_gap: fn(x: ?*mut Gap, y: ?*mut Holds);", "    padding_1: bits(16) = 0;"],
+        &[
+            "`Tail.last`",
+            "`None`",
+            "`Zero`",
+            "`Pack`",
+            "`by_gap`",
+            "`by_tail`",
+            "`by_holds`",
+            "`by_gaps`",
+            "`by_outer`",
+            "`by_none`",
+            "`by_zero`",
+            "`by_pack`",
+            "`give_gap`",
+        ],
+    ),
+    // A record a function it points to passes by value.
+    (
+        "struct Self { int (*call)(struct Self self); };\n#pragma pack(1)\nstruct Bytes { char a; int b; };\n\
+         #pragma pack()\nstruct Late { void (*call)(struct Bytes); };",
+        &["call: ?c_fn(fn(argument_0: Self) -> c_int) = .none;", "pub const Late := struct {\n    bytes: u8[8] = .{};"],
+        &["`Bytes`", "`Late`"],
+    ),
+    ("enum Small : char { LOW = -1, NONE = 0 };", &["    LOW = -1;"], &[]),
+    ("enum { FIRST = 1 };\n#define FIRST FIRST", &["pub const FIRST: c_int = 1;"], &[]),
+    // A value that depends on where the macro is used is no constant.
+    ("#define HERE __LINE__\n#define FILE_HERE (__FILE__)\n#define COUNT 2", &["pub const COUNT: c_int = 2;\n"], &[]),
+    // An array of any length has a zero where its element does.
+    (
+        "enum Mode { ON = 1 };\nunion Either { int whole; float real; };\nstruct Lists {\n    int *pointers[300];\n    \
+         enum Mode modes[2];\n    union Either either[2];\n};\nstruct Holds { struct Lists lists; };",
+        &["pointers: (?*mut c_int)[300] = .{};", "modes: Mode[2];", "either: Either[2];", "lists: Lists;"],
+        &[],
+    ),
+    // Zero names no value of the enum, so a caller writes the field.
+    (
+        "enum Mode { ON = 1 };\nstruct Uses { enum Mode mode; int count; };",
+        &["pub const Uses := struct {\n    mode: Mode;\n    count: c_int = 0;\n};"],
+        &[],
+    ),
+    ("enum Later;\nvoid later(enum Later *later);", &["@opaque\npub const Later := struct {};"], &[]),
+    ("struct Sized { enum { SIZE = 4 } ; int held[SIZE]; };", &["pub const SIZE: c_int = 4;", "held: c_int[4]"], &[]),
+    (
+        "typedef __int128 Big;\nvoid big(Big big);",
+        &["/// ABI-safe only with C that clang built, R-303.\n@c_import"],
+        &[],
+    ),
+    (
+        "typedef unsigned char u8;\ntypedef long s64;\ns64 low(u8 a);",
+        &["pub const s64_ := c_long;", "fn(a: u8) -> s64_;"],
+        &[],
+    ),
+    ("void twice(int argument_1, int);", &["fn(argument_1: c_int, argument_1_: c_int)"], &[]),
+];
+
+#[test]
+fn r304_no_declaration_is_lost_or_misplaced() {
+    for (header, lines, told) in EDGES {
+        let binding = bind_text("edges", header);
+        let text = text_of(&binding, "edges.ni");
+        assert!(!text.contains("HERE") && !text.contains("__builtin"), "{text}");
+        for line in *lines {
+            assert!(text.contains(line), "{header}\ngives `{line}`:\n{text}");
+        }
+        let messages: Vec<&str> = binding.diagnostics.iter().map(|found| found.message.as_str()).collect();
+        assert_eq!(messages.len(), told.len(), "{header}\ntells {told:?}: {messages:?}");
+        assert!(messages.iter().zip(*told).all(|(message, name)| message.contains(name)), "{messages:?}");
+    }
+}
+
+/// What `clang` tells `-cc1` of a target's `char` and processor.
+#[test]
+fn r304_each_target_has_its_own_char() {
+    let header = "#define OCTET ((char)200)\n#ifdef __CHAR_UNSIGNED__\n#define UNSIGNED 1\n#endif\n\
+                  #if defined(__ARM_NEON) || defined(__SSE2__)\n#define VECTORS 1\n#endif";
+    for target in &bind_text("characters", header).targets {
+        let text: String = target.items.iter().map(|item| target.text_of(item)).collect();
+        let is_arm = target.pair.starts_with("aarch64");
+        let is_unsigned = (is_arm || target.pair.starts_with("riscv64")) && !target.pair.ends_with("windows");
+        let octet = if is_unsigned { "OCTET: c_char = 200;" } else { "OCTET: c_char = -56;" };
+        assert!(text.contains(octet) && text.contains("UNSIGNED") == is_unsigned, "{}: {text}", target.pair);
+        let has_vectors = is_arm || target.pair.starts_with("x86_64");
+        assert_eq!(text.contains("VECTORS"), has_vectors, "{}: {text}", target.pair);
+    }
+}
+
+/// A file reached by a path with `..` is known by its clean one, so what lies outside the include root stays out.
+#[test]
+fn r304_an_include_is_its_clean_path() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let header = Path::new("/project/include/up/main.h");
+    let files: [(&Path, &str); 3] = [
+        (header, "#include \"../up/../beside.h\"\n#include \"../../outside/far.h\"\n"),
+        (Path::new("/project/include/beside.h"), "#define BESIDE(x) x\nint beside(void);\n"),
+        (Path::new("/project/outside/far.h"), "typedef int row[3];\nint far(void);\n"),
+    ];
+    for (path, text) in files {
+        platform.files.write(path, text.as_bytes()).expect("the simulated file system writes");
+    }
+    let binding = bind(&platform, header);
+    let text = text_of(&binding, "main.ni");
+    assert!(text.contains("pub const beside:") && !text.contains("far"), "{text}");
+    let paths: Vec<&str> = binding.files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["/project/include/beside.h"], "the warning's file");
+    assert!(!binding.files[0].bytes.is_empty(), "and its text");
+
+    let rows = "#include \"../../outside/far.h\"\nstruct Rows { row held[4]; };\n";
+    platform.files.write(header, rows.as_bytes()).expect("the simulated file system writes");
+    assert!(text_of(&bind(&platform, header), "main.ni").contains("held: c_int[4][3]"), "four rows of three");
+}
+
+// ----------------------------------------------------------------------------------------------------- clang's layouts
+
+/// The C type of a scalar of the interface's.
+fn scalar_c(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "b8" => "_Bool",
+        "s8" => "signed char",
+        "u8" => "unsigned char",
+        "s16" => "short",
+        "u16" => "unsigned short",
+        "s32" => "int",
+        "u32" => "unsigned int",
+        "s64" => "long long",
+        "u64" => "unsigned long long",
+        "f32" => "float",
+        "f64" => "double",
+        "c_int" => "int",
+        "c_long" => "long",
+        "c_ulong" => "unsigned long",
+        "c_char" => "char",
+        _ => return None,
+    })
+}
+
+struct Record {
+    align: Option<u64>,
+    is_union: bool,
+    fields: Vec<(String, String)>,
+}
+
+/// The types of an interface read back from its text, which the formatter gives one shape.
+#[derive(Default)]
+struct Types {
+    records: BTreeMap<String, Record>,
+    /// Each enum's integer and each alias' target.
+    others: BTreeMap<String, String>,
+    /// The records the binder named after their owner and field, which C has no name for.
+    unnamed: BTreeSet<String>,
+}
+
+impl Types {
+    fn read(interface: &str) -> Self {
+        let mut types = Self::default();
+        let mut align = None;
+        let mut lines = interface.lines();
+        while let Some(line) = lines.next() {
+            if let Some(rest) = line.strip_prefix("@align(") {
+                align = rest.trim_end_matches(')').parse().ok();
+            }
+            let Some((name, value)) = line.strip_prefix("pub const ").and_then(|line| line.split_once(" := ")) else {
+                continue;
+            };
+            let name = name.to_owned();
+            if let Some(integer) = value.strip_prefix("enum open ") {
+                types.others.insert(name, integer.trim_end_matches(" {").to_owned());
+            } else if matches!(value, "struct {" | "union {") {
+                let mut fields = Vec::new();
+                let mut field = String::new();
+                for line in lines.by_ref().take_while(|line| *line != "};") {
+                    field.push_str(line.trim());
+                    if field.ends_with(';') && field.matches('(').count() == field.matches(')').count() {
+                        let (name, rest) = field.split_once(": ").expect("a field has a type");
+                        let rest = rest.split(" = ").next().unwrap_or_default().trim_end_matches(';');
+                        // `@align(16) name: T` is the field `name` of the type `@align(16) T`.
+                        let (align, name) = name.rsplit_once(' ').map_or(("", name), |(mark, name)| (mark, name));
+                        let align = align.trim_end_matches("@c_promoted").trim_end();
+                        let space = if align.is_empty() { "" } else { " " };
+                        fields.push((name.to_owned(), format!("{align}{space}{rest}")));
+                        field.clear();
+                    }
+                }
+                types.records.insert(name, Record { align: align.take(), is_union: value == "union {", fields });
+            } else if value != "struct {};" {
+                types.others.insert(name, value.trim_end_matches(';').to_owned());
+            }
+        }
+        let owned = |(owner, record): (&String, &Record)| -> Vec<String> {
+            record.fields.iter().map(|(field, _)| format!("{owner}_{field}")).collect()
+        };
+        let owned: Vec<String> = types.records.iter().flat_map(owned).collect();
+        types.unnamed = owned.into_iter().filter(|name| types.records.contains_key(name)).collect();
+        types
+    }
+
+    /// `name` declared with the C twin of a type, each type it holds written first.
+    fn declare(&self, written: &str, name: &str, out: &mut Twins) -> String {
+        if let Some((align, written)) = written.strip_prefix("@align(").and_then(|rest| rest.split_once(") ")) {
+            return format!("_Alignas({align}) {}", self.declare(written, name, out));
+        }
+        if written.starts_with('?') {
+            return format!("void *{name}");
+        }
+        if let Some(bits) = written.strip_prefix("bits(") {
+            return format!("unsigned int {name} : {}", bits.trim_end_matches(')'));
+        }
+        if let Some(at) = written.rfind(")[") {
+            return self.declare(&written[1..at], &format!("{name}{}", &written[at + 1..]), out);
+        }
+        if let Some((element, sizes)) = written.split_once('[') {
+            return self.declare(element, &format!("{name}[{sizes}"), out);
+        }
+        if let Some(scalar) = scalar_c(written) {
+            return format!("{scalar} {name}");
+        }
+        if let Some(target) = self.others.get(written) {
+            return self.declare(target, name, out);
+        }
+        self.twin_write(written, out);
+        format!("twin_{written} {name}")
+    }
+
+    fn twin_write(&self, name: &str, out: &mut Twins) {
+        if !out.written.insert(name.to_owned()) {
+            return;
+        }
+        let record = self.records.get(name).unwrap_or_else(|| panic!("the interface has no `{name}`"));
+        let fields: Vec<String> =
+            record.fields.iter().map(|(field, written)| self.declare(written, field, out)).collect();
+        let keyword = if record.is_union { "union" } else { "struct" };
+        let align = record.align.map(|align| format!(" __attribute__((aligned({align})))")).unwrap_or_default();
+        let _ = writeln!(out.text, "typedef {keyword}{align} {{ {}; }} twin_{name};", fields.join("; "));
+        if !self.unnamed.contains(name) {
+            for property in ["sizeof", "_Alignof"] {
+                out.check(&format!("{property}({name}) == {property}(twin_{name})"));
+            }
+            self.offsets_check(name, name, "", "", out);
+        }
+    }
+
+    /// Holds every field of `inner` to the header's, reached from the named record `outer` by a path of members; C
+    /// skips an unnamed member on its path.
+    fn offsets_check(&self, outer: &str, inner: &str, path: &str, twin_path: &str, out: &mut Twins) {
+        for (field, written) in &self.records[inner].fields {
+            let written =
+                written.split_once(") ").filter(|_| written.starts_with('@')).map_or(&**written, |(_, own)| own);
+            let is_made = field == "bytes" && self.records[inner].fields.len() == 1;
+            if written.starts_with("bits(") || is_made || field.starts_with("padding_") {
+                continue;
+            }
+            let twin = format!("{twin_path}{field}");
+            let is_reserved = field.strip_suffix('_').is_some_and(|own| TokenKind::keyword(own.as_bytes()).is_some());
+            let own = if is_reserved { &field[..field.len() - 1] } else { field };
+            let is_unnamed = field.starts_with("anonymous_");
+            if !is_unnamed {
+                out.check(&format!("offsetof({outer}, {path}{own}) == offsetof(twin_{outer}, {twin})"));
+            }
+            if self.unnamed.contains(written) && written == format!("{inner}_{field}") {
+                let path = if is_unnamed { path.to_owned() } else { format!("{path}{own}.") };
+                self.offsets_check(outer, written, &path, &format!("{twin}."), out);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Twins {
+    text: String,
+    written: BTreeSet<String>,
+    checks: usize,
+}
+
+impl Twins {
+    fn of(interface: &str) -> Self {
+        let types = Types::read(interface);
+        let mut twins = Self::default();
+        for name in types.records.keys() {
+            types.twin_write(name, &mut twins);
+        }
+        twins
+    }
+
+    fn check(&mut self, condition: &str) {
+        let _ = writeln!(self.text, "_Static_assert({condition}, \"{condition}\");");
+        self.checks += 1;
+    }
+}
+
+/// Clang's errors over a proof header, its messages with the target each stands for.
+fn errors_of(binding: &Binding) -> Vec<&str> {
+    let is_error = |found: &&frontend::diagnostic::Diagnostic| found.code == Code::HeaderInvalid;
+    binding.diagnostics.iter().filter(is_error).map(|found| found.message.as_str()).collect()
+}
+
+/// Binds `tests/bind/<library>/<header>` and holds its records to clang's in a copy of the headers, where the C of its
+/// inline functions compiles too.
+fn library_prove(library: &str, header: &str, stem: &str, checks_min: usize) {
+    let platform = Platform::real();
+    let checkout = platform.environment.current_directory().expect("the working directory reads");
+    let files = platform.files.as_ref();
+    let source = checkout.join("tests/bind").join(library);
+    let binding = bind(&platform, &source.join(header));
+    let interface = text_of(&binding, &format!("{stem}.ni"));
+    is_formatted(interface, stem).unwrap_or_else(|problem| panic!("{problem}"));
+    let mut twins = Twins::of(interface);
+    assert!(twins.checks >= checks_min, "{library} has {} layouts and offsets to check", twins.checks);
+
+    let directory = checkout.join(PROOF_DIRECTORY).join(library);
+    files_remove(files, &directory).expect("an earlier run's files are removed");
+    directory_copy(files, &source, files, &directory).expect("the headers copy");
+    let root = if header.starts_with("include/") { directory.join("include") } else { directory.clone() };
+    let included = header.trim_start_matches("include/");
+    let wrappers = text_of(&binding, &format!("{stem}.inline.c"));
+    let prove = |twins: &Twins| {
+        let text = format!("#include <stddef.h>\n#include \"{included}\"\n{wrappers}\n{}", twins.text);
+        platform.files.write(&root.join("proof.h"), text.as_bytes()).expect("the proof is written");
+        bind(&platform, &root.join("proof.h"))
+    };
+    let proof = prove(&twins);
+    // The other targets have no C library headers yet, so only the host's compiles.
+    let errors: Vec<&str> = errors_of(&proof).into_iter().filter(|error| !error.contains("file not found")).collect();
+    assert_eq!(errors, [""; 0], "clang agrees with every layout of {library}");
+    assert!(!proof.interfaces.is_empty(), "the proof of {library} compiled");
+    twins.check("sizeof(int) == 5");
+    assert!(!errors_of(&prove(&twins)).is_empty(), "a layout that differs is an error");
+    files_remove(files, &directory).expect("the proof is removed");
+}
+
+#[test]
+fn r304_sdl_layouts_are_clangs() {
+    library_prove("sdl3", "include/SDL3/SDL.h", "sdl", 900);
+}
+
+#[test]
+fn r304_ufbx_layouts_are_clangs() {
+    library_prove("ufbx", "ufbx.h", "ufbx", 1000);
+}
+
+#[test]
+fn r304_box3d_layouts_are_clangs() {
+    library_prove("box3d", "include/box3d/box3d.h", "box3d", 400);
+}
+
+/// The preprocessor's condition for two targets whose layout rules differ, and the file each reads.
+const PROVEN: &[(&str, &str)] = &[
+    ("x86_64-linux", "__linux__) && defined(__x86_64__) && !defined(__ANDROID__"),
+    ("x86_64-windows", "_WIN32) && defined(__x86_64__"),
+];
+
+#[test]
+fn bind_random_headers_agree_with_clang() {
+    let test = SeededTest { target: "backend", name: "bind::bind_random_headers_agree_with_clang", seeds_full: 400 };
+    seeded_run(&test, |seed| {
+        let header = header_random(&mut Random::from_seed(seed));
+        let binding = bind_text("generated", &header);
+        if !errors_of(&binding).is_empty() {
+            return Err(format!("clang refuses the generated header: {:?}\n{header}", binding.diagnostics));
+        }
+        for interface in binding.interfaces.iter().filter(|interface| interface.file_name.ends_with(".ni")) {
+            is_formatted(&interface.text, "generated")?;
+        }
+        let mut proof = format!("#include <stddef.h>\n{header}");
+        for (pair, condition) in PROVEN {
+            let own = format!("generated.{pair}.ni");
+            let is_own = binding.interfaces.iter().any(|interface| interface.file_name == own);
+            let interface = text_of(&binding, if is_own { &own } else { "generated.ni" });
+            let _ = writeln!(proof, "#if defined({condition})\n{}#endif", Twins::of(interface).text);
+        }
+        let proven = bind_text("proof", &proof);
+        match errors_of(&proven).as_slice() {
+            [] => Ok(()),
+            errors => Err(format!("clang disagrees: {errors:?}\n{proof}")),
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------- bindings/
+
+/// `bindings/sdl.ni` and the C of its inline functions are what the vendored header gives today; `nya bind
+/// tests/bind/sdl3/include/SDL3/SDL.h` writes both under `vendor/`, from where they move.
+#[test]
+fn r403_sdl_binding_is_its_headers() {
+    let platform = Platform::real();
+    let checkout = platform.environment.current_directory().expect("the working directory reads");
+    let binding = bind(&platform, &checkout.join("tests/bind/sdl3/include/SDL3/SDL.h"));
+    for interface in &binding.interfaces {
+        let path = checkout.join("bindings").join(&interface.file_name);
+        let held = platform.files.read(&path).unwrap_or_default();
+        assert!(held == interface.text.as_bytes(), "bindings/{} is not what the header gives", interface.file_name);
+    }
+    assert_eq!(binding.interfaces.len(), 2, "sdl.ni and sdl.inline.c");
+}

@@ -1,0 +1,4 @@
+upstream: SDL, https://github.com/libsdl-org/SDL.git
+version: release-3.4.0-1486-gfef0d2440, commit fef0d2440f52789630d4bd28ee66270510310858, as nyangine vendors it
+files: include/SDL3/, every header SDL.h includes, directly or through another
+licence: zlib, LICENSE.txt

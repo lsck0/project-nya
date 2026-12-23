@@ -2,6 +2,7 @@
 //! COMPILER_SPEC, Source layout. Every run parses its line, builds its executor, and runs its command inside the crash
 //! funnel and a trace session; its output is one schema of events rendered in the three forms of R-336.
 
+mod bind_command;
 pub mod commands;
 mod fix_command;
 mod format_command;
@@ -452,6 +453,7 @@ fn dump_stages(command: &str) -> &'static [&'static str] {
             "llvm_passes",
         ],
         "format" => &["tokens", "syntax", "format"],
+        "bind" => &["bind"],
         _ => &[],
     }
 }
@@ -509,6 +511,7 @@ fn command_run(
         "build" => build(invocation, target, platform, executor, output, false),
         "run" => build(invocation, target, platform, executor, output, true),
         "format" => format_command::format(invocation, platform, executor, output),
+        "bind" => bind_command::bind(invocation, platform, executor, output),
         "fix" => fix_command::fix(invocation, target, platform, executor, output),
         "query" => queries::query(invocation, target, platform, executor, output),
         "version" => {

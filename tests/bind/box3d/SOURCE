@@ -1,0 +1,4 @@
+upstream: Box3D, https://github.com/erincatto/box3d.git
+version: commit 8fda30e5a2c1bcb528628a65cebbf73b02a97c23, as nyangine vendors it
+files: include/box3d/
+licence: MIT, LICENSE

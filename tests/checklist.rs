@@ -21,6 +21,9 @@ const TARGETS_PATH: &str = "crates/fuzz/src/targets.rs";
 const DUMP_SOURCE_PATH: &str = "examples/hello/main.nl";
 const DUMP_SIMULATED_PATH: &str = "/project/main.nl";
 const BENCH_PREFIX: &str = "compile_frontend::";
+/// The header `bind`'s dump is over.
+const DUMP_HEADER_PATH: &str = "/project/hello.h";
+const DUMP_HEADER: &[u8] = b"#define HELLO_LIMIT 16\nint hello(const char *name);\n";
 const SOURCE_EXTENSIONS: &[&str] = &["rs", "cpp", "h"];
 const REGRESSION_DIVISOR: f64 = 1.11;
 const WITHIN_BUDGET_DIVISOR: f64 = 1.09;
@@ -196,7 +199,8 @@ fn size_asserts_missing(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The stage's dump over hello under `-format json`: its `dump` events.
+/// The stage's dump under `-format json`, over a header for `bind`, which reads no nya, and over hello for any other:
+/// its `dump` events.
 fn dump_events(stage: &str) -> usize {
     let console = Arc::new(SimulatedConsole::new());
     let environment =
@@ -209,8 +213,10 @@ fn dump_events(stage: &str) -> usize {
     std_write(platform.files.as_ref(), Path::new(STD_SIMULATED_PATH));
     let source = RealFileSystem::new().read(Path::new(DUMP_SOURCE_PATH)).expect("hello reads");
     platform.files.write(Path::new(DUMP_SIMULATED_PATH), &source).expect("the simulated file system writes");
+    let (command, path) = if stage == "bind" { ("bind", DUMP_HEADER_PATH) } else { ("check", DUMP_SIMULATED_PATH) };
+    platform.files.write(Path::new(DUMP_HEADER_PATH), DUMP_HEADER).expect("the simulated file system writes");
     let arguments: Vec<String> =
-        ["check", DUMP_SIMULATED_PATH, "-compiler_dump", stage, "-format", "json"].map(str::to_owned).to_vec();
+        [command, path, "-compiler_dump", stage, "-format", "json"].map(str::to_owned).to_vec();
     cli::run(&arguments, &platform);
     String::from_utf8_lossy(&console.output())
         .lines()

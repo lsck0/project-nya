@@ -95,6 +95,9 @@ in
 
   env = {
     LLVM_SYS_231_PREFIX = "${llvmPrefix}";
+    # The C library headers `nya bind` reads for x86_64-linux until P8 ships every target's, PROJECT_SPEC, temporaries.
+    # temporary(devenv_c_headers): until P8
+    NYA_C_LIBRARY_HEADERS = "${lib.getDev pkgs.glibc}/include";
     # The fuzzing nightly, whose version `cargo xtask fuzz` and `cargo xtask fuzz-smoke` check.
     NYA_FUZZ_TOOLCHAIN = "${fuzzNightly}";
     # What the shader tests start SDL's device with: the loader SDL opens, the software driver's manifest and the

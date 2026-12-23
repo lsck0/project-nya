@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
 
 #[cfg(feature = "backend")]
+use backend::bind::{INTERFACE_EXTENSION, header_bind};
+#[cfg(feature = "backend")]
 use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, TARGETS, Target, modules_generate};
 #[cfg(feature = "backend")]
 use backend::codegen_spirv::{Form, shader_generate};
@@ -34,6 +36,8 @@ use crate::oracle::{Associates, ChainError, ChainRole, ChainToken, GroupGraph, O
 #[cfg(feature = "backend")]
 use crate::executors::LoweringBug;
 use crate::generate_body::program_check;
+#[cfg(feature = "backend")]
+use crate::generate_header::header_random;
 #[cfg(feature = "backend")]
 use crate::generate_ir::{module_random, module_random_blocks};
 #[cfg(feature = "backend")]
@@ -791,7 +795,37 @@ pub fn shader(bytes: &[u8]) {
         }
     }
 }
-
+/// No panic; the C header the input's seed generates, cut short where the ninth byte says so, binds twice to the same
+/// files under two schedules, and each `.ni` parses without a diagnostic and is formatted. The first 8 bytes are the
+/// seed, little endian and zero padded.
+#[cfg(feature = "backend")]
+pub fn bind(bytes: &[u8]) {
+    let mut seed = [0u8; 8];
+    for (slot, byte) in seed.iter_mut().zip(bytes) {
+        *slot = *byte;
+    }
+    let seed = u64::from_le_bytes(seed);
+    let mut header = header_random(&mut Random::from_seed(Seed(seed)));
+    let cut = usize::from(bytes.get(8).copied().unwrap_or(0));
+    if cut != 0 {
+        header.truncate(header.len() * cut / 256);
+    }
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let path = Path::new("/project/generated.h");
+    platform.files.write(path, header.as_bytes()).unwrap_or_else(|error| panic!("the header is written: {error}"));
+    let [first, second] = [seed, !seed].map(|schedule| {
+        header_bind(&platform, &SimulatedExecutor::new(Seed(schedule)), path)
+            .unwrap_or_else(|error| panic!("the header has a name: {error}"))
+    });
+    assert_eq!(first, second, "two schedules bind alike:\n{header}");
+    assert!(cut != 0 || !first.interfaces.is_empty(), "a whole header binds: {:?}\n{header}", first.diagnostics);
+    for interface in first.interfaces.iter().filter(|interface| interface.file_name.ends_with(INTERFACE_EXTENSION)) {
+        let tree = frontend::syntax::parse(interface.text.as_bytes(), FileId(0), "generated");
+        assert!(tree.diagnostics.is_empty(), "{:?}\n{}", tree.diagnostics, interface.text);
+        let formatted = frontend::format::format(interface.text.as_bytes(), FileId(0), "generated");
+        assert_eq!(formatted.as_deref(), Ok(interface.text.as_bytes()), "the interface is formatted");
+    }
+}
 /// What ended a run of the `interpret` target's differential.
 #[cfg(feature = "backend")]
 #[derive(Clone, PartialEq, Eq, Debug)]

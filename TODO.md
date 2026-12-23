@@ -632,7 +632,9 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - The goldens of codes `nya check` never gives, R-145. P2's gate runners, `r145_every_code_has_golden` and
   `r145_every_golden_renders_its_expected_with_std`, want one golden per code and render each through `nya check`, but
   `N0021`, a root without `main`, `N0028`, a failed environment, `N0029`, a refused link, and `N0027`, a program a
-  signal ended, come only from `nya build` and `nya run`, the last three only from a process that fails. Options: (a) a
+  signal ended, come only from `nya build` and `nya run`, the last three only from a process that fails; `N0046` and
+  `N0047` come only from `nya bind`, whose goldens are `N0046.h` and `N0047.h`, read by `tests/cli/bind_command.rs` until
+  the runners take them. Options: (a) a
   golden may carry a `<code>.command` beside it naming its command and its processes' outcomes, as `<code>.read_fails`
   names its failing reads, and the runners, both frozen, are rehashed to honour it; (b) `N0021` moves into `nya check`
   of a root and the three others render through a table of their own in the test. Recommended: (a).
@@ -1561,6 +1563,14 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   value of another block 1035 to 1877 and a parameter 962 to 1719.
 
 ## Last stop
+
+2026-12-23: `nya bind` on `wip/p8-bind`, ahead of P8: `crates/nya_native/src/clang.{rs,cpp}`,
+`crates/backend/src/bind.rs`, `crates/cli/src/bind_command.rs`, `bindings/sdl.ni` with `sdl.inline.c`, and
+`tests/backend/bind.rs`, clang agreeing with every layout of SDL3, ufbx and Box3D on `x86_64-linux`. Open: the other
+targets' C library headers, which come at P8, and a function body of some 50,000 chained `else if`, on which clang ends
+the worker's stack where the `clang` command does not. The reviewer proposes a test that writes each bound struct back
+as C from the `.ni` and compares clang's call signatures with the header's, since the tests compare layouts and not
+calls. No gate was run.
 
 2026-12-23: wrote the designer's twenty and ten decisions of the day into the specs, PROJECT_SPEC, Decisions,
 2026-12-23, with golden cases that wait for their phases; R-433 to R-436 are new. No code.

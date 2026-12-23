@@ -218,7 +218,13 @@ fn shader_target_holds_over_every_shape() {
         Ok(())
     });
 }
-
+/// A whole header and each cut of one, whose errors are clang's and never a panic.
+#[test]
+fn bind_target_holds_over_every_cut() {
+    for cut in 0..=u8::MAX {
+        fuzz::targets::bind(&[0x5a, 0xa5, 0x3c, 0xc3, 0x0f, 0xf0, 0x69, cut / 16, cut]);
+    }
+}
 /// The `interpret` target over seeded inputs, each a generator seed's 8 bytes little endian, R-042, R-347: its
 /// differential holds on each and it never panics.
 #[test]

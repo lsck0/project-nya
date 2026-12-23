@@ -3,8 +3,10 @@
 //! `fuzz::generate_ir`'s, shared with the bench; a test that builds and runs a nya program drives `cli::run` on the real
 //! platform, as a single file or as a project with its `build.nl`.
 
+mod bind;
 mod c_abi;
 mod c_import;
+mod clang;
 mod codegen_llvm;
 mod codegen_spirv;
 #[path = "../device.rs"]

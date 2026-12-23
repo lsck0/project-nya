@@ -1,0 +1,7 @@
+error[N0047]: unknown type name 'pixel_t'
+ --> tests/diagnostics/N0047.h:3:5
+  |
+3 |     pixel_t *pixels;
+  |     ^^^^^^^ clang stops here
+
+bind: errors 1

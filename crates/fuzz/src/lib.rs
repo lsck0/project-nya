@@ -10,6 +10,8 @@ pub mod fuzz;
 pub mod generate;
 pub mod generate_body;
 #[cfg(feature = "backend")]
+pub mod generate_header;
+#[cfg(feature = "backend")]
 pub mod generate_ir;
 #[cfg(feature = "backend")]
 pub mod generate_shader;
