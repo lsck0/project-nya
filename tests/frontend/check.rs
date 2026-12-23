@@ -17099,6 +17099,18 @@ fn a_syntax_error_in_one_declaration_leaves_the_others_checked() {
     assert_eq!(comment, expected(&[("N0005", 3), ("N0009", 5)]), "a comment's bad byte loses no declaration");
 }
 
+/// The tree around a malformed number is whole, so what stands beside it in one body is an error of its own, R-142.
+#[test]
+fn a_malformed_number_leaves_the_rest_of_its_body_checked() {
+    for number in ["0755", "12km", "1__0", "0x1.8", "0b12"] {
+        let body = format!("const a := fn() -> u32 {{\n    let b := {number};\n    return gone;\n}};\n\n");
+        let found = check_alone(&format!("scope main;\n\n{body}{MISTYPED}"));
+        assert_eq!(found, expected(&[("N0010", 4), ("N0008", 5), ("N0009", 9)]), "{number}");
+    }
+    let constant = check_alone(&format!("scope main;\n\nconst mode: u8 = 0755;\n\n{MISTYPED}"));
+    assert_eq!(constant, expected(&[("N0010", 3), ("N0009", 6)]), "a constant's number is one error");
+}
+
 /// What a declaration with a syntax error would have given is missed in silence, R-380: each of these is one mistake.
 #[test]
 fn a_name_a_syntax_error_lost_is_not_missed_aloud() {
