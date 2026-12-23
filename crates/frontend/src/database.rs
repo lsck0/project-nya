@@ -27,6 +27,7 @@ use crate::check::{
     self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, Type, TypeKey,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::lang::Scalar;
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
@@ -800,16 +801,10 @@ impl Database {
         if check::file_broken(self, file) {
             return Vec::new();
         }
-        let mut refused: BTreeSet<u32> = BTreeSet::new();
         let mut diagnostics: Vec<Diagnostic> = self
             .declarations(file)
             .into_iter()
-            .flat_map(|declaration| {
-                // A body comes before its constants, so what refuses one is known when its own check is asked for.
-                refused.extend(self.body_check(declaration).refused.iter().copied().map(declaration_index));
-                let is_refused = !refused.is_empty() && refused.contains(&declaration_index(declaration));
-                if is_refused { Vec::new() } else { self.declaration_diagnostics(declaration) }
-            })
+            .flat_map(|declaration| self.declaration_diagnostics(declaration))
             .collect();
         let named_twice = self.asked(|database| scope_diagnostics(database, file));
         diagnostics.extend(named_twice.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
@@ -1257,7 +1252,25 @@ pub struct BodySummary {
     pub entry_blocks: Vec<u32>,
     /// A block before the blocks inside it.
     pub blocks: Vec<ConstantBlock>,
+    /// In source order.
+    pub local_uses: Vec<LocalUse>,
 }
+
+/// A path of a constant of a body, in its type, its signature or its value, that starts from a name some local around
+/// the constant has, R-210.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LocalUse {
+    /// The range of entries the constant's statement declares, a scope pattern's names all of them.
+    pub entries: [u32; 2],
+    /// The name in the summary's text.
+    pub name: [u32; 2],
+    /// The name's bytes in the function's copy, where it is used and where the innermost local of it is bound.
+    pub span: [u32; 2],
+    pub bound: [u32; 2],
+    /// Whether the path stands where a value does rather than a type.
+    pub is_value: bool,
+}
+const _: () = assert!(size_of::<LocalUse>() == 36);
 
 /// A body's constants by name with their blocks: a `BodySummary` without positions.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -1267,6 +1280,9 @@ pub struct BodyTable {
     pub entry_blocks: Vec<u32>,
     /// The nearest declaring block around each block, `BLOCK_NONE` without one.
     pub parents: Vec<u32>,
+    /// The locals that entries name: a range of entries and a name in `local_text`, by entry.
+    locals: Vec<([u32; 2], [u32; 2])>,
+    local_text: String,
 }
 
 impl BodyTable {
@@ -1278,11 +1294,22 @@ impl BodyTable {
             key(left).cmp(&key(right))
         });
         names.order_set(order);
+        let mut local_text = String::new();
+        let mut local = |used: &LocalUse| (used.entries, text_push(&mut local_text, summary.names.text_of(used.name)));
         Self {
+            locals: summary.local_uses.iter().map(&mut local).collect(),
+            local_text,
             names: Arc::new(names),
             entry_blocks: summary.entry_blocks.clone(),
             parents: summary.blocks.iter().map(|block| block.parent).collect(),
         }
+    }
+
+    /// Whether a local around the constant at `entry` has `name`, which the constant writes.
+    pub fn is_local(&self, entry: u32, name: &str) -> bool {
+        let first = self.locals.partition_point(|([_, end], _)| *end <= entry);
+        let own = self.locals[first..].iter().take_while(|([start, _], _)| *start <= entry);
+        own.into_iter().any(|(_, [start, end])| self.local_text.get(*start as usize..*end as usize) == Some(name))
     }
 
     /// The positions of `names`' order that hold the declarations of `name` in one block, in source order.
@@ -1694,12 +1721,137 @@ fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     }
     constants.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
     let mut ordinals = Ordinals::new();
+    let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
     for (node, block) in constants {
+        let first = summary.names.entries.len() as u32;
         entry_push(&mut summary.names, &mut ordinals, tree, source, node);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
+        let entries = [first, summary.names.entries.len() as u32];
+        let Some(constant) = declaration_node(tree, node) else { continue };
+        for (path, is_value) in constant_paths(tree, constant) {
+            let first = path_tokens(tree, path).and_then(|names| names.first().copied());
+            uses.extend(first.map(|name| (entries, name, is_value)));
+        }
     }
     summary.names.entries_order();
+    // The language's own types are no local's name, R-210, and most constants name nothing else.
+    let text = |token: TokenIndex| std::str::from_utf8(tree.tokens.text(token, source)).unwrap_or_default();
+    uses.retain(|&(_, name, _)| Scalar::from_name(text(name)).is_none());
+    let bytes = |token: TokenIndex| {
+        let range = tree.tokens.range(token);
+        [range.start, range.end]
+    };
+    let function = declaration_node(tree, SyntaxTree::ROOT).and_then(|declaration| tree.slot(declaration, 2));
+    let Some(function) = function.filter(|_| !uses.is_empty()) else { return summary };
+    let wanted: BTreeSet<&str> = uses.iter().map(|&(_, name, _)| text(name)).collect();
+    // By name, then by where its scope starts.
+    let mut locals: Vec<(&str, BodyLocal)> = body_locals(tree, function)
+        .into_iter()
+        .map(|local| (text(local.name), local))
+        .filter(|(name, _)| *name != "_" && wanted.contains(name))
+        .collect();
+    locals.sort_unstable_by_key(|(name, local)| (*name, local.seen[0]));
+    for (entries, token, is_value) in uses {
+        let name = text(token);
+        let before = locals.partition_point(|(other, local)| (*other, local.seen[0]) <= (name, token.0));
+        let of_name = locals[..before].iter().rev().take_while(|(other, _)| *other == name);
+        let Some((_, local)) = of_name.into_iter().find(|(_, local)| token.0 < local.seen[1]) else { continue };
+        let name = text_push(&mut summary.names.text, name);
+        summary.local_uses.push(LocalUse { entries, name, span: bytes(token), bound: bytes(local.name), is_value });
+    }
     summary
+}
+
+/// A name a function binds to a local and the tokens it is seen in, the first and the one past the last.
+#[derive(Clone, Copy)]
+struct BodyLocal {
+    name: TokenIndex,
+    seen: [u32; 2],
+}
+const _: () = assert!(size_of::<BodyLocal>() == 12);
+
+/// The locals of a function, those of a function inside it left out: its parameters, seen in the whole of it, each
+/// `let`, seen after it to the end of its block, and the names of a pattern, seen to the end of its `case` or form.
+fn body_locals(tree: &SyntaxTree, function: NodeIndex) -> Vec<BodyLocal> {
+    let past = |node: NodeIndex| tree.last_token(node).0 + 1;
+    let mut locals = Vec::new();
+    for parameter in tree.slot(function, 1).into_iter().flat_map(|list| tree.children(list)) {
+        let name = tree.slot(parameter, 0).filter(|_| tree.kind(parameter) == NodeKind::Parameter);
+        let seen = [tree.main_token(function).0, past(function)];
+        locals.extend(name.map(|name| BodyLocal { name: tree.main_token(name), seen }));
+    }
+    let mut stack: Vec<(NodeIndex, u32)> = tree.slot(function, 5).map(|body| (body, past(body))).into_iter().collect();
+    while let Some((node, end)) = stack.pop() {
+        let mut bind = |pattern: NodeIndex, bound: NodeIndex, end: u32| {
+            let seen = [past(bound), end];
+            locals.extend(pattern_locals(tree, pattern).into_iter().map(|name| BodyLocal { name, seen }));
+        };
+        let mut inner = end;
+        match tree.kind(node) {
+            NodeKind::Function => continue,
+            NodeKind::Block | NodeKind::Form => inner = past(node),
+            NodeKind::Case => {
+                inner = past(node);
+                let children: Vec<NodeIndex> = tree.children(node).collect();
+                for &pattern in children.split_last().map_or(&[][..], |(_, patterns)| patterns) {
+                    bind(pattern, pattern, inner);
+                }
+            }
+            NodeKind::Declaration if tree.tokens.kind(tree.main_token(node)) == TokenKind::Let => {
+                tree.slot(node, 0).into_iter().for_each(|name| bind(name, node, end));
+            }
+            NodeKind::LetOperand => tree.slot(node, 0).into_iter().for_each(|pattern| bind(pattern, node, end)),
+            _ => {}
+        }
+        stack.extend(tree.children(node).map(|child| (child, inner)));
+    }
+    locals
+}
+
+/// The names a pattern may bind: its own, or that of a variant's payload, `.some(value)`.
+fn pattern_locals(tree: &SyntaxTree, pattern: NodeIndex) -> Vec<TokenIndex> {
+    let names: Vec<NodeIndex> = match tree.kind(pattern) {
+        NodeKind::Identifier => vec![pattern],
+        NodeKind::Call => tree.slot(pattern, 1).into_iter().flat_map(|payload| tree.children(payload)).collect(),
+        _ => Vec::new(),
+    };
+    names
+        .into_iter()
+        .filter(|&name| tree.kind(name) == NodeKind::Identifier)
+        .map(|name| tree.main_token(name))
+        .collect()
+}
+
+/// The paths a constant writes in source order, each with whether it stands where a value does rather than a type: the
+/// type its own name is a member of, and those of its type and its value. The body of a function is left out: it sees
+/// no local of the body around it.
+fn constant_paths(tree: &SyntaxTree, constant: NodeIndex) -> Vec<(NodeIndex, bool)> {
+    let part = |node: NodeIndex, slot: usize, is_value: bool| tree.slot(node, slot).map(|part| (part, is_value));
+    let mut paths = Vec::new();
+    let owner = part(constant, 0, false).filter(|&(name, _)| tree.kind(name) == NodeKind::Member);
+    let mut stack: Vec<(NodeIndex, bool)> =
+        [part(constant, 2, true), part(constant, 1, false), owner].into_iter().flatten().collect();
+    while let Some((node, is_value)) = stack.pop() {
+        match tree.kind(node) {
+            NodeKind::Identifier | NodeKind::Member => paths.push((node, is_value)),
+            NodeKind::Block => {}
+            // The name of a member or a parameter is none it looks up; a function type's may be its type alone.
+            NodeKind::Field | NodeKind::Parameter if tree.slot(node, 1).is_some() => {
+                stack.extend([part(node, 2, true), part(node, 1, false)].into_iter().flatten());
+            }
+            NodeKind::Field => stack.extend(part(node, 2, true)),
+            NodeKind::Literal | NodeKind::Convert => {
+                stack.extend([part(node, 1, true), part(node, 0, false)].into_iter().flatten());
+            }
+            kind => {
+                let is_value = is_value && !matches!(kind, NodeKind::Function | NodeKind::Struct | NodeKind::Union);
+                let first = stack.len();
+                stack.extend(tree.children(node).map(|child| (child, is_value)));
+                stack[first..].reverse();
+            }
+        }
+    }
+    paths
 }
 
 /// The summary of a file's tree, its declarations not yet interned.

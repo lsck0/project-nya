@@ -316,13 +316,7 @@ impl<'checker> BodyChecker<'checker> {
             }
             NodeKind::Defer => harness::not_supported("P3"),
             _ if self.view.is_constant(statement) => {
-                let item = match self.view.kind(statement) {
-                    NodeKind::Annotated => self.view.slot(statement, 1),
-                    _ => Some(statement),
-                };
-                if let Some(item) = item {
-                    self.constant_locals_check(statement, item);
-                }
+                self.constant_locals_check(statement);
                 None
             }
             NodeKind::Declaration => Some(self.let_check(statement)),

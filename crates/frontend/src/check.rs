@@ -628,8 +628,6 @@ pub struct CheckedBody {
     pub integers: Vec<u128>,
     pub text: Vec<u8>,
     pub diagnostics: Vec<Diagnostic>,
-    /// The constants of the body that name a local, R-210, which this body's diagnostics say in place of their own.
-    pub refused: Vec<Declaration>,
 }
 
 impl CheckedBody {
@@ -764,7 +762,7 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
         queries::constants_within(view.tree, block).then(|| (declaration, queries::body_summary(db, declaration)));
     let mut checker = BodyChecker {
         db,
-        scope: Scope::of(db, declaration),
+        scope: Scope::around(db, declaration),
         constants,
         view,
         body: CheckedBody::default(),

@@ -290,7 +290,7 @@ impl SignatureReader<'_> {
                 let Some(names) = path_names(view, node) else { harness::not_supported("P1a") };
                 let (first, span) = names[0];
                 if let Some(bound) = local_named(self.db, self.scope, self.locals, first) {
-                    self.diagnostics.push(local_type_error(bound, span));
+                    self.diagnostics.push(local_type_error(first, span, bound.span));
                     return Type::ERROR;
                 }
                 match self.path_find(&names, "type") {
@@ -955,7 +955,7 @@ impl SignatureReader<'_> {
         match found.declaration() {
             Some(named) if declaration_kind(self.db, named) == Some(DeclarationKind::Type) => {
                 // A member of another scope's type comes with P1b's attached functions.
-                if Scope::of(self.db, named) != Scope::of(self.db, declaration) {
+                if Scope::around(self.db, named) != Scope::around(self.db, declaration) {
                     harness::not_supported("P1b");
                 }
                 kind

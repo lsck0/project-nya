@@ -10,8 +10,8 @@ use super::{
 };
 use super::{declaration_kind, declaration_name_span, declaration_table, scope_name, scopes};
 use crate::database::{
-    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, NameEntry, ScopeTarget, SourceFile,
-    declaration_index, declaration_name,
+    self as queries, BLOCK_NONE, Declaration, DeclarationKind, DeclarationTable, LocalUse, NameEntry, ScopeTarget,
+    SourceFile, declaration_index, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::Scalar;
@@ -23,18 +23,37 @@ pub(super) struct Scope {
     pub(super) file: SourceFile,
     /// The function and the block of its body, by its index in the function's `BodyTable`.
     pub(super) block: Option<(Declaration, u32)>,
+    /// The entry in that `BodyTable` of the constant whose own type, signature or value looks the name up: a local
+    /// around it hides the prelude's names from it, R-210.
+    constant: Option<u32>,
 }
 
 impl Scope {
-    /// The scope a declaration stands in.
+    /// The scope a declaration's body looks names up in, past the locals of its own: no local of a body around it.
+    pub(super) fn around(db: Db<'_>, declaration: Declaration) -> Self {
+        Self { constant: None, ..Self::of(db, declaration) }
+    }
+
+    /// The scope a declaration stands in, as its own type, signature and value see it.
     pub(super) fn of(db: Db<'_>, declaration: Declaration) -> Self {
-        let block = declaration.owner(db).and_then(|owner| {
+        let place = declaration.owner(db).and_then(|owner| {
             let table = queries::body_declarations(db, owner);
             let mut positions = table.names.named(declaration_name(db, declaration));
             let position = positions.find(|&position| table.names.ordered(position).declaration == declaration)?;
-            Some((owner, table.entry_blocks[table.names.order[position] as usize]))
+            let entry = table.names.order[position];
+            Some((owner, table.entry_blocks[entry as usize], entry))
         });
-        Self { file: declaration.file(db), block }
+        Self {
+            file: declaration.file(db),
+            block: place.map(|(owner, block, _)| (owner, block)),
+            constant: place.map(|(.., entry)| entry),
+        }
+    }
+
+    /// Whether `name` is that of a local the constant looking it up stands under.
+    fn is_local(self, db: Db<'_>, name: &str) -> bool {
+        let Some(((owner, _), entry)) = self.block.zip(self.constant) else { return false };
+        queries::body_declarations(db, owner).is_local(entry, name)
     }
 
     /// The constants of the innermost block that declares `name`, through the functions around it.
@@ -197,7 +216,8 @@ pub(super) fn name_find(db: Db<'_>, scope: Scope, name: &str) -> Found {
 }
 
 /// `name_find` before an alias it finds is followed. `_` declares no name, R-064, and a name that shadows the prelude's
-/// or the language's own has its error where it is declared, R-210, and no other where it is used.
+/// or the language's own has its error where it is declared, R-210, and no other where it is used; so has a local's name
+/// in a constant, in the check of the body that holds both.
 fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
     if name == "_" {
         return Found::Nothing { silent: false };
@@ -212,6 +232,7 @@ fn name_declared(db: Db<'_>, scope: Scope, name: &str) -> Found {
     match scope.constants_find(db, name).or_else(|| Named::find(db, file, name, false)) {
         Some(_) if outer().is_some() => Found::Nothing { silent: true },
         Some(own) => Found::Declarations(own),
+        None if Scalar::from_name(name).is_none() && scope.is_local(db, name) => Found::Nothing { silent: true },
         None => outer().unwrap_or_else(|| Found::Nothing {
             silent: file_broken(db, file) || core.is_some_and(|core| file_broken(db, core)),
         }),
@@ -338,7 +359,7 @@ pub(super) fn type_members(
     name: &str,
     followed: Followed<'_>,
 ) -> Result<Vec<u32>, Declaration> {
-    let scope = Scope::of(db, owner);
+    let scope = Scope::around(db, owner);
     let table = declaration_table(db, owner);
     let blocks = scope.block.map(|(function, block)| (queries::body_declarations(db, function), block));
     let mut members = Vec::new();
@@ -526,32 +547,10 @@ pub(super) fn local_named<'names>(
 }
 
 /// The error of a type that names a local, R-210.
-pub(super) fn local_type_error(bound: &Bound<'_>, span: Span) -> Diagnostic {
-    Diagnostic::error(Code::KindWrong, format!("`{}` is a local, no type", bound.text))
+pub(super) fn local_type_error(name: &str, span: Span, bound: Span) -> Diagnostic {
+    Diagnostic::error(Code::KindWrong, format!("`{name}` is a local, no type"))
         .with_primary(span, "a type goes here")
-        .with_secondary(bound.span, "bound here")
-}
-
-/// The paths a declaration writes in source order: the type its own name is a member of, and those of its type and its
-/// value. The body of a function is left out: it sees no local of the body around it.
-fn constant_paths(view: &View<'_>, constant: NodeIndex) -> Vec<NodeIndex> {
-    let mut paths = Vec::new();
-    let owner = view.slot(constant, 0).filter(|&name| view.kind(name) == NodeKind::Member);
-    let mut stack: Vec<NodeIndex> =
-        [view.slot(constant, 2), view.slot(constant, 1), owner].into_iter().flatten().collect();
-    while let Some(node) = stack.pop() {
-        match view.kind(node) {
-            NodeKind::Identifier | NodeKind::Member => paths.push(node),
-            NodeKind::Block => {}
-            // The name of a member or a parameter is none it looks up; a function type's may be its type alone.
-            NodeKind::Field | NodeKind::Parameter if view.slot(node, 1).is_some() => {
-                stack.extend([view.slot(node, 2), view.slot(node, 1)].into_iter().flatten());
-            }
-            NodeKind::Field => stack.extend(view.slot(node, 2)),
-            _ => stack.extend(view.children(node).into_iter().rev()),
-        }
-    }
-    paths
+        .with_secondary(bound, "bound here")
 }
 
 impl<'checker> BodyChecker<'checker> {
@@ -675,32 +674,26 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// The errors of a constant of a body that names a local in its type, its signature or its value: a local is no
-    /// type, and its value is known only at run time, R-210. The constant's own check knows no local, so it is refused
-    /// here and what its own check says is dropped, R-142.
-    pub(super) fn constant_locals_check(&mut self, statement: NodeIndex, constant: NodeIndex) {
-        let value = self.view.slot(constant, 2);
-        let mut errors: Vec<Diagnostic> = Vec::new();
-        for node in constant_paths(&self.view, constant) {
-            let Some(&(name, span)) = path_names(&self.view, node).unwrap_or_default().first() else { continue };
-            let Some(bound) = local_named(self.db, self.scope, &self.names, name) else { continue };
-            errors.push(if value == Some(node) {
-                let message = format!("a constant is computed at compile time, and `{name}` is a local");
+    /// type, and its value is known only at run time, R-210. The constant's own check finds nothing there and leaves
+    /// saying so to this one, which knows where the local is bound.
+    pub(super) fn constant_locals_check(&mut self, statement: NodeIndex) {
+        let Some((_, summary)) = &self.constants else { return };
+        let entry = |used: &LocalUse| &summary.names.entries[used.entries[0] as usize];
+        let first = summary.local_uses.partition_point(|used| entry(used).start < self.view.start(statement));
+        for used in summary.local_uses[first..].iter().take_while(|used| entry(used).node == statement) {
+            let text = summary.names.text_of(used.name);
+            let [span, bound] = [used.span, used.bound].map(|[start, end]| Span::new(FileId(0), start, end));
+            if scopes::local_shadow_error(self.db, self.scope, text, bound).is_some() {
+                continue;
+            }
+            self.body.diagnostics.push(if used.is_value {
+                let message = format!("a constant is computed at compile time, and `{text}` is a local");
                 Diagnostic::error(Code::KindWrong, message)
                     .with_primary(span, "known only at run time")
-                    .with_secondary(bound.span, "bound here")
+                    .with_secondary(bound, "bound here")
             } else {
-                local_type_error(bound, span)
+                local_type_error(text, span, bound)
             });
-        }
-        if errors.is_empty() {
-            return;
-        }
-        self.body.diagnostics.extend(errors);
-        if let Some((_, summary)) = &self.constants {
-            let names = &summary.names;
-            let first = names.entries.partition_point(|entry| entry.start < self.view.start(statement));
-            let bound = names.entries[first..].iter().take_while(|entry| entry.node == statement).count();
-            self.body.refused.extend(&names.declarations[first..first + bound]);
         }
     }
 

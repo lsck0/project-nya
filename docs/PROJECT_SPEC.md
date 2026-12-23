@@ -6456,8 +6456,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   and ordinal, along the shortest way back from each of that step's uses, so no query order changes it. A constant in an
   inner block shadowing any local is an error, a read-only one included: R-210 lets only a `let` or a pattern shadow one,
   and a constant is visible before the line that declares it. A constant of a body that names a local in its type, its
-  signature or its value is refused by the check of that body, one error at each place, and what its own check says is
-  dropped, since that one knows no local; the body of a function in a body sees none of the locals around it. A
+  signature or its value is refused by the check of that body, one error at each place; there its own check and its uses
+  see the error type, so nothing follows from it and every other mistake of it is still reported; the body of a
+  function in a body sees none of the locals around it. A
   type's member, `const Counter.doubled := ...`, is a declaration named `Counter.doubled` in the scope that declares
   the type, reached through the type alone; one on another scope's type reports P1b, with attached functions. Only a
   file of `-` or non-ASCII characters in its path gets its path's hash after its module's name, so `a-b.nl` and

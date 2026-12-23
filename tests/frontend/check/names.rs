@@ -323,6 +323,28 @@ fn a_constant_of_a_local_says_that_it_is_one() {
     assert_eq!(errors(gone), [("N0008".to_owned(), 3), ("N0008".to_owned(), 4)]);
 }
 
+/// What a local is to a constant depends on where its name stands: a value known too late, or no type.
+#[test]
+fn a_local_in_a_constant_is_told_as_the_value_or_the_type_it_stands_for() {
+    let value = "a constant is computed at compile time, and `a` is a local";
+    let of_type = "`a` is a local, no type";
+    for (constant, wanted) in [
+        ("const C: u32 = a;", value),
+        ("const C: u32 = (a);", value),
+        ("const C := ((a));", value),
+        ("const C: u32 = (a.b);", value),
+        ("const C: a = 1;", of_type),
+        ("const C := struct { x: a; };", of_type),
+        ("const C := fn(x: a) { };", of_type),
+        ("const C := fn() -> *a { return 1; };", of_type),
+    ] {
+        let source = format!("scope main;\nconst f := fn() {{ let a: u32 = 1; {constant} }};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "{constant}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["message"], wanted, "{constant}");
+    }
+}
+
 /// A local may take a name the prelude gives every file, R-210: inside its block the name is the local's.
 #[test]
 fn a_local_may_take_a_name_of_the_prelude() {
@@ -403,11 +425,47 @@ fn a_body_constant_s_type_signature_and_value_see_the_locals_of_the_block() {
             }
         }
     }
-    // Each place that names the local is an error, and the constant's own check, which knows no local, says nothing.
+    // Each place that names the local is an error beside every other mistake of the constant, R-142.
     let source = "scope main;\nconst f := fn(String: u8) {\n    const P := struct {\n        a: String;\n        \
         b: missing;\n        c: String;\n    };\n};\n";
-    let wanted = [("N0017", 4), ("N0017", 6)].map(|(code, line)| (code.to_owned(), line));
+    let wanted = [("N0017", 4), ("N0008", 5), ("N0017", 6)].map(|(code, line)| (code.to_owned(), line));
     assert_eq!(errors(source), wanted);
+    for name in ["String", "size"] {
+        let errors = |body: &str| {
+            let body = body.replace("NAME", name);
+            let source = format!("scope main;\nconst f := fn(NAME: u8) {{\n{body}\n}};\n").replace("NAME", name);
+            let found = errors(&source);
+            found.into_iter().map(|(code, line)| format!("{code}:{line}")).collect::<Vec<_>>().join(" ")
+        };
+        let independent = [
+            (
+                "const g := fn(a: NAME) -> u8 {\nlet q: u8 = 300;\nmissing();\nreturn gone; };",
+                "N0017:3 N0010:4 N0008:5 N0008:6",
+            ),
+            ("const c: Missing =\nNAME;", "N0008:3 N0017:4"),
+            ("const A := struct { b: B;\ns: NAME; };\nconst B := struct { a: A; };", "N0036:3 N0017:4"),
+        ];
+        for (body, wanted) in independent {
+            assert_eq!(errors(body), wanted, "{name}: {body}");
+        }
+        // What uses the constant sees an error type and says nothing more.
+        for uses in [
+            "const c := NAME; let y: u32 = c; let z: c = 1; const d: u8 = c; const e := struct { c: c; };",
+            "const c: NAME = \"x\"; let y: u8 = c;",
+            "const c := struct { s: NAME; }; let p: c = .{ s = 1 }; let y: u8 = p.s;",
+            "const g := fn() -> NAME { return 1; }; let y: u8 = g();",
+            "const h := fn(a: NAME) { let y: u8 = a; }; h(1); h(\"x\");",
+            "const NAME.x := 1;",
+            "const NAME.f := fn() { };",
+        ] {
+            assert_eq!(errors(uses), "N0017:3", "{name}: {uses}");
+        }
+    }
+    // A name of a pattern is a local of its `case` alone, and one bound after the constant is none it sees.
+    let cases = "scope main;\nconst f := fn(value: u8) {\n    switch value {\n        case 1 { const c: String = \"x\"; }\n        \
+        case String { const c: String = \"x\"; }\n        case _ { }\n    }\n    \
+        const d: String = \"x\";\n    let String: u8 = 1;\n};\n";
+    assert_eq!(errors(cases), [("N0017".to_owned(), 5)]);
     // Out of the local's block, and in a file, the name is the prelude's.
     let clean = "scope main;\nconst P := struct { s: String; };\nconst f := fn() {\n    { let String: u8 = 1; }\n    \
         const other: String = \"x\";\n};\n";
