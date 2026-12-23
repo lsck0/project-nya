@@ -17,7 +17,7 @@ use harness::log::Level;
 
 use crate::check::{Db, Members, Type, TypeKey, members_of};
 use crate::database::{Instance, declaration_name, instance_index};
-use crate::lang::{Scalar, TrapKind};
+use crate::lang::{Intrinsic, Scalar, TrapKind};
 
 mod bytecode;
 mod interning;
@@ -31,6 +31,12 @@ use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
 pub use memory::{Class, Object, Pointer, Value};
 pub use report::{FileDiagnostic, cycle_diagnostic, failure_diagnostic};
 use scalar::{integer_operate, lane_index, operate};
+
+/// The bits a scalar intrinsic over two operands gives as the interpreter computes them, `None` where it traps.
+pub(crate) fn intrinsic_operate(intrinsic: Intrinsic, left: u128, right: u128) -> Option<u128> {
+    let opcode = bytecode::opcode_of(intrinsic.operation);
+    operate(opcode, intrinsic.operand, intrinsic.target, [0, left, right]).ok()
+}
 
 // ------------------------------------------------------------------------------------------------- what a run gives
 

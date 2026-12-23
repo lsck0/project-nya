@@ -151,6 +151,7 @@ crates/
     check/scopes.rs         imports, directories, names bound twice, cycles
     check/calls.rs          calls and the choice of an overload
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
+    check/dead_arms.rs      the arms of a `switch` over a constant that never run, cut from generated code, R-197
     check/patterns.rs       `switch`: patterns and guards, and its errors
     check/coverage.rs       which value no arm of a `switch` takes and which arms no value reaches, R-046
     check/union_conversions.rs  a value wrapped into the union its place wants, a union widened into another

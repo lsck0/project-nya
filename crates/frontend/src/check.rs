@@ -13,9 +13,9 @@
 //!
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
 //! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs`, `generics.rs` and `operators.rs` below the
-//! bodies, `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`, `calls.rs`, `control.rs`,
-//! `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `shaders.rs` holds what `@shader` asks of a function and
-//! of what it calls, `scopes.rs` what is wrong between declarations.
+//! bodies, `dead_arms.rs`, `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`,
+//! `calls.rs`, `control.rs`, `patterns.rs`, `literals.rs`, `integers.rs` and `names.rs`; `shaders.rs` holds what
+//! `@shader` asks of a function and of what it calls, `scopes.rs` what is wrong between declarations.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -40,6 +40,7 @@ mod calls;
 mod clauses;
 mod control;
 mod coverage;
+mod dead_arms;
 mod dump;
 mod early_return;
 mod folding;
@@ -66,6 +67,7 @@ mod vectors;
 
 pub use clauses::Requirement;
 pub(crate) use clauses::clause_diagnostics;
+pub(crate) use dead_arms::live_body_build;
 pub(crate) use dump::declaration_item;
 pub use generics::{CompileTimeParameter, TypeParameters};
 pub(crate) use generics::{

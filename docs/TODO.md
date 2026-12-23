@@ -407,6 +407,29 @@ waits for that.
   and has no `waits_for`. The driver refuses the program with the form `file_check` gives, so only a caller that
   evaluates before the check sees it. Whoever evaluates constants in the checker, R-070, lets `names_lost` tell the two
   apart, with a test that expects `Cause::Awaits("P6")`.
+- `minimum` and `maximum` of R-185: the checker finds a constant attached to a scalar type,
+  `a_scalar_type_has_the_constants_of_the_prelude`, but `std/core.nl` declares none, so `u32.maximum` is an unknown
+  name. Open are the two for each integer and each float type, a float's `minimum` being `-T.maximum`; the library's own
+  core declares them on the shape `Integer`, which gives them to every integer type at P5.
+- The evaluation of constants, `constant_order.rs`, R-070 and R-080. Suspended evaluations hold an entry for each callee
+  of each function they entered, outside the byte budget: 5000 constants through one function that names them all took
+  187 MB at their peak, 10000 took 532 MB. A constant with a value whose names lead around in a circle is evaluated
+  twice, suspended and by its query. A count starts with no value known, so in a chain of constants that are each a
+  count too, the evaluations grow with the square of its length: `constant_evaluate` has yet to look at what
+  `constant_count_value` gave. A count in a function's local, whose constant calls a function with the next such count,
+  still nests one evaluation in another by a depth the program chooses, and a deep one ends the compiler; its repair is
+  that of the count cycles, on `declaration_needs`. The bytes of a slice's storage past its `count` stay in the constant
+  and are not walked, so a NaN or a pointer to nothing there stays as it is; no program reaches them before
+  `meta.arena`.
+- `[stage.constants]` spent, on 2026-12-23, 13.2 million of its 52 million instructions for 320 constants in
+  `instance_symbol`, which writes the symbol of a function and of each callee into every `FunctionInput`, one time for
+  the lowering and one for the bytecode, which reads none.
+- R-197, a side that never runs, `check/dead_arms.rs`: such an arm is checked, and it is in no generated code and makes
+  no instance. The condition's value is found over scalar constants, their fields, comparisons, `and`, `or` and a nested
+  `switch`; any other condition keeps both sides. Open, with their P5 gate tests: a declared constant that only such an
+  arm names is still evaluated and its error reported; `requires` over values, macros and `build.target` and
+  `build.mode`, whose constants no phase before P5 gives; an `asm` block for another architecture; the arm of an
+  `unroll for` copy, R-075; and a shader, whose code keeps both sides.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - The copies of small functions that a link does not take, R-069, stay in a `debug` executable. Measured on hello and on
   the 19 programs of `benches/runtime_release` that build: in `debug` 48 of hello's 416 bytes of text, at most 18 bytes

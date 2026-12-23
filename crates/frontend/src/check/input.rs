@@ -269,34 +269,39 @@ pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<Fun
 
 /// `function_input_build` over `shapes`, which keep which type each aggregate is; the layouts move to the input.
 fn input_build(db: Db<'_>, instance: Instance, shapes: &mut Shapes<'_>) -> Option<FunctionInput> {
-    let declaration = instance.declaration(db);
-    let mut around = std::iter::successors(Some(declaration), |inner| inner.owner(db));
-    let is_unnameable = around.any(|outer| declaration_name(db, outer) == "_");
-    // The file's diagnostics and not its scope's names, so another declaration's new name executes no `function_code`.
-    if is_unnameable || file_broken(db, declaration.file(db)) {
-        return None;
-    }
-    // Most declarations of `std/` end here, before what only a body needs is asked.
-    let signature = queries::declaration_signature(db, declaration);
-    let is_written = signature.function().is_some_and(|function| function.implementation == Implementation::Body);
-    if !is_written && !is_constant(db, declaration)
-        || !signature.diagnostics.is_empty()
-        || !queries::declaration_lowers(db, declaration)
-    {
+    if !declaration_has_input(db, instance.declaration(db)) {
         return None;
     }
     function_shape(db, instance, queries::body_check(db, instance), shapes)
 }
 
-/// The input of a function that code is generated for, with the values of the constants it names; `None` also for a
-/// constant, whose own body only the interpreter runs, and when one it names has no value, which is reported there.
+/// Whether a declaration is a function or a constant that something can name and whose signature is no error, which is
+/// all of `function_input_build`'s conditions but those on the body.
+fn declaration_has_input(db: Db<'_>, declaration: Declaration) -> bool {
+    let mut around = std::iter::successors(Some(declaration), |inner| inner.owner(db));
+    let is_unnameable = around.any(|outer| declaration_name(db, outer) == "_");
+    // The file's diagnostics and not its scope's names, so another declaration's new name executes no `function_code`.
+    // The signature of a declaration that did not parse is not asked for: a recovery may have guessed it.
+    if is_unnameable || file_broken(db, declaration.file(db)) {
+        return false;
+    }
+    // Most declarations of `std/` end here, before what only a body needs is asked.
+    let signature = queries::declaration_signature(db, declaration);
+    let is_written = signature.function().is_some_and(|function| function.implementation == Implementation::Body);
+    (is_written || is_constant(db, declaration))
+        && signature.diagnostics.is_empty()
+        && queries::declaration_lowers(db, declaration)
+}
+
+/// The input of a function that code is generated for, without the arms that never run, R-197, and with the values of
+/// the constants it names; `None` also for a constant, whose own body only the interpreter runs, and when one it names
+/// has no value, which is reported there.
 pub(crate) fn function_input_lowered(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
     let declaration = instance.declaration(db);
-    // The signature of a declaration that did not parse is not asked for: a recovery may have guessed it.
-    if file_broken(db, declaration.file(db)) || is_constant(db, declaration) {
+    if !declaration_has_input(db, declaration) || is_constant(db, declaration) {
         return None;
     }
-    let mut input = function_input_build(db, instance)?;
+    let mut input = function_shape(db, instance, queries::live_body(db, instance), &mut Shapes::new(db))?;
     let body = Arc::clone(&input.body);
     for (index, &callee) in body.callees.iter().enumerate() {
         if is_constant(db, callee.declaration(db)) {

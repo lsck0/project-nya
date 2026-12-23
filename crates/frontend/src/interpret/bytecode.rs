@@ -201,7 +201,7 @@ impl Bytecode {
 }
 
 /// The opcode of an operation, the one place that knows both names.
-fn opcode_of(operation: Operation) -> Opcode {
+pub(super) fn opcode_of(operation: Operation) -> Opcode {
     match operation {
         Operation::Add | Operation::FloatAdd => Opcode::Add,
         Operation::Subtract | Operation::FloatSubtract => Opcode::Subtract,

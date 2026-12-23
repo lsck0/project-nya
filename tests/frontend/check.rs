@@ -17,6 +17,7 @@ mod clauses;
 mod constants;
 mod control;
 mod coverage;
+mod dead_arms;
 mod dump;
 mod early_return;
 mod folding;

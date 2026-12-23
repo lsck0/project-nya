@@ -343,6 +343,54 @@ fn failures_return_early_and_widen_natively() {
     assert_eq!(run, expected, "each failure reaches its caller, and each value its use");
 }
 
+/// Loops bounded by a parameter and by a call that nothing else makes, in functions that lose a side, R-197.
+const BOUNDS_BESIDE_A_DEAD_SIDE: &str = "scope main;
+
+@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;
+
+const WIDE: b8 = true;
+
+const rounds := fn() -> u64 {
+    return 3;
+};
+
+const refused := fn() -> u64 {
+    return 9;
+};
+
+const by_parameter := fn(count: u64) -> u64 {
+    let mut done: u64 = 0;
+    if WIDE { done = 1; } else { done = refused(); }
+    loop limit iterations count {
+        if done == count { break; }
+        done = done + 1;
+    }
+    return done;
+};
+
+const by_call := fn() -> u64 {
+    let mut done: u64 = 0;
+    if WIDE { done = 1; }
+    loop limit iterations rounds() {
+        if done == 3 { break; }
+        done = done + 1;
+    }
+    return done;
+};
+
+const main := fn() {
+    if by_parameter(5) == 5 { write(1, \"parameter\\n\", 10); }
+    if by_call() == 3 { write(1, \"call\\n\", 5); }
+};
+";
+
+#[test]
+fn a_loop_keeps_its_bound_where_a_side_never_runs() {
+    let run = program_run("bounds_beside_a_dead_side", BOUNDS_BESIDE_A_DEAD_SIDE);
+    let expected = ProgramRun { code: Some(0), stdout: "parameter\ncall\n".to_owned(), summary_exit_code: Some(0) };
+    assert_eq!(run, expected, "each loop runs as often as its bound allows, R-067");
+}
+
 /// P1a's core in one program: `const`, `let` and `let mut`, functions and calls, a struct with field access, the
 /// integer scalars and `b8`, `*T` and `*mut T`, `&` and `&mut`, `meta.element`, the labelled block, `switch` over `b8`,
 /// integers and a union's variants with and without a payload, binding each payload, `loop` with `limit`, a labelled

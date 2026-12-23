@@ -455,6 +455,7 @@ queries_asked! {
     template_table = template_table_or_phase(file: SourceFile) -> Arc<TemplateTable>;
     expansion = expansion_or_phase(declaration: Declaration) -> Option<Arc<Expansion>>;
     body_check = body_check_or_phase(instance: Instance) -> Arc<CheckedBody>;
+    live_body = live_body_or_phase(instance: Instance) -> Arc<CheckedBody>;
     constant_body = constant_body_or_phase(constant: Declaration) -> Arc<CheckedBody>;
     shader_diagnostics = shader_diagnostics_or_phase(entry: Declaration) -> Arc<Vec<Diagnostic>>;
     declaration_lowers = declaration_lowers_or_phase(declaration: Declaration) -> bool;
@@ -1206,6 +1207,14 @@ fn body_check_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Insta
     Ok(Arc::new(CheckedBody { is_cyclic: true, ..CheckedBody::refused(Vec::new()) }))
 }
 
+/// The body code is generated for: `body_check`'s without the arms of a `switch` over a compile time constant that
+/// never run, R-197. It evaluates those constants, so no evaluation may ask for it.
+#[salsa::tracked(returns(clone))]
+fn live_body_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<CheckedBody>> {
+    let _span = harness::probe!("live_body");
+    answer_or_phase(|| check::live_body_build(db, body_check(db, instance)))
+}
+
 /// The body of a constant whose value is no number, boolean, string or name, R-070. A constant without a type takes it
 /// from here, so one whose value needs its own type is on a cycle, R-198, which its `body_check` reports.
 #[salsa::tracked(returns(clone), cycle_result = constant_body_cyclic)]
@@ -1335,8 +1344,9 @@ pub(crate) fn constant_value_or_phase(db: &dyn salsa::Database, instance: Instan
     })
 }
 
-/// `constant_value` for a count in a signature, R-070, which is read before `constants_failed` has asked for any
-/// constant in its order: it nests none in another along the constants whose values it reads, however many they are.
+/// `constant_value` for a count in a signature, R-070, and a condition in a body, R-197, which are read before
+/// `constants_failed` has asked for any constant in its order: it nests none in another along the constants whose
+/// values it reads, however many they are.
 #[salsa::tracked(returns(clone), cycle_result = constant_value_cyclic)]
 fn constant_count_value_or_phase(db: &dyn salsa::Database, instance: Instance) -> Kept<Arc<Evaluation>> {
     let _span = harness::probe!("constant_count_value");
@@ -1575,13 +1585,15 @@ fn program_instances_or_phase(db: &dyn salsa::Database) -> Kept<Arc<Vec<(SourceF
     })
 }
 
-/// The body of an instance the program reaches `depth` calls deep, or the phase that stops it; one past the depth is
-/// R-311's error.
+/// The body of an instance the program reaches `depth` calls deep, without the arms that never run, R-197, or the phase
+/// that stops it; one past the depth is R-311's error.
 fn reached_body(db: &dyn salsa::Database, instance: Instance, depth: usize) -> Kept<Arc<CheckedBody>> {
     if depth > check::INSTANCE_DEPTH_MAX {
         return Err("P5");
     }
-    body_check_or_phase(db, instance)
+    // A body that waits for a phase keeps it, and no second query raises it to keep it once more.
+    body_check_or_phase(db, instance)?;
+    live_body_or_phase(db, instance)
 }
 
 /// The hash and the stack of the function's lowered code, `None` for an instance that lowers to no function or when
