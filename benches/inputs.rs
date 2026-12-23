@@ -817,13 +817,15 @@ pub fn check() {
 
 const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
     const .{ shapes = .{ area } } := scope \"parts\";\n\n\
-    const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n";
+    const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n\n\
+    const Shade := union { light; dark; };\n\n\
+    const is_dark := fn(shade: Shade) -> b8 {\n    return switch shade { case .dark { true } case .light { false } };\n};\n";
 const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
 /// The constants of the cycle, more than `frontend::check::NEEDS_MAX`, so the one search for it is measured.
 const NAMES_RING: u64 = 300;
 
 /// Checks what names cost apart from `std/`'s declarations: a file beside a directory's scope, a pattern's aliases, a
-/// body's constant and a file whose constants form one cycle, R-198, its one error.
+/// body's constant, a union's variants and a file whose constants form one cycle, R-198, its one error.
 pub fn names() {
     let platform = Platform::simulated(Seed(0), Faults::NONE);
     let mut ring = String::from("scope ring;\n\n");

@@ -6472,7 +6472,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   declaration to its users. `_` binds nothing anywhere, and its use as a value is an error. What a directory's scope
   holds is what its listing gave, never what else an import loads, and no link, a linked `index.nl` included. A name
   another follows on a path needs the type it names, not that type's layout. All cycles are found by one search over the
-  program, run only when some declaration cannot be computed.
+  program, run only when some declaration cannot be computed. Names have a row of their own,
+  `[stage.names]`, its budget its first count, 56 828 061 instructions over a directory's scope, aliases, a body's
+  constant and a cycle of 300 constants, so the `check` row keeps its input and its budget.
 - 2026-12-23, no row dropped in silence, decided by the agent under the principles of R-380 and R-378: the checker drops
   a row, an arm or an expression only for a diagnostic. The debug build holds each body to it once the body is checked:
   without a diagnostic its rows are as many as the blocks, statements, arms, patterns, guard entries and jump targets
@@ -6483,6 +6485,3 @@ confirmed it. Requirement ids point to where the rule lives now.
   or a form is a chain of operands, as `case`'s is, so `let -1 := value` reads. The bound of `limit iterations` gives
   its type to each value of a block or `switch` that stands there, R-061. Rejected: the check in the fuzz target alone
   (no other test would meet it), and a count of drops at each place that drops one (a new place would forget it).
-  program, run only when some declaration cannot be computed. Names have a row of their own,
-  `[stage.names]`, its budget its first count, 56 807 198 instructions over a directory's scope, aliases, a body's
-  constant and a cycle of 300 constants, so the `check` row keeps its input and its budget.
