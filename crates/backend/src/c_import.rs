@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use nya_native::c_abi::{
     CCalls, CField, CSignature, CSignatures, CType, CTypeKind, NONE, Part, PartExtension, PartKind, Passing, PassingKind,
 };
-use nya_native::{CMark, CParameter, CPrototype, Extension, Lane, NativeError, ValueType};
+use nya_native::{CParameter, CParameterRole, CPrototype, Extension, Lane, NativeError, ValueType};
 
 use crate::ir::opcode::Opcode;
 use crate::ir::{Class, Instruction, IrFunction, Layout, Module, Type, Value};
@@ -342,8 +342,8 @@ fn part_extension(part: &Part) -> Extension {
     }
 }
 
-fn address_parameter(mark: CMark) -> CParameter {
-    CParameter { value_type: ValueType::Pointer, count: 0, mark }
+fn address_parameter(role: CParameterRole) -> CParameter {
+    CParameter { value_type: ValueType::Pointer, count: 0, role }
 }
 
 /// The LLVM prototype of the classified signature `index`: the address of a result written to memory first.
@@ -359,7 +359,7 @@ fn prototype(tables: &CSignatures, calls: &CCalls, index: usize) -> Result<CProt
     };
     if result.kind == PassingKind::Indirect {
         let size = size_of_row(tables, signature.result)?;
-        prototype.parameters.push(address_parameter(CMark::Result { size, align: result.align_bytes }));
+        prototype.parameters.push(address_parameter(CParameterRole::ResultAddress { size, align: result.align_bytes }));
     }
     let types = tables.parameters.iter().skip(signature.parameters_start as usize);
     for (position, (passing, type_id)) in (0..).zip(calls.parameters(index).iter().zip(types)) {
@@ -385,16 +385,16 @@ fn parameter_add(parameters: &mut Vec<CParameter>, calls: &CCalls, passing: Pass
         PassingKind::Ignore => {}
         PassingKind::Direct => {
             for part in calls.parts(passing) {
-                let mark = match passing.align_bytes {
-                    0 => CMark::Extended(part_extension(part)),
-                    align => CMark::StackAligned(align),
+                let role = match passing.align_bytes {
+                    0 => CParameterRole::Value(part_extension(part)),
+                    align => CParameterRole::StackAligned(align),
                 };
-                parameters.push(CParameter { value_type: part_type(part), count: part.count, mark });
+                parameters.push(CParameter { value_type: part_type(part), count: part.count, role });
             }
         }
         PassingKind::Indirect if passing.is_by_value => {
-            parameters.push(address_parameter(CMark::ByValue { size, align: passing.align_bytes }));
+            parameters.push(address_parameter(CParameterRole::CopiedBytes { size, align: passing.align_bytes }));
         }
-        PassingKind::Indirect => parameters.push(address_parameter(CMark::Extended(Extension::None))),
+        PassingKind::Indirect => parameters.push(address_parameter(CParameterRole::Value(Extension::None))),
     }
 }

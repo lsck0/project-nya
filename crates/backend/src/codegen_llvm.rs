@@ -343,7 +343,7 @@ fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignature
             }
             let Some(name) = c_callee_name(module, function, instruction) else { continue };
             let Some(signature) = c_signatures.call(*function_index, index) else { continue };
-            import_note(&mut prototypes, name, signature.prototype.clone(), CPrototype::is_type_of);
+            import_note(&mut prototypes, name, signature.prototype.clone(), CPrototype::has_same_type);
         }
     }
     for (index, function) in (0..).zip(&module.functions) {

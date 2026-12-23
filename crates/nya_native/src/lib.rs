@@ -205,20 +205,15 @@ mod llvm {
 
     /// What a C function's LLVM parameter says beside its type.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub enum CMark {
-        Extended(Extension),
-        /// Where it goes to the stack, at a multiple of these bytes there: `alignstack`.
+    pub enum CParameterRole {
+        /// A value, widened in its register as the extension says.
+        Value(Extension),
+        /// A value that, if it goes to the stack, lies there at a multiple of these bytes: `alignstack`.
         StackAligned(u32),
         /// The address the callee writes its result of `size` bytes to: `sret`.
-        Result {
-            size: u64,
-            align: u32,
-        },
+        ResultAddress { size: u64, align: u32 },
         /// The address of `size` bytes the call copies among its stack arguments: `byval`.
-        ByValue {
-            size: u64,
-            align: u32,
-        },
+        CopiedBytes { size: u64, align: u32 },
     }
 
     /// One LLVM parameter of a C function.
@@ -227,7 +222,7 @@ mod llvm {
         pub value_type: ValueType,
         /// 0 for one value, else an array of that many.
         pub count: u32,
-        pub mark: CMark,
+        pub role: CParameterRole,
     }
 
     /// A C function as LLVM declares it: several results are one struct of them.
@@ -248,7 +243,7 @@ mod llvm {
         }
 
         /// Whether the two are of one LLVM function type.
-        pub fn is_type_of(&self, other: &Self) -> bool {
+        pub fn has_same_type(&self, other: &Self) -> bool {
             let (own, others) = (self.declared(), other.declared());
             let is_same = |(own, other): (&CParameter, &CParameter)| {
                 own.value_type == other.value_type && own.count == other.count
@@ -989,15 +984,15 @@ mod llvm {
             result: Option<ValueType>,
         ) -> Result<FunctionId, NativeError> {
             let function_type = self.function_type(parameters, result)?;
-            Ok(self.function_add(name, function_type))
+            Ok(self.function_push(name, function_type))
         }
 
         /// Declares a C function as `function_declare` does a nya one.
         pub fn function_declare_c(&mut self, name: &str, prototype: &CPrototype) -> Result<FunctionId, NativeError> {
             let function_type = self.function_type_c(prototype)?;
-            let declared = self.function_add(name, function_type);
+            let declared = self.function_push(name, function_type);
             let function = self.function(declared)?;
-            for placed in self.attributes_c(prototype, prototype.declared()) {
+            for placed in self.c_attributes(prototype, prototype.declared()) {
                 function.add_attribute(placed.location, placed.attribute);
             }
             Ok(declared)
@@ -1025,27 +1020,27 @@ mod llvm {
         }
 
         /// The attributes of a C function's or call's result and `parameters`.
-        fn attributes_c(&self, prototype: &CPrototype, parameters: &[CParameter]) -> Vec<PlacedAttribute> {
+        fn c_attributes(&self, prototype: &CPrototype, parameters: &[CParameter]) -> Vec<PlacedAttribute> {
             let mut placed = Vec::new();
             if let Some(attribute) = self.extension_attribute(prototype.result_extension) {
                 placed.push(PlacedAttribute { location: AttributeLoc::Return, attribute });
             }
             for (index, parameter) in (0..).zip(parameters) {
                 let location = AttributeLoc::Param(index);
-                let attributes = self.mark_attributes(parameter.mark);
+                let attributes = self.role_attributes(parameter.role);
                 placed.extend(attributes.into_iter().map(|attribute| PlacedAttribute { location, attribute }));
             }
             placed
         }
 
-        fn mark_attributes(&self, mark: CMark) -> Vec<Attribute> {
-            match mark {
-                CMark::Extended(extension) => self.extension_attribute(extension).into_iter().collect(),
-                CMark::StackAligned(align) => vec![self.number_attribute("alignstack", align)],
-                CMark::Result { size, align } => {
+        fn role_attributes(&self, role: CParameterRole) -> Vec<Attribute> {
+            match role {
+                CParameterRole::Value(extension) => self.extension_attribute(extension).into_iter().collect(),
+                CParameterRole::StackAligned(align) => vec![self.number_attribute("alignstack", align)],
+                CParameterRole::ResultAddress { size, align } => {
                     vec![self.bytes_attribute("sret", size), self.number_attribute("align", align)]
                 }
-                CMark::ByValue { size, align } => {
+                CParameterRole::CopiedBytes { size, align } => {
                     vec![self.bytes_attribute("byval", size), self.number_attribute("align", align)]
                 }
             }
@@ -1061,7 +1056,7 @@ mod llvm {
             self.context.create_type_attribute(kind, self.bytes_type(size).into())
         }
 
-        fn function_add(&mut self, name: &str, function_type: FunctionType<'context>) -> FunctionId {
+        fn function_push(&mut self, name: &str, function_type: FunctionType<'context>) -> FunctionId {
             let function = self.module.add_function(name, function_type, Some(Linkage::External));
             let no_builtins = self.context.create_string_attribute("no-builtins", "");
             function.add_attribute(AttributeLoc::Function, no_builtins);
@@ -1822,11 +1817,11 @@ mod llvm {
             arguments: &[ValueId],
         ) -> Result<Option<ValueId>, NativeError> {
             let function_type = self.function_type(parameters, result)?;
-            let call = self.call_through(callee, function_type, arguments)?;
+            let call = self.indirect_call_build(callee, function_type, arguments)?;
             Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
         }
 
-        fn call_through(
+        fn indirect_call_build(
             &mut self,
             callee: ValueId,
             function_type: FunctionType<'context>,
@@ -1849,8 +1844,8 @@ mod llvm {
             arguments: &[ValueId],
         ) -> Result<Vec<ValueId>, NativeError> {
             let function_type = self.function_type_c(prototype)?;
-            let call = self.call_through(callee, function_type, arguments)?;
-            for placed in self.attributes_c(prototype, &prototype.parameters) {
+            let call = self.indirect_call_build(callee, function_type, arguments)?;
+            for placed in self.c_attributes(prototype, &prototype.parameters) {
                 call.add_attribute(placed.location, placed.attribute);
             }
             let Some(returned) = call.try_as_basic_value().basic() else { return Ok(Vec::new()) };
