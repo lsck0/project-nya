@@ -113,6 +113,7 @@ xtask/                      every project command, cargo xtask <command>, outsid
   src/counts.rs             the instruction counts of cargo xtask bench: counted side by side, kept under target/ by hash
   src/lines.rs              the line counter against the budgets of Line budgets, R-378's sources globs
   src/parent.rs             red on the parent: the parent's worktree under target/, vacuous tests and regressions
+  src/queue.rs              the slots of cargo xtask ci: how many runs of a user work at once on a machine
   src/trace.rs              traceability through tests/requirements.toml, the test targets and their tiers
   src/fuzz_smoke.rs         cargo xtask fuzz, one wrapper by hand, and fuzz-smoke, every fuzz/fuzz_targets/ wrapper at
                             once, on the pinned nightly, each target with a body wrapped with the features it reaches
@@ -1289,25 +1290,26 @@ setting that cargo, rustc, rustdoc, clippy and libtest read from a variable, `RU
 them, but `CARGO_TARGET_DIR`; `SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it.
 It then resolves the change's parent commit before a step can write a tracked file, the `xtask` alias passing `--locked`
 so that building the command writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change.
-`cargo xtask ci fast` runs, in this order: `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`,
-and `cargo clippy --package fuzz --lib -- -D warnings`, that crate without a feature; `cargo build --package cli --bin
-nya`, the executable cargo names exported as `NYA_BIN`; `cargo test` over every crate's unit tests and every fast test
-target with the fixed seed budget, the unlisted tests of every file among them, passing `--exact --skip <name>` for
-every test `tests/requirements.toml` lists; then the listed tests of each fast target together, `cargo test --test
-<file> -- --exact <name>...`, each result line classed by the first honesty rule, a listed test without one, each of a
-target that `[package.metadata.ci] alone` names, and every one where the wall-time clauses run or at a gate, run alone
-and classed by its exit status; the line budgets through `cargo xtask lines`; the budgets across each step of the
-change, a commit or the working tree's edits, `cargo xtask budgets`: an `instructions`, `lines`, `gate_ms`, `budget_ms`,
-`target_ms` or `survivors` of `benches/budgets.toml` raised or dropped, a measured `instructions` reset to 0 or a
-`one_mutation_pass_rate` lowered fails unless a dated Decisions entry that step or an earlier one adds names its row,
-`stage.lex`; the honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds under
-`crates/` and in the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in
-neither; the temporary markers below; the tool versions of `[tools]` on `PATH`; the structure checks of `cargo xtask
-structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros only in `crates/frontend/src/database.rs`
-from P2, every version in `Cargo.toml` an exact `=` pin, the `nya` binary under its size budget, the skill's command
-table equal to the CLI's from P5; `nvim --headless` over `editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`,
-never a skip, the headless test comparing the diagnostics the plugin receives with `nya check -format json`'s for each
-file, R-402; traceability and the tier check through `cargo xtask trace`; red on the parent through `cargo xtask
+`cargo xtask ci fast` runs, in this order: `cargo fmt --check`; the line budgets through `cargo xtask lines`; the
+budgets across each step of the change, a commit or the working tree's edits, `cargo xtask budgets`: an `instructions`,
+`lines`, `gate_ms`, `budget_ms`, `target_ms` or `survivors` of `benches/budgets.toml` raised or dropped, a measured
+`instructions` reset to 0 or a `one_mutation_pass_rate` lowered fails unless a dated Decisions entry that step or an
+earlier one adds names its row, `stage.lex`; the honesty checks below, frozen gate hashes and the
+`harness::not_supported` calls a search finds under `crates/` and in the files of the listed gate tests, where a stub
+stands, a test of the mechanism itself living in neither; the temporary markers below; the tool versions of `[tools]` on
+`PATH`; the structure checks of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's
+macros only in `crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the `nya`
+binary under its size budget, the skill's command table equal to the CLI's from P5. These build nothing, so a change
+they fail learns it at once. The run then takes its slot, below, and runs: `cargo clippy --workspace --all-targets -- -D
+warnings`, and `cargo clippy --package fuzz --lib -- -D warnings`, that crate without a feature; `cargo build --package
+cli --bin nya`, the executable cargo names exported as `NYA_BIN`; `cargo test` over every crate's unit tests and every
+fast test target with the fixed seed budget, the unlisted tests of every file among them, passing `--exact --skip
+<name>` for every test `tests/requirements.toml` lists; then the listed tests of each fast target together, `cargo test
+--test <file> -- --exact <name>...`, each result line classed by the first honesty rule, a listed test without one, each
+of a target that `[package.metadata.ci] alone` names, and every one where the wall-time clauses run or at a gate, run
+alone and classed by its exit status; `nvim --headless` over `editors/nvim/` from P0, R-402, a missing `nvim` a `ci:
+FAIL`, never a skip, the headless test comparing the diagnostics the plugin receives with `nya check -format json`'s for
+each file, R-402; traceability and the tier check through `cargo xtask trace`; red on the parent through `cargo xtask
 parent`; and the days left. `cargo xtask ci full` runs the same steps and, before traceability, `cargo build --release
 --package cli --bin nya`, `NYA_BIN` then the release executable cargo names; the reference machine, the host's CPU
 compared with `[reference_machine]` and no other session's `fence` job running, exporting `NYA_REFERENCE=1` when both
@@ -1323,8 +1325,15 @@ prints `ci: skip <step>`; one that cannot run, its tool failing to build or its 
 and a `[tools]` row that is missing among them, and a budget the bench step writes is a line, `ci: bench <row> budget
 <n> set to <m>`, since it is to be committed. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, but
 that of building xtask itself, which is cargo's own error, and the last lines print the timebox's days remaining from
-`TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. A hosted runner may later run the
-same command; it adds no step of its own.
+`TODO.md`, `ci: took <s>` with each part of the run that took a second or more, the longest first, and `ci: PASS` or
+`ci: FAIL <count>`; the exit code is 0 only on `PASS`. A hosted runner may later run the same command; it adds no step
+of its own. A few runs work at once on a machine, one for every ten of its cores and at least one, over every checkout
+of the user, since runs that share the cores each take as long as all of them; the others wait in the order they came. A
+run's ticket is a file under `XDG_RUNTIME_DIR` which it holds locked from its first step that builds to its end, so the
+kernel frees it however the run ends, a kill among them. A run that waits prints one line, `ci: waiting until <n>
+earlier runs end, this machine works on <slots> at once`; no step's limit, no wall-time clause and no part of `ci: took`
+counts the wait. The compiler's builds that a killed run left behind are not counted, and neither is a build outside the
+gate. A waiting run is a `fence` job like any other, so a `full` run that starts beside it skips its wall-time clauses.
 
 A gate's run is the `cargo xtask ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current
 phase, which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or
@@ -7155,3 +7164,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   a new loosening of the same row, until it is fetched. Narrows the entries on an untracked file and on a change of
   several commits, which hold for `cargo xtask parent` and `cargo xtask lines`. Rejected: the last push from the reflog
   (another clone has none), and an entry added after its loosening (a commit that has not landed can still take it in).
+- 2026-12-23, slots for the gate, decided by the agent under the principles of Development, a gate short enough to run
+  before every commit: `cargo xtask ci` takes one of a few machine-wide slots before its first build, one for every ten
+  cores, and the checks that build nothing run before it. Eight runs at once put a load of 140 on 32 cores and two of
+  them passed 80 minutes, every one rebuilding for itself. `clippy` and `nvim`, which build or need the build, move
+  behind the checks, so the lines of a run come in another order. The slot is a lock on a numbered file, first come
+  first served, and a killed run's lock goes with it. The run also prints what each of its parts took. Rejected: a pid
+  file (a killed run leaves it, and its number is used again), a lock per slot (whoever looks first after a slot frees
+  takes it, not whoever waited longest), and a queue inside `fence` (it is the machine's, and holds other work than this
+  project's).

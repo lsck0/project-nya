@@ -18,6 +18,7 @@ mod counts;
 mod fuzz_smoke;
 mod lines;
 mod parent;
+mod queue;
 mod trace;
 
 use change::Change;

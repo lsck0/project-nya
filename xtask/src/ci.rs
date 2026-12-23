@@ -1,16 +1,20 @@
 //! `cargo xtask ci <fast|full>`, the gate, PROJECT_SPEC, Development: `fast` before every commit, every check but the
 //! simulation and fuzz tiers on the development build; `full` at a finished feature, every few hours and at each gate,
 //! fast's checks and then a release build with the simulation, fuzz and bench tiers against it. Every failure is one
-//! line, `ci: FAIL <step> <path or test> <message>`; the last lines are the timebox's days remaining and `ci: PASS` or
-//! `ci: FAIL <count>`. A step the Plan brings later prints `ci: skip <step>`; one that cannot run fails.
+//! line, `ci: FAIL <step> <path or test> <message>`; the last lines are the timebox's days remaining, what each part of
+//! the run took and `ci: PASS` or `ci: FAIL <count>`. The checks that build nothing come first, and then the run waits
+//! for one of the machine's few slots. A step the Plan brings later prints `ci: skip <step>`; one that cannot run
+//! fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::change::{PARENT_NONE, Parent, REMOTE_MISSING_LINE, names, parent_commit};
+use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
     Mode, TestFunction, TestTarget, cells_split, line_print, listed_function, manifest_names, test_targets_parse,
 };
@@ -180,7 +184,7 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
         Some(root) => root.to_path_buf(),
         None => std::env::current_dir().map_err(|error| Failures::one("ci", "directory", error))?,
     };
-    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, variables_inherited());
+    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, Queue::machine()?, variables_inherited());
     Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
@@ -200,6 +204,10 @@ struct Ci {
     failing: Vec<String>,
     /// The `ci: skip <test> wall time` lines printed, each once.
     clauses_skipped: BTreeSet<String>,
+    queue: Queue,
+    /// What each part of the run took, in order, and when the last one ended.
+    times: Vec<(String, Duration)>,
+    lap: Instant,
     /// Every line the run would print, for the tests of this file.
     #[cfg(test)]
     printed: Vec<String>,
@@ -255,7 +263,14 @@ struct TestRun<'a> {
 }
 
 impl Ci {
-    fn new(root: PathBuf, cargo: PathBuf, xtask: PathBuf, mode: Mode, inherited: impl Iterator<Item = String>) -> Self {
+    fn new(
+        root: PathBuf,
+        cargo: PathBuf,
+        xtask: PathBuf,
+        mode: Mode,
+        queue: Queue,
+        inherited: impl Iterator<Item = String>,
+    ) -> Self {
         let cleared = inherited.filter(|name| variable_is_cleared(name));
         let mut environment: BTreeMap<String, Option<String>> = cleared.map(|name| (name, None)).collect();
         environment.insert("NYA_CI".to_owned(), Some(mode.name().to_owned()));
@@ -268,6 +283,9 @@ impl Ci {
             failures: 0,
             failing: Vec::new(),
             clauses_skipped: BTreeSet::new(),
+            queue,
+            times: Vec::new(),
+            lap: Instant::now(),
             #[cfg(test)]
             printed: Vec::new(),
         }
@@ -314,9 +332,6 @@ impl Ci {
         };
 
         self.step_fmt();
-        self.step_clippy();
-        self.step_build(false);
-        self.tests_run(&tier(false), &plan);
         self.step_xtask(&["lines", "--parent", &parent]);
         self.step_xtask(&["hash", "--check", "--parent", &parent]);
         self.step_xtask(&["budgets", "--parent", &parent]);
@@ -324,15 +339,28 @@ impl Ci {
         self.step_markers(&temporaries);
         self.step_tools(&budgets);
         self.step_xtask(&["structure"]);
+        self.lap_end("checks");
+        // Held until every step has run.
+        let _slot = self.slot_take()?;
+        self.step_clippy();
+        self.lap_end("clippy");
+        self.step_build(false);
+        self.lap_end("build");
+        self.tests_run(&tier(false), &plan);
         self.step_nvim();
+        self.lap_end("nvim");
         if self.mode == Mode::Full {
             self.step_build(true);
+            self.lap_end("build release");
             self.step_reference(&budgets);
             self.tests_run(&tier(true), &plan);
             self.step_shuttle(&shuttle, &shuttle_tests, &tests, &plan);
             self.step_nya_sim();
+            self.lap_end("nya-sim");
             self.step_xtask(&["fuzz-smoke"]);
+            self.lap_end("fuzz-smoke");
             self.step_xtask(&["bench", "--check"]);
+            self.lap_end("bench");
             if Some(current) >= phase_index("P2") {
                 let message = "cargo-mutants over the checker, resolver, expansion and lowering lands with P2";
                 self.fail("mutants", "crates", message);
@@ -344,10 +372,47 @@ impl Ci {
         let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
         let judged = ["--mode", self.mode.name(), "--failing"];
         self.step_xtask(&[&["trace"], judged.as_slice(), &failing].concat());
+        self.lap_end("trace");
         self.step_xtask(&[&["parent", "--parent", &parent], judged.as_slice(), &failing].concat());
+        self.lap_end("parent");
         let today = self.output("date", &["+%Y-%m-%d"]).stdout;
         self.step_days(&phase, &header, today.trim());
+        self.times_print();
         Ok(())
+    }
+
+    /// Waits for one of the machine's slots. No step's limit runs yet and no part's time counts the wait.
+    fn slot_take(&mut self) -> Result<Ticket, Failures> {
+        let ticket = self.queue.ticket_take()?;
+        let mut told = false;
+        while let Some(runs) = self.queue.runs_before(&ticket)? {
+            if !told {
+                let slots = self.queue.slots;
+                self.print(&format!(
+                    "ci: waiting until {runs} earlier runs end, this machine works on {slots} at once"
+                ));
+                told = true;
+            }
+            std::thread::sleep(POLL);
+        }
+        self.lap = Instant::now();
+        Ok(ticket)
+    }
+
+    /// Ends a part of the run, which began where the one before it ended.
+    fn lap_end(&mut self, part: &str) {
+        let now = Instant::now();
+        self.times.push((part.to_owned(), now - self.lap));
+        self.lap = now;
+    }
+
+    /// What the run took, and each part of a second or more, the longest first.
+    fn times_print(&mut self) {
+        let total: Duration = self.times.iter().map(|(_, time)| *time).sum();
+        let mut parts: Vec<&(String, Duration)> = self.times.iter().filter(|(_, time)| time.as_secs() > 0).collect();
+        parts.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+        let parts: String = parts.iter().map(|(part, time)| format!(", {part} {} s", time.as_secs())).collect();
+        self.print(&format!("ci: took {} s{parts}", total.as_secs()));
     }
 
     /// Every step, then the last line: whether the run passed.
@@ -426,6 +491,7 @@ impl Ci {
     fn tests_run(&mut self, run: &TestRun, plan: &Plan) {
         if run.units || !run.targets.is_empty() {
             self.tests_unlisted_run(run);
+            self.lap_end(&format!("{} unlisted", run.step));
         }
         for target in &run.targets {
             let listed: Vec<&GateTest> = run.listed.iter().filter(|test| test.function.target == target.name).collect();
@@ -448,6 +514,7 @@ impl Ci {
                     }
                 }
             }
+            self.lap_end(&format!("{} {}", run.step, target.name));
         }
     }
 
@@ -988,7 +1055,8 @@ mod tests {
             write(&root, &format!("bin/{program}"), &format!("#!/bin/sh\necho \"$*\" >> {program}.log\n{body}\n"));
             fs::set_permissions(root.join("bin").join(program), fs::Permissions::from_mode(0o755)).expect("executable");
         }
-        let ci = Ci::new(root.clone(), root.join("bin/cargo"), root.join("bin/xtask"), mode, std::iter::empty());
+        let queue = Queue { directory: root.join("slots"), slots: 1 };
+        let ci = Ci::new(root.clone(), root.join("bin/cargo"), root.join("bin/xtask"), mode, queue, std::iter::empty());
         (scratch, ci)
     }
 
@@ -1036,7 +1104,8 @@ mod tests {
             "SOURCE_DATE_EPOCH",
         ];
         let inherited = kept.iter().chain(&steering).chain(&["NYA_CI"]).map(|name| (*name).to_owned());
-        let ci = Ci::new(".".into(), "cargo".into(), "xtask".into(), Mode::Fast, inherited);
+        let queue = Queue { directory: "slots".into(), slots: 1 };
+        let ci = Ci::new(".".into(), "cargo".into(), "xtask".into(), Mode::Fast, queue, inherited);
         let cleared: Vec<&String> =
             ci.environment.iter().filter(|(_, value)| value.is_none()).map(|(n, _)| n).collect();
         assert_eq!(cleared, steering);
@@ -1246,6 +1315,45 @@ mod tests {
             format!("parent --parent {parent} --mode full --failing"),
         ];
         assert_eq!(calls, expected);
+        assert!(ci.printed.last().is_some_and(|line| line.starts_with("ci: took ")), "{:?}", ci.printed);
+    }
+
+    /// The checks that build nothing say what fails while the run still waits, and no build starts before its slot.
+    #[test]
+    fn steps_run_checks_what_needs_no_build_before_it_waits_for_a_slot() {
+        let (scratch, mut ci) = stand_in("ci-slot", Mode::Fast, "", "echo \"ci: FAIL $1 x\"; exit 1");
+        let root = ci.root.clone();
+        write(&root, TODO_PATH, "phase: P0\nstarted: 2026-12-22\ntimebox_days: 100000\n\n");
+        write(&root, MANIFEST_PATH, "[package]\nname = \"scratch\"\n");
+        write(&root, REQUIREMENTS_PATH, "[R-001]\ntests = []\n");
+        write(&root, BUDGETS_PATH, "[tools]\n");
+        write(&root, PROJECT_SPEC_PATH, "");
+        scratch.commit("first");
+        let Ok(held) = ci.queue.ticket_take() else { panic!("the slot is free") };
+        // Gives the slot back a while after the run has its ticket, and says how long the run waited at least.
+        let ticket = ci.queue.directory.join("1");
+        let release = std::thread::spawn(move || {
+            while !ticket.exists() {
+                std::thread::sleep(POLL);
+            }
+            let waits = Instant::now();
+            std::thread::sleep(4 * POLL);
+            let waited = waits.elapsed();
+            drop(held);
+            waited
+        });
+        let started = ci.lap;
+        assert!(ci.steps_run().is_ok());
+        let waited = release.join().expect("the slot is given back");
+        let waiting = "ci: waiting until 1 earlier runs end, this machine works on 1 at once";
+        let place = |wanted: &str| ci.printed.iter().position(|line| line == wanted).expect(wanted);
+        for check in ["lines", "hash", "budgets", "structure"] {
+            assert!(place(&format!("ci: FAIL {check} x")) < place(waiting), "{check}: {:?}", ci.printed);
+        }
+        assert!(place(waiting) < place("ci: FAIL trace x"), "{:?}", ci.printed);
+        assert_eq!(calls(&ci, "cargo")[0], "fmt --all --check");
+        let worked: Duration = ci.times.iter().map(|(_, time)| *time).sum();
+        assert!(worked + waited <= started.elapsed(), "no part counts the wait: {:?}", ci.times);
     }
 
     #[test]
