@@ -1837,9 +1837,9 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `lex`                        | bytes                         | no panic; the tokens' texts give the input   |
 | `parse`                      | bytes                         | no panic; printing the tree gives the input  |
 | `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
-| `check`                      | mutated source and generated program structure | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; from week 4 a success is also lowered, and LLVM's verifier accepts every module |
+| `check`                      | mutated source and generated program structure | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; from week 4 a success is also lowered, LLVM's verifier accepts every module, and each gives one object, a split one an object per part |
 | `query`                      | bytes                         | the queries of R-340 at every place: each span lies in its file, a name's use is among its declaration's references |
-| `codegen`                    | generated IR of the opcode table's rows, seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module, never panic |
+| `codegen`                    | generated IR of the opcode table's rows, seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module or per part of a split one, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |
 | `serialize_constant`         | graphs with cycles, interior pointers, padding, every scalar | read-only data round trips, byte-equal across 1 and 8 threads |
 | `canonical_encoding`         | a value graph and a relabelled copy | both encode equally, R-289             |

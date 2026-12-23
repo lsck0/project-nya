@@ -112,10 +112,12 @@ fn wrappers_read() -> Result<Vec<Wrapper>, Failures> {
 #[derive(Default)]
 struct Body {
     calls: BTreeSet<String>,
-    /// The calls made whenever the function runs, outside every branch, loop and closure.
+    /// The calls made whenever the function runs, outside every branch, loop and closure and before any early exit.
     calls_certain: BTreeSet<String>,
     features: BTreeSet<String>,
     branch_depth: u32,
+    /// Whether a `return` or a `?` stands before the expression, so what follows may not run.
+    exited: bool,
 }
 
 impl Body {
@@ -123,6 +125,13 @@ impl Body {
         self.branch_depth += 1;
         visit(self);
         self.branch_depth -= 1;
+    }
+
+    /// A closure or an item inside the body, whose own exits leave the function running.
+    fn nested(&mut self, visit: impl FnOnce(&mut Self)) {
+        let exited = self.exited;
+        self.branch(visit);
+        self.exited = exited;
     }
 }
 
@@ -139,16 +148,17 @@ impl Visit<'_> for Body {
     }
 
     fn visit_expr_call(&mut self, call: &syn::ExprCall) {
+        // Its arguments run first, and one may exit.
+        syn::visit::visit_expr_call(self, call);
         if let syn::Expr::Path(path) = &*call.func
             && let Some(segment) = path.path.segments.last()
         {
             let name = segment.ident.to_string();
-            if self.branch_depth == 0 {
+            if self.branch_depth == 0 && !self.exited {
                 self.calls_certain.insert(name.clone());
             }
             self.calls.insert(name);
         }
-        syn::visit::visit_expr_call(self, call);
     }
 
     fn visit_arm(&mut self, arm: &syn::Arm) {
@@ -156,7 +166,51 @@ impl Visit<'_> for Body {
     }
 
     fn visit_expr_closure(&mut self, closure: &syn::ExprClosure) {
-        self.branch(|body| syn::visit::visit_expr_closure(body, closure));
+        self.nested(|body| syn::visit::visit_expr_closure(body, closure));
+    }
+
+    fn visit_item(&mut self, item: &syn::Item) {
+        self.nested(|body| syn::visit::visit_item(body, item));
+    }
+
+    fn visit_expr_return(&mut self, expression: &syn::ExprReturn) {
+        syn::visit::visit_expr_return(self, expression);
+        self.exited = true;
+    }
+
+    fn visit_expr_try(&mut self, expression: &syn::ExprTry) {
+        syn::visit::visit_expr_try(self, expression);
+        self.exited = true;
+    }
+
+    fn visit_local_init(&mut self, init: &syn::LocalInit) {
+        self.visit_expr(&init.expr);
+        if let Some((_, diverge)) = &init.diverge {
+            self.branch(|body| body.visit_expr(diverge));
+        }
+    }
+
+    fn visit_expr_binary(&mut self, expression: &syn::ExprBinary) {
+        expression.attrs.iter().for_each(|attribute| self.visit_attribute(attribute));
+        self.visit_expr(&expression.left);
+        if matches!(expression.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) {
+            self.branch(|body| body.visit_expr(&expression.right));
+        } else {
+            self.visit_expr(&expression.right);
+        }
+    }
+
+    // A `break` leaves the rest of a loop's or a labelled block's body out.
+    fn visit_expr_loop(&mut self, expression: &syn::ExprLoop) {
+        self.branch(|body| syn::visit::visit_expr_loop(body, expression));
+    }
+
+    fn visit_expr_block(&mut self, expression: &syn::ExprBlock) {
+        if expression.label.is_some() {
+            self.branch(|body| syn::visit::visit_expr_block(body, expression));
+        } else {
+            syn::visit::visit_expr_block(self, expression);
+        }
     }
 
     fn visit_expr_for_loop(&mut self, expression: &syn::ExprForLoop) {
@@ -611,7 +665,8 @@ mod tests {
     }
 
     /// Bodies as `targets.rs` writes them: a stub, a stub behind the function it always calls, a target whose stub is
-    /// one arm, one reaching the backend inside a function it catches, and functions that are no target.
+    /// one arm, one reaching the backend inside a function it catches, functions that are no target, and bodies whose
+    /// stub a branch, an early return or a short circuit can leave out.
     const TARGETS: &str = "pub fn stub(_bytes: &[u8]) { not_supported(\"P2\") }\n\
         pub fn stub_behind(bytes: &[u8]) -> u8 { match compare(bytes, 1) { Ok(one) => one, Err(_) => panic!() } }\n\
         pub fn compare(_bytes: &[u8], _plant: u8) -> Result<u8, u8> { not_supported(\"P2\") }\n\
@@ -619,7 +674,13 @@ mod tests {
         pub fn check(bytes: &[u8]) { let ran = std::panic::catch_unwind(|| check_run(bytes)); }\n\
         fn check_run(_bytes: &[u8]) { #[cfg(feature = \"backend\")] for file in files() { lower(file); } }\n\
         #[cfg(feature = \"backend\")] pub fn codegen(bytes: &[u8]) { generate(bytes) }\n\
-        fn private(_bytes: &[u8]) {}\n";
+        fn private(_bytes: &[u8]) {}\n\
+        pub fn diverging(bytes: &[u8]) { let Some(b) = bytes.first() else { not_supported(\"P5\") }; work(b); }\n\
+        pub fn returning(bytes: &[u8]) { if bytes.len() > 9 { work(bytes); return; } not_supported(\"P5\") }\n\
+        pub fn trying(bytes: &[u8]) -> Option<()> { work(bytes.first()?); not_supported(\"P5\") }\n\
+        pub fn shorted(bytes: &[u8]) { let _ = bytes.is_empty() && not_supported(\"P5\"); }\n\
+        pub fn labelled(bytes: &[u8]) { 'done: { if work(bytes) { break 'done; } not_supported(\"P5\") } }\n\
+        pub fn stub_after(bytes: &[u8]) { each(|byte| { return byte; }); return not_supported(\"P5\"); }\n";
 
     #[test]
     fn targets_parse_tells_a_body_from_a_stub_and_reads_its_features() {
@@ -634,15 +695,22 @@ mod tests {
                 ("armed", false, vec![]),
                 ("check", false, vec!["backend"]),
                 ("codegen", false, vec!["backend"]),
+                ("diverging", false, vec![]),
+                ("labelled", false, vec![]),
+                ("returning", false, vec![]),
+                ("shorted", false, vec![]),
                 ("stub", true, vec![]),
+                ("stub_after", true, vec![]),
                 ("stub_behind", true, vec![]),
+                ("trying", false, vec![]),
             ]
         );
     }
 
     #[test]
     fn bodies_check_fails_a_body_unwrapped_or_built_without_its_features_and_a_wrapped_stub() {
-        let Ok(targets) = targets_parse(TARGETS) else { panic!("the targets parse") };
+        let Ok(mut targets) = targets_parse(TARGETS) else { panic!("the targets parse") };
+        targets.retain(|name, _| ["armed", "check", "codegen", "stub", "stub_behind"].contains(&name.as_str()));
         let whole = [wrapper("armed", &[]), wrapper("check", &["backend"]), wrapper("codegen", &["backend"])];
         assert!(bodies_check(&targets, &whole).lines.is_empty());
         let broken = [wrapper("armed", &[]), wrapper("check", &[]), wrapper("gone", &[]), wrapper("stub", &[])];

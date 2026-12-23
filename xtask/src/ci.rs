@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::change::{PARENT_NONE, Parent, REMOTE_MISSING_LINE, names, parent_commit};
+use crate::change::{GIT_REPOSITORY_VARIABLES, PARENT_NONE, Parent, REMOTE_MISSING_LINE, names, parent_commit};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
     Mode, TestFunction, TestTarget, cells_split, line_print, listed_function, manifest_names, target_is_full,
@@ -37,28 +37,37 @@ const LIBRARY_PATH_VARIABLE: &str = "LD_LIBRARY_PATH";
 /// The variables that change what a step tests, builds or records, by the start of their names, which the gate clears
 /// when it inherits them: `NYA_SEED` cuts a seed budget to one seed and `NYA_BLESS` rewrites what a test compares with,
 /// cargo, rustc and clippy read flags, profiles, wrappers and aliases that silence a lint or drop the debug assertions,
-/// and libtest its own.
+/// `CARGO_TERM_QUIET` hides the names of the tests that passed, and libtest, the bench runners, valgrind, rg and git
+/// read their own.
 const VARIABLES_CLEARED: &[&str] = &[
     "NYA_",
-    "CARGO_ALIAS",
-    "CARGO_BUILD",
-    "CARGO_ENCODED",
-    "CARGO_INCREMENTAL",
-    "CARGO_PROFILE",
-    "CARGO_TARGET",
-    "CARGO_UNSTABLE",
+    "CARGO_",
     "RUSTC",
     "RUSTDOC",
     "RUSTFLAGS",
     "RUST_MIN_STACK",
     "RUST_TEST",
     "CLIPPY_",
+    "DIVAN_",
+    "GUNGRAUN_",
+    "RIPGREP_",
+    "VALGRIND_",
     "SOURCE_DATE_EPOCH",
     // Set by `cargo xtask` for xtask alone, and it moves what valgrind counts, COMPILER_SPEC, Benchmarks and budgets.
     LIBRARY_PATH_VARIABLE,
 ];
-/// Those kept: the devenv's, xtask's own re-entry's, and where cargo builds, which every step reads.
-const VARIABLES_KEPT: &[&str] = &["NYA_FUZZ_TOOLCHAIN", FENCED_VARIABLE, DEVENV_ENTERED_VARIABLE, "CARGO_TARGET_DIR"];
+/// The end of the name each sanitizer reads its options from, `ASAN_OPTIONS`, cleared too.
+const SANITIZER_OPTIONS_SUFFIX: &str = "SAN_OPTIONS";
+/// Those kept: the devenv's, xtask's own re-entry's, and where cargo keeps its registry and builds, which every step
+/// reads.
+const VARIABLES_KEPT: &[&str] = &[
+    "NYA_FUZZ_TOOLCHAIN",
+    FENCED_VARIABLE,
+    DEVENV_ENTERED_VARIABLE,
+    "CARGO_HOME",
+    "CARGO_INSTALL_ROOT",
+    "CARGO_TARGET_DIR",
+];
 const MANIFEST_PATH: &str = "Cargo.toml";
 const NYA_SIM_PATH: &str = "crates/cli/src/bin/nya-sim.rs";
 const NVIM_TEST_PATH: &str = "editors/nvim/test/run.lua";
@@ -163,7 +172,10 @@ fn variables_inherited() -> impl Iterator<Item = String> {
 }
 
 fn variable_is_cleared(name: &str) -> bool {
-    VARIABLES_CLEARED.iter().any(|start| name.starts_with(start)) && !VARIABLES_KEPT.contains(&name)
+    let steers = VARIABLES_CLEARED.iter().any(|start| name.starts_with(start))
+        || GIT_REPOSITORY_VARIABLES.contains(&name)
+        || name.ends_with(SANITIZER_OPTIONS_SUFFIX);
+    steers && !VARIABLES_KEPT.contains(&name)
 }
 
 /// `ci <fast|full>`: 0 on `ci: PASS`, 1 on a failure, 2 on any other argument.
@@ -1122,26 +1134,44 @@ mod tests {
 
     #[test]
     fn new_clears_every_variable_that_steers_a_test_or_a_build() {
-        let kept = ["CARGO_TARGET_DIR", "NYA_CI_DEVENV", "NYA_FENCED", "NYA_FUZZ_TOOLCHAIN", "PATH", "RUST_BACKTRACE"];
+        let kept = [
+            "CARGO_HOME",
+            "CARGO_INSTALL_ROOT",
+            "CARGO_TARGET_DIR",
+            "GIT_AUTHOR_NAME",
+            "NYA_CI_DEVENV",
+            "NYA_FENCED",
+            "NYA_FUZZ_TOOLCHAIN",
+            "PATH",
+            "RUST_BACKTRACE",
+        ];
         let steering = [
+            "ASAN_OPTIONS",
             "CARGO_ALIAS_XTASK",
             "CARGO_BUILD_RUSTFLAGS",
             "CARGO_ENCODED_RUSTFLAGS",
             "CARGO_INCREMENTAL",
             "CARGO_PROFILE_DEV_DEBUG_ASSERTIONS",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
+            "CARGO_TERM_QUIET",
             "CLIPPY_CONF_DIR",
+            "DIVAN_SAMPLE_COUNT",
+            "GIT_DIR",
+            "GIT_INDEX_FILE",
+            "GUNGRAUN_CALLGRIND_ARGS",
             "LD_LIBRARY_PATH",
             "NYA_BLESS",
             "NYA_COMPILER_LOG",
             "NYA_GATE",
             "NYA_SEED",
+            "RIPGREP_CONFIG_PATH",
             "RUSTC_WRAPPER",
             "RUSTDOCFLAGS",
             "RUSTFLAGS",
             "RUST_MIN_STACK",
             "RUST_TEST_THREADS",
             "SOURCE_DATE_EPOCH",
+            "VALGRIND_OPTS",
         ];
         let inherited = kept.iter().chain(&steering).chain(&["NYA_CI"]).map(|name| (*name).to_owned());
         let queue = Queue { directory: "slots".into(), slots: 1 };

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once, OnceLock};
 
 #[cfg(feature = "backend")]
-use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
+use backend::codegen_llvm::{CodegenError, CodegenOptions, MODULE_FUNCTIONS_MAX, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
 use frontend::check::{FunctionInput, Implementation, SignatureKind};
@@ -548,18 +548,20 @@ pub fn codegen(bytes: &[u8]) {
 }
 
 /// Generates the objects of every module with nya's IR verifier and LLVM's on, panicking on the first module either
-/// refuses.
+/// refuses and on any count but one object per module, or per part of a module past `MODULE_FUNCTIONS_MAX` functions.
 #[cfg(feature = "backend")]
 fn modules_verify(modules: Vec<Arc<Module>>, source: &str) {
-    let count = modules.len();
+    let parts = |module: &Arc<Module>| module.functions.len().div_ceil(MODULE_FUNCTIONS_MAX).max(1);
+    let count: usize = modules.iter().map(parts).sum();
     let options = CodegenOptions { verify: true, ..CodegenOptions::host() };
     let results = modules_generate(&ThreadExecutor::new(1), modules, &options);
-    assert!(results.len() >= count, "an object for every module, a split one giving several");
+    let generated = results.len();
     for result in results {
         if let Err(error) = result {
             panic!("code generation failed on {source}: {error}");
         }
     }
+    assert_eq!(generated, count, "one object for every module or part of a split one of {source}");
 }
 
 /// What ended a run of the `interpret` target's differential.
@@ -1226,5 +1228,21 @@ mod tests {
         assert_eq!(HOOK_CALLS.get(), 1, "a finding reaches the hook");
         assert!(std::panic::catch_unwind(|| not_supported("P1a")).is_err());
         assert_eq!(HOOK_CALLS.get(), 2, "outside a target the hook sees every panic");
+    }
+
+    /// A module past `MODULE_FUNCTIONS_MAX` gives an object per part, and one the verifier rejects ends in its error,
+    /// never in the count its one error leaves short.
+    #[cfg(feature = "backend")]
+    #[test]
+    fn modules_verify_counts_a_split_modules_parts_and_names_a_rejection() {
+        let split = || module_random(&mut Random::from_seed(Seed(1)), "split", MODULE_FUNCTIONS_MAX as u64 + 1);
+        let whole = module_random(&mut Random::from_seed(Seed(2)), "whole", 1);
+        modules_verify(vec![Arc::new(split()), Arc::new(whole)], "a split and a whole module");
+        let mut rejected = split();
+        rejected.functions[0].instructions.pop();
+        let payload = std::panic::catch_unwind(|| modules_verify(vec![Arc::new(rejected)], "a broken module"))
+            .expect_err("the verifier rejects a function without its terminator");
+        let message = harness::sim::panic_message(payload.as_ref()).unwrap_or_default();
+        assert!(message.starts_with("code generation failed on a broken module: "), "{message}");
     }
 }

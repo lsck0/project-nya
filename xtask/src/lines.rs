@@ -8,11 +8,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use syn::visit::Visit;
 
-use crate::change::{Change, git};
+use crate::change::{Change, git, git_command};
 use crate::{BUDGETS_PATH, Failures};
 
 const STEP: &str = "lines";
@@ -710,7 +710,7 @@ fn sources_at(commit: &str) -> Result<Vec<Source>, Failures> {
 /// `git cat-file --batch`'s output for each of `paths` at `commit`; the child is waited on whatever fails.
 fn tree_objects_read(commit: &str, paths: &[String]) -> Result<Vec<u8>, Failures> {
     let failure = |message: String| Failures::one(STEP, "git cat-file", message);
-    let mut batch = Command::new("git")
+    let mut batch = git_command(Path::new("."))
         .args(["cat-file", "--batch"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

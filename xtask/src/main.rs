@@ -529,12 +529,17 @@ fn row_budget(row: &str, entry: &toml::Value, failures: &mut Failures) -> Option
 }
 
 /// The budget a count leaves: `None` when it stands, `Some` for the first count of an unmeasured row or the ratchet's
-/// lower one; a count more than the margin above its budget is a failure.
+/// lower one; a count more than the margin above its budget is a failure, and so is a count of 0, which measured nothing
+/// and as a budget would lift the row's gate.
 fn budget_next(row: &str, count: u64, budget: i64, failures: &mut Failures) -> Option<u64> {
     let Ok(budget) = u64::try_from(budget) else {
         failures.push("bench", row, format!("has the negative budget {budget}"));
         return None;
     };
+    if count == 0 {
+        failures.push("bench", row, "counted 0 instructions");
+        return None;
+    }
     let (count_wide, budget_wide) = (u128::from(count), u128::from(budget));
     if budget == 0 {
         Some(count)
@@ -633,7 +638,7 @@ fn bench_run(arguments: &[String]) -> Result<(), Failures> {
         if let Some(next) = budget_next(row, count, budget, &mut failures)
             && options.budgets_path.is_none()
         {
-            report.push_str(&format!("ci: bench {row} budget {budget} set to {next}, to commit\n"));
+            report.push_str(&format!("ci: bench {row} budget {budget} set to {next}\n"));
             budgets_next.push((table, row, next));
         }
     }
@@ -954,6 +959,16 @@ mod tests {
         assert_eq!(budget_next("lex", 899, 1_000, &mut failures), Some(988));
         assert_eq!(budget_next("lex", 1, -1, &mut failures), None);
         assert_eq!(failures.lines, ["ci: FAIL bench lex has the negative budget -1"]);
+    }
+
+    /// A gate that counted nothing, its callgrind arguments steered, measured nothing: 0 is the unmeasured value.
+    #[test]
+    fn budget_next_fails_a_count_of_zero() {
+        let mut failures = Failures::default();
+        assert_eq!(budget_next("lex", 0, 1_000, &mut failures), None);
+        assert_eq!(budget_next("parse", 0, 0, &mut failures), None);
+        let line = |row: &str| format!("ci: FAIL bench {row} counted 0 instructions");
+        assert_eq!(failures.lines, [line("lex"), line("parse")]);
     }
 
     #[test]

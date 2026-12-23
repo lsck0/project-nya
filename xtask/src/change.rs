@@ -26,13 +26,43 @@ const UNMEASURED_AT_ZERO: &str = "instructions";
 
 // -------------------------------------------------------------------------------------------------------------- git
 
+/// The variables git calls its repository's own, `git rev-parse --local-env-vars`, which point it at another repository,
+/// index or configuration than those of the directory it runs in, as a hook's git sets them, and the ref namespace.
+pub const GIT_REPOSITORY_VARIABLES: &[&str] = &[
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// Git over the repository of `directory`, whatever repository the caller's environment names.
+pub fn git_command(directory: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.current_dir(directory);
+    for name in GIT_REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    command
+}
+
 /// Git's output, a failure under the name of the step that asks. It takes no lock it can do without: a `git status`
 /// that refreshes the index looks to `crates/nya/build.rs` like a change of the tree, and `nya` links again.
 pub fn git(step: &str, arguments: &[&str], directory: &Path) -> Result<String, Failures> {
-    let output = Command::new("git")
+    let output = git_command(directory)
         .arg("--no-optional-locks")
         .args(arguments)
-        .current_dir(directory)
         .output()
         .map_err(|error| Failures::one(step, "git", error))?;
     if !output.status.success() {
@@ -85,9 +115,8 @@ pub fn parent_commit(step: &str, root: &Path) -> Result<Parent, Failures> {
 
 /// The last commit both hold; git says nothing when there is none.
 fn merge_base(step: &str, root: &Path, landed: &str, head: &str) -> Result<String, Failures> {
-    let output = Command::new("git")
+    let output = git_command(root)
         .args(["merge-base", landed, head])
-        .current_dir(root)
         .output()
         .map_err(|error| Failures::one(step, "git", error))?;
     match output.status.code() {
@@ -98,9 +127,8 @@ fn merge_base(step: &str, root: &Path, landed: &str, head: &str) -> Result<Strin
 }
 
 fn commit_resolve(step: &str, root: &Path, revision: &str) -> Result<Option<String>, Failures> {
-    let output = Command::new("git")
+    let output = git_command(root)
         .args(["rev-parse", "--verify", "--quiet", &format!("{revision}^{{commit}}")])
-        .current_dir(root)
         .output()
         .map_err(|error| Failures::one(step, "git", error))?;
     Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
@@ -551,6 +579,20 @@ mod tests {
     /// The parent, a failure its message.
     fn parent(root: &Path) -> Result<Option<String>, String> {
         parent_commit("parent", root).map(|parent| parent.commit).map_err(|failures| failures.lines.join("\n"))
+    }
+
+    /// A hook's git exports its repository, and `git status` against its index would move the parent.
+    #[test]
+    fn git_command_reads_the_repository_of_its_directory_alone() {
+        let command = git_command(Path::new("."));
+        let removed: Vec<_> = command.get_envs().filter(|(_, value)| value.is_none()).map(|(name, _)| name).collect();
+        let Ok(local) = git("parent", &["rev-parse", "--local-env-vars"], Path::new(".")) else {
+            panic!("git names its variables")
+        };
+        assert!(local.lines().any(|name| name == "GIT_INDEX_FILE"), "{local}");
+        for name in local.lines() {
+            assert!(removed.contains(&std::ffi::OsStr::new(name)), "{name}");
+        }
     }
 
     #[test]
