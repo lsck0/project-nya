@@ -1,7 +1,16 @@
-//! Tokens and the flat lossless tree, COMPILER_SPEC, Pipeline and data structures: the lexer of R-122 and R-262 writes
-//! a token kind and a start per token into two parallel arrays, trivia kept, so the tokens' texts give the file back;
-//! the parser writes nodes of a kind, a first and last token and two data words, children in `extra`, chains flat and
-//! forms by the leading-word rule, R-269, R-270, and never fails.
+//! Bytes to tokens to the syntax tree, the first stage of the compiler. It never fails: what does not parse is an error
+//! node with a diagnostic, and the tokens' texts give the file back.
+//!
+//! 1. `lex` cuts the file into `Tokens`, trivia included; `token_scan` reads one.
+//! 2. `parse` turns them into a `SyntaxTree`, by the steps of `tree_build`:
+//!    1. `Parser::scope_line_check` finds a missing or misplaced scope line in the tokens.
+//!    2. `Parser::lex_errors_report` reports the tokens the lexer could not read.
+//!    3. `Parser::file_read` reads the tree top down: `statements_read`, `statement_read`, then `expression_read`,
+//!       whose operands `operand_read` reads.
+//!    4. `Parser::named_items_filter` keeps the field names that `pattern_names_check` has to judge.
+//! 3. `pattern_names_check` judges, over the whole file, the names its patterns give to fields.
+//!
+//! COMPILER_SPEC, Pipeline and data structures, has the layout of the arrays.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -174,6 +183,14 @@ impl TokenKind {
         matches!(self, Self::Whitespace | Self::Comment | Self::DocComment | Self::FileComment)
     }
 
+    fn opens_bracket(self) -> bool {
+        matches!(self, Self::ParenOpen | Self::BracketOpen | Self::BraceOpen)
+    }
+
+    fn closes_bracket(self) -> bool {
+        matches!(self, Self::ParenClose | Self::BracketClose | Self::BraceClose)
+    }
+
     /// The first token of a declaration with its marks and tags, or the file's end where one may follow.
     fn starts_declaration(self) -> bool {
         matches!(self, Self::Pub | Self::Const | Self::Let | Self::At | Self::Hash | Self::Eof)
@@ -306,14 +323,26 @@ fn tokens_scan(source: &[u8]) -> Tokens {
     let mut tokens = Tokens { kinds: Vec::with_capacity(capacity), starts: Vec::with_capacity(capacity) };
     let mut position = 0;
     while position < source.len() {
-        let (kind, end) = token_next(source, position, &tokens.kinds);
-        tokens.kinds.push(kind);
+        let token = token_scan(source, position, &tokens.kinds);
+        tokens.kinds.push(token.kind);
         tokens.starts.push(position as u32);
-        position = end;
+        position = token.end;
     }
     tokens.kinds.push(TokenKind::Eof);
     tokens.starts.push(source.len() as u32);
     tokens
+}
+
+/// A token as the lexer reads it, from its start to the byte `end`.
+struct ScannedToken {
+    kind: TokenKind,
+    end: usize,
+}
+
+impl ScannedToken {
+    fn new(kind: TokenKind, end: usize) -> Self {
+        Self { kind, end }
+    }
 }
 
 fn is_identifier_start(byte: u8) -> bool {
@@ -338,62 +367,66 @@ fn run_end(source: &[u8], position: usize, continues: impl Fn(u8) -> bool) -> us
     source[position..].iter().position(|&byte| !continues(byte)).map_or(source.len(), |offset| position + offset)
 }
 
-/// The kind and end of the token starting at `position`; `previous` holds the kinds lexed so far.
-fn token_next(source: &[u8], position: usize, previous: &[TokenKind]) -> (TokenKind, usize) {
+/// The token starting at `position`; `previous` holds the kinds lexed so far.
+fn token_scan(source: &[u8], position: usize, previous: &[TokenKind]) -> ScannedToken {
     let byte = source[position];
     let next = source.get(position + 1).copied();
+    let single = |kind: TokenKind| ScannedToken::new(kind, position + 1);
     match byte {
-        b' ' | b'\t' | b'\n' | b'\r' => (TokenKind::Whitespace, run_end(source, position, is_whitespace)),
+        b' ' | b'\t' | b'\n' | b'\r' => {
+            ScannedToken::new(TokenKind::Whitespace, run_end(source, position, is_whitespace))
+        }
         b'/' if next == Some(b'/') => comment_scan(source, position),
         b'a'..=b'z' | b'A'..=b'Z' | b'_' => word_scan(source, position),
-        b'0'..=b'9' => (TokenKind::Number, number_end(source, position, previous)),
+        b'0'..=b'9' => ScannedToken::new(TokenKind::Number, number_end(source, position, previous)),
         b'"' => string_scan(source, position + 1, TokenKind::String, TokenKind::StringUnterminated, true),
         b'\'' => character_scan(source, position),
-        b'(' => (TokenKind::ParenOpen, position + 1),
-        b')' => (TokenKind::ParenClose, position + 1),
-        b'[' => (TokenKind::BracketOpen, position + 1),
-        b']' => (TokenKind::BracketClose, position + 1),
-        b'{' => (TokenKind::BraceOpen, position + 1),
-        b'}' => (TokenKind::BraceClose, position + 1),
-        b',' => (TokenKind::Comma, position + 1),
-        b';' => (TokenKind::Semicolon, position + 1),
-        b'@' => (TokenKind::At, position + 1),
-        b'#' => (TokenKind::Hash, position + 1),
-        b'$' => (TokenKind::Dollar, position + 1),
-        b':' if next == Some(b'=') => (TokenKind::ColonEqual, position + 2),
-        b':' => match symbol_end(source, position + 1, false) {
-            end if end > position + 1 => (TokenKind::Symbol, end),
-            end => (TokenKind::Colon, end),
-        },
-        b'.' if next == Some(b'.') => (TokenKind::Symbol, symbol_end(source, position + 2, true)),
-        b'.' => (TokenKind::Dot, position + 1),
-        _ if is_symbol(byte) => (TokenKind::Symbol, symbol_end(source, position, false)),
+        b'(' => single(TokenKind::ParenOpen),
+        b')' => single(TokenKind::ParenClose),
+        b'[' => single(TokenKind::BracketOpen),
+        b']' => single(TokenKind::BracketClose),
+        b'{' => single(TokenKind::BraceOpen),
+        b'}' => single(TokenKind::BraceClose),
+        b',' => single(TokenKind::Comma),
+        b';' => single(TokenKind::Semicolon),
+        b'@' => single(TokenKind::At),
+        b'#' => single(TokenKind::Hash),
+        b'$' => single(TokenKind::Dollar),
+        b':' if next == Some(b'=') => ScannedToken::new(TokenKind::ColonEqual, position + 2),
+        b':' => {
+            let end = symbol_end(source, position + 1, false);
+            let is_alone = end == position + 1;
+            ScannedToken::new(if is_alone { TokenKind::Colon } else { TokenKind::Symbol }, end)
+        }
+        b'.' if next == Some(b'.') => ScannedToken::new(TokenKind::Symbol, symbol_end(source, position + 2, true)),
+        b'.' => single(TokenKind::Dot),
+        _ if is_symbol(byte) => ScannedToken::new(TokenKind::Symbol, symbol_end(source, position, false)),
         0x80.. => non_ascii_scan(source, position),
-        _ => (TokenKind::Invalid, position + 1),
+        _ => single(TokenKind::Invalid),
     }
 }
 
 /// `//` to the line's end, the newline left to whitespace: `///` documents the declaration below, `//!` the file.
-fn comment_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
+fn comment_scan(source: &[u8], position: usize) -> ScannedToken {
     let end = run_end(source, position, |byte| byte != b'\n');
     let kind = match source.get(position + 2) {
         Some(b'/') => TokenKind::DocComment,
         Some(b'!') => TokenKind::FileComment,
         _ => TokenKind::Comment,
     };
-    (kind, end)
+    ScannedToken::new(kind, end)
 }
 
 /// An identifier, a reserved word, or a prefixed literal `name"text"`, R-195, when a `"` touches a name.
-fn word_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
+fn word_scan(source: &[u8], position: usize) -> ScannedToken {
     let end = run_end(source, position, is_identifier_continue);
     if let Some(keyword) = TokenKind::keyword(&source[position..end]) {
-        return (keyword, end);
+        return ScannedToken::new(keyword, end);
     }
     if source.get(end) == Some(&b'"') {
         return string_scan(source, end + 1, TokenKind::PrefixedString, TokenKind::PrefixedStringUnterminated, false);
     }
-    (TokenKind::Identifier, end)
+    ScannedToken::new(TokenKind::Identifier, end)
 }
 
 /// R-262's one wide token: digits, letters and `_`, one `.` before a digit or, in a `0x` token, before hexadecimal
@@ -401,14 +434,14 @@ fn word_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
 /// `.` touching its left operand, only decimal digits lex, so `pair.1.2` and `pair. 1.2` are two fields.
 fn number_end(source: &[u8], position: usize, previous: &[TokenKind]) -> usize {
     let significant = previous.iter().rposition(|kind| !kind.is_trivia()).map_or(0, |last| last + 1);
-    let member = match &previous[..significant] {
+    let is_member = match &previous[..significant] {
         [.., before, TokenKind::Dot] => !before.is_trivia(),
         _ => false,
     };
-    if member {
+    if is_member {
         return run_end(source, position, |byte| byte.is_ascii_digit());
     }
-    let hexadecimal = || source[position] == b'0' && matches!(source.get(position + 1), Some(b'x' | b'X'));
+    let is_hexadecimal = || source[position] == b'0' && matches!(source.get(position + 1), Some(b'x' | b'X'));
     let mut has_dot = false;
     let mut end = position + 1;
     loop {
@@ -417,10 +450,10 @@ fn number_end(source: &[u8], position: usize, previous: &[TokenKind]) -> usize {
             Some(b'.') if !has_dot => {
                 has_dot = true;
                 source.get(end + 1).is_some_and(u8::is_ascii_digit)
-                    || hexadecimal() && hexadecimal_fraction(source, end + 1)
+                    || is_hexadecimal() && hexadecimal_fraction_follows(source, end + 1)
             }
             Some(b'+' | b'-') => {
-                let exponent: &[u8] = if hexadecimal() { b"pP" } else { b"eE" };
+                let exponent: &[u8] = if is_hexadecimal() { b"pP" } else { b"eE" };
                 exponent.contains(&source[end - 1])
             }
             _ => false,
@@ -433,7 +466,7 @@ fn number_end(source: &[u8], position: usize, previous: &[TokenKind]) -> usize {
 }
 
 /// Whether hexadecimal digits from `position` end in the binary exponent `p` or `P`, a hexadecimal float's fraction.
-fn hexadecimal_fraction(source: &[u8], position: usize) -> bool {
+fn hexadecimal_fraction_follows(source: &[u8], position: usize) -> bool {
     let end = run_end(source, position, |byte| byte.is_ascii_hexdigit());
     end > position && matches!(source.get(end), Some(b'p' | b'P'))
 }
@@ -475,33 +508,35 @@ pub fn number_radix(text: &[u8]) -> (u32, usize) {
 /// exponent, `_` only between two digits. The parser reports it, and the checker and the formatter read it.
 pub fn number_fault(text: &[u8]) -> Option<NumberFault> {
     let (radix, prefix) = number_radix(text);
-    if radix == 10
-        && text.first() == Some(&b'0')
-        && text[1..].iter().find(|&&byte| byte != b'_').is_some_and(|byte| byte.is_ascii_digit())
-    {
+    let after_zero = text.strip_prefix(b"0").unwrap_or_default();
+    let opens_with_zero = after_zero.iter().find(|&&byte| byte != b'_').is_some_and(|byte| byte.is_ascii_digit());
+    if radix == 10 && opens_with_zero {
         return Some(NumberFault::LeadingZero);
     }
-    let parts = || -> Result<(), NumberFault> {
-        let mut end = digits_end(text, prefix, radix)?;
-        let has_fraction = matches!(radix, 10 | 16) && text.get(end) == Some(&b'.');
-        if has_fraction {
-            end = digits_end(text, end + 1, radix)?;
-        }
-        let exponent = match text.get(end) {
-            None if has_fraction && radix == 16 => return Err(NumberFault::ExponentMissing),
-            None => return Ok(()),
-            Some(b'e' | b'E') => radix == 10,
-            Some(b'p' | b'P') => radix == 16,
-            Some(_) => false,
-        };
-        if !exponent {
-            return Err(NumberFault::WrongByte(end as u32));
-        }
-        let sign = usize::from(matches!(text.get(end + 1), Some(b'+' | b'-')));
-        let end = digits_end(text, end + 1 + sign, 10)?;
-        if end < text.len() { Err(NumberFault::WrongByte(end as u32)) } else { Ok(()) }
+    number_parts_check(text, prefix, radix).err()
+}
+
+/// Reads the digits from `start`, then the fraction and the exponent their radix takes, to the token's end.
+fn number_parts_check(text: &[u8], start: usize, radix: u32) -> Result<(), NumberFault> {
+    let mut end = digits_end(text, start, radix)?;
+    let has_fraction = matches!(radix, 10 | 16) && text.get(end) == Some(&b'.');
+    if has_fraction {
+        end = digits_end(text, end + 1, radix)?;
+    }
+    let Some(&letter) = text.get(end) else {
+        return if has_fraction && radix == 16 { Err(NumberFault::ExponentMissing) } else { Ok(()) };
     };
-    parts().err()
+    let opens_exponent = match letter {
+        b'e' | b'E' => radix == 10,
+        b'p' | b'P' => radix == 16,
+        _ => false,
+    };
+    if !opens_exponent {
+        return Err(NumberFault::WrongByte(end as u32));
+    }
+    let has_sign = matches!(text.get(end + 1), Some(b'+' | b'-'));
+    let exponent_end = digits_end(text, end + 1 + usize::from(has_sign), 10)?;
+    if exponent_end < text.len() { Err(NumberFault::WrongByte(exponent_end as u32)) } else { Ok(()) }
 }
 
 /// Whether a number token is a decimal or `0x` integer, judged in one pass over its bytes: literals `number_fault` takes
@@ -541,8 +576,7 @@ fn digits_end(text: &[u8], start: usize, radix: u32) -> Result<usize, NumberFaul
     }
     match text.get(end) {
         None if end == start => Err(NumberFault::DigitMissing),
-        Some(b'_') => Err(NumberFault::WrongByte(end as u32)),
-        Some(_) if end == start => Err(NumberFault::WrongByte(end as u32)),
+        Some(&byte) if byte == b'_' || end == start => Err(NumberFault::WrongByte(end as u32)),
         _ => Ok(end),
     }
 }
@@ -558,27 +592,161 @@ fn leading_zeros_strip(text: &str) -> String {
 /// it. A suffix on a number of another base is one only as a scalar's name, `0xFFu32`, since `0xFG` is a wrong digit.
 fn suffix_fix(text: &str, at: u32) -> Option<String> {
     let (number, suffix) = text.split_at_checked(at as usize)?;
-    let scalar = suffix
+    if number_fault(number.as_bytes()).is_some() {
+        return None;
+    }
+    let is_scalar = suffix
         .strip_prefix(['u', 's', 'f'])
         .is_some_and(|bits| !bits.is_empty() && bits.bytes().all(|byte| byte.is_ascii_digit()));
-    let named = suffix.starts_with(|first: char| first.is_ascii_alphabetic()) && stem_is_identifier(suffix);
-    let suffixed =
-        number_fault(number.as_bytes()).is_none() && named && (number_radix(number.as_bytes()).0 == 10 || scalar);
-    suffixed.then(|| format!("{suffix}.({number})"))
+    let is_name = suffix.starts_with(|first: char| first.is_ascii_alphabetic()) && stem_is_identifier(suffix);
+    let (radix, _) = number_radix(number.as_bytes());
+    (is_name && (radix == 10 || is_scalar)).then(|| format!("{suffix}.({number})"))
 }
 
 /// What the byte at `offset` of a number is wrong in: its exponent, a decimal integer in either base, or its base.
 fn wrong_byte_describe(text: &str, offset: usize) -> String {
     let (before, rest) = text.split_at_checked(offset).unwrap_or((text, ""));
     let byte = rest.chars().next().unwrap_or(' ');
-    let base = match number_radix(text.as_bytes()).0 {
-        _ if byte == '_' => return "`_` stands only between two digits".to_owned(),
+    if byte == '_' {
+        return "`_` stands only between two digits".to_owned();
+    }
+    let (radix, _) = number_radix(text.as_bytes());
+    let base = match radix {
         16 if !before.contains(['p', 'P']) => "hexadecimal",
         8 => "octal",
         2 => "binary",
         _ => "decimal",
     };
     format!("`{byte}` is no {base} digit")
+}
+
+/// A malformed number as its diagnostic names it.
+struct MalformedNumber {
+    file: FileId,
+    start: u32,
+    end: u32,
+    place: NumberPlace,
+    /// Its text, a `.` that misses its digit given a `0`, so an edit always writes a literal or a conversion of one.
+    text: String,
+    /// Whether the edit that completes the number is certain.
+    completes: Applicability,
+}
+
+impl MalformedNumber {
+    fn dot_leads(&self) -> bool {
+        matches!(self.place, NumberPlace::Operand { dot_leads: true, .. })
+    }
+
+    fn dot_trails(&self) -> bool {
+        matches!(self.place, NumberPlace::Operand { dot_trails: true, .. })
+    }
+
+    /// The error at the number's first wrong byte, or at the `.` that misses a digit, with its fix.
+    fn diagnostic(&self) -> Diagnostic {
+        let fault = match number_fault(self.text.as_bytes()) {
+            Some(fault) if !self.dot_leads() => fault,
+            fault => return self.dot_error(fault),
+        };
+        match fault {
+            NumberFault::LeadingZero => self.leading_zero_error(),
+            NumberFault::ExponentMissing => self.exponent_missing_error(),
+            NumberFault::DigitMissing => self.digit_missing_error(),
+            NumberFault::WrongByte(offset) => self.wrong_byte_error(offset),
+        }
+    }
+
+    /// `.5` and `5.`; `fault` is what else is wrong with the number once its `0` stands.
+    fn dot_error(&self, fault: Option<NumberFault>) -> Diagnostic {
+        let dot = if self.dot_leads() { self.start } else { self.end - 1 };
+        let message = "a float has a digit on both sides of its `.`";
+        let diagnostic = self.error(message, dot..dot + 1, "a digit is missing beside this");
+        match fault {
+            None => {
+                let missing = if self.dot_leads() { self.start } else { self.end };
+                diagnostic.with_help("write the `0`").with_edit(self.completes, self.span(missing..missing), "0")
+            }
+            Some(NumberFault::WrongByte(offset)) => self.suffix_convert(diagnostic, offset),
+            Some(_) => diagnostic,
+        }
+    }
+
+    /// `0755`.
+    fn leading_zero_error(&self) -> Diagnostic {
+        let message = "a decimal literal starts with no `0`; `0o` starts an octal one";
+        let mut diagnostic = self.error(message, self.start..self.start + 1, "a leading `0`");
+        // The author may have meant either base, so each reading is a fix of its own and none is certain.
+        if let Some(decimal) = self.decimal_reading() {
+            let help = format!("write the decimal `{decimal}`");
+            diagnostic = diagnostic.with_help(help).with_edit(Applicability::Suggested, self.whole_span(), decimal);
+        }
+        if let Some(octal) = self.octal_reading() {
+            let help = format!("write the octal `{octal}`");
+            diagnostic = diagnostic.with_help(help).with_edit(Applicability::Suggested, self.whole_span(), octal);
+        }
+        diagnostic
+    }
+
+    /// The decimal without its leading zeros. `00x10` without them is the hexadecimal `0x10`, so it has none.
+    fn decimal_reading(&self) -> Option<String> {
+        let decimal = leading_zeros_strip(&self.text);
+        let (radix, _) = number_radix(decimal.as_bytes());
+        (radix == 10 && number_fault(decimal.as_bytes()).is_none()).then_some(decimal)
+    }
+
+    /// The octal of the same digits, where each is one. A tuple's field is a decimal integer, so it has none.
+    fn octal_reading(&self) -> Option<String> {
+        let octal = format!("0o{}", leading_zeros_strip(&self.text));
+        let is_field = matches!(self.place, NumberPlace::Member);
+        (!is_field && number_fault(octal.as_bytes()).is_none()).then_some(octal)
+    }
+
+    /// `0x1.8`.
+    fn exponent_missing_error(&self) -> Diagnostic {
+        let message = "a hexadecimal float ends in its binary exponent, `p` and a decimal integer";
+        let exponent = if self.dot_trails() { "0p0" } else { "p0" };
+        self.error(message, self.start..self.end, "no `p` exponent")
+            .with_help(format!("append `{exponent}`"))
+            .with_edit(self.completes, self.span(self.end..self.end), exponent)
+    }
+
+    /// `0x` and `1e+`.
+    fn digit_missing_error(&self) -> Diagnostic {
+        let (_, prefix) = number_radix(self.text.as_bytes());
+        let message = if prefix == self.text.len() {
+            format!("`{}` has no digits after its prefix", self.text)
+        } else {
+            "this number ends where a digit must follow".to_owned()
+        };
+        self.error(&message, self.start..self.end, "no digit at its end")
+    }
+
+    /// `0b12`, `1__0` and `12km`.
+    fn wrong_byte_error(&self, offset: u32) -> Diagnostic {
+        let message = wrong_byte_describe(&self.text, offset as usize);
+        let at = self.start + offset;
+        let is_suffix = suffix_fix(&self.text, offset).is_some();
+        let label = if is_suffix { "a number takes no suffix" } else { "the first wrong byte" };
+        self.suffix_convert(self.error(&message, at..at + 1, label), offset)
+    }
+
+    /// The diagnostic with the edit that writes the suffix at `offset` as a conversion, if one stands there.
+    fn suffix_convert(&self, diagnostic: Diagnostic, offset: u32) -> Diagnostic {
+        let Some(conversion) = suffix_fix(&self.text, offset) else { return diagnostic };
+        let help = format!("convert the number, `{conversion}`");
+        diagnostic.with_help(help).with_edit(Applicability::Suggested, self.whole_span(), conversion)
+    }
+
+    fn error(&self, message: &str, at: Range<u32>, label: &str) -> Diagnostic {
+        Diagnostic::error(Code::LiteralInvalid, message).with_primary(self.span(at), label)
+    }
+
+    fn span(&self, range: Range<u32>) -> Span {
+        Span::new(self.file, range.start, range.end)
+    }
+
+    fn whole_span(&self) -> Span {
+        self.span(self.start..self.end)
+    }
 }
 
 /// A string from just past its opening `"`: `escapes` lets `\` take the next byte, R-106; a prefixed literal's raw
@@ -589,44 +757,42 @@ fn string_scan(
     terminated: TokenKind,
     unterminated: TokenKind,
     escapes: bool,
-) -> (TokenKind, usize) {
+) -> ScannedToken {
     while let Some(&byte) = source.get(position) {
         match byte {
-            b'"' => return (terminated, position + 1),
+            b'"' => return ScannedToken::new(terminated, position + 1),
             b'\\' if escapes || source.get(position + 1) == Some(&b'"') => position += 2,
             _ => position += 1,
         }
     }
-    (unterminated, source.len())
+    ScannedToken::new(unterminated, source.len())
 }
 
 /// `'c'`, R-100: to the closing `'`, `\` taking the next byte; a line's end first leaves it unterminated.
-fn character_scan(source: &[u8], mut position: usize) -> (TokenKind, usize) {
+fn character_scan(source: &[u8], mut position: usize) -> ScannedToken {
     position += 1;
     while let Some(&byte) = source.get(position) {
         match byte {
-            b'\'' => return (TokenKind::Character, position + 1),
-            b'\n' => return (TokenKind::CharacterUnterminated, position),
+            b'\'' => return ScannedToken::new(TokenKind::Character, position + 1),
+            b'\n' => return ScannedToken::new(TokenKind::CharacterUnterminated, position),
             b'\\' if source.get(position + 1).is_some_and(|&escaped| escaped != b'\n') => position += 2,
             _ => position += 1,
         }
     }
-    (TokenKind::CharacterUnterminated, source.len())
+    ScannedToken::new(TokenKind::CharacterUnterminated, source.len())
 }
 
 /// A run of symbol characters from `position`, never across `//`, a `$` joining between two of them, `<$>`, R-192;
 /// `dots` lets `.` join, after a leading `..`.
 fn symbol_end(source: &[u8], mut position: usize, dots: bool) -> usize {
     while let Some(&byte) = source.get(position) {
-        let rest = &source[position + 1..];
-        let between = || {
-            rest.first().is_some_and(|&next| is_symbol(next))
-                && !rest.starts_with(b"//")
-                && is_symbol(source[position - 1])
+        let joins = match byte {
+            b'/' => source.get(position + 1) != Some(&b'/'),
+            b'.' => dots,
+            b'$' => !dots && stands_between_symbols(source, position),
+            _ => is_symbol(byte),
         };
-        if source[position..].starts_with(b"//")
-            || !(is_symbol(byte) || (dots && byte == b'.') || (!dots && byte == b'$' && between()))
-        {
+        if !joins {
             break;
         }
         position += 1;
@@ -634,20 +800,26 @@ fn symbol_end(source: &[u8], mut position: usize, dots: bool) -> usize {
     position
 }
 
+/// Whether symbol characters stand on both sides of the byte at `position`, the next one opening no comment.
+fn stands_between_symbols(source: &[u8], position: usize) -> bool {
+    let after = &source[position + 1..];
+    is_symbol(source[position - 1]) && after.first().is_some_and(|&next| is_symbol(next)) && !after.starts_with(b"//")
+}
+
 /// A non-ASCII character outside a literal or comment, one `Invalid` token, since identifiers are ASCII; a byte that
 /// starts no UTF-8 sequence is one `InvalidUtf8` token.
-fn non_ascii_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
+fn non_ascii_scan(source: &[u8], position: usize) -> ScannedToken {
     let length = match source[position] {
         0xC2..=0xDF => 2,
         0xE0..=0xEF => 3,
         0xF0..=0xF4 => 4,
-        _ => return (TokenKind::InvalidUtf8, position + 1),
+        _ => return ScannedToken::new(TokenKind::InvalidUtf8, position + 1),
     };
-    let sequence = source.get(position..position + length);
-    match sequence.map(std::str::from_utf8) {
-        Some(Ok(_)) => (TokenKind::Invalid, position + length),
-        _ => (TokenKind::InvalidUtf8, position + 1),
+    let sequence = source.get(position..position + length).map(std::str::from_utf8);
+    if !matches!(sequence, Some(Ok(_))) {
+        return ScannedToken::new(TokenKind::InvalidUtf8, position + 1);
     }
+    ScannedToken::new(TokenKind::Invalid, position + length)
 }
 
 /// N0001 from the tokens alone, R-238: the file's first token that is not a comment opens its scope line, `scope`, a
@@ -660,75 +832,109 @@ fn non_ascii_scan(source: &[u8], position: usize) -> (TokenKind, usize) {
 pub fn scope_line_missing(tokens: &Tokens, source: &[u8], file: FileId, stem: &str) -> Option<Diagnostic> {
     let first = tokens.significant(TokenIndex(0));
     let name = tokens.significant(TokenIndex(first.0 + 1));
-    let after = tokens.significant(TokenIndex(name.0 + 1));
-    let scope_first = tokens.kind(first) == TokenKind::Scope;
-    let named = tokens.kind(name) == TokenKind::Identifier;
-    let goes_on = matches!(tokens.kind(after), TokenKind::Semicolon | TokenKind::ParenOpen | TokenKind::Requires);
-    if scope_first && goes_on && (named || tokens.kind(name).is_keyword()) {
-        return None;
+    let after_name = tokens.significant(TokenIndex(name.0 + 1));
+    let has_name = tokens.kind(name) == TokenKind::Identifier;
+    if tokens.kind(first) == TokenKind::Scope {
+        let goes_on =
+            matches!(tokens.kind(after_name), TokenKind::Semicolon | TokenKind::ParenOpen | TokenKind::Requires);
+        if goes_on && (has_name || tokens.kind(name).is_keyword()) {
+            return None;
+        }
+        if has_name {
+            return Some(scope_line_unended(tokens, source, file, ScopeLineStart { first, name, after_name }));
+        }
     }
-    // A `scope name` the move below cannot take may still read as a misplaced scope line, so inserting is no
-    // certain fix.
+    let documentation = declaration_documentation(tokens, first);
+    // Where the line belongs: above the declaration's documentation.
+    let place = tokens.range(documentation.unwrap_or(first)).start;
+    Some(match scope_line_misplaced(tokens, source, first) {
+        Some(misplaced) => scope_line_move(tokens, file, first, place, &misplaced),
+        None => scope_line_insert(tokens, source, file, stem, first, place),
+    })
+}
+
+/// `scope name` at the file's start and the token after it.
+struct ScopeLineStart {
+    first: TokenIndex,
+    name: TokenIndex,
+    after_name: TokenIndex,
+}
+
+/// N0001 with its message alone.
+fn scope_line_error() -> Diagnostic {
+    Diagnostic::error(Code::MissingScopeLine, "missing scope line")
+}
+
+/// N0001 for `scope name` without its `;`.
+fn scope_line_unended(tokens: &Tokens, source: &[u8], file: FileId, line: ScopeLineStart) -> Diagnostic {
+    let end = tokens.range(line.name).end;
+    let after = tokens.kind(line.after_name);
+    let line_ends =
+        after == TokenKind::Eof || source[end as usize..tokens.range(line.after_name).start as usize].contains(&b'\n');
+    let diagnostic = scope_line_error()
+        .with_primary(Span::new(file, tokens.range(line.first).start, end), "the scope line ends with `;`");
+    if !line_ends && !after.starts_declaration() {
+        return diagnostic.with_help("name the scope with one identifier, then `;`");
+    }
+    let applicability = if line_ends { Applicability::Certain } else { Applicability::Suggested };
+    diagnostic.with_help("end the scope line with `;`").with_edit(applicability, Span::new(file, end, end), ";")
+}
+
+/// N0001 for a scope line that stands below the token `first`, moved up to the byte `place`.
+fn scope_line_move(
+    tokens: &Tokens,
+    file: FileId,
+    first: TokenIndex,
+    place: u32,
+    misplaced: &ScopeLineMisplaced,
+) -> Diagnostic {
+    let range = tokens.range(first);
+    let removed = Span::new(file, misplaced.removed.start as u32, misplaced.removed.end as u32);
+    scope_line_error()
+        .with_primary(Span::new(file, range.start, range.end), "the scope line comes before this")
+        .with_secondary(Span::new(file, misplaced.start, misplaced.end), "it stands here")
+        .with_note("every file's first line that is not a comment states its scope")
+        .with_help("move the scope line up")
+        .with_edit(Applicability::Certain, Span::new(file, place, place), format!("{}\n", misplaced.line))
+        .with_edit(Applicability::Certain, removed, "")
+}
+
+/// N0001 for a file without a scope line, `scope <stem>;` inserted at the byte `place`.
+fn scope_line_insert(
+    tokens: &Tokens,
+    source: &[u8],
+    file: FileId,
+    stem: &str,
+    first: TokenIndex,
+    place: u32,
+) -> Diagnostic {
+    // A `scope name` that no move could take may still read as a misplaced scope line, so inserting is no certain fix.
     let scope_name_follows = (first.0 + 1..tokens.count()).any(|index| {
         tokens.kind(TokenIndex(index)) == TokenKind::Scope
             && tokens.kind(tokens.significant(TokenIndex(index + 1))) == TokenKind::Identifier
     });
-    let applicability =
-        if stem_is_identifier(stem) && !scope_name_follows { Applicability::Certain } else { Applicability::Suggested };
-    let diagnostic = Diagnostic::error(Code::MissingScopeLine, "missing scope line");
-    if scope_first && named {
-        let end = tokens.range(name).end;
-        let line_ends = tokens.kind(after) == TokenKind::Eof
-            || source[end as usize..tokens.range(after).start as usize].contains(&b'\n');
-        let label = "the scope line ends with `;`";
-        let diagnostic = diagnostic.with_primary(Span::new(file, tokens.range(first).start, end), label);
-        if !line_ends && !tokens.kind(after).starts_declaration() {
-            return Some(diagnostic.with_help("name the scope with one identifier, then `;`"));
-        }
-        let applicability = if line_ends { Applicability::Certain } else { Applicability::Suggested };
-        return Some(diagnostic.with_help("end the scope line with `;`").with_edit(
-            applicability,
-            Span::new(file, end, end),
-            ";",
-        ));
-    }
+    let is_certain = stem_is_identifier(stem) && !scope_name_follows;
     let range = tokens.range(first);
-    let documentation = declaration_documentation(tokens, first);
-    let place = documentation.map_or(range.start, |comment| tokens.range(comment).start);
-    if let Some(misplaced) = scope_line_misplaced(tokens, source, first) {
-        return Some(
-            diagnostic
-                .with_primary(Span::new(file, range.start, range.end), "the scope line comes before this")
-                .with_secondary(Span::new(file, misplaced.start, misplaced.end), "it stands here")
-                .with_note("every file's first line that is not a comment states its scope")
-                .with_help("move the scope line up")
-                .with_edit(Applicability::Certain, Span::new(file, place, place), format!("{}\n", misplaced.line))
-                .with_edit(
-                    Applicability::Certain,
-                    Span::new(file, misplaced.removed.start as u32, misplaced.removed.end as u32),
-                    "",
-                ),
-        );
-    }
-    let at_end = tokens.kind(first) == TokenKind::Eof;
-    let mut text = format!("scope {stem};\n");
+    let mut line = format!("scope {stem};\n");
     if place < range.end {
-        text.push('\n');
+        line.push('\n');
     } else if source.last().is_some_and(|&byte| byte != b'\n') {
-        text.insert(0, '\n');
+        line.insert(0, '\n');
     }
-    let label = if at_end {
+    let label = if tokens.kind(first) == TokenKind::Eof {
         format!("the file needs `scope {stem};` as its first line that is not a comment")
     } else {
         format!("`scope {stem};` comes before this")
     };
-    Some(
-        diagnostic
-            .with_primary(Span::new(file, range.start, range.end), label)
-            .with_note("every file's first line that is not a comment states its scope, named as the file")
-            .with_help("insert the scope line")
-            .with_edit(applicability, Span::new(file, place, place), text),
-    )
+    scope_line_error()
+        .with_primary(Span::new(file, range.start, range.end), label)
+        .with_note("every file's first line that is not a comment states its scope, named as the file")
+        .with_help("insert the scope line")
+        .with_edit(
+            if is_certain { Applicability::Certain } else { Applicability::Suggested },
+            Span::new(file, place, place),
+            line,
+        )
 }
 
 /// The first `///` of the declaration at `first`: of those above it, the first below every `//!`, since `///` documents
@@ -752,52 +958,82 @@ struct ScopeLineMisplaced {
 /// The first `scope name` after `first` that a `;` ends outside brackets, as the parser reads a misplaced scope line;
 /// `None` when none stands there, none ends or its text is not UTF-8.
 fn scope_line_misplaced(tokens: &Tokens, source: &[u8], first: TokenIndex) -> Option<ScopeLineMisplaced> {
-    let next = |index: TokenIndex| tokens.significant(TokenIndex(index.0 + 1));
-    let (mut before, mut previous, mut scope) = (TokenIndex(0), first, next(first));
-    loop {
-        let statement_starts = match tokens.kind(previous) {
-            TokenKind::Semicolon | TokenKind::BraceOpen | TokenKind::BraceClose => true,
-            TokenKind::Identifier => tokens.kind(before) == TokenKind::At,
-            _ => false,
-        };
-        let opens = tokens.kind(scope) == TokenKind::Scope && tokens.kind(next(scope)) == TokenKind::Identifier;
-        if statement_starts && opens {
-            break;
-        }
-        if tokens.kind(scope) == TokenKind::Eof {
-            return None;
-        }
-        (before, previous, scope) = (previous, scope, next(scope));
-    }
-    let mut index = next(scope);
-    let mut depth = 0u32;
-    loop {
-        match tokens.kind(index) {
-            TokenKind::Eof => return None,
-            TokenKind::Semicolon if depth == 0 => break,
-            TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen => depth += 1,
-            TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => {
-                depth = depth.checked_sub(1)?;
-            }
-            _ => {}
-        }
-        index = next(index);
-    }
-    let mut last = index;
-    while tokens.kind(next(last)) == TokenKind::At
-        && matches!(tokens.text(next(next(last)), source), b"single" | b"override_syntax")
-    {
-        last = next(next(last));
-    }
+    let scope = scope_statement_find(tokens, first)?;
+    let semicolon = statement_semicolon(tokens, scope)?;
+    let last = scope_marks_end(tokens, source, semicolon);
     let text = tokens.range(scope).start as usize..tokens.range(last).end as usize;
     let line_start = source[..text.start].iter().rposition(|&byte| byte == b'\n').map_or(0, |newline| newline + 1);
     let line_end =
         source[text.end..].iter().position(|&byte| byte == b'\n').map_or(source.len(), |offset| text.end + offset + 1);
-    let blank = |bytes: &[u8]| bytes.iter().all(|&byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
-    let alone = blank(&source[line_start..text.start]) && blank(&source[text.end..line_end]);
+    let is_blank = |bytes: &[u8]| bytes.iter().all(|&byte| is_whitespace(byte));
+    let stands_alone = is_blank(&source[line_start..text.start]) && is_blank(&source[text.end..line_end]);
     let line = std::str::from_utf8(&source[text.clone()]).ok()?.to_owned();
-    let removed = if alone { line_start..line_end } else { text.clone() };
+    let removed = if stands_alone { line_start..line_end } else { text.clone() };
     Some(ScopeLineMisplaced { line, start: text.start as u32, end: text.end as u32, removed })
+}
+
+fn significant_after(tokens: &Tokens, index: TokenIndex) -> TokenIndex {
+    tokens.significant(TokenIndex(index.0 + 1))
+}
+
+/// The first `scope name` after `first` that stands where a statement starts.
+fn scope_statement_find(tokens: &Tokens, first: TokenIndex) -> Option<TokenIndex> {
+    let mut before_previous = TokenIndex(0);
+    let mut previous = first;
+    let mut token = significant_after(tokens, first);
+    loop {
+        let statement_starts = match tokens.kind(previous) {
+            TokenKind::Semicolon | TokenKind::BraceOpen | TokenKind::BraceClose => true,
+            // After a mark, `@single`.
+            TokenKind::Identifier => tokens.kind(before_previous) == TokenKind::At,
+            _ => false,
+        };
+        let next = significant_after(tokens, token);
+        let names_scope = tokens.kind(token) == TokenKind::Scope && tokens.kind(next) == TokenKind::Identifier;
+        if statement_starts && names_scope {
+            return Some(token);
+        }
+        if tokens.kind(token) == TokenKind::Eof {
+            return None;
+        }
+        before_previous = previous;
+        previous = token;
+        token = next;
+    }
+}
+
+/// The `;` outside brackets that ends the statement at `start`.
+fn statement_semicolon(tokens: &Tokens, start: TokenIndex) -> Option<TokenIndex> {
+    let mut index = significant_after(tokens, start);
+    let mut depth = 0u32;
+    loop {
+        match tokens.kind(index) {
+            TokenKind::Eof => return None,
+            TokenKind::Semicolon if depth == 0 => return Some(index),
+            kind if kind.opens_bracket() => depth += 1,
+            kind if kind.closes_bracket() => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        index = significant_after(tokens, index);
+    }
+}
+
+/// The last token of the marks a scope line takes after its `semicolon`, or that `;`.
+fn scope_marks_end(tokens: &Tokens, source: &[u8], semicolon: TokenIndex) -> TokenIndex {
+    let mut last = semicolon;
+    loop {
+        let at = significant_after(tokens, last);
+        let name = significant_after(tokens, at);
+        if tokens.kind(at) != TokenKind::At || !is_scope_mark(tokens.text(name, source)) {
+            return last;
+        }
+        last = name;
+    }
+}
+
+/// The marks that stand after a scope line, R-238, R-073.
+fn is_scope_mark(name: &[u8]) -> bool {
+    matches!(name, b"single" | b"override_syntax")
 }
 
 /// Whether a file stem can be a scope's name: an identifier and no keyword.
@@ -827,172 +1063,6 @@ pub fn doc_comment_above_scope_line(tokens: &Tokens, file: FileId) -> Option<Dia
         diagnostic = diagnostic.with_edit(Applicability::Certain, Span::new(file, start, start + 3), "//!");
     }
     Some(diagnostic)
-}
-
-/// `PatternNameInvalid`, R-212: `as` gives a field its new name and `=` matches what is inside it, so a plain name
-/// after `=` is an error, but for a constant's, which a pattern that may fail matches by value. A name of the file is a
-/// constant when a `const` or the scope line's parameters declare it around the pattern; the prelude declares no value
-/// a pattern matches, R-258. A name only a compile time parameter or an `unroll for` gives around the pattern may be
-/// meant either way, so its fix is `suggested`. `field as _` and `field as field` are written shorter, and a literal
-/// names nothing. Judged over a whole file, for the constants, and apart from `parse`, whose tree holds either
-/// spelling.
-pub fn pattern_names_check(tree: &SyntaxTree, source: &[u8], file: FileId) -> Vec<Diagnostic> {
-    if tree.named_items.is_empty() {
-        return Vec::new();
-    }
-    let assigned = |item: &NamedItem| tree.kind(item.node) == NodeKind::Chain && item.place == ItemPlace::Pattern;
-    let constants = if tree.named_items.iter().any(assigned) { constants_find(tree, source) } else { BTreeMap::new() };
-    tree.named_items.iter().filter_map(|&item| pattern_name_check(tree, source, file, item, &constants)).collect()
-}
-
-/// The names of a file known at compile time, each with where it is seen and by what.
-type ConstantScopes<'source> = BTreeMap<&'source [u8], Vec<(Range<u32>, ConstantKind)>>;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConstantKind {
-    /// A `const` or a scope line's parameter.
-    Declared,
-    /// A compile time parameter or a name of an `unroll for`.
-    Expanded,
-}
-
-fn pattern_name_check(
-    tree: &SyntaxTree,
-    source: &[u8],
-    file: FileId,
-    item: NamedItem,
-    constants: &ConstantScopes<'_>,
-) -> Option<Diagnostic> {
-    let renames = tree.kind(item.node) == NodeKind::Rename;
-    let (field, name) = if renames {
-        (tree.slot(item.node, 0)?, tree.slot(item.node, 1)?)
-    } else {
-        tree.field_named(item.node, source)?
-    };
-    let text = |node: NodeIndex| tree.tokens.text(tree.main_token(node), source);
-    let (field_text, name_text) = (String::from_utf8_lossy(text(field)), String::from_utf8_lossy(text(name)));
-    let (field_range, name_range) = (tree.byte_range(field), tree.byte_range(name));
-    let is_seen = |kind: ConstantKind| {
-        let scopes = constants.get(text(name)).filter(|_| item.place == ItemPlace::Pattern);
-        scopes.is_some_and(|scopes| scopes.iter().any(|scope| scope.1 == kind && scope.0.contains(&name_range.start)))
-    };
-    // The word that belongs between the two, none where the field alone says it.
-    let (message, label, help, word) = if item.place == ItemPlace::Literal {
-        let label = format!("`{field_text}` is a field to build");
-        ("a literal gives no new name", label, "write `=` before the field's value", Some("="))
-    } else if name_text == "_" {
-        if !renames {
-            return None;
-        }
-        ("`_` is no name", "binds nothing".to_owned(), "match the field with `= _`", Some("="))
-    } else if !renames && is_seen(ConstantKind::Declared) {
-        return None;
-    } else if field_text == name_text {
-        let label = format!("`{field_text}` alone binds the field under its own name");
-        ("a field renamed to its own name", label, "write the field alone", None)
-    } else if renames {
-        return None;
-    } else {
-        let label = format!("binds the field `{field_text}` as `{name_text}`");
-        ("`=` gives no new name", label, "write `as` before the new name", Some("as"))
-    };
-    let is_unsure = item.place == ItemPlace::Literal || (!renames && is_seen(ConstantKind::Expanded));
-    let applicability = if is_unsure { Applicability::Suggested } else { Applicability::Certain };
-    // With a comment between the two only the word itself changes, and the comment stays where it is.
-    let between = source.get(field_range.end as usize..name_range.start as usize)?;
-    let word_range = tree.tokens.range(tree.tokens.significant(TokenIndex(tree.main_token(field).0 + 1)));
-    let commented = between.trim_ascii().len() > (word_range.end - word_range.start) as usize;
-    let edits = match word {
-        Some(word) if commented => {
-            let blank = |at: Option<usize>| at.and_then(|at| source.get(at)).is_some_and(u8::is_ascii_whitespace);
-            let before = if blank((word_range.start as usize).checked_sub(1)) { "" } else { " " };
-            let after = if blank(Some(word_range.end as usize)) { "" } else { " " };
-            vec![(word_range, format!("{before}{word}{after}"))]
-        }
-        Some(word) => vec![(field_range.end..name_range.start, format!(" {word} "))],
-        None if commented => vec![(word_range, String::new()), (name_range.clone(), String::new())],
-        None => vec![(field_range.end..name_range.end, String::new())],
-    };
-    let diagnostic = Diagnostic::error(Code::PatternNameInvalid, message)
-        .with_primary(Span::new(file, field_range.start, name_range.end), label)
-        .with_note("in a pattern `as` gives a field its new name and `=` matches what is inside it")
-        .with_help(help);
-    Some(edits.into_iter().fold(diagnostic, |diagnostic, (range, text)| {
-        diagnostic.with_edit(applicability, Span::new(file, range.start, range.end), text)
-    }))
-}
-
-/// Takes the names `patterns` bind, emptying it: a name, a new name, and the names of what is inside a field.
-pub fn names_bound<'source>(
-    tree: &SyntaxTree,
-    source: &'source [u8],
-    patterns: &mut Vec<NodeIndex>,
-    mut take: impl FnMut(&'source [u8]),
-) {
-    while let Some(name) = patterns.pop() {
-        match tree.kind(name) {
-            NodeKind::Identifier => take(tree.tokens.text(tree.main_token(name), source)),
-            NodeKind::CompileTime => patterns.extend(tree.slot(name, 0)),
-            NodeKind::Rename | NodeKind::Literal => patterns.extend(tree.slot(name, 1)),
-            NodeKind::Chain => patterns.extend(tree.child_last(name)),
-            NodeKind::ItemList | NodeKind::Tuple | NodeKind::Paren => patterns.extend(tree.children(name)),
-            _ => {}
-        }
-    }
-}
-
-/// Every name a `const` of the file, its scope line's parameters, a compile time parameter or an `unroll for` gives,
-/// with the scope that sees it.
-fn constants_find<'source>(tree: &SyntaxTree, source: &'source [u8]) -> ConstantScopes<'source> {
-    let mut constants = ConstantScopes::new();
-    let mut open = vec![(SyntaxTree::ROOT, SyntaxTree::ROOT, SyntaxTree::ROOT)];
-    let mut names = Vec::new();
-    // `scope` sees a `const`, and `holder` its own parameters.
-    while let Some((node, scope, holder)) = open.pop() {
-        let scope = if tree.kind(node) == NodeKind::Block { node } else { scope };
-        let holds =
-            matches!(tree.kind(node), NodeKind::Function | NodeKind::Struct | NodeKind::Union | NodeKind::Distinct);
-        let holder = if holds { node } else { holder };
-        let (mut seen, mut kind) = (tree.byte_range(scope), ConstantKind::Declared);
-        match tree.kind(node) {
-            NodeKind::Declaration => {
-                let first = tree.main_token(node);
-                let keyword = if tree.tokens.kind(first) == TokenKind::Pub {
-                    tree.tokens.significant(TokenIndex(first.0 + 1))
-                } else {
-                    first
-                };
-                if tree.tokens.kind(keyword) == TokenKind::Const {
-                    names.extend(tree.slot(node, 0));
-                }
-            }
-            NodeKind::ScopeLine => {
-                let parameters = tree.slot(node, 1).into_iter().flat_map(|list| tree.children(list));
-                names.extend(parameters.filter_map(|parameter| tree.slot(parameter, 0)));
-            }
-            // A type's parameters are known at compile time without a `$`, R-051.
-            NodeKind::Parameter if tree.kind(holder) != NodeKind::Function => {
-                names.extend(tree.slot(node, 0));
-                (seen, kind) = (tree.byte_range(holder), ConstantKind::Expanded);
-            }
-            // `$name`, a parameter's or one its type binds, `Stack($T, $capacity)`.
-            NodeKind::CompileTime => {
-                names.extend(tree.slot(node, 0));
-                (seen, kind) = (tree.byte_range(holder), ConstantKind::Expanded);
-            }
-            // `unroll for pattern in ...`: the pattern stands after the two words, and what follows it sees its names.
-            NodeKind::Form if tree.tokens.kind(tree.main_token(node)) == TokenKind::Unroll => {
-                if let Some(pattern) = tree.children(node).nth(2) {
-                    names.push(pattern);
-                    (seen, kind) = (tree.byte_range(pattern).end..tree.byte_range(node).end, ConstantKind::Expanded);
-                }
-            }
-            _ => {}
-        }
-        names_bound(tree, source, &mut names, |text| constants.entry(text).or_default().push((seen.clone(), kind)));
-        open.extend(tree.children(node).map(|child| (child, scope, holder)));
-    }
-    constants
 }
 
 /// Nesting deeper than this is an error node, so the parser's recursion and every recursive walk of the tree are
@@ -1338,14 +1408,17 @@ impl SyntaxTree {
     }
 
     /// The field and the name of a `field = name` item, `None` for any other node.
-    fn field_named(&self, node: NodeIndex, source: &[u8]) -> Option<(NodeIndex, NodeIndex)> {
-        let (field, operator, name) = (self.slot(node, 0)?, self.slot(node, 1)?, self.slot(node, 2)?);
-        let named = self.kind(node) == NodeKind::Chain
-            && self.kind(field) == NodeKind::Identifier
+    fn field_named(&self, node: NodeIndex, source: &[u8]) -> Option<FieldName> {
+        if self.kind(node) != NodeKind::Chain || self.slot_word(node, 3).is_some() {
+            return None;
+        }
+        let field = self.slot(node, 0)?;
+        let operator = self.slot(node, 1)?;
+        let name = self.slot(node, 2)?;
+        let is_named = self.kind(field) == NodeKind::Identifier
             && self.kind(name) == NodeKind::Identifier
-            && self.tokens.text(self.main_token(operator), source) == b"="
-            && self.slot_word(node, 3).is_none();
-        named.then_some((field, name))
+            && self.tokens.text(self.main_token(operator), source) == b"=";
+        is_named.then_some(FieldName { field, name })
     }
 
     pub fn has_errors(&self) -> bool {
@@ -1354,19 +1427,19 @@ impl SyntaxTree {
 
     /// Whether a statement of this expression needs no `;`, since it ends in a block, R-027.
     pub fn ends_in_block(&self, node: NodeIndex) -> bool {
-        let mut node = node;
+        let mut last = node;
         loop {
-            match self.kind(node) {
+            match self.kind(last) {
                 NodeKind::Block
                 | NodeKind::CaptureBlock
                 | NodeKind::Switch
                 | NodeKind::Loop
                 | NodeKind::LabeledBlock
                 | NodeKind::Asm => return true,
-                NodeKind::Form | NodeKind::Annotated | NodeKind::ExpressionStatement => match self.child_last(node) {
-                    Some(last) => node = last,
-                    None => return false,
-                },
+                NodeKind::Form | NodeKind::Annotated | NodeKind::ExpressionStatement => {
+                    let Some(child) = self.child_last(last) else { return false };
+                    last = child;
+                }
                 _ => return false,
             }
         }
@@ -1378,66 +1451,79 @@ impl SyntaxTree {
     /// parent, so no node is reached twice and the walk takes one step per node at any depth, its stack on the heap.
     /// `format::print` reprints the source through it.
     pub fn spans_walk(&self, mut own: impl FnMut(Range<u32>)) -> Result<(), String> {
-        let count = self.count();
-        let arrays = [self.main_token.len(), self.last_token.len(), self.data.len()];
-        if count == 0 || arrays.iter().any(|&length| length != count as usize) {
-            return Err("the node arrays differ in length or hold no root".to_owned());
-        }
-        let eof = self.tokens.count().saturating_sub(1);
-        if self.main_token[0] != 0 || self.last_token[0] != eof || !self.range_valid(Self::ROOT) {
-            return Err("the root does not span every token".to_owned());
-        }
-        struct Frame {
-            node: u32,
-            slot: usize,
-            cursor: u32,
-        }
-        let mut stack = vec![Frame { node: 0, slot: 0, cursor: 0 }];
+        self.root_check()?;
+        let mut open = vec![OpenNode { node: 0, slot: 0, cursor: 0 }];
         let mut reached: u32 = 1;
-        while let Some(frame) = stack.last_mut() {
-            let node = NodeIndex(frame.node);
-            let last = self.last_token[frame.node as usize];
-            let child = loop {
-                match self.slot_word(node, frame.slot) {
-                    None => break None,
-                    Some(word) => {
-                        frame.slot += 1;
-                        if word != 0 {
-                            break Some(word);
-                        }
-                    }
-                }
-            };
-            let Some(child) = child else {
-                own(frame.cursor..last + 1);
-                stack.pop();
+        while let Some(parent) = open.last_mut() {
+            let Some(child) = self.child_next(parent) else {
+                own(parent.cursor..self.last_token[parent.node as usize] + 1);
+                open.pop();
                 continue;
             };
-            let stored_before = child != 0 && child < count && (frame.node == 0 || child < frame.node);
-            let broken = |first: u32, child_last: u32| {
-                format!(
-                    "node {child} ({}) at tokens {first}..={child_last} breaks the tree under node {} ({})",
-                    self.kind(NodeIndex(child)).name(),
-                    frame.node,
-                    self.kind(node).name()
-                )
-            };
-            if !stored_before || !self.range_valid(NodeIndex(child)) {
-                return Err(broken(0, 0));
-            }
-            let (first, child_last) = (self.main_token[child as usize], self.last_token[child as usize]);
-            if first < frame.cursor || child_last > last || first > child_last || child_last == eof {
-                return Err(broken(first, child_last));
-            }
-            own(frame.cursor..first);
-            frame.cursor = child_last + 1;
-            stack.push(Frame { node: child, slot: 0, cursor: first });
+            self.child_check(parent, child)?;
+            let first = self.main_token[child as usize];
+            own(parent.cursor..first);
+            parent.cursor = self.last_token[child as usize] + 1;
+            open.push(OpenNode { node: child, slot: 0, cursor: first });
             reached += 1;
         }
-        if reached != count {
-            return Err(format!("{reached} of {count} nodes are reached from the root"));
+        if reached != self.count() {
+            return Err(format!("{reached} of {} nodes are reached from the root", self.count()));
         }
         Ok(())
+    }
+
+    /// The arrays agree and the root spans every token.
+    fn root_check(&self) -> Result<(), String> {
+        let count = self.kinds.len();
+        let arrays = [self.main_token.len(), self.last_token.len(), self.data.len()];
+        if count == 0 || arrays.iter().any(|&length| length != count) {
+            return Err("the node arrays differ in length or hold no root".to_owned());
+        }
+        if self.main_token[0] != 0 || self.last_token[0] != self.eof() || !self.range_valid(Self::ROOT) {
+            return Err("the root does not span every token".to_owned());
+        }
+        Ok(())
+    }
+
+    fn eof(&self) -> u32 {
+        self.tokens.count().saturating_sub(1)
+    }
+
+    /// The next present child of a node being walked, its slot passed.
+    fn child_next(&self, parent: &mut OpenNode) -> Option<u32> {
+        while let Some(word) = self.slot_word(NodeIndex(parent.node), parent.slot) {
+            parent.slot += 1;
+            if word != 0 {
+                return Some(word);
+            }
+        }
+        None
+    }
+
+    /// The child is stored before its parent and spans tokens after its earlier siblings and within it.
+    fn child_check(&self, parent: &OpenNode, child: u32) -> Result<(), String> {
+        let is_stored_before = child < self.count() && (parent.node == 0 || child < parent.node);
+        if !is_stored_before || !self.range_valid(NodeIndex(child)) {
+            return Err(self.child_broken(parent, child, 0, 0));
+        }
+        let first = self.main_token[child as usize];
+        let last = self.last_token[child as usize];
+        let parent_last = self.last_token[parent.node as usize];
+        if first < parent.cursor || last > parent_last || first > last || last == self.eof() {
+            return Err(self.child_broken(parent, child, first, last));
+        }
+        Ok(())
+    }
+
+    #[cold]
+    fn child_broken(&self, parent: &OpenNode, child: u32, first: u32, last: u32) -> String {
+        format!(
+            "node {child} ({}) at tokens {first}..={last} breaks the tree under node {} ({})",
+            self.kind(NodeIndex(child)).name(),
+            parent.node,
+            self.kind(NodeIndex(parent.node)).name()
+        )
     }
 
     /// One item per node but the root, in source order with its depth, for `-compiler_dump syntax`.
@@ -1467,6 +1553,15 @@ impl SyntaxTree {
         }
         items
     }
+}
+
+/// A node `spans_walk` is inside of.
+struct OpenNode {
+    node: u32,
+    /// The next slot to visit.
+    slot: usize,
+    /// The first token after the last child visited.
+    cursor: u32,
 }
 
 /// One node as `-compiler_dump syntax` shows it: kind, depth below the root, token and byte ranges and the text of
@@ -1533,55 +1628,14 @@ thread_local! {
     static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
 }
 
-/// The parser behind `parse`, without its probe.
+/// The steps behind `parse`, without its probe.
 fn tree_build(tokens: Tokens, source: &[u8], file: FileId, stem: &str) -> SyntaxTree {
-    let mut scratch = SCRATCH.with(|cell| cell.take());
-    scratch.significant.clear();
-    scratch.stack.clear();
-    let count = tokens.kinds.len();
-    scratch.significant.extend((0..count as u32).filter(|&index| !tokens.kinds[index as usize].is_trivia()));
-    let missing = scope_line_missing(&tokens, source, file, stem);
-    let doc_comment_problem = match missing {
-        Some(_) => None,
-        None => doc_comment_above_scope_line(&tokens, file),
-    };
-    let nodes = count * NODES_PER_TOKEN_NUMERATOR / NODES_PER_TOKEN_DENOMINATOR + 1;
-    let extra = count * EXTRA_PER_TOKEN_NUMERATOR / EXTRA_PER_TOKEN_DENOMINATOR + 1;
-    let mut parser = Parser {
-        source,
-        file,
-        significant: std::mem::take(&mut scratch.significant),
-        position: 0,
-        tree: SyntaxTree {
-            tokens,
-            kinds: Vec::with_capacity(nodes),
-            main_token: Vec::with_capacity(nodes),
-            last_token: Vec::with_capacity(nodes),
-            data: Vec::with_capacity(nodes),
-            extra: Vec::with_capacity(extra),
-            diagnostics: Vec::new(),
-            named_items: Vec::new(),
-        },
-        stack: std::mem::take(&mut scratch.stack),
-        depth: 0,
-        limit_reached: false,
-        deep_reported: false,
-        diagnosed_at: usize::MAX,
-        operand_missing_at: usize::MAX,
-        guessed_end: usize::MAX,
-        recovery_pending: false,
-        scope_line_reported: missing.is_some(),
-        in_operator_name: false,
-    };
-    parser.tree.diagnostics.extend(missing);
-    parser.tree.diagnostics.extend(doc_comment_problem);
+    let mut parser = Parser::new(tokens, source, file);
+    parser.scope_line_check(stem);
     parser.lex_errors_report();
-    parser.file_parse();
-    parser.items_settle(0);
-    scratch.significant = std::mem::take(&mut parser.significant);
-    scratch.stack = std::mem::take(&mut parser.stack);
-    SCRATCH.with(|cell| cell.replace(scratch));
-    parser.tree
+    parser.file_read();
+    parser.named_items_filter(0);
+    parser.tree_take()
 }
 
 /// `=` and the compound assignments of R-116, which are a statement's own and never operators, R-269.
@@ -1596,7 +1650,7 @@ fn is_assignment(text: &[u8]) -> bool {
 /// The expressions that stand whole, never an operand of a chain nor followed by a suffix, which a place takes: a form,
 /// a block and the like, R-270, and a function literal, R-219. In an operator chain they stand in parentheses.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Whole {
+enum Standalone {
     None,
     Function,
     /// A function type alone, another's result: the clauses and the body after it are the outer function's, R-240.
@@ -1622,7 +1676,7 @@ enum Assigns {
 /// `and`; `REQUIRES` takes `T: Interface` as an operand.
 #[derive(Clone, Copy)]
 struct Context {
-    whole: Whole,
+    standalone: Standalone,
     assigns: Assigns,
     in_ends: bool,
     and_ends: bool,
@@ -1634,8 +1688,19 @@ struct Context {
     clauses: bool,
 }
 
+impl Context {
+    /// Its value is a type, where a function's type or literal stands.
+    fn takes_type(self) -> bool {
+        matches!(self.standalone, Standalone::Function | Standalone::FunctionType)
+    }
+
+    fn takes_function(self) -> bool {
+        self.takes_type() || self.standalone == Standalone::All
+    }
+}
+
 const OPERAND: Context = Context {
-    whole: Whole::None,
+    standalone: Standalone::None,
     assigns: Assigns::Never,
     in_ends: false,
     and_ends: false,
@@ -1644,24 +1709,38 @@ const OPERAND: Context = Context {
     statement: false,
     clauses: true,
 };
-const NORMAL: Context = Context { whole: Whole::All, ..OPERAND };
+const NORMAL: Context = Context { standalone: Standalone::All, ..OPERAND };
 const STATEMENT: Context = Context { assigns: Assigns::Statement, statement: true, ..NORMAL };
 const FIELD: Context = Context { assigns: Assigns::Field, ..NORMAL };
-const TYPE: Context = Context { whole: Whole::Function, ..OPERAND };
-const RESULT: Context = Context { whole: Whole::FunctionType, clauses: false, ..OPERAND };
-const RESTRICTED: Context = Context { whole: Whole::Reserved, ..OPERAND };
+const TYPE: Context = Context { standalone: Standalone::Function, ..OPERAND };
+const RESULT: Context = Context { standalone: Standalone::FunctionType, clauses: false, ..OPERAND };
+const RESTRICTED: Context = Context { standalone: Standalone::Reserved, ..OPERAND };
 const FORM: Context = Context { in_ends: true, assigns: Assigns::Form, bindings: true, ..RESTRICTED };
 const GUARD: Context = Context { and_ends: true, ..RESTRICTED };
 const BINDING: Context = Context { in_ends: true, and_ends: true, ..OPERAND };
 const REQUIRES: Context = Context { interfaces: true, ..OPERAND };
 
+/// An expression being read, its operands and operators on the stack so far.
+struct ExpressionRead {
+    /// Where its operands and operators start on the stack.
+    children_start: usize,
+    /// Where the whole chain stands.
+    context: Context,
+    /// Where the next operand stands: past the first no expression stands whole but after an assignment.
+    place: Context,
+    /// The count of named items before the pattern after an `is`.
+    tested_items: Option<usize>,
+    /// The nesting around the chain, which the prefix operators of each operand deepen.
+    depth: u32,
+}
+
 /// What a bracketed list holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Item {
+enum ListItem {
     Argument,
     Parameter,
     Capture,
-    Element,
+    TupleElement,
     Initializer,
     Index,
     AsmOperand,
@@ -1669,7 +1748,7 @@ enum Item {
 
 /// What a run of statements is: a file's body, a `scope`'s, a block's, or the members of a struct, union or enum.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Statements {
+enum StatementsOf {
     File,
     Scope,
     Block,
@@ -1677,23 +1756,66 @@ enum Statements {
     Members(NodeKind),
 }
 
-/// Where an operand began, the node and `extra` lengths and the position, for `nodes_drop` to drop what it built.
+/// Where an operand began, the node and `extra` lengths and the position, for `nodes_drop_since` to drop what it built.
 #[derive(Clone, Copy)]
-struct OperandStart {
+struct TreePosition {
     nodes: usize,
     extra: usize,
     position: usize,
 }
 
-/// Where the previous element of a form stands, for the word rule of R-270.
+/// The marks and tags before something.
+struct Annotations {
+    node: u32,
+    /// No tag stands among them.
+    marks_only: bool,
+}
+
+/// The clauses of a function or a type, 0 for one it lacks.
+#[derive(Clone, Copy, Default)]
+struct Clauses {
+    requires: u32,
+    limit: u32,
+}
+
+/// A bracketed list's node and how many `,` it holds.
+struct List {
+    node: u32,
+    commas: u32,
+}
+
+/// What the previous element of a form is, for the word rule of R-270.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Element {
+enum FormElement {
     Word,
     Operand,
     /// An operand that wants another where it stops, or ends at a token of no kind: a block after it may be that one,
     /// `else x = { 1 }`, and not the form's.
     OperandFailed,
     Block,
+    /// A form after a word, `else if`, which takes the rest of this one.
+    NestedForm,
+}
+
+/// A part of a form and what it is.
+struct FormPart {
+    node: u32,
+    element: FormElement,
+}
+
+/// A form being read, `if a { } else { }` or one a file declares.
+struct FormRead {
+    /// It is a whole statement.
+    statement: bool,
+    /// A `for`, whose operand before the `in` is a pattern.
+    walks: bool,
+    /// Its leading word is a name, a form that a file declares.
+    is_declared: bool,
+    /// One of its operands is an assignment.
+    assigns: bool,
+    previous: FormElement,
+    /// The count of named items before the last operand.
+    operand_items: usize,
 }
 
 struct Parser<'source> {
@@ -1703,11 +1825,11 @@ struct Parser<'source> {
     significant: Vec<u32>,
     position: usize,
     tree: SyntaxTree,
-    /// Children of the lists being built, each list's from its mark to the top.
+    /// Children of the lists being built, each list's from where it started to the top.
     stack: Vec<u32>,
-    /// The levels of nesting open, R-378's bound, counted by `nest`.
+    /// The levels of nesting open, R-378's bound, counted by `nesting_deepen`.
     depth: u32,
-    /// `nest` met `NESTING_MAX`, and the innermost operand open turns into one `Error` node.
+    /// `nesting_deepen` met `NESTING_MAX`, and the innermost operand open turns into one `Error` node.
     limit_reached: bool,
     deep_reported: bool,
     /// The position of the last diagnostic, so one bad token reports once.
@@ -1724,10 +1846,63 @@ struct Parser<'source> {
     in_operator_name: bool,
 }
 
-impl Parser<'_> {
+impl<'source> Parser<'source> {
+    /// A parser before the first of `tokens` that is no trivia, its lists the thread's scratch.
+    fn new(tokens: Tokens, source: &'source [u8], file: FileId) -> Self {
+        let mut scratch = SCRATCH.with(|cell| cell.take());
+        let count = tokens.kinds.len();
+        scratch.stack.clear();
+        scratch.significant.clear();
+        scratch.significant.extend((0..count as u32).filter(|&index| !tokens.kinds[index as usize].is_trivia()));
+        let nodes = count * NODES_PER_TOKEN_NUMERATOR / NODES_PER_TOKEN_DENOMINATOR + 1;
+        let extra = count * EXTRA_PER_TOKEN_NUMERATOR / EXTRA_PER_TOKEN_DENOMINATOR + 1;
+        Self {
+            source,
+            file,
+            significant: scratch.significant,
+            position: 0,
+            tree: SyntaxTree {
+                tokens,
+                kinds: Vec::with_capacity(nodes),
+                main_token: Vec::with_capacity(nodes),
+                last_token: Vec::with_capacity(nodes),
+                data: Vec::with_capacity(nodes),
+                extra: Vec::with_capacity(extra),
+                diagnostics: Vec::new(),
+                named_items: Vec::new(),
+            },
+            stack: scratch.stack,
+            depth: 0,
+            limit_reached: false,
+            deep_reported: false,
+            diagnosed_at: usize::MAX,
+            operand_missing_at: usize::MAX,
+            guessed_end: usize::MAX,
+            recovery_pending: false,
+            scope_line_reported: false,
+            in_operator_name: false,
+        }
+    }
+
+    /// Reports what the tokens alone say of the scope line: none, or a `///` above it.
+    fn scope_line_check(&mut self, stem: &str) {
+        if let Some(missing) = scope_line_missing(&self.tree.tokens, self.source, self.file, stem) {
+            self.scope_line_reported = true;
+            self.tree.diagnostics.push(missing);
+            return;
+        }
+        self.tree.diagnostics.extend(doc_comment_above_scope_line(&self.tree.tokens, self.file));
+    }
+
+    /// The finished tree; the thread keeps the scratch.
+    fn tree_take(self) -> SyntaxTree {
+        SCRATCH.with(|cell| cell.replace(Scratch { significant: self.significant, stack: self.stack }));
+        self.tree
+    }
+
     // Tokens.
 
-    fn token(&self, offset: usize) -> u32 {
+    fn token_ahead(&self, offset: usize) -> u32 {
         match self.significant.get(self.position + offset) {
             Some(&token) => token,
             // Past the end stands the last token, `Eof`.
@@ -1735,57 +1910,78 @@ impl Parser<'_> {
         }
     }
 
-    fn kind_at(&self, offset: usize) -> TokenKind {
-        self.tree.tokens.kind(TokenIndex(self.token(offset)))
+    fn kind_ahead(&self, offset: usize) -> TokenKind {
+        self.tree.tokens.kind(TokenIndex(self.token_ahead(offset)))
     }
 
-    fn peek(&self) -> TokenKind {
-        self.kind_at(0)
+    fn kind_here(&self) -> TokenKind {
+        self.kind_ahead(0)
     }
 
-    fn text_at(&self, offset: usize) -> &[u8] {
-        self.tree.tokens.text(TokenIndex(self.token(offset)), self.source)
+    fn text_ahead(&self, offset: usize) -> &[u8] {
+        self.tree.tokens.text(TokenIndex(self.token_ahead(offset)), self.source)
     }
 
-    fn symbol_at(&self, offset: usize, text: &[u8]) -> bool {
-        self.kind_at(offset) == TokenKind::Symbol && self.text_at(offset) == text
+    fn is_symbol_ahead(&self, offset: usize, text: &[u8]) -> bool {
+        self.kind_ahead(offset) == TokenKind::Symbol && self.text_ahead(offset) == text
     }
 
-    fn advance(&mut self) -> u32 {
-        let token = self.token(0);
-        if self.peek() != TokenKind::Eof {
+    fn token_take(&mut self) -> u32 {
+        let token = self.token_ahead(0);
+        if self.kind_here() != TokenKind::Eof {
             self.position += 1;
         }
         token
     }
 
-    fn eat(&mut self, kind: TokenKind) -> bool {
-        let found = self.peek() == kind && kind != TokenKind::Eof;
+    fn token_take_if(&mut self, kind: TokenKind) -> bool {
+        let found = self.kind_here() == kind && kind != TokenKind::Eof;
         if found {
-            self.advance();
+            self.token_take();
         }
         found
     }
 
     /// The last token consumed.
-    fn previous(&self) -> u32 {
+    fn token_before(&self) -> u32 {
         self.significant.get(self.position.wrapping_sub(1)).copied().unwrap_or(0)
     }
 
+    fn kind_before(&self) -> TokenKind {
+        self.tree.tokens.kind(TokenIndex(self.token_before()))
+    }
+
+    /// The end of the last token consumed, where what is missing after it goes.
+    fn span_after_previous(&self) -> Span {
+        let end = self.tree.tokens.range(TokenIndex(self.token_before())).end;
+        Span::new(self.file, end, end)
+    }
+
+    /// The bytes of the token here.
+    fn span_here(&self) -> Span {
+        let range = self.tree.tokens.range(TokenIndex(self.token_ahead(0)));
+        Span::new(self.file, range.start, range.end)
+    }
+
+    /// Whether the token here is a `kind` that touches the one before it, the `(` of `f(`.
+    fn is_touching(&self, kind: TokenKind) -> bool {
+        self.kind_here() == kind && self.touches_previous(0)
+    }
+
     /// The token at `offset` touches the token before it, no trivia between.
-    fn adjacent(&self, offset: usize) -> bool {
-        let token = self.token(offset);
+    fn touches_previous(&self, offset: usize) -> bool {
+        let token = self.token_ahead(offset);
         token > 0 && !self.tree.tokens.kinds[token as usize - 1].is_trivia()
     }
 
     /// Space on the token's left for fixity, R-257: trivia, `[`, `(` or `,`, or the file's start, where nothing
     /// stands to touch. `{` and `;` are not space while `TODO.md`, Questions, asks the designer whether they join
     /// R-257's list, so `{-x}` is an infix `-`.
-    fn spaced_left(&self, offset: usize) -> bool {
+    fn is_spaced_left(&self, offset: usize) -> bool {
         if self.in_operator_name {
-            return !self.operand_before(offset) || self.operand_after(offset);
+            return !self.operand_ends_before(offset) || self.operand_starts_after(offset);
         }
-        let token = self.token(offset);
+        let token = self.token_ahead(offset);
         token == 0
             || matches!(
                 self.tree.tokens.kinds[token as usize - 1],
@@ -1801,11 +1997,11 @@ impl Parser<'_> {
 
     /// Space on the token's right for fixity, R-257: trivia, `]`, `)`, `,` or `;`, or the file's end, where nothing
     /// stands to touch. `}` is not space while `TODO.md`, Questions, asks the designer whether it joins R-257's list.
-    fn spaced_right(&self, offset: usize) -> bool {
+    fn is_spaced_right(&self, offset: usize) -> bool {
         if self.in_operator_name {
-            return self.operand_before(offset) || !self.operand_after(offset);
+            return self.operand_ends_before(offset) || !self.operand_starts_after(offset);
         }
-        let next = self.tree.tokens.kind(TokenIndex(self.token(offset) + 1));
+        let next = self.tree.tokens.kind(TokenIndex(self.token_ahead(offset) + 1));
         next.is_trivia()
             || matches!(
                 next,
@@ -1818,68 +2014,81 @@ impl Parser<'_> {
     }
 
     /// Whether an operand of an operator's name ends before the token at `offset`.
-    fn operand_before(&self, offset: usize) -> bool {
+    fn operand_ends_before(&self, offset: usize) -> bool {
         let before = (self.position + offset).checked_sub(1).and_then(|index| self.significant.get(index));
         let kind = before.map(|&token| self.tree.tokens.kind(TokenIndex(token)));
         matches!(kind, Some(TokenKind::Identifier | TokenKind::BracketClose | TokenKind::BraceClose))
     }
 
     /// Whether an operand of an operator's name starts after the operator at `offset`.
-    fn operand_after(&self, offset: usize) -> bool {
+    fn operand_starts_after(&self, offset: usize) -> bool {
         let next = offset + self.operator_length(offset);
-        match self.kind_at(next) {
+        match self.kind_ahead(next) {
             TokenKind::Identifier | TokenKind::Not => true,
-            TokenKind::Dot => !self.operator_at(next),
+            TokenKind::Dot => !self.is_operator(next),
             _ => false,
         }
     }
 
     /// A line break between the token at `offset` and the significant token before it.
-    fn newline_before(&self, offset: usize) -> bool {
-        let token = self.token(offset);
-        let before = match (self.position + offset).checked_sub(1) {
-            Some(position) => self.significant.get(position).copied().unwrap_or(0),
-            None => return true,
-        };
+    fn line_breaks_before(&self, offset: usize) -> bool {
+        let token = self.token_ahead(offset);
+        let Some(position) = (self.position + offset).checked_sub(1) else { return true };
+        let before = self.significant.get(position).copied().unwrap_or(0);
         (before + 1..token).any(|index| self.tree.tokens.text(TokenIndex(index), self.source).contains(&b'\n'))
     }
 
     /// Whether the statement before the token here goes on with it: neither the line, the block nor the file ends there.
-    fn line_goes_on(&self) -> bool {
-        !self.newline_before(0) && !matches!(self.peek(), TokenKind::Eof | TokenKind::BraceClose)
+    fn line_continues(&self) -> bool {
+        !self.line_breaks_before(0) && !matches!(self.kind_here(), TokenKind::Eof | TokenKind::BraceClose)
     }
 
     // Nodes.
 
-    fn node(&mut self, kind: NodeKind, first: u32, data: [u32; 2]) -> u32 {
+    fn node_add(&mut self, kind: NodeKind, first: u32, data: [u32; 2]) -> u32 {
         let index = self.tree.count();
         self.tree.kinds.push(kind);
         self.tree.main_token.push(first);
-        self.tree.last_token.push(self.previous().max(first));
+        self.tree.last_token.push(self.token_before().max(first));
         self.tree.data.push(data);
         index
     }
 
-    fn leaf(&mut self, kind: NodeKind) -> u32 {
-        let first = self.advance();
-        self.node(kind, first, [0, 0])
+    fn leaf_add(&mut self, kind: NodeKind) -> u32 {
+        let first = self.token_take();
+        self.node_add(kind, first, [0, 0])
     }
 
-    /// A `Range` node of the stack's entries from `mark`, which it pops.
-    fn list_node(&mut self, kind: NodeKind, first: u32, mark: usize) -> u32 {
+    /// A `Range` node of the stack's entries from `children_start`, which it pops.
+    fn list_node_add(&mut self, kind: NodeKind, first: u32, children_start: usize) -> u32 {
+        let children = self.children_store(children_start);
+        self.node_add(kind, first, children)
+    }
+
+    /// Moves the stack's entries from `children_start` into `extra`, and returns their range there.
+    fn children_store(&mut self, children_start: usize) -> [u32; 2] {
         let start = self.tree.extra.len() as u32;
-        self.tree.extra.extend_from_slice(&self.stack[mark..]);
-        self.stack.truncate(mark);
+        self.tree.extra.extend_from_slice(&self.stack[children_start..]);
+        self.stack.truncate(children_start);
         let end = self.tree.extra.len() as u32;
-        self.node(kind, first, [start, end])
+        [start, end]
     }
 
-    fn first_token(&self, node: u32) -> u32 {
+    /// The tokens consumed since the position `start` as one `Error` node, 0 when there are none.
+    fn skipped_tokens_node_add(&mut self, start: usize) -> u32 {
+        if self.position == start {
+            return 0;
+        }
+        let first = self.significant.get(start).copied().unwrap_or(0);
+        self.node_add(NodeKind::Error, first, [0, 0])
+    }
+
+    fn node_first_token(&self, node: u32) -> u32 {
         self.tree.main_token.get(node as usize).copied().unwrap_or(0)
     }
 
     /// One level deeper, false at `NESTING_MAX`, which leaves the limit for the enclosing operand to report.
-    fn nest(&mut self) -> bool {
+    fn nesting_deepen(&mut self) -> bool {
         if self.depth >= NESTING_MAX {
             self.limit_reached = true;
             return false;
@@ -1889,8 +2098,8 @@ impl Parser<'_> {
     }
 
     /// Parses an operand that holds others one level deeper, 0 at the limit.
-    fn nested(&mut self, parse: impl FnOnce(&mut Self) -> u32) -> u32 {
-        if !self.nest() {
+    fn nested_read(&mut self, parse: impl FnOnce(&mut Self) -> u32) -> u32 {
+        if !self.nesting_deepen() {
             return 0;
         }
         let node = parse(self);
@@ -1929,42 +2138,41 @@ impl Parser<'_> {
 
     /// Reports the token at the parser's position as not what `what` names, once per position, and never next to a
     /// token the lexer already reported; whether it reported.
-    fn expected(&mut self, what: &str) -> bool {
-        if !self.report_begins() {
+    fn expected_report(&mut self, what: &str) -> bool {
+        if !self.is_report_due() {
             return false;
         }
-        let found = self.found_describe();
-        let range = self.tree.tokens.range(TokenIndex(self.token(0)));
+        let found = self.token_describe();
         let diagnostic = Diagnostic::error(Code::UnexpectedToken, format!("expected {what}, found {found}"))
-            .with_primary(Span::new(self.file, range.start, range.end), format!("expected {what}"));
+            .with_primary(self.span_here(), format!("expected {what}"));
         self.tree.diagnostics.push(diagnostic);
         true
     }
 
     /// Reports the operand that is missing at the parser's position, where a block may be the one meant.
-    fn operand_expected(&mut self, what: &str) {
+    fn missing_operand_report(&mut self, what: &str) {
         self.operand_missing_at = self.position;
-        self.expected(what);
+        self.expected_report(what);
     }
 
     /// Whether the token here may be reported: once per position, and never next to a token the lexer reported.
-    fn report_begins(&mut self) -> bool {
-        let before = self.tree.tokens.kind(TokenIndex(self.previous()));
+    fn is_report_due(&mut self) -> bool {
+        let before = self.kind_before();
         let reported = self.position == self.diagnosed_at || self.limit_reached;
-        if reported || self.peek().is_error() || before.is_error() {
+        if reported || self.kind_here().is_error() || before.is_error() {
             return false;
         }
         self.diagnosed_at = self.position;
         true
     }
 
-    fn found_describe(&self) -> String {
-        match self.peek() {
+    fn token_describe(&self) -> String {
+        match self.kind_here() {
             TokenKind::Eof => "the end of the file".to_owned(),
             TokenKind::String | TokenKind::PrefixedString => "a string".to_owned(),
             TokenKind::Character => "a character".to_owned(),
             _ => {
-                let text = String::from_utf8_lossy(self.text_at(0));
+                let text = String::from_utf8_lossy(self.text_ahead(0));
                 let short: String = text.chars().take(24).collect();
                 format!("`{short}`")
             }
@@ -1973,14 +2181,13 @@ impl Parser<'_> {
 
     /// A number where an operand starts, R-262: a `Number` leaf, checked unless it is a plain integer.
     #[inline]
-    fn number(&mut self) -> u32 {
-        if self.kind_at(1) == TokenKind::Dot {
-            return self.number_beside_dot();
+    fn number_read(&mut self) -> u32 {
+        if self.kind_ahead(1) == TokenKind::Dot {
+            return self.number_with_dot_read();
         }
-        let first = self.token(0);
-        let range = self.tree.tokens.range(TokenIndex(first));
-        let node = self.leaf(NodeKind::Number);
-        if !self.source.get(range.start as usize..range.end as usize).is_some_and(is_integer) {
+        let first = self.token_ahead(0);
+        let node = self.leaf_add(NodeKind::Number);
+        if !is_integer(self.tree.tokens.text(TokenIndex(first), self.source)) {
             self.number_check(first, NumberPlace::Operand { dot_leads: false, dot_trails: false });
         }
         node
@@ -1988,194 +2195,121 @@ impl Parser<'_> {
 
     /// A number with a `.` before or after it, taken in where it stands beside no digit, `.5`, `5.` or `0755.`, R-262: a
     /// `Number` leaf, or one `Error` leaf over its tokens where such a `.` stands.
-    fn number_beside_dot(&mut self) -> u32 {
-        let first = self.token(0);
-        let dot_leads = self.eat(TokenKind::Dot);
-        let digits = self.advance();
+    fn number_with_dot_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let dot_leads = self.token_take_if(TokenKind::Dot);
+        let digits = self.token_take();
         if dot_leads {
             // After `(` or `,` the digits lex as a member's, so the rest of the literal, `e-3`, is tokens of its own.
             let start = self.tree.tokens.range(TokenIndex(digits)).start;
             let end = number_end(self.source, start as usize, &[]) as u32;
-            while self.peek() != TokenKind::Eof && self.tree.tokens.range(TokenIndex(self.token(0))).end <= end {
-                self.advance();
+            while self.kind_here() != TokenKind::Eof
+                && self.tree.tokens.range(TokenIndex(self.token_ahead(0))).end <= end
+            {
+                self.token_take();
             }
         }
-        let dot_trails = self.dot_without_digit_at(0);
+        let dot_trails = self.is_dot_without_digit(0);
         if dot_trails {
-            self.advance();
+            self.token_take();
         }
         self.number_check(first, NumberPlace::Operand { dot_leads, dot_trails });
-        if dot_trails && self.line_goes_on() && self.operand_starts(0, NORMAL) {
+        if dot_trails && self.line_continues() && self.operand_starts(0, NORMAL) {
             // In `5. y` the `.` is what is wrong, so nothing else is reported at the `y`, R-142; at the end of the line,
             // the block or the file a missing `;` is an error of its own, as a `)` that closes nothing is.
             self.diagnosed_at = self.position;
         }
-        self.node(if dot_leads || dot_trails { NodeKind::Error } else { NodeKind::Number }, first, [0, 0])
+        self.node_add(if dot_leads || dot_trails { NodeKind::Error } else { NodeKind::Number }, first, [0, 0])
     }
 
     /// Whether the token at `offset` is a `.` touching the number before it that opens no suffix: what opens one, a
     /// field, a conversion or a literal, touches its `.`, so in `x > 5. and y` the `.` is the number's.
     #[inline]
-    fn dot_without_digit_at(&self, offset: usize) -> bool {
-        if self.kind_at(offset) != TokenKind::Dot {
+    fn is_dot_without_digit(&self, offset: usize) -> bool {
+        if self.kind_ahead(offset) != TokenKind::Dot {
             return false;
         }
-        let next = self.kind_at(offset + 1);
+        let next = self.kind_ahead(offset + 1);
         let suffix =
             matches!(next, TokenKind::BraceOpen | TokenKind::ParenOpen | TokenKind::Identifier | TokenKind::Number)
                 || next.is_keyword();
-        self.adjacent(offset) && !(suffix && self.adjacent(offset + 1))
+        self.touches_previous(offset) && !(suffix && self.touches_previous(offset + 1))
     }
 
     /// Whether the last token is a `.` and what follows it, on the next line too, could be its field, conversion or
     /// literal, `5. abs()`: the author may have meant a member of the number, so no edit there is certain.
     fn member_may_follow(&self) -> bool {
-        self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Dot
-            && matches!(self.peek(), TokenKind::Identifier | TokenKind::Number | TokenKind::ParenOpen)
+        self.kind_before() == TokenKind::Dot
+            && matches!(self.kind_here(), TokenKind::Identifier | TokenKind::Number | TokenKind::ParenOpen)
     }
 
-    /// Reports the number from the token `first` to the last one consumed when it is no literal of R-262.
+    /// Reports the number from the token `first` to the last one consumed, once, when it is no literal of R-262.
     fn number_check(&mut self, first: u32, place: NumberPlace) {
         let start = self.tree.tokens.range(TokenIndex(first)).start;
-        let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
+        let end = self.span_after_previous().end;
         let text = self.source.get(start as usize..end as usize).unwrap_or_default();
-        let dotted = matches!(place, NumberPlace::Operand { dot_leads, dot_trails } if dot_leads || dot_trails);
-        if dotted || number_fault(text).is_some() {
-            self.number_refuse(start, end, place);
-        }
-    }
-
-    /// Reports the malformed number from the byte `start` to `end`, once, at its first wrong byte or at the `.` that
-    /// misses a digit, with its fix. The number is judged with that digit, a `0`, in place, so an edit always writes a
-    /// literal or a conversion of one.
-    #[cold]
-    fn number_refuse(&mut self, start: u32, end: u32, place: NumberPlace) {
-        let text = self.source.get(start as usize..end as usize).unwrap_or_default();
-        let (dot_leads, dot_trails) = match place {
+        let (zero_before, zero_after) = match place {
             NumberPlace::Operand { dot_leads, dot_trails } => (dot_leads, dot_trails),
             NumberPlace::Member => (false, false),
         };
-        let zero = |missing: bool| if missing { "0" } else { "" };
-        let text = format!("{}{}{}", zero(dot_leads), String::from_utf8_lossy(text), zero(dot_trails));
-        let span = |start: u32, end: u32| Span::new(self.file, start, end);
-        let literal = span(start, end);
-        let completed = if self.member_may_follow() { Applicability::Suggested } else { Applicability::Certain };
-        let error = |message: &str, label: &str, primary: Span| {
-            Diagnostic::error(Code::LiteralInvalid, message).with_primary(primary, label)
+        if !zero_before && !zero_after && number_fault(text).is_none() {
+            return;
+        }
+        let zero = |is_missing: bool| if is_missing { "0" } else { "" };
+        let number = MalformedNumber {
+            file: self.file,
+            start,
+            end,
+            place,
+            text: format!("{}{}{}", zero(zero_before), String::from_utf8_lossy(text), zero(zero_after)),
+            completes: if self.member_may_follow() { Applicability::Suggested } else { Applicability::Certain },
         };
-        let dot_error = |dot: u32| {
-            let message = "a float has a digit on both sides of its `.`";
-            error(message, "a digit is missing beside this", span(dot, dot + 1))
-        };
-        let conversion = |diagnostic: Diagnostic, fix: String| {
-            let help = format!("convert the number, `{fix}`");
-            diagnostic.with_help(help).with_edit(Applicability::Suggested, literal, fix)
-        };
-        let diagnostic = match number_fault(text.as_bytes()) {
-            None => {
-                let (dot, at) = if dot_leads { (start, start) } else { (end - 1, end) };
-                dot_error(dot).with_help("write the `0`").with_edit(completed, span(at, at), "0")
-            }
-            Some(fault) if dot_leads => {
-                let fix = match fault {
-                    NumberFault::WrongByte(offset) => suffix_fix(&text, offset),
-                    _ => None,
-                };
-                let diagnostic = dot_error(start);
-                match fix {
-                    Some(fix) => conversion(diagnostic, fix),
-                    None => diagnostic,
-                }
-            }
-            Some(NumberFault::LeadingZero) => {
-                let message = "a decimal literal starts with no `0`; `0o` starts an octal one";
-                let decimal = leading_zeros_strip(&text);
-                let octal = format!("0o{decimal}");
-                // `00x10` without its zeros would be the hexadecimal `0x10`, which is no decimal.
-                let decimal_reads =
-                    number_radix(decimal.as_bytes()).0 == 10 && number_fault(decimal.as_bytes()).is_none();
-                // A tuple's field is a decimal integer, so an octal is no reading of one.
-                let octal_reads = !matches!(place, NumberPlace::Member) && number_fault(octal.as_bytes()).is_none();
-                let mut diagnostic = error(message, "a leading `0`", span(start, start + 1));
-                // The author may have meant either base, so each reading is a fix of its own and none is certain.
-                if decimal_reads {
-                    let help = format!("write the decimal `{decimal}`");
-                    diagnostic = diagnostic.with_help(help).with_edit(Applicability::Suggested, literal, decimal);
-                }
-                if octal_reads {
-                    let help = format!("write the octal `{octal}`");
-                    diagnostic = diagnostic.with_help(help).with_edit(Applicability::Suggested, literal, octal);
-                }
-                diagnostic
-            }
-            Some(NumberFault::ExponentMissing) => {
-                let message = "a hexadecimal float ends in its binary exponent, `p` and a decimal integer";
-                let fix = format!("{}p0", zero(dot_trails));
-                error(message, "no `p` exponent", literal).with_help(format!("append `{fix}`")).with_edit(
-                    completed,
-                    span(end, end),
-                    fix,
-                )
-            }
-            Some(NumberFault::DigitMissing) => {
-                let message = match number_radix(text.as_bytes()) {
-                    (_, prefix) if prefix == text.len() => format!("`{text}` has no digits after its prefix"),
-                    _ => "this number ends where a digit must follow".to_owned(),
-                };
-                error(&message, "no digit at its end", literal)
-            }
-            Some(NumberFault::WrongByte(offset)) => {
-                let message = wrong_byte_describe(&text, offset as usize);
-                let at = start + offset;
-                match suffix_fix(&text, offset) {
-                    Some(fix) => conversion(error(&message, "a number takes no suffix", span(at, at + 1)), fix),
-                    None => error(&message, "the first wrong byte", span(at, at + 1)),
-                }
-            }
-        };
-        self.tree.diagnostics.push(diagnostic);
+        self.tree.diagnostics.push(number.diagnostic());
     }
 
     /// Whether a reserved word stands at `offset` as a declared name, followed by what follows one, R-122.
-    fn reserved_name_at(&self, offset: usize) -> bool {
+    fn is_reserved_name(&self, offset: usize) -> bool {
         let follows = matches!(
-            self.kind_at(offset + 1),
+            self.kind_ahead(offset + 1),
             TokenKind::Colon | TokenKind::ColonEqual | TokenKind::Semicolon | TokenKind::Comma | TokenKind::ParenClose
         );
-        self.kind_at(offset).is_keyword() && (follows || self.symbol_at(offset + 1, b"="))
+        self.kind_ahead(offset).is_keyword() && (follows || self.is_symbol_ahead(offset + 1, b"="))
     }
 
     /// Whether the token here is its statement's last, a `;` or `}` after it.
-    fn statement_ends_after(&self) -> bool {
-        matches!(self.kind_at(1), TokenKind::Semicolon | TokenKind::BraceClose)
+    fn is_last_of_statement(&self) -> bool {
+        matches!(self.kind_ahead(1), TokenKind::Semicolon | TokenKind::BraceClose)
     }
 
     /// Whether a statement can open here, so a `;` before it separates two. A reserved word that ends its statement
     /// opens one only where it is a whole one, `break;`, and an operator may be a misspaced infix one.
     fn statement_starts(&self) -> bool {
-        match self.peek() {
+        match self.kind_here() {
             TokenKind::Return | TokenKind::Break | TokenKind::Continue | TokenKind::True | TokenKind::False => true,
             TokenKind::Symbol => false,
-            kind if kind.is_keyword() && self.statement_ends_after() => false,
+            kind if kind.is_keyword() && self.is_last_of_statement() => false,
             TokenKind::Pub | TokenKind::Const | TokenKind::Let | TokenKind::Defer => true,
-            _ => self.whole_starts(0, NORMAL) || self.operand_starts(0, NORMAL),
+            _ => self.standalone_expression_starts(0, NORMAL) || self.operand_starts(0, NORMAL),
         }
     }
 
     /// Reports a reserved word standing where a jump's label does, on its line, R-122: one that
-    /// ends the statement or opens none. It stays for `semicolon_expect` to skip with the rest of its line, and any
+    /// ends the statement or opens none. It stays for `semicolon_read` to skip with the rest of its line, and any
     /// other word opens the next statement, after a missing `;`.
-    fn reserved_word_refuse(&mut self, what: &str) {
-        let stands = self.statement_ends_after() || !self.statement_starts();
-        if self.peek().is_keyword() && !self.newline_before(0) && stands {
-            self.name_expected(what);
+    fn reserved_word_report(&mut self, what: &str) {
+        if !self.kind_here().is_keyword() || self.line_breaks_before(0) {
+            return;
+        }
+        if self.is_last_of_statement() || !self.statement_starts() {
+            self.missing_name_report(what);
         }
     }
 
-    /// Reports the token here, which stands where a name does, as `expected` does, a reserved word as one, R-122.
-    fn name_expected(&mut self, what: &str) {
-        let word = self.peek().is_keyword().then(|| self.found_describe());
-        if self.expected(what)
+    /// Reports the token here, which stands where a name does, as `expected_report` does, a reserved word
+    /// as one, R-122.
+    fn missing_name_report(&mut self, what: &str) {
+        let word = self.kind_here().is_keyword().then(|| self.token_describe());
+        if self.expected_report(what)
             && let (Some(word), Some(diagnostic)) = (word, self.tree.diagnostics.last_mut())
         {
             diagnostic.message = format!("expected {what}, found the reserved word {word}");
@@ -2186,32 +2320,32 @@ impl Parser<'_> {
     /// over so what follows it still parses, R-122; 0 where none stands. `let true := f() else` matches the value
     /// `true`, R-276, and names nothing.
     #[inline]
-    fn reserved_name(&mut self, what: &str) -> u32 {
-        let opens = self.peek();
-        if opens == TokenKind::Dollar || opens.is_keyword() { self.reserved_name_refuse(what) } else { 0 }
+    fn reserved_name_read(&mut self, what: &str) -> u32 {
+        let opens = self.kind_here();
+        if opens == TokenKind::Dollar || opens.is_keyword() { self.reserved_name_report(what) } else { 0 }
     }
 
-    /// `reserved_name` where a reserved word, `$` or `mut` stands.
-    fn reserved_name_refuse(&mut self, what: &str) -> u32 {
-        let modifier = match self.peek() {
+    /// `reserved_name_read` where a reserved word, `$` or `mut` stands.
+    fn reserved_name_report(&mut self, what: &str) -> u32 {
+        let modifier = match self.kind_here() {
             TokenKind::Dollar => Some(NodeKind::CompileTime),
             TokenKind::Mut => Some(NodeKind::Mut),
             _ => None,
         };
-        let value_pattern = matches!(self.peek(), TokenKind::True | TokenKind::False)
-            && self.kind_at(1) == TokenKind::ColonEqual
-            && self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Let;
-        let modifier = modifier.filter(|_| self.reserved_name_at(1));
-        if modifier.is_none() && (value_pattern || !self.reserved_name_at(0)) {
+        let value_pattern = matches!(self.kind_here(), TokenKind::True | TokenKind::False)
+            && self.kind_ahead(1) == TokenKind::ColonEqual
+            && self.kind_before() == TokenKind::Let;
+        let modifier = modifier.filter(|_| self.is_reserved_name(1));
+        if modifier.is_none() && (value_pattern || !self.is_reserved_name(0)) {
             return 0;
         }
-        let first = self.token(0);
+        let first = self.token_ahead(0);
         if modifier.is_some() {
-            self.advance();
+            self.token_take();
         }
-        self.name_expected(what);
-        let word = self.leaf(NodeKind::Error);
-        modifier.map_or(word, |kind| self.node(kind, first, [word, 0]))
+        self.missing_name_report(what);
+        let word = self.leaf_add(NodeKind::Error);
+        modifier.map_or(word, |kind| self.node_add(kind, first, [word, 0]))
     }
 
     /// A statement's `;`; when it is missing, the diagnostic stands at the empty span after the statement, where its fix
@@ -2219,25 +2353,26 @@ impl Parser<'_> {
     /// on the same line may lack an operator or a comma instead, so its fix is suggested and it is skipped to its end.
     /// A `limit` it goes on with starts no statement, so no `;` before it helps: the error is the reserved word, R-122.
     /// Any other reserved word that opens no statement, `1 else;`, is what is wrong too and stands in the error.
-    fn semicolon_expect(&mut self) {
+    fn semicolon_read(&mut self) {
         // A `;` the statement ends in already went to the recovery from an error in it, which is the one to report,
         // R-142; a second `;` behind it would mend nothing.
-        let found = self.eat(TokenKind::Semicolon);
-        if found || self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Semicolon {
+        let found = self.token_take_if(TokenKind::Semicolon);
+        if found || self.kind_before() == TokenKind::Semicolon {
             return;
         }
-        let goes_on = self.line_goes_on();
-        if goes_on && self.peek() == TokenKind::Limit {
-            self.limit_misplaced();
-        } else if goes_on && self.peek().is_keyword() && !self.statement_starts() {
-            self.name_expected("`;`");
-        } else if self.expected("`;`") {
+        let goes_on = self.line_continues();
+        if goes_on && self.kind_here() == TokenKind::Limit {
+            self.misplaced_limit_report();
+        } else if goes_on && self.kind_here().is_keyword() && !self.statement_starts() {
+            self.missing_name_report("`;`");
+        } else if self.expected_report("`;`") {
             let applicability =
                 if goes_on || self.member_may_follow() { Applicability::Suggested } else { Applicability::Certain };
-            let end = self.tree.tokens.range(TokenIndex(self.previous())).end;
-            let after = Span::new(self.file, end, end);
+            let after = self.span_after_previous();
             if let Some(mut diagnostic) = self.tree.diagnostics.pop() {
-                diagnostic.labels.iter_mut().for_each(|label| label.span = after);
+                for label in &mut diagnostic.labels {
+                    label.span = after;
+                }
                 let fixed = diagnostic.with_help("insert the missing `;`").with_edit(applicability, after, ";");
                 self.tree.diagnostics.push(fixed);
             }
@@ -2248,12 +2383,11 @@ impl Parser<'_> {
     }
 
     /// Reports the `limit` here, which stands as a name or opens no clause, as the reserved word it is, R-122.
-    fn limit_misplaced(&mut self) {
-        if self.report_begins() {
-            let range = self.tree.tokens.range(TokenIndex(self.token(0)));
+    fn misplaced_limit_report(&mut self) {
+        if self.is_report_due() {
             let message = "`limit` is a reserved word, here neither a name nor the start of a clause";
-            let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
-                .with_primary(Span::new(self.file, range.start, range.end), "a reserved word");
+            let diagnostic =
+                Diagnostic::error(Code::UnexpectedToken, message).with_primary(self.span_here(), "a reserved word");
             self.tree.diagnostics.push(diagnostic);
         }
     }
@@ -2262,10 +2396,9 @@ impl Parser<'_> {
     /// `replacement` for it; the statement keeps the token. Where a form took that block only because an operand before
     /// it failed, `guessed_end`, the `;` may be right and goes unreported, R-142; no other error of the statement, nor
     /// any inside its blocks, excuses it.
-    fn semicolon_reject(&mut self, replacement: &str) {
-        if self.guessed_end != self.position && self.report_begins() {
-            let range = self.tree.tokens.range(TokenIndex(self.token(0)));
-            let span = Span::new(self.file, range.start, range.end);
+    fn semicolon_refuse(&mut self, replacement: &str) {
+        if self.guessed_end != self.position && self.is_report_due() {
+            let span = self.span_here();
             let message = "a statement that ends in a block takes no `;`";
             let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
                 .with_primary(span, "the statement ends before this")
@@ -2273,24 +2406,26 @@ impl Parser<'_> {
                 .with_edit(Applicability::Certain, span, replacement);
             self.tree.diagnostics.push(diagnostic);
         }
-        self.advance();
+        self.token_take();
     }
 
     /// What follows the `;`s here on their line, `None` when a line break comes first.
-    fn after_semicolons(&self) -> Option<TokenKind> {
-        let next = (0..).find(|&offset| self.newline_before(offset) || self.kind_at(offset) != TokenKind::Semicolon)?;
-        (!self.newline_before(next)).then(|| self.kind_at(next))
+    fn kind_after_semicolons(&self) -> Option<TokenKind> {
+        let next =
+            (0..).find(|&offset| self.line_breaks_before(offset) || self.kind_ahead(offset) != TokenKind::Semicolon)?;
+        (!self.line_breaks_before(next)).then(|| self.kind_ahead(next))
     }
 
     /// Whether an `else` or `in` after the `;`s here goes on with the form whose block ends before them.
-    fn form_resumes(&self) -> bool {
-        self.guessed_end != self.position && matches!(self.after_semicolons(), Some(TokenKind::Else | TokenKind::In))
+    fn form_continues_after_semicolon(&self) -> bool {
+        self.guessed_end != self.position
+            && matches!(self.kind_after_semicolons(), Some(TokenKind::Else | TokenKind::In))
     }
 
     /// Recovers when a statement left the rest of its line to skip, the `Error` node pushed on the stack.
-    fn recovery_push(&mut self) {
+    fn line_rest_skip(&mut self) {
         if self.recovery_pending {
-            let skipped = self.recover();
+            let skipped = self.statement_rest_skip();
             if skipped != 0 {
                 self.stack.push(skipped);
             }
@@ -2300,107 +2435,71 @@ impl Parser<'_> {
     /// Skips to the end of the statement's line, balanced over brackets: past a `;`, or before a `}`, the end, or a
     /// token on a later line outside any bracket, so the next line's statement survives. The skipped tokens are one
     /// `Error` node, 0 when none were.
-    fn recover(&mut self) -> u32 {
+    fn statement_rest_skip(&mut self) -> u32 {
         self.recovery_pending = false;
-        let first = self.token(0);
         let start = self.position;
-        let mut depth: u32 = 0;
-        loop {
-            if depth == 0 && self.position > start && self.newline_before(0) {
-                break;
-            }
-            match self.peek() {
-                TokenKind::Eof => break,
-                TokenKind::Semicolon if depth == 0 => {
-                    self.advance();
-                    break;
-                }
-                TokenKind::BraceClose if depth == 0 => break,
-                TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen => depth += 1,
-                TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => {
-                    depth = depth.saturating_sub(1)
-                }
-                _ => {}
-            }
-            self.advance();
+        let line_ends = |parser: &Self| parser.position > start && parser.line_breaks_before(0);
+        self.tokens_skip_until(|parser| {
+            line_ends(parser) || matches!(parser.kind_here(), TokenKind::Semicolon | TokenKind::BraceClose)
+        });
+        if !line_ends(self) {
+            self.token_take_if(TokenKind::Semicolon);
         }
-        if self.position == start { 0 } else { self.node(NodeKind::Error, first, [0, 0]) }
+        self.skipped_tokens_node_add(start)
     }
 
-    /// Skips one token or one balanced bracket group as an `Error` node, 0 at a closer or the end.
-    fn skip_group(&mut self) -> u32 {
-        let first = self.token(0);
-        if self.group_pass() { self.node(NodeKind::Error, first, [0, 0]) } else { 0 }
+    /// Passes tokens to the end of the file or to the first one outside the brackets passed where `stops` holds.
+    fn tokens_skip_until(&mut self, stops: impl Fn(&Self) -> bool) {
+        let mut depth: u32 = 0;
+        while self.kind_here() != TokenKind::Eof && !(depth == 0 && stops(self)) {
+            if self.kind_here().opens_bracket() {
+                depth += 1;
+            } else if self.kind_here().closes_bracket() {
+                depth = depth.saturating_sub(1);
+            }
+            self.token_take();
+        }
     }
 
     /// Passes one token or one balanced bracket group; false at a closer or the end, which it leaves.
-    fn group_pass(&mut self) -> bool {
-        let opener = matches!(self.peek(), TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen);
-        if !opener {
-            let closer = matches!(
-                self.peek(),
-                TokenKind::Eof | TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose
-            );
-            if !closer {
-                self.advance();
-            }
-            return !closer;
+    fn bracket_group_skip(&mut self) -> bool {
+        if self.kind_here() == TokenKind::Eof || self.kind_here().closes_bracket() {
+            return false;
         }
-        let mut depth: u32 = 0;
-        loop {
-            match self.peek() {
-                TokenKind::Eof => break,
-                TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen => depth += 1,
-                TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => {
-                    depth -= 1;
-                    if depth == 0 {
-                        self.advance();
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            self.advance();
+        let is_group = self.kind_here().opens_bracket();
+        self.token_take();
+        if is_group {
+            self.tokens_skip_until(|parser| parser.kind_here().closes_bracket());
+            self.token_take();
         }
         true
     }
 
     /// Past `NESTING_MAX`: one diagnostic per file, and the operand from `start` with the rest of its enclosing group,
     /// up to that group's closer or a `;`, becomes one `Error` node, the operand's nodes so far dropped.
-    fn too_deep(&mut self, start: OperandStart) -> u32 {
+    fn deep_operand_skip(&mut self, start: TreePosition) -> u32 {
         self.limit_reached = false;
-        let first = self.significant.get(start.position).copied().unwrap_or(0);
         if !self.deep_reported {
             self.deep_reported = true;
-            let range = self.tree.tokens.range(TokenIndex(self.token(0)));
             let message = format!("nesting deeper than {NESTING_MAX}");
             let diagnostic = Diagnostic::error(Code::NestingTooDeep, &message)
-                .with_primary(Span::new(self.file, range.start, range.end), message)
+                .with_primary(self.span_here(), message)
                 .with_help("move the inner part into a constant or function of its own");
             self.tree.diagnostics.push(diagnostic);
         }
-        self.nodes_drop(start);
-        let mut depth: u32 = 0;
-        loop {
-            match self.peek() {
-                TokenKind::Eof => break,
-                TokenKind::Semicolon if depth == 0 => break,
-                TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose if depth == 0 => break,
-                TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen => depth += 1,
-                TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => depth -= 1,
-                _ => {}
-            }
-            self.advance();
-        }
-        if self.position == start.position { 0 } else { self.node(NodeKind::Error, first, [0, 0]) }
+        self.nodes_drop_since(start);
+        self.tokens_skip_until(|parser| {
+            parser.kind_here() == TokenKind::Semicolon || parser.kind_here().closes_bracket()
+        });
+        self.skipped_tokens_node_add(start.position)
     }
 
-    fn operand_start(&self) -> OperandStart {
-        OperandStart { nodes: self.tree.kinds.len(), extra: self.tree.extra.len(), position: self.position }
+    fn tree_position(&self) -> TreePosition {
+        TreePosition { nodes: self.tree.kinds.len(), extra: self.tree.extra.len(), position: self.position }
     }
 
     /// Drops the nodes built since `start`.
-    fn nodes_drop(&mut self, start: OperandStart) {
+    fn nodes_drop_since(&mut self, start: TreePosition) {
         for column in [&mut self.tree.main_token, &mut self.tree.last_token] {
             column.truncate(start.nodes);
         }
@@ -2413,99 +2512,93 @@ impl Parser<'_> {
 
     // The file and statements.
 
-    fn file_parse(&mut self) {
-        let root = self.node(NodeKind::File, 0, [0, 0]);
-        let mark = self.stack.len();
+    fn file_read(&mut self) {
+        let root = self.node_add(NodeKind::File, 0, [0, 0]);
+        let children_start = self.stack.len();
         // Where N0001 reports nothing the file opens with its scope line, a reserved word as its name included.
-        let named = self.kind_at(1) == TokenKind::Identifier || !self.scope_line_reported;
-        if self.peek() == TokenKind::Scope && named {
-            let line = self.scope_line(self.scope_line_reported);
+        let named = self.kind_ahead(1) == TokenKind::Identifier || !self.scope_line_reported;
+        if self.kind_here() == TokenKind::Scope && named {
+            let line = self.scope_line_read(self.scope_line_reported);
             self.stack.push(line);
-            self.recovery_push();
+            self.line_rest_skip();
         }
-        self.statements(Statements::File);
-        let start = self.tree.extra.len() as u32;
-        self.tree.extra.extend_from_slice(&self.stack[mark..]);
-        self.stack.truncate(mark);
-        let end = self.tree.extra.len() as u32;
-        self.tree.data[root as usize] = [start, end];
+        self.statements_read(StatementsOf::File);
+        self.tree.data[root as usize] = self.children_store(children_start);
         self.tree.last_token[root as usize] = self.tree.tokens.count().saturating_sub(1);
     }
 
     /// `scope name(parameters) requires ...;`, then `@single` and `@override_syntax` on the lines after, R-238, R-073;
     /// `semicolon_reported` when N0001 already names its missing `;`.
-    fn scope_line(&mut self, semicolon_reported: bool) -> u32 {
-        let first = self.advance();
-        let mark = self.stack.len();
-        let name = if self.name_at(0) {
-            self.leaf(NodeKind::Identifier)
+    fn scope_line_read(&mut self, semicolon_reported: bool) -> u32 {
+        let first = self.token_take();
+        let children_start = self.stack.len();
+        let name = if self.is_name(0) {
+            self.leaf_add(NodeKind::Identifier)
         } else {
-            self.name_expected("a name");
-            self.leaf(NodeKind::Error)
+            self.missing_name_report("a name");
+            self.leaf_add(NodeKind::Error)
         };
         self.stack.push(name);
-        let parameters = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
-            self.list(NodeKind::ParameterList, TokenKind::ParenClose, Item::Parameter).0
-        } else {
-            0
-        };
+        let parameters = self.touching_parameters_read();
         self.stack.push(parameters);
-        let requires = if self.peek() == TokenKind::Requires { self.requires() } else { 0 };
+        let requires = self.optional_requires_read();
         self.stack.push(requires);
         if semicolon_reported {
             // What follows a reported line's name is the rest of a mistyped one, unless a declaration starts there.
-            let rest = !self.eat(TokenKind::Semicolon) && !self.newline_before(0) && !self.peek().starts_declaration();
+            let rest = !self.token_take_if(TokenKind::Semicolon)
+                && !self.line_breaks_before(0)
+                && !self.kind_here().starts_declaration();
             self.recovery_pending |= rest;
         } else {
-            self.semicolon_expect();
+            self.semicolon_read();
         }
-        let marks_first = self.token(0);
-        let marks_mark = self.stack.len();
-        while self.peek() == TokenKind::At
-            && self.adjacent(1)
-            && matches!(self.text_at(1), b"single" | b"override_syntax")
-        {
-            let mark_first = self.advance();
-            let operand = self.leaf(NodeKind::Identifier);
-            let mark_node = self.node(NodeKind::Mark, mark_first, [operand, 0]);
+        let marks = self.scope_marks_read();
+        self.stack.push(marks);
+        self.list_node_add(NodeKind::ScopeLine, first, children_start)
+    }
+
+    /// `@single` and `@override_syntax` after a scope line, 0 for none.
+    fn scope_marks_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let children_start = self.stack.len();
+        while self.kind_here() == TokenKind::At && self.touches_previous(1) && is_scope_mark(self.text_ahead(1)) {
+            let mark_first = self.token_take();
+            let name = self.leaf_add(NodeKind::Identifier);
+            let mark_node = self.node_add(NodeKind::Mark, mark_first, [name, 0]);
             self.stack.push(mark_node);
         }
-        let marks = if self.stack.len() > marks_mark {
-            self.list_node(NodeKind::Annotations, marks_first, marks_mark)
-        } else {
+        if self.stack.len() == children_start {
             0
-        };
-        self.stack.push(marks);
-        self.list_node(NodeKind::ScopeLine, first, mark)
+        } else {
+            self.list_node_add(NodeKind::Annotations, first, children_start)
+        }
     }
 
     /// Statements up to a `}` or the end, pushed on the stack; a stray token is skipped as an `Error` node.
-    fn statements(&mut self, mode: Statements) {
+    fn statements_read(&mut self, mode: StatementsOf) {
         loop {
-            match self.peek() {
+            match self.kind_here() {
                 TokenKind::Eof => break,
-                TokenKind::BraceClose if mode != Statements::File => break,
+                TokenKind::BraceClose if mode != StatementsOf::File => break,
                 _ => {}
             }
             let start = self.position;
             let statement = match mode {
-                Statements::Members(aggregate) => self.member(aggregate),
-                Statements::File | Statements::Scope => self.scope_statement(mode),
-                Statements::Block | Statements::Quote => self.statement(mode),
+                StatementsOf::Members(aggregate) => self.member_read(aggregate),
+                StatementsOf::File | StatementsOf::Scope => self.scope_statement_read(mode),
+                StatementsOf::Block | StatementsOf::Quote => self.statement_read(mode),
             };
             if statement != 0 {
                 self.stack.push(statement);
             }
-            self.recovery_push();
+            self.line_rest_skip();
             if self.position == start {
-                let skipped = self.skip_group();
-                if skipped == 0 {
-                    let first = self.advance();
-                    let error = self.node(NodeKind::Error, first, [0, 0]);
-                    self.stack.push(error);
-                } else {
-                    self.stack.push(skipped);
+                // A closer that opens nothing here is skipped alone.
+                if !self.bracket_group_skip() {
+                    self.token_take();
                 }
+                let skipped = self.skipped_tokens_node_add(start);
+                self.stack.push(skipped);
             }
         }
     }
@@ -2513,206 +2606,240 @@ impl Parser<'_> {
     /// A statement of a scope, which holds `const` declarations alone, R-210: any other is parsed whole and is one error
     /// at its first token, unless it reported one of its own or the lexer reported one of its tokens or the next. A
     /// malformed number in it is another mistake, which hides none, R-142.
-    fn scope_statement(&mut self, mode: Statements) -> u32 {
+    fn scope_statement_read(&mut self, mode: StatementsOf) -> u32 {
         let start = self.position;
         let reported = self.tree.diagnostics.len();
-        let statement = self.statement(mode);
-        let item = match self.tree.kinds.get(statement as usize) {
-            Some(NodeKind::Annotated) => self.tree.data[statement as usize][1],
-            _ => statement,
-        };
-        let holds = match self.tree.kinds.get(item as usize) {
-            Some(NodeKind::ScopeLine) => true,
-            Some(NodeKind::Declaration) => self.tree.tokens.kind(TokenIndex(self.first_token(item))) != TokenKind::Let,
-            _ => false,
-        };
-        let silent = self.tree.diagnostics[reported..].iter().all(|error| error.code == Code::LiteralInvalid)
-            && !(start..=self.position).any(|position| {
-                self.significant.get(position).is_some_and(|&token| self.tree.tokens.kind(TokenIndex(token)).is_error())
-            });
-        if statement != 0 && !holds && silent {
+        let statement = self.statement_read(mode);
+        if statement == 0 || self.is_scope_item(statement) {
+            return statement;
+        }
+        let has_error = self.tree.diagnostics[reported..].iter().any(|error| error.code != Code::LiteralInvalid);
+        let has_error_token = (start..=self.position)
+            .filter_map(|position| self.significant.get(position))
+            .any(|&token| self.tree.tokens.kind(TokenIndex(token)).is_error());
+        if !has_error && !has_error_token {
             let end = std::mem::replace(&mut self.position, start);
-            self.expected("a `const` declaration");
+            self.expected_report("a `const` declaration");
             self.position = end;
         }
         statement
     }
 
-    /// One statement of a run of `mode`. A scope line below the file's start, which N0001 already reports, is a
-    /// `ScopeLine` here and reported no further.
-    fn statement(&mut self, mode: Statements) -> u32 {
-        let first = self.token(0);
-        match self.peek() {
-            TokenKind::Scope if self.scope_line_misplaced() => self.scope_line(false),
-            TokenKind::At | TokenKind::Hash => self.statement_annotated(),
-            TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration(),
-            TokenKind::Return => {
-                self.advance();
-                let value = if self.statement_ends() { 0 } else { self.chain(NORMAL) };
-                let next_opens = self.newline_before(0)
-                    || self.peek().is_keyword() && !self.statement_ends_after() && self.statement_starts();
-                if value == 0 && !self.statement_ends() && !next_opens {
-                    self.name_expected("a value");
-                }
-                self.semicolon_expect();
-                self.node(NodeKind::Return, first, [value, 0])
-            }
-            TokenKind::Break | TokenKind::Continue => {
-                let kind = if self.peek() == TokenKind::Break { NodeKind::Break } else { NodeKind::Continue };
-                self.advance();
-                let label = if self.name_at(0) {
-                    self.leaf(NodeKind::Identifier)
-                } else {
-                    self.reserved_word_refuse("a label");
-                    0
-                };
-                let value = if kind == NodeKind::Break && label != 0 && !self.statement_ends() {
-                    self.value_expect()
-                } else {
-                    0
-                };
-                self.semicolon_expect();
-                self.node(kind, first, [label, value])
-            }
-            TokenKind::Defer => {
-                self.advance();
-                let arguments = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
-                    self.list(NodeKind::ArgumentList, TokenKind::ParenClose, Item::Argument).0
-                } else {
-                    0
-                };
-                let expression = self.chain(STATEMENT);
-                if expression == 0 {
-                    self.expected("an expression to defer");
-                }
-                self.statement_end(expression, Statements::Scope);
-                self.node(NodeKind::Defer, first, [arguments, expression])
-            }
-            TokenKind::Semicolon => {
-                if self.expected("a statement")
-                    && let Some(diagnostic) = self.tree.diagnostics.pop()
-                {
-                    // nya has no empty statement, so the `;` goes, R-027.
-                    let range = self.tree.tokens.range(TokenIndex(first));
-                    let span = Span::new(self.file, range.start, range.end);
-                    let fixed = diagnostic.with_help("delete the `;`").with_edit(Applicability::Certain, span, "");
-                    self.tree.diagnostics.push(fixed);
-                }
-                self.leaf(NodeKind::Error)
-            }
-            _ => {
-                let expression = self.chain(STATEMENT);
-                if expression == 0 {
-                    self.expected("a statement");
-                    // A reserved word standing as a name, `limit = 3;`, takes the rest of its line with it.
-                    self.recovery_pending =
-                        self.peek().is_keyword() && self.kind_at(1) == TokenKind::Symbol || self.reserved_name_at(0);
-                    return 0;
-                }
-                // A label after the clause, `loop limit none :outer {`, is one error, its line skipped with it.
-                let slots = self.tree.data[expression as usize];
-                if self.tree.kinds[expression as usize] == NodeKind::Loop
-                    && self.tree.extra[slots[1] as usize - 1] == 0
-                    && !self.statement_ends()
-                    && !self.newline_before(0)
-                {
-                    self.recovery_pending = true;
-                }
-                self.statement_end(expression, mode);
-                self.node(NodeKind::ExpressionStatement, first, [expression, 0])
-            }
+    /// Whether the statement is a `const` declaration or a scope line, with its marks and tags.
+    fn is_scope_item(&self, statement: u32) -> bool {
+        let is_annotated = self.tree.kinds[statement as usize] == NodeKind::Annotated;
+        let item = if is_annotated { self.tree.data[statement as usize][1] } else { statement };
+        match self.tree.kinds[item as usize] {
+            NodeKind::ScopeLine => true,
+            NodeKind::Declaration => self.tree.tokens.kind(TokenIndex(self.node_first_token(item))) != TokenKind::Let,
+            _ => false,
         }
     }
 
+    /// One statement of a run of `mode`. A scope line below the file's start, which N0001 already reports, is a
+    /// `ScopeLine` here and reported no further.
+    fn statement_read(&mut self, mode: StatementsOf) -> u32 {
+        match self.kind_here() {
+            TokenKind::Scope if self.is_misplaced_scope_line() => self.scope_line_read(false),
+            TokenKind::At | TokenKind::Hash => self.annotated_statement_read(),
+            TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration_read(),
+            TokenKind::Return => self.return_read(),
+            TokenKind::Break | TokenKind::Continue => self.jump_read(),
+            TokenKind::Defer => self.defer_read(),
+            TokenKind::Semicolon => self.empty_statement_read(),
+            _ => self.expression_statement_read(mode),
+        }
+    }
+
+    /// `return value;`
+    fn return_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let value = if self.statement_ends() { 0 } else { self.expression_read(NORMAL) };
+        if value == 0 && !self.statement_ends() && !self.line_breaks_before(0) {
+            let next_opens = self.kind_here().is_keyword() && !self.is_last_of_statement() && self.statement_starts();
+            if !next_opens {
+                self.missing_name_report("a value");
+            }
+        }
+        self.semicolon_read();
+        self.node_add(NodeKind::Return, first, [value, 0])
+    }
+
+    /// `break label value;` and `continue label;`
+    fn jump_read(&mut self) -> u32 {
+        let kind = if self.kind_here() == TokenKind::Break { NodeKind::Break } else { NodeKind::Continue };
+        let first = self.token_take();
+        let label = if self.is_name(0) {
+            self.leaf_add(NodeKind::Identifier)
+        } else {
+            self.reserved_word_report("a label");
+            0
+        };
+        let has_value = kind == NodeKind::Break && label != 0 && !self.statement_ends();
+        let value = if has_value { self.required_value_read() } else { 0 };
+        self.semicolon_read();
+        self.node_add(kind, first, [label, value])
+    }
+
+    /// `defer(arguments) expression;`
+    fn defer_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let arguments = self.touching_arguments_read();
+        let expression = self.expression_read(STATEMENT);
+        if expression == 0 {
+            self.expected_report("an expression to defer");
+        }
+        self.statement_end_read(expression, StatementsOf::Scope);
+        self.node_add(NodeKind::Defer, first, [arguments, expression])
+    }
+
+    /// The error of a lone `;`: nya has no empty statement, so its fix deletes it, R-027.
+    fn empty_statement_read(&mut self) -> u32 {
+        let span = self.span_here();
+        if self.expected_report("a statement")
+            && let Some(diagnostic) = self.tree.diagnostics.pop()
+        {
+            let fixed = diagnostic.with_help("delete the `;`").with_edit(Applicability::Certain, span, "");
+            self.tree.diagnostics.push(fixed);
+        }
+        self.leaf_add(NodeKind::Error)
+    }
+
+    /// An expression or an assignment as a statement of a run of `mode`.
+    fn expression_statement_read(&mut self, mode: StatementsOf) -> u32 {
+        let first = self.token_ahead(0);
+        let expression = self.expression_read(STATEMENT);
+        if expression == 0 {
+            self.expected_report("a statement");
+            // A reserved word standing as a name, `limit = 3;`, takes the rest of its line with it.
+            self.recovery_pending =
+                self.kind_here().is_keyword() && self.kind_ahead(1) == TokenKind::Symbol || self.is_reserved_name(0);
+            return 0;
+        }
+        // A label after the clause, `loop limit none :outer {`, is one error, its line skipped with it.
+        if self.lacks_loop_block(expression) && !self.statement_ends() && !self.line_breaks_before(0) {
+            self.recovery_pending = true;
+        }
+        self.statement_end_read(expression, mode);
+        self.node_add(NodeKind::ExpressionStatement, first, [expression, 0])
+    }
+
+    fn lacks_loop_block(&self, node: u32) -> bool {
+        if self.tree.kinds[node as usize] != NodeKind::Loop {
+            return false;
+        }
+        let [_, slots_end] = self.tree.data[node as usize];
+        self.tree.extra[slots_end as usize - 1] == 0
+    }
+
     /// Whether the `scope` here opens a scope line below the file's start.
-    fn scope_line_misplaced(&self) -> bool {
-        self.peek() == TokenKind::Scope && self.scope_line_reported && self.kind_at(1) == TokenKind::Identifier
+    fn is_misplaced_scope_line(&self) -> bool {
+        self.kind_here() == TokenKind::Scope && self.scope_line_reported && self.kind_ahead(1) == TokenKind::Identifier
     }
 
     /// The `;` after a statement's `expression` in a run of `mode`: none after one that ends in a block, R-027, nor
     /// after a block's value, which an assignment is not, R-269, but in a `quote`, whose code may be one, R-255.
-    fn statement_end(&mut self, expression: u32, mode: Statements) {
-        let value = self.peek() == TokenKind::BraceClose
-            && (mode == Statements::Quote
-                || (mode == Statements::Block && !self.tree.is_assignment(NodeIndex(expression), self.source)));
-        if expression != 0 && self.tree.ends_in_block(NodeIndex(expression)) {
-            if self.peek() == TokenKind::Semicolon {
+    fn statement_end_read(&mut self, expression: u32, mode: StatementsOf) {
+        if expression == 0 {
+            return self.semicolon_read();
+        }
+        let node = NodeIndex(expression);
+        if self.tree.ends_in_block(node) {
+            if self.kind_here() == TokenKind::Semicolon {
                 // Without the `;` a name on the `}`'s line would go on with the form, R-270: `if a { }; go();`.
-                let next = self.after_semicolons();
-                let joins = self.tree.kind(NodeIndex(expression)) == NodeKind::Form
+                let next = self.kind_after_semicolons();
+                let joins = self.tree.kind(node) == NodeKind::Form
                     && matches!(next, Some(TokenKind::Identifier | TokenKind::PrefixedString | TokenKind::With));
-                self.semicolon_reject(if joins { "\n" } else { "" });
+                self.semicolon_refuse(if joins { "\n" } else { "" });
             }
-        } else if expression == 0 || !value {
-            self.semicolon_expect();
+            return;
+        }
+        let is_value = self.kind_here() == TokenKind::BraceClose
+            && match mode {
+                StatementsOf::Quote => true,
+                StatementsOf::Block => !self.tree.is_assignment(node, self.source),
+                StatementsOf::File | StatementsOf::Scope | StatementsOf::Members(_) => false,
+            };
+        if !is_value {
+            self.semicolon_read();
         }
     }
 
     /// Marks and tags, then what they stand before, R-073: a declaration, or a block after marks alone, `@trace`'s.
-    fn statement_annotated(&mut self) -> u32 {
-        let first = self.token(0);
-        let (annotations, marks_only) = self.annotations();
-        let item = match self.peek() {
-            TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration(),
-            TokenKind::BraceOpen if marks_only => self.statement(Statements::Block),
-            TokenKind::Scope if self.scope_line_misplaced() => self.scope_line(false),
+    fn annotated_statement_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let annotations = self.annotations_read();
+        let item = match self.kind_here() {
+            TokenKind::Pub | TokenKind::Const | TokenKind::Let if !self.distinct_starts(0) => self.declaration_read(),
+            TokenKind::BraceOpen if annotations.marks_only => self.statement_read(StatementsOf::Block),
+            TokenKind::Scope if self.is_misplaced_scope_line() => self.scope_line_read(false),
             _ => {
-                self.expected("a declaration or a marked block");
-                self.recovery_pending = !self.newline_before(0);
+                self.expected_report("a declaration or a marked block");
+                self.recovery_pending = !self.line_breaks_before(0);
                 0
             }
         };
-        self.node(NodeKind::Annotated, first, [annotations, item])
+        self.node_add(NodeKind::Annotated, first, [annotations.node, item])
     }
 
     fn statement_ends(&self) -> bool {
-        matches!(self.peek(), TokenKind::Semicolon | TokenKind::BraceClose | TokenKind::Eof)
+        matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::BraceClose | TokenKind::Eof)
     }
 
     /// `pub const name: T := value requires ... ;` or `let mut name := value requires ... else { ... };`, R-027, R-210:
     /// name, type, value, requires and `else` block, an `=` standing only after a type.
-    fn declaration(&mut self) -> u32 {
-        let first = self.token(0);
-        let mark = self.stack.len();
-        let is_let = !self.eat(TokenKind::Pub) && self.eat(TokenKind::Let);
+    fn declaration_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let children_start = self.stack.len();
+        let is_let = !self.token_take_if(TokenKind::Pub) && self.token_take_if(TokenKind::Let);
         if is_let {
-            if !self.reserved_name_at(0) {
-                self.eat(TokenKind::Mut);
+            if !self.is_reserved_name(0) {
+                self.token_take_if(TokenKind::Mut);
             }
-        } else if !self.eat(TokenKind::Const) {
-            self.expected("`const`");
-            self.eat(TokenKind::Let);
+        } else if !self.token_take_if(TokenKind::Const) {
+            self.expected_report("`const`");
+            self.token_take_if(TokenKind::Let);
         }
-        let name = self.pattern("a name", is_let, |parser| parser.operand(OPERAND));
+        let name = self.pattern_read("a name", is_let, |parser| parser.operand_read(OPERAND));
         self.stack.push(name);
-        let declared_type = if self.eat(TokenKind::Colon) { self.type_expect() } else { 0 };
+        let declared_type = if self.token_take_if(TokenKind::Colon) { self.required_type_read() } else { 0 };
         self.stack.push(declared_type);
-        if declared_type == 0 && self.peek() != TokenKind::ColonEqual {
-            self.expected("`:=`, or `:` and a type");
+        if declared_type == 0 && self.kind_here() != TokenKind::ColonEqual {
+            self.expected_report("`:=`, or `:` and a type");
         }
-        let valued = if declared_type == 0 {
-            self.eat(TokenKind::ColonEqual) || self.symbol_eat(b"=")
-        } else {
-            self.symbol_eat(b"=")
-        };
-        let value = if valued { self.value_expect() } else { 0 };
+        let has_value = (declared_type == 0 && self.token_take_if(TokenKind::ColonEqual)) || self.symbol_take_if(b"=");
+        let value = if has_value { self.required_value_read() } else { 0 };
         self.stack.push(value);
-        let requires = if self.peek() == TokenKind::Requires { self.requires() } else { 0 };
+        let requires = self.optional_requires_read();
         self.stack.push(requires);
-        let otherwise = if is_let && self.eat(TokenKind::Else) { self.block_expect() } else { 0 };
+        let otherwise = if is_let && self.token_take_if(TokenKind::Else) { self.required_block_read() } else { 0 };
         self.stack.push(otherwise);
-        self.semicolon_expect();
-        self.list_node(NodeKind::Declaration, first, mark)
+        self.semicolon_read();
+        self.list_node_add(NodeKind::Declaration, first, children_start)
     }
 
     /// What a declaration names or takes apart: an operand, but no type's own expression, whose word is no name, R-122.
     /// A `const` names what it declares, so no literal stands there as one does in a `let` that takes a value apart.
-    fn pattern(&mut self, what: &str, is_let: bool, read: fn(&mut Self) -> u32) -> u32 {
-        let word = self.reserved_name(what);
+    fn pattern_read(&mut self, what: &str, is_let: bool, read: fn(&mut Self) -> u32) -> u32 {
+        let word = self.reserved_name_read(what);
         if word != 0 {
             return word;
         }
-        let unnamed = match self.peek() {
+        if self.is_nameless_pattern(is_let) {
+            self.expected_report(what);
+        }
+        let items = self.tree.named_items.len();
+        let node = read(self);
+        if node == 0 {
+            self.expected_report(what);
+        }
+        self.named_items_place(items, if is_let { ItemPlace::Pattern } else { ItemPlace::Constant });
+        node
+    }
+
+    /// Whether the pattern here starts as a type's own expression, or in a `const` as a literal that nothing goes on.
+    fn is_nameless_pattern(&self, is_let: bool) -> bool {
+        match self.kind_here() {
             TokenKind::Scope | TokenKind::Struct | TokenKind::Union | TokenKind::Enum => true,
             TokenKind::Pub | TokenKind::Distinct => self.distinct_starts(0),
             TokenKind::Number
@@ -2721,28 +2848,18 @@ impl Parser<'_> {
             | TokenKind::Character
             | TokenKind::True
             | TokenKind::False => {
-                let suffixed =
-                    matches!(self.kind_at(1), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
-                        && self.adjacent(1);
-                !is_let && !suffixed
+                let has_suffix =
+                    matches!(self.kind_ahead(1), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
+                        && self.touches_previous(1);
+                !is_let && !has_suffix
             }
             _ => false,
-        };
-        if unnamed {
-            self.expected(what);
         }
-        let items = self.tree.named_items.len();
-        let node = read(self);
-        if node == 0 {
-            self.expected(what);
-        }
-        self.items_place(items, if is_let { ItemPlace::Pattern } else { ItemPlace::Constant });
-        node
     }
 
     /// Gives the literals since `from` their place, once what holds them is known: a variant's payload is what the
     /// variant is, `.circle(.{ radius as r })`.
-    fn items_place(&mut self, from: usize, place: ItemPlace) {
+    fn named_items_place(&mut self, from: usize, place: ItemPlace) {
         for item in &mut self.tree.named_items[from..] {
             if item.place == ItemPlace::Value {
                 item.place = place;
@@ -2753,11 +2870,11 @@ impl Parser<'_> {
     /// Ends the open places since `from` where no pattern reaches out: a function, a block, a type's members and the
     /// file. What is a literal still is one, and `pattern_names_check` has nothing to say about its `field = value`,
     /// nor about what only resolution reads.
-    fn items_settle(&mut self, from: usize) {
+    fn named_items_filter(&mut self, from: usize) {
         if self.tree.named_items.len() == from {
             return;
         }
-        self.items_place(from, ItemPlace::Literal);
+        self.named_items_place(from, ItemPlace::Literal);
         let tree = &mut self.tree;
         let mut kept = from;
         for index in from..tree.named_items.len() {
@@ -2777,102 +2894,106 @@ impl Parser<'_> {
 
     /// An item of a `.{ }`: a value, `field = value`, or a pattern's `field as name`, R-212. One that gives a field a
     /// plain name is kept in `named_items`.
-    fn initializer(&mut self) -> u32 {
-        let node = self.chain(FIELD);
-        let kind = self.tree.kinds.get(node as usize).copied();
-        if kind == Some(NodeKind::Identifier) && self.peek() == TokenKind::As {
-            let first = self.first_token(node);
-            self.advance();
-            let name = if self.peek() == TokenKind::Identifier {
-                self.leaf(NodeKind::Identifier)
-            } else {
-                self.name_expected("a new name after `as`");
-                0
-            };
-            let rename = self.node(NodeKind::Rename, first, [node, name]);
-            if name != 0 {
-                self.tree.named_items.push(NamedItem { node: NodeIndex(rename), place: ItemPlace::Value });
-            }
-            return rename;
+    fn initializer_read(&mut self) -> u32 {
+        let node = self.expression_read(FIELD);
+        if self.kind_here() == TokenKind::As && self.tree.kinds.get(node as usize) == Some(&NodeKind::Identifier) {
+            return self.field_rename_read(node);
         }
-        if kind == Some(NodeKind::Chain) && self.tree.field_named(NodeIndex(node), self.source).is_some() {
+        if self.tree.field_named(NodeIndex(node), self.source).is_some() {
             self.tree.named_items.push(NamedItem { node: NodeIndex(node), place: ItemPlace::Value });
         }
         node
     }
 
-    /// A chain of operands, as `-1` is one in `let -1 := value`.
-    fn operand_chain(&mut self) -> u32 {
-        self.chain(OPERAND)
+    /// The `as name` after a `field`.
+    fn field_rename_read(&mut self, field: u32) -> u32 {
+        let first = self.node_first_token(field);
+        self.token_take();
+        let name = if self.kind_here() == TokenKind::Identifier {
+            self.leaf_add(NodeKind::Identifier)
+        } else {
+            self.missing_name_report("a new name after `as`");
+            0
+        };
+        let rename = self.node_add(NodeKind::Rename, first, [field, name]);
+        if name != 0 {
+            self.tree.named_items.push(NamedItem { node: NodeIndex(rename), place: ItemPlace::Value });
+        }
+        rename
     }
 
-    fn symbol_eat(&mut self, text: &[u8]) -> bool {
-        let found = self.symbol_at(0, text);
+    fn symbol_take_if(&mut self, text: &[u8]) -> bool {
+        let found = self.is_symbol_ahead(0, text);
         if found {
-            self.advance();
+            self.token_take();
         }
         found
     }
 
-    fn type_expect(&mut self) -> u32 {
-        let node = self.chain(TYPE);
+    fn required_type_read(&mut self) -> u32 {
+        let node = self.expression_read(TYPE);
         if node == 0 {
-            self.expected("a type");
+            self.expected_report("a type");
         }
         node
     }
 
-    fn value_expect(&mut self) -> u32 {
-        let node = self.chain(NORMAL);
+    fn required_value_read(&mut self) -> u32 {
+        let node = self.expression_read(NORMAL);
         if node == 0 {
-            self.expected("a value");
+            self.expected_report("a value");
         }
         node
     }
 
-    fn block_expect(&mut self) -> u32 {
-        if self.peek() == TokenKind::BraceOpen {
-            return self.block(Statements::Block);
+    fn required_block_read(&mut self) -> u32 {
+        if self.kind_here() == TokenKind::BraceOpen {
+            return self.block_read(StatementsOf::Block);
         }
-        self.expected("`{`");
+        self.expected_report("`{`");
         0
     }
 
     /// A member with its marks and tags: a struct's `name: T = value;`, a union's `name: T;` or `name;`, or an enum's
     /// `name = value;` or `name;`.
-    fn member(&mut self, aggregate: NodeKind) -> u32 {
-        self.visibility_refuse();
-        let first = self.token(0);
-        if matches!(self.peek(), TokenKind::At | TokenKind::Hash) {
-            let annotations = self.annotations().0;
-            let item = self.member(aggregate);
-            return self.node(NodeKind::Annotated, first, [annotations, item]);
+    fn member_read(&mut self, aggregate: NodeKind) -> u32 {
+        self.visibility_words_refuse();
+        let first = self.token_ahead(0);
+        if matches!(self.kind_here(), TokenKind::At | TokenKind::Hash) {
+            let annotations = self.annotations_read().node;
+            let item = self.member_read(aggregate);
+            return self.node_add(NodeKind::Annotated, first, [annotations, item]);
         }
-        if self.peek() != TokenKind::Identifier {
-            self.name_expected("a field");
+        if self.kind_here() != TokenKind::Identifier {
+            self.missing_name_report("a field");
             self.recovery_pending = true;
             return 0;
         }
-        let mark = self.stack.len();
-        let name = self.leaf(NodeKind::Identifier);
+        let children_start = self.stack.len();
+        let name = self.leaf_add(NodeKind::Identifier);
         self.stack.push(name);
-        let field_type = if aggregate != NodeKind::Enum && self.eat(TokenKind::Colon) { self.type_expect() } else { 0 };
+        let field_type = if aggregate != NodeKind::Enum && self.token_take_if(TokenKind::Colon) {
+            self.required_type_read()
+        } else {
+            0
+        };
         if aggregate == NodeKind::Struct && field_type == 0 {
-            self.expected("`:` and the field's type");
+            self.expected_report("`:` and the field's type");
         }
         self.stack.push(field_type);
-        let value = if aggregate != NodeKind::Union && self.symbol_eat(b"=") { self.value_expect() } else { 0 };
+        let value =
+            if aggregate != NodeKind::Union && self.symbol_take_if(b"=") { self.required_value_read() } else { 0 };
         self.stack.push(value);
-        self.semicolon_expect();
-        self.list_node(NodeKind::Field, first, mark)
+        self.semicolon_read();
+        self.list_node_add(NodeKind::Field, first, children_start)
     }
 
     /// How many visibility words stand before a member's name: one in `pub x: u32;`, two in `private pub x: u32;` and
     /// none in `private: u32;`, a field of that name.
-    fn visibility_count(&self) -> usize {
-        let is_word = |offset: usize| match self.kind_at(offset) {
+    fn visibility_word_count(&self) -> usize {
+        let is_word = |offset: usize| match self.kind_ahead(offset) {
             TokenKind::Pub => true,
-            TokenKind::Identifier => VISIBILITY_WORDS.contains(&self.text_at(offset)),
+            TokenKind::Identifier => VISIBILITY_WORDS.contains(&self.text_ahead(offset)),
             _ => false,
         };
         let mut words = 0;
@@ -2880,327 +3001,388 @@ impl Parser<'_> {
             words += 1;
         }
         // The last word is the name where no other name follows.
-        while words > 0 && self.kind_at(words) != TokenKind::Identifier {
+        while words > 0 && self.kind_ahead(words) != TokenKind::Identifier {
             words -= 1;
         }
         words
     }
 
     /// Refuses the visibility words before a member, R-028, one error for all of them, and passes over them.
-    fn visibility_refuse(&mut self) {
-        let words = self.visibility_count();
-        if words == 0 {
+    fn visibility_words_refuse(&mut self) {
+        let word_count = self.visibility_word_count();
+        if word_count == 0 {
             return;
         }
-        let range = |parser: &Self, offset| parser.tree.tokens.range(TokenIndex(parser.token(offset)));
-        let (start, end, name) = (range(self, 0).start, range(self, words - 1).end, range(self, words).start);
-        let written: Vec<_> = (0..words).map(|offset| String::from_utf8_lossy(self.text_at(offset))).collect();
-        let written = written.join(" ");
-        let message = format!("a field has no visibility, and `{written}` goes");
-        let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
-            .with_primary(Span::new(self.file, start, end), "no word stands before a field")
-            .with_note("every field is readable wherever its type is")
-            .with_help(format!("remove `{written}`"))
-            .with_edit(Applicability::Certain, Span::new(self.file, start, name), "");
+        let words: Vec<_> = (0..word_count).map(|offset| String::from_utf8_lossy(self.text_ahead(offset))).collect();
+        let words = words.join(" ");
+        let first_word = self.token_range_ahead(0);
+        let last_word = self.token_range_ahead(word_count - 1);
+        let member_name = self.token_range_ahead(word_count);
+        let diagnostic =
+            Diagnostic::error(Code::UnexpectedToken, format!("a field has no visibility, and `{words}` goes"))
+                .with_primary(Span::new(self.file, first_word.start, last_word.end), "no word stands before a field")
+                .with_note("every field is readable wherever its type is")
+                .with_help(format!("remove `{words}`"))
+                .with_edit(Applicability::Certain, Span::new(self.file, first_word.start, member_name.start), "");
         self.tree.diagnostics.push(diagnostic);
-        for _ in 0..words {
-            self.advance();
+        for _ in 0..word_count {
+            self.token_take();
         }
     }
 
-    /// Marks and tags, `@name(arguments)` and `#Name.{ ... }`, R-073, and whether they are marks alone.
-    fn annotations(&mut self) -> (u32, bool) {
-        let first = self.token(0);
-        let stack_mark = self.stack.len();
+    fn token_range_ahead(&self, offset: usize) -> Range<u32> {
+        self.tree.tokens.range(TokenIndex(self.token_ahead(offset)))
+    }
+
+    /// Marks and tags, `@name(arguments)` and `#Name.{ ... }`, R-073.
+    fn annotations_read(&mut self) -> Annotations {
+        let first = self.token_ahead(0);
+        let children_start = self.stack.len();
         let mut marks_only = true;
-        while matches!(self.peek(), TokenKind::At | TokenKind::Hash) {
-            let annotation = if self.peek() == TokenKind::At {
-                self.mark()
-            } else {
-                marks_only = false;
-                let tag_first = self.advance();
-                let value = self.operand(OPERAND);
-                if value == 0 {
-                    self.expected("a tag's value");
+        loop {
+            let annotation = match self.kind_here() {
+                TokenKind::At => self.mark_read(),
+                TokenKind::Hash => {
+                    marks_only = false;
+                    self.tag_read()
                 }
-                self.node(NodeKind::Tag, tag_first, [value, 0])
+                _ => break,
             };
             self.stack.push(annotation);
         }
-        (self.list_node(NodeKind::Annotations, first, stack_mark), marks_only)
+        Annotations { node: self.list_node_add(NodeKind::Annotations, first, children_start), marks_only }
+    }
+
+    /// `#Name.{ ... }`.
+    fn tag_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let value = self.operand_read(OPERAND);
+        if value == 0 {
+            self.expected_report("a tag's value");
+        }
+        self.node_add(NodeKind::Tag, first, [value, 0])
     }
 
     /// `@name.name(arguments)`: each name any word, `@not` included, and touching its `@` or `.`, the arguments
     /// touching the name.
-    fn mark(&mut self) -> u32 {
-        let mark_first = self.advance();
+    fn mark_read(&mut self) -> u32 {
+        let mark_first = self.token_take();
         let word_touches = |parser: &Self| {
-            parser.adjacent(0) && (parser.peek() == TokenKind::Identifier || parser.peek().is_keyword())
+            parser.touches_previous(0)
+                && (parser.kind_here() == TokenKind::Identifier || parser.kind_here().is_keyword())
         };
         if !word_touches(self) {
-            self.expected("a mark's name");
-            return self.node(NodeKind::Mark, mark_first, [0, 0]);
+            self.expected_report("a mark's name");
+            return self.node_add(NodeKind::Mark, mark_first, [0, 0]);
         }
-        let name_first = self.token(0);
-        let mut name = self.leaf(NodeKind::Identifier);
-        while self.peek() == TokenKind::Dot && self.adjacent(0) {
-            self.advance();
+        let name_first = self.token_ahead(0);
+        let mut name = self.leaf_add(NodeKind::Identifier);
+        while self.kind_here() == TokenKind::Dot && self.touches_previous(0) {
+            self.token_take();
             if word_touches(self) {
-                self.advance();
+                self.token_take();
             } else {
-                self.expected("a mark's name");
+                self.expected_report("a mark's name");
             }
-            name = self.node(NodeKind::Member, name_first, [name, 0]);
+            name = self.node_add(NodeKind::Member, name_first, [name, 0]);
         }
-        if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
-            let arguments = self.list(NodeKind::ArgumentList, TokenKind::ParenClose, Item::Argument).0;
-            name = self.node(NodeKind::Call, name_first, [name, arguments]);
+        let arguments = self.touching_arguments_read();
+        if arguments != 0 {
+            name = self.node_add(NodeKind::Call, name_first, [name, arguments]);
         }
-        self.node(NodeKind::Mark, mark_first, [name, 0])
+        self.node_add(NodeKind::Mark, mark_first, [name, 0])
     }
 
-    /// The `requires` and `limit` clauses of a function or a type, 0 for one it lacks. R-067 puts `limit` after
-    /// `requires`, so a `requires` after a `limit` ends the clauses and is unexpected.
-    fn clauses(&mut self) -> (u32, u32) {
-        let requires = if self.peek() == TokenKind::Requires { self.requires() } else { 0 };
-        let limit = if self.peek() == TokenKind::Limit { self.limit() } else { 0 };
-        (requires, limit)
+    /// The `requires` and `limit` clauses of a function or a type. R-067 puts `limit` after `requires`, so a `requires`
+    /// after a `limit` ends the clauses and is unexpected.
+    fn clauses_read(&mut self) -> Clauses {
+        Clauses { requires: self.optional_requires_read(), limit: self.optional_limit_read() }
+    }
+
+    /// 0 where no `requires` stands.
+    fn optional_requires_read(&mut self) -> u32 {
+        if self.kind_here() == TokenKind::Requires { self.requires_read() } else { 0 }
+    }
+
+    /// 0 where no `limit` stands.
+    fn optional_limit_read(&mut self) -> u32 {
+        if self.kind_here() == TokenKind::Limit { self.limit_read() } else { 0 }
     }
 
     /// `requires` and its entries, joined by `and`, `T: Interface` among them, R-240.
-    fn requires(&mut self) -> u32 {
-        let first = self.advance();
-        let condition = self.chain(REQUIRES);
+    fn requires_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let condition = self.expression_read(REQUIRES);
         if condition == 0 {
-            self.expected("a condition");
+            self.expected_report("a condition");
         }
-        self.node(NodeKind::Requires, first, [condition, 0])
+        self.node_add(NodeKind::Requires, first, [condition, 0])
     }
 
     /// `limit depth N and calls N`, `limit iterations N` or `limit none`, R-067: entries joined by `and`, each a word
     /// before its bound, or a name alone. A `limit` that neither an entry
     /// nor a bound follows, `return count limit;`, is misplaced; `limit 8` is a clause that lacks its word.
-    fn limit(&mut self) -> u32 {
+    fn limit_read(&mut self) -> u32 {
         if !self.operand_starts(1, BINDING) {
-            self.limit_misplaced();
+            self.misplaced_limit_report();
         }
         // `count < limit { }` is one error, reported at the `limit` that stands where an operand should.
         let misplaced = self.position == self.diagnosed_at;
-        let first = self.advance();
+        let first = self.token_take();
         if misplaced {
             self.diagnosed_at = self.position;
         }
-        let mark = self.stack.len();
+        let children_start = self.stack.len();
         loop {
-            if self.peek() != TokenKind::Identifier {
-                self.expected("`depth`, `calls`, `iterations` or `none`");
+            if self.kind_here() != TokenKind::Identifier {
+                self.expected_report("`depth`, `calls`, `iterations` or `none`");
                 break;
             }
             let bounded = self.operand_starts(1, BINDING);
-            let entry = self.leaf(if bounded { NodeKind::Word } else { NodeKind::Identifier });
+            let entry = self.leaf_add(if bounded { NodeKind::Word } else { NodeKind::Identifier });
             self.stack.push(entry);
             if bounded {
-                let bound = self.chain(BINDING);
+                let bound = self.expression_read(BINDING);
                 self.stack.push(bound);
             }
-            if !self.eat(TokenKind::And) {
+            if !self.token_take_if(TokenKind::And) {
                 break;
             }
         }
-        self.list_node(NodeKind::Limit, first, mark)
+        self.list_node_add(NodeKind::Limit, first, children_start)
     }
 
     // Expressions.
 
     /// An operator chain, flat: operands and the operators between them, R-269, fixity by spacing, R-257. One
     /// operand alone is returned as itself, and so is an expression that stands whole.
-    fn chain(&mut self, context: Context) -> u32 {
-        let first = self.token(0);
-        let mark = self.stack.len();
-        let mut place = context;
-        let is_type = matches!(context.whole, Whole::Function | Whole::FunctionType);
-        let functions = is_type || context.whole == Whole::All;
-        let depth = self.depth;
-        // The named items before the pattern after an `is`.
-        let mut tested = None;
+    fn expression_read(&mut self, context: Context) -> u32 {
+        let first = self.token_ahead(0);
+        let mut expression = ExpressionRead {
+            children_start: self.stack.len(),
+            context,
+            place: context,
+            tested_items: None,
+            depth: self.depth,
+        };
         loop {
-            self.depth = depth;
-            if place.whole != Whole::None && self.whole_starts(0, place) {
-                let context = Context { statement: place.statement, ..context };
-                let whole =
-                    if is_type { self.function_operand(context) } else { self.bounded(|parser| parser.whole(context)) };
-                if whole != 0 {
-                    self.stack.push(whole);
-                }
+            self.depth = expression.depth;
+            if expression.place.standalone != Standalone::None && self.standalone_expression_starts(0, expression.place)
+            {
+                self.standalone_expression_push(&expression);
                 break;
             }
-            place.whole = Whole::None;
-            let may_operate = matches!(self.peek(), TokenKind::Symbol | TokenKind::Dot | TokenKind::Not);
-            let (start, operand_mark) = (self.operand_start(), self.stack.len());
-            while may_operate && (self.peek() == TokenKind::Not || (self.operator_at(0) && !self.spaced_right(0))) {
-                self.prefix_operator();
-            }
-            if self.limit_reached {
-                self.stack.truncate(operand_mark);
-                let deep = self.too_deep(start);
-                if deep != 0 {
-                    self.stack.push(deep);
-                }
-                break;
-            }
-            if may_operate && self.operator_at(0) {
-                let operator = self.operator(Fixity::Nullary);
-                self.stack.push(operator);
-            } else if functions && self.peek() == TokenKind::Fn && self.stack.len() > mark {
-                let function = self.function_operand(if is_type { context } else { TYPE });
-                if function != 0 {
-                    self.stack.push(function);
-                }
-                break;
-            } else if self.operand_starts(0, place) || self.mutable_starts(mark) {
-                let operand = self.chain_operand(place);
-                if let Some(items) = tested.take() {
-                    self.items_place(items, ItemPlace::Pattern);
-                }
-                if operand == 0 {
-                    break;
-                }
-                self.stack.push(operand);
-            } else {
-                if self.stack.len() > mark {
-                    self.operand_expected("an operand");
-                }
-                break;
-            }
+            expression.place.standalone = Standalone::None;
             // Most chains are one operand, which none of these follows.
-            if !matches!(
-                self.peek(),
-                TokenKind::Symbol | TokenKind::Dot | TokenKind::And | TokenKind::Or | TokenKind::Is | TokenKind::In
-            ) {
+            let goes_on = self.next_operand_push(&mut expression)
+                && matches!(
+                    self.kind_here(),
+                    TokenKind::Symbol | TokenKind::Dot | TokenKind::And | TokenKind::Or | TokenKind::Is | TokenKind::In
+                );
+            if !goes_on || !self.next_operator_push(&mut expression) {
                 break;
             }
-            while !self.spaced_left(0) && self.spaced_right(0) && self.operator_at(0) {
-                let operator = self.operator(Fixity::Postfix);
-                self.stack.push(operator);
+        }
+        self.depth = expression.depth;
+        let count = self.stack.len() - expression.children_start;
+        let is_operand = count == 1
+            && self.tree.kinds.get(self.stack[expression.children_start] as usize) != Some(&NodeKind::Operator);
+        match count {
+            0 => 0,
+            _ if is_operand => self.stack.pop().unwrap_or(0),
+            _ => self.list_node_add(NodeKind::Chain, first, expression.children_start),
+        }
+    }
+
+    /// Pushes the expression that stands whole here, the chain's last operand.
+    #[inline]
+    fn standalone_expression_push(&mut self, expression: &ExpressionRead) {
+        let context = Context { statement: expression.place.statement, ..expression.context };
+        let whole = if context.takes_type() {
+            self.function_operand_read(context)
+        } else {
+            self.bounded_operand_read(|parser| parser.standalone_expression_read(context))
+        };
+        if whole != 0 {
+            self.stack.push(whole);
+        }
+    }
+
+    /// Pushes the chain's next operand with the prefix operators before it, or a nullary operator; whether an operator
+    /// may follow.
+    #[inline]
+    fn next_operand_push(&mut self, expression: &mut ExpressionRead) -> bool {
+        let may_operate = matches!(self.kind_here(), TokenKind::Symbol | TokenKind::Dot | TokenKind::Not);
+        let (tree_start, stack_start) = (self.tree_position(), self.stack.len());
+        while may_operate && (self.kind_here() == TokenKind::Not || (self.is_operator(0) && !self.is_spaced_right(0))) {
+            self.prefix_operator_push();
+        }
+        if self.limit_reached {
+            self.stack.truncate(stack_start);
+            let skipped = self.deep_operand_skip(tree_start);
+            if skipped != 0 {
+                self.stack.push(skipped);
             }
-            if place.assigns != Assigns::Never && self.assignment_starts(place, mark) {
-                place.whole = if place.assigns == Assigns::Form { Whole::None } else { Whole::All };
-                place.assigns = Assigns::Never;
-                // The assignment ends the statement with its own `;`, not the form that is its value.
-                place.statement = false;
-            } else {
-                let infix = match self.peek() {
-                    TokenKind::And => !place.and_ends,
-                    TokenKind::Or | TokenKind::Is => true,
-                    TokenKind::In => !place.in_ends,
-                    TokenKind::Symbol | TokenKind::Dot => {
-                        self.spaced_left(0) == self.spaced_right(0) && self.operator_at(0)
-                    }
-                    _ => false,
-                };
-                if !infix {
-                    break;
-                }
+            return false;
+        }
+        if may_operate && self.is_operator(0) {
+            let operator = self.operator_read(Fixity::Nullary);
+            self.stack.push(operator);
+            return true;
+        }
+        let is_first = self.stack.len() == expression.children_start;
+        if !is_first && self.kind_here() == TokenKind::Fn && expression.context.takes_function() {
+            let context = if expression.context.takes_type() { expression.context } else { TYPE };
+            let function = self.function_operand_read(context);
+            if function != 0 {
+                self.stack.push(function);
             }
-            if self.peek() == TokenKind::Is {
-                tested = Some(self.tree.named_items.len());
+            return false;
+        }
+        if !self.operand_starts(0, expression.place) && !self.mut_operand_starts(expression.children_start) {
+            if !is_first {
+                self.missing_operand_report("an operand");
             }
-            let operator = self.operator(Fixity::Infix);
+            return false;
+        }
+        let operand = self.placed_operand_read(expression.place);
+        if let Some(items) = expression.tested_items.take() {
+            self.named_items_place(items, ItemPlace::Pattern);
+        }
+        if operand == 0 {
+            return false;
+        }
+        self.stack.push(operand);
+        true
+    }
+
+    /// Pushes the postfix operators here and the assignment or the infix operator after them; false where the chain
+    /// ends.
+    #[inline]
+    fn next_operator_push(&mut self, expression: &mut ExpressionRead) -> bool {
+        while !self.is_spaced_left(0) && self.is_spaced_right(0) && self.is_operator(0) {
+            let operator = self.operator_read(Fixity::Postfix);
             self.stack.push(operator);
         }
-        self.depth = depth;
-        match self.stack.len() - mark {
-            0 => 0,
-            1 if self.tree.kinds.get(self.stack[mark] as usize) != Some(&NodeKind::Operator) => {
-                self.stack.pop().unwrap_or(0)
+        let place = &mut expression.place;
+        if place.assigns != Assigns::Never && self.assignment_starts(*place, expression.children_start) {
+            place.standalone = if place.assigns == Assigns::Form { Standalone::None } else { Standalone::All };
+            place.assigns = Assigns::Never;
+            // The assignment ends the statement with its own `;`, not the form that is its value.
+            place.statement = false;
+        } else if !self.infix_operator_starts(*place) {
+            return false;
+        }
+        if self.kind_here() == TokenKind::Is {
+            expression.tested_items = Some(self.tree.named_items.len());
+        }
+        let operator = self.operator_read(Fixity::Infix);
+        self.stack.push(operator);
+        true
+    }
+
+    /// Whether an infix operator stands here that `place` does not end at.
+    #[inline]
+    fn infix_operator_starts(&self, place: Context) -> bool {
+        match self.kind_here() {
+            TokenKind::And => !place.and_ends,
+            TokenKind::Or | TokenKind::Is => true,
+            TokenKind::In => !place.in_ends,
+            TokenKind::Symbol | TokenKind::Dot => {
+                self.is_spaced_left(0) == self.is_spaced_right(0) && self.is_operator(0)
             }
-            _ => self.list_node(NodeKind::Chain, first, mark),
+            _ => false,
         }
     }
 
     /// Pushes a prefix operator. Touching on both sides makes it infix, R-257, and an infix operator here has no left
     /// operand. Joined `*` and `&` are one token of an operator each, so each is a level of nesting, as is any other
     /// operator; the level of `&mut` is its `mut`'s.
-    fn prefix_operator(&mut self) {
-        if self.peek() == TokenKind::Symbol && !self.spaced_left(0) {
-            self.expected("an operand");
+    fn prefix_operator_push(&mut self) {
+        if self.kind_here() == TokenKind::Symbol && !self.is_spaced_left(0) {
+            self.expected_report("an operand");
         }
-        let symbol = self.text_at(0);
-        let joined = symbol.iter().all(|byte| matches!(byte, b'*' | b'&'));
-        let symbols = if joined { symbol.len() } else { 1 };
-        let operator = self.operator(Fixity::Prefix);
+        let symbol = self.text_ahead(0);
+        let is_joined = symbol.iter().all(|byte| matches!(byte, b'*' | b'&'));
+        let symbol_count = if is_joined { symbol.len() } else { 1 };
+        let operator = self.operator_read(Fixity::Prefix);
         self.stack.push(operator);
-        let levels = symbols - usize::from(self.peek() == TokenKind::Mut);
-        for _ in 0..levels {
-            if !self.nest() {
+        let level_count = symbol_count - usize::from(self.kind_here() == TokenKind::Mut);
+        for _ in 0..level_count {
+            if !self.nesting_deepen() {
                 return;
             }
         }
     }
 
-    /// An operand of a chain with what its place adds: a `let` entry, a `T: Interface`, or `mut` after an operator.
-    fn chain_operand(&mut self, context: Context) -> u32 {
-        let first = self.token(0);
-        match self.peek() {
-            TokenKind::Let => self.binding(),
-            TokenKind::Mut => self.bounded(|parser| parser.nested(|parser| parser.mutable(context))),
+    /// An operand with what its place in a chain adds: a `let` entry, a `T: Interface`, or `mut` after an operator.
+    fn placed_operand_read(&mut self, context: Context) -> u32 {
+        let first = self.token_ahead(0);
+        match self.kind_here() {
+            TokenKind::Let => self.let_condition_read(),
+            TokenKind::Mut => {
+                self.bounded_operand_read(|parser| parser.nested_read(|parser| parser.mut_operand_read(context)))
+            }
             _ => {
-                let operand = self.operand(context);
-                if !context.interfaces || operand == 0 || !self.eat(TokenKind::Colon) {
+                let operand = self.operand_read(context);
+                if !context.interfaces || operand == 0 || !self.token_take_if(TokenKind::Colon) {
                     return operand;
                 }
-                let interface = self.chain(BINDING);
+                let interface = self.expression_read(BINDING);
                 if interface == 0 {
-                    self.expected("an interface");
+                    self.expected_report("an interface");
                 }
-                self.node(NodeKind::Named, first, [operand, interface])
+                self.node_add(NodeKind::Named, first, [operand, interface])
             }
         }
     }
 
-    /// `mut` right after a symbol operator of the chain from `mark`, `&mut x` and `*mut T`.
-    fn mutable_starts(&self, mark: usize) -> bool {
-        self.peek() == TokenKind::Mut && self.previous_is_operator() && self.stack.len() > mark
+    /// `mut` right after a symbol operator of the chain from `children_start`, `&mut x` and `*mut T`.
+    fn mut_operand_starts(&self, children_start: usize) -> bool {
+        self.kind_here() == TokenKind::Mut && self.is_operator_before() && self.stack.len() > children_start
     }
 
     /// `mut` and what it stands before, `x` or, in `*mut *T`, a chain of prefix operators and their operand.
-    fn mutable(&mut self, context: Context) -> u32 {
-        let first = self.advance();
-        let inner = self.prefixed("an operand after `mut`", context);
-        self.node(NodeKind::Mut, first, [inner, 0])
+    fn mut_operand_read(&mut self, context: Context) -> u32 {
+        let first = self.token_take();
+        let inner = self.prefixed_operand_read("an operand after `mut`", context);
+        self.node_add(NodeKind::Mut, first, [inner, 0])
     }
 
     /// An operand or a chain of prefix operators before one, `*mut u8`, which no infix operator goes on.
-    fn prefixed(&mut self, what: &str, context: Context) -> u32 {
-        let first = self.token(0);
-        let mark = self.stack.len();
-        while self.operator_at(0) && !self.spaced_right(0) {
-            self.prefix_operator();
+    fn prefixed_operand_read(&mut self, what: &str, context: Context) -> u32 {
+        let first = self.token_ahead(0);
+        let children_start = self.stack.len();
+        while self.is_operator(0) && !self.is_spaced_right(0) {
+            self.prefix_operator_push();
         }
         let context = Context { clauses: context.clauses, ..OPERAND };
-        let operand = if self.mutable_starts(mark) {
-            self.nested(|parser| parser.mutable(context))
+        let operand = if self.mut_operand_starts(children_start) {
+            self.nested_read(|parser| parser.mut_operand_read(context))
         } else {
-            self.operand(context)
+            self.operand_read(context)
         };
         if operand == 0 {
-            self.operand_expected(what);
+            self.missing_operand_report(what);
         }
-        if self.stack.len() == mark {
+        if self.stack.len() == children_start {
             return operand;
         }
         if operand != 0 {
             self.stack.push(operand);
         }
-        self.list_node(NodeKind::Chain, first, mark)
+        self.list_node_add(NodeKind::Chain, first, children_start)
     }
 
     /// A function literal after an operator, the last operand of its chain: one without braces stands in parentheses
     /// there, R-219.
-    fn function_operand(&mut self, context: Context) -> u32 {
-        let function = self.operand(context);
+    fn function_operand_read(&mut self, context: Context) -> u32 {
+        let function = self.operand_read(context);
         let body = match self.tree.kinds.get(function as usize) {
-            Some(NodeKind::Function) => self.tree.extra[self.tree.data[function as usize][1] as usize - 1],
+            Some(NodeKind::Function) => {
+                let [_, slots_end] = self.tree.data[function as usize];
+                self.tree.extra[slots_end as usize - 1]
+            }
             _ => 0,
         };
         if body != 0 && self.tree.kind(NodeIndex(body)) != NodeKind::Block {
@@ -3214,33 +3396,30 @@ impl Parser<'_> {
         function
     }
 
-    /// Whether the token here assigns in this place, the chain so far from `mark` its left side. `=` and R-116's
-    /// compound assignments are the statement's own, never operators, so R-257's spacing does not read them.
-    fn assignment_starts(&self, context: Context, mark: usize) -> bool {
-        let text = self.text_at(0);
-        if self.peek() != TokenKind::Symbol || !is_assignment(text) {
+    /// Whether the token here assigns in this place, the chain so far from `children_start` its left side. `=` and
+    /// R-116's compound assignments are the statement's own, never operators, so R-257's spacing does not read them.
+    fn assignment_starts(&self, context: Context, children_start: usize) -> bool {
+        let text = self.text_ahead(0);
+        if self.kind_here() != TokenKind::Symbol || !is_assignment(text) {
             return false;
         }
+        let left = self.stack.get(children_start).map(|&node| self.tree.kind(NodeIndex(node)));
         match context.assigns {
             Assigns::Never => false,
             Assigns::Statement => true,
-            Assigns::Form => {
-                let left = self.stack.get(mark).map(|&node| self.tree.kind(NodeIndex(node)));
-                text == b"=" && left != Some(NodeKind::LetOperand)
-            }
+            Assigns::Form => text == b"=" && left != Some(NodeKind::LetOperand),
             Assigns::Field => {
-                let left = self.stack.get(mark).map(|&node| self.tree.kind(NodeIndex(node)));
-                let named = matches!(left, Some(NodeKind::Identifier | NodeKind::EnumLiteral));
-                text == b"=" && named && self.stack.len() == mark + 1
+                let names_field = matches!(left, Some(NodeKind::Identifier | NodeKind::EnumLiteral));
+                text == b"=" && names_field && self.stack.len() == children_start + 1
             }
         }
     }
 
     /// A symbol run at `offset` that is an operator: an assignment is none, R-116, R-269.
     #[inline]
-    fn operator_at(&self, offset: usize) -> bool {
-        match self.kind_at(offset) {
-            TokenKind::Symbol => !is_assignment(self.text_at(offset)),
+    fn is_operator(&self, offset: usize) -> bool {
+        match self.kind_ahead(offset) {
+            TokenKind::Symbol => !is_assignment(self.text_ahead(offset)),
             TokenKind::Dot => self.in_operator_name && self.operator_length(offset) == 2,
             _ => false,
         }
@@ -3249,56 +3428,60 @@ impl Parser<'_> {
     /// The tokens of the operator at `offset`: two for a name's `.+`, which the checker reports, R-192.
     fn operator_length(&self, offset: usize) -> usize {
         let dotted = self.in_operator_name
-            && self.kind_at(offset) == TokenKind::Dot
-            && self.kind_at(offset + 1) == TokenKind::Symbol
-            && self.adjacent(offset + 1);
+            && self.kind_ahead(offset) == TokenKind::Dot
+            && self.kind_ahead(offset + 1) == TokenKind::Symbol
+            && self.touches_previous(offset + 1);
         1 + usize::from(dotted)
     }
 
-    fn previous_is_operator(&self) -> bool {
-        let previous = TokenIndex(self.previous());
+    fn is_operator_before(&self) -> bool {
+        let previous = TokenIndex(self.token_before());
         self.tree.tokens.kind(previous) == TokenKind::Symbol
             && !is_assignment(self.tree.tokens.text(previous, self.source))
     }
 
-    fn operator(&mut self, fixity: Fixity) -> u32 {
+    fn operator_read(&mut self, fixity: Fixity) -> u32 {
         let length = self.operator_length(0);
-        let first = self.advance();
+        let first = self.token_take();
         if length == 2 {
-            self.advance();
+            self.token_take();
         }
-        self.node(NodeKind::Operator, first, [fixity as u32, 0])
+        self.node_add(NodeKind::Operator, first, [fixity as u32, 0])
     }
 
     /// A hole of an operator's name, an operand and never a form's word.
-    fn hole_at(&self, offset: usize) -> bool {
-        self.in_operator_name && self.text_at(offset) == b"_"
+    fn is_operator_hole(&self, offset: usize) -> bool {
+        self.in_operator_name && self.text_ahead(offset) == b"_"
     }
 
     /// A name, which no reserved word of R-122 is.
-    fn name_at(&self, offset: usize) -> bool {
-        self.kind_at(offset) == TokenKind::Identifier
+    fn is_name(&self, offset: usize) -> bool {
+        self.kind_ahead(offset) == TokenKind::Identifier
     }
 
     /// The token at `offset` is spaced from the one before and starts what a form's word stands before: an operand, a
     /// `let`, a `limit` clause, or a `{` where blocks may stand.
-    fn form_goes_on(&self, offset: usize, context: Context) -> bool {
-        !self.adjacent(offset)
-            && match self.kind_at(offset) {
+    fn form_continues_with(&self, offset: usize, context: Context) -> bool {
+        !self.touches_previous(offset)
+            && match self.kind_ahead(offset) {
                 TokenKind::Let | TokenKind::Limit => true,
                 // A word of the form, as `in` and `else`, which start no expression, are.
                 TokenKind::With => false,
-                TokenKind::Symbol => !self.spaced_right(offset) && self.operator_at(offset) && !self.postfix_at(offset),
-                _ => self.operand_starts(offset, context) || self.whole_starts(offset, context),
+                TokenKind::Symbol => {
+                    !self.is_spaced_right(offset) && self.is_operator(offset) && !self.is_postfix_operator(offset)
+                }
+                _ => self.operand_starts(offset, context) || self.standalone_expression_starts(offset, context),
             }
     }
 
     /// Whether an expression that stands whole starts at `offset` where `context` takes one.
-    fn whole_starts(&self, offset: usize, context: Context) -> bool {
-        let all = context.whole == Whole::All;
-        match self.kind_at(offset) {
+    fn standalone_expression_starts(&self, offset: usize, context: Context) -> bool {
+        let all = context.standalone == Standalone::All;
+        match self.kind_ahead(offset) {
             // A leading word, R-270: a name where a statement or a value starts that a form goes on after.
-            TokenKind::Identifier => all && !self.hole_at(offset) && self.form_goes_on(offset + 1, NORMAL),
+            TokenKind::Identifier => {
+                all && !self.is_operator_hole(offset) && self.form_continues_with(offset + 1, NORMAL)
+            }
             TokenKind::If
             | TokenKind::For
             | TokenKind::While
@@ -3306,8 +3489,8 @@ impl Parser<'_> {
             | TokenKind::Tail
             | TokenKind::With
             | TokenKind::Switch
-            | TokenKind::Loop => all || context.whole == Whole::Reserved,
-            TokenKind::Fn => all || matches!(context.whole, Whole::Function | Whole::FunctionType),
+            | TokenKind::Loop => all || context.standalone == Standalone::Reserved,
+            TokenKind::Fn => all || matches!(context.standalone, Standalone::Function | Standalone::FunctionType),
             TokenKind::Block
             | TokenKind::Quote
             | TokenKind::Asm
@@ -3320,7 +3503,7 @@ impl Parser<'_> {
 
     /// Whether an operand of a chain starts at `offset`, a prefix operator before it included.
     fn operand_starts(&self, offset: usize, context: Context) -> bool {
-        match self.kind_at(offset) {
+        match self.kind_ahead(offset) {
             TokenKind::Identifier
             | TokenKind::Number
             | TokenKind::String
@@ -3343,286 +3526,320 @@ impl Parser<'_> {
             | TokenKind::TooLarge => true,
             TokenKind::Pub | TokenKind::Distinct => self.distinct_starts(offset),
             TokenKind::Let => context.bindings,
-            TokenKind::Dot if !self.operator_at(offset) => {
-                let next = self.kind_at(offset + 1);
+            TokenKind::Dot if !self.is_operator(offset) => {
+                let next = self.kind_ahead(offset + 1);
                 next == TokenKind::BraceOpen
                     || next == TokenKind::Identifier
                     || next.is_keyword()
-                    || next == TokenKind::Number && self.adjacent(offset + 1)
+                    || next == TokenKind::Number && self.touches_previous(offset + 1)
             }
-            TokenKind::Symbol | TokenKind::Dot => self.operator_at(offset) && !self.spaced_right(offset),
+            TokenKind::Symbol | TokenKind::Dot => self.is_operator(offset) && !self.is_spaced_right(offset),
             _ => false,
         }
     }
 
     /// An operand: a primary and what follows it touching, members, calls, indexes and literals, or, where `context`
     /// takes one, an expression that stands whole and so takes no suffix. A primary that holds others is one level of
-    /// nesting and each suffix one more, R-378's bound; past it the operand is `too_deep`.
-    fn operand(&mut self, context: Context) -> u32 {
-        self.bounded(|parser| {
-            let whole = context.whole != Whole::None && parser.whole_starts(0, context);
-            let primary = if whole { parser.whole(context) } else { parser.primary(context) };
-            if whole || primary == 0 || parser.limit_reached { primary } else { parser.suffixes(primary) }
+    /// nesting and each suffix one more, R-378's bound; past it the operand goes to `deep_operand_skip`.
+    fn operand_read(&mut self, context: Context) -> u32 {
+        self.bounded_operand_read(|parser| {
+            if context.standalone != Standalone::None && parser.standalone_expression_starts(0, context) {
+                return parser.standalone_expression_read(context);
+            }
+            let primary = parser.primary_operand_read(context);
+            if primary == 0 || parser.limit_reached { primary } else { parser.suffixes_read(primary) }
         })
     }
 
-    /// Parses an operand, its levels of nesting closed after it, or `too_deep` where they pass the bound.
-    fn bounded(&mut self, parse: impl FnOnce(&mut Self) -> u32) -> u32 {
-        let start = self.operand_start();
+    /// Parses an operand, its levels of nesting closed after it, or `deep_operand_skip` where they pass the bound.
+    fn bounded_operand_read(&mut self, parse: impl FnOnce(&mut Self) -> u32) -> u32 {
+        let start = self.tree_position();
         let depth = self.depth;
         let node = parse(self);
         self.depth = depth;
-        if self.limit_reached { self.too_deep(start) } else { node }
+        if self.limit_reached { self.deep_operand_skip(start) } else { node }
     }
 
     /// Whether a suffix touches the operand before it: `.`, `(`, `[`, or a postfix operator a `.` continues.
     fn suffix_starts(&self) -> bool {
-        match self.peek() {
-            TokenKind::Dot => self.adjacent(0) && !self.operator_at(0),
-            TokenKind::ParenOpen | TokenKind::BracketOpen => self.adjacent(0),
-            TokenKind::Symbol => self.postfix_at(0),
+        match self.kind_here() {
+            TokenKind::Dot => self.touches_previous(0) && !self.is_operator(0),
+            TokenKind::ParenOpen | TokenKind::BracketOpen => self.touches_previous(0),
+            TokenKind::Symbol => self.is_postfix_operator(0),
             _ => false,
         }
     }
 
     /// An operator a `.` touches, postfix after an operand whatever stands on its left, R-257.
-    fn postfix_at(&self, offset: usize) -> bool {
-        self.kind_at(offset + 1) == TokenKind::Dot && self.adjacent(offset + 1) && self.operator_at(offset)
+    fn is_postfix_operator(&self, offset: usize) -> bool {
+        self.kind_ahead(offset + 1) == TokenKind::Dot && self.touches_previous(offset + 1) && self.is_operator(offset)
     }
 
-    /// The suffixes after `node`, each one level deeper, kept for `operand` to restore.
-    fn suffixes(&mut self, mut node: u32) -> u32 {
-        let first = self.first_token(node);
-        loop {
-            if !self.suffix_starts() || !self.nest() {
-                return node;
-            }
-            match self.peek() {
-                TokenKind::Dot => match self.kind_at(1) {
-                    TokenKind::BraceOpen => {
-                        self.advance();
-                        let items = self.literal_items();
-                        node = self.node(NodeKind::Literal, first, [node, items]);
-                    }
-                    TokenKind::ParenOpen if self.operator_name_at(1) => {
-                        self.advance();
-                        let name = self.operator_name();
-                        node = self.node(NodeKind::MemberOperator, first, [node, name]);
-                    }
-                    TokenKind::ParenOpen => {
-                        self.advance();
-                        self.advance();
-                        let value = self.chain(NORMAL);
-                        if value == 0 {
-                            self.expected("a value to convert");
-                        }
-                        self.close_expect(TokenKind::ParenClose, "`)`");
-                        node = self.node(NodeKind::Convert, first, [node, value]);
-                    }
-                    kind if kind == TokenKind::Identifier || kind == TokenKind::Number || kind.is_keyword() => {
-                        self.advance();
-                        let name = self.advance();
-                        if kind == TokenKind::Number {
-                            self.number_check(name, NumberPlace::Member);
-                        }
-                        node = self.node(NodeKind::Member, first, [node, 0]);
-                    }
-                    _ => {
-                        self.advance();
-                        self.expected("a field name");
-                        node = self.node(NodeKind::Member, first, [node, 0]);
-                    }
-                },
-                TokenKind::ParenOpen => {
-                    let items = self.tree.named_items.len();
-                    let arguments = self.list(NodeKind::ArgumentList, TokenKind::ParenClose, Item::Argument).0;
-                    if self.tree.kind(NodeIndex(node)) != NodeKind::EnumLiteral {
-                        self.items_place(items, ItemPlace::Unresolved);
-                    }
-                    node = self.node(NodeKind::Call, first, [node, arguments]);
-                }
-                TokenKind::BracketOpen => {
-                    let items = self.tree.named_items.len();
-                    let arguments = self.list(NodeKind::ArgumentList, TokenKind::BracketClose, Item::Index).0;
-                    self.items_place(items, ItemPlace::Unresolved);
-                    node = self.node(NodeKind::Index, first, [node, arguments]);
-                }
+    /// The suffixes after `node`, each one level deeper, kept for `operand_read` to restore.
+    fn suffixes_read(&mut self, mut node: u32) -> u32 {
+        while self.suffix_starts() && self.nesting_deepen() {
+            node = match self.kind_here() {
+                TokenKind::Dot => self.dot_suffix_read(node),
+                TokenKind::ParenOpen => self.call_read(node),
+                TokenKind::BracketOpen => self.index_read(node),
                 _ => {
-                    let operator = self.operator(Fixity::Postfix);
-                    node = self.node(NodeKind::Postfix, first, [node, operator]);
+                    let first = self.node_first_token(node);
+                    let operator = self.operator_read(Fixity::Postfix);
+                    self.node_add(NodeKind::Postfix, first, [node, operator])
                 }
+            };
+        }
+        node
+    }
+
+    /// What a `.` starts after `object`: `.{ ... }`, `.(_ + _)`, `.(value)`, `.name` or `.0`.
+    #[inline]
+    fn dot_suffix_read(&mut self, object: u32) -> u32 {
+        let first = self.node_first_token(object);
+        self.token_take();
+        match self.kind_here() {
+            TokenKind::BraceOpen => {
+                let items = self.literal_items_read();
+                self.node_add(NodeKind::Literal, first, [object, items])
+            }
+            TokenKind::ParenOpen if self.operator_name_starts(0) => {
+                let name = self.operator_name_read();
+                self.node_add(NodeKind::MemberOperator, first, [object, name])
+            }
+            TokenKind::ParenOpen => {
+                self.token_take();
+                let value = self.expression_read(NORMAL);
+                if value == 0 {
+                    self.expected_report("a value to convert");
+                }
+                self.closer_read(TokenKind::ParenClose, "`)`");
+                self.node_add(NodeKind::Convert, first, [object, value])
+            }
+            TokenKind::Number => {
+                let field = self.token_take();
+                self.number_check(field, NumberPlace::Member);
+                self.node_add(NodeKind::Member, first, [object, 0])
+            }
+            kind => {
+                if kind == TokenKind::Identifier || kind.is_keyword() {
+                    self.token_take();
+                } else {
+                    self.expected_report("a field name");
+                }
+                self.node_add(NodeKind::Member, first, [object, 0])
             }
         }
     }
 
-    fn close_expect(&mut self, close: TokenKind, what: &str) {
-        if !self.eat(close) {
-            self.expected(what);
+    /// `callee(arguments)`: a variant's payload is what the variant is, any other's argument only resolution reads.
+    #[inline]
+    fn call_read(&mut self, callee: u32) -> u32 {
+        let first = self.node_first_token(callee);
+        let items = self.tree.named_items.len();
+        let arguments =
+            self.bracketed_list_read(NodeKind::ArgumentList, TokenKind::ParenClose, ListItem::Argument).node;
+        if self.tree.kind(NodeIndex(callee)) != NodeKind::EnumLiteral {
+            self.named_items_place(items, ItemPlace::Unresolved);
+        }
+        self.node_add(NodeKind::Call, first, [callee, arguments])
+    }
+
+    /// `object[index]`.
+    #[inline]
+    fn index_read(&mut self, object: u32) -> u32 {
+        let first = self.node_first_token(object);
+        let items = self.tree.named_items.len();
+        let arguments = self.bracketed_list_read(NodeKind::ArgumentList, TokenKind::BracketClose, ListItem::Index).node;
+        self.named_items_place(items, ItemPlace::Unresolved);
+        self.node_add(NodeKind::Index, first, [object, arguments])
+    }
+
+    fn closer_read(&mut self, close: TokenKind, what: &str) {
+        if !self.token_take_if(close) {
+            self.expected_report(what);
         }
     }
 
-    /// An expression that stands whole, `whole_starts` having found one.
-    fn whole(&mut self, context: Context) -> u32 {
-        let first = self.token(0);
-        match self.peek() {
-            TokenKind::BracketOpen => self.nested(|parser| {
-                let captures = parser.list(NodeKind::CaptureList, TokenKind::BracketClose, Item::Capture).0;
-                let block = parser.block_expect();
-                parser.node(NodeKind::CaptureBlock, first, [captures, block])
-            }),
-            TokenKind::BraceOpen => self.nested(|parser| parser.block(Statements::Block)),
-            TokenKind::At => self.nested(|parser| {
-                let (annotations, marks_only) = parser.annotations();
-                if !marks_only {
-                    parser.expected("a block the marks alone stand before");
-                }
-                let block = parser.block_expect();
-                parser.node(NodeKind::Annotated, first, [annotations, block])
-            }),
-            TokenKind::Fn => self.nested(|parser| parser.function(context.whole != Whole::FunctionType)),
-            TokenKind::Switch => self.nested(Self::switch),
-            TokenKind::Loop => self.nested(Self::loop_parse),
-            TokenKind::Block => self.nested(|parser| {
-                parser.advance();
-                let label = parser.label();
-                if label == 0 {
-                    parser.expected("`:` and the block's label");
-                }
-                let block = parser.block_expect();
-                parser.node(NodeKind::LabeledBlock, first, [label, block])
-            }),
-            TokenKind::Quote => self.nested(|parser| {
-                parser.advance();
-                let block = if parser.peek() == TokenKind::BraceOpen {
-                    parser.block(Statements::Quote)
-                } else {
-                    parser.block_expect()
-                };
-                parser.node(NodeKind::Quote, first, [block, 0])
-            }),
-            TokenKind::Asm => self.nested(Self::asm),
-            _ => self.nested(|parser| parser.form(context)),
-        }
+    /// An expression that stands whole, `standalone_expression_starts` having found one.
+    fn standalone_expression_read(&mut self, context: Context) -> u32 {
+        self.nested_read(|parser| match parser.kind_here() {
+            TokenKind::BracketOpen => parser.capture_block_read(),
+            TokenKind::BraceOpen => parser.block_read(StatementsOf::Block),
+            TokenKind::At => parser.marked_block_read(),
+            TokenKind::Fn => parser.function_read(context.standalone != Standalone::FunctionType),
+            TokenKind::Switch => parser.switch_read(),
+            TokenKind::Loop => parser.loop_read(),
+            TokenKind::Block => parser.labeled_block_read(),
+            TokenKind::Quote => parser.quote_read(),
+            TokenKind::Asm => parser.asm_read(),
+            _ => parser.worded_form_read(context),
+        })
     }
 
-    fn primary(&mut self, context: Context) -> u32 {
-        let first = self.token(0);
-        match self.peek() {
-            TokenKind::Identifier => self.leaf(NodeKind::Identifier),
-            TokenKind::Number => self.number(),
-            TokenKind::String | TokenKind::StringUnterminated => self.leaf(NodeKind::String),
-            TokenKind::PrefixedString | TokenKind::PrefixedStringUnterminated => self.leaf(NodeKind::PrefixedString),
-            TokenKind::Character | TokenKind::CharacterUnterminated => self.leaf(NodeKind::Character),
-            TokenKind::True | TokenKind::False => self.leaf(NodeKind::Boolean),
-            TokenKind::Invalid | TokenKind::InvalidUtf8 | TokenKind::TooLarge => self.leaf(NodeKind::Error),
-            TokenKind::Dot if self.kind_at(1) == TokenKind::BraceOpen => self.nested(|parser| {
-                parser.advance();
-                let items = parser.literal_items();
-                parser.node(NodeKind::Literal, first, [0, items])
-            }),
-            TokenKind::Dot if self.kind_at(1) == TokenKind::Number && self.adjacent(1) => self.number_beside_dot(),
-            TokenKind::Dot => {
-                self.advance();
-                if self.peek() == TokenKind::Identifier || self.peek().is_keyword() {
-                    self.advance();
-                } else {
-                    self.expected("a name or `{`");
-                }
-                self.node(NodeKind::EnumLiteral, first, [0, 0])
+    /// `[captures] { ... }`.
+    fn capture_block_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let captures = self.bracketed_list_read(NodeKind::CaptureList, TokenKind::BracketClose, ListItem::Capture).node;
+        let block = self.required_block_read();
+        self.node_add(NodeKind::CaptureBlock, first, [captures, block])
+    }
+
+    /// `@mark { ... }`.
+    fn marked_block_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let annotations = self.annotations_read();
+        if !annotations.marks_only {
+            self.expected_report("a block the marks alone stand before");
+        }
+        let block = self.required_block_read();
+        self.node_add(NodeKind::Annotated, first, [annotations.node, block])
+    }
+
+    /// `block:name { ... }`.
+    fn labeled_block_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let label = self.label_read();
+        if label == 0 {
+            self.expected_report("`:` and the block's label");
+        }
+        let block = self.required_block_read();
+        self.node_add(NodeKind::LabeledBlock, first, [label, block])
+    }
+
+    /// `quote { ... }`.
+    fn quote_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let block = if self.kind_here() == TokenKind::BraceOpen {
+            self.block_read(StatementsOf::Quote)
+        } else {
+            self.required_block_read()
+        };
+        self.node_add(NodeKind::Quote, first, [block, 0])
+    }
+
+    /// The first part of an operand, before its suffixes.
+    fn primary_operand_read(&mut self, context: Context) -> u32 {
+        match self.kind_here() {
+            TokenKind::Identifier => self.leaf_add(NodeKind::Identifier),
+            TokenKind::Number => self.number_read(),
+            TokenKind::String | TokenKind::StringUnterminated => self.leaf_add(NodeKind::String),
+            TokenKind::PrefixedString | TokenKind::PrefixedStringUnterminated => {
+                self.leaf_add(NodeKind::PrefixedString)
             }
-            TokenKind::ParenOpen => self.nested(Self::paren),
-            TokenKind::Dollar => {
-                self.advance();
-                let name = if self.peek() == TokenKind::Identifier && self.adjacent(0) {
-                    self.leaf(NodeKind::Identifier)
-                } else {
-                    self.expected("a name touching the `$`");
-                    0
-                };
-                self.node(NodeKind::CompileTime, first, [name, 0])
+            TokenKind::Character | TokenKind::CharacterUnterminated => self.leaf_add(NodeKind::Character),
+            TokenKind::True | TokenKind::False => self.leaf_add(NodeKind::Boolean),
+            TokenKind::Invalid | TokenKind::InvalidUtf8 | TokenKind::TooLarge => self.leaf_add(NodeKind::Error),
+            TokenKind::Dot if self.kind_ahead(1) == TokenKind::BraceOpen => self.nested_read(Self::literal_read),
+            TokenKind::Dot if self.kind_ahead(1) == TokenKind::Number && self.touches_previous(1) => {
+                self.number_with_dot_read()
             }
-            TokenKind::Struct | TokenKind::Union | TokenKind::Enum => self.nested(|parser| parser.aggregate(context)),
-            _ if self.distinct_starts(0) => self.nested(|parser| parser.distinct(context)),
-            TokenKind::Scope => self.nested(Self::scope_value),
+            TokenKind::Dot => self.enum_literal_read(),
+            TokenKind::ParenOpen => self.nested_read(Self::parenthesized_read),
+            TokenKind::Dollar => self.compile_time_name_read(),
+            TokenKind::Struct | TokenKind::Union | TokenKind::Enum => {
+                self.nested_read(|parser| parser.type_body_read(context))
+            }
+            _ if self.distinct_starts(0) => self.nested_read(|parser| parser.distinct_type_read(context)),
+            TokenKind::Scope => self.nested_read(Self::scope_value_read),
             _ => {
-                self.expected("an expression");
+                self.expected_report("an expression");
                 0
             }
         }
     }
 
+    /// `.{ ... }`, a literal of the type its place gives.
+    fn literal_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let items = self.literal_items_read();
+        self.node_add(NodeKind::Literal, first, [0, items])
+    }
+
+    /// `.name`.
+    fn enum_literal_read(&mut self) -> u32 {
+        let first = self.token_take();
+        if self.kind_here() == TokenKind::Identifier || self.kind_here().is_keyword() {
+            self.token_take();
+        } else {
+            self.expected_report("a name or `{`");
+        }
+        self.node_add(NodeKind::EnumLiteral, first, [0, 0])
+    }
+
+    /// `$name`.
+    fn compile_time_name_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let name = if self.is_touching(TokenKind::Identifier) {
+            self.leaf_add(NodeKind::Identifier)
+        } else {
+            self.expected_report("a name touching the `$`");
+            0
+        };
+        self.node_add(NodeKind::CompileTime, first, [name, 0])
+    }
+
     /// `:name` touching a `loop`, `block` or form's word; a reserved word there is an error and passed over.
-    fn label(&mut self) -> u32 {
-        let touching = self.peek() == TokenKind::Colon && self.adjacent(0) && self.adjacent(1);
-        if !touching || !(self.name_at(1) || self.kind_at(1).is_keyword()) {
+    fn label_read(&mut self) -> u32 {
+        let touching = self.kind_here() == TokenKind::Colon && self.touches_previous(0) && self.touches_previous(1);
+        if !touching || !(self.is_name(1) || self.kind_ahead(1).is_keyword()) {
             return 0;
         }
-        self.advance();
-        if self.name_at(0) {
-            return self.leaf(NodeKind::Identifier);
+        self.token_take();
+        if self.is_name(0) {
+            return self.leaf_add(NodeKind::Identifier);
         }
-        self.expected("a label");
-        self.advance();
+        self.expected_report("a label");
+        self.token_take();
         0
     }
 
     /// `(expression)`, a tuple, or an operator's name.
-    fn paren(&mut self) -> u32 {
-        if self.operator_name_at(0) {
-            return self.operator_name();
+    fn parenthesized_read(&mut self) -> u32 {
+        if self.operator_name_starts(0) {
+            return self.operator_name_read();
         }
-        if self.kind_at(1) == TokenKind::ParenClose {
+        if self.kind_ahead(1) == TokenKind::ParenClose {
             // `void`'s value is `.{}`, R-213: `()` is no value and no type.
-            let first = self.advance();
-            self.expected("an expression");
-            self.advance();
-            return self.node(NodeKind::Tuple, first, [0, 0]);
+            let first = self.token_take();
+            self.expected_report("an expression");
+            self.token_take();
+            return self.node_add(NodeKind::Tuple, first, [0, 0]);
         }
-        let (tuple, commas) = self.list(NodeKind::Tuple, TokenKind::ParenClose, Item::Element);
-        let data = self.tree.data[tuple as usize];
-        if commas == 0 && data[1] - data[0] == 1 {
-            let inner = self.tree.extra[data[0] as usize];
+        let List { node, commas } =
+            self.bracketed_list_read(NodeKind::Tuple, TokenKind::ParenClose, ListItem::TupleElement);
+        let [elements_start, elements_end] = self.tree.data[node as usize];
+        if commas == 0 && elements_end - elements_start == 1 {
+            let inner = self.tree.extra[elements_start as usize];
             if inner != 0 && self.tree.kinds[inner as usize] != NodeKind::Error {
-                self.tree.kinds[tuple as usize] = NodeKind::Paren;
-                self.tree.data[tuple as usize] = [inner, 0];
-                self.tree.extra.truncate(data[0] as usize);
+                self.tree.kinds[node as usize] = NodeKind::Paren;
+                self.tree.data[node as usize] = [inner, 0];
+                self.tree.extra.truncate(elements_start as usize);
             }
         }
-        tuple
+        node
     }
 
     /// Whether the `(` at `offset` opens an operator's name: holes `_`, symbols, words and brackets, never a
     /// literal, a `,` or a `(`, with a hole beside something that is not a name, or one symbol alone, `(..)`.
-    fn operator_name_at(&self, offset: usize) -> bool {
+    fn operator_name_starts(&self, offset: usize) -> bool {
         let mut depth: u32 = 0;
-        let mut hole = false;
-        let mut other = false;
-        let mut symbols: u32 = 0;
-        let mut count: u32 = 0;
+        let mut has_hole = false;
+        let mut has_more_than_names = false;
         let mut position = offset + 1;
         loop {
-            let kind = self.kind_at(position);
-            match kind {
+            match self.kind_ahead(position) {
                 TokenKind::ParenClose if depth == 0 => break,
-                TokenKind::Identifier if self.text_at(position) == b"_" => hole = true,
-                TokenKind::Identifier => {}
-                TokenKind::Symbol => {
-                    symbols += 1;
-                    other = true;
-                }
+                TokenKind::Identifier => has_hole |= self.text_ahead(position) == b"_",
                 TokenKind::BraceOpen | TokenKind::BracketOpen => {
                     depth += 1;
-                    other = true;
+                    has_more_than_names = true;
                 }
-                TokenKind::BraceClose | TokenKind::BracketClose => {
-                    if depth == 0 {
-                        return false;
-                    }
-                    depth -= 1;
-                }
-                TokenKind::Dot => other = true,
-                // The words of `std/core`'s operators and forms, R-122.
-                TokenKind::If
+                TokenKind::BraceClose | TokenKind::BracketClose if depth == 0 => return false,
+                TokenKind::BraceClose | TokenKind::BracketClose => depth -= 1,
+                // The words are those of `std/core`'s operators and forms, R-122.
+                TokenKind::Symbol
+                | TokenKind::Dot
+                | TokenKind::If
                 | TokenKind::Else
                 | TokenKind::While
                 | TokenKind::For
@@ -3634,42 +3851,42 @@ impl Parser<'_> {
                 | TokenKind::Is
                 | TokenKind::With
                 | TokenKind::Tail
-                | TokenKind::Limit => other = true,
+                | TokenKind::Limit => has_more_than_names = true,
                 _ => return false,
             }
-            count += 1;
             position += 1;
         }
-        (hole && other) || (count == 1 && symbols == 1)
+        let is_one_symbol = position == offset + 2 && self.kind_ahead(offset + 1) == TokenKind::Symbol;
+        (has_hole && has_more_than_names) || is_one_symbol
     }
 
     /// An operator's name, the expression or assignment its use would be with holes for operands, `(_[_] = _)`, R-192:
     /// read as one, so what no use could match is reported, and kept as one leaf.
-    fn operator_name(&mut self) -> u32 {
-        let first = self.advance();
-        let start = self.operand_start();
+    fn operator_name_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let start = self.tree_position();
         let outer = std::mem::replace(&mut self.in_operator_name, true);
-        let mut pattern = self.chain(NORMAL);
+        let mut pattern = self.expression_read(NORMAL);
         let assigns = pattern != 0 && self.tree.kind(NodeIndex(pattern)) != NodeKind::Form;
-        if assigns && self.symbol_eat(b"=") {
-            pattern = self.chain(NORMAL);
+        if assigns && self.symbol_take_if(b"=") {
+            pattern = self.expression_read(NORMAL);
         }
         if pattern == 0 {
-            self.expected("an operator's operand");
-        } else if self.peek() != TokenKind::ParenClose {
-            self.expected("`)`");
+            self.expected_report("an operator's operand");
+        } else if self.kind_here() != TokenKind::ParenClose {
+            self.expected_report("`)`");
         }
         self.in_operator_name = outer;
-        self.list_skip(TokenKind::ParenClose);
-        self.eat(TokenKind::ParenClose);
-        self.nodes_drop(start);
-        self.node(NodeKind::OperatorName, first, [0, 0])
+        self.list_item_rest_skip(TokenKind::ParenClose);
+        self.token_take_if(TokenKind::ParenClose);
+        self.nodes_drop_since(start);
+        self.node_add(NodeKind::OperatorName, first, [0, 0])
     }
 
     /// The items of a `.{ }`. A `..base` beside a named field is no item: a struct names its fields, R-118, and takes
     /// none from another value. A `..` alone is a pattern's rest, R-212.
-    fn literal_items(&mut self) -> u32 {
-        let list = self.list(NodeKind::ItemList, TokenKind::BraceClose, Item::Initializer).0;
+    fn literal_items_read(&mut self) -> u32 {
+        let list = self.bracketed_list_read(NodeKind::ItemList, TokenKind::BraceClose, ListItem::Initializer).node;
         let spread = self.tree.children(NodeIndex(list)).map(|item| self.tree.byte_range(item)).find(|range| {
             let text = self.source.get(range.start as usize..range.end as usize).unwrap_or_default();
             text.starts_with(b"..") && text != b".."
@@ -3686,637 +3903,939 @@ impl Parser<'_> {
         list
     }
 
-    /// A bracketed list from its opener to `close`, items split by `,`, a trailing one allowed; returns the node and
-    /// its comma count. A bad item is skipped to the next `,` or the closer as an `Error` node.
-    fn list(&mut self, kind: NodeKind, close: TokenKind, item: Item) -> (u32, u32) {
-        let first = self.advance();
-        let mark = self.stack.len();
+    /// `(parameters)` touching what stands before it, 0 for none.
+    fn touching_parameters_read(&mut self) -> u32 {
+        if !self.is_touching(TokenKind::ParenOpen) {
+            return 0;
+        }
+        self.bracketed_list_read(NodeKind::ParameterList, TokenKind::ParenClose, ListItem::Parameter).node
+    }
+
+    /// `(arguments)` touching what stands before it, 0 for none.
+    fn touching_arguments_read(&mut self) -> u32 {
+        if !self.is_touching(TokenKind::ParenOpen) {
+            return 0;
+        }
+        self.bracketed_list_read(NodeKind::ArgumentList, TokenKind::ParenClose, ListItem::Argument).node
+    }
+
+    /// A bracketed list from its opener to `close`, items split by `,`, a trailing one allowed. A bad item is skipped
+    /// to the next `,` or the closer as an `Error` node.
+    fn bracketed_list_read(&mut self, kind: NodeKind, close: TokenKind, item: ListItem) -> List {
+        let first = self.token_take();
+        let children_start = self.stack.len();
         let mut commas: u32 = 0;
-        let closer = match close {
-            TokenKind::ParenClose => "`)`",
-            TokenKind::BracketClose => "`]`",
-            _ => "`}`",
-        };
-        loop {
-            if self.eat(close) {
-                break;
-            }
+        while !self.token_take_if(close) {
             let start = self.position;
-            let node = match item {
-                Item::Argument | Item::Index => self.chain(NORMAL),
-                Item::Element => self.element(commas),
-                Item::Initializer => self.initializer(),
-                Item::Parameter => self.parameter(),
-                Item::Capture => self.capture(),
-                Item::AsmOperand => self.asm_operand(),
-            };
-            if node != 0 {
-                self.stack.push(node);
-            } else if self.peek() == TokenKind::Comma {
-                self.expected(match item {
-                    Item::Argument | Item::Index | Item::Element | Item::Initializer => "an expression",
-                    Item::Parameter => "a parameter",
-                    Item::Capture => "a capture",
-                    Item::AsmOperand => "an operand",
-                });
-            }
-            if item == Item::Index && self.peek() == TokenKind::Comma {
-                // One index: a composite is `cube[i][j]`, R-270.
-                self.expected("`]`");
-            }
-            if self.eat(TokenKind::Comma) {
+            self.list_item_push(item, commas);
+            if self.token_take_if(TokenKind::Comma) {
                 commas += 1;
                 continue;
             }
-            if self.eat(close) {
+            if self.token_take_if(close) {
                 break;
             }
-            self.expected(&if item == Item::Index { closer.to_owned() } else { format!("`,` or {closer}") });
-            let skipped = self.list_skip(close);
+            self.missing_list_end_report(close, item);
+            let skipped = self.list_item_rest_skip(close);
             if skipped != 0 {
                 self.stack.push(skipped);
             }
-            if self.eat(TokenKind::Comma) {
+            if self.token_take_if(TokenKind::Comma) {
                 commas += 1;
                 continue;
             }
-            if self.eat(close) || self.position == start {
-                break;
-            }
-            if matches!(self.peek(), TokenKind::Semicolon | TokenKind::BraceClose | TokenKind::Eof) {
+            let list_ends = matches!(self.kind_here(), TokenKind::Semicolon | TokenKind::BraceClose | TokenKind::Eof);
+            if self.token_take_if(close) || self.position == start || list_ends {
                 break;
             }
         }
-        (self.list_node(kind, first, mark), commas)
+        List { node: self.list_node_add(kind, first, children_start), commas }
+    }
+
+    /// Pushes the list's item here, after `commas` of its `,`.
+    #[inline]
+    fn list_item_push(&mut self, item: ListItem, commas: u32) {
+        let node = match item {
+            ListItem::Argument | ListItem::Index => self.expression_read(NORMAL),
+            ListItem::TupleElement => self.tuple_element_read(commas),
+            ListItem::Initializer => self.initializer_read(),
+            ListItem::Parameter => self.parameter_read(),
+            ListItem::Capture => self.capture_read(),
+            ListItem::AsmOperand => self.asm_operand_read(),
+        };
+        if node != 0 {
+            self.stack.push(node);
+        } else if self.kind_here() == TokenKind::Comma {
+            self.expected_report(match item {
+                ListItem::Argument | ListItem::Index | ListItem::TupleElement | ListItem::Initializer => {
+                    "an expression"
+                }
+                ListItem::Parameter => "a parameter",
+                ListItem::Capture => "a capture",
+                ListItem::AsmOperand => "an operand",
+            });
+        }
+        if item == ListItem::Index && self.kind_here() == TokenKind::Comma {
+            // One index: a composite is `cube[i][j]`, R-270.
+            self.expected_report("`]`");
+        }
+    }
+
+    fn missing_list_end_report(&mut self, close: TokenKind, item: ListItem) {
+        self.expected_report(match close {
+            TokenKind::ParenClose => "`,` or `)`",
+            TokenKind::BracketClose if item == ListItem::Index => "`]`",
+            TokenKind::BracketClose => "`,` or `]`",
+            _ => "`,` or `}`",
+        });
     }
 
     /// Skips a bad list item, balanced, to the next `,`, the closer, or a `;` or `}` the list does not hold.
-    fn list_skip(&mut self, close: TokenKind) -> u32 {
-        let first = self.token(0);
+    fn list_item_rest_skip(&mut self, close: TokenKind) -> u32 {
         let start = self.position;
-        let mut depth: u32 = 0;
-        loop {
-            let kind = self.peek();
-            if depth == 0 && (kind == close || kind == TokenKind::Comma) {
-                break;
-            }
-            match kind {
-                TokenKind::Eof => break,
-                TokenKind::Semicolon if depth == 0 => break,
-                TokenKind::BraceClose if depth == 0 => break,
-                TokenKind::ParenOpen | TokenKind::BracketOpen | TokenKind::BraceOpen => depth += 1,
-                TokenKind::ParenClose | TokenKind::BracketClose | TokenKind::BraceClose => {
-                    if depth == 0 {
-                        break;
-                    }
-                    depth -= 1;
-                }
-                _ => {}
-            }
-            self.advance();
-        }
-        if self.position == start { 0 } else { self.node(NodeKind::Error, first, [0, 0]) }
+        self.tokens_skip_until(|parser| {
+            let kind = parser.kind_here();
+            kind == close || matches!(kind, TokenKind::Comma | TokenKind::Semicolon) || kind.closes_bracket()
+        });
+        self.skipped_tokens_node_add(start)
     }
 
     /// An element of a tuple, `name: T` naming it; one alone is a tuple only with its `,`.
-    fn element(&mut self, commas: u32) -> u32 {
-        let value = self.chain(NORMAL);
+    fn tuple_element_read(&mut self, commas: u32) -> u32 {
+        let value = self.expression_read(NORMAL);
         if value == 0 {
-            self.expected("an expression");
+            self.expected_report("an expression");
             return 0;
         }
-        if self.tree.kind(NodeIndex(value)) != NodeKind::Identifier || !self.eat(TokenKind::Colon) {
+        if self.tree.kind(NodeIndex(value)) != NodeKind::Identifier || !self.token_take_if(TokenKind::Colon) {
             return value;
         }
-        let element_type = self.type_expect();
-        if commas == 0 && self.peek() == TokenKind::ParenClose {
-            self.expected("`,`");
+        let element_type = self.required_type_read();
+        if commas == 0 && self.kind_here() == TokenKind::ParenClose {
+            self.expected_report("`,`");
         }
-        let first = self.first_token(value);
-        self.node(NodeKind::Named, first, [value, element_type])
+        let first = self.node_first_token(value);
+        self.node_add(NodeKind::Named, first, [value, element_type])
     }
 
     /// `name` or `mut name`, 0 for anything else.
-    fn capture(&mut self) -> u32 {
-        let first = self.token(0);
-        let mutable = self.peek() == TokenKind::Mut;
-        if self.kind_at(usize::from(mutable)) != TokenKind::Identifier {
+    fn capture_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let is_mutable = self.kind_here() == TokenKind::Mut;
+        if self.kind_ahead(usize::from(is_mutable)) != TokenKind::Identifier {
             return 0;
         }
-        self.eat(TokenKind::Mut);
-        let name = self.leaf(NodeKind::Identifier);
-        if mutable { self.node(NodeKind::Mut, first, [name, 0]) } else { name }
+        self.token_take_if(TokenKind::Mut);
+        let name = self.leaf_add(NodeKind::Identifier);
+        if is_mutable { self.node_add(NodeKind::Mut, first, [name, 0]) } else { name }
     }
 
     /// `@mark $name: T = default`, or a function type's bare `*mut T`, R-050.
-    fn parameter(&mut self) -> u32 {
-        let first = self.token(0);
-        if matches!(self.peek(), TokenKind::At | TokenKind::Hash) {
-            let annotations = self.annotations().0;
-            let item = self.parameter();
-            return self.node(NodeKind::Annotated, first, [annotations, item]);
+    fn parameter_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        if matches!(self.kind_here(), TokenKind::At | TokenKind::Hash) {
+            let annotations = self.annotations_read().node;
+            let item = self.parameter_read();
+            return self.node_add(NodeKind::Annotated, first, [annotations, item]);
         }
-        let mark = self.stack.len();
+        let children_start = self.stack.len();
         let items = self.tree.named_items.len();
-        let name = match self.reserved_name("a parameter") {
-            0 => self.chain(OPERAND),
-            word => word,
-        };
-        self.items_place(items, ItemPlace::Pattern);
+        let reserved = self.reserved_name_read("a parameter");
+        let name = if reserved == 0 { self.expression_read(OPERAND) } else { reserved };
+        self.named_items_place(items, ItemPlace::Pattern);
         if name == 0 {
-            self.expected("a parameter");
+            self.expected_report("a parameter");
             return 0;
         }
         self.stack.push(name);
-        let parameter_type = if self.eat(TokenKind::Colon) { self.type_expect() } else { 0 };
+        let parameter_type = if self.token_take_if(TokenKind::Colon) { self.required_type_read() } else { 0 };
         self.stack.push(parameter_type);
-        let default = if self.symbol_eat(b"=") { self.value_expect() } else { 0 };
+        let default = if self.symbol_take_if(b"=") { self.required_value_read() } else { 0 };
         self.stack.push(default);
-        self.list_node(NodeKind::Parameter, first, mark)
+        self.list_node_add(NodeKind::Parameter, first, children_start)
     }
 
     /// `out name: T = register` of an `asm` operand list, R-241.
-    fn asm_operand(&mut self) -> u32 {
-        let first = self.token(0);
-        let mark = self.stack.len();
-        let directed =
-            matches!(self.peek(), TokenKind::Identifier | TokenKind::In) && self.kind_at(1) == TokenKind::Identifier;
-        let binds = directed && matches!(self.text_at(0), b"in" | b"out" | b"inout");
-        if directed {
-            if !binds && self.text_at(0) != b"clobber" {
-                self.expected("`in`, `out`, `inout` or `clobber`");
+    fn asm_operand_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let children_start = self.stack.len();
+        let has_direction = matches!(self.kind_here(), TokenKind::Identifier | TokenKind::In)
+            && self.kind_ahead(1) == TokenKind::Identifier;
+        let binds = has_direction && matches!(self.text_ahead(0), b"in" | b"out" | b"inout");
+        if has_direction {
+            if !binds && self.text_ahead(0) != b"clobber" {
+                self.expected_report("`in`, `out`, `inout` or `clobber`");
             }
-            self.advance();
+            self.token_take();
         }
-        let name = if self.peek() == TokenKind::Identifier { self.leaf(NodeKind::Identifier) } else { 0 };
-        if name == 0 {
-            self.expected("an operand");
+        if self.kind_here() != TokenKind::Identifier {
+            self.expected_report("an operand");
             return 0;
         }
+        let name = self.leaf_add(NodeKind::Identifier);
         self.stack.push(name);
-        let operand_type = if binds && self.eat(TokenKind::Colon) { self.type_expect() } else { 0 };
+        let operand_type = if binds && self.token_take_if(TokenKind::Colon) { self.required_type_read() } else { 0 };
         self.stack.push(operand_type);
-        let value = if binds && self.symbol_eat(b"=") { self.value_expect() } else { 0 };
+        let value = if binds && self.symbol_take_if(b"=") { self.required_value_read() } else { 0 };
         self.stack.push(value);
-        self.list_node(NodeKind::AsmOperand, first, mark)
+        self.list_node_add(NodeKind::AsmOperand, first, children_start)
     }
 
     /// `{ statements }`.
-    fn block(&mut self, mode: Statements) -> u32 {
-        let first = self.advance();
-        let mark = self.stack.len();
+    fn block_read(&mut self, mode: StatementsOf) -> u32 {
+        let first = self.token_take();
+        let children_start = self.stack.len();
         let items = self.tree.named_items.len();
-        self.statements(mode);
-        self.items_settle(items);
-        self.close_expect(TokenKind::BraceClose, "`}`");
-        self.list_node(NodeKind::Block, first, mark)
+        self.statements_read(mode);
+        self.named_items_filter(items);
+        self.closer_read(TokenKind::BraceClose, "`}`");
+        self.list_node_add(NodeKind::Block, first, children_start)
     }
 
     /// `fn[captures](parameters) -> result requires ... limit ... body`, R-050; a body without braces is an
     /// expression, and only a function with no result or clause takes one. A function type that is another's result is
     /// no `literal`: the clauses and the body after it are the outer function's.
-    fn function(&mut self, literal: bool) -> u32 {
-        let first = self.advance();
+    fn function_read(&mut self, literal: bool) -> u32 {
+        let first = self.token_take();
         let items = self.tree.named_items.len();
-        let mark = self.stack.len();
-        let captures = if self.peek() == TokenKind::BracketOpen && self.adjacent(0) {
-            self.list(NodeKind::CaptureList, TokenKind::BracketClose, Item::Capture).0
+        let children_start = self.stack.len();
+        let captures = if self.is_touching(TokenKind::BracketOpen) {
+            self.bracketed_list_read(NodeKind::CaptureList, TokenKind::BracketClose, ListItem::Capture).node
         } else {
             0
         };
         self.stack.push(captures);
-        let parameters = if self.peek() == TokenKind::ParenOpen {
-            self.list(NodeKind::ParameterList, TokenKind::ParenClose, Item::Parameter).0
+        let parameters = if self.kind_here() == TokenKind::ParenOpen {
+            self.bracketed_list_read(NodeKind::ParameterList, TokenKind::ParenClose, ListItem::Parameter).node
         } else {
-            self.expected("`(`");
+            self.expected_report("`(`");
             0
         };
         self.stack.push(parameters);
-        let result = if self.symbol_eat(b"->") { self.function_result() } else { 0 };
+        let result = if self.symbol_take_if(b"->") { self.function_result_read() } else { 0 };
         self.stack.push(result);
-        let (requires, limit) = if literal { self.clauses() } else { (0, 0) };
-        self.stack.push(requires);
-        self.stack.push(limit);
-        let bare = literal && result == 0 && requires == 0 && limit == 0;
-        let body = if literal && self.peek() == TokenKind::BraceOpen {
-            self.block(Statements::Block)
-        } else if bare && (self.operand_starts(0, NORMAL) || self.whole_starts(0, NORMAL) || self.operator_at(0)) {
-            self.chain(NORMAL)
-        } else {
-            0
-        };
+        let clauses = if literal { self.clauses_read() } else { Clauses::default() };
+        self.stack.extend([clauses.requires, clauses.limit]);
+        let has_parameters_alone = result == 0 && clauses.requires == 0 && clauses.limit == 0;
+        let body = if literal { self.function_body_read(has_parameters_alone) } else { 0 };
         self.stack.push(body);
-        self.items_settle(items);
-        self.list_node(NodeKind::Function, first, mark)
+        self.named_items_filter(items);
+        self.list_node_add(NodeKind::Function, first, children_start)
+    }
+
+    /// A function literal's body, 0 for a type's: a block, or an expression where `takes_expression`.
+    fn function_body_read(&mut self, takes_expression: bool) -> u32 {
+        if self.kind_here() == TokenKind::BraceOpen {
+            return self.block_read(StatementsOf::Block);
+        }
+        let expression_starts =
+            self.operand_starts(0, NORMAL) || self.standalone_expression_starts(0, NORMAL) || self.is_operator(0);
+        if takes_expression && expression_starts { self.expression_read(NORMAL) } else { 0 }
     }
 
     /// A result type with the name a clause reads it by, R-319, and its marks and tags, R-073.
-    fn function_result(&mut self) -> u32 {
-        let first = self.token(0);
-        if self.peek() == TokenKind::Identifier && self.kind_at(1) == TokenKind::Colon {
-            let name = self.leaf(NodeKind::Identifier);
-            self.advance();
-            let result = self.result_type();
-            return self.node(NodeKind::Named, first, [name, result]);
+    fn function_result_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        if self.kind_here() == TokenKind::Identifier && self.kind_ahead(1) == TokenKind::Colon {
+            let name = self.leaf_add(NodeKind::Identifier);
+            self.token_take();
+            let result = self.result_type_read();
+            return self.node_add(NodeKind::Named, first, [name, result]);
         }
-        self.result_type()
+        self.result_type_read()
     }
 
-    fn result_type(&mut self) -> u32 {
-        let first = self.token(0);
-        let annotated = matches!(self.peek(), TokenKind::At | TokenKind::Hash);
-        let annotations = if annotated { self.annotations().0 } else { 0 };
-        let result = self.chain(RESULT);
+    fn result_type_read(&mut self) -> u32 {
+        let first = self.token_ahead(0);
+        let is_annotated = matches!(self.kind_here(), TokenKind::At | TokenKind::Hash);
+        let annotations = if is_annotated { self.annotations_read().node } else { 0 };
+        let result = self.expression_read(RESULT);
         if result == 0 {
-            self.expected("a result type");
+            self.expected_report("a result type");
         }
-        if annotations == 0 { result } else { self.node(NodeKind::Annotated, first, [annotations, result]) }
+        if annotations == 0 { result } else { self.node_add(NodeKind::Annotated, first, [annotations, result]) }
     }
 
     /// `struct(parameters) { members } requires ...`, and `union` and `enum` with a head type, `enum u8 { ... }` or
     /// `enum open u8 { ... }`, R-037.
-    fn aggregate(&mut self, context: Context) -> u32 {
-        let kind = match self.peek() {
+    fn type_body_read(&mut self, context: Context) -> u32 {
+        let kind = match self.kind_here() {
             TokenKind::Struct => NodeKind::Struct,
             TokenKind::Union => NodeKind::Union,
             _ => NodeKind::Enum,
         };
-        let first = self.advance();
+        let first = self.token_take();
         let items = self.tree.named_items.len();
-        let mark = self.stack.len();
+        let children_start = self.stack.len();
         // An enum takes no parameters, so a `(` there is no `{`.
-        let parameters = if kind != NodeKind::Enum && self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
-            self.list(NodeKind::ParameterList, TokenKind::ParenClose, Item::Parameter).0
-        } else {
-            0
-        };
+        let parameters = if kind == NodeKind::Enum { 0 } else { self.touching_parameters_read() };
         self.stack.push(parameters);
-        let open = kind == NodeKind::Enum
-            && self.text_at(0) == b"open"
-            && matches!(self.kind_at(1), TokenKind::Identifier | TokenKind::BraceOpen);
-        if open {
-            self.advance();
-            if self.peek() == TokenKind::BraceOpen {
-                self.expected("the open enum's backing type");
-            }
+        if kind == NodeKind::Enum {
+            self.open_enum_word_read();
         }
-        let head = if kind != NodeKind::Struct && self.peek() == TokenKind::Identifier {
-            self.leaf(NodeKind::Identifier)
-        } else {
-            0
-        };
+        let has_head = kind != NodeKind::Struct && self.kind_here() == TokenKind::Identifier;
+        let head = if has_head { self.leaf_add(NodeKind::Identifier) } else { 0 };
         self.stack.push(head);
-        let members = if self.peek() == TokenKind::BraceOpen {
-            let members_first = self.advance();
-            let members_mark = self.stack.len();
-            self.statements(Statements::Members(kind));
-            self.close_expect(TokenKind::BraceClose, "`}`");
-            self.list_node(NodeKind::Members, members_first, members_mark)
-        } else {
-            self.expected("`{`");
-            0
-        };
+        let members = self.members_read(kind);
         self.stack.push(members);
-        let (requires, limit) = if context.clauses { self.clauses() } else { (0, 0) };
-        self.stack.push(requires);
-        self.stack.push(limit);
-        self.items_settle(items);
-        self.list_node(kind, first, mark)
+        let clauses = if context.clauses { self.clauses_read() } else { Clauses::default() };
+        self.stack.extend([clauses.requires, clauses.limit]);
+        self.named_items_filter(items);
+        self.list_node_add(kind, first, children_start)
+    }
+
+    /// Passes the `open` of `enum open u8`, which needs its backing type.
+    fn open_enum_word_read(&mut self) {
+        let is_open =
+            self.text_ahead(0) == b"open" && matches!(self.kind_ahead(1), TokenKind::Identifier | TokenKind::BraceOpen);
+        if !is_open {
+            return;
+        }
+        self.token_take();
+        if self.kind_here() == TokenKind::BraceOpen {
+            self.expected_report("the open enum's backing type");
+        }
+    }
+
+    /// `{ members }` of an `aggregate`.
+    fn members_read(&mut self, aggregate: NodeKind) -> u32 {
+        if self.kind_here() != TokenKind::BraceOpen {
+            self.expected_report("`{`");
+            return 0;
+        }
+        let first = self.token_take();
+        let children_start = self.stack.len();
+        self.statements_read(StatementsOf::Members(aggregate));
+        self.closer_read(TokenKind::BraceClose, "`}`");
+        self.list_node_add(NodeKind::Members, first, children_start)
     }
 
     /// Whether a distinct type starts at `offset`, `distinct u32` or `pub distinct u32`, R-044.
     fn distinct_starts(&self, offset: usize) -> bool {
-        let public = usize::from(self.kind_at(offset) == TokenKind::Pub);
-        self.kind_at(offset + public) == TokenKind::Distinct
+        let public = usize::from(self.kind_ahead(offset) == TokenKind::Pub);
+        self.kind_ahead(offset + public) == TokenKind::Distinct
     }
 
     /// `pub distinct(parameters) T requires ...`, the `pub` making its conversions public, R-044; it is the node's first
     /// token.
-    fn distinct(&mut self, context: Context) -> u32 {
-        let first = self.token(0);
-        self.eat(TokenKind::Pub);
-        self.advance();
-        let mark = self.stack.len();
-        let parameters = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
-            self.list(NodeKind::ParameterList, TokenKind::ParenClose, Item::Parameter).0
-        } else {
-            0
-        };
+    fn distinct_type_read(&mut self, context: Context) -> u32 {
+        let first = self.token_ahead(0);
+        self.token_take_if(TokenKind::Pub);
+        self.token_take();
+        let children_start = self.stack.len();
+        let parameters = self.touching_parameters_read();
         self.stack.push(parameters);
-        let base = self.prefixed("a type", context);
-        if self.operator_at(0) {
-            self.expected("no operator after a distinct type");
+        let base = self.prefixed_operand_read("a type", context);
+        if self.is_operator(0) {
+            self.expected_report("no operator after a distinct type");
         }
         self.stack.push(base);
-        let (requires, limit) = if context.clauses { self.clauses() } else { (0, 0) };
-        self.stack.push(requires);
-        self.stack.push(limit);
-        self.list_node(NodeKind::Distinct, first, mark)
+        let clauses = if context.clauses { self.clauses_read() } else { Clauses::default() };
+        self.stack.extend([clauses.requires, clauses.limit]);
+        self.list_node_add(NodeKind::Distinct, first, children_start)
     }
 
     /// `scope { ... }`, `scope "path"(arguments)` or the type `scope` itself, R-238.
-    fn scope_value(&mut self) -> u32 {
-        let first = self.advance();
-        match self.peek() {
+    fn scope_value_read(&mut self) -> u32 {
+        let first = self.token_take();
+        match self.kind_here() {
             TokenKind::BraceOpen => {
-                let block = self.block(Statements::Scope);
-                self.node(NodeKind::ScopeBlock, first, [block, 0])
+                let block = self.block_read(StatementsOf::Scope);
+                self.node_add(NodeKind::ScopeBlock, first, [block, 0])
             }
             TokenKind::String | TokenKind::StringUnterminated => {
-                let path = self.leaf(NodeKind::String);
-                let arguments = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
-                    self.list(NodeKind::ArgumentList, TokenKind::ParenClose, Item::Argument).0
-                } else {
-                    0
-                };
-                self.node(NodeKind::ScopeImport, first, [path, arguments])
+                let path = self.leaf_add(NodeKind::String);
+                let arguments = self.touching_arguments_read();
+                self.node_add(NodeKind::ScopeImport, first, [path, arguments])
             }
-            _ => self.node(NodeKind::ScopeImport, first, [0, 0]),
+            _ => self.node_add(NodeKind::ScopeImport, first, [0, 0]),
         }
     }
 
     /// `switch scrutinee { case ... }`, R-210.
-    fn switch(&mut self) -> u32 {
-        let first = self.advance();
-        let mark = self.stack.len();
-        let scrutinee = self.chain(RESTRICTED);
+    fn switch_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let children_start = self.stack.len();
+        let scrutinee = self.expression_read(RESTRICTED);
         if scrutinee == 0 {
-            self.expected("a value to switch on");
+            self.expected_report("a value to switch on");
         }
         self.stack.push(scrutinee);
-        if self.eat(TokenKind::BraceOpen) {
-            loop {
-                match self.peek() {
-                    TokenKind::Eof => break,
-                    TokenKind::BraceClose => break,
-                    TokenKind::Case => {
-                        let case = self.case();
-                        self.stack.push(case);
-                    }
-                    _ => {
-                        self.expected("`case`");
-                        let skipped = self.case_skip();
-                        if skipped == 0 {
-                            break;
-                        }
-                        self.stack.push(skipped);
-                    }
-                }
-            }
-            self.close_expect(TokenKind::BraceClose, "`}`");
+        if self.token_take_if(TokenKind::BraceOpen) {
+            self.cases_push();
+            self.closer_read(TokenKind::BraceClose, "`}`");
         } else {
-            self.expected("`{`");
+            self.expected_report("`{`");
         }
-        self.list_node(NodeKind::Switch, first, mark)
+        self.list_node_add(NodeKind::Switch, first, children_start)
+    }
+
+    /// Pushes a switch's cases, up to its `}`.
+    fn cases_push(&mut self) {
+        while !matches!(self.kind_here(), TokenKind::BraceClose | TokenKind::Eof) {
+            let is_case = self.kind_here() == TokenKind::Case;
+            if !is_case {
+                self.expected_report("`case`");
+            }
+            let case = if is_case { self.case_read() } else { self.tokens_skip_to_case() };
+            if case == 0 {
+                break;
+            }
+            self.stack.push(case);
+        }
     }
 
     /// Skips, balanced, to the next `case` or the switch's `}`.
-    fn case_skip(&mut self) -> u32 {
-        let first = self.token(0);
+    fn tokens_skip_to_case(&mut self) -> u32 {
         let start = self.position;
-        while !matches!(self.peek(), TokenKind::Case | TokenKind::BraceClose | TokenKind::Eof) && self.group_pass() {}
-        if self.position == start { 0 } else { self.node(NodeKind::Error, first, [0, 0]) }
+        while !matches!(self.kind_here(), TokenKind::Case | TokenKind::BraceClose | TokenKind::Eof)
+            && self.bracket_group_skip()
+        {}
+        self.skipped_tokens_node_add(start)
     }
 
     /// `case pattern, pattern if guard { ... }`.
-    fn case(&mut self) -> u32 {
-        let first = self.advance();
-        let mark = self.stack.len();
+    fn case_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let children_start = self.stack.len();
         loop {
             let items = self.tree.named_items.len();
-            let pattern = self.chain(RESTRICTED);
-            self.items_place(items, ItemPlace::Pattern);
+            let pattern = self.expression_read(RESTRICTED);
+            self.named_items_place(items, ItemPlace::Pattern);
             if pattern == 0 {
-                self.expected("a pattern");
+                self.expected_report("a pattern");
                 break;
             }
             self.stack.push(pattern);
-            if !self.eat(TokenKind::Comma) {
+            if !self.token_take_if(TokenKind::Comma) {
                 break;
             }
         }
-        if self.peek() == TokenKind::If {
-            let guard_first = self.advance();
-            let guard_mark = self.stack.len();
-            loop {
-                let condition = if self.peek() == TokenKind::Let { self.binding() } else { self.chain(GUARD) };
-                if condition == 0 {
-                    self.expected("a condition");
-                    break;
-                }
-                self.stack.push(condition);
-                if !self.eat(TokenKind::And) {
-                    break;
-                }
-            }
-            let guard = self.list_node(NodeKind::Guard, guard_first, guard_mark);
+        if self.kind_here() == TokenKind::If {
+            let guard = self.case_guard_read();
             self.stack.push(guard);
         }
-        let block = self.block_expect();
+        let block = self.required_block_read();
         if block != 0 {
             self.stack.push(block);
         }
-        self.list_node(NodeKind::Case, first, mark)
+        self.list_node_add(NodeKind::Case, first, children_start)
+    }
+
+    /// `if condition and let pattern := value` of a case.
+    fn case_guard_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let children_start = self.stack.len();
+        loop {
+            let condition = if self.kind_here() == TokenKind::Let {
+                self.let_condition_read()
+            } else {
+                self.expression_read(GUARD)
+            };
+            if condition == 0 {
+                self.expected_report("a condition");
+                break;
+            }
+            self.stack.push(condition);
+            if !self.token_take_if(TokenKind::And) {
+                break;
+            }
+        }
+        self.list_node_add(NodeKind::Guard, first, children_start)
     }
 
     /// `let pattern := value`, an entry of a form or a guard, R-276, its value ending at the `and` that joins the next.
-    fn binding(&mut self) -> u32 {
-        let first = self.advance();
-        let pattern = self.pattern("a pattern", true, Self::operand_chain);
-        if !self.eat(TokenKind::ColonEqual) {
-            self.expected("`:=`");
+    fn let_condition_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let pattern = self.pattern_read("a pattern", true, |parser| parser.expression_read(OPERAND));
+        if !self.token_take_if(TokenKind::ColonEqual) {
+            self.expected_report("`:=`");
         }
-        let value = self.chain(BINDING);
+        let value = self.expression_read(BINDING);
         if value == 0 {
-            self.operand_expected("a value");
+            self.missing_operand_report("a value");
         }
-        self.node(NodeKind::LetOperand, first, [pattern, value])
+        self.node_add(NodeKind::LetOperand, first, [pattern, value])
     }
 
     /// `loop:name limit ... { ... }`, R-067.
-    fn loop_parse(&mut self) -> u32 {
-        let first = self.advance();
-        let mark = self.stack.len();
-        let label = self.label();
+    fn loop_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let children_start = self.stack.len();
+        let label = self.label_read();
         self.stack.push(label);
-        let limit = if self.peek() == TokenKind::Limit { self.limit() } else { 0 };
+        let limit = self.optional_limit_read();
         self.stack.push(limit);
-        let block = self.block_expect();
+        let block = self.required_block_read();
         self.stack.push(block);
-        self.list_node(NodeKind::Loop, first, mark)
+        self.list_node_add(NodeKind::Loop, first, children_start)
     }
 
     /// `asm(arguments)[operands] { ... }`, R-241.
-    fn asm(&mut self) -> u32 {
-        let first = self.advance();
-        let mark = self.stack.len();
-        let arguments = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
-            self.list(NodeKind::ArgumentList, TokenKind::ParenClose, Item::Argument).0
-        } else {
-            self.expected("`(` and the architecture");
-            0
-        };
+    fn asm_read(&mut self) -> u32 {
+        let first = self.token_take();
+        let children_start = self.stack.len();
+        let arguments = self.touching_arguments_read();
+        if arguments == 0 {
+            self.expected_report("`(` and the architecture");
+        }
         self.stack.push(arguments);
-        let operands = if self.peek() == TokenKind::BracketOpen && self.adjacent(0) {
-            self.list(NodeKind::ArgumentList, TokenKind::BracketClose, Item::AsmOperand).0
+        let operands = if self.is_touching(TokenKind::BracketOpen) {
+            self.bracketed_list_read(NodeKind::ArgumentList, TokenKind::BracketClose, ListItem::AsmOperand).node
         } else {
             0
         };
         self.stack.push(operands);
-        let block = self.block_expect();
+        let block = self.required_block_read();
         self.stack.push(block);
-        self.list_node(NodeKind::Asm, first, mark)
+        self.list_node_add(NodeKind::Asm, first, children_start)
     }
 
     /// A form from its leading word, R-270: words, operands, `limit` clauses and blocks, `unroll for` one skeleton. An
     /// operand ends at a `{`, at `in`, at `with` and at a name, which is then a word, and two never stand side by side; after a
     /// block only a word on the `}`'s line goes on; and only a reserved word after a word opens a nested form, which
     /// takes the rest of this one, so `else if` nests.
-    fn form(&mut self, context: Context) -> u32 {
-        let first = self.token(0);
-        let mark = self.stack.len();
-        let unrolls = self.peek() == TokenKind::Unroll;
-        let walks = unrolls || self.peek() == TokenKind::For;
-        let user_word = self.peek() == TokenKind::Identifier;
-        let word = self.word(true);
+    fn worded_form_read(&mut self, context: Context) -> u32 {
+        let first = self.token_ahead(0);
+        let children_start = self.stack.len();
+        let leading = self.kind_here();
+        let word = self.form_word_read(true);
         self.stack.push(word);
-        if unrolls && self.peek() == TokenKind::For {
-            let word = self.word(false);
+        if leading == TokenKind::Unroll && self.kind_here() == TokenKind::For {
+            let word = self.form_word_read(false);
             self.stack.push(word);
         }
-        let opening = self.stack.len();
-        let mut previous = Element::Word;
-        let mut assigns = false;
-        // The named items before the last operand.
-        let mut items = self.tree.named_items.len();
-        loop {
-            let after_word = previous == Element::Word;
-            let (element, next) = match self.peek() {
-                // `if a { }; else { }`: the form goes on once the `;` is gone, so its word is no second error, R-142.
-                TokenKind::Semicolon if context.statement && previous == Element::Block && self.form_resumes() => {
-                    while self.peek() == TokenKind::Semicolon {
-                        self.semicolon_reject("");
-                    }
-                    continue;
-                }
-                _ if previous == Element::Block && self.newline_before(0) => break,
-                TokenKind::In | TokenKind::Else | TokenKind::With => {
-                    if walks && self.peek() == TokenKind::In {
-                        self.items_place(items, ItemPlace::Pattern);
-                    }
-                    (self.word(false), Element::Word)
-                }
-                // `if a { } c = 1;`: a form that assigns itself, `with x = 1 { }`, may have meant another assignment.
-                TokenKind::Identifier if previous == Element::Block && !assigns && self.assignment_follows() => {
-                    if context.statement {
-                        self.statement_joined();
-                    }
-                    break;
-                }
-                TokenKind::Identifier if !self.hole_at(0) && self.word_at(previous) => {
-                    (self.word(false), Element::Word)
-                }
-                // The name after a block goes on with the form, R-270, and `f"x"` is that name touching a string.
-                TokenKind::PrefixedString if previous == Element::Block => {
-                    self.expected("a space between the form's word and its operand");
-                    break;
-                }
-                _ if previous == Element::Block => break,
-                TokenKind::BraceOpen => (self.block(Statements::Block), Element::Block),
-                // `if ready [total] { }`: a `[` after a space opens the block's captures, R-066, never an index.
-                TokenKind::BracketOpen => {
-                    if self.adjacent(0) && self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Identifier {
-                        self.expected("a space between the form's word and its block");
-                    }
-                    (self.whole(NORMAL), Element::Block)
-                }
-                // `for x in limit { }`: a clause bounds what stands before it, and `in` and `else` still lack that.
-                TokenKind::Limit if after_word && self.tree.tokens.kind(TokenIndex(self.previous())).is_keyword() => {
-                    self.expected("an operand");
-                    (self.limit(), Element::Operand)
-                }
-                TokenKind::Limit => (self.limit(), Element::Operand),
-                TokenKind::If | TokenKind::For | TokenKind::While | TokenKind::Unroll | TokenKind::Tail
-                    if after_word =>
-                {
-                    let nested = self.operand(Context { statement: context.statement, ..FORM });
-                    self.stack.push(nested);
-                    break;
-                }
-                TokenKind::Switch | TokenKind::Loop if after_word => (self.operand(FORM), Element::Block),
-                _ if after_word && self.operand_starts(0, FORM) => {
-                    // A name is a word only before a spaced operand, R-270.
-                    let word_is_name = self.tree.tokens.kind(TokenIndex(self.previous())) == TokenKind::Identifier;
-                    if word_is_name && self.adjacent(0) {
-                        self.expected("a space between the form's word and its operand");
-                    }
-                    items = self.tree.named_items.len();
-                    let operand = self.chain(FORM);
-                    if user_word {
-                        self.items_place(items, ItemPlace::Unresolved);
-                    }
-                    (operand, Element::Operand)
-                }
-                _ => break,
-            };
-            if element == 0 {
+        let mut form = FormRead {
+            statement: context.statement,
+            walks: matches!(leading, TokenKind::Unroll | TokenKind::For),
+            is_declared: leading == TokenKind::Identifier,
+            assigns: false,
+            previous: FormElement::Word,
+            operand_items: self.tree.named_items.len(),
+        };
+        let parts_start = self.stack.len();
+        while let Some(part) = self.form_part_read(&mut form) {
+            if part.element == FormElement::NestedForm {
+                self.stack.push(part.node);
                 break;
             }
-            self.stack.push(element);
-            assigns |= next == Element::Operand && self.tree.is_assignment(NodeIndex(element), self.source);
-            if next == Element::Block && previous == Element::OperandFailed {
-                self.guessed_end = self.position;
+            if part.node == 0 {
+                break;
             }
-            let last = self.tree.tokens.kind(TokenIndex(self.previous()));
-            let failed = next == Element::Operand && (self.operand_missing_at == self.position || last.is_error());
-            previous = if failed { Element::OperandFailed } else { next };
+            self.stack.push(part.node);
+            self.form_previous_update(&mut form, &part);
         }
-        if self.stack.len() == opening {
-            self.expected("an operand or a block of the form");
+        if self.stack.len() == parts_start {
+            self.expected_report("an operand or a block of the form");
         }
-        self.list_node(NodeKind::Form, first, mark)
+        self.list_node_add(NodeKind::Form, first, children_start)
+    }
+
+    /// Notes the part just read as the form's previous one.
+    #[inline]
+    fn form_previous_update(&mut self, form: &mut FormRead, part: &FormPart) {
+        if part.element == FormElement::Block && form.previous == FormElement::OperandFailed {
+            self.guessed_end = self.position;
+        }
+        form.previous = part.element;
+        if part.element == FormElement::Operand {
+            form.assigns |= self.tree.is_assignment(NodeIndex(part.node), self.source);
+            if self.operand_missing_at == self.position || self.kind_before().is_error() {
+                form.previous = FormElement::OperandFailed;
+            }
+        }
+    }
+
+    /// The form's next part, `None` where it ends.
+    #[inline]
+    fn form_part_read(&mut self, form: &mut FormRead) -> Option<FormPart> {
+        if form.previous == FormElement::Block {
+            return self.form_part_after_block_read(form);
+        }
+        let after_word = form.previous == FormElement::Word;
+        match self.kind_here() {
+            TokenKind::In | TokenKind::Else | TokenKind::With => Some(self.connecting_word_read(form)),
+            TokenKind::Identifier if !self.is_operator_hole(0) && self.is_form_word(form.previous) => {
+                Some(FormPart { node: self.form_word_read(false), element: FormElement::Word })
+            }
+            TokenKind::BraceOpen => {
+                Some(FormPart { node: self.block_read(StatementsOf::Block), element: FormElement::Block })
+            }
+            // `if ready [total] { }`: a `[` after a space opens the block's captures, R-066, never an index.
+            TokenKind::BracketOpen => {
+                if self.touches_previous(0) && self.kind_before() == TokenKind::Identifier {
+                    self.expected_report("a space between the form's word and its block");
+                }
+                Some(FormPart { node: self.standalone_expression_read(NORMAL), element: FormElement::Block })
+            }
+            TokenKind::Limit => {
+                // `for x in limit { }`: a clause bounds what stands before it, and `in` and `else` still lack that.
+                if after_word && self.kind_before().is_keyword() {
+                    self.expected_report("an operand");
+                }
+                Some(FormPart { node: self.limit_read(), element: FormElement::Operand })
+            }
+            TokenKind::If | TokenKind::For | TokenKind::While | TokenKind::Unroll | TokenKind::Tail if after_word => {
+                let context = Context { statement: form.statement, ..FORM };
+                Some(FormPart { node: self.operand_read(context), element: FormElement::NestedForm })
+            }
+            TokenKind::Switch | TokenKind::Loop if after_word => {
+                Some(FormPart { node: self.operand_read(FORM), element: FormElement::Block })
+            }
+            _ if after_word && self.operand_starts(0, FORM) => Some(self.form_operand_read(form)),
+            _ => None,
+        }
+    }
+
+    /// The part after a block: a word on the line of its `}`, or none.
+    fn form_part_after_block_read(&mut self, form: &FormRead) -> Option<FormPart> {
+        if form.statement && self.kind_here() == TokenKind::Semicolon && self.form_continues_after_semicolon() {
+            // `if a { }; else { }`: the form goes on once the `;` is gone, so its word is no second error, R-142.
+            while self.kind_here() == TokenKind::Semicolon {
+                self.semicolon_refuse("");
+            }
+        }
+        if self.line_breaks_before(0) {
+            return None;
+        }
+        match self.kind_here() {
+            TokenKind::In | TokenKind::Else | TokenKind::With => Some(self.connecting_word_read(form)),
+            // `if a { } c = 1;`: a form that assigns itself, `with x = 1 { }`, may have meant another assignment.
+            TokenKind::Identifier if !form.assigns && self.is_assignment_next() => {
+                if form.statement {
+                    self.joined_statement_report();
+                }
+                None
+            }
+            TokenKind::Identifier if !self.is_operator_hole(0) => {
+                Some(FormPart { node: self.form_word_read(false), element: FormElement::Word })
+            }
+            // The name after a block goes on with the form, R-270, and `f"x"` is that name touching a string.
+            TokenKind::PrefixedString => {
+                self.expected_report("a space between the form's word and its operand");
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// `in`, `else` or `with`; what a `for` has before its `in` is a pattern.
+    fn connecting_word_read(&mut self, form: &FormRead) -> FormPart {
+        if form.walks && self.kind_here() == TokenKind::In {
+            self.named_items_place(form.operand_items, ItemPlace::Pattern);
+        }
+        FormPart { node: self.form_word_read(false), element: FormElement::Word }
+    }
+
+    /// The operand after a word.
+    fn form_operand_read(&mut self, form: &mut FormRead) -> FormPart {
+        // A name is a word only before a spaced operand, R-270.
+        if self.touches_previous(0) && self.kind_before() == TokenKind::Identifier {
+            self.expected_report("a space between the form's word and its operand");
+        }
+        form.operand_items = self.tree.named_items.len();
+        let node = self.expression_read(FORM);
+        if form.is_declared {
+            self.named_items_place(form.operand_items, ItemPlace::Unresolved);
+        }
+        FormPart { node, element: FormElement::Operand }
     }
 
     /// Whether the name here is a word of the form: any after an operand; after another word one that cannot be an
     /// operand, since what follows it is an operand and no word; and any on the closing `}`'s line, R-270.
-    fn word_at(&self, previous: Element) -> bool {
+    fn is_form_word(&self, previous: FormElement) -> bool {
         match previous {
-            Element::Operand | Element::OperandFailed | Element::Block => true,
-            Element::Word => {
-                let suffixed = self.postfix_at(2)
-                    || matches!(self.kind_at(2), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
-                        && self.adjacent(2);
-                let next = self.kind_at(1);
-                let next_is_word = next == TokenKind::Limit || (next == TokenKind::Identifier && !suffixed);
-                !next_is_word && self.form_goes_on(1, FORM)
+            FormElement::Operand | FormElement::OperandFailed | FormElement::Block | FormElement::NestedForm => true,
+            FormElement::Word => {
+                let has_suffix = self.is_postfix_operator(2)
+                    || matches!(self.kind_ahead(2), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
+                        && self.touches_previous(2);
+                let next = self.kind_ahead(1);
+                let next_is_word = next == TokenKind::Limit || (next == TokenKind::Identifier && !has_suffix);
+                !next_is_word && self.form_continues_with(1, FORM)
             }
         }
     }
 
-    fn assignment_follows(&self) -> bool {
-        self.kind_at(1) == TokenKind::Symbol && is_assignment(self.text_at(1))
+    fn is_assignment_next(&self) -> bool {
+        self.kind_ahead(1) == TokenKind::Symbol && is_assignment(self.text_ahead(1))
     }
 
     /// Reports the name an assignment follows for standing on the line of the closing `}` before it, where it goes on
     /// with the form, R-270; it starts the statement that a line break before it makes it.
-    fn statement_joined(&mut self) {
-        if self.report_begins() {
-            let range = self.tree.tokens.range(TokenIndex(self.token(0)));
-            let found = self.found_describe();
+    fn joined_statement_report(&mut self) {
+        if self.is_report_due() {
+            let span = self.span_here();
+            let found = self.token_describe();
             let message = format!("{found} goes on with the form before it, being on the line of its `}}`");
             let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
-                .with_primary(Span::new(self.file, range.start, range.end), "a word of the form, not a new statement")
+                .with_primary(span, "a word of the form, not a new statement")
                 .with_help("start the statement on a line of its own")
-                .with_edit(Applicability::Certain, Span::new(self.file, range.start, range.start), "\n");
+                .with_edit(Applicability::Certain, Span::new(self.file, span.start, span.start), "\n");
             self.tree.diagnostics.push(diagnostic);
         }
     }
 
     /// A form's word, the leading one with its label, `for:outer`.
-    fn word(&mut self, leads: bool) -> u32 {
-        let first = self.advance();
-        let label = if leads { self.label() } else { 0 };
-        self.node(NodeKind::Word, first, [label, 0])
+    fn form_word_read(&mut self, leads: bool) -> u32 {
+        let first = self.token_take();
+        let label = if leads { self.label_read() } else { 0 };
+        self.node_add(NodeKind::Word, first, [label, 0])
+    }
+}
+
+/// `PatternNameInvalid`, R-212: `as` gives a field its new name and `=` matches what is inside it, so a plain name
+/// after `=` is an error, but for a constant's, which a pattern that may fail matches by value. A name of the file is a
+/// constant when a `const` or the scope line's parameters declare it around the pattern; the prelude declares no value
+/// a pattern matches, R-258. A name only a compile time parameter or an `unroll for` gives around the pattern may be
+/// meant either way, so its fix is `suggested`. `field as _` and `field as field` are written shorter, and a literal
+/// names nothing. Judged over a whole file, for the constants, and apart from `parse`, whose tree holds either
+/// spelling.
+pub fn pattern_names_check(tree: &SyntaxTree, source: &[u8], file: FileId) -> Vec<Diagnostic> {
+    if tree.named_items.is_empty() {
+        return Vec::new();
+    }
+    let matches_name = |item: &NamedItem| tree.kind(item.node) == NodeKind::Chain && item.place == ItemPlace::Pattern;
+    let constants =
+        if tree.named_items.iter().any(matches_name) { constants_find(tree, source) } else { BTreeMap::new() };
+    tree.named_items.iter().filter_map(|&item| pattern_name_check(tree, source, file, item, &constants)).collect()
+}
+
+/// The names of a file known at compile time, each with every place that gives it.
+type Constants<'source> = BTreeMap<&'source [u8], Vec<Constant>>;
+
+/// What gives a name its constant and the bytes that see it.
+#[derive(Clone)]
+struct Constant {
+    seen: Range<u32>,
+    kind: ConstantKind,
+}
+const _: () = assert!(size_of::<Constant>() == 12);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConstantKind {
+    /// A `const` or a scope line's parameter.
+    Declared,
+    /// A compile time parameter or a name of an `unroll for`.
+    Expanded,
+}
+
+/// The two nodes of `field = name` and `field as name`.
+struct FieldName {
+    field: NodeIndex,
+    name: NodeIndex,
+}
+
+/// What is wrong with an item that gives a field a name.
+struct NameFault {
+    message: &'static str,
+    label: String,
+    help: &'static str,
+    /// The word that belongs between the two, none where the field alone says it.
+    word: Option<&'static str>,
+}
+
+fn pattern_name_check(
+    tree: &SyntaxTree,
+    source: &[u8],
+    file: FileId,
+    item: NamedItem,
+    constants: &Constants<'_>,
+) -> Option<Diagnostic> {
+    let renames = tree.kind(item.node) == NodeKind::Rename;
+    let FieldName { field, name } = if renames {
+        FieldName { field: tree.slot(item.node, 0)?, name: tree.slot(item.node, 1)? }
+    } else {
+        tree.field_named(item.node, source)?
+    };
+    let text = |node: NodeIndex| tree.tokens.text(tree.main_token(node), source);
+    let name_start = tree.byte_range(name).start;
+    let is_seen = |kind: ConstantKind| {
+        let given = constants.get(text(name)).filter(|_| item.place == ItemPlace::Pattern);
+        given.is_some_and(|given| given.iter().any(|one| one.kind == kind && one.seen.contains(&name_start)))
+    };
+    let matches_constant = !renames && is_seen(ConstantKind::Declared);
+    let fault = name_fault(item.place, renames, matches_constant, text(field), text(name))?;
+    let is_unsure = item.place == ItemPlace::Literal || (!renames && is_seen(ConstantKind::Expanded));
+    let applicability = if is_unsure { Applicability::Suggested } else { Applicability::Certain };
+    let bytes = tree.byte_range(item.node);
+    let mut diagnostic = Diagnostic::error(Code::PatternNameInvalid, fault.message)
+        .with_primary(Span::new(file, bytes.start, bytes.end), fault.label)
+        .with_note("in a pattern `as` gives a field its new name and `=` matches what is inside it")
+        .with_help(fault.help);
+    for edit in name_edits(tree, source, FieldName { field, name }, fault.word)? {
+        let span = Span::new(file, edit.bytes.start, edit.bytes.end);
+        diagnostic = diagnostic.with_edit(applicability, span, edit.text);
+    }
+    Some(diagnostic)
+}
+
+/// What is wrong with `field as name`, which `renames`, or `field = name`, `None` for one R-212 allows.
+fn name_fault(place: ItemPlace, renames: bool, matches_constant: bool, field: &[u8], name: &[u8]) -> Option<NameFault> {
+    let field_text = String::from_utf8_lossy(field);
+    if place == ItemPlace::Literal {
+        return Some(NameFault {
+            message: "a literal gives no new name",
+            label: format!("`{field_text}` is a field to build"),
+            help: "write `=` before the field's value",
+            word: Some("="),
+        });
+    }
+    if name == b"_" {
+        return renames.then(|| NameFault {
+            message: "`_` is no name",
+            label: "binds nothing".to_owned(),
+            help: "match the field with `= _`",
+            word: Some("="),
+        });
+    }
+    if matches_constant {
+        return None;
+    }
+    if field == name {
+        return Some(NameFault {
+            message: "a field renamed to its own name",
+            label: format!("`{field_text}` alone binds the field under its own name"),
+            help: "write the field alone",
+            word: None,
+        });
+    }
+    if renames {
+        return None;
+    }
+    Some(NameFault {
+        message: "`=` gives no new name",
+        label: format!("binds the field `{field_text}` as `{}`", String::from_utf8_lossy(name)),
+        help: "write `as` before the new name",
+        word: Some("as"),
+    })
+}
+
+/// A replacement of bytes of the source.
+struct NameEdit {
+    bytes: Range<u32>,
+    text: String,
+}
+const _: () = assert!(size_of::<NameEdit>() == 32);
+
+/// The edits that write `word` between a field and its name, or without one leave the field alone. With a comment
+/// between the two only the word itself changes, and the comment stays where it is.
+fn name_edits(tree: &SyntaxTree, source: &[u8], item: FieldName, word: Option<&str>) -> Option<Vec<NameEdit>> {
+    let field_end = tree.byte_range(item.field).end;
+    let name = tree.byte_range(item.name);
+    let written = tree.tokens.range(significant_after(&tree.tokens, tree.main_token(item.field)));
+    let between = source.get(field_end as usize..name.start as usize)?;
+    let has_comment = between.trim_ascii().len() > (written.end - written.start) as usize;
+    if !has_comment {
+        return Some(vec![match word {
+            Some(word) => NameEdit { bytes: field_end..name.start, text: format!(" {word} ") },
+            None => NameEdit { bytes: field_end..name.end, text: String::new() },
+        }]);
+    }
+    let Some(word) = word else {
+        return Some(vec![
+            NameEdit { bytes: written, text: String::new() },
+            NameEdit { bytes: name, text: String::new() },
+        ]);
+    };
+    let space_unless_blank = |byte: Option<&u8>| if byte.is_some_and(u8::is_ascii_whitespace) { "" } else { " " };
+    let before = space_unless_blank(source[..written.start as usize].last());
+    let after = space_unless_blank(source.get(written.end as usize));
+    Some(vec![NameEdit { bytes: written, text: format!("{before}{word}{after}") }])
+}
+
+/// A node `constants_find` is still to visit.
+struct ConstantVisit {
+    node: NodeIndex,
+    /// The file or the block around it, which sees a `const`.
+    scope: NodeIndex,
+    /// The function or the type around it, which sees its own parameters.
+    holder: NodeIndex,
+}
+const _: () = assert!(size_of::<ConstantVisit>() == 12);
+
+/// Takes the names `patterns` bind, emptying it: a name, a new name, and the names of what is inside a field.
+pub fn names_bound<'source>(
+    tree: &SyntaxTree,
+    source: &'source [u8],
+    patterns: &mut Vec<NodeIndex>,
+    mut take: impl FnMut(&'source [u8]),
+) {
+    while let Some(name) = patterns.pop() {
+        match tree.kind(name) {
+            NodeKind::Identifier => take(tree.tokens.text(tree.main_token(name), source)),
+            NodeKind::CompileTime => patterns.extend(tree.slot(name, 0)),
+            NodeKind::Rename | NodeKind::Literal => patterns.extend(tree.slot(name, 1)),
+            NodeKind::Chain => patterns.extend(tree.child_last(name)),
+            NodeKind::ItemList | NodeKind::Tuple | NodeKind::Paren => patterns.extend(tree.children(name)),
+            _ => {}
+        }
+    }
+}
+
+/// Every name a `const` of the file, its scope line's parameters, a compile time parameter or an `unroll for` gives,
+/// with the scope that sees it.
+fn constants_find<'source>(tree: &SyntaxTree, source: &'source [u8]) -> Constants<'source> {
+    let root = SyntaxTree::ROOT;
+    let mut constants = Constants::new();
+    let mut open = vec![ConstantVisit { node: root, scope: root, holder: root }];
+    let mut patterns = Vec::new();
+    while let Some(ConstantVisit { node, mut scope, mut holder }) = open.pop() {
+        match tree.kind(node) {
+            NodeKind::Block => scope = node,
+            NodeKind::Function | NodeKind::Struct | NodeKind::Union | NodeKind::Distinct => holder = node,
+            _ => {}
+        }
+        if let Some(constant) = constant_patterns(tree, &ConstantVisit { node, scope, holder }, &mut patterns) {
+            names_bound(tree, source, &mut patterns, |name| {
+                constants.entry(name).or_default().push(constant.clone());
+            });
+        }
+        open.extend(tree.children(node).map(|child| ConstantVisit { node: child, scope, holder }));
+    }
+    constants
+}
+
+/// Adds the patterns whose names the visited node makes constants to `patterns`, and says what those are; `None` for a
+/// node that makes none.
+fn constant_patterns(tree: &SyntaxTree, visit: &ConstantVisit, patterns: &mut Vec<NodeIndex>) -> Option<Constant> {
+    let node = visit.node;
+    let declared = || Constant { seen: tree.byte_range(visit.scope), kind: ConstantKind::Declared };
+    let parameter = || Constant { seen: tree.byte_range(visit.holder), kind: ConstantKind::Expanded };
+    match tree.kind(node) {
+        NodeKind::Declaration => {
+            let first = tree.main_token(node);
+            let is_public = tree.tokens.kind(first) == TokenKind::Pub;
+            let keyword = if is_public { significant_after(&tree.tokens, first) } else { first };
+            if tree.tokens.kind(keyword) != TokenKind::Const {
+                return None;
+            }
+            patterns.extend(tree.slot(node, 0));
+            Some(declared())
+        }
+        NodeKind::ScopeLine => {
+            let parameters = tree.slot(node, 1).into_iter().flat_map(|list| tree.children(list));
+            patterns.extend(parameters.filter_map(|parameter| tree.slot(parameter, 0)));
+            Some(declared())
+        }
+        // A type's parameters are known at compile time without a `$`, R-051.
+        NodeKind::Parameter if tree.kind(visit.holder) != NodeKind::Function => {
+            patterns.extend(tree.slot(node, 0));
+            Some(parameter())
+        }
+        // `$name`, a parameter's or one its type binds, `Stack($T, $capacity)`.
+        NodeKind::CompileTime => {
+            patterns.extend(tree.slot(node, 0));
+            Some(parameter())
+        }
+        // `unroll for pattern in ...`: the pattern stands after the two words, and what follows it sees its names.
+        NodeKind::Form if tree.tokens.kind(tree.main_token(node)) == TokenKind::Unroll => {
+            let pattern = tree.children(node).nth(2)?;
+            patterns.push(pattern);
+            let seen = tree.byte_range(pattern).end..tree.byte_range(node).end;
+            Some(Constant { seen, kind: ConstantKind::Expanded })
+        }
+        _ => None,
     }
 }
 
