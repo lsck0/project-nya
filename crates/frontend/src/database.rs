@@ -291,7 +291,15 @@ fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declara
 #[salsa::tracked(returns(clone))]
 pub(crate) fn operators(db: &dyn salsa::Database) -> Arc<Operators> {
     let _span = harness::probe!("operators");
-    Arc::new(check::operators_build(db))
+    Arc::new(check::operators_build(db, Program::get(db).files(db)))
+}
+
+/// The operator declarations of one file and their index, for its duplicates, R-186, so they ask no signature of
+/// another file.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn file_operators(db: &dyn salsa::Database, file: SourceFile) -> Arc<Operators> {
+    let _span = harness::probe!("file_operators");
+    Arc::new(check::operators_build(db, &[file]))
 }
 
 /// The groups and operator heads a file declares, from its declarations' copies: the firewall that keeps an edit
@@ -1346,6 +1354,20 @@ mod tests {
         let codes = |core: &str| file_codes([core, "scope main;\n"], "/std/core.nl");
         assert_eq!(codes(&core), []);
         assert_eq!(codes(&format!("{core}{}", operator("u8", "+", "add"))), [(Code::NameTaken, 6)]);
+    }
+
+    #[test]
+    fn an_operator_of_a_later_phase_in_a_broken_file_stops_no_other_files_duplicates() {
+        let operator = |symbol: &str, name: &str| {
+            format!("@intrinsic(\"u8.{name}\") pub const u8.(_ {symbol} _): fn(a: u8, b: u8) -> u8;\n")
+        };
+        let core = format!("{CORE}{}{}", operator("+", "add"), operator("-", "subtract"));
+        let broken = "scope main;\nconst f := fn(a: u32) -> u32 {\n    return a in;\n};\n\
+            const (_ in _) := fn(value: $T, other: $T) -> T { return value; };\n";
+        let (database, main) = loaded(broken);
+        let codes: Vec<Code> = database.file_diagnostics(main).iter().map(|diagnostic| diagnostic.code).collect();
+        assert_eq!(codes, [Code::UnexpectedToken], "the main file has its one error");
+        assert_eq!(file_codes([&core, broken], "/std/core.nl"), [], "the prelude asks no signature of the main file");
     }
 
     #[test]

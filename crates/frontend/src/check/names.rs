@@ -125,9 +125,9 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
     }
     let signature = known(declaration)?;
     if let SignatureKind::Operator(operator) = &signature.kind {
-        let operators = queries::operators(db);
+        let operators = queries::file_operators(db, file);
         let (symbol, function) = (name_text(db, operator.operator), &operator.function);
-        let alike = operators.alike(db, file, symbol, operator.owner, &function.parameters, function.result);
+        let alike = operators.alike(symbol, operator.owner, &function.parameters, function.result);
         let mut above = alike.map(|entry| entry.declaration).take_while(|&other| other != declaration);
         return above.find(|&other| known(other).is_some());
     }

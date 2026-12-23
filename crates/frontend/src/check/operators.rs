@@ -2,7 +2,7 @@
 
 use std::hash::{Hash as _, Hasher as _};
 
-use super::{Db, SignatureKind, Type, View, program_files};
+use super::{Db, SignatureKind, Type, View};
 use crate::database::{self as queries, Declaration, DeclarationKind, SourceFile, name_text};
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -37,7 +37,7 @@ pub struct OperatorEntry {
 }
 const _: () = assert!(size_of::<OperatorEntry>() == 28);
 
-/// Every operator declaration of the program, in file and source order, and two indexes: by key, a binary
+/// Every operator declaration of the program or of one file, in file and source order, and two indexes: by key, a binary
 /// operator's symbol and operand types, a conversion's target and source, so the checker finds an operator use's
 /// candidates by binary search, and by symbol, its group's associativity.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -98,21 +98,17 @@ impl Operators {
             .filter(move |entry| self.symbol(entry) == symbol && self.key(entry) == operands)
     }
 
-    /// The operators and conversions of `file` no use tells from one declared there with the symbol, the owner and the
-    /// types given, itself among them, R-186, in source order.
-    pub fn alike<'operators>(
-        &'operators self,
-        db: Db<'operators>,
-        file: SourceFile,
+    /// The operators and conversions no use tells from one declared with the symbol, the owner and the types given,
+    /// itself among them, R-186, in file and source order.
+    pub fn alike(
+        &self,
         symbol: &str,
         owner: Type,
         parameters: &[Type],
         result: Type,
-    ) -> impl Iterator<Item = &'operators OperatorEntry> {
-        self.of_key(symbol, operand_types(owner, parameters)).filter(move |entry| {
-            (entry.owner, entry.result, self.parameters(entry)) == (owner, result, parameters)
-                && entry.declaration.file(db) == file
-        })
+    ) -> impl Iterator<Item = &OperatorEntry> {
+        self.of_key(symbol, operand_types(owner, parameters))
+            .filter(move |entry| (entry.owner, entry.result, self.parameters(entry)) == (owner, result, parameters))
     }
 
     /// The operators `symbol` over `left` and `right`, or with an empty symbol the conversions into `left` from
@@ -121,8 +117,11 @@ impl Operators {
         let mut matches = OperatorMatches { first: None, count: 0 };
         for entry in self.of_key(symbol, (left, right)) {
             let file = entry.declaration.file(db);
-            let mut alike = self.alike(db, file, symbol, entry.owner, self.parameters(entry), entry.result);
-            if alike.next().is_some_and(|first| first.declaration != entry.declaration) {
+            let mut alike = self.alike(symbol, entry.owner, self.parameters(entry), entry.result);
+            if alike
+                .find(|other| other.declaration.file(db) == file)
+                .is_some_and(|first| first.declaration != entry.declaration)
+            {
                 continue;
             }
             matches.count += 1;
@@ -187,12 +186,12 @@ fn literal_pairs(view: &View<'_>, literal: NodeIndex) -> Vec<(NodeIndex, NodeInd
         .collect()
 }
 
-/// Every operator declaration of the program, in file and source order, with each symbol's group.
-pub(crate) fn operators_build(db: Db<'_>) -> Operators {
+/// Every operator declaration of the files, in file and source order, with each symbol's group.
+pub(crate) fn operators_build(db: Db<'_>, files: &[SourceFile]) -> Operators {
     let groups = precedence_groups(db);
     let mut operators = Operators::default();
     let mut symbol_groups: Vec<(String, SymbolGroup)> = Vec::new();
-    for &file in program_files(db) {
+    for &file in files {
         let names = queries::scope_declarations(db, file);
         for entry in &names.entries {
             if entry.kind != DeclarationKind::Function || entry.name[0] != entry.name[1] {
