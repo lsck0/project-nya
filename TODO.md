@@ -66,6 +66,15 @@ week 2's test over a copy of the grammar, passes; R-007's gate tests landed with
 stays unlisted beside them. Open: the loader and its summary, waiting on the `unsafe` question, and the lexing and
 `limit` questions.
 
+Week 2's program generator and the Neovim plugin landed on 2026-12-22 too: `crates/fuzz/src/generate.rs`, the seeded
+choice-sequence generator of valid P1a core programs, which the parse and format properties and the reducer test use;
+`editors/nvim/`, R-402's plugin built from P0 by the designer's decision, its headless test a `./ci fast` step, `nvim`
+from the devenv's `neovim-unwrapped` 0.13.0, `PASS 88 checks, 0 failed`. `./ci fast` passes on master `8b420c5`;
+`./ci full` there fails only on two P4 gate tests, `r016_watcher_folds_each_save_into_one_change_and_watches_on` and
+`r016_watcher_polls_every_second_once_the_inotify_watch_limit_is_reached`: its shuttle step runs the `harness` target
+under `--cfg shuttle` skipping only the shuttle-listed test, so the open gate tests beside it report `ci: FAIL` there
+instead of `ci: open`. Open: that step's skips, the tree-sitter loader, the f-string hole's injection.
+
 ## Next
 
 - The grammar's loader once the `unsafe` question below is settled: the `tree-sitter` crate 0.27.3 as `crates/fuzz`'s
@@ -1217,3 +1226,9 @@ public syntax gaps stay under Questions, each with its recommended form and alte
 sequences of valid P1a core programs replayed from the sequence alone, its soundness walk and corruption property in
 `tests/fuzz/generate.rs` and its `[stage.program_generator]` row; it replaces the parser branch's smaller generator in
 the parse and format properties.
+2026-12-23: landed `wip/intern`, `wip/parse-format`, `wip/tree-sitter`, `wip/generate` and `wip/nvim` on master as
+`d30f613`, `01cafb1`, `138e245`, `53b00fa` and `8b420c5`, each reviewed, its review findings fixed (the grammar's
+corpus test narrowed beside the r007 gate tests over one CLI runner, the reducer test ported to the new generator, the
+Neovim pin in COMPILER_SPEC, Dependencies), and `./ci fast` passing at each. `./ci full` on `8b420c5`: `ci: FAIL 2`, the
+two r016 tests under the shuttle step, which skips only `[package.metadata.ci] shuttle`'s tests of the target it runs;
+every other step passed or stayed `ci: open`, the wall-time clauses skipped with other `fence` jobs running.
