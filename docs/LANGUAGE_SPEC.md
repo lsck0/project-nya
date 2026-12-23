@@ -3675,41 +3675,43 @@ with context.allocator = memory {
       fresh `temporary`, both made by `thread.start`, gives `random` a child generator split from the parent's by the
       new thread's index, so the streams differ and are fixed by the seed, never by start order, keeps the parent's
       `environment`, so a thread started in a simulation sees the simulated platform, keeps the parent's `logger`, so a
-      chosen sink and level, R-265, hold on every thread, keeps the parent's `hash_key`, so a map crosses threads as it
-      is, R-226, starts every other field from its defaults, carries none of the parent's other `with` replacements, and
-      sets only what the call names, such as `state`, the struct the program tags `#context.State`, passed as a value
-      that must be `Sendable`, R-250, usually a struct of `Mutex` handles, or the call is a compile error. Mutable data
-      both threads write lives in a `thread.Mutex(T)` handle, R-235, that the creator passes. A pool, a job system or a
-      server's workers take one such context in their options, `.{ context = context.for_thread(.{ ... }) }`, and each
-      worker starts from a copy of it with an `allocator` and a `temporary` arena of its own. `join` hands the arena
-      `thread.start` made as `allocator` over to the `context.allocator` of the thread that joins, `adopt`, R-188, which
-      cannot fail; one the call named stays its owner's: what the thread allocated, a container it grew first, R-277,
-      among it, stays valid as if the joining thread had pushed it there, and the container may grow again on that
-      thread. A worker of `thread.group`, and so of `iter`'s parallel folds, follows the same rule, its arena handed
-      over at the end of the block, and so does a pool's or a server's worker when the pool or the server ends. A thread
-      that is never joined keeps its arena until the process ends. An arena takes pushes from one thread at a time, so
-      sharing one is asked for by name, `context.for_thread(.{ allocator = memory })`, by a caller that sees to it that
-      no other thread pushes into `memory` until the join; the race detector of R-297 reports one that does. An
-      `allocator` named in the context a pool or a server takes is refused with kind `assert`, R-121, where more than
-      one worker starts from it. A container that several threads grow under one lock, R-235, is created with an arena
-      named for it and used under that lock alone, since otherwise it keeps the arena of whichever thread grew it first.
-      A test or a simulation gives its own. Before `main` and before each test, every field starts from its struct's
-      defaults, R-117, and the environment from the process, or from the test's own. Context fields lay out ordered by
-      the stable key of their declaring scope, R-025, so entry from C and the crash capture read them by offset, and a
-      patch that adds or removes a field reruns `main` under `nya watch`, R-029. The context is the one state not passed
-      as a parameter, and every function reaches it without naming it: no signature lists it and nothing propagates
-      through callers. The language server shows on each function the context fields it and its callees read and write,
-      and `nya check +context` lists them, so the dependency is seen without being written. The field list is a library,
-      `std/context`, not the language: `context.environment` is the program's start: `program`, the name it was started
-      under, argv's first entry; `arguments`, the rest of argv; `variables`, the environment variables; `executable`,
-      the path of the running file; `working_directory`; `process_id`; and `platform`, the operating system,
-      architecture, CPU features, page size and processor count, R-232. Beside it stand `context.allocator`, the default
-      arena, and `context.temporary`, a scratch arena reset per frame or request; the observers `context.logger` and
-      `context.profiler`, while the crash handler is only the one `@crash_handler` function, R-121, never a context
-      field; `context.random`, the seeded generator, and `context.entropy`; `context.hash_key: (u64, u64)`, the key of
-      every `Map` and `Set`, R-226; the effect tables of R-224 and the registries of R-263; `context.thread`, its index
-      and name; and `context.state`, the one struct the program tags `#context.State`. A program reads its arguments as
-      `context.environment.arguments` and nowhere else, so a test runs `main` with any command line.
+      chosen sink and level, R-265, hold on every thread, keeps the parent's `live`, so one list shows what the whole
+      program holds open, R-432, keeps the parent's `hash_key`, so a map crosses threads as it is, R-226, starts every
+      other field from its defaults, carries none of the parent's other `with` replacements, and sets only what the call
+      names, such as `state`, the struct the program tags `#context.State`, passed as a value that must be `Sendable`,
+      R-250, usually a struct of `Mutex` handles, or the call is a compile error. Mutable data both threads write lives
+      in a `thread.Mutex(T)` handle, R-235, that the creator passes. A pool, a job system or a server's workers take one
+      such context in their options, `.{ context = context.for_thread(.{ ... }) }`, and each worker starts from a copy
+      of it with an `allocator` and a `temporary` arena of its own. `join` hands the arena `thread.start` made as
+      `allocator` over to the `context.allocator` of the thread that joins, `adopt`, R-188, which cannot fail; one the
+      call named stays its owner's: what the thread allocated, a container it grew first, R-277, among it, stays valid
+      as if the joining thread had pushed it there, and the container may grow again on that thread. A worker of
+      `thread.group`, and so of `iter`'s parallel folds, follows the same rule, its arena handed over at the end of the
+      block, and so does a pool's or a server's worker when the pool or the server ends. A thread that is never joined
+      keeps its arena until the process ends. An arena takes pushes from one thread at a time, so sharing one is asked
+      for by name, `context.for_thread(.{ allocator = memory })`, by a caller that sees to it that no other thread
+      pushes into `memory` until the join; the race detector of R-297 reports one that does. An `allocator` named in the
+      context a pool or a server takes is refused with kind `assert`, R-121, where more than one worker starts from it.
+      A container that several threads grow under one lock, R-235, is created with an arena named for it and used under
+      that lock alone, since otherwise it keeps the arena of whichever thread grew it first. A test or a simulation
+      gives its own. Before `main` and before each test, every field starts from its struct's defaults, R-117, and the
+      environment from the process, or from the test's own. Context fields lay out ordered by the stable key of their
+      declaring scope, R-025, so entry from C and the crash capture read them by offset, and a patch that adds or
+      removes a field reruns `main` under `nya watch`, R-029. The context is the one state not passed as a parameter,
+      and every function reaches it without naming it: no signature lists it and nothing propagates through callers. The
+      language server shows on each function the context fields it and its callees read and write, and `nya check
+      +context` lists them, so the dependency is seen without being written. The field list is a library, `std/context`,
+      not the language: `context.environment` is the program's start: `program`, the name it was started under, argv's
+      first entry; `arguments`, the rest of argv; `variables`, the environment variables; `executable`, the path of the
+      running file; `working_directory`; `process_id`; and `platform`, the operating system, architecture, CPU features,
+      page size and processor count, R-232. Beside it stand `context.allocator`, the default arena, and
+      `context.temporary`, a scratch arena reset per frame or request; the observers `context.logger` and
+      `context.profiler`, and `context.live`, the list of what the program holds open, R-432, while the crash handler is
+      only the one `@crash_handler` function, R-121, never a context field; `context.random`, the seeded generator, and
+      `context.entropy`; `context.hash_key: (u64, u64)`, the key of every `Map` and `Set`, R-226; the effect tables of
+      R-224 and the registries of R-263; `context.thread`, its index and name; and `context.state`, the one struct the
+      program tags `#context.State`. A program reads its arguments as `context.environment.arguments` and nowhere else,
+      so a test runs `main` with any command line.
 - [ ] **R-315** nya's calling convention passes `context` to every nya function as an implicit first parameter in a
       register, as Odin does, and no signature shows it, R-200. A `@c_import` call passes none. One thread-local slot
       per thread holds the pointer only for entry from C, a `@c_export` function or a callback trampoline, R-227, and
@@ -4266,34 +4268,35 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
 - [ ] **R-208** Every trap writes a crash report before the crash handler runs, R-121, in every build, release included,
       in two halves. Capture runs in the crashed process on preallocated memory and raw system calls only, taking no
       lock: it stops the other threads, by signal or `SuspendThread`, then writes the registers, each thread's stack up
-      to a cap, 1 MiB by default, the module list with build ids, the trace ring of R-242, the log ring of R-265 and the
-      trap record. That file is the report. The rings are written lock-free per thread, so a trap while holding a mutex
-      leaves the lock held and the capture still completes, and a `thread.group`'s sibling workers are stopped by the
-      capture, never joined. Rendering, every parameter and local by name and value included, reads the capture back
-      with the debug info, never the live stack: in `nya crash <report>`, or on the default handler's sound path, which
-      prints it to the terminal, R-121, R-164. A report shows every local the debug info locates and says how many it
-      could not, and a value the optimizer removed prints as optimized out. A `release` or `bench` build records where
-      each local lives as it does for R-162 but writes it to a separate debug file beside the executable, never into it,
-      so the executable stays lean. A key, a password or a token is tagged `#secret`, a library's tag, R-073,
-      `std/text`'s, bound by `const .{ secret } := scope "std/text";`, and wherever a value is shown it reads
-      `<redacted>`: in a hole of any option, before any `format` its type attaches, R-209, in a log record, a trace,
-      `debug.print`, R-161, a listing and a crash report, where it is captured but never rendered or sent. On a type the
-      tag follows the value everywhere, into every struct, list, union and local that holds one; on a field, or a
-      variant with a payload, it hides that part whenever its struct or union is shown. It follows no copy of another
-      type: `key.bytes` taken out of a tagged `Key`, or a tagged field's value taken out of its struct, is a plain value
-      and shows as one, so what must stay hidden after it leaves its struct gets a tagged type of its own. The code that
-      shows values reads the tag as any other, `meta.tag_find`; the compiler knows none and writes every tag of a type,
-      of a field and of a variant, its type's stable symbol and its value, into the debug info, so `nya crash` and `nya
-      debug`, R-163, hide a `#secret` value and can show the other tags. A document is both shown and read back, so
-      whoever writes a type that holds a secret through `serde` says which it is, R-177. On `wasm64-web`, where a
-      program cannot read its own stack, the report holds the trap record, the trace ring and the JavaScript stack
-      string, and locals only in `debug`, through a shadow record of each frame's locals that the compiler emits; this
-      is the one exception the capability table's `in-process locals` column states, R-308. The report goes to
-      `out/crash/program/` under `nya run`, to the platform's per-user data directory for an installed program, to the
-      origin-private file system on the web and to the serial console on `none`. Under `nya watch` a report and every
-      trace frame carry the patch revision, R-352, and `nya crash` reads that revision's debug info. `out_of_memory` is
-      raised for an arena budget or a refused reservation only: Linux overcommit ends a process with `SIGKILL`, which
-      writes no report, and nothing promises one.
+      to a cap, 1 MiB by default, the module list with build ids, the trace ring of R-242, the log ring of R-265, the
+      notes and the list of what the program held open, R-432, and the trap record. That file is the report. The rings
+      are written lock-free per thread, so a trap while holding a mutex leaves the lock held and the capture still
+      completes, and a `thread.group`'s sibling workers are stopped by the capture, never joined. Rendering, every
+      parameter and local by name and value included, reads the capture back with the debug info, never the live stack:
+      in `nya crash <report>`, or on the default handler's sound path, which prints it to the terminal, R-121, R-164. A
+      report shows every local the debug info locates and says how many it could not, and a value the optimizer removed
+      prints as optimized out. A `release` or `bench` build records where each local lives as it does for R-162 but
+      writes it to a separate debug file beside the executable, never into it, so the executable stays lean. A key, a
+      password or a token is tagged `#secret`, a library's tag, R-073, `std/text`'s, bound by `const .{ secret } :=
+      scope "std/text";`, and wherever a value is shown it reads `<redacted>`: in a hole of any option, before any
+      `format` its type attaches, R-209, in a log record, a trace, `debug.print`, R-161, a listing and a crash report,
+      where it is captured but never rendered or sent. On a type the tag follows the value everywhere, into every
+      struct, list, union and local that holds one; on a field, or a variant with a payload, it hides that part whenever
+      its struct or union is shown. It follows no copy of another type: `key.bytes` taken out of a tagged `Key`, or a
+      tagged field's value taken out of its struct, is a plain value and shows as one, so what must stay hidden after it
+      leaves its struct gets a tagged type of its own. The code that shows values reads the tag as any other,
+      `meta.tag_find`; the compiler knows none and writes every tag of a type, of a field and of a variant, its type's
+      stable symbol and its value, into the debug info, so `nya crash` and `nya debug`, R-163, hide a `#secret` value
+      and can show the other tags. A document is both shown and read back, so whoever writes a type that holds a secret
+      through `serde` says which it is, R-177. On `wasm64-web`, where a program cannot read its own stack, the report
+      holds the trap record, the trace ring and the JavaScript stack string, and locals only in `debug`, through a
+      shadow record of each frame's locals that the compiler emits; this is the one exception the capability table's
+      `in-process locals` column states, R-308. The report goes to `out/crash/program/` under `nya run`, to the
+      platform's per-user data directory for an installed program, to the origin-private file system on the web and to
+      the serial console on `none`. Under `nya watch` a report and every trace frame carry the patch revision, R-352,
+      and `nya crash` reads that revision's debug info. `out_of_memory` is raised for an arena budget or a refused
+      reservation only: Linux overcommit ends a process with `SIGKILL`, which writes no report, and nothing promises
+      one.
 - [ ] **R-242** Errors and traps carry traces in every build, release included. The language gives the sites: where an
       `error.Error` was created, through `meta.caller()`, R-063, and every `!` it passes, through `Propagating`, R-036.
       The trace ring is a library, `std/error`, not the language: it records them in a per-thread ring of 4096 sites
@@ -6395,20 +6398,62 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
       take a message, an f-string, R-209, R-281, `log.info(f"todo {id} is still open")`, and the call site, R-063. They
       go to `context.logger`, R-200. They are macros, R-255, so a record the level drops never builds its message or
       evaluates its holes. `log.count(name, n)`, `log.gauge(name, value)` and `log.histogram(name, value)` are metrics
-      named by compile time strings, `count` taking a `u64` and `gauge` and `histogram` any integer or float scalar. An
-      exporter wraps `context.logger` as an effect table wrapper does, R-224: text, JSON lines, or OTLP over
-      `context.network`. The default level is `info`, and the default exporter writes every record the level passes,
-      `info` too, as text to standard error, through `context.output`, which carries both streams, R-130. Standard
-      output belongs to the program's own output, so a log line never stands in what the next program of a pipe reads. A
-      program chooses another sink by putting another exporter into `context.logger`, text or JSON lines to standard
-      output or a file among them, and one that takes `cli.Diagnostics` sets the level from its command line, R-178. The
-      level is state of the logger `context.logger` points to and no field of the context: `log.level_set(level)` stores
-      it there, so it holds from then on, on every thread; an exporter that wraps a logger holds no level of its own and
-      passes both the set and the read to the one it wraps. A logger's type is `@synchronizes`, R-250, as an effect
-      table's is, so the threads that keep it share it. A test reads the records it logged through `log.captured()`, a
-      `Slice(*log.Record)` of the test's context, the capture being a `with context.logger` replacement, R-224. The last
-      64 records of each thread stay in a ring the crash report prints, R-208. The program's control socket is the hot
-      reload agent's owner-only, token-checked link, R-353, and `std/log` serves its records there.
+      named by compile time strings, `count` taking a `u64` and `gauge` and `histogram` any integer or float scalar;
+      what they add up to stands in `context.live`, R-432. An exporter wraps `context.logger` as an effect table wrapper
+      does, R-224: text, JSON lines, or OTLP over `context.network`. The default level is `info`, and the default
+      exporter writes every record the level passes, `info` too, as text to standard error, through `context.output`,
+      which carries both streams, R-130. Standard output belongs to the program's own output, so a log line never stands
+      in what the next program of a pipe reads. A program chooses another sink by putting another exporter into
+      `context.logger`, text or JSON lines to standard output or a file among them, and one that takes `cli.Diagnostics`
+      sets the level from its command line, R-178. The level is state of the logger `context.logger` points to and no
+      field of the context: `log.level_set(level)` stores it there, so it holds from then on, on every thread; an
+      exporter that wraps a logger holds no level of its own and passes both the set and the read to the one it wraps. A
+      logger's type is `@synchronizes`, R-250, as an effect table's is, so the threads that keep it share it. A test
+      reads the records it logged through `log.captured()`, a `Slice(*log.Record)` of the test's context, the capture
+      being a `with context.logger` replacement, R-224. The last 64 records of each thread stay in a ring the crash
+      report prints, R-208. The program's control socket is the hot reload agent's owner-only, token-checked link,
+      R-353, and `std/log` serves its records there, beside the list of R-432.
+- [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
+      program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
+      timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
+      so nobody else has to: `context.live.open(&KIND, name, site)` returns a `live.Object`, `close(object)` takes it
+      off, and in between `set`, `add`, `subtract`, `capacity_set`, `state_set`, `text_set`, `link_set`, `rename` and
+      `failed` say what became of it. `KIND` is a `live.Kind`, a constant of that module: the kind's name; its numbers,
+      each with a unit and with what reaching its capacity means, `.refuses`, `.evicts` or `.overwrites`; its states;
+      the names of its links to other objects, a lock `held by` a thread; its texts; and `sample`, a function for the
+      numbers only the system knows. An entry holds its name, the site and the thread that made it, when that was, its
+      sequence number, by which a person names it, `#12`, each number with its value, its peak and its capacity, its
+      state, links and texts, and its last failure with how many there were. A number that nothing knows is listed as
+      unknown, never as 0. A `live.Object` left at its default stands for one that is not listed, and every call takes
+      it. The registry also holds what `log.count`, `log.gauge` and `log.histogram`, R-265, add up to, the double
+      releases of R-318 and the notes a program leaves for its crash report. Every build lists, `release` included, so a
+      shipped program can be asked too. What each build holds: the objects, their names, sites, states, links, texts,
+      failures and every number that moves off a hot path in all of them; the numbers of a hot path, as each push into
+      an arena, kept behind the constant `live.IS_MEASURING`, only in the measuring builds of R-259; the stacks that
+      made and released an object, which a leak and a double release are printed with, in `debug`, `dev`, `test` and
+      `fuzz`. The cost: opening and closing an object is a clock read, a short lock and a copy of its name; moving a
+      number takes no lock, two atomic additions around the store; nothing allocates, and the memory is zeros the system
+      gives only for as many objects as were open at once, 65 536 at most in the program's own registry. Every bound is
+      a constant of `std/live`: past the last object, metric or note the program goes on and the registry counts what it
+      left out, and a name or a text too long keeps its end. One walk serves every reader, `context.live.walk(.{ kind,
+      since })`, which allocates nothing, reads each entry whole and may miss one opened or closed meanwhile;
+      `read(object)` reads one, `metric_read(index)` a metric, and `write(out)` writes the whole list as text, first how
+      much is missing from it. The readers are these. The program itself, for an overlay or a health page. The console,
+      `std/console`: its commands list what is open, whole or of one kind, count it by kind, show one object with its
+      links and the calls that made it, start the peaks again, list the double releases and the metrics, and follow an
+      object or a metric as it changes. The control socket, R-265, R-353, and `std/mcp`, which run those console
+      commands with the rights the program gave the peer, so they read the list no other way. The crash report, R-208:
+      the capture takes no lock and calls no `sample`, skips an entry that was half written, and writes the notes and
+      the whole list. The checker of R-318, which prints as a leak each object opened since a test, or `main`, began and
+      still listed at its end; arenas, heaps and threads, whose own modules report what is left of them, it leaves to
+      those. A name, a text, a failure or a note is plain text that all of these show, so whoever writes one leaves a
+      secret out, and a `#secret` value in a hole reads `<redacted>`, R-208. Order and sequence numbers follow from the
+      calls alone, never from an address or a real clock, so a seed lists the same twice; a test and each `sim.run` get
+      a registry of their own, `with context.live = &mut registry`, from `live.Registry.create(memory, objects_max)`.
+      The registry's type is `@synchronizes`, R-250, and a new thread keeps its parent's, R-200. The tests, P7: under a
+      seeded schedule that opens, moves and closes objects, a walk returns no entry that was never true, every object
+      open at the end is listed once, and a capture made at any step ends without waiting. That it needs nothing more is
+      the acceptance test of R-200 and R-259.
 
 ## Proofs, dropped
 
@@ -7368,10 +7413,10 @@ ns 1 2 096b6a9c12d76735
       `info` record for the load and one for each reload, with the path, the revision, the time it took and each changed
       field's path, old and new value and origin, and one `warn` record for each refusal, with its `serde.Failure` and
       the revision that stays. A watched file is one of the program's live objects from `open` to `settings.destroy()`,
-      its `#resource.Release`, R-318: it registers itself with `std/live`, the list of what a program holds open, as
-      files and arenas do, under its path and the site of the `open` call, with its revision, its reloads, its refusals
-      and when it was last read. The program walks that list, `std/log` serves it on the control socket beside its
-      records, R-265, R-353, and a crash report, R-208, prints it. A value tagged `#secret`, R-208, by its type, its
+      its `#resource.Release`, R-318: it registers itself with `std/live`, the list of what a program holds open, R-432,
+      as files and arenas do, under its path and the site of the `open` call, with its revision, its reloads, its
+      refusals and when it was last read. The program walks that list, `std/log` serves it on the control socket beside
+      its records, R-265, R-353, and a crash report, R-208, prints it. A value tagged `#secret`, R-208, by its type, its
       field or its variant, or inside one, reads `<redacted>` in all of these, a refused argument's or variable's text
       included, a change of one says only that it changed, and its origin still shows. A half-written file fails, since
       every field is required and every declaration ends in `;`, and the next poll reads it whole; a layer, or a file
