@@ -102,7 +102,11 @@ examples/hello/main.nl`, prints `hello, world`.
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
   `compile_frontend::codegen` and fuzzed by the `codegen` target over generated IR, COMPILER_SPEC, Fuzzing's 20th row.
   The `codegen` target's `cargo fuzz` wrapper is still to land beside `lex.rs` and `parse.rs` in
-  `fuzz/fuzz_targets/`. Open around it: the diagnostic code a `LinkError` becomes when `nya build` reports it,
+  `fuzz/fuzz_targets/`. A P0 gap beside it: the `check` wrapper is built without the fuzz crate's `backend` feature,
+  so libFuzzer fuzzes the checker but never the lowering or the verifier, though COMPILER_SPEC, Fuzzing, lowers a
+  success too, and only the `cargo test` target runs them; to land, a `backend = ["fuzz/backend"]` feature in
+  `fuzz/Cargo.toml` and `required-features` on the `check` and `codegen` bins, which `fuzz-smoke` passes on since
+  `b91a66b`. Open around it: the diagnostic code a `LinkError` becomes when `nya build` reports it,
   COMPILER_SPEC's failed spawn naming the tool, `nya build` printing it as an error line meanwhile; FastISel fallbacks
   counted, R-294; the trap kind reaching the crash handler, R-158.
 - `r378_checklist_passes_over_every_crate` stays open until the `load`, `check` and `codegen` stage rows pass,
