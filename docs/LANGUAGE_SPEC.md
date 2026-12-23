@@ -4273,10 +4273,13 @@ the debug info locates from it. The debugger replays a recorded run, R-163, R-16
       with its out-parameters, whose buffer sizes its `.ni` states, R-227; a C library that reaches the system on its
       own and has neither is unrecordable, and `-record` refuses it naming the library. No `std` hash or ordering uses
       addresses. Replay checkpoints `context.state` every N crossings, so stepping backwards replays from the last
-      checkpoint, not from the start. A recording under `nya watch` ends at the first patch, since replay needs one
-      build id. `nya test -replay <file>` replays a recording headless and reports the first divergence, and refuses a
-      recording of another build naming both build ids. A simulation seed replays the same way, through the `repro` line
-      of R-338. Recording and replay run where the capability table's `record and replay` column says yes, R-308.
+      checkpoint, not from the start. A checkpoint of `nya debug` includes the pages in which `std/crypto` counts what
+      must happen once, the messages of a channel and the use of a random value, which no snapshot of an arena holds,
+      so stepping back over them does not trap. A recording under `nya watch` ends at the first patch, since replay
+      needs one build id. `nya test -replay <file>` replays a recording headless and reports the first divergence, and
+      refuses a recording of another build naming both build ids. A simulation seed replays the same way, through the
+      `repro` line of R-338. Recording and replay run where the capability table's `record and replay` column says yes,
+      R-308.
 - [ ] **R-273** Each token of an expansion records its origin: an operand's token keeps the user's span, and a
       template's token keeps its definition's span with the id of the expansion. Debug information follows a policy per
       operator: the prelude's glue, the `switch` and `loop` an `if` or `for` becomes, collapses to the line of its use,

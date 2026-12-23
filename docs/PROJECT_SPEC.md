@@ -6503,3 +6503,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   one), the widened arithmetic on `x86_64` too (its FastISel takes the narrow intrinsics, and the instructions per line
   would rise), and refusing `call_c` on `wasm64` and `riscv64` until P8 (a scalar of 64 bits or fewer crosses there as
   clang passes it).
+
+- 2026-12-23, a debugger's checkpoint includes the counter pages of `std/crypto`, R-165. Decided by the agent under the
+  principle that a replay reruns the program bit for bit. An `aead.Channel` counts its nonces, and an `exchange.Opening`
+  marks that it was spent, in a page of its own beside every arena, so that `Arena.restore`, `engine/rewind` and a
+  saved file cannot take the count back and use a nonce twice; a state behind its page traps. A checkpoint of
+  `context.state` alone would trap the same way at the first step back. In a replay a number used again harms nothing,
+  since every effect is answered from the recording and no message leaves the process. Rejected: the count in the arena
+  (a restored world would encrypt two messages under one nonce), and no trap under a debugger (the build under it would
+  no longer be the one that was recorded).
