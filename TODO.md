@@ -170,12 +170,12 @@ corpus waits for the question on where its table is printed, Questions.
 - What code generation costs in `debug`, measured 2026-12-23 on 5575ff6f with the targets, not worked on. Programs of
   `nya develop corpus` have no FastISel fallback: 17 modules of three seeds pass `llc -O0 -fast-isel-abort=3`. In the
   bench `compile_frontend::codegen` SelectionDAG takes 48.8 of 194.3 million instructions; its IR is generated and two
-  of its ten integer classes are 128 bits wide, which always fall back, Questions, R-294. Its shapes are not counted one
-  by one. For 107,000 lines of the corpus a debug build took 1.2 s where `clang -O0` took 0.63 s for as much C, so the
-  cause lies elsewhere. In the LLVM IR of that program, not weighed by a build yet: 8,938 of 21,716 jumps go to a block
-  nothing else enters, 4,882 of them to the next one; 1,643 of 3,044 `phi`s have one value; a comparison is widened to
-  its byte and compared with zero again before the branch that reads it; an index of zero still writes a
-  `getelementptr`; and each checked operation adds a block for its trap, which C does not have.
+  of its ten integer classes are 128 bits wide, which always fall back, Questions, R-294, with what splitting its blocks
+  costs. For 107,000 lines of the corpus a debug build took 1.2 s where `clang -O0` took 0.63 s for as much C, so the
+  cause lies elsewhere. In the LLVM IR of that corpus program, not in the bench's, and not weighed by a build yet: 8,938
+  of 21,716 jumps go to a block nothing else enters, 4,882 of them to the next one; 1,643 of 3,044 `phi`s have one
+  value; a comparison is widened to its byte and compared with zero again before the branch that reads it; an index of
+  zero still writes a `getelementptr`; and each checked operation adds a block for its trap, which C does not have.
 - Week 2's other items: `crates/harness/src/intern.rs`; `editors/tree-sitter-nya/` brought to the first line;
   `generate.rs` feeding the `parse` and `format` bench inputs, a budget change by dated decision, since the inputs
   change.
@@ -1471,6 +1471,22 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   which each call pays for, makes `debug` and `release` call differently and contradicts P1a's frozen
   `r315_nya_calls_keep_every_argument_beside_the_context_and_c_calls_take_none`; (c) a 128-bit value as two `i64` for
   that class alone. Recommendation: (a); it changes R-294's text, so it waits, and until then they count as bugs.
+
+  A 128-bit row costs more than itself: FastISel reads a block from its end, so one it refuses takes every row above it
+  in the block along to SelectionDAG. Starting a new LLVM block before such a row avoids that, and was not taken on
+  2026-12-23 because it makes the code larger: values that live across the new block are spilled and reloaded. Measured
+  with `llc` 23.1.7 at `-O0` on `x86_64` over 1000 functions of eight loads, adds and stores and then a 128-bit load,
+  xor and store, per function:
+
+  | values used after the row | thousand instructions | with the split | bytes of `.text` | with the split |
+  |---------------------------|-----------------------|----------------|------------------|----------------|
+  | 0                         | 1511                  | 841            | 96               | 112            |
+  | 2                         | 1662                  | 973            | 144              | 160            |
+  | 4                         | 1794                  | 1076           | 176              | 208            |
+
+  For (c), a 128-bit argument of a call as two `i64`, measured the same way in thousands of instructions per function,
+  the code the same size each time: a constant 874 to 765 and a value loaded in the call's block 1812 to 1607, but a
+  value of another block 1035 to 1877 and a parameter 962 to 1719.
 
 ## Last stop
 
