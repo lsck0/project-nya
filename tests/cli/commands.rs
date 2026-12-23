@@ -2103,8 +2103,8 @@ const main := fn() {
     io.println(answer(emoji.value() == 0x1F600));
     let control: char = '\x7F';
     io.println(answer(control.value() == 127));
-    let quote := '\'';
-    io.println(answer(quote.value() == 39));
+    let single_quote := '\'';
+    io.println(answer(single_quote.value() == 39));
     let wide: u32 = '\u{E9}';
     io.println(answer(wide == 233));
 };

@@ -7916,3 +7916,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   unify again), and a malformed number as `N0003` or `N0005` (its structure is whole, and the grammar, which judges no
   number, R-007, accepts it, so the parser differential compares the two trees around one, and skips a bare `.` beside a
   number, which the grammar reads as a member's).
+- 2026-12-23, three more test programs that broke R-122, changed under the designer's decision of the same day that such
+  programs change and the rule stays: `quote` is reserved, so
+  `r100_character_literal_is_an_untyped_scalar_value_defaulting_to_char` and
+  `r100_character_literal_holds_its_scalar_value_at_run_time` name their local `single_quote`, and `block` is, so the
+  program of `r348_a_copy_overlaps_only_as_the_exact_self_copy` names its parameter `summed`. No assertion's meaning
+  and no recorded span moves. The hashes of the first two change; the third program stands in a constant outside its
+  test's tokens. Reverses the frozen text of those programs.

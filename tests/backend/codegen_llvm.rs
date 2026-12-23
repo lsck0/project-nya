@@ -4859,9 +4859,9 @@ const Block := struct {
     words: u64[8];
 };
 
-const block_sum := fn(block: *Block) -> u64 {
+const block_sum := fn(summed: *Block) -> u64 {
     let mut sum: u64 = 0;
-    for word in block.words[0..8] {
+    for word in summed.words[0..8] {
         sum += *word;
     }
     return sum;
