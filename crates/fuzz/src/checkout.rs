@@ -9,11 +9,13 @@ use std::sync::OnceLock;
 
 use frontend::check::PRELUDE_FILE;
 use frontend::database::{Database, SourceText};
-use frontend::loader::{Layout, SOURCE_EXTENSION, STD_DIRECTORY, import_resolve};
+use frontend::loader::{Layout, SOURCE_EXTENSION, STD_DIRECTORY, import_files, import_resolve};
 use harness::sim::{FileSystem, RealFileSystem, directory_files};
 
-/// The file a directory's scope is, where it has one, R-021.
-const DIRECTORY_SCOPE_FILE: &str = "index.nl";
+/// The checkout's `std/` on the disk.
+fn std_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(STD_DIRECTORY)
+}
 
 /// A file of `std/` and, once asked, the files its imports name.
 struct StdFile {
@@ -26,7 +28,7 @@ fn std_files() -> &'static BTreeMap<PathBuf, StdFile> {
     static FILES: OnceLock<BTreeMap<PathBuf, StdFile>> = OnceLock::new();
     FILES.get_or_init(|| {
         let files = RealFileSystem::new();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(STD_DIRECTORY);
+        let root = std_root();
         let paths = directory_files(&files, &root).unwrap_or_else(|error| panic!("{}: {error}", root.display()));
         paths
             .into_iter()
@@ -71,27 +73,16 @@ pub fn std_reached(sources: &[&[u8]]) -> Vec<(&'static Path, &'static [u8])> {
     reached.into_iter().collect()
 }
 
-/// The files of `std/` the imports of `source` name.
+/// The files of `std/` the imports of `source` name, as the loader takes them.
 fn std_imported(source: &[u8]) -> Vec<&'static Path> {
-    let layout = Layout { std: PathBuf::from("/std"), project: PathBuf::from("/project") };
+    let layout = Layout { std: std_root(), project: PathBuf::from("/project") };
     let path = layout.project.join("main.nl");
     let mut database = Database::new(layout.clone(), 1);
     database.apply_edit(std::slice::from_ref(&path), vec![SourceText::read(source.to_vec())]);
     let summary = database.file_summary(database.file(&path).expect("the edit added the file"));
-    summary.imports.iter().flat_map(|import| import_files(&layout, summary.import_path(import))).collect()
-}
-
-/// The files of `std/` an import of `text` names, as the loader takes them: the file where it stands, else a
-/// directory's `index.nl`, or every file under it where it has none, R-021.
-fn import_files(layout: &Layout, text: &str) -> Vec<&'static Path> {
-    let Ok(path) = import_resolve(layout, text) else { return Vec::new() };
-    let (Ok(file), Ok(directory)) = (path.file.strip_prefix(&layout.std), path.directory.strip_prefix(&layout.std))
-    else {
-        return Vec::new();
-    };
-    let named = [file, &directory.join(DIRECTORY_SCOPE_FILE)].map(|path| std_files().get_key_value(path));
-    match named.into_iter().flatten().next() {
-        Some((file, _)) => vec![file],
-        None => std_files().keys().map(PathBuf::as_path).filter(|file| file.starts_with(directory)).collect(),
-    }
+    let paths = summary.imports.iter().filter_map(|import| import_resolve(&layout, summary.import_path(import)).ok());
+    let files = paths.flat_map(|path| import_files(&RealFileSystem::new(), path));
+    files
+        .filter_map(|file| Some(std_files().get_key_value(file.strip_prefix(&layout.std).ok()?)?.0.as_path()))
+        .collect()
 }

@@ -562,3 +562,72 @@ fn a_syntax_error_in_one_body_executes_no_other_check() {
     assert_eq!(further, (true, expected.clone()), "and one that breaks otherwise");
     assert_eq!(edit(FROM), (true, expected), "and one that is whole again");
 }
+
+const DIRECTORIES_MAIN: &str = "scope main;
+
+const game := scope \"game\";
+const tools := scope \"tools\";
+const shapes := scope \"shapes\";
+
+const height := fn() -> u32 {
+    return game.world.HEIGHT;
+};
+
+const wear := fn() -> u32 {
+    return tools.axe.WEAR;
+};
+
+const width := fn() -> u32 {
+    return shapes.side(3);
+};
+";
+
+/// What a file added to a directory, renamed in it or taken from it executes: its own queries, the lookup of each
+/// import's path, `directory_scopes` of its directory alone, and the body that names a scope of that directory.
+#[test]
+fn a_directory_s_edit_executes_what_names_that_directory_alone() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let write = |path: &str, text: &str| {
+        platform.files.write(Path::new(path), text.as_bytes()).expect("the simulated file system writes");
+    };
+    write(MAIN_PATH, DIRECTORIES_MAIN);
+    write(SHAPES_PATH, DATABASE_SHAPES);
+    write("/project/game/world.nl", "scope world;\n\npub const HEIGHT: u32 = 8;\n");
+    write("/project/tools/axe.nl", "scope axe;\n\npub const WEAR: u32 = 2;\n");
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let executor = SimulatedExecutor::new(Seed(0));
+    let mut loaded = loader::load(&platform, &executor, layout, Path::new(MAIN_PATH));
+    let check = |loaded: &Loaded| {
+        let files = loaded.database.files();
+        files.iter().flat_map(|&file| loaded.file_check(file).0).map(|error| error.message).collect::<Vec<_>>()
+    };
+    assert_eq!(check(&loaded), Vec::<String>::new());
+    let queries = [
+        "file_parse",
+        "file_summary",
+        "import_scope",
+        "directory_scopes",
+        "scope_declarations",
+        "declaration_signature",
+        "body_check",
+    ];
+    let mut counted = |edit: &dyn Fn()| {
+        edit();
+        let mut errors = Vec::new();
+        let counts = database_executions_of(&queries, || {
+            loaded.refresh(&platform, &executor);
+            errors = check(&loaded);
+        });
+        (queries.map(|query| counts[query]), errors)
+    };
+    let none = Vec::<String>::new();
+    let sky = Path::new("/project/game/sky.nl");
+    let added = counted(&|| write("/project/game/sky.nl", "scope sky;\n\npub const DEPTH: u32 = 3;\n"));
+    assert_eq!(added, ([1, 1, 3, 1, 1, 1, 2], none.clone()), "`DEPTH` and `height` are checked");
+    let renamed = counted(&|| platform.files.rename(sky, Path::new("/project/game/air.nl")).expect("a rename"));
+    assert_eq!(renamed, ([1, 1, 3, 1, 1, 1, 2], none.clone()), "a file under another path is another file");
+    let removed = counted(&|| platform.files.remove_file(Path::new("/project/game/air.nl")).expect("a removal"));
+    assert_eq!(removed, ([0, 0, 3, 1, 0, 0, 1], none.clone()), "`height` is checked");
+    let unchanged = counted(&|| {});
+    assert_eq!(unchanged, ([0; 7], none), "a refresh that finds nothing new executes nothing");
+}

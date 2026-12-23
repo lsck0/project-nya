@@ -18,13 +18,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use frontend::database::SourceText;
 use frontend::diagnostic::Code;
-use frontend::loader::{Layout, STD_VARIABLE, load, project_root, std_directory};
+use frontend::loader::{Layout, Loaded, STD_VARIABLE, load, project_root, std_directory};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
     FailingReads, Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand,
-    ProcessOutput, Processes, ReadFailure, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
-    SimulatedGitRemote, Submodule, directory_files, git_repository_write, seeded_run,
+    ProcessOutput, Processes, Random, ReadFailure, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    SimulatedGitRemote, Submodule, directory_files, git_repository_write, seeded_run, seeds_pick,
 };
 use harness::trace::{EventKind, SessionOptions, session_begin};
 
@@ -2536,4 +2536,138 @@ fn every_schedule_loads_the_same_files_in_the_same_order() {
     for seed in 1..32 {
         assert_eq!(order(seed), reference, "schedule {seed}");
     }
+}
+
+/// A loaded program as values that name no id of its database: its files in load order, each directory's scopes, and
+/// every diagnostic with the text its spans cover, beside the first form of a later phase of each file.
+fn loaded_describe(loaded: &Loaded) -> Vec<String> {
+    let database = &loaded.database;
+    let mut lines: Vec<String> = loaded
+        .files
+        .iter()
+        .map(|file| format!("{} round {}", database.path(file.file).display(), file.round))
+        .collect();
+    lines.extend(database.directory_names().iter().map(|directory| format!("{directory:?}")));
+    for &file in database.files() {
+        let (diagnostics, form) = loaded.file_check(file);
+        lines.extend(form.map(|form| format!("{} awaits {}", database.path(file).display(), form.0)));
+        for diagnostic in diagnostics {
+            let places: Vec<String> = diagnostic
+                .labels
+                .iter()
+                .map(|label| {
+                    let at = database.diagnostic_file(file, label.span.file);
+                    format!("{}:{}..{}", database.path(at).display(), label.span.start, label.span.end)
+                })
+                .collect();
+            lines.push(format!("{:?} {} {places:?} {:?}", diagnostic.code, diagnostic.message, diagnostic.notes));
+        }
+    }
+    lines
+}
+
+const REFRESH_MAIN: &str = "scope main;
+
+const game := scope \"game\";
+const world := scope \"game/world\";
+const shapes := scope \"game/shapes\";
+
+const total := fn() -> u32 {
+    return game.world.SIZE + game.shapes.round.SIZE + world.SIZE + shapes.round.SIZE;
+};
+";
+
+/// Every place an import of `REFRESH_MAIN` looks at: what stands there, or not, is what an edit changes.
+const REFRESH_PATHS: &[(&str, &str)] = &[
+    ("/project/game/world.nl", "world"),
+    ("/project/game/sky.nl", "sky"),
+    ("/project/game/second.nl", "world"),
+    ("/project/game/index.nl", "game"),
+    ("/project/game/shapes/round.nl", "round"),
+    ("/project/game/shapes/index.nl", "shapes"),
+    ("/project/game/shapes.nl", "shapes"),
+    ("/project/game.nl", "game"),
+];
+
+/// A program whose files come and go between refreshes, some failing to read in one, is after each the one a fresh load
+/// gives.
+#[test]
+fn a_refreshed_program_is_the_one_a_fresh_load_gives() {
+    let test =
+        SeededTest { target: "frontend", name: "a_refreshed_program_is_the_one_a_fresh_load_gives", seeds_full: 100 };
+    let all = seeds_pick(&test, Platform::real().environment.as_ref()).len() as u64 >= test.seeds_full;
+    let mut sizes: BTreeSet<usize> = BTreeSet::new();
+    seeded_run(&test, |seed| {
+        let mut random = Random::from_seed(seed);
+        let platform = platform(&[("/project/main.nl", REFRESH_MAIN)]);
+        let root = Path::new("/project/main.nl");
+        let mut loaded = load(&platform, &SimulatedExecutor::new(seed), layout(), root);
+        for step in 0..12 {
+            for _ in 0..=random.below(2) {
+                let (path, scope) = REFRESH_PATHS[random.below(REFRESH_PATHS.len() as u64) as usize];
+                let path = Path::new(path);
+                let edited = match platform.files.exists(path) {
+                    true => platform.files.remove_file(path),
+                    false => {
+                        let text = format!("scope {scope};\n\npub const SIZE: u32 = 1;\n");
+                        platform.files.write(path, text.as_bytes())
+                    }
+                };
+                edited.map_err(|error| format!("{}: {error}", path.display()))?;
+            }
+            // What failed to read in one refresh is read again in the next.
+            let failing = REFRESH_PATHS[random.below(REFRESH_PATHS.len() as u64) as usize].0;
+            let failing = vec![(PathBuf::from(failing), ReadFailure::Error)];
+            let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
+            loaded.refresh(&Platform { files, ..platform.clone() }, &SimulatedExecutor::new(seed));
+            loaded.refresh(&platform, &SimulatedExecutor::new(Seed(seed.0 ^ step)));
+            let fresh = load(&platform, &SimulatedExecutor::new(seed), layout(), root);
+            let (refreshed, fresh) = (loaded_describe(&loaded), loaded_describe(&fresh));
+            sizes.insert(loaded.files.len());
+            if refreshed != fresh {
+                return Err(format!("step {step}: refreshed {refreshed:#?}\nfresh {fresh:#?}"));
+            }
+        }
+        Ok(())
+    });
+    // A replay runs its one seed, whose edits give what they give.
+    assert!(!all || sizes.len() > 3, "the edits give programs of several sizes: {sizes:?}");
+}
+
+#[test]
+fn a_refresh_drops_a_file_whose_path_became_a_directory() {
+    let platform = platform(&[
+        ("/project/main.nl", "scope main;\nconst held := scope \"held\";\n"),
+        ("/project/held.nl", "scope held;\n"),
+    ]);
+    let executor = SimulatedExecutor::new(Seed(8));
+    let root = Path::new("/project/main.nl");
+    let mut loaded = load(&platform, &executor, layout(), root);
+    platform.files.remove_file(Path::new("/project/held.nl")).expect("the file is removed");
+    platform.files.write(Path::new("/project/held.nl/inner.nl"), b"scope inner;\n").expect("a file inside it");
+    loaded.refresh(&platform, &executor);
+    let fresh = load(&platform, &executor, layout(), root);
+    assert_eq!(loaded_describe(&loaded), loaded_describe(&fresh));
+}
+
+#[test]
+fn a_refresh_keeps_an_edited_text_and_reads_again_what_failed() {
+    let platform = platform(&[
+        ("/project/main.nl", "scope main;\nconst game := scope \"game/world\";\n"),
+        ("/project/game/world.nl", "scope world;\n"),
+    ]);
+    let failing = vec![(PathBuf::from("/project/game/world.nl"), ReadFailure::Error)];
+    let faulted =
+        Platform { files: Arc::new(FailingReads { inner: platform.files.clone(), failing }), ..platform.clone() };
+    let executor = SimulatedExecutor::new(Seed(8));
+    let mut loaded = load(&faulted, &executor, layout(), Path::new("/project/main.nl"));
+    let [main, world] = loaded.files.as_slice() else { panic!("{:?}", loaded.files) };
+    let (main, world) = (main.file, world.file);
+    assert!(matches!(loaded.database.text(world), SourceText::Failed(_)));
+    let edited = SourceText::read(b"scope main;\n\nconst game := scope \"game/world\";\n".to_vec());
+    loaded.database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![edited.clone()]);
+    loaded.refresh(&platform, &executor);
+    assert_eq!(*loaded.database.text(main), edited, "the text of an open buffer is not the file's to change");
+    assert_eq!(*loaded.database.text(world), SourceText::read(b"scope world;\n".to_vec()));
+    assert_eq!(loaded.database.files(), [world, main], "both files are the ones the first load made");
 }

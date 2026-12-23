@@ -179,6 +179,15 @@ fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryF
     Ok(found)
 }
 
+/// The files an import's path names, as a load reads them: the file where one stands, else those of the directory's
+/// scope, R-021, none where neither is there.
+pub fn import_files(files: &dyn FileSystem, path: ImportPath) -> Vec<PathBuf> {
+    if files.exists(&path.file) {
+        return vec![path.file];
+    }
+    directory_list(files, &path.directory).map(|listed| listed.files).unwrap_or_default()
+}
+
 /// The one diagnostic of an import that names no file, at its path literal, R-143.
 fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Diagnostic {
     let span = Span::new(FileId(0), import.span[0], import.span[1]);
@@ -211,11 +220,12 @@ pub struct LoadedFile {
 const _: () = assert!(size_of::<LoadedFile>() == 12);
 
 /// The loaded program: the database, its files in load order, by round and then by path, and each import that names
-/// no file as a diagnostic in its importing file, once per path.
+/// no file as a diagnostic in its importing file, once per path. `refresh` follows the imports from `roots` again.
 pub struct Loaded {
     pub database: Database,
     pub files: Vec<LoadedFile>,
     pub import_diagnostics: Vec<(SourceFile, Diagnostic)>,
+    pub roots: Vec<PathBuf>,
 }
 
 impl Loaded {
@@ -305,6 +315,116 @@ impl Loaded {
         }
         found
     }
+
+    /// Follows the imports from the roots and the prelude to their fixpoint, COMPILER_SPEC, Packages and the loader, as
+    /// the first load does and again once a file was added, removed or renamed: directories are listed anew, a file the
+    /// database holds keeps the text it has there, and one no import leads to any more leaves the program. A prelude
+    /// that does not exist loads nothing, nor one that vanishes before its read, unless a file imports it, which reads
+    /// it again as any import, or it is a root, whose failed read is its own; a name it would declare is the checker's
+    /// to miss. An import whose file's read finds nothing names the directory that stands there, whose files the next
+    /// round reads, and without one is a diagnostic, `N0007`; any other failed read is the file's own diagnostic,
+    /// carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished, through the
+    /// crash funnel, which keeps the job's own panic.
+    pub fn refresh(&mut self, platform: &Platform, executor: &dyn Executor) {
+        let _span = harness::probe!("load");
+        let database = &mut self.database;
+        let prelude = database.layout().std.join(crate::check::PRELUDE_FILE);
+        let mut files: Vec<LoadedFile> = Vec::new();
+        let mut directories: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+        let mut import_diagnostics = Vec::new();
+        let mut known: BTreeSet<PathBuf> = self.roots.iter().cloned().collect();
+        let mut refused: BTreeSet<String> = BTreeSet::new();
+        let mut pending: BTreeMap<PathBuf, Option<Importer>> =
+            self.roots.iter().map(|root| (root.clone(), None)).collect();
+        if platform.files.exists(&prelude) && known.insert(prelude.clone()) {
+            pending.insert(prelude.clone(), None);
+        }
+        let mut round: u32 = 0;
+        while !pending.is_empty() {
+            let _round = harness::probe!("load.round", u64::from(round));
+            harness::log!(Level::Debug, "load.round", u64::from(round), pending.len() as u64);
+            // A file held with its text is asked for no more than whether a file still stands at its path.
+            let is_held = |path: &Path| {
+                let held = database.file(path);
+                held.is_some_and(|file| matches!(database.text(file), SourceText::Read(_)))
+                    && platform.files.exists(path)
+                    && platform.files.read_dir(path).is_err()
+            };
+            let (held, unread): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                pending.into_iter().partition(|(path, _)| is_held(path));
+            let reads = sources_read(platform, executor, unread.keys().cloned().collect());
+            let mut paths = Vec::with_capacity(reads.len());
+            let mut texts = Vec::with_capacity(reads.len());
+            let mut next: BTreeMap<PathBuf, Option<Importer>> = BTreeMap::new();
+            for ((path, importer), read) in unread.into_iter().zip(reads) {
+                match (read, importer) {
+                    (Err(error), None)
+                        if path == prelude
+                            && !self.roots.contains(&path)
+                            && error.kind() == io::ErrorKind::NotFound =>
+                    {
+                        harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
+                        known.remove(&path);
+                    }
+                    (Err(error), Some((file, import, text, directory))) if is_absent(&error) => {
+                        let problem = match directory_list(platform.files.as_ref(), &directory) {
+                            Ok(listed) => {
+                                directories.extend(listed.directories);
+                                let added = listed.files.into_iter().filter(|path| known.insert(path.clone()));
+                                next.extend(added.map(|path| (path, None)));
+                                continue;
+                            }
+                            Err((_, error)) if is_absent(&error) => ImportProblem::Missing(path),
+                            Err((unread, error)) => ImportProblem::Unreadable(unread, error.to_string()),
+                        };
+                        import_diagnostics.push((file, import_diagnostic(&problem, &text, &import)));
+                    }
+                    (read, _) => {
+                        paths.push(path);
+                        texts.push(match read {
+                            Ok(bytes) => SourceText::read(bytes),
+                            Err(error) => SourceText::Failed(error.to_string()),
+                        });
+                    }
+                }
+            }
+            database.apply_edit(&paths, texts);
+            let read: Vec<SourceFile> = paths.iter().filter_map(|path| database.file(path)).collect();
+            let summaries = files_summarize(database, executor, &read);
+            let held = held.keys().filter_map(|path| database.file(path));
+            let mut reached: Vec<(SourceFile, Arc<FileSummary>)> =
+                held.map(|file| (file, database.file_summary(file))).chain(read.into_iter().zip(summaries)).collect();
+            reached.sort_by(|left, right| database.path(left.0).cmp(database.path(right.0)));
+            for (file, summary) in reached {
+                files.push(LoadedFile { file, round });
+                for import in &summary.imports {
+                    let text = summary.import_path(import);
+                    match import_resolve(database.layout(), text) {
+                        Ok(path) => {
+                            if known.insert(path.file.clone()) {
+                                next.insert(path.file, Some((file, *import, text.to_owned(), path.directory)));
+                            }
+                        }
+                        Err(problem) => {
+                            if refused.insert(text.to_owned()) {
+                                import_diagnostics.push((file, import_diagnostic(&problem, text, import)));
+                            }
+                        }
+                    }
+                }
+            }
+            pending = next;
+            round += 1;
+        }
+        database.program_set(files.iter().map(|loaded| loaded.file).collect(), directories);
+        let peak = database.trees_peak();
+        harness::counter!("load.rounds", u64::from(round));
+        harness::counter!("load.cache_hits", database.cache_hits());
+        harness::counter!("load.trees_peak", peak.trees);
+        harness::counter!("load.tree_bytes_peak", peak.bytes);
+        self.files = files;
+        self.import_diagnostics = import_diagnostics;
+    }
 }
 
 /// The first import that named a pending file: its importing file, the import, its text and the directory it names when
@@ -316,94 +436,13 @@ pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: 
     load_roots(platform, executor, layout, &[root.to_path_buf()])
 }
 
-/// Loads the program of `roots`, which no import names, and the prelude, `std/core.nl`, R-258: the fixpoint of
-/// COMPILER_SPEC, Packages and the loader. A prelude that does not exist loads nothing, nor one that vanishes before
-/// its read, unless a file imports it, which reads it again as any import, or it is a root, whose failed read is its
-/// own; a name it would declare is the checker's to miss. An imported file whose read finds nothing is the import's
-/// diagnostic, `N0007`, unless a directory stands there, P5's; any other failed read is the file's own diagnostic,
-/// carrying its OS error, R-380. A job that crashed ends the load once its round's other jobs finished, through the
-/// crash funnel, which keeps the job's own panic.
+/// Loads the program of `roots`, which no import names, and the prelude, `std/core.nl`, R-258, by `Loaded::refresh`
+/// from nothing.
 pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, roots: &[PathBuf]) -> Loaded {
-    let _span = harness::probe!("load");
-    let prelude = layout.std.join(crate::check::PRELUDE_FILE);
-    let mut database = Database::new(layout, executor.thread_count());
-    let mut files = Vec::new();
-    let mut import_diagnostics = Vec::new();
-    let mut known: BTreeSet<PathBuf> = roots.iter().cloned().collect();
-    let mut refused: BTreeSet<String> = BTreeSet::new();
-    let mut pending: BTreeMap<PathBuf, Option<Importer>> = roots.iter().map(|root| (root.clone(), None)).collect();
-    if platform.files.exists(&prelude) && known.insert(prelude.clone()) {
-        pending.insert(prelude.clone(), None);
-    }
-    let mut round: u32 = 0;
-    while !pending.is_empty() {
-        let _round = harness::probe!("load.round", u64::from(round));
-        harness::log!(Level::Debug, "load.round", u64::from(round), pending.len() as u64);
-        let reads = sources_read(platform, executor, pending.keys().cloned().collect());
-        let mut paths = Vec::with_capacity(reads.len());
-        let mut texts = Vec::with_capacity(reads.len());
-        let mut listed = DirectoryFiles::default();
-        for ((path, importer), read) in pending.into_iter().zip(reads) {
-            match (read, importer) {
-                (Err(error), None)
-                    if path == prelude && !roots.contains(&path) && error.kind() == io::ErrorKind::NotFound =>
-                {
-                    harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
-                    known.remove(&path);
-                }
-                (Err(error), Some((file, import, text, directory))) if is_absent(&error) => {
-                    let problem = match directory_list(platform.files.as_ref(), &directory) {
-                        Ok(mut held) => {
-                            listed.directories.append(&mut held.directories);
-                            listed.files.append(&mut held.files);
-                            continue;
-                        }
-                        Err((_, error)) if is_absent(&error) => ImportProblem::Missing(path),
-                        Err((unread, error)) => ImportProblem::Unreadable(unread, error.to_string()),
-                    };
-                    import_diagnostics.push((file, import_diagnostic(&problem, &text, &import)));
-                }
-                (read, _) => {
-                    paths.push(path);
-                    texts.push(match read {
-                        Ok(bytes) => SourceText::read(bytes),
-                        Err(error) => SourceText::Failed(error.to_string()),
-                    });
-                }
-            }
-        }
-        let edit = database.apply_edit(&paths, texts);
-        let summaries = files_summarize(&mut database, executor, &edit.added);
-        database.directories_add(listed.directories);
-        let mut next: BTreeMap<PathBuf, Option<Importer>> = BTreeMap::new();
-        next.extend(listed.files.into_iter().filter(|path| known.insert(path.clone())).map(|path| (path, None)));
-        for (&file, summary) in edit.added.iter().zip(summaries) {
-            files.push(LoadedFile { file, round });
-            for import in &summary.imports {
-                let text = summary.import_path(import);
-                match import_resolve(database.layout(), text) {
-                    Ok(path) => {
-                        if known.insert(path.file.clone()) {
-                            next.insert(path.file, Some((file, *import, text.to_owned(), path.directory)));
-                        }
-                    }
-                    Err(problem) => {
-                        if refused.insert(text.to_owned()) {
-                            import_diagnostics.push((file, import_diagnostic(&problem, text, import)));
-                        }
-                    }
-                }
-            }
-        }
-        pending = next;
-        round += 1;
-    }
-    let peak = database.trees_peak();
-    harness::counter!("load.rounds", u64::from(round));
-    harness::counter!("load.cache_hits", database.cache_hits());
-    harness::counter!("load.trees_peak", peak.trees);
-    harness::counter!("load.tree_bytes_peak", peak.bytes);
-    Loaded { database, files, import_diagnostics }
+    let database = Database::new(layout, executor.thread_count());
+    let mut loaded = Loaded { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: roots.to_vec() };
+    loaded.refresh(platform, executor);
+    loaded
 }
 
 /// Each file's summary, in the files' order, through `jobs::map` in batches of one file per thread, the trees past

@@ -130,6 +130,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | needs            | `declaration_needs(declaration)`, `needs_too_long(declaration)`, `needs_past(needs)` | the declarations a constant's value or a type's layout needs, whether they run past 256, and every declaration of which that holds, found by one pass once a run is past 16 needs or 256 declarations, R-198 | per declaration, the last per program |
 | cycles           | `cycles(program)`                    | every cycle of constants, aliases and types by the declaration it starts at, one search, asked only once one cannot be computed | whole |
 | scope paths      | `scope_paths(program)`               | the first file of each scope path, R-025, for the error of a second | whole, cheap |
+| import paths     | `import_scope(program, path)`        | the file or directory an import's path names, R-021         | per path, cheap  |
 | directories      | `directory_scopes(directory)`        | the scopes a directory holds by name, R-021, sorted          | per directory    |
 | names bound twice | `scope_diagnostics(file)`           | R-210's errors between a file's names, by declaration, position-free | per file |
 | imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
@@ -329,21 +330,23 @@ the whole program. The path in `scope "..."` is a string literal, so the import 
 before any checking. The loader is a fixpoint over the database: it sets the root as an input, reads `file_summary` for
 its imports, adds each new file as an input and repeats until no import is new, so each file parses once, in
 `file_parse`, and the loader parses nothing itself. An edit re-reads only the paths the watcher reported and runs the
-fixpoint again only when a summary's imports changed. Measured 2026-12-22 (design repo: `experiments/mini-a/`,
-`experiments/mini-b/`): a loader parsing on its own took 100 of 250 ms wall at 109k lines and read at 110 MB/s, and
-re-reading every file cost 13 to 15 ms per save at 55k lines against 0.5 ms for the notified paths. Every command that
-loads the graph but the language server fetches what is missing before checking starts: `crates/frontend/src/loader.rs`
-walks the imports, keys each repository by its lowercased host and the path the remote reports, and for each one missing
-under `vendor/` fetches the one commit through `gix` over `rustls`, shallow, behind the `GitRemote` trait of
-`crates/harness`, so the simulated build serves a seeded remote and a compile still replays from its seed. An `@` that
-disagrees with the submodule's recorded commit fails the load; only `nya update` moves it. `gix` only fetches:
-`crates/frontend/src/checkout.rs` writes the working tree from the tree object, refusing what R-292 refuses before
-anything reaches disk, which `gix`'s own checkout would not, and writes `.gitmodules` and the gitlink itself, about 1k
-lines under scopes, modules and packages, since `gix` has no submodule editing. The fetch names `HEAD`, a full ref or a
-full commit id, all `gix`'s `with_revision` accepts; the user's credential helpers are read by copying only
-`credential.*` from the user's git config into an isolated open, so no other git config applies. The language server
-reads what is there and reports a missing repository, R-081. A failed fetch leaves no partial clone and is a diagnostic
-at the import, Failure modes.
+fixpoint again only when a summary's imports or a directory's listing changed: `Loaded::refresh` lists the directories
+anew, reads what the database does not hold and drops what no import leads to any more, and each import's path is a
+query of its own, so what names neither the directory nor the file executes nothing. Measured 2026-12-22 (design repo:
+`experiments/mini-a/`, `experiments/mini-b/`): a loader parsing on its own took 100 of 250 ms wall at 109k lines and
+read at 110 MB/s, and re-reading every file cost 13 to 15 ms per save at 55k lines against 0.5 ms for the notified
+paths. Every command that loads the graph but the language server fetches what is missing before checking starts:
+`crates/frontend/src/loader.rs` walks the imports, keys each repository by its lowercased host and the path the remote
+reports, and for each one missing under `vendor/` fetches the one commit through `gix` over `rustls`, shallow, behind
+the `GitRemote` trait of `crates/harness`, so the simulated build serves a seeded remote and a compile still replays
+from its seed. An `@` that disagrees with the submodule's recorded commit fails the load; only `nya update` moves it.
+`gix` only fetches: `crates/frontend/src/checkout.rs` writes the working tree from the tree object, refusing what R-292
+refuses before anything reaches disk, which `gix`'s own checkout would not, and writes `.gitmodules` and the gitlink
+itself, about 1k lines under scopes, modules and packages, since `gix` has no submodule editing. The fetch names `HEAD`,
+a full ref or a full commit id, all `gix`'s `with_revision` accepts; the user's credential helpers are read by copying
+only `credential.*` from the user's git config into an isolated open, so no other git config applies. The language
+server reads what is there and reports a missing repository, R-081. A failed fetch leaves no partial clone and is a
+diagnostic at the import, Failure modes.
 
 ### Source layout
 

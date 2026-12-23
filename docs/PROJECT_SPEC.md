@@ -7938,3 +7938,13 @@ confirmed it. Requirement ids point to where the rule lives now.
   `r140_a_fix_comes_with_its_help_in_every_form`, which wants one fix with one help, takes the number `5.` in its place.
   Rejected: the octal as the one `certain` fix (C's reading, but a wrong guess compiles), and a rule of its own for `00`
   (both its readings are 0, and an exception saves one line of output).
+- 2026-12-23, files that come and go in a running program, decided by the agent under the principles of R-021, R-024 and
+  R-381: `Loaded::refresh` is the load's own fixpoint run again over the database, and the first load is a refresh from
+  nothing, so a program after any edit is the one a fresh load gives, which a seeded test holds it to. A file the
+  database holds keeps its text, which is an editor's to change through `apply_edit`; one whose read failed is read
+  again; one no import leads to any more leaves the program, and a file under another path is another file. A directory
+  holds its files and directories themselves, not their paths, and what an import's path names is the query
+  `import_scope`, so a file added to a directory executes its own queries, one lookup per import path, that directory's
+  `directory_scopes` and the declarations that name one of its scopes. Rejected: a second entry that adds or removes one
+  file (it would repeat the loader's rules for `index.nl`, a file beside a directory of its name and a missing import),
+  and reading the program's file list in each import's signature (every import in the program would execute again).

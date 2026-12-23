@@ -219,7 +219,7 @@ impl Round {
                     Err(error) => SourceText::Failed(error.to_string()),
                 };
                 database.apply_edit(&[root.to_path_buf()], vec![text]);
-                Loaded { database, files: Vec::new(), import_diagnostics: Vec::new() }
+                Loaded { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: vec![root.to_path_buf()] }
             }
             Depth::Program => loader::load(platform, executor, layout.clone(), root),
         };

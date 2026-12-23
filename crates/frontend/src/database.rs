@@ -79,10 +79,10 @@ pub struct SourceFile {
 pub struct SourceDirectory {
     #[returns(ref)]
     pub path: PathBuf,
-    /// The files and directories its scope is made of, sorted, as its listing gave them: what else of it the program
-    /// loads, by a path of its own, is no part of its scope.
+    /// The files and directories its scope is made of, in path order, as its listing gave them: what else of it the
+    /// program loads, by a path of its own, is no part of its scope. Its `index.nl` alone where it has one.
     #[returns(ref)]
-    pub held: Vec<PathBuf>,
+    pub held: Vec<ScopeTarget>,
 }
 
 /// What an import names, R-021: a file's scope, or a directory's, which holds its files' and directories' scopes.
@@ -360,6 +360,14 @@ pub(crate) fn cycles(db: &dyn salsa::Database) -> Arc<Cycles> {
 pub(crate) fn scope_paths(db: &dyn salsa::Database) -> Arc<BTreeMap<String, SourceFile>> {
     let _span = harness::probe!("scope_paths");
     Arc::new(check::scope_paths_build(db))
+}
+
+/// The scope an import's path names, R-021, a query of its own per path, so a file added to the program or taken from
+/// it executes nothing past this for an import that names what it named before.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn import_scope(db: &dyn salsa::Database, _program: Program, path: String) -> Option<ScopeTarget> {
+    let _span = harness::probe!("import_scope");
+    check::import_scope_find(db, &path)
 }
 
 /// The scopes a directory's scope holds, R-021, from the stated names of its files and its directories' own names.
@@ -1020,16 +1028,37 @@ impl Database {
         self.directories().iter().map(|directory| (directory.path(self).clone(), names(directory))).collect()
     }
 
-    /// Adds the directories the loader read for an import, those the program does not hold.
-    pub fn directories_add(&mut self, listed: Vec<(PathBuf, Vec<PathBuf>)>) {
-        let mut directories = self.directories().to_vec();
-        for (path, held) in listed {
-            if let Err(at) = directories.binary_search_by(|directory| directory.path(self).cmp(&path)) {
-                let directory = SourceDirectory::builder(path, held).durability(Durability::HIGH).new(self);
-                directories.insert(at, directory);
+    /// Sets the program to what the loader reached: `files`, those of the program its imports lead to, and the
+    /// directories it listed, each with the paths its listing gave. What is as it was writes nothing, so a query that
+    /// reads a directory executes again only when what that one holds changed.
+    pub fn program_set(&mut self, mut files: Vec<SourceFile>, listed: BTreeMap<PathBuf, Vec<PathBuf>>) {
+        files.sort_by(|left, right| left.path(self).cmp(right.path(self)));
+        if files != self.files() {
+            Program::get(self).set_files(self).with_durability(Durability::HIGH).to(files);
+        }
+        let known: BTreeMap<PathBuf, SourceDirectory> =
+            self.directories().iter().map(|&directory| (directory.path(self).clone(), directory)).collect();
+        let directories: BTreeMap<&PathBuf, SourceDirectory> = listed
+            .keys()
+            .map(|path| {
+                let added =
+                    || SourceDirectory::builder(path.clone(), Vec::new()).durability(Durability::HIGH).new(self);
+                (path, known.get(path).copied().unwrap_or_else(added))
+            })
+            .collect();
+        for (path, held) in &listed {
+            let target = |path: &PathBuf| {
+                let directory = directories.get(path).copied().map(ScopeTarget::Directory);
+                directory.or_else(|| self.file(path).map(ScopeTarget::File))
+            };
+            let held: Vec<ScopeTarget> = held.iter().filter_map(target).collect();
+            let directory = directories[path];
+            if *directory.held(self) != held {
+                directory.set_held(self).with_durability(Durability::HIGH).to(held);
             }
         }
-        if directories.len() > self.directories().len() {
+        let directories: Vec<SourceDirectory> = directories.into_values().collect();
+        if directories != self.directories() {
             Program::get(self).set_directories(self).with_durability(Durability::HIGH).to(directories);
         }
     }

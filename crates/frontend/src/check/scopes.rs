@@ -29,47 +29,47 @@ use crate::syntax::{NodeIndex, NodeKind};
 
 /// The scope an import's path names, `None` when it names nothing of the program, which the loader reports.
 pub(crate) fn import_scope(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
-    let path = loader::import_resolve(layout(db), text).ok()?;
-    match file_at(db, &path.file) {
-        Some(file) => Some(ScopeTarget::File(file)),
-        None => directory_scope(db, &path.directory),
-    }
+    queries::import_scope(db, Program::get(db), text.to_owned())
 }
 
-fn program_directories(db: Db<'_>) -> &[SourceDirectory] {
-    Program::get(db).directories(db)
+/// `import_scope`'s body.
+pub(crate) fn import_scope_find(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
+    let path = loader::import_resolve(layout(db), text).ok()?;
+    let file = file_at(db, &path.file).map(ScopeTarget::File);
+    file.or_else(|| Some(directory_scope(db, directory_at(db, &path.directory)?)))
 }
 
 /// The directory at a path, when the program holds it.
 fn directory_at(db: Db<'_>, path: &Path) -> Option<SourceDirectory> {
-    let directories = program_directories(db);
+    let directories = Program::get(db).directories(db);
     let index = directories.binary_search_by(|directory| directory.path(db).as_path().cmp(path)).ok()?;
     Some(directories[index])
 }
 
 /// A directory's scope, R-021: its `index.nl` where it holds one, else the scopes of its files and directories.
-fn directory_scope(db: Db<'_>, path: &Path) -> Option<ScopeTarget> {
-    let directory = directory_at(db, path)?;
-    let index = path.join(INDEX_FILE);
-    let file = directory.held(db).contains(&index).then(|| file_at(db, &index)).flatten().map(ScopeTarget::File);
-    Some(file.unwrap_or(ScopeTarget::Directory(directory)))
+fn directory_scope(db: Db<'_>, directory: SourceDirectory) -> ScopeTarget {
+    match directory.held(db).as_slice() {
+        [index @ ScopeTarget::File(file)] if file.path(db).file_name().is_some_and(|name| name == INDEX_FILE) => *index,
+        _ => ScopeTarget::Directory(directory),
+    }
 }
 
 /// `directory_scopes`'s body: each file under its stated name, then each directory under its own.
 pub(crate) fn directory_scopes_build(db: Db<'_>, directory: SourceDirectory) -> DirectoryTable {
     let mut table = DirectoryTable::default();
-    for file in directory.held(db).iter().filter_map(|path| file_at(db, path)) {
+    for &held in directory.held(db) {
+        let ScopeTarget::File(file) = held else { continue };
         let summary = queries::file_summary(db, file);
         if summary.scope_name().is_empty() {
             table.name_lost = true;
         } else {
-            table.push(summary.scope_name(), ScopeTarget::File(file));
+            table.push(summary.scope_name(), held);
         }
     }
-    for path in directory.held(db) {
-        if let Some(target) = directory_scope(db, path) {
-            table.push(&path.file_name().unwrap_or_default().to_string_lossy(), target);
-        }
+    for &held in directory.held(db) {
+        let ScopeTarget::Directory(inner) = held else { continue };
+        let name = inner.path(db).file_name().unwrap_or_default().to_string_lossy();
+        table.push(&name, directory_scope(db, inner));
     }
     table.sort();
     table
@@ -78,13 +78,12 @@ pub(crate) fn directory_scopes_build(db: Db<'_>, directory: SourceDirectory) -> 
 /// The errors of the scopes the file's directory holds under one name, R-021, each at the stated name of the file whose
 /// own name differs, positions absolute.
 pub(crate) fn directory_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<Diagnostic> {
-    let path = file.path(db);
-    let Some(directory) = path.parent().and_then(|parent| match directory_scope(db, parent) {
-        Some(ScopeTarget::Directory(directory)) if directory.held(db).contains(path) => Some(directory),
-        _ => None,
-    }) else {
-        return Vec::new();
+    let around = file.path(db).parent().and_then(|parent| directory_at(db, parent));
+    let is_held = |&directory: &SourceDirectory| {
+        directory_scope(db, directory) == ScopeTarget::Directory(directory)
+            && directory.held(db).contains(&ScopeTarget::File(file))
     };
+    let Some(directory) = around.filter(is_held) else { return Vec::new() };
     let table = queries::directory_scopes(db, directory);
     let summary = queries::file_summary(db, file);
     let name = summary.scope_name();
