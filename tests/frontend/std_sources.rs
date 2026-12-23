@@ -240,6 +240,15 @@ fn std_core_declares_scalar_operators_and_widening_conversions_exactly() {
     for &equality in &COMPARISONS[..2] {
         expected.push(operator_declaration("b8", equality, "b8"));
     }
+    // The shifts of the unsigned types count by any unsigned type, R-116.
+    for name in ["u8", "u16", "u32", "u64", "u128"] {
+        for (symbol, operation) in [("<<", "shift_left"), (">>", "shift_right")] {
+            expected.push(format!(
+                "@ precedence ( . shift ) @ intrinsic ( \"{name}.{operation}\" ) pub const {name} . ( _ {symbol} _ ) : \
+                 fn ( value : {name} , count : $ U ) -> {name} requires U : Unsigned"
+            ));
+        }
+    }
     // What an index reads as a `u64` through, R-278.
     for source in ["u8", "u16", "u32"] {
         expected.push(format!(

@@ -561,6 +561,16 @@ pub enum FoldValue {
     Boolean(bool),
 }
 
+impl FoldValue {
+    /// The number an operator reads, `None` for a boolean.
+    pub fn number(&self) -> Option<&Number> {
+        match self {
+            Self::Number(number) => Some(number),
+            Self::Boolean(_) => None,
+        }
+    }
+}
+
 /// The numerators of two fractions over one denominator.
 struct JoinedFractions {
     left: Natural,

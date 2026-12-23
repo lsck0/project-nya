@@ -314,6 +314,7 @@ impl BodyChecker<'_> {
         let place_type = self.body.place_types[place as usize];
         let read = self.push(Expression::Read(place), place_type);
         let right = self.fold_operand(right, None);
+        let right = self.paren_open(right);
         let joined = self.binary_symbol_check(Operand::Checked(read), right, symbol, operator);
         self.coerce_at(joined, span, place_type);
         joined

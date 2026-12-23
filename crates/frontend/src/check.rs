@@ -58,6 +58,7 @@ mod places;
 mod scopes;
 mod shaders;
 mod shapes;
+mod shifts;
 mod show;
 mod signatures;
 mod slices;
@@ -989,6 +990,8 @@ struct BodyChecker<'checker> {
     coverage: coverage::Coverage,
     /// The values of operators over untyped operands alone, R-261, each with the tree it folded.
     untyped: Vec<folding::FoldedOperator>,
+    /// The operators that wait for the type of their place, as `1 << n` does, R-116.
+    open_operators: Vec<shifts::OpenOperator>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     /// A call in error that may have been one ends it too, so a missing `return` is no second mistake.
     path_ended: bool,
@@ -1405,6 +1408,7 @@ impl<'checker> BodyChecker<'checker> {
             matched: BTreeMap::new(),
             coverage: coverage::Coverage::default(),
             untyped: Vec::new(),
+            open_operators: Vec::new(),
             path_ended: false,
             unreached: Vec::new(),
             receivers_written: BTreeSet::new(),

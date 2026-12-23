@@ -36,6 +36,7 @@ mod places;
 mod scopes;
 mod shaders;
 mod shapes;
+mod shifts;
 mod show;
 mod signatures;
 mod slices;

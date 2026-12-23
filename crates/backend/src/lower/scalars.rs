@@ -25,6 +25,8 @@ pub const fn opcode_of(operation: Operation) -> Opcode {
         Operation::CompareLessEqual => Opcode::CompareLessEqual,
         Operation::CompareGreater => Opcode::CompareGreater,
         Operation::CompareGreaterEqual => Opcode::CompareGreaterEqual,
+        Operation::ShiftLeft => Opcode::ShiftLeft,
+        Operation::ShiftRight => Opcode::ShiftRight,
         Operation::FloatAdd => Opcode::FloatAdd,
         Operation::FloatSubtract => Opcode::FloatSubtract,
         Operation::FloatMultiply => Opcode::FloatMultiply,

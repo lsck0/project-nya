@@ -160,6 +160,7 @@ crates/
     check/early_return.rs   the early return of `!` and `?`, and the success a function's end returns
     check/integers.rs       literals, integer types, conversions and operator chains
     check/folding.rs        operators over untyped operands alone, folded on exact numbers, R-261
+    check/shifts.rs         the shifts over scalars and vectors, and `1 << n` waiting for its place's type, R-116
     check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
     check/slices.rs         a list where a slice is wanted, the constant without a name it is, R-280
     check/tuples.rs         tuples, R-213: the literal, `let` patterns and conversions part by part, R-279
@@ -4505,6 +4506,28 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-22, the shifts, by the designer: R-116's `<< >>`, `<<=` and `>>=` land at P5, which brings generics, since
   their right operand is any `$U: Unsigned` and never joins the left; P2 takes the rest of R-116, and its shift tests
   are listed at P5. Rejected: P1a declaring one-type shifts until P5 (a typing R-116 does not have).
+- 2026-12-23, `1 << 3` before P5, decided by the agent under the principles of R-261 and R-269 and the decision above:
+  a constant expression of untyped numbers folds without a signature, yet `<<` had no precedence, since no declaration
+  gave it one. `std/core` declares `<<` and `>>` on the unsigned scalars with R-116's `count: $U`, their intrinsics P5's,
+  so untyped numbers shift. The entry below brings the shifts of an operand with a type and `requires U: Unsigned`.
+  Rejected: the symbols' precedence built into the compiler (R-269 reads it from the prelude).
+- 2026-12-23, the shifts at run time, decided by the agent under the principles of R-116, R-045, R-223 and R-282:
+  - An `@intrinsic` function type may declare a `$U` and `requires`, and `intrinsic_check` takes a shift's count as such
+    a parameter or as any unsigned scalar; the intrinsic's row stays one per shifted type. Rejected: a row for each pair
+    of value and count types (25 rows for each shift that generate the same code).
+  - `std/core` gains the shape `Unsigned` with `/ % & | ^`. The rest of its row in R-223, `Integer` included, `(~_)`
+    and the shifts, joins it with the phase that brings each to shapes.
+  - The counts of a vector of values are one unsigned integer or a vector of as many lanes, of any unsigned lane type,
+    since R-116 never joins a count to its value. The first failing lane is the one a trap is about.
+  - `1 << n` with a typed `n` waits for a type: its place gives it one, or the operand beside it, through parentheses
+    and through the operators whose operands and result are one type, so `flags | (1 << n)` and
+    `let mask: u64 = (1 << n) - 1` need no conversion. With nothing expected the error stands at the shift and its
+    `certain` edit writes the number as `u64.(1)`. Rejected: `s64`, the default of an untyped number, which no shift
+    takes.
+  - A constant folds a shift of a typed value only where it is exact and its count below the width; any other is the
+    interpreter's, which discards the bits or traps.
+  - The edge-value corpus runs in the interpreter through `tests/fuzz/shifts.rs` and in the `debug` build through
+    `tests/backend/lower/scalars.rs`, both against the host's integers, until `fuzz::executors` runs `LlvmO0`.
 
 - 2026-12-22, P2's diagnostics gate, decided by the agent under the principles of R-140, R-145, R-380 and
   COMPILER_SPEC's fault table: a golden whose code needs a failing read, N0002, has `<code>.read_fails` beside its

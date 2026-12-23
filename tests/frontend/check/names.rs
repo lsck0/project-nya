@@ -312,25 +312,25 @@ fn a_mutable_local_s_help_names_a_type_its_value_fits() {
     }
 }
 
-/// Operators over untyped values name the type of what they give: a truth's, the first that holds an integer, or none
-/// where the value is not told.
+/// Operators over untyped values name the type of what they give: a truth's or the first that holds
+/// an integer.
 #[test]
 fn a_mutable_local_s_help_names_the_type_operators_give() {
     let platform = platform_with_std(Seed(0));
     let values = [
-        ("2 < 3", Some("b8")),
-        ("(2 < 3)", Some("b8")),
-        ("(2 < 3) and true", Some("b8")),
-        ("true or (LIMIT == 4)", Some("b8")),
-        ("not (2 < 3)", Some("b8")),
-        ("2 + 3", Some("s32")),
-        ("-(LIMIT + 1)", Some("s32")),
-        ("2147483647 + 1", Some("s64")),
-        ("LIMIT * 5000000000", Some("s64")),
-        ("9223372036854775807 + 1", Some("u64")),
-        ("0 - 9223372036854775807 - 2", Some("s128")),
-        ("2147483647 + 2 * 3", Some("s64")),
-        ("1 << 40", None),
+        ("2 < 3", "b8"),
+        ("(2 < 3)", "b8"),
+        ("(2 < 3) and true", "b8"),
+        ("true or (LIMIT == 4)", "b8"),
+        ("not (2 < 3)", "b8"),
+        ("2 + 3", "s32"),
+        ("-(LIMIT + 1)", "s32"),
+        ("2147483647 + 1", "s64"),
+        ("LIMIT * 5000000000", "s64"),
+        ("9223372036854775807 + 1", "u64"),
+        ("0 - 9223372036854775807 - 2", "s128"),
+        ("2147483647 + 2 * 3", "s64"),
+        ("1 << 40", "s64"),
     ];
     let source = |value: &str| {
         format!("scope main;\nconst LIMIT := 5;\nconst f := fn() {{ let mut c := {value}; }};\n").into_bytes()
@@ -339,17 +339,9 @@ fn a_mutable_local_s_help_names_the_type_operators_give() {
     assert_eq!(codes_and_lines(&diagnostics), [("N0010".to_owned(), 3)], "no value, so no type: {diagnostics:?}");
     for (value, wanted) in values {
         let (_, _, diagnostics) = check_run(&platform, &source(value));
-        let mut codes = vec![("N0042".to_owned(), 3)];
-        if value.contains("<<") {
-            // `std/core` declares no shift yet, so the chain's operator is an error of its own.
-            codes.push(("N0015".to_owned(), 3));
-        }
-        assert_eq!(codes_and_lines(&diagnostics), codes, "{value}: {diagnostics:?}");
+        assert_eq!(codes_and_lines(&diagnostics), [("N0042".to_owned(), 3)], "{value}: {diagnostics:?}");
         let notes = diagnostics[0]["notes"].to_string();
-        match wanted {
-            Some(wanted) => assert!(notes.contains(&format!("`let mut c: {wanted} = ...`")), "{value}: {notes}"),
-            None => assert!(!notes.contains("state it"), "{value} names no type: {notes}"),
-        }
+        assert!(notes.contains(&format!("`let mut c: {wanted} = ...`")), "{value}: {notes}");
     }
 }
 

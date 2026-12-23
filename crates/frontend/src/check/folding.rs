@@ -9,6 +9,7 @@
 //! A signature has no operands, so `UntypedFolder::expression_fold` folds its whole expression at once.
 
 use super::integers::{LiteralError, LiteralValue, Operand, UntypedNumber, literal_noun, literal_parse, literal_value};
+use super::shifts::is_shift;
 use super::{BodyChecker, Expression, Type, View};
 use crate::diagnostic::{Code, Span};
 use crate::exact::{EXPONENT_MAX, FoldFault, FoldValue, Form, INTEGER_BITS_MAX, Number};
@@ -143,7 +144,8 @@ impl UntypedFolder<'_> {
         Ok(Part { value, is_typed, literal: None })
     }
 
-    /// `left symbol right` in the folder's scalar type, which an untyped operand takes before the operator folds.
+    /// `left symbol right` in the folder's scalar type, which an untyped operand but a count takes before the operator
+    /// folds.
     fn typed_operator_fold(
         &self,
         symbol: &str,
@@ -152,9 +154,36 @@ impl UntypedFolder<'_> {
         operator: NodeIndex,
     ) -> Result<FoldValue, NotFolded> {
         let left = self.operand_convert(left, operator)?;
+        if is_shift(symbol) {
+            return self.typed_shift_fold(symbol, &left, &right.value, operator);
+        }
         let right = self.operand_convert(right, operator)?;
         let result = binary_operator_fold(symbol, &left, &right, operator)?;
         self.scalar_convert(&result, None, operator)
+    }
+
+    /// `value symbol count` in the folder's scalar type where it is exact. One whose count is not below the type's width
+    /// traps and one past the type's range drops bits, R-116, which the interpreter does. The count is read first, since
+    /// an untyped number has a size of its own that a large count passes.
+    fn typed_shift_fold(
+        &self,
+        symbol: &str,
+        value: &FoldValue,
+        count: &FoldValue,
+        operator: NodeIndex,
+    ) -> Result<FoldValue, NotFolded> {
+        if !self.count_is_below_width(count) {
+            return Err(NotFolded::HasType);
+        }
+        let shifted = binary_operator_fold(symbol, value, count, operator)?;
+        self.scalar_convert(&shifted, None, operator).map_err(|_| NotFolded::HasType)
+    }
+
+    /// Whether a count is below the width of the folder's scalar type.
+    fn count_is_below_width(&self, count: &FoldValue) -> bool {
+        let Some(scalar) = self.scalar else { return false };
+        let FoldValue::Number(count) = count else { return false };
+        count.integer(scalar).is_ok_and(|count| count.magnitude < u128::from(scalar.bits()))
     }
 
     /// An operand as a value of the folder's scalar type, its error at its literal where it is one.
@@ -250,14 +279,28 @@ impl BodyChecker<'_> {
         UntypedFolder { view: &self.view, folded: self.folded, constant: &constant, scalar: None }.tree_fold(tree)
     }
 
-    fn operand_untyped_value(&self, operand: Operand) -> Result<FoldValue, NotFolded> {
+    pub(super) fn operand_untyped_value(&self, operand: Operand) -> Result<FoldValue, NotFolded> {
         match operand {
             Operand::Folded(folded) => Ok(self.untyped[folded as usize].value.clone()),
             Operand::Literal(node) => self.untyped_value(node.into()),
             Operand::Negated { operator, number } => {
                 prefix_operator_fold("-", &self.untyped_value(number.into())?, operator)
             }
-            Operand::Checked(_) | Operand::Node(_) => Err(NotFolded::HasType),
+            Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) => Err(NotFolded::HasType),
+        }
+    }
+
+    /// Where an untyped operand stands and its text; `None` for one that is not untyped.
+    pub(super) fn untyped_written(&self, operand: Operand) -> Option<(Span, &str)> {
+        match operand {
+            Operand::Literal(node) => Some((self.view.span(node), self.view.text(node))),
+            Operand::Folded(folded) => {
+                let tree = self.untyped[folded as usize].tree;
+                let [first, last] = self.folded.edges(tree)?.map(|node| self.view.tree.byte_range(node));
+                let bytes = self.view.source.get(first.start as usize..last.end as usize)?;
+                Some((self.fold_span(tree), std::str::from_utf8(bytes).ok()?))
+            }
+            Operand::Negated { .. } | Operand::Checked(_) | Operand::Node(_) | Operand::Open(_) => None,
         }
     }
 

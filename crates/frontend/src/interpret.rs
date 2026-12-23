@@ -705,6 +705,8 @@ impl<'run> Interpreter<'run> {
                 | Opcode::LessOrEqual
                 | Opcode::Greater
                 | Opcode::GreaterOrEqual
+                | Opcode::ShiftLeft
+                | Opcode::ShiftRight
                     if !scalar.is_float() =>
                 {
                     let right = if immediate { constant(c) } else { register!(c).0 };
@@ -725,6 +727,8 @@ impl<'run> Interpreter<'run> {
                 | Opcode::LessOrEqual
                 | Opcode::Greater
                 | Opcode::GreaterOrEqual
+                | Opcode::ShiftLeft
+                | Opcode::ShiftRight
                 | Opcode::MultiplyAdd
                 | Opcode::Negate
                 | Opcode::Convert
@@ -739,7 +743,7 @@ impl<'run> Interpreter<'run> {
                 Opcode::Lanes => {
                     let operation = bytecode.instructions[*cursor];
                     *cursor += 1;
-                    self.lanes_run(first, operation, a, [b == 1, c == 1])?;
+                    self.lanes_run(first, operation, scalar, a, [b == 1, c == 1])?;
                 }
                 Opcode::LaneIndex => {
                     let index = lane_index(scalar, register!(b).0, constant(c)).map_err(Cause::Trap)?;
@@ -834,10 +838,12 @@ impl<'run> Interpreter<'run> {
     }
 
     /// Runs `operation` over each lane from the first, `Opcode::Lanes`, in the window that begins at `first`.
+    /// `right_scalar` is the type of the right operand's lanes, which a shift's counts have apart, R-045.
     fn lanes_run(
         &mut self,
         first: usize,
         operation: Instruction,
+        right_scalar: Scalar,
         count: u32,
         in_lanes: [bool; 2],
     ) -> Result<(), Cause> {
@@ -845,15 +851,14 @@ impl<'run> Interpreter<'run> {
         let [to, left, right] = [a, b, c].map(|index| self.arena.registers[first + index as usize]);
         let mut answer = opcode == Opcode::Equal;
         for lane in 0..count {
-            let offset = u64::from(lane * scalar.bytes());
-            let read = |operand: Register, in_lanes: bool| match in_lanes {
-                true => self.scalar_load(scalar, operand, offset),
+            let read = |lane_scalar: Scalar, operand: Register, in_lanes: bool| match in_lanes {
+                true => self.scalar_load(lane_scalar, operand, u64::from(lane * lane_scalar.bytes())),
                 false => Ok(operand.0),
             };
             let operands = [
-                if opcode == Opcode::MultiplyAdd { read(to, true)? } else { 0 },
-                read(left, in_lanes[0])?,
-                read(right, in_lanes[1])?,
+                if opcode == Opcode::MultiplyAdd { read(scalar, to, true)? } else { 0 },
+                read(scalar, left, in_lanes[0])?,
+                read(right_scalar, right, in_lanes[1])?,
             ];
             let bits = operate(opcode, scalar, target, operands).map_err(|kind| {
                 self.failed_lane = Some(lane);

@@ -547,6 +547,8 @@ pub enum Operation {
     CompareLessEqual,
     CompareGreater,
     CompareGreaterEqual,
+    ShiftLeft,
+    ShiftRight,
     FloatAdd,
     FloatSubtract,
     FloatMultiply,
@@ -576,6 +578,8 @@ impl Operation {
         Self::CompareLessEqual,
         Self::CompareGreater,
         Self::CompareGreaterEqual,
+        Self::ShiftLeft,
+        Self::ShiftRight,
         Self::FloatAdd,
         Self::FloatSubtract,
         Self::FloatMultiply,
@@ -606,6 +610,8 @@ impl Operation {
             Self::CompareLessEqual => "compare_less_equal",
             Self::CompareGreater => "compare_greater",
             Self::CompareGreaterEqual => "compare_greater_equal",
+            Self::ShiftLeft => "shift_left",
+            Self::ShiftRight => "shift_right",
             Self::FloatAdd => "float_add",
             Self::FloatSubtract => "float_subtract",
             Self::FloatMultiply => "float_multiply",
@@ -640,7 +646,13 @@ impl Operation {
         )
     }
 
-    /// The operands of the operation, each of its operand scalar.
+    /// Whether the operation is a shift, whose count is of any unsigned scalar and never joins the shifted value,
+    /// R-116.
+    pub fn is_shift(self) -> bool {
+        matches!(self, Self::ShiftLeft | Self::ShiftRight)
+    }
+
+    /// The operands of the operation, each of its operand scalar but a shift's count.
     pub fn operand_count(self) -> usize {
         match self {
             Self::FloatNegate => 1,
@@ -701,7 +713,8 @@ pub struct Intrinsic {
 
 impl Intrinsic {
     /// The signature its row gives: its operands, each of the operand scalar, and the result, the target of a
-    /// conversion and `b8` for a compare, R-030.
+    /// conversion and `b8` for a compare, R-030. A shift's count stands as the operand scalar, though a use may give it
+    /// any unsigned one, R-116: who needs the count's own scalar reads it from the count.
     pub fn signature(self) -> (Vec<Scalar>, Scalar) {
         let result = if self.operation.is_compare() { Scalar::B8 } else { self.target };
         (vec![self.operand; self.operation.operand_count()], result)
@@ -729,8 +742,8 @@ const FAMILIES: &[(&str, &str)] = &[
     ("gpu.", "P10"),
 ];
 
-/// The scalar opcodes week 4's intrinsics do not reach yet and the phase each lands: the shifts over R-116's `$U`, the
-/// wrapping and checked rows behind R-116 and R-032, and `bit_not` behind `~`.
+/// The scalar opcodes week 4's intrinsics do not reach yet and the phase each lands: the wrapping and checked rows
+/// behind R-116 and R-032, and `bit_not` behind `~`.
 const OPCODES_LATER: &[(&str, &str)] = &[
     ("add_wrap", "P2"),
     ("subtract_wrap", "P2"),
@@ -740,8 +753,6 @@ const OPCODES_LATER: &[(&str, &str)] = &[
     ("add_overflow", "P3"),
     ("subtract_overflow", "P3"),
     ("multiply_overflow", "P3"),
-    ("shift_left", "P5"),
-    ("shift_right", "P5"),
     ("bit_not", "P2"),
     ("reduce_and", "P3"),
     ("reduce_or", "P3"),
@@ -1035,7 +1046,10 @@ mod tests {
         let widen = Intrinsic { operation: Operation::Convert, operand: Scalar::U8, target: Scalar::U16 };
         assert_eq!(intrinsic_parse("u8.convert.u16"), Ok(widen));
         assert_eq!(intrinsic_parse("u8.frobnicate"), Err(IntrinsicProblem::Unknown));
-        assert_eq!(intrinsic_parse("u32.shift_left"), Err(IntrinsicProblem::Later("P5")));
+        let shift = Intrinsic { operation: Operation::ShiftLeft, operand: Scalar::U32, target: Scalar::U32 };
+        assert_eq!(intrinsic_parse("u32.shift_left"), Ok(shift));
+        assert_eq!(intrinsic_parse("s32.shift_right").map(|intrinsic| intrinsic.operation), Ok(Operation::ShiftRight));
+        assert_eq!(intrinsic_parse("f32.shift_left"), Err(IntrinsicProblem::Unknown), "a float has no bits to shift");
         assert_eq!(intrinsic_parse("f32.add"), Err(IntrinsicProblem::Unknown), "a float's row is `float_add`");
         assert_eq!(intrinsic_parse("u32.float_add"), Err(IntrinsicProblem::Unknown), "no integer takes it");
         assert_eq!(intrinsic_parse("f64.remainder"), Err(IntrinsicProblem::Unknown), "floats have no `%`, R-116");

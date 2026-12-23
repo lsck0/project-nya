@@ -65,6 +65,7 @@ pub(super) fn integer_operate(opcode: Opcode, scalar: Scalar, left: u128, right:
         Opcode::LessOrEqual => Some(u128::from(left <= right)),
         Opcode::Greater => Some(u128::from(left > right)),
         Opcode::GreaterOrEqual => Some(u128::from(left >= right)),
+        Opcode::ShiftLeft | Opcode::ShiftRight => return shift(opcode, scalar, left, right),
         _ => panic!("{opcode:?} takes no two integers"),
     };
     exact.filter(|&bits| bits <= mask(scalar)).ok_or(TrapKind::Overflow)
@@ -72,6 +73,10 @@ pub(super) fn integer_operate(opcode: Opcode, scalar: Scalar, left: u128, right:
 
 /// `integer_operate` of a signed scalar.
 fn signed_operate(opcode: Opcode, scalar: Scalar, left: u128, right: u128) -> Result<u128, TrapKind> {
+    // A count is unsigned whatever it shifts.
+    if matches!(opcode, Opcode::ShiftLeft | Opcode::ShiftRight) {
+        return shift(opcode, scalar, left, right);
+    }
     let left = signed(scalar, left);
     let right = signed(scalar, right);
     if right == 0 && matches!(opcode, Opcode::Divide | Opcode::Remainder) {
@@ -98,6 +103,22 @@ fn signed_operate(opcode: Opcode, scalar: Scalar, left: u128, right: u128) -> Re
     };
     let bits = exact.ok_or(TrapKind::Overflow)? as u128 & mask(scalar);
     if Some(signed(scalar, bits)) == exact { Ok(bits) } else { Err(TrapKind::Overflow) }
+}
+
+/// A value shifted by a count, a `shift` trap on one at or past the value's width, R-116. The count is unsigned and may
+/// be wider than the value, so it is compared whole, never as a `scalar`.
+fn shift(opcode: Opcode, scalar: Scalar, value: u128, count: u128) -> Result<u128, TrapKind> {
+    if count >= u128::from(scalar.bits()) {
+        return Err(TrapKind::Shift);
+    }
+    let count = count as u32;
+    let shifted = match opcode {
+        Opcode::ShiftLeft => value << count,
+        Opcode::ShiftRight if scalar.is_signed() => (signed(scalar, value) >> count) as u128,
+        Opcode::ShiftRight => value >> count,
+        _ => panic!("{opcode:?} is no shift"),
+    };
+    Ok(shifted & mask(scalar))
 }
 
 /// A scalar's bits at 128, a signed one's sign extended.
@@ -396,4 +417,61 @@ fn digits_round(digits: u128, shift: u32) -> u128 {
     let half = 1 << (shift - 1);
     let is_raised = remainder > half || remainder == half && whole & 1 == 1;
     whole + u128::from(is_raised)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shift_left(scalar: Scalar, value: u128, count: u128) -> Result<u128, TrapKind> {
+        operate(Opcode::ShiftLeft, scalar, scalar, [0, value, count])
+    }
+
+    fn shift_right(scalar: Scalar, value: u128, count: u128) -> Result<u128, TrapKind> {
+        operate(Opcode::ShiftRight, scalar, scalar, [0, value, count])
+    }
+
+    /// The bits a register holds of a signed value.
+    fn bits_of(scalar: Scalar, value: i128) -> u128 {
+        value as u128 & mask(scalar)
+    }
+
+    #[test]
+    fn r116_a_left_shift_discards_the_bits_shifted_out() {
+        assert_eq!(shift_left(Scalar::U8, 129, 1), Ok(2));
+        assert_eq!(shift_left(Scalar::U8, 0xff, 7), Ok(0x80));
+        assert_eq!(shift_left(Scalar::U32, 0xffff_ffff, 31), Ok(0x8000_0000));
+        assert_eq!(shift_left(Scalar::U128, u128::MAX, 127), Ok(1 << 127));
+        assert_eq!(shift_left(Scalar::S8, 0x40, 1), Ok(bits_of(Scalar::S8, -128)), "the sign bit is no overflow");
+        assert_eq!(shift_left(Scalar::S8, bits_of(Scalar::S8, -127), 1), Ok(2));
+    }
+
+    #[test]
+    fn r116_a_right_shift_keeps_the_sign_of_a_signed_value_alone() {
+        assert_eq!(shift_right(Scalar::U8, 0x80, 7), Ok(1));
+        assert_eq!(shift_right(Scalar::U128, u128::MAX, 127), Ok(1));
+        assert_eq!(shift_right(Scalar::U128, 1 << 100, 99), Ok(2));
+        for scalar in [Scalar::S8, Scalar::S128] {
+            let minimum = 1 << (scalar.bits() - 1);
+            let count_max = u128::from(scalar.bits() - 1);
+            assert_eq!(shift_right(scalar, bits_of(scalar, -7), 1), Ok(bits_of(scalar, -4)), "{scalar} rounds down");
+            assert_eq!(shift_right(scalar, minimum, count_max), Ok(bits_of(scalar, -1)), "{scalar}");
+            assert_eq!(shift_right(scalar, bits_of(scalar, 100), 2), Ok(25), "{scalar}");
+        }
+    }
+
+    #[test]
+    fn r116_a_count_at_or_past_the_width_traps_whatever_its_own_type() {
+        for scalar in [Scalar::U8, Scalar::S8, Scalar::U16, Scalar::U32, Scalar::S64, Scalar::U128, Scalar::S128] {
+            let width = u128::from(scalar.bits());
+            for shift_of in [shift_left, shift_right] {
+                assert_eq!(shift_of(scalar, 1, 0), Ok(1), "{scalar} by nothing");
+                assert!(shift_of(scalar, 1, width - 1).is_ok(), "{scalar} by one less than its width");
+                // The low bits of the second and the third are a zero in the value's own type, or in a `u64`.
+                for count in [width, 1 << width.min(127), 1 << 64, u128::MAX] {
+                    assert_eq!(shift_of(scalar, 1, count), Err(TrapKind::Shift), "{scalar} by {count}");
+                }
+            }
+        }
+    }
 }

@@ -145,7 +145,7 @@ impl BodyChecker<'_> {
         Some(self.lanes_intrinsic(intrinsic, &[operand], read, self.view.start(operator)))
     }
 
-    fn lanes_intrinsic(&mut self, intrinsic: Intrinsic, operands: &[u32], written: Type, site: u32) -> u32 {
+    pub(super) fn lanes_intrinsic(&mut self, intrinsic: Intrinsic, operands: &[u32], written: Type, site: u32) -> u32 {
         let start = self.body.arguments.len() as u32;
         self.body.arguments.extend(operands);
         let arguments = [start, self.body.arguments.len() as u32];

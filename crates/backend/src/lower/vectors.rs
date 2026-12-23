@@ -32,7 +32,8 @@ impl Lowerer<'_, '_> {
 
     /// The vector at an index of a vector or matrix.
     fn column(&mut self, shape: Shape, value: Value, column: u32) -> Value {
-        if let Shape::Vector(_) = shape {
+        // One count for every lane stands for itself in each column, R-116.
+        if let Shape::Vector(_) | Shape::Scalar(_) = shape {
             return value;
         }
         let Some((lanes, _)) = self.columns_of(shape) else { panic!("a value of columns is a vector or a matrix") };
@@ -184,7 +185,10 @@ impl Lowerer<'_, '_> {
         let operands: Vec<(Shape, Value)> = shapes
             .iter()
             .zip(values)
-            .map(|(&shape, &value)| match shape {
+            .enumerate()
+            .map(|(index, (&shape, &value))| match shape {
+                // One count shifts every lane, and has a type of its own, R-116.
+                Shape::Scalar(_) if index == 1 && intrinsic.operation.is_shift() => (shape, value),
                 Shape::Scalar(_) => {
                     let every = vec![value; usize::from(lanes.count)];
                     (Shape::Vector(lanes), self.vector_make(lanes, &every))

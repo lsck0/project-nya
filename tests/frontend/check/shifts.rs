@@ -1,0 +1,129 @@
+//! The shifts, R-116, R-045: what gives one its type, what counts it, and what each refusal says.
+
+use harness::sim::Seed;
+
+use super::super::check::{assert_one_edit, check_run, codes_and_lines, platform_with_std};
+
+/// The exit code and diagnostics of a function holding `statement` on its line 5, over integers and vectors.
+fn statement_run(statement: &str) -> (u8, Vec<serde_json::Value>) {
+    let source = format!(
+        "scope main;\n\nconst f := fn(byte: u8, word: u32, long: u64, signed: s32, ratio: f32, \
+         flag: b8, reached: *u32, words: u32x4, bytes: u8x4, halves: u32x2, signs: s32x4) {{\n    \
+         let mut total: u32 = word;\n    \
+         {statement}\n}};\n"
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    (code, diagnostics)
+}
+
+fn assert_clean(statements: &[&str]) {
+    for statement in statements {
+        let (code, diagnostics) = statement_run(statement);
+        assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
+    }
+}
+
+/// Each statement is one error whose message holds the text beside it.
+fn assert_refused(statements: &[(&str, &str)]) {
+    for (statement, message) in statements {
+        let (code, diagnostics) = statement_run(statement);
+        assert_eq!((code, diagnostics.len()), (1, 1), "{statement}: {diagnostics:?}");
+        let text = diagnostics[0]["message"].as_str().unwrap_or_default();
+        assert!(text.contains(message), "{statement}: {text}");
+        assert_eq!(codes_and_lines(&diagnostics)[0].1, 5, "{statement}");
+    }
+}
+
+#[test]
+fn a_shift_has_the_type_of_the_value_it_shifts() {
+    assert_clean(&[
+        "let shifted: u32 = word << long;",
+        "let shifted: u8 = byte >> long;",
+        "let shifted: u64 = long << byte;",
+        "let shifted: u32 = word << 3 >> byte;",
+        "let shifted: u32 = reached << byte;",
+        "let shifted: u32 = word << reached;",
+        "let widened: u64 = word << byte;",
+        "total <<= long;",
+        "total >>= 1;",
+    ]);
+    assert_refused(&[
+        ("let shifted: u8 = word << byte;", "expected `u8`, found `u32`"),
+        ("let shifted := word << signed;", "a count is of any unsigned type"),
+        ("let shifted := word << ratio;", "a count is of any unsigned type"),
+        ("let shifted := word << flag;", "a count is of any unsigned type"),
+        ("let shifted := signed << byte;", "`math.shift_right_arithmetic(x, n)`"),
+        ("let shifted := signed >> 1;", "`math.bits(x)`"),
+        ("let shifted := ratio << byte;", "no operator `<<` takes `f32` and `u8`"),
+        ("let shifted := 1.5 << byte;", "no operator `<<` takes `f64` and `u8`"),
+        ("let shifted := word << -1;", "-1"),
+        ("total <<= signed;", "a count is of any unsigned type"),
+    ]);
+}
+
+#[test]
+fn a_shift_of_an_untyped_number_takes_the_type_of_its_place() {
+    assert_clean(&[
+        "let mask: u64 = 1 << byte;",
+        "let mask: u8 = 1 << long;",
+        "let mask: ?u8 = 1 << long;",
+        "let mask: u64 = 1 << byte << word;",
+        "let mask: u64 = (1 << byte) | (1 << word) | 4;",
+        "let mask: u64 = (1 << byte) - 1;",
+        "let set := word | (1 << byte);",
+        "let sum := word + (1 << byte);",
+        "let set := (1 << byte) | word;",
+        "let is_set := (word & (1 << byte)) != 0;",
+        "let same := word == 1 << byte;",
+        "let shifted := word << (1 << byte);",
+        "let lanes := words | (1 << byte);",
+        "total = 1 << byte;",
+        "total |= 1 << byte;",
+        "total |= (1 << byte);",
+    ]);
+    assert_refused(&[
+        ("let mask := 1 << byte;", "nothing here gives this `<<` a type"),
+        ("let mask := (1 << byte) | 1;", "nothing here gives this `<<` a type"),
+        ("let same := 1 << byte == 8;", "nothing here gives this `<<` a type"),
+        ("let same := 8 == 1 << byte;", "nothing here gives this `<<` a type"),
+        ("let same := 1 << byte == 1 << word;", "nothing here gives this `<<` a type"),
+        ("let mask: s32 = 1 << byte;", "no operator `<<` takes `s32` and `u8`"),
+        ("let mask: u8 = 300 << byte;", "300"),
+        ("let mask: u64 = 1 << signed;", "a count is of any unsigned type"),
+        ("let mask: u64 = 1 << absent;", "absent"),
+    ]);
+    for (statement, number, typed) in [
+        ("let mask := 1 << byte;", "1", "u64.(1)"),
+        ("let mask := (1 + 2) << byte;", "(1 + 2)", "u64.((1 + 2))"),
+        ("let mask := 2 | (1 << byte);", "1", "u64.(1)"),
+    ] {
+        let (_, diagnostics) = statement_run(statement);
+        assert_eq!(assert_one_edit(&diagnostics[0], number, typed), "certain", "{statement}");
+    }
+}
+
+#[test]
+fn a_vector_shifts_by_a_count_for_each_lane_or_one_for_all() {
+    assert_clean(&[
+        "let shifted: u32x4 = words << words;",
+        "let shifted: u32x4 = words >> bytes;",
+        "let shifted: u8x4 = bytes << long;",
+        "let shifted: u32x4 = words << 3;",
+        "let mut moved := words;\n    moved <<= byte;",
+    ]);
+    assert_refused(&[
+        ("let shifted := words << halves;", "takes `u32x4` and `u32x2`"),
+        ("let shifted := words << signs;", "takes `u32x4` and `s32x4`"),
+        ("let shifted := signs << words;", "takes `s32x4` and `u32x4`"),
+        ("let shifted := word << words;", "takes `u32` and `u32x4`"),
+    ]);
+}
+
+/// The shifts of a constant with a type are its type's, R-116, which a count of an array folds where nothing is lost.
+#[test]
+fn a_constant_shifts() {
+    let source = b"scope main;\n\nconst PLACE: u8 = 3;\nconst FLAG: u32 = 1 << PLACE;\nconst SIZE: u64 = 4;\n\
+        const f := fn(row: u32[SIZE << 1]) -> u32[8] {\n    return row;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+}

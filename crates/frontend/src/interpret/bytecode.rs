@@ -46,6 +46,10 @@ pub enum Opcode {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+    /// `a = b` shifted by the count `c`, which is unsigned whatever `scalar` is, a `shift` trap on one at or past the
+    /// width, R-116. The bits shifted out are discarded, and a signed `b` keeps its sign to the right.
+    ShiftLeft,
+    ShiftRight,
     /// `a = b` times `c` plus `a`, rounded once.
     MultiplyAdd,
     /// `a = b` with its sign flipped.
@@ -60,7 +64,8 @@ pub enum Opcode {
     ConvertSaturate,
     /// Runs the next instruction, one of those above, over the lanes `0..a`: its `a` points to the lanes written, its
     /// `b` to lanes when this one's `b` is 1 and its `c` when this one's `c` is, else it holds what every lane takes.
-    /// An `Equal` answers whether it holds of every lane, a `NotEqual` whether it does of any.
+    /// This one's `scalar` is the type of the lanes `c` points to, since a shift's counts may be of another than the
+    /// lanes they shift, R-045. An `Equal` answers whether it holds of every lane, a `NotEqual` whether it does of any.
     Lanes,
     /// `a = b` as a `u64` below the constant `c`, or a `bounds` trap.
     LaneIndex,
@@ -170,7 +175,8 @@ impl Bytecode {
             .collect()
     }
 
-    /// The bytecode of an intrinsic, for a call through its value.
+    /// The bytecode of an intrinsic, for a call through its value. A shift reads its count as the whole register its
+    /// caller zero extended it into, so a count wider than the class given here is still compared whole, R-116.
     pub fn of_intrinsic(intrinsic: Intrinsic) -> Self {
         let (parameters, result) = intrinsic.signature();
         let class = |scalar: Scalar| Class::Scalar(scalar.bytes() as u8);
@@ -220,6 +226,8 @@ pub(super) fn opcode_of(operation: Operation) -> Opcode {
         Operation::CompareLessEqual => Opcode::LessOrEqual,
         Operation::CompareGreater => Opcode::Greater,
         Operation::CompareGreaterEqual => Opcode::GreaterOrEqual,
+        Operation::ShiftLeft => Opcode::ShiftLeft,
+        Operation::ShiftRight => Opcode::ShiftRight,
         Operation::FloatMultiplyAdd => Opcode::MultiplyAdd,
         Operation::FloatNegate => Opcode::Negate,
         Operation::Convert => Opcode::Convert,
@@ -1721,13 +1729,20 @@ impl Compiler<'_> {
     }
 
     /// One operation over the lanes of a vector or a column, `to` a pointer to them or, for a compare, the register of
-    /// its answer.
-    fn lanes_emit(&mut self, intrinsic: Intrinsic, count: u8, to: u32, operands: [LanesOperand; 2]) {
+    /// its answer. `right_lane` is the type of the right operand's lanes, another than the left's only for a shift.
+    fn lanes_emit(
+        &mut self,
+        intrinsic: Intrinsic,
+        right_lane: Scalar,
+        count: u8,
+        to: u32,
+        operands: [LanesOperand; 2],
+    ) {
         let [(left, left_lanes), (right, right_lanes)] = operands.map(|operand| match operand {
             LanesOperand::Each(register) => (register, 0),
             LanesOperand::At(address) => (self.pointer_register(address), 1),
         });
-        self.emit(Opcode::Lanes, intrinsic.operand, u32::from(count), left_lanes, right_lanes);
+        self.emit(Opcode::Lanes, right_lane, u32::from(count), left_lanes, right_lanes);
         let at = self.emit(opcode_of(intrinsic.operation), intrinsic.operand, to, left, right);
         self.bytecode.instructions[at as usize].target = intrinsic.target;
     }
@@ -1737,11 +1752,17 @@ impl Compiler<'_> {
     fn lanes_intrinsic(&mut self, intrinsic: Intrinsic, arguments: &[u32], shape: Shape, destination: Destination) {
         let mut operands = Vec::with_capacity(arguments.len());
         let mut lanes = None;
+        let mut right_lane = intrinsic.operand;
         for (index, &argument) in arguments.iter().enumerate() {
             let guarded = arguments[index + 1..].iter().any(|&later| self.may_write(later));
             let shape = self.converted(argument);
             operands.push(if in_memory(shape) {
-                lanes = Some(self.lanes_of(shape));
+                let held = self.lanes_of(shape);
+                if index == 1 {
+                    right_lane = held.lane;
+                }
+                // The first operand's, since a shift's counts may be of another width.
+                lanes = lanes.or(Some(held));
                 LanesOperand::At(self.memory_operand(argument, guarded))
             } else {
                 LanesOperand::Each(self.operand(argument, guarded))
@@ -1759,12 +1780,13 @@ impl Compiler<'_> {
         let right = operands.get(1).copied().unwrap_or(LanesOperand::Each(RESULT));
         if intrinsic.operation.is_compare() {
             let answer = self.temporary_register();
-            self.lanes_emit(intrinsic, lanes.count, answer, [left, right]);
+            self.lanes_emit(intrinsic, right_lane, lanes.count, answer, [left, right]);
             let combine = if intrinsic.operation == Operation::Equal { Opcode::BitAnd } else { Opcode::BitOr };
             for column in 1..lanes.columns {
                 let mark = self.next;
                 let next = self.temporary_register();
-                self.lanes_emit(intrinsic, lanes.count, next, [column_of(left, column), column_of(right, column)]);
+                let operands = [column_of(left, column), column_of(right, column)];
+                self.lanes_emit(intrinsic, right_lane, lanes.count, next, operands);
                 self.emit(combine, Scalar::B8, answer, answer, next);
                 self.next = mark;
             }
@@ -1790,7 +1812,8 @@ impl Compiler<'_> {
                 None => {}
             }
             let to = self.pointer_register(to);
-            self.lanes_emit(intrinsic, lanes.count, to, [column_of(left, column), column_of(right, column)]);
+            let operands = [column_of(left, column), column_of(right, column)];
+            self.lanes_emit(intrinsic, right_lane, lanes.count, to, operands);
             self.next = mark;
         }
         self.lanes_pad(result, written);
@@ -1857,10 +1880,11 @@ impl Compiler<'_> {
                     let sum = lane_of(result, column, 0);
                     let to = self.pointer_register(if index == 0 { sum } else { term });
                     let from = LanesOperand::At(lane_of(left, index, 0));
-                    self.lanes_emit(multiply, left_lanes.count, to, [from, LanesOperand::Each(factor)]);
+                    self.lanes_emit(multiply, scalar, left_lanes.count, to, [from, LanesOperand::Each(factor)]);
                     if index > 0 {
                         let to = self.pointer_register(sum);
-                        self.lanes_emit(add, left_lanes.count, to, [LanesOperand::At(sum), LanesOperand::At(term)]);
+                        let terms = [LanesOperand::At(sum), LanesOperand::At(term)];
+                        self.lanes_emit(add, scalar, left_lanes.count, to, terms);
                     }
                     self.next = mark;
                 }

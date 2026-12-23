@@ -1388,6 +1388,8 @@ impl SignatureReader<'_> {
     /// no body, and may leave out its parameters' names, R-050.
     fn function_read(&mut self, function: NodeIndex, implementation: Implementation) -> FunctionSignature {
         let is_type = implementation != Implementation::Body;
+        // An intrinsic has no body and may still be generic, as a shift is over its count, R-116.
+        let is_generic = !is_type || matches!(implementation, Implementation::Intrinsic(_));
         if let Some(body) = self.view.slot(function, 5).filter(|_| is_type) {
             let span = self.view.token_span(body);
             let message = "a function type takes no body".to_owned();
@@ -1416,7 +1418,7 @@ impl SignatureReader<'_> {
                 if self.view.slot(parameter, 2).is_some() {
                     harness::not_supported("P2");
                 }
-                self.declares = !is_type || declares_around;
+                self.declares = is_generic || declares_around;
                 let first = self.view.slot(parameter, 0);
                 let (name, parameter_type) = match (first, self.view.slot(parameter, 1)) {
                     (Some(marked), Some(written)) if self.view.kind(marked) == NodeKind::CompileTime => {
@@ -1455,7 +1457,7 @@ impl SignatureReader<'_> {
         };
         self.declares = declares_around;
         match self.view.slot(function, 3) {
-            Some(requires) if !is_type && let Some(declaration) = self.declaration => {
+            Some(requires) if is_generic && let Some(declaration) = self.declaration => {
                 self.requirements = requirements_read(
                     self.db,
                     declaration,
@@ -2440,7 +2442,8 @@ impl SignatureReader<'_> {
     }
 
     /// An `@intrinsic` declaration's types are its row's, R-247, a conversion's owner is its target, and a `T.(_)`
-    /// widens, R-031: a `convert` that narrows or changes sign is a `std/convert` function, never `T.(x)`.
+    /// widens, R-031: a `convert` that narrows or changes sign is a `std/convert` function, never `T.(x)`. A shift's
+    /// count is of any unsigned type or a parameter over them, R-116.
     fn intrinsic_check(&mut self, intrinsic: Intrinsic, mark: NodeIndex, kind: SignatureKind) -> SignatureKind {
         let (parameters, result) = intrinsic.signature();
         let function = match &kind {
@@ -2460,7 +2463,16 @@ impl SignatureReader<'_> {
             _ => true,
         };
         let typed = function.parameters.iter().chain([&function.result]).any(|written| written.is_error());
-        if !typed && (function.parameters != wanted || function.result != Type::scalar(result) || !owner_fits) {
+        let is_count = |written: Type| match written.key(self.db) {
+            TypeKey::Parameter(_) => true,
+            TypeKey::Scalar(scalar) => scalar.is_integer() && !scalar.is_signed(),
+            _ => false,
+        };
+        let parameters_fit = match (intrinsic.operation.is_shift(), function.parameters.as_slice()) {
+            (true, &[value, count]) => value == wanted[0] && is_count(count),
+            (_, parameters) => parameters == wanted,
+        };
+        if !typed && (!parameters_fit || function.result != Type::scalar(result) || !owner_fits) {
             let names: Vec<&str> = parameters.iter().map(|scalar| scalar.name()).collect();
             let message = format!(
                 "this intrinsic takes ({}) -> {}{}",

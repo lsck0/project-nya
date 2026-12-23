@@ -44,7 +44,8 @@ pub const PRECEDENCE := meta.precedence_groups(
 );
 
 // The integer operators, both operands of one type, R-116: `+ - *` and the comparisons on every integer scalar, and
-// `/ % & ^ |` on the unsigned ones; `==` and `!=` on `b8`, R-030.
+// `/ % & ^ |` on the unsigned ones; `==` and `!=` on `b8`, R-030. The shifts of the unsigned ones take a count of any
+// unsigned type and give the type of the value they shift.
 @precedence(.add) @intrinsic("u8.add") pub const u8.(_ + _): fn(left: u8, right: u8) -> u8;
 @precedence(.add) @intrinsic("u8.subtract") pub const u8.(_ - _): fn(left: u8, right: u8) -> u8;
 @precedence(.multiply) @intrinsic("u8.multiply") pub const u8.(_ * _): fn(left: u8, right: u8) -> u8;
@@ -53,6 +54,10 @@ pub const PRECEDENCE := meta.precedence_groups(
 @precedence(.bit_and) @intrinsic("u8.bit_and") pub const u8.(_ & _): fn(left: u8, right: u8) -> u8;
 @precedence(.bit_xor) @intrinsic("u8.bit_xor") pub const u8.(_ ^ _): fn(left: u8, right: u8) -> u8;
 @precedence(.bit_or) @intrinsic("u8.bit_or") pub const u8.(_ | _): fn(left: u8, right: u8) -> u8;
+@precedence(.shift) @intrinsic("u8.shift_left") pub const u8.(_ << _): fn(value: u8, count: $U) -> u8
+requires U: Unsigned;
+@precedence(.shift) @intrinsic("u8.shift_right") pub const u8.(_ >> _): fn(value: u8, count: $U) -> u8
+requires U: Unsigned;
 @precedence(.equal) @intrinsic("u8.equal") pub const u8.(_ == _): fn(left: u8, right: u8) -> b8;
 @precedence(.equal) @intrinsic("u8.not_equal") pub const u8.(_ != _): fn(left: u8, right: u8) -> b8;
 @precedence(.compare) @intrinsic("u8.compare_less") pub const u8.(_ < _): fn(left: u8, right: u8) -> b8;
@@ -68,6 +73,10 @@ pub const PRECEDENCE := meta.precedence_groups(
 @precedence(.bit_and) @intrinsic("u16.bit_and") pub const u16.(_ & _): fn(left: u16, right: u16) -> u16;
 @precedence(.bit_xor) @intrinsic("u16.bit_xor") pub const u16.(_ ^ _): fn(left: u16, right: u16) -> u16;
 @precedence(.bit_or) @intrinsic("u16.bit_or") pub const u16.(_ | _): fn(left: u16, right: u16) -> u16;
+@precedence(.shift) @intrinsic("u16.shift_left") pub const u16.(_ << _): fn(value: u16, count: $U) -> u16
+requires U: Unsigned;
+@precedence(.shift) @intrinsic("u16.shift_right") pub const u16.(_ >> _): fn(value: u16, count: $U) -> u16
+requires U: Unsigned;
 @precedence(.equal) @intrinsic("u16.equal") pub const u16.(_ == _): fn(left: u16, right: u16) -> b8;
 @precedence(.equal) @intrinsic("u16.not_equal") pub const u16.(_ != _): fn(left: u16, right: u16) -> b8;
 @precedence(.compare) @intrinsic("u16.compare_less") pub const u16.(_ < _): fn(left: u16, right: u16) -> b8;
@@ -83,6 +92,10 @@ pub const PRECEDENCE := meta.precedence_groups(
 @precedence(.bit_and) @intrinsic("u32.bit_and") pub const u32.(_ & _): fn(left: u32, right: u32) -> u32;
 @precedence(.bit_xor) @intrinsic("u32.bit_xor") pub const u32.(_ ^ _): fn(left: u32, right: u32) -> u32;
 @precedence(.bit_or) @intrinsic("u32.bit_or") pub const u32.(_ | _): fn(left: u32, right: u32) -> u32;
+@precedence(.shift) @intrinsic("u32.shift_left") pub const u32.(_ << _): fn(value: u32, count: $U) -> u32
+requires U: Unsigned;
+@precedence(.shift) @intrinsic("u32.shift_right") pub const u32.(_ >> _): fn(value: u32, count: $U) -> u32
+requires U: Unsigned;
 @precedence(.equal) @intrinsic("u32.equal") pub const u32.(_ == _): fn(left: u32, right: u32) -> b8;
 @precedence(.equal) @intrinsic("u32.not_equal") pub const u32.(_ != _): fn(left: u32, right: u32) -> b8;
 @precedence(.compare) @intrinsic("u32.compare_less") pub const u32.(_ < _): fn(left: u32, right: u32) -> b8;
@@ -98,6 +111,10 @@ pub const PRECEDENCE := meta.precedence_groups(
 @precedence(.bit_and) @intrinsic("u64.bit_and") pub const u64.(_ & _): fn(left: u64, right: u64) -> u64;
 @precedence(.bit_xor) @intrinsic("u64.bit_xor") pub const u64.(_ ^ _): fn(left: u64, right: u64) -> u64;
 @precedence(.bit_or) @intrinsic("u64.bit_or") pub const u64.(_ | _): fn(left: u64, right: u64) -> u64;
+@precedence(.shift) @intrinsic("u64.shift_left") pub const u64.(_ << _): fn(value: u64, count: $U) -> u64
+requires U: Unsigned;
+@precedence(.shift) @intrinsic("u64.shift_right") pub const u64.(_ >> _): fn(value: u64, count: $U) -> u64
+requires U: Unsigned;
 @precedence(.equal) @intrinsic("u64.equal") pub const u64.(_ == _): fn(left: u64, right: u64) -> b8;
 @precedence(.equal) @intrinsic("u64.not_equal") pub const u64.(_ != _): fn(left: u64, right: u64) -> b8;
 @precedence(.compare) @intrinsic("u64.compare_less") pub const u64.(_ < _): fn(left: u64, right: u64) -> b8;
@@ -113,6 +130,10 @@ pub const PRECEDENCE := meta.precedence_groups(
 @precedence(.bit_and) @intrinsic("u128.bit_and") pub const u128.(_ & _): fn(left: u128, right: u128) -> u128;
 @precedence(.bit_xor) @intrinsic("u128.bit_xor") pub const u128.(_ ^ _): fn(left: u128, right: u128) -> u128;
 @precedence(.bit_or) @intrinsic("u128.bit_or") pub const u128.(_ | _): fn(left: u128, right: u128) -> u128;
+@precedence(.shift) @intrinsic("u128.shift_left") pub const u128.(_ << _): fn(value: u128, count: $U) -> u128
+requires U: Unsigned;
+@precedence(.shift) @intrinsic("u128.shift_right") pub const u128.(_ >> _): fn(value: u128, count: $U) -> u128
+requires U: Unsigned;
 @precedence(.equal) @intrinsic("u128.equal") pub const u128.(_ == _): fn(left: u128, right: u128) -> b8;
 @precedence(.equal) @intrinsic("u128.not_equal") pub const u128.(_ != _): fn(left: u128, right: u128) -> b8;
 @precedence(.compare) @intrinsic("u128.compare_less") pub const u128.(_ < _): fn(left: u128, right: u128) -> b8;
@@ -784,6 +805,15 @@ pub const type.(_[_][_][_][_]) := fn(T: type, a: u64, b: u64, c: u64, d: u64) ->
 /// The types that add, R-223, whose ranges `(_ .. _)` builds.
 pub const Addable := struct {};
 const Addable.(_ + _): fn(left: Self, right: Self) -> Self;
+
+/// The unsigned integer types, R-223, which count a shift, R-116. What it includes of `Integer`, `(~_)` and the shifts
+/// themselves join it with the phase that brings each.
+pub const Unsigned := struct {};
+const Unsigned.(_ / _): fn(left: Self, right: Self) -> Self;
+const Unsigned.(_ % _): fn(left: Self, right: Self) -> Self;
+const Unsigned.(_ & _): fn(left: Self, right: Self) -> Self;
+const Unsigned.(_ | _): fn(left: Self, right: Self) -> Self;
+const Unsigned.(_ ^ _): fn(left: Self, right: Self) -> Self;
 
 /// The integer types, R-223, which index: `offset` is the value where a `u64` holds it, and otherwise, a negative one
 /// included, a number past any count.

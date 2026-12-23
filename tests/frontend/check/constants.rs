@@ -608,6 +608,18 @@ fn a_scalar_type_has_the_constants_of_the_prelude() {
     }
 }
 
+/// The shifts of untyped numbers, R-261.
+#[test]
+fn untyped_numbers_shift() {
+    let (code, diagnostics) = rest_run(
+        "const FLAG := 1 << 3;\nconst WIDE: u64 = 1 << 40;\nconst HALF: u8 = 255 >> 1;\n\
+         const BYTES: u8[1 << 2] = .{};\n",
+    );
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let (code, diagnostics) = rest_run("const NARROW: u8 = 1 << 8;\n");
+    assert_eq!((code, diagnostics.len()), (1, 1), "{diagnostics:?}");
+}
+
 /// A constant that names one of a narrower type widens it, R-031.
 #[test]
 fn a_named_constant_widens_into_a_declared_type() {

@@ -287,6 +287,59 @@ fn a_trap_line_survives_an_interrupted_a_blocked_and_a_short_write() {
     assert_eq!((run.code, String::from_utf8(run.stderr)), (Some(101), Ok(line)), "the write after the last wait");
 }
 
+/// The unsigned types, each a value that is shifted and a count, R-116.
+const UNSIGNED: &[Scalar] = &[Scalar::U8, Scalar::U16, Scalar::U32, Scalar::U64, Scalar::U128];
+const SHIFTS: &[(&str, &str)] = &[("shift_left", "<<"), ("shift_right", ">>")];
+
+fn shift_function(name: &str, symbol: &str, value: Scalar, count: Scalar) -> String {
+    format!(
+        "const {name}_{value}_{count} := fn(value: {value}, count: {count}) -> {value} {{\n    \
+         return value {symbol} count;\n}};\n\n"
+    )
+}
+
+/// R-116: every unsigned type's edge values, set high bits among them, by every count below its width, and by the ends
+/// of that range in every other unsigned type, give the bits that stay.
+#[test]
+fn shifts_keep_the_bits_within_the_width_at_every_edge_and_count() {
+    let (mut functions, mut truths) = (String::new(), Vec::new());
+    for &scalar in UNSIGNED {
+        let maximum = u128::MAX >> (128 - scalar.bits());
+        let high = 1u128 << (scalar.bits() - 1);
+        for &count_type in UNSIGNED {
+            let counts: Vec<u32> =
+                if scalar == count_type { (0..scalar.bits()).collect() } else { vec![0, 1, scalar.bits() - 1] };
+            for &(name, symbol) in SHIFTS {
+                functions.push_str(&shift_function(name, symbol, scalar, count_type));
+                for value in [0, 1, u128::from(scalar.bits()), high, high | 1, maximum] {
+                    for &count in &counts {
+                        let bits = if symbol == "<<" { value << count & maximum } else { value >> count };
+                        truths.push(format!("{name}_{scalar}_{count_type}({value}, {count}) == {bits}"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(truths_run("shift_edges", &functions, &truths), Vec::<String>::new());
+}
+
+/// R-121: a count at the width traps with kind `shift` at the operator, whatever the count's type.
+#[test]
+fn shifts_trap_with_their_site_at_the_width_of_every_type() {
+    for (&scalar, &count_type) in UNSIGNED.iter().zip(UNSIGNED.iter().rev()) {
+        for &(name, symbol) in SHIFTS {
+            let source = format!(
+                "scope main;\n\n{}const main := fn() {{\n    let value := {name}_{scalar}_{count_type}(1, {});\n}};\n",
+                shift_function(name, symbol, scalar, count_type),
+                scalar.bits()
+            );
+            let run = source_run(&format!("shift_trap_{name}_{scalar}"), source.as_bytes());
+            let line = format!("return value {symbol} count");
+            assert_traps(&run, source.as_bytes(), "shift", &line, &format!("{symbol} "));
+        }
+    }
+}
+
 /// R-121: what a program wrote through C's streams before a trap stands ahead of it.
 #[test]
 fn a_trap_flushes_what_c_streams_hold() {

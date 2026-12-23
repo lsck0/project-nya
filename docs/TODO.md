@@ -454,6 +454,12 @@ waits for that.
 - R-066's code action, which moves a capture block without control flow out into a function, waits for the language
   server's features on `wip/lsp-answers`; its gate test is
   `check::r066_the_language_server_moves_a_capture_block_without_control_flow_out_into_a_function`.
+- P5, the shifts, R-116 and R-045, after the change that brought them. `1 << n` takes no type yet from the parameter of
+  a call, `f(1 << n)`, from a conversion, `u64.(1 << n)`, or from the other end of a range: the error asks for
+  `u64.(1)`, until R-282's resolver hands these places their type. `math.shl_exact` and `math.shift_right_arithmetic`
+  are not declared, and `r116_shifts_discard_and_trap_past_the_width` calls both, so it stays open. A count of an array
+  that shifts bits out of its type, `T[SIZE << 63]`, reports P3. `Intrinsic::signature` gives a count the shifted type,
+  so a shift's intrinsic as the root of an evaluation takes no count of another width; nothing begins one there today.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - The copies of small functions that a link does not take, R-069, stay in a `debug` executable. Measured on hello and on
   the 19 programs of `benches/runtime_release` that build: in `debug` 48 of hello's 416 bytes of text, at most 18 bytes
@@ -1024,35 +1030,34 @@ named here and on one named here that checks clean:
 `db/blob.nl`, `db/connection.nl`, `db/database.nl`, `db/failure.nl`, `db/migrate.nl`, `db/notice.nl`, `db/record.nl`,
 `db/storage.nl`, `db/writer.nl`, `entropy.nl`, `error.nl`, `file.nl`, `flags.nl`, `geometry/height.nl`,
 `geometry/spatial/search.nl`, `geometry/tile.nl`, `gpu.nl`, `handle.nl`, `hash.nl`, `heap.nl`, `hot.nl`, `html.nl`,
-`http/auth/answers.nl`, `http/auth/attestation.nl`, `http/auth/files.nl`, `http/auth/mail.nl`,
-`http/auth/mail_routes.nl`, `http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`,
-`http/auth/signed_in.nl`, `http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`,
-`http/guard.nl`, `http/headers.nl`, `http/idempotency.nl`, `http/message.nl`, `http/multipart.nl`, `http/network.nl`,
-`http/openapi.nl`, `http/permissions.nl`, `http/plain.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`,
-`http/router.nl`, `http/schema.nl`, `http/server.nl`, `http/share.nl`, `http/sockets.nl`, `http/static.nl`,
-`http/table.nl`, `http/transport.nl`, `http/webhook.nl`, `http/websocket.nl`, `http/wire.nl`, `iter.nl`,
-`job/current.nl`, `job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`, `log.nl`, `map.nl`, `math/elementary.nl`,
-`math/index.nl`, `math/noise.nl`, `math/numerics.nl`, `math/shader.nl`, `math/transform.nl`, `net/conditions.nl`,
-`net/handshake.nl`, `net/identity.nl`, `net/index.nl`, `net/loopback.nl`, `net/session.nl`, `net/transport.nl`,
-`orm/checker.nl`, `orm/index.nl`, `orm/migration.nl`, `orm/model.nl`, `orm/parser.nl`, `orm/schema.nl`,
-`os/linux/crash.nl`, `os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`,
-`os/linux/local_socket.nl`, `os/linux/page.nl`, `os/linux/process.nl`, `os/linux/signal.nl`, `os/linux/start.nl`,
-`os/linux/terminal.nl`, `os/linux/thread.nl`, `os/linux/time.nl`, `os/page.nl`, `os/raw.nl`, `os/socket.nl`,
-`os/socket_linux.nl`, `os/socket_ring.nl`, `os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`,
-`os/windows/file.nl`, `os/windows/host.nl`, `os/windows/keyring.nl`, `os/windows/page.nl`, `os/windows/pipe.nl`,
-`os/windows/process.nl`, `os/windows/random.nl`, `os/windows/security.nl`, `os/windows/signal.nl`,
-`os/windows/start.nl`, `os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`, `path.nl`,
-`permission/index.nl`, `permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`,
-`process.nl`, `profile.nl`, `qr.nl`, `random/index.nl`, `random/nyangine.nl`, `rect.nl`, `serde/exact.nl`,
-`serde/input.nl`, `serde/json.nl`, `serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`,
-`serde/nc_value.nl`, `serde/ns_schema.nl`, `serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`,
-`set.nl`, `sim/clock.nl`, `sim/digest.nl`, `sim/disk.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`,
-`sim/platform.nl`, `sim/process.nl`, `sim/record.nl`, `sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`,
-`sim/world.nl`, `slice.nl`, `sql/index.nl`, `sql/syntax.nl`, `start.nl`, `terminal.nl`, `test/index.nl`,
-`test/invariant.nl`, `test/property.nl`, `test/report.nl`, `test/run.nl`, `test/source.nl`, `test/tags.nl`,
-`text/bidi.nl`, `text/casing.nl`, `text/hole.nl`, `text/index.nl`, `text/lexer.nl`, `text/number.nl`, `text/value.nl`,
-`thread.nl`, `time/index.nl`, `time/rate.nl`, `time/zone.nl`, `trace.nl`, `types.nl`, `url.nl`, `uuid.nl`,
-`validate.nl`, `version.nl`, `wire.nl`, `workflow/inspect.nl`, `workflow/kind.nl`, `workflow/model.nl`,
+`http/auth/answers.nl`, `http/auth/files.nl`, `http/auth/mail.nl`, `http/auth/mail_routes.nl`,
+`http/auth/provider_routes.nl`, `http/auth/routes.nl`, `http/auth/session_sockets.nl`, `http/auth/signed_in.nl`,
+`http/client.nl`, `http/cookie.nl`, `http/cross_origin.nl`, `http/exchange.nl`, `http/guard.nl`, `http/headers.nl`,
+`http/idempotency.nl`, `http/message.nl`, `http/multipart.nl`, `http/network.nl`, `http/openapi.nl`,
+`http/permissions.nl`, `http/plain.nl`, `http/request.nl`, `http/response.nl`, `http/route.nl`, `http/router.nl`,
+`http/schema.nl`, `http/server.nl`, `http/share.nl`, `http/sockets.nl`, `http/static.nl`, `http/table.nl`,
+`http/transport.nl`, `http/webhook.nl`, `http/websocket.nl`, `http/wire.nl`, `iter.nl`, `job/current.nl`,
+`job/index.nl`, `keyed.nl`, `list.nl`, `live.nl`, `log.nl`, `map.nl`, `math/elementary.nl`, `math/index.nl`,
+`math/noise.nl`, `math/numerics.nl`, `math/shader.nl`, `math/transform.nl`, `net/conditions.nl`, `net/handshake.nl`,
+`net/identity.nl`, `net/index.nl`, `net/loopback.nl`, `net/session.nl`, `net/transport.nl`, `orm/checker.nl`,
+`orm/index.nl`, `orm/migration.nl`, `orm/model.nl`, `orm/parser.nl`, `orm/schema.nl`, `os/linux/crash.nl`,
+`os/linux/file.nl`, `os/linux/gpu.nl`, `os/linux/host.nl`, `os/linux/keyring.nl`, `os/linux/local_socket.nl`,
+`os/linux/page.nl`, `os/linux/process.nl`, `os/linux/signal.nl`, `os/linux/start.nl`, `os/linux/terminal.nl`,
+`os/linux/thread.nl`, `os/linux/time.nl`, `os/page.nl`, `os/raw.nl`, `os/socket.nl`, `os/socket_linux.nl`,
+`os/socket_ring.nl`, `os/socket_windows.nl`, `os/windows/code.nl`, `os/windows/crash.nl`, `os/windows/file.nl`,
+`os/windows/host.nl`, `os/windows/keyring.nl`, `os/windows/page.nl`, `os/windows/pipe.nl`, `os/windows/process.nl`,
+`os/windows/random.nl`, `os/windows/security.nl`, `os/windows/signal.nl`, `os/windows/start.nl`,
+`os/windows/terminal.nl`, `os/windows/thread.nl`, `os/windows/time.nl`, `path.nl`, `permission/index.nl`,
+`permission/store.nl`, `platform/index.nl`, `platform/interprocess.nl`, `platform/signal.nl`, `process.nl`,
+`profile.nl`, `qr.nl`, `random/index.nl`, `rect.nl`, `serde/exact.nl`, `serde/input.nl`, `serde/json.nl`,
+`serde/json_schema.nl`, `serde/mend.nl`, `serde/nc_evaluator.nl`, `serde/nc_value.nl`, `serde/ns_schema.nl`,
+`serde/ns_text.nl`, `serde/plain.nl`, `serde/type.nl`, `serde/walk.nl`, `set.nl`, `sim/clock.nl`, `sim/digest.nl`,
+`sim/disk.nl`, `sim/fault.nl`, `sim/host.nl`, `sim/model.nl`, `sim/platform.nl`, `sim/process.nl`, `sim/record.nl`,
+`sim/schedule.nl`, `sim/timeline.nl`, `sim/wire.nl`, `sim/world.nl`, `slice.nl`, `sql/index.nl`, `sql/syntax.nl`,
+`start.nl`, `terminal.nl`, `test/index.nl`, `test/invariant.nl`, `test/property.nl`, `test/report.nl`, `test/run.nl`,
+`test/source.nl`, `test/tags.nl`, `text/bidi.nl`, `text/casing.nl`, `text/hole.nl`, `text/index.nl`, `text/lexer.nl`,
+`text/number.nl`, `text/value.nl`, `thread.nl`, `time/index.nl`, `time/rate.nl`, `time/zone.nl`, `trace.nl`, `types.nl`,
+`url.nl`, `uuid.nl`, `validate.nl`, `version.nl`, `workflow/inspect.nl`, `workflow/kind.nl`, `workflow/model.nl`,
 `workflow/queue.nl`, `workflow/run.nl`, `workflow/schedule.nl`, `workflow/worker.nl`.
 
 Three of them are right and wait for what the compiler or `std` lacks: `@opaque`, R-133, in `crypto/ecdsa.nl`,
@@ -1570,7 +1575,7 @@ Open, whether the file, `std` or the compiler is to change:
   covers only the negative half, `start-.ticks` erring at the run `-`. Options: (a) tick R-257 at P1b on that; (b)
   split the clause off as R-257 (part) and gate `x!.bytes()` where `!` lands. Recommended: (b), so the clause gets a
   test that shows a postfix operator working. The add and shift relation of `std/core`'s groups, `a + b << c`, also
-  waits on the shifts at P5: P5's gate commit should fold it.
+  waits on the shifts at P5: P5's gate commit should fold it. Since 2026-12-23 they are declared, so a test can.
 - P1b's first port probe, R-191, cannot be met as planned. Its exit criterion ports the generator core of nyangine's
   `math/math_random.c` at 44517b577 as `random.Nyangine`, but that core steps `u64x4` state with
   `__builtin_shufflevector`, `<<`, `>>` and wrapping `*` (`nya_rng_draw` is splitmix64: `x >> 30`, `* 0xBF58...`).
