@@ -5,6 +5,7 @@ use frontend::check::{Place, Shape};
 
 use super::{Lowerer, Storage, class_of, ir_type};
 use crate::ir::Value;
+use crate::ir::opcode::TrapKind;
 
 impl Lowerer<'_, '_> {
     /// A fresh slot holding `value`.
@@ -42,7 +43,13 @@ impl Lowerer<'_, '_> {
             Place::Pointee(pointer) => self.expression(pointer)?,
             Place::Field { place: object, index } => {
                 let address = self.place_address(object)?;
-                self.builder.field(ir_type(self.input.places[object as usize]), address, index)
+                let object = self.input.places[object as usize];
+                if object == Shape::Never {
+                    // No value is there to have the field, R-060.
+                    self.builder.trap(TrapKind::Unreachable, None);
+                    return None;
+                }
+                self.builder.field(ir_type(object), address, index)
             }
             Place::Value(value) => self.expression(value)?,
             Place::Constant(integer) => self.constant_address(place, integer),
@@ -112,7 +119,10 @@ impl Lowerer<'_, '_> {
         let input = self.input;
         let pairs = input.body.list(fields).chunks_exact(2);
         let Shape::Aggregate(aggregate) = shape else {
-            // A struct without fields.
+            // A struct without bytes: it has no fields, or no value, R-060, and a field's then ends the path.
+            for pair in pairs {
+                self.expression(pair[1])?;
+            }
             return Some(Value::NONE);
         };
         let slot = self.builder.local(ir_type(shape));
@@ -126,11 +136,12 @@ impl Lowerer<'_, '_> {
     /// A union's variant: its tag, the first part of the layout, and its payload, the part after its index. The
     /// payload is evaluated before anything is written.
     pub(super) fn variant_make(&mut self, shape: Shape, variant: u32, payload: Option<u32>) -> Option<Value> {
-        let Shape::Aggregate(aggregate) = shape else { panic!("a union with a variant holds its tag") };
         let payload = match payload {
             Some(payload) => Some(self.expression(payload)?),
             None => None,
         };
+        // A union no variant of which can be built has no tag, and its payload ended the path, R-060.
+        let Shape::Aggregate(aggregate) = shape else { return Some(Value::NONE) };
         let slot = self.builder.local(ir_type(shape));
         let input = self.input;
         let (_, tag_shape) = input.aggregate_parts(&input.aggregates[aggregate as usize])[0];

@@ -125,7 +125,7 @@ fn a_switch_and_a_labelled_block_give_aggregates() {
         "lower_switch_aggregate",
         "const build := fn(value: s32) -> Pair {\n    return block:found {\n        switch value {\n            \
          case 0 { break found .{ left = 1, right = 2 }; }\n            case _ {}\n        }\n        \
-         switch value {\n            case 1 { .{ left = 10, right = 20 } }\n            case n { .{ left = n, right = n } }\n        }\n    };\n};\n\n\
+         switch value {\n            case 1 { .{ left = 10, right = 20 } }\n            case _ { .{ left = value, right = value } }\n        }\n    };\n};\n\n\
          const answer := fn() -> s32 {\n    let none := build(0);\n    let one := build(1);\n    let more := build(50);\n    \
          return none.left + none.right + one.left + one.right + more.left + more.right;\n};\n",
         133,
@@ -145,6 +145,25 @@ fn nested_loops_leave_and_repeat_the_one_they_name() {
         // Rows 1 and 3 add 1 + 2 + 3 and 10 each, rows 2 and 4 nothing.
         32 * 4 + 4,
     );
+}
+
+/// A type without a value holds its parts' effects and ends its path where a value of it would be, R-060.
+#[test]
+fn a_value_of_an_empty_type_runs_its_parts_and_ends_the_path() {
+    let declarations = "const Dead := struct {\n    left: s32;\n    right: noreturn;\n};\n\n\
+        const Only := union {\n    never: noreturn;\n};\n\n\
+        const leave := fn(status: s32) -> noreturn {\n    exit(status);\n};\n\n\
+        const pointed := fn(dead: *Dead) -> s32 {\n    return dead.left;\n};\n\n\
+        const field := fn(dead: Dead) -> s32 {\n    return dead.left;\n};\n\n";
+    let bodies = [
+        "    let dead: Dead = .{ left = 1, right = leave(3) };\n    return field(dead);\n",
+        "    let only: Only = .never(leave(3));\n    return 1;\n",
+        "    switch 1 == 1 {\n        case true if leave(3) {}\n        case _ { return 1; }\n    }\n",
+    ];
+    for (index, body) in bodies.into_iter().enumerate() {
+        let program = format!("{declarations}const answer := fn() -> s32 {{\n{body}}};\n");
+        answers(&format!("lower_empty_{index}"), &program, 3);
+    }
 }
 
 /// The bound is the count of back edges, so `limit iterations 3` runs its block at most four times, R-067.
@@ -203,7 +222,7 @@ const kind_of := fn(value: u64) -> Kind {
     return switch value {
         case 0 { .none }
         case n if n < 4 { .one(n) }
-        case n { .pair(.{ left = n, right = n + 1 }) }
+        case _ { .pair(.{ left = value, right = value + 1 }) }
     };
 };
 
@@ -441,7 +460,8 @@ impl ControlGenerator {
     ) -> (ChoiceArm, Option<(usize, String)>) {
         let name = self.name();
         let text = match (scrutinee, patterns.as_slice()) {
-            (Scrutinee::Number(_), [None]) | (Scrutinee::Kind(_), [Some(0)]) => Some(format!("v{name}")),
+            (Scrutinee::Number(_), [None]) if guarded => Some(format!("v{name}")),
+            (Scrutinee::Kind(_), [Some(0)]) => Some(format!("v{name}")),
             (Scrutinee::Kind(_), [Some(1)]) => Some(format!("(v{name}.left + v{name}.right)")),
             _ => None,
         };

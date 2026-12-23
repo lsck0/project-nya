@@ -22,6 +22,9 @@ pub(super) struct Join {
     wanted: Wanted,
     found: Option<(Type, Span)>,
     reached: bool,
+    /// Whether a block that reaches it ends in an expression a diagnostic reported, which may be the one that never
+    /// returns or gives the value, so its end is not judged, R-380.
+    reported: bool,
 }
 
 /// A loop or labelled block around the statement being checked, which a `break` in it leaves.
@@ -48,7 +51,7 @@ impl<'checker> BodyChecker<'checker> {
         let join = self.join_open(Wanted::Nothing);
         // The parameters are names of the function's own block, R-210.
         self.block_statements(block, join);
-        let reaches_end = self.joins.pop().is_some_and(|join| join.reached);
+        let reaches_end = self.joins.pop().is_some_and(|join| join.reached && !join.reported);
         if let Some(value) = self.block_value(block).filter(|&value| !self.view.tree.ends_in_block(value)) {
             let message = "a function's body returns only through `return`, so it ends in no value, R-050".to_owned();
             self.error(Code::BlockValueInvalid, message, self.view.span(value), "a value");
@@ -81,7 +84,7 @@ impl<'checker> BodyChecker<'checker> {
     // Joins.
 
     pub(super) fn join_open(&mut self, wanted: Wanted) -> usize {
-        self.joins.push(Join { wanted, found: None, reached: false });
+        self.joins.push(Join { wanted, found: None, reached: false, reported: false });
         self.joins.len() - 1
     }
 
@@ -89,8 +92,8 @@ impl<'checker> BodyChecker<'checker> {
     pub(super) fn join_close(&mut self, row: Expression, node: NodeIndex) -> u32 {
         let join = self.joins.pop();
         let joined = match join {
-            Some(Join { reached: true, wanted, found }) => match wanted {
-                Wanted::Nothing => self.void(),
+            Some(Join { reached: true, wanted, found, reported }) => match wanted {
+                Wanted::Nothing => self.void().filter(|_| !reported),
                 Wanted::Value(expected) => expected.or(found.map(|(found, _)| found)),
             },
             _ => {
@@ -177,10 +180,13 @@ impl<'checker> BodyChecker<'checker> {
         }
         let statements: Vec<Statement> =
             nodes.into_iter().filter_map(|statement| self.statement_check(statement)).collect();
+        let reported = matches!(statements.last(),
+            Some(&Statement::Expression(last)) if value_node.is_none() && self.type_of(last).is_error());
         let value = value_node.map(|value| self.join_value(join, value));
         if let Wanted::Value(expected) = wanted
             && value.is_none()
             && !self.path_ended
+            && !reported
             && (expected.is_none() || expected != self.void() && expected != Some(Type::ERROR))
         {
             let message = match expected {
@@ -192,11 +198,21 @@ impl<'checker> BodyChecker<'checker> {
         }
         let ended = std::mem::replace(&mut self.path_ended, ended_before);
         self.joins[join].reached |= !ended;
+        self.joins[join].reported |= reported && !ended;
         self.scope = around;
         let start = self.body.statements.len() as u32;
         self.body.statements.extend(statements);
         self.body.blocks.push(Block { statements: [start, self.body.statements.len() as u32], value });
         (self.body.blocks.len() - 1) as u32
+    }
+
+    /// `block_statements` of a block no path enters, whose end is then none into `join`.
+    pub(super) fn block_apart(&mut self, block: NodeIndex, join: usize) -> u32 {
+        let before = self.joins[join];
+        let checked = self.block_statements(block, join);
+        self.joins[join].reached = before.reached;
+        self.joins[join].reported = before.reported;
+        checked
     }
 
     fn labeled_block_check(&mut self, node: NodeIndex, wanted: Wanted) -> u32 {

@@ -109,7 +109,7 @@ fn a_switch_gives_its_place_the_value_of_each_arm() {
     for body in [
         "    return switch sample {\n        case .counted(n), .marked(n) { n }\n        case .flagged(_) { 1 }\n        \
          case .missing { return 2; }\n    };\n",
-        "    return switch count {\n        case 0, 1 { 1 }\n        case LIMIT { 2 }\n        case n { n }\n    };\n",
+        "    return switch count {\n        case 0, 1 { 1 }\n        case LIMIT { 2 }\n        case _ { count }\n    };\n",
         "    let found := switch flag {\n        case true { count }\n        case false { leave() }\n    };\n    return found;\n",
         "    switch flag {\n        case true { return 1; }\n        case false { leave(); }\n    }\n",
         "    return (switch flag { case true { switch small { case 0 { 1 } case _ { 2 } } } case false { { 3 } } });\n",
@@ -154,6 +154,8 @@ fn a_switch_covers_every_value_and_each_arm_is_reached() {
     for (arms, scrutinee, line) in unreachable {
         body_error(&one(arms, scrutinee), "N0031", line);
     }
+    body_checks(&one("        case n if n > 3 {}\n        case n {}\n        case _ {}\n", "count"));
+    body_error(&one("        case n {}\n", "count"), "N0030", 1);
     let every: String = (0..256).map(|value| format!("        case {value} {{}}\n")).collect();
     body_error(&one(&every, "small"), "N0030", 1);
     body_checks(&one(&format!("{every}        case _ {{}}\n"), "small"));
@@ -185,6 +187,7 @@ fn a_pattern_its_scrutinee_does_not_have_is_one_error() {
         ("case 300 {}", "small", "N0010"),
         ("case true {}", "count", "N0009"),
         ("case leave() {}", "count", "N0032"),
+        ("case (leave()) {}", "count", "N0032"),
         ("case .counted(n), .marked {}", "sample", "N0032"),
         ("case .counted(n), .flagged(n) {}", "sample", "N0032"),
         ("case .counted(n), .marked(m) {}", "sample", "N0032"),
@@ -204,6 +207,7 @@ fn a_guard_reads_what_the_entries_before_it_bind() {
     let guarded = |guard: &str| {
         format!("    switch count {{\n        case n if {guard} {{}}\n        case _ {{}}\n    }}\n    return 1;\n")
     };
+    body_checks("    switch flag {\n        case true if leave() {}\n        case _ { return 1; }\n    }\n");
     body_error(&guarded("n"), "N0009", 2);
     body_error(&guarded("m > 1 and let m := n"), "N0008", 2);
     body_error(&guarded("let .some := n"), "N0032", 2);
@@ -238,6 +242,10 @@ fn a_loop_and_a_labelled_block_give_what_leaves_them() {
         ("    loop limit iterations -1 {}\n", "N0010", 1),
         ("    loop limit iterations flag {}\n", "N0009", 1),
         ("    count\n", "N0035", 1),
+        ("    leeave();\n", "N0008", 1),
+        ("    switch flag { case true { leeave(); } case false { return 1; } }\n", "N0008", 1),
+        ("    return { leeave(); };\n", "N0008", 1),
+        ("    let found := { leeave(); };\n    return found;\n", "N0008", 1),
     ] {
         body_error(body, code, line);
     }

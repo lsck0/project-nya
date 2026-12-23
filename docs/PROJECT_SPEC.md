@@ -6419,8 +6419,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   at the later value and names the first. A place that states a type gives it to each of them. A bare `break` out of a
   labelled block gives `void`, and a loop is `void` when a `break` in it names it, reached or not, else `noreturn`.
   The bound of `limit iterations N` is a `u64`, as an index's place is, so a literal takes that type and a narrower
-  unsigned count widens; a signed one is an error, since a negative count of back edges means nothing. A pattern refused
-  silences the coverage of its `switch` alone. A variant whose payload has no value needs no arm and an arm for one is
+  unsigned count widens; a signed one is an error, since a negative count of back edges means nothing. A `switch`
+  over an integer needs its `case _` even after an arm whose name takes every value, as R-046 says. A pattern refused
+  silences the coverage of its `switch` alone, and a block that ends in an expression a diagnostic reported is not
+  judged for a value or a `return`, since that expression may be the one that never returns. A variant whose payload has no value needs no arm and an arm for one is
   unreachable, R-060, R-215, and a type is without a value when it is a union no variant of which can be built or a
   struct holding such a type by value. Patterns inside a payload's pattern, ranges and those of strings, structs, floats
   and pointers report P6, with R-212. Rejected: widening the arms to a common type (the place would not say which

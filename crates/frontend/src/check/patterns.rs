@@ -52,7 +52,9 @@ struct Coverage {
     taken: BTreeSet<u128>,
     /// Whether an arm takes every value.
     all: bool,
-    /// How many values the type has, `None` for an integer, whose `switch` ends in `case _` whatever stands before it.
+    /// Whether that arm is a `case _`, which a `switch` over an integer ends in whatever stands before it.
+    wildcard: bool,
+    /// How many values the type has, `None` for an integer.
     count: Option<usize>,
 }
 
@@ -69,18 +71,26 @@ impl Coverage {
             Matched::Union(_) => Some(variants.len()),
             Matched::Integer(_) | Matched::Unknown => None,
         };
-        Self { taken: taken.collect(), all: false, count }
+        Self { taken: taken.collect(), all: false, wildcard: false, count }
     }
 
+    /// Whether no value is left to the arms after these.
     fn is_complete(&self) -> bool {
         self.all || self.count == Some(self.taken.len())
     }
 
+    /// Whether the arms are all their `switch` needs.
+    fn is_enough(&self) -> bool {
+        if self.count.is_some() { self.is_complete() } else { self.wildcard }
+    }
+
     /// Whether a value reaches an arm whose patterns take `values`, `None` being every one, which are then taken unless
-    /// it has a guard.
-    fn take(&mut self, values: &[Option<u128>], guarded: bool) -> bool {
-        let reached =
-            !self.is_complete() && values.iter().any(|value| value.is_none_or(|value| !self.taken.contains(&value)));
+    /// it has a guard. The one `case _` a `switch` over an integer ends in is never unreachable.
+    fn take(&mut self, values: &[Option<u128>], guarded: bool, wildcard: bool) -> bool {
+        let required = self.count.is_none() && wildcard && !guarded && !self.wildcard;
+        self.wildcard |= wildcard && !guarded;
+        let reached = required
+            || !self.is_complete() && values.iter().any(|value| value.is_none_or(|value| !self.taken.contains(&value)));
         if !guarded {
             self.all |= values.contains(&None);
             self.taken.extend(values.iter().flatten());
@@ -168,13 +178,14 @@ impl BodyChecker<'_> {
             };
             let patterns = &self.body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
             let values: Vec<Option<u128>> = patterns.iter().map(|&pattern| self.body.pattern_value(pattern)).collect();
-            if !coverage.take(&values, arm.guards[0] != arm.guards[1]) && judged {
+            let wildcard = arm.binding.is_none() && values.contains(&None);
+            if !coverage.take(&values, arm.guards[0] != arm.guards[1], wildcard) && judged {
                 let message = "the arms before this `case` take every value it matches".to_owned();
                 self.error(Code::ArmUnreachable, message, self.view.token_span(case), "no value reaches it");
             }
             arms.push(arm);
         }
-        if judged && !coverage.is_complete() {
+        if judged && !coverage.is_enough() {
             self.uncovered_report(node, &matched, &coverage);
         }
         let start = self.body.arms.len() as u32;
@@ -186,6 +197,7 @@ impl BodyChecker<'_> {
     fn uncovered_report(&mut self, node: NodeIndex, matched: &Matched, coverage: &Coverage) {
         let missing = match matched {
             Matched::Boolean => (!coverage.taken.contains(&0)).then_some("false").or(Some("true")).map(str::to_owned),
+            Matched::Integer(_) if coverage.all => None,
             Matched::Integer(scalar) => coverage.integer_missing(*scalar).map(|value| value.to_string()),
             Matched::Union(_) | Matched::Unknown => {
                 let mut variants = matched.variants().iter().enumerate();
@@ -222,8 +234,15 @@ impl BodyChecker<'_> {
         let start = self.body.patterns.len() as u32;
         self.body.patterns.extend(rows.iter().flatten());
         let patterns = [start, self.body.patterns.len() as u32];
+        let ended_before = std::mem::replace(&mut self.path_ended, false);
         let guards = guard.map_or(Some([0, 0]), |guard| self.guard_check(guard));
-        let block = self.block_statements(*block, join);
+        let guard_ended = std::mem::replace(&mut self.path_ended, ended_before);
+        let block = if guard_ended {
+            // No path enters the block of an arm whose guard never gives an answer, R-060.
+            self.block_apart(*block, join)
+        } else {
+            self.block_statements(*block, join)
+        };
         self.scope_close(scope);
         rows.and(guards).map(|guards| Arm { patterns, guards, binding, block })
     }
@@ -264,7 +283,6 @@ impl BodyChecker<'_> {
     /// A guard's conditions and `let` entries, each reading the names of the ones before it, R-276; `None`
     /// once a pattern of it has no row.
     fn guard_check(&mut self, guard: NodeIndex) -> Option<[u32; 2]> {
-        let ended_before = self.path_ended;
         let mut entries = Vec::new();
         let mut refused = false;
         for entry in self.view.children(guard) {
@@ -284,7 +302,6 @@ impl BodyChecker<'_> {
                 None => refused = true,
             }
         }
-        self.path_ended = ended_before;
         let start = self.body.guards.len() as u32;
         self.body.guards.extend(entries);
         (!refused).then_some([start, self.body.guards.len() as u32])
@@ -388,10 +405,12 @@ impl BodyChecker<'_> {
         if matches!(matched, Matched::Unknown) {
             return PatternRead { row: None, bound: None };
         }
+        let ended_before = self.path_ended;
         let checked = self.expression_check(node, Some(scrutinee));
+        self.path_ended = ended_before;
         let row = match self.body.expressions[checked as usize] {
             Expression::Error => None,
-            _ if self.type_of(checked) != scrutinee => None,
+            _ if !self.type_of(checked).is_never(self.db) && self.type_of(checked) != scrutinee => None,
             Expression::Integer(index) => Some(Pattern::Integer(index)),
             Expression::Boolean(value) => Some(Pattern::Boolean(value)),
             _ => {
@@ -412,22 +431,36 @@ mod tests {
     use super::*;
 
     fn coverage(count: Option<usize>) -> Coverage {
-        Coverage { taken: BTreeSet::new(), all: false, count }
+        Coverage { taken: BTreeSet::new(), all: false, wildcard: false, count }
     }
 
     #[test]
     fn an_arm_is_reached_until_the_arms_before_it_take_its_values() {
         let mut two = coverage(Some(2));
-        assert!(two.take(&[Some(1)], true), "a guarded arm takes nothing");
-        assert!(two.take(&[Some(1)], false));
-        assert!(!two.take(&[Some(1)], false), "`true` is taken");
-        assert!(two.take(&[Some(1), Some(0)], false), "`false` is not");
-        assert!(two.is_complete() && !two.take(&[None], false), "a closed type is covered without `case _`");
+        assert!(two.take(&[Some(1)], true, false), "a guarded arm takes nothing");
+        assert!(two.take(&[Some(1)], false, false));
+        assert!(!two.take(&[Some(1)], false, false), "`true` is taken");
+        assert!(two.take(&[Some(1), Some(0)], false, false), "`false` is not");
+        assert!(two.is_complete() && !two.take(&[None], false, true), "a closed type is covered without `case _`");
         let mut open = coverage(None);
-        assert!(open.take(&[Some(1)], false) && !open.is_complete());
-        assert!(open.take(&[None], true) && !open.is_complete());
-        assert!(open.take(&[None], false) && open.is_complete());
-        assert!(!open.take(&[None], false) && !open.take(&[Some(7)], false));
+        assert!(open.take(&[Some(1)], false, false) && !open.is_complete());
+        assert!(open.take(&[None], true, true) && !open.is_complete());
+        assert!(open.take(&[None], false, true) && open.is_complete());
+        assert!(
+            !open.take(&[None], false, false)
+                && !open.take(&[None], false, true)
+                && !open.take(&[Some(7)], false, false)
+        );
+    }
+
+    /// R-046: a `switch` over an integer ends in one `case _`, which the arms before it may leave without a value.
+    #[test]
+    fn an_integer_needs_its_wildcard_and_only_one() {
+        let mut named = coverage(None);
+        assert!(named.take(&[None], false, false), "a name takes every value");
+        assert!(named.is_complete() && !named.is_enough());
+        assert!(named.take(&[None], false, true) && named.is_enough(), "the `case _` it still needs");
+        assert!(!named.take(&[None], false, true), "a second one");
     }
 
     #[test]
