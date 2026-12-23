@@ -136,7 +136,7 @@ pub(crate) fn query(
             let Some((path, line, column)) = query::location_parse(at) else {
                 return usage(format!("`{at}` is no `file.nl:line:column`"));
             };
-            let Target::File { project, root } = target else {
+            let Target::File { project, root, .. } = target else {
                 return usage(format!("`{}` is no file", path.display()));
             };
             let loaded = program_load(platform, executor, project.clone(), std::slice::from_ref(root));

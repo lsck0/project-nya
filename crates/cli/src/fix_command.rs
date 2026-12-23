@@ -45,7 +45,7 @@ pub(crate) fn fix(
             output.error(&format!("nya fix: `{path}` does not exist"));
             return EXIT_USAGE;
         }
-        Target::File { project, root } => (project, root),
+        Target::File { project, root, .. } => (project, root),
     };
     match file_kind(root) {
         FileKind::Source => {}

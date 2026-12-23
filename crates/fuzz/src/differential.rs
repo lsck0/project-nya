@@ -99,7 +99,7 @@ fn objects_generate(platform: &Platform, source_path: &Path) -> Result<Vec<Objec
     if let Some(phase) = unsupported.map(|form| form.0).or_else(|| loaded.database.phase_awaited()) {
         return Err(format!("{} is not supported yet: {phase}", root.display()));
     }
-    let modules = program_lower(&loaded, &root);
+    let modules = program_lower(&loaded, &root, |path| path.to_string_lossy().into_owned());
     if !modules.iter().any(|module| module.entry.is_some()) {
         return Err(format!("{} declares no `main := fn()`", root.display()));
     }

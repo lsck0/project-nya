@@ -36,8 +36,8 @@ pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
 
 /// One module per file that declares a function to lower, in load order, its functions in source order; the root
 /// file's module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts
-/// the query the build loop keys on, COMPILER_SPEC, Salsa.
-pub fn program_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
+/// the query the build loop keys on, COMPILER_SPEC, Salsa. A trap names its file by what `path_shown` gives its path.
+pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
     let database = &loaded.database;
     let mut modules = Vec::new();
     for loaded_file in &loaded.files {
@@ -62,7 +62,7 @@ pub fn program_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
         let name = module_name(database.layout(), database.path(file));
         let mut module = module_lower(&name, &inputs, entry);
         let lines = LineIndex::new(database.text(file).bytes());
-        module_sites_place(&mut module, &database.path(file).to_string_lossy(), |function, offset| {
+        module_sites_place(&mut module, &path_shown(database.path(file)), |function, offset| {
             let position = lines.position(starts[function] + offset);
             (position.line, position.column)
         });

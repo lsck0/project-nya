@@ -48,7 +48,7 @@ fn the_root_s_own_main_is_the_entry_and_a_file_without_a_function_has_no_module(
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
     let mut loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(ROOT_PATH));
     loaded.database.code_hasher_install(function_hash);
-    let modules = program_lower(&loaded, Path::new(ROOT_PATH));
+    let modules = program_lower(&loaded, Path::new(ROOT_PATH), |path| path.to_string_lossy().into_owned());
     let mut entries = Vec::new();
     for module in &modules {
         assert_eq!(module_verify(module), Ok(()), "{}", module.name);
