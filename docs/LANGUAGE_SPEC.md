@@ -5911,21 +5911,24 @@ const save_survives_a_failing_disk := fn() -> Result(void, error.Error) {
       seed, `sim.record(inner: *mut T, log: *mut sim.Log) -> sim.Recorder(T)` and `sim.replay_crossings(log) ->
       sim.Replayer(T)` of every crossing, `sim.replay` staying the replay of model steps, and fault injection that
       rewrites input, drops or reorders output, delays, fails or corrupts reads and writes, each a weighted entry drawn
-      from `context.random` so a seed replays exactly. A durable workflow is the same replay: it records its crossings
-      and, restarted, replays them up to the point it reached, and each step carries a version, as Temporal's patching
-      does, so a new build replays an old run up to the first changed step and runs new code from there. A table entry
-      is a registry call, R-053, so the call graph stays exact. Many effects have no system call behind them, a
-      `context.random` draw, a push into `context.temporary`, a log level check, so in `release`, `bench` and `profile`
-      a context field that the reachable program only ever holds at its default is a known constant, tests and
-      simulations being unreachable from the release root, R-248, and its table calls become direct calls the optimizer
-      inlines; a `with` on that field anywhere reachable keeps it indirect, and a reachable `log.level_set`, R-265,
-      keeps the level a load. That they need nothing more is the acceptance test of R-053, R-130 and R-200. Durable
-      workflows live in `std/workflow`, `workflow.Queue`, `#workflow.Workflow` and `workflow.Run`, a workflow being a
-      `fn(run: *mut workflow.Run)` tagged `#workflow.Workflow.{ version }` and enqueued with `workflow.Queue.push`, and
-      `std/job` stays the thread pool, so the two names never differ by one letter. `context.environment` is a read-only
-      pointer, `*Environment`: a store through it is R-047's store through a reading pointer, at the assignment's target
-      place, and `with context.environment = &other` replaces the pointer for a block, which only `testing.main` and the
-      test runner use.
+      from `context.random` so a seed replays exactly. A durable workflow is the same replay: it records its steps, not
+      every crossing, and, restarted, replays them up to the point it reached, and each step carries a version, as
+      Temporal's patching does, so a new build replays an old run up to the first changed step and runs new code from
+      there. The code outside the steps runs again each time the run goes on. `std/workflow` replaces `context.random`
+      for it, R-200: that code draws from one stream and each step's body from a stream of its own, all derived from a
+      key drawn once, when the run is queued, so each draws the same every time. It replaces no effect table, so every
+      other effect belongs inside a step, whose value is recorded. A table entry is a registry call, R-053, so the call
+      graph stays exact. Many effects have no system call behind them, a `context.random` draw, a push into
+      `context.temporary`, a log level check, so in `release`, `bench` and `profile` a context field that the reachable
+      program only ever holds at its default is a known constant, tests and simulations being unreachable from the
+      release root, R-248, and its table calls become direct calls the optimizer inlines; a `with` on that field
+      anywhere reachable keeps it indirect, and a reachable `log.level_set`, R-265, keeps the level a load. That they
+      need nothing more is the acceptance test of R-053, R-130 and R-200. Durable workflows live in `std/workflow`,
+      `workflow.Queue`, `#workflow.Workflow` and `workflow.Run`, a workflow being a `fn(run: *mut workflow.Run)` tagged
+      `#workflow.Workflow.{ version }` and enqueued with `workflow.Queue.push`, and `std/job` stays the thread pool, so
+      the two names never differ by one letter. `context.environment` is a read-only pointer, `*Environment`: a store
+      through it is R-047's store through a reading pointer, at the assignment's target place, and `with
+      context.environment = &other` replaces the pointer for a block, which only `testing.main` and the test runner use.
 - [ ] **R-263** A function value of a type other than `c_fn` comes at run time only from naming a function, so
       a call through a value of type `F` reaches every function the program names as an `F` value, `$` arguments
       excluded, R-053. A library, `std/registry`, not the language, builds on that: `registry.Entry(F)` is

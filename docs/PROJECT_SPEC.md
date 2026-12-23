@@ -6435,3 +6435,14 @@ confirmed it. Requirement ids point to where the rule lives now.
   Rejected: a pattern language in `symbols` (R-340 names none), matching whole symbols (every function over a type would
   match the type's name), and answers from a tree with syntax errors (a cold run has no last good tree, R-340's
   `stale`).
+- 2026-12-23, what of a durable workflow runs again, decided by the agent under the principles of R-224, "a seed replays
+  exactly" and "each step carries a version", and of R-200, a `with` replacing one field: a workflow records its steps,
+  the code outside them runs again each time the run goes on, that code draws from one stream and each step's body from
+  a stream of its own, all derived from the run's key, and every other effect belongs inside a step. R-224. Found by
+  writing `std/workflow`: R-224 said a workflow "records its crossings", which elsewhere are the calls through an effect
+  table, R-165, and then spoke of steps, without saying what a draw outside one gives after a restart. It narrows that
+  word to the steps, the reading its versions and the replay "up to the first changed step" need, and reverses nothing
+  else. Rejected: every effect of a workflow recorded, as R-165 records a run (a row for each clock read, and a history
+  that breaks with any change of the code between two steps), one stream for the code and the steps (a step read from
+  its record draws nothing, so every later draw shifts), and simulated effect tables around the workflow's code (they
+  would hide that a file or a clock was read again).
