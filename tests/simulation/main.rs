@@ -730,7 +730,13 @@ const CHECK_SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\ncons
     const sum := fn(pair: Pair) -> u64 {\n    return u64.(pair.left) + pair.right + LIMIT;\n};\n\n\
     const wrong := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n\n\
     const wrong_text := fn() {\n    io.println(5);\n};\n\n\
-    const main := fn() {\n    io.println(\"hello, world\");\n};\n";
+    const swapped := fn(pair: *mut Pair) -> Pair {\n    let before: Pair = pair;\n    pair.right = 1;\n    \
+    *pair = .{ right = u64.(before.left), left = pair.left };\n    return pair;\n};\n\n\
+    const turns := fn(count: u64) -> u64 {\n    let mut turn: u64 = 0;\n    return block:found {\n        \
+    loop limit iterations LIMIT {\n            turn = turn + 1;\n            switch turn {\n                \
+    case n if n > count { break found n; }\n                case _ {}\n            }\n        }\n    };\n};\n\n\
+    const main := fn() {\n    const text_same := fn(text: String) -> String {\n        return text;\n    };\n    \
+    io.println(text_same(\"hello, world\"));\n};\n";
 
 /// The checker over `std/` and a program under seeded schedules gives one outcome, the one of the first schedule;
 /// under the standard faults it never crashes, and a file that failed to read gives its one diagnostic and the

@@ -204,7 +204,7 @@ const REACH_SEEDS: u64 = 1_000;
 // ---------------------------------------------------------------------------------------------------------- platform
 
 /// A simulated platform holding the checkout's `std/` at `STD_PATH`, which `NYA_STD` names.
-fn platform_with_std(seed: Seed) -> Platform {
+pub fn platform_with_std(seed: Seed) -> Platform {
     let platform = Platform::simulated(seed, Faults::NONE);
     let environment = SimulatedEnvironment::new(Vec::new(), vec![("NYA_STD".to_owned(), STD_PATH.to_owned())], 1);
     let platform = Platform { environment: Arc::new(environment), ..platform };

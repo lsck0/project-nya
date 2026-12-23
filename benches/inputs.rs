@@ -80,6 +80,13 @@ pub const INPUTS: &[Input] = &[
         items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
     },
     Input {
+        name: "names",
+        run: names,
+        prepare: None,
+        items: lines_count(NAMES_ROOT) + lines_count(NAMES_SHAPES) + NAMES_RING,
+    },
+    Input { name: "check_literal", run: check_literal, prepare: None, items: LITERAL_FIELD_COUNT },
+    Input {
         name: "query",
         run: query,
         prepare: None,
@@ -769,23 +776,22 @@ const STD_CORE: &[u8] = include_bytes!("../std/core.nl");
 const STD_IO: &[u8] = include_bytes!("../std/io.nl");
 const STD_META: &[u8] = include_bytes!("../std/meta.nl");
 
-/// Hello over the checkout's `std/` on the simulated file system, loaded on one thread.
-fn hello_load() -> frontend::loader::Loaded {
-    let platform = Platform::simulated(Seed(0), Faults::NONE);
-    let files = [
-        (LOAD_ROOT, HELLO),
-        ("/toolchain/std/core.nl", STD_CORE),
-        ("/toolchain/std/io.nl", STD_IO),
-        ("/toolchain/std/meta.nl", STD_META),
-    ];
-    for (path, bytes) in files {
+/// `files`, the first the root, and the checkout's `std/` loaded on `platform`, the simulated file system.
+fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8])]) -> frontend::loader::Loaded {
+    let std =
+        [("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/io.nl", STD_IO), ("/toolchain/std/meta.nl", STD_META)];
+    for &(path, bytes) in files.iter().chain(&std) {
         if platform.files.write(Path::new(path), bytes).is_err() {
             panic!("the simulated file system refused {path}");
         }
     }
     let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
-    let executor = ThreadExecutor::new(1);
-    frontend::loader::load(&platform, &executor, layout, black_box(Path::new(LOAD_ROOT)))
+    frontend::loader::load(platform, executor, layout, black_box(Path::new(files[0].0)))
+}
+
+/// Hello over the checkout's `std/` on the simulated file system, loaded on one thread.
+fn hello_load() -> frontend::loader::Loaded {
+    std_load(&Platform::simulated(Seed(0), Faults::NONE), &ThreadExecutor::new(1), &[(LOAD_ROOT, HELLO)])
 }
 
 /// Every query of R-340 the program answers today, cold, over hello and `std/`: the names and types of each
@@ -835,6 +841,63 @@ pub fn check() {
         if !inputs.is_empty() {
             black_box(lower::module_lower(&database.scope_path(file), &inputs, None));
         }
+    }
+    black_box(loaded);
+}
+
+// -------------------------------------------------------------------------------------------------------------- names
+
+const NAMES_ROOT: &[u8] = b"scope scopes;\n\nconst ring := scope \"ring\";\n\
+    const .{ shapes = .{ area } } := scope \"parts\";\n\n\
+    const twice := fn(side: u32) -> u32 {\n    const FACTOR: u32 = 2;\n    return area(side) * FACTOR;\n};\n\n\
+    const Shade := union { light; dark; };\n\n\
+    const is_dark := fn(shade: Shade) -> b8 {\n    return switch shade { case .dark { true } case .light { false } };\n};\n";
+const NAMES_SHAPES: &[u8] = b"scope shapes;\n\npub const area := fn(side: u32) -> u32 {\n    return side * side;\n};\n";
+/// The constants of the cycle, more than `frontend::check::NEEDS_MAX`, so the one search for it is measured.
+const NAMES_RING: u64 = 300;
+
+/// Checks what names cost apart from `std/`'s declarations: a file beside a directory's scope, a pattern's aliases, a
+/// body's constant, a union's variants and a file whose constants form one cycle, R-198, its one error.
+pub fn names() {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let mut ring = String::from("scope ring;\n\n");
+    for index in 0..NAMES_RING {
+        ring.push_str(&format!("const c{index}: u32 = c{};\n", (index + 1) % NAMES_RING));
+    }
+    let files = [
+        ("/project/scopes.nl", NAMES_ROOT),
+        ("/project/ring.nl", ring.as_bytes()),
+        ("/project/parts/shapes.nl", NAMES_SHAPES),
+    ];
+    let loaded = std_load(&platform, &ThreadExecutor::new(1), &files);
+    let database = &loaded.database;
+    let errors: usize = database.files().iter().map(|&file| database.file_check_diagnostics(file).len()).sum();
+    assert_eq!(errors, 1, "the cycle is the one error");
+    for declaration in database.declarations(loaded.files[0].file) {
+        black_box(database.function_input(declaration));
+    }
+    database.check_count();
+    black_box(loaded);
+}
+
+/// The fields of `check_literal`'s struct, enough that a check growing with their square dwarfs one growing with them.
+const LITERAL_FIELD_COUNT: u64 = 4_000;
+
+/// Checks a struct of `LITERAL_FIELD_COUNT` fields and one literal naming each, the last first, over `std/`.
+pub fn check_literal() {
+    let mut source = String::from("scope main;\n\nconst Wide := struct {\n");
+    for index in 0..LITERAL_FIELD_COUNT {
+        source.push_str(&format!("    field{index}: u64;\n"));
+    }
+    source.push_str("};\n\nconst main := fn() {\n    let wide: Wide = .{\n");
+    for index in (0..LITERAL_FIELD_COUNT).rev() {
+        source.push_str(&format!("        field{index} = {index},\n"));
+    }
+    source.push_str("    };\n};\n");
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    let loaded = std_load(&platform, &ThreadExecutor::new(1), &[(LOAD_ROOT, source.as_bytes())]);
+    for &file in loaded.database.files() {
+        assert!(loaded.database.file_check_diagnostics(file).is_empty(), "the literal and std/ check clean");
     }
     black_box(loaded);
 }

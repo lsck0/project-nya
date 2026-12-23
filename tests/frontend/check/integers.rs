@@ -188,20 +188,22 @@ fn a_literal_past_128_bits_names_its_place_s_range() {
 }
 
 #[test]
-fn a_pointer_operand_waits_for_its_read() {
+fn a_pointer_operand_is_read() {
     let platform = platform_with_std(Seed(0));
     let read = [
         "p: *u32) -> u32 {\n    return p + 1;",
         "p: *mut u32) -> u32 {\n    return 3000000000 + p;",
         "p: *u32, q: *mut u32) -> u32 {\n    return p + q;",
-        "p: *u32, q: u64) -> u64 {\n    return p + q;",
         "p: *u32) -> u64 {\n    return u64.(p);",
     ];
     for function in read {
         let source = format!("scope main;\n\nconst f := fn({function}\n}};\n");
-        let (code, errors) = check_error_text(&platform, source.as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-283: {function}");
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "R-283: {function}: {diagnostics:?}");
     }
+    let joined = b"scope main;\n\nconst f := fn(p: *u32, q: u64) -> u64 {\n    return p + q;\n};\n";
+    let (code, errors) = check_error_text(&platform, joined);
+    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "R-031 joins what is read");
     let none = b"scope main;\n\nconst f := fn(p: *u32, q: *s32) -> u32 {\n    return p + q;\n};\n";
     let (_, code, diagnostics) = check_run(&platform, none);
     assert_eq!(code, 1, "{diagnostics:?}");

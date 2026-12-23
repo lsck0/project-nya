@@ -125,6 +125,13 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes copied out, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
 | scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
+| body constants   | `body_summary(function)`, `body_declarations(function)` | the constants a function's body declares, with their positions in its copy and the locals their types, signatures and values name, R-210, and their `DeclarationTable` with each one's block and locals, position-free | per function whose body declares one |
+| aliases          | `alias_target(declaration)`          | what `const area := geometry.area;` or a scope pattern's name finds, followed to its end on a stack of its own, nothing for one on a cycle or past 256 needs | per alias |
+| needs            | `declaration_needs(declaration)`, `needs_ahead(declaration, needs, doublings)`, `needs_too_long(declaration)` | the declarations a constant's value or a type's layout needs, those 16, 32 to 256 needs on, each run from two half as long, and whether they run past 256, R-198 | per declaration |
+| cycles           | `cycles(program)`                    | every cycle of constants, aliases and types by the declaration it starts at, one search, asked only once one cannot be computed | whole |
+| scope paths      | `scope_paths(program)`               | the first file of each scope path, R-025, for the error of a second | whole, cheap |
+| directories      | `directory_scopes(directory)`        | the scopes a directory holds by name, R-021, sorted          | per directory    |
+| names bound twice | `scope_diagnostics(file)`           | R-210's errors between a file's names, by declaration, position-free | per file |
 | imports          | `import_graph(program)`              | edge list, cycles allowed, R-024, unused imports, R-124      | whole, cheap     |
 | file precedence  | `file_precedence(file)`              | the file's group literals and operators' `@precedence`, syntax only | per file  |
 | precedence       | `precedence_table(program)`          | the graph of groups and each symbol's group                  | whole, cheap     |
@@ -419,7 +426,8 @@ per line, a 2.2 GB peak to about 1.7 GB.
       `declaration_syntax` holds the copy and `signature_syntax` the copy with its body removed;
       `declaration_signature` reads only `signature_syntax`, which a body edit leaves equal, so salsa backdates it.
       The query-counter live invariant of the simulated session suite, Live invariants, is its test: a body edit
-      executes `body_check` and `function_code` once each and `declaration_signature` never, and an inserted line above
+      executes `body_check` and `function_code` once each, and once more for each function whose body holds the edited
+      one, whose text it is part of, and `declaration_signature` never, and an inserted line above
       a declaration executes none of its queries past `declaration_syntax`. P0 for the counters, week 4 for the
       invariant over `declaration_syntax`, P2 for every query. Measured 2026-12-22 (design repo: `experiments/mini-b/`):
       absolute token ranges in a declaration's syntax made one inserted line re-run 60 of 60 bodies, and only the query

@@ -627,7 +627,7 @@ module.exports = grammar({
       prec.right(
         seq(
           "let",
-          field("pattern", $._operand),
+          field("pattern", $._chain_or_operand),
           ":=",
           field("value", choice($._operand, alias($._let_chain, $.operator_chain))),
         ),

@@ -13,20 +13,23 @@
 //! This file holds the program, the syntax helpers, the rows of a `CheckedBody` and the choice of the check a node
 //! takes; `check/` holds the rest, a file each: `types.rs`, `signatures.rs` and `operators.rs` below the bodies,
 //! `input.rs` and `dump.rs` after them, and the parts of `BodyChecker`, `places.rs`, `calls.rs`, `control.rs`,
-//! `integers.rs` and `names.rs`.
+//! `patterns.rs`, `integers.rs` and `names.rs`; `scopes.rs` holds what is wrong between declarations.
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
+use self::names::Scope;
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationSyntax, Program, SourceFile, declaration_name,
+    self as queries, BodySummary, Declaration, DeclarationKind, DeclarationSyntax, DeclarationTable, Program,
+    SourceFile, declaration_name,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::{self, Intrinsic, Scalar};
 use crate::layout::{self, LayoutKind};
 use crate::loader::{self, Layout};
 use crate::query::Seen;
-use crate::syntax::{NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
+use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 mod calls;
 mod control;
@@ -35,17 +38,23 @@ mod input;
 mod integers;
 mod names;
 mod operators;
+mod patterns;
 mod places;
+mod scopes;
 mod signatures;
 mod types;
 
 pub(crate) use dump::declaration_item;
-pub(crate) use input::function_input_build;
-pub(crate) use input::written_as;
 pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, function_symbol};
-pub(crate) use names::{function_duplicated, names_unique_check};
+pub(crate) use input::{function_input_build, name_last, written_as};
+pub(crate) use names::{Found, alias_target_build, function_duplicated};
 pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
+pub(crate) use patterns::variant_order_build;
+pub(crate) use scopes::{
+    Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build, import_scope,
+    needs_ahead_build, needs_too_long_build, scope_diagnostics_build, scope_path_diagnostics, scope_paths_build,
+};
 pub(crate) use signatures::signature_build;
 pub use signatures::{
     FieldSignature, FunctionSignature, Implementation, OperatorSignature, Signature, SignatureKind, VariantSignature,
@@ -60,6 +69,11 @@ pub const PRELUDE_FILE: &str = "core.nl";
 
 /// The library a `@c_import` of a single file names, the platform's C library, R-057.
 const C_LIBRARY: &str = "c";
+
+/// How many constants, aliases and types may need each other in a row, R-198, the parser's `NESTING_MAX`: a query asks
+/// the next one's on the same stack, first when it runs and again when a later revision verifies it, so the depth has a
+/// bound that no program passes by its size.
+pub const NEEDS_MAX: usize = 256;
 
 // ----------------------------------------------------------------------------------------------------- the program
 
@@ -101,22 +115,60 @@ fn prelude_broken(db: Db<'_>) -> bool {
     prelude(db).is_some_and(|core| file_broken(db, core))
 }
 
-/// The file's scope path, R-025: its path from the project root or, under `std/`, `std` and its path from there,
-/// without the extension, `/` turned into `.`.
+/// The file's scope path, R-025.
 pub fn scope_path(db: Db<'_>, file: SourceFile) -> String {
-    let path = file.path(db).with_extension("");
+    path_scope(db, &file.path(db).with_extension(""))
+}
+
+/// The scope path of a file's path without its extension or of a directory's: its path from the project root or, under
+/// `std/`, `std` and its path from there, `/` turned into `.`.
+fn path_scope(db: Db<'_>, path: &Path) -> String {
     let layout = layout(db);
     let (prefix, relative) = match path.strip_prefix(&layout.std) {
         Ok(relative) => (Some(loader::STD_DIRECTORY), relative),
-        Err(_) => (None, path.strip_prefix(&layout.project).unwrap_or(&path)),
+        Err(_) => (None, path.strip_prefix(&layout.project).unwrap_or(path)),
     };
     let segments = relative.iter().map(|segment| segment.to_string_lossy().into_owned());
     prefix.map(str::to_owned).into_iter().chain(segments).collect::<Vec<String>>().join(".")
 }
 
-/// A declaration's kind, from its scope's declaration table; `None` once its file no longer declares it.
+/// The name a message gives a file's scope: the one it states, R-238, or its path when it states none.
+fn scope_name(db: Db<'_>, file: SourceFile) -> String {
+    let summary = queries::file_summary(db, file);
+    match summary.scope_name() {
+        "" => scope_path(db, file),
+        name => name.to_owned(),
+    }
+}
+
+/// A declaration's own path, R-025: its scope path and name or, for a constant of a body, the symbol of the function
+/// that holds it and its name, with its place among the body's of that name when it is not the first, R-065.
+fn path_named(db: Db<'_>, declaration: Declaration, name: &str) -> String {
+    let member = names::member_name(db, declaration).filter(|_| name == declaration_name(db, declaration));
+    let name = member.as_deref().unwrap_or(name);
+    let Some(owner) = declaration.owner(db) else {
+        return format!("{}.{name}", scope_path(db, declaration.file(db)));
+    };
+    let path = format!("{}.{name}", function_symbol(db, owner));
+    let names = queries::body_declarations(db, owner).names.clone();
+    let mut named = names.named(declaration_name(db, declaration));
+    match named.position(|position| names.ordered(position).declaration == declaration) {
+        None | Some(0) => path,
+        Some(place) => format!("{path}#{place}"),
+    }
+}
+
+/// The names of the scope a declaration stands in, its file's or a body's.
+fn declaration_table(db: Db<'_>, declaration: Declaration) -> Arc<DeclarationTable> {
+    match declaration.owner(db) {
+        Some(owner) => queries::body_declarations(db, owner).names.clone(),
+        None => queries::scope_declarations(db, declaration.file(db)),
+    }
+}
+
+/// A declaration's kind, from its scope's declaration table; `None` once its scope no longer declares it.
 pub fn declaration_kind(db: Db<'_>, declaration: Declaration) -> Option<DeclarationKind> {
-    let names = queries::scope_declarations(db, declaration.file(db));
+    let names = declaration_table(db, declaration);
     let found = names.named(declaration_name(db, declaration));
     found.map(|position| names.ordered(position)).find(|entry| entry.declaration == declaration).map(|entry| entry.kind)
 }
@@ -249,6 +301,16 @@ impl<'syntax> View<'syntax> {
         (self.kind(node) == NodeKind::EnumLiteral).then(|| self.text(node).trim_start_matches('.').trim())
     }
 
+    /// Where an operator node stands among its operands.
+    fn fixity(&self, operator: NodeIndex) -> Fixity {
+        Fixity::from_word(self.tree.data(operator)[0])
+    }
+
+    /// Whether a node of a chain is an operator between two operands.
+    fn is_infix(&self, node: NodeIndex) -> bool {
+        self.kind(node) == NodeKind::Operator && self.fixity(node) == Fixity::Infix
+    }
+
     /// Whether the subtree holds a node the parser could not read; its diagnostic is the file's.
     fn has_error_node(&self, node: NodeIndex) -> bool {
         let mut stack = vec![node];
@@ -288,7 +350,32 @@ fn declaration_span(
 
 /// The name another declaration declares; an operator's or a conversion's is its whole name, `u8.(_ + _)`.
 pub(crate) fn declaration_name_span(db: Db<'_>, declaration: Declaration) -> Option<Span> {
-    declaration_span(db, declaration, |view, node| view.slot(node, 0).map(|name| view.span(name)))
+    declaration_span(db, declaration, |view, node| {
+        binding_spans(db, view, node, declaration).map(|binding| binding.name)
+    })
+}
+
+/// Where a declaration binds its name and the names of the path it stands for, none for one that is no alias.
+struct BindingSpans {
+    name: Span,
+    path: Vec<Span>,
+}
+
+/// The spans of the declaration's own name in its copy, among a scope pattern's names that of its own, R-021.
+fn binding_spans(db: Db<'_>, view: &View<'_>, node: NodeIndex, declaration: Declaration) -> Option<BindingSpans> {
+    let name = view.slot(node, 0)?;
+    let base: Vec<Span> = match view.slot(node, 2).and_then(|value| names::path_names(view, value)) {
+        Some(path) => path.into_iter().map(|(_, span)| span).collect(),
+        None => Vec::new(),
+    };
+    if view.kind(name) != NodeKind::Literal {
+        return Some(BindingSpans { name: view.span(name), path: base });
+    }
+    let bindings = queries::pattern_bindings(view.tree, view.source, name)?;
+    let names = declaration_table(db, declaration);
+    let binding = bindings.get(names.entry(declaration_name(db, declaration), declaration)?.binding as usize)?;
+    let path = base.into_iter().chain(binding.path.iter().map(|&key| view.token_span(key))).collect();
+    Some(BindingSpans { name: view.token_span(binding.name), path })
 }
 
 /// A mark of the copy's declaration: its name, its node and its arguments.
@@ -378,9 +465,10 @@ pub enum Expression {
         intrinsic: Intrinsic,
         arguments: [u32; 2],
     },
-    /// `meta.element`: the pointer `index`, a `u64`, whole pointees on from `pointer`, R-247.
+    /// `meta.element`: the pointer `index`, a `u64`, whole values on from the first at `place`, the pointee of its
+    /// pointer, R-247.
     Element {
-        pointer: u32,
+        place: u32,
         index: u32,
     },
     /// A `switch`: its arms, a range of `CheckedBody::arms`, the first whose pattern matches taken.
@@ -464,12 +552,24 @@ pub enum Pattern {
     Variant(u32),
 }
 
-/// A `case`: its patterns, a range of `CheckedBody::patterns`, the local its payload is bound to and its block.
+/// A `case`: its patterns, a range of `CheckedBody::patterns`, the local they bind, the payload of a variant or for
+/// `Pattern::Any` the scrutinee, its guard, a range of `CheckedBody::guards`, empty without one, and its block.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Arm {
     pub patterns: [u32; 2],
+    pub guards: [u32; 2],
     pub binding: Option<u32>,
     pub block: u32,
+}
+
+/// An entry of a guard, R-276: the arm is taken when each holds, evaluated in order after its patterns match, and the
+/// arms after it are tried once one does not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Guard {
+    /// A `b8`.
+    Condition(u32),
+    /// `let pattern := value`, with the local it binds as an arm's.
+    Let { value: u32, pattern: Pattern, binding: Option<u32> },
 }
 
 /// What a `break` or `continue` leaves or repeats.
@@ -496,7 +596,8 @@ const _: () = assert!(size_of::<Place>() == 12);
 const _: () = assert!(size_of::<Statement>() == 12);
 const _: () = assert!(size_of::<Block>() == 16);
 const _: () = assert!(size_of::<Pattern>() == 8);
-const _: () = assert!(size_of::<Arm>() == 20);
+const _: () = assert!(size_of::<Arm>() == 28);
+const _: () = assert!(size_of::<Guard>() == 20);
 const _: () = assert!(size_of::<Target>() == 8);
 const _: () = assert!(size_of::<Local>() == 8);
 
@@ -521,6 +622,7 @@ pub struct CheckedBody {
     pub blocks: Vec<Block>,
     pub arms: Vec<Arm>,
     pub patterns: Vec<Pattern>,
+    pub guards: Vec<Guard>,
     pub targets: Vec<Target>,
     pub locals: Vec<Local>,
     pub callees: Vec<Declaration>,
@@ -538,6 +640,16 @@ impl CheckedBody {
         self.arguments.get(range[0] as usize..range[1] as usize).unwrap_or_default()
     }
 
+    /// What a value that a pattern matches is told by, its bits, its truth or its variant's index; `None` for any value.
+    pub fn pattern_value(&self, pattern: Pattern) -> Option<u128> {
+        match pattern {
+            Pattern::Any => None,
+            Pattern::Integer(index) => Some(self.integers[index as usize]),
+            Pattern::Boolean(value) => Some(u128::from(value)),
+            Pattern::Variant(index) => Some(u128::from(index)),
+        }
+    }
+
     /// The body of a function whose body did not parse or is missing, which never counts as clean.
     fn refused(diagnostics: Vec<Diagnostic>) -> Self {
         Self {
@@ -550,24 +662,34 @@ impl CheckedBody {
         }
     }
 
-    /// Whether every expression checked, so the body lowers.
+    /// Whether every expression checked and has a type, so the body lowers.
     pub fn is_clean(&self) -> bool {
-        self.diagnostics.is_empty() && !self.expressions.contains(&Expression::Error)
+        self.diagnostics.is_empty() && !self.types.contains(&Type::ERROR)
     }
 }
 
 struct BodyChecker<'checker> {
     db: Db<'checker>,
-    file: SourceFile,
+    /// Where the names of the block being checked are looked up past its locals.
+    scope: Scope,
+    /// The body's constants, when it declares any.
+    constants: Option<(Declaration, Arc<BodySummary>)>,
     view: View<'checker>,
     body: CheckedBody,
     /// The names in scope, innermost last, with their locals.
-    names: Vec<(&'checker str, u32)>,
+    names: Vec<names::Bound<'checker>>,
     /// Where the names of the block being checked start in `names`; the parameters are the function's own block's.
     block_names: usize,
     result: Type,
+    /// Where the paths out of each block, `switch` and `loop` around the statement being checked meet, innermost last.
+    joins: Vec<control::Join>,
+    /// The loops and labelled blocks around the statement being checked, innermost last.
+    open_targets: Vec<control::OpenTarget<'checker>>,
     /// Whether a statement or an expression of `noreturn` ended the path being checked, R-060: nothing after it runs.
     path_ended: bool,
+    /// The checked expressions no row uses: an operand before them never returns, or a constant's place stands for the
+    /// value its name gave.
+    unreached: Vec<u32>,
     seen: Seen<'checker>,
     /// Each callee's index in `CheckedBody::callees`, by its declaration's index.
     callee_indices: BTreeMap<u32, u32>,
@@ -576,7 +698,7 @@ struct BodyChecker<'checker> {
 /// The body of a declared type: no rows, and the errors of its layout, a cycle's, R-198, or its size's, R-330.
 fn type_body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     if queries::declaration_layout(db, declaration).kind == LayoutKind::Cyclic {
-        harness::not_supported("P1a");
+        return CheckedBody::refused(scopes::needs_diagnostics(db, declaration));
     }
     if !layout::declaration_passes_size_max(db, declaration) {
         return CheckedBody::default();
@@ -607,7 +729,8 @@ pub(crate) fn frame_diagnostic(db: Db<'_>, declaration: Declaration, frame_bytes
     Some(error.with_help("pass a large value by pointer, or keep it out of the stack"))
 }
 
-/// `body_check`'s body: the declaration's function body, when it has one, or a declared type's layout.
+/// `body_check`'s body: the declaration's function body, when it has one, a declared type's layout, or the cycle a
+/// constant or an alias is on, R-198.
 pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
     body_read(db, declaration, Seen::NOTHING)
 }
@@ -623,6 +746,12 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     let signature = queries::declaration_signature(db, declaration);
     if matches!(signature.kind, SignatureKind::Struct(_) | SignatureKind::Union(_)) {
         return type_body_build(db, declaration);
+    }
+    let is_computed = signature.function().is_none()
+        && matches!(declaration_kind(db, declaration), Some(DeclarationKind::Alias | DeclarationKind::Constant));
+    if is_computed && queries::needs_too_long(db, declaration) {
+        let diagnostics = scopes::needs_diagnostics(db, declaration);
+        return if diagnostics.is_empty() { CheckedBody::default() } else { CheckedBody::refused(diagnostics) };
     }
     let Some(function) = signature.function() else { return CheckedBody::default() };
     if function.implementation != Implementation::Body {
@@ -645,15 +774,21 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
     if view.kind(block) != NodeKind::Block {
         harness::not_supported("P6");
     }
+    let constants =
+        queries::constants_within(view.tree, block).then(|| (declaration, queries::body_summary(db, declaration)));
     let mut checker = BodyChecker {
         db,
-        file: declaration.file(db),
+        scope: Scope::around(db, declaration),
+        constants,
         view,
         body: CheckedBody::default(),
         names: Vec::new(),
         block_names: 0,
         result: function.result,
+        joins: Vec::new(),
+        open_targets: Vec::new(),
         path_ended: false,
+        unreached: Vec::new(),
         seen,
         callee_indices: BTreeMap::new(),
     };
@@ -662,11 +797,13 @@ fn body_read<'read>(db: Db<'read>, declaration: Declaration, seen: Seen<'read>) 
         checker.body.locals.push(Local { local_type: *parameter_type, mutable: false, addressed: false });
         let name = parameter_nodes.get(index).and_then(|&parameter| checker.view.slot(parameter, 0));
         if let Some(name) = name {
-            let text = checker.view.token_text(name);
-            checker.name_bind(text, index as u32);
+            checker.name_bind(name, index as u32);
         }
     }
     checker.function_block_check(block);
+    if cfg!(debug_assertions) && checker.body.is_clean() {
+        checker.rows_complete_assert(block);
+    }
     checker.body
 }
 
@@ -699,6 +836,15 @@ impl BodyChecker<'_> {
         (self.body.expressions.len() - 1) as u32
     }
 
+    /// Takes back the expression pushed last, which a pattern read as a constant and no row evaluates.
+    fn expression_take(&mut self, expression: u32) {
+        assert_eq!(expression as usize + 1, self.body.expressions.len(), "a constant is the last row pushed");
+        self.body.expressions.pop();
+        self.body.types.pop();
+        self.body.converted.pop();
+        self.body.sites.pop();
+    }
+
     fn place_push(&mut self, place: Place, written: Type) -> u32 {
         self.body.places.push(place);
         self.body.place_types.push(written);
@@ -726,7 +872,7 @@ impl BodyChecker<'_> {
     /// A type written in the body, its diagnostics the body's.
     fn type_read(&mut self, node: NodeIndex) -> Type {
         let view = View { tree: self.view.tree, source: self.view.source };
-        let (written, mut diagnostics) = signatures::type_read(self.db, self.file, view, node, self.seen);
+        let (written, mut diagnostics) = signatures::type_read(self.db, self.scope, view, &self.names, node, self.seen);
         self.body.diagnostics.append(&mut diagnostics);
         written
     }
@@ -734,21 +880,51 @@ impl BodyChecker<'_> {
     /// Checks an expression against the type its place wants, when it wants one: a literal takes that type, R-261,
     /// and any other value must have it, a string literal alone also passing as `*u8`, R-106.
     fn expression_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        if self.view.kind(node) == NodeKind::Paren
+            && let Some(inner) = self.view.slot(node, 0)
+        {
+            return self.expression_check(inner, expected);
+        }
         if self.is_literal(node) {
             return self.literal_check(node, expected);
         }
-        let checked = self.value_check(node);
+        let checked = self.value_check(node, expected);
         self.seen.typed(|| self.view.span(node), self.type_of(checked));
+        self.value_place(checked, self.view.span(node), expected)
+    }
+
+    /// A checked value where it stands: a `noreturn` one ends the path, and any other passes as `expected`.
+    fn value_place(&mut self, checked: u32, span: Span, expected: Option<Type>) -> u32 {
         self.path_ended |= self.type_of(checked).is_never(self.db);
         if let Some(expected) = expected {
-            self.coerce(checked, node, expected);
+            self.coerce_at(checked, span, expected);
         }
         checked
+    }
+
+    /// Checks neighbouring nodes of a flat chain as one expression, what stands after the `=` of an assignment or of a
+    /// field in a literal.
+    fn run_check(&mut self, nodes: &[NodeIndex], expected: Option<Type>) -> u32 {
+        match nodes {
+            [] => self.error_expression(),
+            [node] => self.expression_check(*node, expected),
+            [operator, number] if self.negates(*operator, *number) => {
+                self.integer_check(self.run_span(nodes), *number, true, expected)
+            }
+            _ => {
+                let checked = self.chain_check(nodes);
+                self.value_place(checked, self.run_span(nodes), expected)
+            }
+        }
     }
 
     /// A value of `expected` where it is wanted, the one place an implicit conversion is chosen; the error type, a
     /// matching type and `noreturn`, which gives no value to convert, pass silently.
     fn coerce(&mut self, checked: u32, node: NodeIndex, expected: Type) {
+        self.coerce_at(checked, self.view.span(node), expected);
+    }
+
+    fn coerce_at(&mut self, checked: u32, span: Span, expected: Type) {
         let found = self.type_of(checked);
         if found == expected || found.is_error() || expected.is_error() {
             return;
@@ -760,12 +936,14 @@ impl BodyChecker<'_> {
         if found.is_never(self.db) {
             return;
         }
-        // A value widening into its place is R-031's implicit widening, P2's, and P3's into a float.
-        if found.widens_to(expected) {
-            harness::not_supported(if expected.is_float() { "P3" } else { "P2" });
-        }
         if found.reads_as(self.db, expected) {
-            return self.pointee_read(checked, node, expected);
+            self.body.converted[checked as usize] = expected;
+            return;
+        }
+        // A value widening into its place, read through a pointer or not, is R-031's implicit widening, P2's, and P3's
+        // into a float.
+        if found.passes_as(self.db, expected) {
+            harness::not_supported(if expected.is_float() { "P3" } else { "P2" });
         }
         let mut message = format!("expected `{}`, found `{}`", self.name(expected), self.name(found));
         let string = queries::language_items(self.db).string;
@@ -775,31 +953,35 @@ impl BodyChecker<'_> {
         {
             message.push_str("; only a string literal passes as `*u8`");
         }
-        let span = self.view.span(node);
         self.error(Code::TypeMismatch, message, span, "of another type");
     }
 
-    /// A value that is no literal, each node by the method of its item's file.
-    fn value_check(&mut self, node: NodeIndex) -> u32 {
+    /// A value that is no number, string or untyped constant; `expected` gives a `.{ ... }` and a `.name` their type,
+    /// R-102, and converts nothing here.
+    fn value_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         match self.view.kind(node) {
-            NodeKind::Error => self.error_expression(),
-            NodeKind::Paren => match self.view.slot(node, 0) {
-                Some(inner) => self.expression_check(inner, None),
-                None => self.error_expression(),
-            },
+            NodeKind::Error | NodeKind::Paren => self.error_expression(),
+            NodeKind::Operator => self.operator_alone(node),
+            NodeKind::Boolean => {
+                let truth = self.view.token_text(node) == "true";
+                self.push(Expression::Boolean(truth), Type::scalar(Scalar::B8))
+            }
+            _ if self.is_control(node) => self.control_check(node, control::Wanted::Value(expected)),
             NodeKind::Identifier => self.identifier_check(node),
             NodeKind::Member => self.member_check(node),
-            NodeKind::Call => self.call_check(node),
+            NodeKind::Call => match self.view.slot(node, 0) {
+                Some(callee) if self.view.kind(callee) == NodeKind::EnumLiteral => {
+                    let arguments = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
+                    self.variant_check(callee, Some(&arguments), expected)
+                }
+                _ => self.call_check(node),
+            },
+            NodeKind::EnumLiteral => self.variant_check(node, None, expected),
+            NodeKind::Literal => self.struct_check(node, expected),
             NodeKind::Convert => self.convert_check(node),
-            NodeKind::Chain => self.chain_check(node),
-            NodeKind::Boolean => self.boolean_check(node),
-            NodeKind::Literal => self.struct_literal_check(node),
-            NodeKind::EnumLiteral => self.variant_check(node),
-            NodeKind::Mut => self.mutable_check(node),
-            NodeKind::Switch => self.switch_check(node),
-            NodeKind::Loop => self.loop_check(node),
+            NodeKind::Chain => self.chain_check(&self.view.children(node)),
+            NodeKind::Mut => self.value_waits("P1a"),
             NodeKind::Annotated => harness::not_supported("P1a"),
-            NodeKind::Block | NodeKind::LabeledBlock => self.block_value_check(node),
             NodeKind::Index | NodeKind::Form => harness::not_supported("P1b"),
             NodeKind::OperatorName | NodeKind::MemberOperator | NodeKind::Distinct => harness::not_supported("P2"),
             NodeKind::Character | NodeKind::Function => harness::not_supported("P3"),
@@ -815,21 +997,6 @@ impl BodyChecker<'_> {
             }
             NodeKind::Asm => harness::not_supported("P8"),
             kind => panic!("the parser puts no `{}` node where a value stands", kind.name()),
-        }
-    }
-
-    /// A chain, R-269: one operand after prefix operators, the outermost operator first, or operands joined by infix
-    /// ones. An assignment is a statement, `assign_check`'s, and never reaches here.
-    fn chain_check(&mut self, node: NodeIndex) -> u32 {
-        let children = self.view.children(node);
-        let is_operator = |&child: &NodeIndex| self.view.kind(child) == NodeKind::Operator;
-        let [operators @ .., operand] = children.as_slice() else { return self.error_expression() };
-        let prefixed = !operators.is_empty() && operators.iter().all(is_operator) && !is_operator(operand);
-        match operators.first().filter(|_| prefixed).map(|&operator| self.view.token_text(operator)) {
-            Some("&") => self.address_check(node),
-            Some("*") => self.pointee_check(node),
-            Some(_) => self.prefix_check(node),
-            None => self.infix_check(node),
         }
     }
 }

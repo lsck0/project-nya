@@ -4,9 +4,10 @@
 
 use harness::intern::{TypeId, TypePool};
 
-use super::{Db, SignatureKind, scope_path};
-use crate::database::{Declaration, declaration_name, declaration_signature, type_pool};
+use super::{Db, SignatureKind, path_named};
+use crate::database::{self as queries, Declaration, declaration_name, declaration_signature, type_pool};
 use crate::lang::Scalar;
+use crate::syntax::NESTING_MAX;
 
 /// A type as the checker holds it, its id in the database's `TypePool`. It has no order, since ids differ between
 /// runs: what orders types orders their symbols.
@@ -179,33 +180,72 @@ impl Type {
     }
 }
 
-/// The type as it is written, a declared type as `declared` writes it.
-fn type_text(db: Db<'_>, written: Type, declared: &dyn Fn(Declaration) -> String) -> String {
-    match written.key(db) {
-        TypeKey::Error => "{error}".to_owned(),
-        TypeKey::Scalar(scalar) => scalar.name().to_owned(),
-        TypeKey::Named(declaration) => declared(*declaration),
-        TypeKey::Pointer { pointee, mutable } => {
-            format!("{}{}", if *mutable { "*mut " } else { "*" }, type_text(db, *pointee, declared))
+/// What `type_text` has still to write, the next part last.
+enum TypePart {
+    Text(&'static str),
+    /// A type under so many others.
+    Type(Type, u32),
+}
+
+/// The type as it is written, a declared type as `declared` writes it, and `...` for what stands under `depth_max`
+/// others: a body infers a pointer to a pointer deeper than a program writes one, so nothing here recurses.
+fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dyn Fn(Declaration) -> String) -> String {
+    let mut text = String::new();
+    let mut parts = vec![TypePart::Type(written, 0)];
+    while let Some(part) = parts.pop() {
+        let (written, depth) = match part {
+            TypePart::Text(part) => {
+                text.push_str(part);
+                continue;
+            }
+            TypePart::Type(_, depth) if depth >= depth_max => {
+                text.push_str("...");
+                continue;
+            }
+            TypePart::Type(written, depth) => (written, depth + 1),
+        };
+        match written.key(db) {
+            TypeKey::Error => text.push_str("{error}"),
+            TypeKey::Scalar(scalar) => text.push_str(scalar.name()),
+            TypeKey::Named(declaration) => text.push_str(&declared(*declaration)),
+            TypeKey::Pointer { pointee, mutable } => {
+                text.push_str(if *mutable { "*mut " } else { "*" });
+                parts.push(TypePart::Type(*pointee, depth));
+            }
+            TypeKey::Function { parameters, result } => {
+                text.push_str("fn(");
+                parts.extend([TypePart::Type(*result, depth), TypePart::Text(") -> ")]);
+                let parameters: Vec<Type> = parameters.types(db).collect();
+                for (index, &parameter) in parameters.iter().enumerate().rev() {
+                    parts.push(TypePart::Type(parameter, depth));
+                    if index > 0 {
+                        parts.push(TypePart::Text(", "));
+                    }
+                }
+            }
+            TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         }
-        TypeKey::Function { parameters, result } => {
-            let parameters: Vec<String> =
-                parameters.types(db).map(|parameter| type_text(db, parameter, declared)).collect();
-            format!("fn({}) -> {}", parameters.join(", "), type_text(db, *result, declared))
-        }
-        TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
     }
+    text
 }
 
-/// The type as a diagnostic writes it: `u8`, `*mut u8`, `String`.
+/// The type as a diagnostic writes it: `u8`, `*mut u8`, `String`. Past the depth a program may write, `NESTING_MAX`,
+/// it is cut with `...`.
 pub fn type_name(db: Db<'_>, written: Type) -> String {
-    type_text(db, written, &|declaration| declaration_name(db, declaration).to_owned())
+    type_text(db, written, NESTING_MAX, &|declaration| declaration_name(db, declaration).to_owned())
 }
 
-/// The type as a stable symbol writes it, R-025: a declared type by its scope path, `std.core.String`.
+/// The type as a stable symbol writes it, R-025: a declared type by its scope path, `std.core.String`, one of the
+/// language's own that `std/core` declares, `void` and `noreturn`, R-210, by its name alone, and whole, since two types
+/// have two symbols.
 pub fn type_symbol(db: Db<'_>, written: Type) -> String {
-    type_text(db, written, &|declaration| {
-        format!("{}.{}", scope_path(db, declaration.file(db)), declaration_name(db, declaration))
+    type_text(db, written, u32::MAX, &|declaration| {
+        let items = queries::language_items(db);
+        let name = declaration_name(db, declaration);
+        match [items.void, items.noreturn].contains(&Some(declaration)) {
+            true => name.to_owned(),
+            false => path_named(db, declaration, name),
+        }
     })
 }
 

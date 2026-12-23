@@ -3,19 +3,15 @@
 
 use frontend::check::{Place, Shape};
 
-use super::{Lowerer, Storage, ir_type};
+use super::{Lowerer, Storage, class_of, ir_type};
 use crate::ir::Value;
+use crate::ir::opcode::TrapKind;
 
 impl Lowerer<'_, '_> {
     /// A fresh slot holding `value`.
     fn slot_of(&mut self, shape: Shape, value: Value) -> Value {
-        let slot_type = ir_type(shape);
-        let slot = self.builder.local(slot_type);
-        if slot_type.as_layout().is_some() {
-            self.builder.copy(slot_type, slot, value);
-        } else {
-            self.builder.store(slot_type, slot, value);
-        }
+        let slot = self.builder.local(ir_type(shape));
+        self.value_store(shape, slot, value);
         slot
     }
 
@@ -47,7 +43,13 @@ impl Lowerer<'_, '_> {
             Place::Pointee(pointer) => self.expression(pointer)?,
             Place::Field { place: object, index } => {
                 let address = self.place_address(object)?;
-                self.builder.field(ir_type(self.input.places[object as usize]), address, index)
+                let object = self.input.places[object as usize];
+                if object == Shape::Never {
+                    // No value is there to have the field, R-060.
+                    self.builder.trap(TrapKind::Unreachable, None);
+                    return None;
+                }
+                self.builder.field(ir_type(object), address, index)
             }
             Place::Value(value) => self.expression(value)?,
             Place::Constant(integer) => self.constant_address(place, integer),
@@ -84,32 +86,103 @@ impl Lowerer<'_, '_> {
     }
 
     /// `&place` and `&mut place`.
-    pub(super) fn address_of(&mut self, _place: u32) -> Option<Value> {
-        harness::not_supported("P1a")
+    pub(super) fn address_of(&mut self, place: u32) -> Option<Value> {
+        let address = self.place_address(place)?;
+        if address != Value::NONE {
+            return Some(address);
+        }
+        // A local without bytes has no slot, and a pointer to it is never null, R-254.
+        let empty = self.builder.layout_add(0, 1, &[]);
+        Some(self.builder.local(empty))
     }
 
     /// A pointer read where its pointee is wanted, R-283: a `load` of the pointee's class or layout.
-    pub(super) fn pointee_read(&mut self, _pointer: Value, _pointee: Shape) -> Value {
-        harness::not_supported("P1a")
+    pub(super) fn pointee_read(&mut self, pointer: Value, pointee: Shape) -> Value {
+        match pointee {
+            Shape::Void | Shape::Never => Value::NONE,
+            _ => self.builder.load(ir_type(pointee), pointer),
+        }
     }
 
     /// `place = value`, the place's operands before the value, R-326.
-    pub(super) fn assign(&mut self, _place: u32, _value: u32) {
-        harness::not_supported("P1a")
+    pub(super) fn assign(&mut self, place: u32, value: u32) {
+        let Some(address) = self.place_address(place) else { return };
+        let Some(value) = self.expression(value) else { return };
+        self.value_store(self.input.places[place as usize], address, value);
     }
 
     /// A struct from pairs of a field's index and its value, in written order.
-    pub(super) fn struct_make(&mut self, _shape: Shape, _fields: [u32; 2]) -> Option<Value> {
-        harness::not_supported("P1a")
+    ///
+    /// Each value goes into a slot of the literal's own as it is evaluated, and the whole is loaded once it is built, so
+    /// no later write reaches it.
+    pub(super) fn struct_make(&mut self, shape: Shape, fields: [u32; 2]) -> Option<Value> {
+        let input = self.input;
+        let (pairs, _) = input.body.list(fields).as_chunks::<2>();
+        let Shape::Aggregate(aggregate) = shape else {
+            // A struct without bytes: it has no fields, or no value, R-060, and a field's then ends the path.
+            for &[_, value] in pairs {
+                self.expression(value)?;
+            }
+            return Some(Value::NONE);
+        };
+        let slot = self.builder.local(ir_type(shape));
+        for &[field, value] in pairs {
+            let value = self.expression(value)?;
+            self.part_store(aggregate, slot, field, value);
+        }
+        Some(self.builder.load(ir_type(shape), slot))
     }
 
-    /// A union's variant: its tag, the first part of the layout, and its payload, the part after its index.
-    pub(super) fn variant_make(&mut self, _shape: Shape, _variant: u32, _payload: Option<u32>) -> Option<Value> {
-        harness::not_supported("P1a")
+    /// A union's variant: its tag, the first part of the layout, and its payload, the part after its index. The
+    /// payload is evaluated before anything is written.
+    pub(super) fn variant_make(&mut self, shape: Shape, variant: u32, payload: Option<u32>) -> Option<Value> {
+        let payload = match payload {
+            Some(payload) => Some(self.expression(payload)?),
+            None => None,
+        };
+        // A union no variant of which can be built has no tag, and its payload ended the path, R-060.
+        let Shape::Aggregate(aggregate) = shape else { return Some(Value::NONE) };
+        let slot = self.builder.local(ir_type(shape));
+        let input = self.input;
+        let (_, tag_shape) = input.aggregate_parts(&input.aggregates[aggregate as usize])[0];
+        let Shape::Scalar(tag_scalar) = tag_shape else { panic!("a union's first part is its tag") };
+        let tag = self.builder.integer(class_of(tag_scalar), u128::from(variant));
+        self.part_store(aggregate, slot, 0, tag);
+        if let Some(payload) = payload {
+            self.part_store(aggregate, slot, variant + 1, payload);
+        }
+        Some(self.builder.load(ir_type(shape), slot))
     }
 
-    /// `meta.element`, R-247.
-    pub(super) fn element(&mut self, _pointer: u32, _index: u32) -> Option<Value> {
-        harness::not_supported("P1a")
+    /// Writes a part of an aggregate at `place`, by its index in the layout.
+    fn part_store(&mut self, aggregate: u32, place: Value, part: u32, value: Value) {
+        let input = self.input;
+        let (_, shape) = input.aggregate_parts(&input.aggregates[aggregate as usize])[part as usize];
+        let address = self.builder.field(ir_type(Shape::Aggregate(aggregate)), place, part);
+        self.value_store(shape, address, value);
+    }
+
+    /// Writes a value to an address: a scalar or pointer is stored, an aggregate copied, and one without bytes writes
+    /// nothing.
+    fn value_store(&mut self, shape: Shape, address: Value, value: Value) {
+        if matches!(shape, Shape::Void | Shape::Never) {
+            return;
+        }
+        let value_type = ir_type(shape);
+        if value_type.as_layout().is_some() {
+            self.builder.copy(value_type, address, value);
+        } else {
+            self.builder.store(value_type, address, value);
+        }
+    }
+
+    /// `meta.element`, R-247, by the size of what `place` holds; every element without bytes is the first.
+    pub(super) fn element(&mut self, place: u32, index: u32) -> Option<Value> {
+        let start = self.place_address(place)?;
+        let index = self.expression(index)?;
+        Some(match self.input.places[place as usize] {
+            Shape::Void | Shape::Never => start,
+            shape => self.builder.element(ir_type(shape), start, index),
+        })
     }
 }

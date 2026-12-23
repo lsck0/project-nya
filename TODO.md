@@ -101,12 +101,20 @@ sites, the lowering's input over them, nya IR's blocks, slots, `check`, `trap`, 
 verifier and code generation, and `check.rs` and `lower.rs` split into a file per item under `check/` and `lower/`.
 Beyond hello it checks and lowers `let mut` with a type or a typed value, nested blocks, calls of `noreturn`, `*mut T`
 passed as `*T`, and an aggregate read from a local or a field, bound, passed and returned. What an item brings reports
-`not supported yet: P1a` in its own file, each node and row a method there: structs and places in `places.rs`; functions
-and calls in `calls.rs` and `signatures.rs`; control flow in `control.rs`; integers, conversions and traps in
-`integers.rs` and `scalars.rs`; constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives.
-A constant's place is in the rows and lowers, but no checked program names one before `&` lands with the places item.
-The default handler, R-121, removes the temporary `trap_without_report`, a P1a row, with the traps item. A pointer to a
-pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a, open with the item that needs it.
+`not supported yet: P1a` in its own file, each node and row a method there: functions and calls in `calls.rs` and
+`signatures.rs`; control flow in `control.rs`; integers, conversions and traps in `integers.rs` and `scalars.rs`;
+constants, scopes and names in `names.rs`. Function values report P3, where R-263 lives. The default handler, R-121,
+removes the temporary `trap_without_report`, a P1a row, with the traps item.
+
+P1a's structs and places landed on 2026-12-23: literals of structs and unions with a type of their own or their place's,
+R-102, R-118; fields read and written through any place, R-028, R-113; `&`, `&mut`, `*pointer`, `**T` and the pointer
+read of R-283; `mut` held at each write, R-047; `meta.element`, R-247; and their lowering, natively up to the largest
+type. An operator without its operand is `N0015`, each joined `*` or `&` counts against the nesting limit, and a
+visibility word before a field is `N0003` with the fix that deletes it. The `check` fuzz target holds that a body the
+checker gave up on has a diagnostic, and `[bench.check_literal]` counts a literal's of 4,000 fields, a row that gates
+nothing before the first `cargo xtask ci full` writes its count. Indexed elements, P1b, defaults of fields, P3, and
+`limits.of`, P1b, report their phase. Open from its reviews: an operator in a type but a prefix `*` or `&`, as `-u8` or
+`u8 & u8`, still ends the check as not supported, with no place.
 Week 3's corpus, landed ahead of week 1's last items: `nya develop corpus -lines N -seed S` writes generated programs
 under `out/corpus/`, exactly N lines, the root `main.nl` importing and calling every unit, from
 `fuzz::generate::Corpus`. `benches/compile_frontend.rs`'s `parse_corpus` parses the 100 000-line one through `jobs::map`
@@ -143,8 +151,7 @@ corpus waits for the question on where its table is printed, Questions.
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
   `benches/compile_cold` with its fallback counts, the two `cargo build` times and the ORC, lld and IR per line
   measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
-  fixes of a visibility word before a field, R-028, a `;` after a block statement, R-027, and `0x1.8`, R-262. At P2,
-  with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
+  fix of `0x1.8`, R-262. At P2, with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through
@@ -185,6 +192,11 @@ corpus waits for the question on where its table is printed, Questions.
 
 - `crates/fuzz/src/generate.rs` drawing `not` before `(`, `.name` and prefix symbols, once `std/core` declares
   `(not _)` at P1a: until then a program holding one would not check.
+- A private declaration added to a file checks every body that names one of its public ones again: what a name finds
+  holds the file's whole `DeclarationTable`, compared by value. Measured 2026-12-23, debug build: one private constant
+  added to a file whose one function 1000 functions of another file call executes 1002 `body_check`s and 2
+  `declaration_signature`s, 6.6 ms, with 10 callers 12 and 2; a line moved in it none, a private constant's value
+  changed 1 and 1. To land: a public table of its own that other files read.
 - `tests/frontend/check.rs`, `r014_frontend_over_a_million_generated_lines_under_one_second_on_one_core`: writes a
   corpus of a million lines in each `cargo xtask ci fast`; its share of `ci: took` is unmeasured.
 - `benches/budgets.toml`, `[stage.parse]`, `speedup_8`: still 0; the first `cargo xtask ci full` on the idle reference
@@ -1214,7 +1226,7 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   are P6's own work and P5 already holds compile time, generics and reflection. The tests are written on the P5 gate
   branch, `tests/frontend/exact.rs` whole, `r401_literal_items_found_by_mark_and_checked_against_their_rows` and
   `r401_missing_literal_item_is_an_error_where_first_needed`, `r209_attached_format_prints_a_bare_hole`,
-  `r209_print_line_formats_into_the_stream_allocating_nothing`, `r277_dynamic_array_shorthand_and_fixed_list_run`
+  `r209_println_formats_into_the_stream_allocating_nothing`, `r277_dynamic_array_shorthand_and_fixed_list_run`
   and `r277_dynamic_array_keeps_the_allocator_of_its_first_growth`, and left out of `tests/requirements.toml` until
   this is answered.
 - P5's gate cannot test three clauses whose API no spec states. R-195's literal macro over `meta.Literal` finding its

@@ -21,9 +21,9 @@ use frontend::loader::{Layout, STD_VARIABLE, load, project_root, std_directory};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
-    Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand, ProcessOutput, Processes,
-    Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedGitRemote, Submodule, directory_files,
-    git_repository_write, seeded_run,
+    FailingReads, Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand,
+    ProcessOutput, Processes, ReadFailure, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    SimulatedGitRemote, Submodule, directory_files, git_repository_write, seeded_run,
 };
 use harness::trace::{EventKind, SessionOptions, session_begin};
 
@@ -2218,25 +2218,127 @@ const b := scope \"b\";
 }
 
 #[test]
-fn an_import_of_a_directory_is_p5s() {
+fn a_directory_s_scope_loads_its_index_or_its_files() {
     let platform = platform(&[
-        (
-            "/project/main.nl",
-            "scope main;
-const game := scope \"game\";
-",
-        ),
-        (
-            "/project/game/world.nl",
-            "scope world;
-",
-        ),
+        ("/project/main.nl", "scope main;\nconst game := scope \"game\";\n"),
+        ("/project/game/world.nl", "scope world;\nconst shapes := scope \"game/shapes\";\n"),
+        ("/project/game/shapes/index.nl", "scope shapes;\n"),
+        ("/project/game/shapes/skipped.nl", "scope skipped;\n"),
+        ("/project/game/deep/inner.nl", "scope inner;\n"),
+        ("/project/game/.hidden/inner.nl", "scope inner;\n"),
+        ("/project/game/notes.txt", "none"),
     ]);
-    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"))
-    }));
-    let payload = crashed.err().expect("a directory's scope is not supported yet");
-    assert_eq!(payload.downcast_ref::<harness::NotSupported>().copied(), Some(harness::NotSupported("P5")));
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
+    assert!(loaded.import_diagnostics.is_empty(), "{:?}", loaded.import_diagnostics);
+    let mut paths: Vec<String> =
+        loaded.files.iter().map(|file| loaded.database.path(file.file).to_string_lossy().into_owned()).collect();
+    paths.sort();
+    let wanted = ["game/deep/inner.nl", "game/shapes/index.nl", "game/world.nl", "main.nl"]
+        .map(|path| format!("/project/{path}"));
+    assert_eq!(paths, wanted);
+}
+
+/// A file system on which the named paths are symbolic links, what they lead to written at both places, and which, as a
+/// real one does, reads a path through a file as `NotADirectory`.
+struct LinkedFiles {
+    inner: Arc<dyn FileSystem>,
+    links: Vec<PathBuf>,
+}
+
+impl FileSystem for LinkedFiles {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match path.ancestors().skip(1).any(|parent| self.inner.read(parent).is_ok()) {
+            true => Err(io::Error::from(io::ErrorKind::NotADirectory)),
+            false => self.inner.read(path),
+        }
+    }
+
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        self.inner.write(path, bytes)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        self.inner.read_dir(path)
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        self.inner.exists(path)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.links.iter().any(|link| link == path)
+    }
+}
+
+/// What a directory's scope holds is the directory's alone: a link in it is no part of it, whether or not an import
+/// names the link by its own path, a linked `index.nl` among them.
+#[test]
+fn a_link_in_a_directory_is_no_part_of_its_scope_whatever_else_is_imported() {
+    let real = "scope real;\npub const K: u32 = 1;\n";
+    let index = "scope index;\npub const REAL: u32 = 2;\n";
+    let files = [
+        ("/project/d/real.nl", real),
+        ("/project/d/link.nl", real),
+        ("/project/d/linked/other.nl", "scope other;\npub const K: u32 = 1;\n"),
+        ("/project/d/index.nl", index),
+    ];
+    let links = ["/project/d/link.nl", "/project/d/linked", "/project/d/index.nl"].map(PathBuf::from).to_vec();
+    let run = |source: &str| {
+        let platform = platform_with_std(Seed(0));
+        for (path, text) in files.iter().copied().chain([("/project/main.nl", source)]) {
+            platform.files.write(Path::new(path), text.as_bytes()).expect("a write");
+        }
+        let linked = Arc::new(LinkedFiles { inner: platform.files.clone(), links: links.clone() });
+        nya_json(&Platform { files: linked, ..platform }, &["check", "/project/main.nl"])
+    };
+    let used = "const d := scope \"d\";\nconst f := fn() -> u32 { return d.real.K; };\n";
+    let hidden = "const d := scope \"d\";\nconst f := fn() -> u32 { return d.linked.other.K; };\n";
+    let imports = "const l := scope \"d/link\";\nconst e := scope \"d/linked\";\nconst i := scope \"d/index\";\n";
+    for before in ["", imports] {
+        let (code, diagnostics) = run(&format!("scope main;\n{before}{used}"));
+        assert_eq!((code, diagnostics.len()), (0, 0), "{before}: {diagnostics:?}");
+        let (code, diagnostics) = run(&format!("scope main;\n{before}{hidden}"));
+        assert_eq!((code, diagnostics.len()), (1, 1), "{before}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], "N0008");
+    }
+}
+
+#[test]
+fn a_path_through_a_file_is_an_error_at_its_import() {
+    let platform =
+        platform(&[("/project/main.nl", "scope main;\nconst g := scope \"a/b\";\n"), ("/project/a", "text")]);
+    let files = Arc::new(LinkedFiles { inner: platform.files.clone(), links: Vec::new() });
+    let platform = Platform { files, ..platform };
+    let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
+    let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+    assert_eq!(diagnostic.code, Code::ImportUnresolved);
+    assert_eq!(loaded.files.len(), 1, "no file of the path is loaded");
+}
+
+#[test]
+fn a_directory_that_does_not_list_is_one_error_with_its_cause() {
+    let sources = [
+        ("/project/main.nl", "scope main;\nconst game := scope \"game\";\n"),
+        ("/project/game/deep/inner.nl", "scope inner;\n"),
+    ];
+    for unread in ["/project/game", "/project/game/deep"] {
+        let platform = platform(&sources);
+        let failing = vec![(PathBuf::from(unread), ReadFailure::Error)];
+        let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
+        let platform = Platform { files, ..platform };
+        let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
+        let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+        assert_eq!(diagnostic.message, "`game` names a directory that does not read");
+        assert!(format!("{:?}", diagnostic.notes).contains(&format!("`{unread}`: ")), "{:?}", diagnostic.notes);
+    }
 }
 
 #[test]

@@ -14,14 +14,15 @@
 //! carry, written to standard output through C's `write`.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use frontend::check::{Type, type_name};
+use frontend::database::{Database, SourceText};
 use frontend::lang::Scalar;
 use frontend::layout::LayoutKind;
 use fuzz::differential::constant_interpret;
-use harness::sim::{Platform, Seed, SimulatedConsole};
+use harness::sim::{Platform, Random, Seed, SimulatedConsole};
 
 use super::check::{
     SOURCE_PATH, algebraic_build_run, algebraic_reports, assert_bytes, check_run, codes_and_lines, no_diagnostic,
@@ -1113,4 +1114,83 @@ fn a_type_holding_one_past_the_largest_size_has_no_layout_and_no_function_over_i
     assert_eq!([kind("T57"), kind("T69")], [LayoutKind::TooLarge, LayoutKind::TooLarge]);
     assert_eq!([kind("A"), kind("B")], [LayoutKind::Cyclic, LayoutKind::Cyclic], "a cycle is found beside it");
     assert!(database.function_input(declared(&database, "f")).is_none());
+}
+
+/// The one file of `database_of` edited to `source`.
+fn edited(database: &mut Database, source: &str) {
+    database.apply_edit(&[PathBuf::from("/project/main.nl")], vec![SourceText::read(source.as_bytes().to_vec())]);
+}
+
+/// `T0` with one field of `innermost`, and `count` structs after it, each of the one before.
+fn chained_structs(count: usize, innermost: &str) -> String {
+    let mut source = format!("scope main;\nconst T0 := struct {{ held: {innermost}; }};\n");
+    for index in 1..=count {
+        let _ = writeln!(source, "const T{index} := struct {{ held: T{}; }};", index - 1);
+    }
+    source
+}
+
+/// A chain of 20,000 structs edited at its innermost, into a cycle and back: salsa asks each recorded answer again from
+/// the first type asked, and no recursion over them may need a stack of their length.
+#[test]
+fn a_chain_of_structs_past_the_limit_answers_after_an_edit_as_a_fresh_program_does() {
+    const COUNT: usize = 20_000;
+    let answers = |database: &Database| {
+        let kinds = ["T20000", "T10000", "T200", "T0"]
+            .map(|name| database.type_layout(Type::named(database, declared(database, name))).kind.clone());
+        let diagnostics = database.file_check_diagnostics(database.files()[0]);
+        let codes: Vec<_> = diagnostics.iter().map(|found| (found.code, found.message.clone())).collect();
+        (kinds, codes)
+    };
+    let mut database = database_of(&chained_structs(COUNT, "u64"));
+    answers(&database);
+    for innermost in ["u32", "T20000", "u8"] {
+        let source = chained_structs(COUNT, innermost);
+        edited(&mut database, &source);
+        assert_eq!(answers(&database), answers(&database_of(&source)), "`T0` holds `{innermost}`");
+    }
+}
+
+/// Four structs, each holding any of the four, one struct edited at a time and the layouts asked in another order: a
+/// struct has none exactly when it holds itself or one that does, whatever the revision before held.
+#[test]
+fn an_edit_of_a_cycle_of_structs_answers_as_the_edited_program_does() {
+    const STRUCTS: usize = 4;
+    let mut random = Random::from_seed(Seed(0x6379_636c));
+    let source_of = |held: &[u64; STRUCTS]| {
+        let mut source = "scope main;\n".to_owned();
+        for (index, parts) in held.iter().enumerate() {
+            let fields = (0..STRUCTS).filter(|part| parts >> part & 1 == 1);
+            let fields: String = fields.map(|part| format!(" f{part}: S{part};")).collect();
+            let _ = writeln!(source, "const S{index} := struct {{ value: u8;{fields} }};");
+        }
+        source
+    };
+    for _ in 0..200 {
+        let mut held = [0; STRUCTS].map(|_: u64| random.below(1 << STRUCTS));
+        let mut database = database_of(&source_of(&held));
+        for revision in 0..8 {
+            // What each struct holds at any depth, a bit a struct.
+            let mut reached = held;
+            for through in 0..STRUCTS {
+                for index in 0..STRUCTS {
+                    if reached[index] >> through & 1 == 1 {
+                        reached[index] |= reached[through];
+                    }
+                }
+            }
+            let on_cycle = |index: usize| reached[index] >> index & 1 == 1;
+            let first = random.below(STRUCTS as u64) as usize;
+            for index in (0..STRUCTS).map(|offset| (first + offset) % STRUCTS) {
+                let cyclic =
+                    on_cycle(index) || (0..STRUCTS).any(|part| reached[index] >> part & 1 == 1 && on_cycle(part));
+                let written = Type::named(&database, declared(&database, &format!("S{index}")));
+                let kind = database.type_layout(written).kind.clone();
+                assert_eq!(kind == LayoutKind::Cyclic, cyclic, "S{index} at {revision} of\n{}", source_of(&held));
+            }
+            database.file_check_diagnostics(database.files()[0]);
+            held[random.below(STRUCTS as u64) as usize] = random.below(1 << STRUCTS);
+            edited(&mut database, &source_of(&held));
+        }
+    }
 }

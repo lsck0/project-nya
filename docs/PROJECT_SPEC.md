@@ -144,8 +144,10 @@ crates/
     check/operators.rs      the index of operators and conversions and their precedence groups
     check/names.rs          names in a body and in scopes, `let`
     check/places.rs         places, fields and pointers
+    check/scopes.rs         imports, directories, names bound twice, cycles
     check/calls.rs          calls and the choice of an overload
-    check/control.rs        blocks, statements, `switch` and `loop`
+    check/control.rs        blocks, statements, labels, `loop` and what each gives its place
+    check/patterns.rs       `switch`: patterns, guards and the check that the arms cover every value
     check/integers.rs       literals, integer types, conversions and operator chains
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
@@ -173,6 +175,7 @@ crates/
     lower/calls.rs          calls; function values from P3
     lower/control.rs        blocks, statements, `switch` and `loop`
     lower/scalars.rs        constants, scalar intrinsics and conversions
+    lower/program.rs        a checked program's modules, the entry and the trap sites' positions
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
     codegen_llvm/number.rs  the conversions of R-042 and the fused multiply-add of a target without one
@@ -7519,6 +7522,115 @@ confirmed it. Requirement ids point to where the rule lives now.
   over the library's 310 files, on a loaded machine: reading them takes 0.6 s, so once a process and not once a test,
   and writing them 2 ms a platform, against 3 µs for the trunk's three. Rejected: the reached files for every platform,
   which would hide from the loader what a toolchain holds beside them.
+
+- 2026-12-23, structs, places and `meta.element` in P1a, decided by the agent under the principles of R-113, R-047,
+  R-283 and R-380 (one diagnostic for one mistake): `N0030` is a name a type or a literal has already, `N0033` a literal
+  that leaves a field out, and `N0034` a write or a `&mut` no `mut` marks and one of a value that is no place, so R-047's
+  one code covers both. A literal with an unknown or repeated field reports that alone and not also the field the typo
+  left out, and a literal whose place has no type because another error took it is silent but for its own operands. A
+  place is a local, a pointee, a field of either or a constant; a field of a call's value is read and never written or
+  pointed to, since nothing keeps the storage. "At most one level", R-113, is per operator: `.` through a `**T` and
+  `**pointer` are errors, `a.next.value` and `*(*pointer)` read twice, each by its own operator. `std/meta` declares
+  `meta.element` once, `fn(pointer: *$T, index: u64) -> *T`, and the checker types a call of a `meta` primitive by its
+  arguments, so a `*mut T` steps to a `*mut T`; its row names the pointee as a place, whose layout is the step. A pointer
+  to a value without bytes is a slot of size 0, never null, R-254. A literal or variant where no type is expected reports
+  P3, with R-102's fix, and a compound assignment P2, with R-116's. Rejected: two declarations of `meta.element`, one
+  for each pointer (P5 lists each primitive once), and `$P` for the pointer (a bare `$P` reads a pointer given it,
+  R-283).
+
+- 2026-12-23, operators without operands, joined pointer operators and visibility words, decided by the agent under the
+  principles of R-257, R-028, R-337 (no crash on a program) and R-380 (one diagnostic for one mistake): an operator with
+  nothing around it reads as one that takes no operand, R-257, so the parser accepts `x = &;` and the checker reports
+  `N0015`, saying of `&` and `*` which operand they want. A prefix operator holds the operand after it, so each is a
+  level of nesting beside those of the parser's edges, 2026-12-22, joined `*` and `&`, one token, being an operator
+  each, in an expression as in a type, and `N0004` stands past 256. A type a body infers has no such bound, a `let` that
+  points to the last one going one deeper, so nothing walks a type by recursion past a fixed depth, and a diagnostic
+  writes one 256 levels deep and `...` for the rest. Structs that hold one another are a row of declarations, `N0043`. `&` in a type is `N0015` too.
+  A place reached through a value that never returns, `exit(3) = 1;`, gives the value on its right no type, so a literal
+  there takes its own. The words R-028 refuses before a field are `pub`, `private`, `public` and `protected`, each only
+  where a name follows it, so a field may have one of the last three as its name. Rejected: a parser's error for the
+  operator (the grammar of R-007 and the parser would part, and R-257's own operators with it).
+
+- 2026-12-23, constants of a function's body, decided by the agent under the principles of R-025 (one symbol in every
+  build), R-198 (order says nothing), R-210 and R-381: a constant a body declares, a function among them, is a
+  declaration like a file's, its key holding the function that declares it, so its signature, its body, its layout, its
+  code and its diagnostics are the same queries'. `body_summary` lists a body's constants with their blocks and
+  `body_declarations` the same without positions; a name is looked up in the blocks around it, innermost first, then in
+  the file. A block's constants are visible in the whole block, and a function sees those around it and no local. Its
+  symbol is R-065's, whose text gains it, numbered by name and not by signature, since two signatures that differ in a
+  parameter's name alone have one symbol. An operator or conversion declared in a body reports P2, with user operators.
+  The function around holds the text of those in it, so an edit of one checks and may generate both, R-381's one body
+  each, and no other function of the body. Rejected: a body checked as part of the function around it (an edit would
+  check every function of the body, and one in a body would need a second way through every query), and a symbol of the
+  scope and the two names alone (two overloads holding one name would collide).
+
+- 2026-12-23, control flow in P1a, decided by the agent under the principles of R-046, R-061, R-067, R-121, R-284 and
+  R-380 (one diagnostic for one mistake). `N0035` is a `switch` that leaves a value to no arm, at the `switch`, `N0036`
+  an arm no value reaches, at its `case`, `N0037` a pattern its scrutinee does not have, `N0038` a `break` or `continue`
+  its target does not take, `N0039` a `limit` no loop has, and `N0040` a block used as a value that ends without one, or
+  a value a function's body ends in, which R-050 gives no place. Arms and `break`s joining where no type is expected
+  give one type, the first value's, with no conversion, an untyped literal being the `s32` R-261 makes it: the error is
+  at the later value and names the first. A place that states a type gives it to each of them. A bare `break` out of a
+  labelled block gives `void`, and a loop is `void` when a `break` in it names it, reached or not, else `noreturn`.
+  The bound of `limit iterations N` is a `u64`, as an index's place is, so a literal takes that type and a narrower
+  unsigned count widens; a signed one is an error, since a negative count of back edges means nothing. A `switch`
+  over an integer needs its `case _` even after an arm whose name takes every value, as R-046 says. A pattern refused
+  silences the coverage of its `switch` alone, and a block that ends in an expression a diagnostic reported is not
+  judged for a value or a `return`, since that expression may be the one that never returns. A variant whose payload has no value needs no arm and an arm for one is
+  unreachable, R-060, R-215, and a type is without a value when it is a union no variant of which can be built or a
+  struct holding such a type by value. Patterns inside a payload's pattern, ranges and those of strings, structs, floats
+  and pointers report P6, with R-212. Rejected: widening the arms to a common type (the place would not say which
+  conversion runs), and a signed bound checked as it is entered (a trap where the type already says it).
+
+- 2026-12-23, names of scopes, decided by the agent under the principles of R-021, R-142 (one cause, one error), R-198
+  (order says nothing) and R-380: directory scopes and the scope pattern
+  `.{ area, volume as size }` are part of P1a's R-021, since names, imports and cycles are resolved in one place and
+  both only name a scope's
+  declarations; dotted paths, scope parameters and `std`'s own directory modules stay P5's. `N0030` is a name bound
+  twice or shadowing, `N0041` a cycle, `N0042` a `let mut` that states no type, `N0043` a declaration that needs more
+  than 256 others in a row and `N0044` two declarations of one symbol.
+  A constant without a type whose value is a name or a path of names, and each name a scope pattern binds, is an alias:
+  it names what its path names, a whole overload set, a type, a scope or an untyped constant included, and the path's
+  own error is reported once, at the alias. A directory's entries whose names start with a dot and its symbolic links are
+  no part of its scope, so a load ends and reads no editor's or tool's files. When one directory holds several scopes of
+  one name, the one kept is a directory, then the file whose own name is the stated one, then the first by path, and each
+  other file is an error at its stated name. A cycle is reported at the step with the smallest file path, name, signature
+  and ordinal, along the shortest way back from each of that step's uses, so no query order changes it. A constant in an
+  inner block shadowing any local is an error, a read-only one included: R-210 lets only a `let` or a pattern shadow one,
+  and a constant is visible before the line that declares it. A constant of a body that names a local in its type, its
+  signature or its value is refused by the check of that body, one error at each place; there its own check and its uses
+  see the error type, so nothing follows from it and every other mistake of it is still reported; the body of a
+  function in a body sees none of the locals around it. A
+  type's member, `const Counter.doubled := ...`, is a declaration named `Counter.doubled` in the scope that declares
+  the type, reached through the type alone; one on another scope's type reports P1b, with attached functions. A
+  stable symbol writes `void` and `noreturn` bare, as R-210 names them. Rejected: a pattern copied into one constant per
+  name with a value of its own (an overload set has none), and reporting a cycle where the query that met it stood (it
+  depends on
+  the schedule).
+  The limit of 256, `check::NEEDS_MAX`, is the parser's nesting limit: a row of constants, aliases or types is computed
+  by nested queries, and salsa walks the recorded row again after an edit, so computing it in another order first would
+  still overflow a thread's stack. The one error stands at the first declaration too far. Two files of one scope path,
+  `a/b.c.nl` and `a/b/c.nl`, are an error naming both, and so are a type's member and a file's declaration of one symbol,
+  since R-025 fixes the `/` of a path as the `.` of its symbols; a function's symbol holds its signature, so two of
+  unlike signatures stand together. A member declared through an alias of a type is the
+  type's: found by either name, bound twice when both declare it, its symbol under the type's own name. A private
+  overload reached through a public alias of its set stays callable: the alias names the set, and a set is one
+  declaration to its users. `_` binds nothing anywhere, and its use as a value is an error. What a directory's scope
+  holds is what its listing gave, never what else an import loads, and no link, a linked `index.nl` included. A name
+  another follows on a path needs the type it names, not that type's layout. All cycles are found by one search over the
+  program, run only when some declaration cannot be computed. Names have a row of their own,
+  `[stage.names]`, its budget its first count, 56 828 061 instructions over a directory's scope, aliases, a body's
+  constant and a cycle of 300 constants, so the `check` row keeps its input and its budget.
+- 2026-12-23, no row dropped in silence, decided by the agent under the principles of R-380 and R-378: the checker drops
+  a row, an arm or an expression only for a diagnostic. The debug build holds each body to it once the body is checked:
+  without a diagnostic its rows are as many as the blocks, statements, arms, patterns, guard entries and jump targets
+  its syntax writes, and each expression is the operand of one row, but for one no path reaches. A body in error with no
+  diagnostic of its own is explained by another declaration's, so the debug build asks for none of those once a whole
+  program reports nothing. A pattern is a constant of the scrutinee's type and no place that reads a pointer as its
+  pointee, R-283, so a pointer there is the error of R-212 that offers a guard. The pattern of a `let` entry of a guard
+  or a form is a chain of operands, as `case`'s is, so `let -1 := value` reads. The bound of `limit iterations` gives
+  its type to each value of a block or `switch` that stands there, R-061. Rejected: the check in the fuzz target alone
+  (no other test would meet it), and a count of drops at each place that drops one (a new place would forget it).
 - 2026-12-23, the gate tests of R-035, R-036 and R-060 at P5, decided by the agent, following the designer's decision of
   the same day that `Result`, `!` and `noreturn` move from P6 to P5. The Phases table closes the three requirements at
   P5, so their tests stand there in `tests/requirements.toml` and `benches/budgets.toml`, each with the hash it had:

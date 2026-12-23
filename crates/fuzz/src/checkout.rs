@@ -81,22 +81,16 @@ fn std_imported(source: &[u8]) -> Vec<&'static Path> {
     summary.imports.iter().flat_map(|import| import_files(&layout, summary.import_path(import))).collect()
 }
 
-/// The files of `std/` an import of `text` names: the loader's file where it stands, else what the loader leaves to
-/// P5, a directory's `index.nl`, or every file under it where it has none, R-021.
+/// The files of `std/` an import of `text` names, as the loader takes them: the file where it stands, else a
+/// directory's `index.nl`, or every file under it where it has none, R-021.
 fn import_files(layout: &Layout, text: &str) -> Vec<&'static Path> {
-    let directory = match text.split_once('/') {
-        Some((STD_DIRECTORY, directory)) => directory,
-        None if text == STD_DIRECTORY => "",
-        _ => return Vec::new(),
+    let Ok(path) = import_resolve(layout, text) else { return Vec::new() };
+    let (Ok(file), Ok(directory)) = (path.file.strip_prefix(&layout.std), path.directory.strip_prefix(&layout.std))
+    else {
+        return Vec::new();
     };
-    if text != STD_DIRECTORY {
-        let Ok(path) = import_resolve(layout, text) else { return Vec::new() };
-        let path = path.strip_prefix(&layout.std).expect("an import of `std/` resolves under it");
-        if let Some((file, _)) = std_files().get_key_value(path) {
-            return vec![file];
-        }
-    }
-    match std_files().get_key_value(&Path::new(directory).join(DIRECTORY_SCOPE_FILE)) {
+    let named = [file, &directory.join(DIRECTORY_SCOPE_FILE)].map(|path| std_files().get_key_value(path));
+    match named.into_iter().flatten().next() {
         Some((file, _)) => vec![file],
         None => std_files().keys().map(PathBuf::as_path).filter(|file| file.starts_with(directory)).collect(),
     }

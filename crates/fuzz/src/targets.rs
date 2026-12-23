@@ -169,6 +169,26 @@ fn declarations_seen(database: &Database, file: SourceFile) -> Vec<DeclarationSe
     seen
 }
 
+/// A constant of a body as two databases can compare it: the names and signatures of the functions that hold it, itself
+/// last, and both its copies.
+type BodyConstantSeen = (Vec<(String, u128, u32)>, Option<Arc<DeclarationSyntax>>, Option<Arc<DeclarationSyntax>>);
+
+fn body_constants_seen(database: &Database, file: SourceFile) -> Vec<BodyConstantSeen> {
+    let mut seen = Vec::new();
+    for declaration in database.declarations(file).into_iter().filter(|one| one.owner(database).is_some()) {
+        let mut keys = Vec::new();
+        let mut holder = Some(declaration);
+        while let Some(held) = holder {
+            let key = database.declaration_key(held);
+            keys.push((key.name.to_owned(), key.signature, key.ordinal));
+            holder = held.owner(database);
+        }
+        keys.reverse();
+        seen.push((keys, database.declaration_syntax(declaration), database.signature_syntax(declaration)));
+    }
+    seen
+}
+
 fn database_fresh(text: &[u8]) -> (Database, SourceFile) {
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
@@ -184,11 +204,14 @@ pub fn incremental_edit(bytes: &[u8]) {
     let (before, after) = rest.split_at(usize::from(split) * rest.len() / usize::from(u8::MAX));
     let (mut edited, file) = database_fresh(before);
     let old = declarations_seen(&edited, file);
+    body_constants_seen(&edited, file);
     let edit = edited.apply_edit(&[PathBuf::from(INCREMENTAL_PATH)], vec![SourceText::read(after.to_vec())]);
     assert!(edit.added.is_empty(), "an edit of a held path adds no file");
     let (fresh, fresh_file) = database_fresh(after);
     let new = declarations_seen(&fresh, fresh_file);
     assert_eq!(declarations_seen(&edited, file), new, "the edited database's declarations are the fresh ones");
+    let constants = body_constants_seen(&fresh, fresh_file);
+    assert_eq!(body_constants_seen(&edited, file), constants, "the constants of bodies are the fresh ones");
     assert_eq!(edited.file_diagnostics(file), fresh.file_diagnostics(fresh_file), "the diagnostics are the fresh ones");
     let summary_of = |database: &Database, file| {
         let summary = database.file_summary(file);
@@ -425,6 +448,14 @@ const CHECK_PATH: &str = "/project/main.nl";
 
 const CHECK_STD_PATH: &str = "/toolchain/std";
 
+/// A module beside the checked file, `parts`, which imports it back: an input that names it checks names across files.
+const CHECK_PARTS: (&str, &str) = (
+    "/project/parts.nl",
+    "scope parts;\nconst main := scope \"main\";\npub const Side := struct { width: u32; };\n\
+     pub const Side.LIMIT: u32 = 4;\npub const area := fn(side: Side) -> u32 { return side.width + Side.LIMIT; };\n\
+     pub const back := main.back;\nconst hidden := 1;\n",
+);
+
 /// Lets a later phase's not supported yet unwind quietly to the target that catches it, every other panic still
 /// reaching the hook before it, libFuzzer's, which aborts: a wrapper whose target catches `NotSupported` calls this
 /// from its `init`, since libFuzzer's hook aborts before any `catch_unwind` sees the panic.
@@ -472,6 +503,7 @@ fn input_load(bytes: &[u8]) -> loader::Loaded {
     for (path, text) in std_reached(&[bytes]) {
         platform.files.write(&Path::new(CHECK_STD_PATH).join(path), text).expect("the simulated file system writes");
     }
+    platform.files.write(Path::new(CHECK_PARTS.0), CHECK_PARTS.1.as_bytes()).expect("the simulated file system writes");
     platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
     let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
     loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH))
@@ -488,8 +520,8 @@ pub struct CheckReach {
 
 /// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
 /// yet, which leaves out the declaration that reached it and no other; every diagnostic points inside the files it
-/// names and one with an edit has a help, R-140; and every function that checks clean lowers, all to one module the IR
-/// verifier, LLVM's verifier and code generation accept.
+/// names and one with an edit has a help, R-140; a program without one has every row of its bodies; and every function
+/// that checks clean lowers, a file's to one module the IR verifier, LLVM's verifier and code generation accept.
 pub fn check(bytes: &[u8]) {
     check_reach_from(bytes, Database::function_input);
 }
@@ -505,7 +537,8 @@ pub fn check_reach_from(
     let database = &loaded.database;
     let found = database.files().iter().copied().find(|&file| database.path(file) == Path::new(CHECK_PATH));
     let file = found.expect("the load holds its root");
-    let diagnostics_check = |diagnostics: &[Diagnostic]| {
+    let beside = database.files().iter().copied().find(|&file| database.path(file) == Path::new(CHECK_PARTS.0));
+    let diagnostics_check = |file: SourceFile, diagnostics: &[Diagnostic]| {
         for diagnostic in diagnostics {
             let labels = diagnostic.labels.iter().map(|label| label.span);
             for span in labels.chain(diagnostic.edits.iter().map(|edit| edit.span)) {
@@ -517,20 +550,31 @@ pub fn check_reach_from(
         }
     };
     let load_diagnostics = loaded.diagnostics(file);
-    diagnostics_check(&load_diagnostics);
+    diagnostics_check(file, &load_diagnostics);
     let summary = database.file_summary(file);
     if summary.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error) {
         let lowered = summary.declarations.iter().any(|&declaration| function_input(database, declaration).is_some());
         assert!(!lowered, "a file that did not parse lowers no function");
         return CheckReach::default();
     }
-    if let Some(diagnostics) = supported_run(|| database.file_check_diagnostics(file)) {
-        diagnostics_check(&diagnostics);
+    let declarations = database.declarations(file);
+    let mut reported = !loaded.import_diagnostics.is_empty();
+    for file in [Some(file), beside].into_iter().flatten() {
+        match supported_run(|| database.file_check_diagnostics(file)) {
+            Some(diagnostics) => {
+                diagnostics_check(file, &diagnostics);
+                reported |= !diagnostics.is_empty();
+            }
+            None => reported = true,
+        }
+    }
+    if !reported {
+        database.bodies_clean_assert();
     }
     // What uses a function, a type or an import in error has no input, so where one stands, none is due; a type's own
     // check says whether it has a layout, R-198, R-330.
     let signatures_sound = load_diagnostics.is_empty()
-        && summary.declarations.iter().all(|&declaration| {
+        && declarations.iter().all(|&declaration| {
             let Some(signature) = supported_run(|| database.declaration_signature(declaration)) else { return true };
             match signature.kind {
                 SignatureKind::Error => false,
@@ -543,21 +587,29 @@ pub fn check_reach_from(
         });
     let mut reach = CheckReach::default();
     let mut inputs = Vec::new();
-    for &declaration in &summary.declarations {
+    for &declaration in &declarations {
+        let waits = supported_run(|| database.body_check(declaration).waits_for.is_some()).unwrap_or(true);
         let judged = supported_run(|| {
             let mut diagnostics = database.declaration_diagnostics(declaration);
             diagnostics.extend(database.duplicate_diagnostic(declaration));
-            diagnostics_check(&diagnostics);
+            diagnostics_check(file, &diagnostics);
             let input = function_input(database, declaration);
             let signature = database.declaration_signature(declaration);
             let is_defined =
                 signature.function().is_some_and(|function| function.implementation == Implementation::Body);
-            let is_due = is_defined && signatures_sound && diagnostics.is_empty();
+            // Nothing names a function within a `const _`, and a body in error says what of its constants is.
+            let is_due = is_defined
+                && signatures_sound
+                && diagnostics.is_empty()
+                && !waits
+                && declaration.owner(database).is_none()
+                && database.declaration_key(declaration).name != "_";
             assert!(input.is_some() || !is_due, "a function that checked has no input to lower");
             #[cfg(feature = "backend")]
             backend::lower::module_lower("check", input.as_slice(), None);
             input
-        });
+        })
+        .filter(|_| !waits);
         reach.declarations += 1;
         if let Some(input) = judged {
             reach.judged += 1;
@@ -566,7 +618,17 @@ pub fn check_reach_from(
         }
     }
     #[cfg(feature = "backend")]
-    modules_verify(vec![Arc::new(backend::lower::module_lower("check", &inputs, None))], "a function that checked");
+    {
+        let of_beside = beside.and_then(|file| {
+            let declarations = database.declarations(file).into_iter();
+            supported_run(|| {
+                declarations.filter_map(|declaration| function_input(database, declaration)).collect::<Vec<_>>()
+            })
+        });
+        let modules = [Some(inputs), of_beside].into_iter().flatten();
+        let modules = modules.map(|inputs| Arc::new(backend::lower::module_lower("check", &inputs, None))).collect();
+        modules_verify(modules, "a function that checked");
+    }
     reach
 }
 

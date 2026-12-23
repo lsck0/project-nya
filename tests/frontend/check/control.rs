@@ -1,4 +1,5 @@
-//! Blocks and their ends: which body returns on every path, and which statement ends one.
+//! Blocks and their ends: which body returns on every path, and which statement ends one; what a `loop` and a
+//! labelled block give their places, and the errors of their jumps.
 
 use std::path::Path;
 
@@ -40,8 +41,8 @@ fn a_body_whose_end_is_reached_is_one_error() {
         let source = format!("scope main;\n\nconst f := fn(value: u8) -> u8 {{\n{body}}};\n");
         let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!(code, 1, "{diagnostics:?}");
-        let brace = 4 + body.lines().count() as u64;
-        assert_eq!(codes_and_lines(&diagnostics), [("N0016".to_owned(), brace)], "at the closing brace: {body}");
+        let end = 4 + body.lines().count() as u64;
+        assert_eq!(codes_and_lines(&diagnostics), [("N0016".to_owned(), end)], "R-143: at the closing `}}`: {body}");
     }
 }
 
@@ -85,4 +86,110 @@ fn a_noreturn_expression_stands_where_any_type_is_wanted() {
         const f := fn(value: u8) -> u8 {\n    return value + leave();\n};\n";
     let (code, errors) = check_error_text(&platform, operator);
     assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "the choice of an operator, R-282");
+}
+
+/// What every body checked through `body_errors` may name.
+const DECLARED: &str = "const Sample := union {
+    counted: u32;
+    marked: u32;
+    flagged: b8;
+    missing;
+};
+
+const LIMIT: u32 = 3;
+
+const leave := fn() -> noreturn {
+    leave();
+};
+
+";
+
+/// `body` as `f`'s over a parameter of each kind of scrutinee, checked: the errors, their lines counted in `body` from 1.
+pub fn body_errors(body: &str) -> Vec<(String, u64)> {
+    let head =
+        format!("scope main;\n\n{DECLARED}const f := fn(sample: Sample, flag: b8, count: u32, small: u8) -> u32 {{\n");
+    let before = head.lines().count() as u64;
+    let source = format!("{head}{body}}};\n");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!(code, u8::from(!diagnostics.is_empty()), "{body}{diagnostics:?}");
+    codes_and_lines(&diagnostics).into_iter().map(|(code, line)| (code, line.saturating_sub(before))).collect()
+}
+
+pub fn body_checks(body: &str) {
+    assert_eq!(body_errors(body), [], "{body}");
+}
+
+pub fn body_error(body: &str, code: &str, line: u64) {
+    assert_eq!(body_errors(body), [(code.to_owned(), line)], "{body}");
+}
+
+#[test]
+fn a_loop_and_a_labelled_block_give_what_leaves_them() {
+    for body in [
+        "    loop {}\n",
+        "    loop limit none { return 1; }\n",
+        "    loop:outer limit iterations small { loop { continue outer; } }\n",
+        "    return block:found { loop { break found count; } };\n",
+        "    return block:found { switch flag { case true { break found 1; } case false {} } 2 };\n",
+        "    block:early { break early; }\n    return 1;\n",
+        "    block:early { switch flag { case true { break early 4; } case false {} } }\n    return 1;\n",
+        "    let nothing: void = block:early { break early; };\n    return 1;\n",
+        "    let found := block:found { break found leave(); };\n",
+    ] {
+        body_checks(body);
+    }
+    for (body, code, line) in [
+        ("    loop { break; }\n", "N0016", 2),
+        ("    break;\n    return 1;\n", "N0038", 1),
+        ("    block:b { continue; }\n    return 1;\n", "N0038", 1),
+        ("    block:b { continue b; }\n    return 1;\n", "N0038", 1),
+        ("    loop:l { break l 1; }\n    return 1;\n", "N0038", 1),
+        ("    loop:l { break m; }\n", "N0038", 1),
+        ("    return block:b { break b; };\n", "N0009", 1),
+        ("    return block:b {\n        count;\n    };\n", "N0040", 3),
+        ("    let x := block:b {\n        break b count;\n        small\n    };\n    return 1;\n", "N0009", 3),
+        ("    loop limit depth 3 {}\n", "N0039", 1),
+        ("    loop limit iterations -1 {}\n", "N0010", 1),
+        ("    loop limit iterations flag {}\n", "N0009", 1),
+        ("    count\n", "N0040", 1),
+        ("    leeave();\n", "N0008", 1),
+        ("    switch flag { case true { leeave(); } case false { return 1; } }\n", "N0008", 1),
+        ("    return { leeave(); };\n", "N0008", 1),
+        ("    let found := { leeave(); };\n    return found;\n", "N0008", 1),
+    ] {
+        body_error(body, code, line);
+    }
+}
+
+#[test]
+fn a_value_handed_to_a_loop_is_one_error() {
+    body_error("    let found: u32 = loop:a { break a 4; };\n    return found;\n", "N0038", 1);
+    body_error("    let found := loop:a { break a 4; };\n    return found;\n", "N0038", 1);
+}
+
+/// No path reaches a labelled block's end when each value a `break` hands it never arrives, R-060.
+#[test]
+fn a_break_whose_value_ends_the_path_below_its_top_reaches_nothing() {
+    let codes = |body: &str| {
+        let source = format!(
+            "scope main;\n\n@c_import const leave: fn() -> noreturn;\n\nconst same := fn(value: u32) -> u32 {{\n    \
+             return value;\n}};\n\nconst f := fn(flag: b8) -> u32 {{\n{body}}};\n"
+        );
+        let (_, _, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        codes_and_lines(&diagnostics)
+    };
+    assert_eq!(codes("    let found: u32 = block:a { break a same(leave()); };\n"), []);
+    assert_eq!(codes("    let found := block:a { break a same(same(leave())); };\n"), []);
+    let arrives = "    let found: u32 = block:a {\n        switch flag {\n            case true { break a same(leave()); }\n            \
+                   case false { break a 1; }\n        }\n    };\n";
+    assert_eq!(codes(arrives), [("N0016".to_owned(), 16)]);
+}
+
+#[test]
+fn a_limit_gives_its_type_to_each_value_of_a_block() {
+    for bound in ["({ 3 })", "(switch flag { case true { 3 } case false { 4 } })", "(block:a { break a 3; })", "small"]
+    {
+        body_checks(&format!("    loop limit iterations {bound} {{ break; }}\n    return 1;\n"));
+    }
+    body_error("    loop limit iterations ({ -3 }) { break; }\n    return 1;\n", "N0010", 1);
 }

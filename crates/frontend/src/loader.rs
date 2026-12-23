@@ -4,7 +4,8 @@
 //! through `FileSystem` and summarizes them through `jobs::map`, one job per file over its own database clone, results
 //! in path order whatever thread ran them, in batches of one file per thread with the trees past `file_parse`'s LRU
 //! dropped after each, so a load holds at most twice the threads' trees. An import resolves under the toolchain's
-//! `std/` or the project root, R-021; git paths and directories arrive at P5.
+//! `std/` or the project root, R-021, to a file or, where none stands there, to a directory, whose `index.nl` or whose
+//! files and directories the load then adds; git paths arrive at P5.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -24,6 +25,8 @@ pub const STD_VARIABLE: &str = "NYA_STD";
 pub const STD_DIRECTORY: &str = "std";
 pub const VENDOR_DIRECTORY: &str = "vendor";
 pub const SOURCE_EXTENSION: &str = "nl";
+/// The file that is its directory's scope where the directory has one, R-021.
+pub const INDEX_FILE: &str = "index.nl";
 
 /// Where imports resolve: the toolchain's `std/` and the project root, which holds `vendor/` and `out/`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -66,29 +69,100 @@ pub fn project_root(file: &Path, current: &Path) -> (PathBuf, PathBuf) {
 /// Why an import names no file.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ImportProblem {
-    /// A path with an empty, `.` or `..` segment, which names nothing from the project root.
+    /// A path with an empty, `.` or `..` segment or of one dotted name, which names nothing from the project root.
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
+    /// The directory the path names, or one in it, does not list, with its OS error, R-380.
+    Unreadable(PathBuf, String),
 }
 
-/// The file an import's path names, from its text alone: under `std/` for a first segment `std`, else from the project
-/// root, its last segment with `.nl`. Whether the file exists is its read's to say, so a read that fails for another
-/// reason carries its OS error, R-380. A git path, whose first segment holds a dot, R-286, and a directory's scope,
-/// R-021, `scope "std"` among them, are P5's.
-pub fn import_resolve(layout: &Layout, text: &str) -> Result<PathBuf, ImportProblem> {
+/// The two places an import's path may name: a file, and the directory whose scope it is when no file stands there.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ImportPath {
+    pub file: PathBuf,
+    pub directory: PathBuf,
+}
+
+/// What an import's path names, from its text alone: under `std/` for a first segment `std`, else from the project
+/// root, a file by its last segment with `.nl`; `std` alone is the toolchain's directory by its `index.nl`. Whether
+/// either exists is its read's to say, so a read that fails for another reason carries its OS error, R-380. A git
+/// path, whose first segment holds a dot, R-286, is P5's.
+pub fn import_resolve(layout: &Layout, text: &str) -> Result<ImportPath, ImportProblem> {
     let segments: Vec<&str> = text.split('/').collect();
     if segments.iter().any(|segment| segment.is_empty() || *segment == "." || *segment == "..") {
         return Err(ImportProblem::NotAPath);
     }
-    let (directory, rest) = match segments[0] {
+    let (root, rest) = match segments[0] {
         STD_DIRECTORY => (&layout.std, &segments[1..]),
+        // A package's path holds its host and its repository, so one dotted name is none: a file with its extension.
+        first if first.contains('.') && segments.len() == 1 => return Err(ImportProblem::NotAPath),
         first if first.contains('.') => harness::not_supported("P5"),
         _ => (&layout.project, &segments[..]),
     };
-    let Some((last, _)) = rest.split_last() else { harness::not_supported("P5") };
-    let base = rest.iter().fold(directory.clone(), |path, segment| path.join(segment));
-    Ok(base.with_file_name(format!("{last}.{SOURCE_EXTENSION}")))
+    let directory = rest.iter().fold(root.clone(), |path, segment| path.join(segment));
+    let file = match rest.split_last() {
+        Some((last, _)) => directory.with_file_name(format!("{last}.{SOURCE_EXTENSION}")),
+        None => directory.join(INDEX_FILE),
+    };
+    Ok(ImportPath { file, directory })
+}
+
+/// What a directory's scope is made of, R-021: the directory and those in it, each with the files and directories its
+/// scope holds, and their files to load.
+#[derive(Default)]
+struct DirectoryFiles {
+    directories: Vec<(PathBuf, Vec<PathBuf>)>,
+    files: Vec<PathBuf>,
+}
+
+/// Whether a path's last name starts with a dot, so no directory's scope holds it.
+fn is_hidden(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+/// Whether a read or a listing found nothing at its path, a path through a file among them, rather than what it could
+/// not read.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+/// Lists a directory's scope, `index.nl` alone where it has one, else its files and, in turn, each directory in it; an
+/// entry whose name starts with a dot and a symbolic link are no part of it. The error is the first directory's that
+/// did not list.
+fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryFiles, (PathBuf, io::Error)> {
+    let entries = files.read_dir(directory).map_err(|error| (directory.to_path_buf(), error))?;
+    let mut found = DirectoryFiles::default();
+    let mut open = vec![(directory.to_path_buf(), entries)];
+    while let Some((path, entries)) = open.pop() {
+        let index = path.join(INDEX_FILE);
+        if entries.contains(&index) && !files.is_symlink(&index) {
+            found.directories.push((path, vec![index.clone()]));
+            found.files.push(index);
+            continue;
+        }
+        let mut held_here = Vec::new();
+        for entry in entries {
+            if is_hidden(&entry) || files.is_symlink(&entry) {
+                continue;
+            }
+            match files.read_dir(&entry) {
+                Ok(held) => {
+                    held_here.push(entry.clone());
+                    open.push((entry, held));
+                }
+                Err(error) if !is_absent(&error) => return Err((entry, error)),
+                Err(_) if entry.extension().is_some_and(|extension| extension == SOURCE_EXTENSION) => {
+                    held_here.push(entry.clone());
+                    found.files.push(entry);
+                }
+                Err(_) => {}
+            }
+        }
+        held_here.sort();
+        found.directories.push((path, held_here));
+    }
+    Ok(found)
 }
 
 /// The one diagnostic of an import that names no file, at its path literal, R-143.
@@ -98,11 +172,16 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Di
         ImportProblem::NotAPath => {
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` is no path from the project root or `std/`"))
                 .with_primary(span, "imported here")
-                .with_note("a path's segments are names, none empty, `.` or `..`")
+                .with_note("a path's segments are names, none empty, `.` or `..`, and a file's has no extension")
+        }
+        ImportProblem::Unreadable(path, error) => {
+            Diagnostic::error(Code::ImportUnresolved, format!("`{text}` names a directory that does not read"))
+                .with_primary(span, "imported here")
+                .with_note(format!("`{}`: {error}", path.display()))
         }
         ImportProblem::Missing(path) => Diagnostic::error(
             Code::ImportUnresolved,
-            format!("`{text}` names no file: `{}` does not exist", path.display()),
+            format!("`{text}` names no file and no directory: `{}` does not exist", path.display()),
         )
         .with_primary(span, "imported here"),
     }
@@ -139,6 +218,14 @@ impl Loaded {
         diagnostics
     }
 
+    /// A file's diagnostics of the load and the checker's, in position order.
+    pub fn checked_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let mut diagnostics = self.diagnostics(file);
+        diagnostics.extend(self.database.file_check_diagnostics(file));
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        diagnostics
+    }
+
     /// The files that imports reach from a file directly in the project root, that file among them: a program whose
     /// imports all resolve from there.
     fn files_rooted(&self) -> BTreeSet<&Path> {
@@ -150,12 +237,16 @@ impl Loaded {
         while let Some(file) = pending.pop() {
             let summary = database.file_summary(file);
             for import in &summary.imports {
-                let resolved = import_resolve(layout, summary.import_path(import)).ok();
-                if let Some(imported) = resolved.and_then(|path| database.file(&path))
-                    && rooted.insert(database.path(imported))
-                {
-                    pending.push(imported);
-                }
+                let Ok(path) = import_resolve(layout, summary.import_path(import)) else { continue };
+                // The file, or every file of the directory whose scope the import is.
+                let imported = match database.file(&path.file) {
+                    Some(file) => vec![file],
+                    None => {
+                        let within = |file: &SourceFile| database.path(*file).starts_with(&path.directory);
+                        database.files().iter().copied().filter(within).collect()
+                    }
+                };
+                pending.extend(imported.into_iter().filter(|&file| rooted.insert(database.path(file))));
             }
         }
         rooted
@@ -177,11 +268,14 @@ impl Loaded {
                 let (Ok(taken), Ok(other)) = (import_resolve(layout, text), import_resolve(&beside, text)) else {
                     continue;
                 };
-                let differ = match (files.canonicalize(&taken), files.canonicalize(&other)) {
-                    (Ok(taken), Ok(other)) => taken != other,
-                    _ => false,
+                // A file, or the directory where none stands there.
+                let place = |path: ImportPath| {
+                    let file = files.canonicalize(&path.file).map(|whole| (whole, path.file));
+                    file.or_else(|_| files.canonicalize(&path.directory).map(|whole| (whole, path.directory))).ok()
                 };
-                if differ {
+                if let (Some((taken_whole, taken)), Some((other_whole, other))) = (place(taken), place(other))
+                    && taken_whole != other_whole
+                {
                     let (taken, other) = (taken.display(), other.display());
                     let diagnostic = Diagnostic::error(
                         Code::ImportUnresolved,
@@ -197,8 +291,9 @@ impl Loaded {
     }
 }
 
-/// The first import that named a pending file: its importing file, the import and its text.
-type Importer = (SourceFile, Import, String);
+/// The first import that named a pending file: its importing file, the import, its text and the directory it names when
+/// the file does not exist.
+type Importer = (SourceFile, Import, String, PathBuf);
 
 /// Loads the program of one root file, `load_roots` with that file alone.
 pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: &Path) -> Loaded {
@@ -230,16 +325,23 @@ pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, 
         let reads = sources_read(platform, executor, pending.keys().cloned().collect());
         let mut paths = Vec::with_capacity(reads.len());
         let mut texts = Vec::with_capacity(reads.len());
+        let mut listed = DirectoryFiles::default();
         for ((path, importer), read) in pending.into_iter().zip(reads) {
             match (read, importer) {
                 (Err(error), None) if path == prelude && error.kind() == io::ErrorKind::NotFound => {
                     harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
                 }
-                (Err(error), Some((file, import, text))) if error.kind() == io::ErrorKind::NotFound => {
-                    if platform.files.read_dir(&path.with_extension("")).is_ok() {
-                        harness::not_supported("P5");
-                    }
-                    import_diagnostics.push((file, import_diagnostic(&ImportProblem::Missing(path), &text, &import)));
+                (Err(error), Some((file, import, text, directory))) if is_absent(&error) => {
+                    let problem = match directory_list(platform.files.as_ref(), &directory) {
+                        Ok(mut held) => {
+                            listed.directories.append(&mut held.directories);
+                            listed.files.append(&mut held.files);
+                            continue;
+                        }
+                        Err((_, error)) if is_absent(&error) => ImportProblem::Missing(path),
+                        Err((unread, error)) => ImportProblem::Unreadable(unread, error.to_string()),
+                    };
+                    import_diagnostics.push((file, import_diagnostic(&problem, &text, &import)));
                 }
                 (read, _) => {
                     paths.push(path);
@@ -252,15 +354,17 @@ pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, 
         }
         let edit = database.apply_edit(&paths, texts);
         let summaries = files_summarize(&mut database, executor, &edit.added);
-        let mut next = BTreeMap::new();
+        database.directories_add(listed.directories);
+        let mut next: BTreeMap<PathBuf, Option<Importer>> = BTreeMap::new();
+        next.extend(listed.files.into_iter().filter(|path| known.insert(path.clone())).map(|path| (path, None)));
         for (&file, summary) in edit.added.iter().zip(summaries) {
             files.push(LoadedFile { file, round });
             for import in &summary.imports {
                 let text = summary.import_path(import);
                 match import_resolve(database.layout(), text) {
                     Ok(path) => {
-                        if known.insert(path.clone()) {
-                            next.insert(path, Some((file, *import, text.to_owned())));
+                        if known.insert(path.file.clone()) {
+                            next.insert(path.file, Some((file, *import, text.to_owned(), path.directory)));
                         }
                     }
                     Err(problem) => {
@@ -361,13 +465,15 @@ mod tests {
             let payload = std::panic::catch_unwind(|| import_resolve(&layout(), text));
             payload.err().and_then(|payload| payload.downcast_ref::<harness::NotSupported>().copied())
         };
-        assert_eq!(import_resolve(&layout(), "std/io"), Ok(PathBuf::from("/toolchain/std/io.nl")));
-        assert_eq!(import_resolve(&layout(), "game/world"), Ok(PathBuf::from("/project/game/world.nl")));
-        assert_eq!(import_resolve(&layout(), "a/b.c"), Ok(PathBuf::from("/project/a/b.c.nl")));
-        for text in ["", "/etc/passwd", "../outside", "a//b", "a/./b", "std/"] {
+        let named = |text: &str| import_resolve(&layout(), text).map(|path| (path.file, path.directory));
+        let paths = |file: &str, directory: &str| Ok((PathBuf::from(file), PathBuf::from(directory)));
+        assert_eq!(named("std/io"), paths("/toolchain/std/io.nl", "/toolchain/std/io"));
+        assert_eq!(named("game/world"), paths("/project/game/world.nl", "/project/game/world"));
+        assert_eq!(named("a/b.c"), paths("/project/a/b.c.nl", "/project/a/b.c"));
+        assert_eq!(named("std"), paths("/toolchain/std/index.nl", "/toolchain/std"), "std is a directory's scope");
+        for text in ["", "geometry.nl", "/etc/passwd", "../outside", "a//b", "a/./b", "std/"] {
             assert_eq!(import_resolve(&layout(), text), Err(ImportProblem::NotAPath), "{text:?}");
         }
-        assert_eq!(not_supported("std"), Some(harness::NotSupported("P5")), "the std directory's scope is P5's");
         assert_eq!(not_supported("github.com/a/b"), Some(harness::NotSupported("P5")), "a git path is P5's");
     }
 }

@@ -321,6 +321,66 @@ fn inserted_line_executes_no_signature_or_body_check() {
     assert_eq!(counts, expected, "the moved declarations' names are equal, so no check executes again");
 }
 
+/// The queries of a body's own constants beside the checker's.
+const BODY_CONSTANT_QUERIES: &[&str] =
+    &["scope_declarations", "body_declarations", "signature_syntax", "declaration_signature", "body_check"];
+const BODY_CONSTANTS: &str = "scope shapes;
+
+pub const side := fn(length: u32) -> u32 {
+    const twice := fn(value: u32) -> u32 {
+        return value + value;
+    };
+    const same := fn(value: u32) -> u32 {
+        return value;
+    };
+    return same(twice(length));
+};
+
+pub const Square := struct { side: u32; };
+";
+
+fn body_constants_edit(from: &str, to: &str) -> BTreeMap<&'static str, usize> {
+    let mut loaded = program_load();
+    let path = [PathBuf::from(SHAPES_PATH)];
+    let ask = |database: &Database| {
+        for &file in database.files() {
+            for declaration in database.declarations(file) {
+                database.declaration_signature(declaration);
+                database.body_check(declaration);
+            }
+        }
+    };
+    loaded.database.apply_edit(&path, vec![SourceText::read(BODY_CONSTANTS.as_bytes().to_vec())]);
+    ask(&loaded.database);
+    let edited = BODY_CONSTANTS.replacen(from, to, 1);
+    assert_ne!(edited, BODY_CONSTANTS);
+    database_executions_of(BODY_CONSTANT_QUERIES, || {
+        loaded.database.apply_edit(&path, vec![SourceText::read(edited.into_bytes())]);
+        ask(&loaded.database);
+    })
+}
+
+#[test]
+fn an_edit_in_a_function_of_a_body_checks_it_and_its_holder_alone() {
+    let counts = body_constants_edit("return value + value;", "return value + value + 0;");
+    let expected = BTreeMap::from([
+        ("scope_declarations", 1),
+        ("body_declarations", 1),
+        ("signature_syntax", 2),
+        ("declaration_signature", 0),
+        ("body_check", 2),
+    ]);
+    assert_eq!(counts, expected, "`twice` and `side`, whose text holds it, and never `same`");
+}
+
+#[test]
+fn a_line_inserted_above_a_body_s_functions_checks_nothing() {
+    let counts = body_constants_edit("scope shapes;\n", "scope shapes;\n\n// an inserted line\n");
+    let expected: BTreeMap<_, _> =
+        BODY_CONSTANT_QUERIES.iter().map(|&query| (query, usize::from(query == "scope_declarations"))).collect();
+    assert_eq!(counts, expected);
+}
+
 #[test]
 fn sibling_signature_edit_executes_no_code_of_a_function_that_reads_nothing_of_it() {
     let mut loaded = program_load();

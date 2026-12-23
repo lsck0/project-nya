@@ -216,7 +216,8 @@ pub(crate) fn operators_build(db: Db<'_>, files: &[SourceFile]) -> Operators {
             }
             let associativity = operator
                 .group
-                .and_then(|group| groups.iter().find(|(name, _)| name == name_text(db, group)))
+                .map(|group| name_text(db, group))
+                .and_then(|group| groups.iter().find(|(name, _)| name == group))
                 .map(|&(_, associativity)| associativity);
             let group = associativity.map_or(SymbolGroup::Ungrouped, SymbolGroup::Grouped);
             match symbol_groups.iter_mut().find(|(known, _)| known == symbol) {

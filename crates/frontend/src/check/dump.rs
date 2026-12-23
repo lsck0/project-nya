@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
-use super::{CheckedBody, Db, SITE_NONE, SignatureKind, Target, Type, type_name};
+use super::{CheckedBody, Db, SITE_NONE, SignatureKind, Target, Type, function_symbol, type_name};
 use crate::database::{self as queries, Declaration, declaration_name};
 use crate::layout::{LayoutKind, TypeLayout, type_layout};
 
@@ -65,9 +65,10 @@ fn body_fields(db: Db<'_>, body: &CheckedBody, fields: &mut Map<String, Value>) 
     let arms = body.arms.iter().map(|arm| {
         let patterns = &body.patterns[arm.patterns[0] as usize..arm.patterns[1] as usize];
         let patterns: Vec<String> = patterns.iter().map(|pattern| format!("{pattern:?}")).collect();
-        json!({ "patterns": patterns, "binding": arm.binding, "block": arm.block })
+        json!({ "patterns": patterns, "guards": arm.guards, "binding": arm.binding, "block": arm.block })
     });
     rows("arms", arms.collect());
+    rows("guards", body.guards.iter().map(|row| format!("{row:?}").into()).collect());
     let targets = body.targets.iter().map(|target| match target {
         Target::Block => json!({ "kind": "block" }),
         Target::Loop { limit } => json!({ "kind": "loop", "limit": limit }),
@@ -90,10 +91,13 @@ pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<Str
     let name = declaration_name(db, declaration);
     let described = signature.describe(db);
     let (statements, expressions) = (body.statements.len(), body.expressions.len());
-    let mut line = format!("{name} {described} statements {statements} expressions {expressions}");
+    let holder = declaration.owner(db).map(|owner| function_symbol(db, owner));
+    let within = holder.as_ref().map(|holder| format!("{holder}.")).unwrap_or_default();
+    let mut line = format!("{within}{name} {described} statements {statements} expressions {expressions}");
     let mut fields = Map::new();
     fields.insert("name".to_owned(), name.into());
     fields.insert("ordinal".to_owned(), declaration.ordinal(db).into());
+    fields.insert("holder".to_owned(), holder.into());
     fields.insert("signature".to_owned(), described.into());
     fields.insert("statements".to_owned(), statements.into());
     fields.insert("expressions".to_owned(), expressions.into());
@@ -105,9 +109,13 @@ pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<Str
     if !body.blocks.is_empty() {
         body_fields(db, &body, &mut fields);
         line.push_str(&format!(
-            " places {} blocks {} locals {}",
+            " places {} blocks {} arms {} patterns {} guards {} targets {} locals {}",
             body.places.len(),
             body.blocks.len(),
+            body.arms.len(),
+            body.patterns.len(),
+            body.guards.len(),
+            body.targets.len(),
             body.locals.len()
         ));
     }

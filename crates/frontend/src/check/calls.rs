@@ -1,10 +1,13 @@
 //! Functions and calls: what a callee names, the choice of an overload, R-186, and the call itself. The item "functions
 //! and calls" of P1a is this file's.
 
-use super::names::{Found, member_find, name_find};
-use super::{BodyChecker, Db, Expression, FunctionSignature, Implementation, Type, declaration_span};
+use super::names::Found;
+use super::{
+    BodyChecker, Db, Expression, FunctionSignature, Implementation, Place, SignatureKind, Type, declaration_span,
+};
 use crate::database::{self as queries, Declaration, DeclarationKind};
 use crate::diagnostic::{Code, Label, Span};
+use crate::lang::{Primitive, Scalar};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -25,27 +28,50 @@ fn parameter_span(db: Db<'_>, declaration: Declaration, index: usize) -> Option<
 }
 
 impl BodyChecker<'_> {
+    /// A callee that names no function, a value: an error unless its type is a function's, whose call is P3's, R-263.
+    fn callee_value_check(&mut self, callee: NodeIndex) -> Callees {
+        let checked = self.expression_check(callee, None);
+        let found = self.type_of(checked);
+        if found.as_function(self.db).is_some() {
+            self.value_waits("P3");
+            return Callees::Silent;
+        }
+        if !found.is_error() {
+            let message = format!("a value of type `{}` is no function", self.name(found));
+            self.error(Code::KindWrong, message, self.view.span(callee), "called here");
+        }
+        Callees::Silent
+    }
+
     /// The functions a callee names: `name` or `scope.name`.
     /// Only a function's name is called before P3, which brings function values, R-263.
     pub(super) fn callees_find(&mut self, callee: NodeIndex) -> Callees {
         let (found, name, span) = match self.view.kind(callee) {
             NodeKind::Identifier => {
                 let name = self.view.token_text(callee);
-                if let Some(local) = self.local_find(name) {
-                    let is_function = self.body.locals[local as usize].local_type.as_function(self.db).is_some();
-                    harness::not_supported(if is_function { "P3" } else { "P1a" });
+                if self.local_find(name).is_some() {
+                    return self.callee_value_check(callee);
                 }
-                (name_find(self.db, self.file, name), name, self.view.token_span(callee))
+                let span = self.view.token_span(callee);
+                (self.name_resolve(name, span), name, span)
             }
             NodeKind::Member => {
-                let Some(object) = self.view.slot(callee, 0) else { return Callees::Silent };
                 let (name, span) = self.member_name(callee);
-                match self.scope_of(object) {
-                    Some(target) => (member_find(self.db, target, name), name, span),
+                match self.member_named(callee) {
+                    Some(found) => (found, name, span),
                     None => harness::not_supported("P5"),
                 }
             }
-            _ => harness::not_supported("P3"),
+            NodeKind::Paren => match self.view.slot(callee, 0) {
+                Some(inner) => return self.callees_find(inner),
+                None => return Callees::Silent,
+            },
+            _ if self.is_literal(callee) => {
+                let span = self.view.span(callee);
+                self.error(Code::KindWrong, "a literal is no function".to_owned(), span, "called here");
+                return Callees::Silent;
+            }
+            _ => return self.callee_value_check(callee),
         };
         match found {
             Found::Declarations(named) => {
@@ -65,9 +91,12 @@ impl BodyChecker<'_> {
                 self.error(Code::KindWrong, message, span, "called here");
                 Callees::Silent
             }
-            Found::Nothing { silent: true } => Callees::Silent,
-            Found::Nothing { silent: false } => {
-                self.error(Code::NameUnknown, format!("no function named `{name}`"), span, "not found");
+            Found::Scope(_) => {
+                self.error(Code::KindWrong, format!("`{name}` is no function"), span, "called here");
+                Callees::Silent
+            }
+            missing @ (Found::Private(_) | Found::Nothing { .. }) => {
+                self.body.diagnostics.extend(missing.missing(self.db, "function", name, span));
                 Callees::Silent
             }
         }
@@ -80,6 +109,11 @@ impl BodyChecker<'_> {
             Callees::Functions(functions) => functions,
             Callees::Silent => return self.arguments_alone(&arguments),
         };
+        if let [declaration] = candidates.as_slice()
+            && let SignatureKind::Primitive(primitive) = queries::declaration_signature(self.db, *declaration).kind
+        {
+            return self.primitive_call(primitive, &arguments, self.callee_span(callee));
+        }
         let mut signatures: Vec<(Declaration, FunctionSignature)> = Vec::with_capacity(candidates.len());
         for declaration in candidates {
             let signature = queries::declaration_signature(self.db, declaration);
@@ -145,11 +179,12 @@ impl BodyChecker<'_> {
     }
 
     /// The arguments of a call that chose no function, each checked alone so its own mistakes are reported once: a
-    /// value by itself, a literal only when its text is malformed, since its type was the call's to give.
+    /// value by itself, a literal only when its text is malformed, since its type was the call's to give, a `.{ ... }`'s
+    /// and a `.name`'s with it.
     pub(super) fn arguments_alone(&mut self, arguments: &[NodeIndex]) -> u32 {
         for &argument in arguments {
             if !self.is_literal(argument) {
-                self.expression_check(argument, None);
+                self.expression_check(argument, Some(Type::ERROR));
             } else if !Self::literal_reads(&self.view, argument) {
                 self.literal_check(argument, Some(Type::ERROR));
             }
@@ -236,9 +271,39 @@ impl BodyChecker<'_> {
         }
     }
 
+    /// A call of a `meta` primitive, typed by its arguments: `meta.element(pointer, index)` keeps its pointer's type,
+    /// `mut` included, R-247.
+    fn primitive_call(&mut self, primitive: Primitive, arguments: &[NodeIndex], span: Span) -> u32 {
+        let Primitive::Element = primitive;
+        let &[pointer_node, index] = arguments else {
+            let message = format!("this function takes 2 arguments, given {}", arguments.len());
+            self.error(Code::ArgumentsInvalid, message, span, "called here");
+            return self.arguments_alone(arguments);
+        };
+        let pointer = self.expression_check(pointer_node, None);
+        let index = self.expression_check(index, Some(Type::scalar(Scalar::U64)));
+        let written = self.type_of(pointer);
+        if written.is_never(self.db) {
+            self.unreached.push(index);
+            return pointer;
+        }
+        let Some((pointee, _)) = written.pointee(self.db) else {
+            if !written.is_error() {
+                let message = format!("expected a pointer, found `{}`", self.name(written));
+                self.error(Code::TypeMismatch, message, self.view.span(pointer_node), "no pointer");
+            }
+            return self.error_expression();
+        };
+        let place = self.place_push(Place::Pointee(pointer), pointee);
+        self.push(Expression::Element { place, index }, written)
+    }
+
     pub(super) fn callee_span(&self, callee: NodeIndex) -> Span {
         match self.view.kind(callee) {
             NodeKind::Member => self.member_name(callee).1,
+            NodeKind::Paren => {
+                self.view.slot(callee, 0).map_or(self.view.span(callee), |inner| self.callee_span(inner))
+            }
             _ => self.view.token_span(callee),
         }
     }

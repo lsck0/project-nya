@@ -434,10 +434,12 @@ pub const Item.fits := fn(item: *Item) -> b8 {
 
 - [ ] **R-022** A top level declaration stays inside its module unless marked `pub`, which exports it
       (glyphs prototype: `src/check.rs#Checker::callee_resolve`).
-- [ ] **R-028** Struct and union fields have no visibility. Every field of every struct is readable wherever the
+- [x] **R-028** Struct and union fields have no visibility. Every field of every struct is readable wherever the
       struct's layout is visible, all of it but an `@opaque` struct outside its declaring scope, R-133, and writable
-      there wherever the struct is reached through something `mut`, R-047. A visibility word before a field, `private
-      health: u32;`, is an error at that word, with a certain fix deleting it, R-141.
+      there wherever the struct is reached through something `mut`, R-047. A visibility word before a field or a
+      variant, `pub`, `private`, `public` or `protected`, as in `private health: u32;`, is an error at that word, with
+      a certain fix deleting it, R-141; several before one name are one error. The last three are names like any other
+      where no name follows, `private: u32;`.
 - [ ] ~~**R-023** A struct field marked `private` is visible only inside the declaring module.~~ Dropped, every field is
       public, R-028.
 
@@ -474,7 +476,10 @@ const STACK_EMPTY: Stack(u32, 8) = .{};
       generic instance's symbol writes its compile time arguments by their canonical encoding, R-289, as a hash when
       the encoding passes 64 bytes.
 - [ ] **R-065** A generic instance's symbol appends its compile time arguments, and a function literal is named after
-      the constant or the call that holds it, so both stay stable across builds too.
+      the constant or the call that holds it, so both stay stable across builds too. A constant of a function's body has
+      that function's symbol as its scope path, `main.outer(u32) -> u32.inner() -> u32`; of several with one
+      name in one body, overloads and those of different blocks alike, each after the first has `#` and its place among
+      them after its name, `inner#1` the second, in the order of their blocks and in each the order written.
 
 ## Declarations and blocks
 
@@ -504,7 +509,7 @@ let doubled := [items, mut total] {
 };
 ```
 
-- [ ] **R-027** Every declaration ends with `;`, whatever its value: a number, a `struct`, a `union`, a `scope` or a
+- [x] **R-027** Every declaration ends with `;`, whatever its value: a number, a `struct`, a `union`, a `scope` or a
       function with its body, `const main := fn() { ... };`. Every statement ends with `;` except one that ends in a
       block: `switch`, `loop`, a labelled `block`, a bare or capture block, an `asm` block, `@trace`, any operator
       whose pattern ends in `{_}`, R-268, and one whose trailing operand, as the `_` of `else _`, is given a block or
@@ -529,7 +534,7 @@ let doubled := [items, mut total] {
       the block did. A bare block sees every enclosing local. An empty
       capture list, `[] { ... }`, is allowed on a block: it sees only constants, and moving it out gives a function
       without parameters.
-- [ ] **R-284** `block:name { ... }` is the core's labelled block, R-267: a block with a value, R-061, which
+- [x] **R-284** `block:name { ... }` is the core's labelled block, R-267: a block with a value, R-061, which
       `break name;` leaves from anywhere inside it, through nested blocks and loops but never out of a function, R-271.
       Its value is its last expression, so a labelled block used as a value ends in a bare value or in a `noreturn`
       statement, `break`, `return`, `continue` or a call returning `noreturn`, which needs no trailing value, as R-050's

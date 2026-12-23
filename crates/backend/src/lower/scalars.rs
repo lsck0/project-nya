@@ -57,8 +57,8 @@ impl Lowerer<'_, '_> {
     }
 
     /// A value widened to a scalar that holds every value of its own, R-031.
-    pub(super) fn widen(&mut self, _value: Value, _scalar: Scalar) -> Value {
-        harness::not_supported("P2")
+    pub(super) fn widen(&mut self, value: Value, scalar: Scalar) -> Value {
+        self.builder.unary(Opcode::Convert, Type::class(class_of(scalar)), value)
     }
 
     /// A string literal: its bytes' address as `*u8`, or its `String` as a constant whose start field is a

@@ -4,6 +4,7 @@ use std::panic::catch_unwind;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::oracle::platform_with_std;
 use frontend::database::Database;
 use fuzz::checkout::std_reached;
 use fuzz::fuzz::{MutationRun, mutation_run};
@@ -116,6 +117,10 @@ const INCREMENTAL_EDITS: &[(&[u8], &[u8])] = &[
     (b"scope main;\nconst f := fn(a: u8) {};\n", b"scope main;\nconst f := fn(a: u16) {};\n"),
     (b"scope main;\nconst x := 1;\nconst x := 2;\n", b"scope main;\nconst x := 2;\n"),
     (b"scope main;\nconst f := fn() {\n", b"scope main;\nconst f := fn() {\n};\n"),
+    (
+        b"scope main;\nconst f := fn() { const g := fn() { return 1; }; { const g := fn() {}; } };\n",
+        b"scope main;\nconst f := fn() { const g := fn() { return 2; };\n{ const h := 1; const g := fn() {}; } };\n",
+    ),
     (b"\xff\xfe", b"scope main;\n@c_import(.{})\nconst g: fn() -> s32;\n"),
 ];
 
@@ -356,9 +361,16 @@ fn check_target_holds_over_every_prefix_of_hello() {
     }
 }
 
+/// Programs whose names stand in a body's own functions, are written through an alias or are bound by a scope pattern.
+const QUERY_INPUTS: &[&[u8]] = &[
+    b"scope main;\nconst helper := fn(x: u32) -> u32 { return x; };\nconst outer := fn(x: u32) -> u32 {\n    const LIMIT := 7;\n    const inner := fn(y: u32) -> u32 {\n        const deep := fn(z: u32) -> u32 { return helper(z); };\n        return deep(y) + LIMIT;\n    };\n    return helper(inner(x));\n};\n",
+    b"scope main;\nconst Pair := struct { v: u32; };\nconst Q := Pair;\nconst Q.doubled := fn(q: Q) -> u32 { return q.v; };\nconst helper := fn(x: u32) -> u32 { return x; };\nconst again := helper;\nconst f := fn(p: Q) -> u32 {\n    const near := again;\n    let made := Q.{ v = near(p.v) };\n    return again(made.v) + Q.doubled(p);\n};\n",
+    b"scope main;\nconst .{ println as say, print } := scope \"std/io\";\nconst main := fn() { say(\"a\"); print(\"b\"); };\n",
+];
+
 #[test]
 fn query_target_holds_on_edge_inputs() {
-    for input in CHECK_INPUTS {
+    for input in CHECK_INPUTS.iter().chain(QUERY_INPUTS) {
         fuzz::targets::query(input);
     }
 }
@@ -513,7 +525,7 @@ fn check_target_holds_over_generated_programs() {
 /// and a struct is judged and lowers nothing.
 #[test]
 fn check_target_judges_what_stands_beside_a_later_phase() {
-    let source = b"scope main;\nconst f := fn() {\n    loop { break; }\n};\nconst g := fn() -> u8 { return 1; };\n\
+    let source = b"scope main;\nconst f := fn() {\n    let _ := 1;\n};\nconst g := fn() -> u8 { return 1; };\n\
         const S := struct { x: u8; };\n";
     let reach = fuzz::targets::check_reach_from(source, Database::function_input);
     assert_eq!((reach.declarations, reach.judged, reach.lowered), (3, 2, 1));
@@ -1041,4 +1053,123 @@ fn r186_overload_target_reports_a_flipped_return_type_choice() {
 fn check_target_takes_std_core_as_its_root() {
     let core = RealFileSystem::new().read(Path::new("std/core.nl")).expect("std/core.nl reads");
     fuzz::targets::check(&core);
+}
+
+/// Programs of calls and of functions declared in bodies, which the mutations break at every piece.
+const CALL_SOURCES: &[&str] = &[
+    "scope main;\nconst f := fn(value: u32, text: String) -> String {\n    const g := fn(value: u32) -> u32 {\n        \
+     const LIMIT: u32 = 2;\n        return h(value + LIMIT);\n    };\n    const h := fn(value: u32) -> u32 {\n        \
+     return g(value);\n    };\n    return f(g(value), text);\n};\n",
+    "scope main;\nconst E := struct {};\nconst P := struct { left: E; right: u8; };\nconst f := fn(a: E, p: P) -> P {\n    \
+     { const g := fn(p: P) -> E { return p.left; }; let e := g(p); }\n    return f(p.left, p);\n};\n",
+    "scope main;\n@c_import const exit: fn(status: s32) -> noreturn;\nconst f := fn() -> noreturn {\n    (exit)(1);\n};\n\
+     const main := fn() { f(); };\n",
+];
+
+/// Programs of `switch`, loops, labelled blocks and guards, as statements and as values.
+const CONTROL_SOURCES: &[&str] = &[
+    "scope main;\nconst P := struct { left: u32; right: u8; };\nconst U := union { one: u32; pair: P; none; };\n\
+     const f := fn(u: U, flag: b8) -> u32 {\n    return switch u {\n        \
+     case .one(n) if n > 3 and let .pair(p) := u and p.right == 2 { p.left }\n        case .one(n) { n }\n        \
+     case .pair(p) { block:b { switch flag { case true { break b p.left; } case false {} } 1 } }\n        \
+     case .none { return 0; }\n    };\n};\n",
+    "scope main;\nconst f := fn(count: u8) -> s32 {\n    let mut total: s32 = 0;\n    loop:rows limit iterations count {\n        \
+     total = total + 1;\n        loop {\n            switch total {\n                case 1, -2 { continue rows; }\n                \
+     case n if n > 9 { break rows; }\n                case _ { break; }\n            }\n        }\n    }\n    return total;\n};\n",
+    "scope main;\nconst P := struct { left: u32; right: u8; };\nconst f := fn(flag: b8) -> P {\n    \
+     let p: P = switch flag { case true { .{ left = 1, right = 2 } } case _ { return .{ left = 0, right = 0 }; } };\n    \
+     block:early { switch flag { case true { break early; } case false { loop limit none {} } } }\n    return p;\n};\n",
+    // Values where a pattern, a bound and a jump's value stand, which the checker reads another way than a place's.
+    "scope main;\nconst P := struct { at: *u8; to: *mut u8; byte: u8; };\nconst same := fn(at: *u8) -> *u8 { return at; };\n\
+     const f := fn(p: P, v: u8, at: *u8) -> u8 {\n    switch v { case (at) { return 1; } case _ {} }\n    \
+     switch v { case p.at { return 1; } case p.byte {} case (same(at)) {} case _ if let (at) := v {} case _ {} }\n    \
+     return switch v { case (p.to) { 5 } case _ if let -1 := v { 6 } case _ { 7 } };\n};\n",
+    "scope main;\n@c_import const exit: fn(status: s32) -> noreturn;\nconst same := fn(x: u64) -> u64 { return x; };\n\
+     const f := fn(flag: b8) -> u64 {\n    loop limit iterations ({ 3 }) { break; }\n    \
+     loop limit iterations (switch flag { case true { 3 } case false { 4 } }) { break; }\n    \
+     let x: u64 = loop:a { break a 4; };\n    let y: u64 = block:a { break a same(exit(1)); };\n};\n",
+];
+/// Programs of literals, writes, addresses, pointer reads and `meta.element`, values without bytes among them.
+const PLACE_SOURCES: &[&str] = &[
+    "scope main;\nconst E := struct {};\nconst P := struct { left: u32; none: E; right: u8; };\n\
+     const L := struct { first: P; next: *mut P; };\nconst U := union { one: u32; line: L; none; empty: E; };\n\
+     const f := fn(line: *mut L, u: U) -> u32 {\n    let mut copy: L = line;\n    copy.first = .{ right = 1, none = .{}, left = 2 };\n    \
+     line.next.left = copy.first.left;\n    let inner := &mut line.first;\n    *inner = P.{ left = 3, none = .{}, right = 4 };\n    \
+     let mut v: U = .line(copy);\n    v = .one(inner.left);\n    v = .empty(.{});\n    v = .none;\n    return line.first.left;\n};\n",
+    "scope main;\nconst meta := scope \"std/meta\";\nconst LIMIT: u32 = 3;\nconst P := struct { left: u32; right: u8; };\n\
+     const f := fn(p: *P, w: *mut P) -> u32 {\n    let bound := &LIMIT;\n    let both: **P = &p;\n    let held: *P = *both;\n    \
+     meta.element(w, 1).left = held.left + bound;\n    let read: u32 = *&LIMIT;\n    let right := &mut meta.element(w, 0).right;\n    \
+     *right = 5;\n    let whole: P = meta.element(p, 0);\n    return whole.left + *bound;\n};\n",
+    // Places reached through a call that never returns, with values the place would have typed.
+    "scope main;\nconst meta := scope \"std/meta\";\nconst P := struct { x: u32; };\n@c_import const stop: fn() -> noreturn;\n\
+     const f := fn() {\n    *stop() = 1;\n};\nconst g := fn() {\n    stop().x = 2;\n};\nconst h := fn() {\n    \
+     meta.element(stop(), 1).x = 3;\n};\nconst i := fn() {\n    stop() = P.{ x = 4 };\n};\n",
+];
+/// Operators without an operand, one mistake a program, so none hides behind another's diagnostic.
+const PLACE_ERROR_SOURCES: &[&str] = &[
+    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a + &;\n};\n",
+    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a;\n    b = *;\n};\n",
+    "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a;\n    b = a +;\n};\n",
+    "scope main;\nconst f := fn(a: u32) {\n    = a;\n};\n",
+    "scope main;\nconst P := struct { x: u32; };\nconst f := fn() {\n    let p: P = .{ x = & };\n};\n",
+];
+const CHECK_MUTATIONS: u64 = 2_000;
+
+/// Programs of names: imports, scope patterns, aliases, members of types, cycles through two files and shadowing.
+const NAME_SOURCES: &[&str] = &[
+    "scope main;\nconst .{ Side, area as measure } := scope \"parts\";\nconst parts := scope \"parts\";\n\
+     pub const back := parts.back;\nconst f := fn(side: Side) -> u32 { return measure(side) + parts.Side.LIMIT; };\n",
+    "scope main;\nconst .{ io = .{ print } } := scope \"std\";\nconst A := struct { b: *B; };\nconst B := A;\n\
+     const A.ONE := TWO;\nconst TWO: u8 = A.ONE;\npub const back := 3;\nconst g := fn() { print(\"a\"); };\n",
+    "scope main;\npub const back: u8 = LIMIT;\nconst LIMIT := 7;\nconst f := fn(value: u8) -> u8 {\n    \
+     const LOW := back;\n    let value := LOW;\n    { let value := value; }\n    return value;\n};\n",
+];
+
+#[test]
+fn check_target_holds_over_mutated_names_of_two_files() {
+    check_mutations(Seed(0x6e61_6d65), NAME_SOURCES);
+}
+
+/// The check target takes `sources` and seeded mutations of them without a panic.
+fn check_mutations(seed: Seed, sources: &[&str]) {
+    let run = MutationRun {
+        seed,
+        inputs: CHECK_MUTATIONS,
+        corpus: sources.iter().map(|source| source.as_bytes().to_vec()).collect(),
+        input_ns_limit: INCREMENTAL_INPUT_NS_LIMIT,
+    };
+    for source in sources {
+        fuzz::targets::check(source.as_bytes());
+    }
+    let report = mutation_run(fuzz::targets::check, &run, Platform::real().clock.as_ref());
+    let found: Vec<(String, &str)> = (report.findings.iter())
+        .map(|finding| (String::from_utf8_lossy(&finding.input).into_owned(), finding.message.as_str()))
+        .collect();
+    assert!(found.is_empty(), "the check target panicked: {found:?}");
+}
+
+/// A source in error reaches neither the checker's own checks nor the lowering, and the target says nothing of it.
+#[test]
+fn check_sources_are_programs_that_check() {
+    for source in [CALL_SOURCES, PLACE_SOURCES].concat() {
+        let platform = platform_with_std(Seed(0));
+        let path = "/project/main.nl";
+        platform.files.write(Path::new(path), source.as_bytes()).expect("the simulated file system writes");
+        assert_eq!(cli::run(&["check", path].map(str::to_owned), &platform), 0, "{source}");
+    }
+}
+
+#[test]
+fn check_target_holds_over_mutated_calls_and_body_functions() {
+    check_mutations(Seed(0x6361_6c6c), CALL_SOURCES);
+}
+
+#[test]
+fn check_target_holds_over_mutated_places() {
+    check_mutations(Seed(0x706c_6163), &[PLACE_SOURCES, PLACE_ERROR_SOURCES].concat());
+}
+
+#[test]
+fn check_target_holds_over_mutated_control_flow() {
+    check_mutations(Seed(0x666c_6f77), CONTROL_SOURCES);
 }

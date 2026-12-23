@@ -1,13 +1,13 @@
 //! Literals, conversions and operator chains, R-261, R-310, R-044, R-269. The item "integers, conversions and traps" of
 //! P1a is this file's.
 
-use super::names::{Found, member_find, name_find};
+use super::names::Found;
 use super::{Associativity, BodyChecker, Expression, SignatureKind, SymbolGroup, Type, View, prelude_broken};
 use crate::database as queries;
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
 use crate::query::Target;
-use crate::syntax::{Fixity, NodeIndex, NodeKind};
+use crate::syntax::{NodeIndex, NodeKind};
 
 /// A number's problem as its diagnostic writes it: the message, where it stands and its label. A malformed one stands at
 /// its first wrong byte and names it, R-262. A literal past 128 bits is out of the range of every integer type, so with
@@ -73,14 +73,18 @@ impl BodyChecker<'_> {
             NodeKind::Paren => view.slot(node, 0).is_some_and(|inner| self.is_literal(inner)),
             NodeKind::Chain => {
                 let children = view.children(node);
-                matches!(children.as_slice(), [operator, operand]
-                    if view.kind(*operator) == NodeKind::Operator
-                        && view.token_text(*operator) == "-"
-                        && view.kind(*operand) == NodeKind::Number)
+                matches!(children.as_slice(), [operator, number] if self.negates(*operator, *number))
             }
             NodeKind::Identifier | NodeKind::Member => self.untyped_constant(node).is_some(),
             _ => false,
         }
+    }
+
+    /// Whether two nodes of a chain are a negated number, `-3`, which is one literal.
+    pub(super) fn negates(&self, operator: NodeIndex, number: NodeIndex) -> bool {
+        self.view.kind(operator) == NodeKind::Operator
+            && self.view.token_text(operator) == "-"
+            && self.view.kind(number) == NodeKind::Number
     }
 
     /// Whether a value is untyped in R-261's sense: a literal, an untyped constant, or operators over those alone, which
@@ -93,6 +97,8 @@ impl BodyChecker<'_> {
                 let children = view.children(node);
                 children.iter().all(|&child| view.kind(child) == NodeKind::Operator || self.is_untyped(child))
             }
+            // A string literal has its type, R-106, though a place may ask it for a `*u8`.
+            NodeKind::String => false,
             _ => self.is_literal(node),
         }
     }
@@ -100,21 +106,11 @@ impl BodyChecker<'_> {
     /// The value of the integer constant declared without a type that `name` or `scope.name` names, R-261; `None`
     /// for a local, a typed constant or anything else.
     pub(super) fn untyped_constant(&self, node: NodeIndex) -> Option<Integer> {
-        let found = match self.view.kind(node) {
-            NodeKind::Identifier => {
-                let name = self.view.token_text(node);
-                if self.local_find(name).is_some() {
-                    return None;
-                }
-                name_find(self.db, self.file, name)
-            }
-            NodeKind::Member => {
-                let target = self.scope_of(self.view.slot(node, 0)?)?;
-                member_find(self.db, target, self.member_name(node).0)
-            }
-            _ => return None,
-        };
-        let Found::Declarations(named) = found else { return None };
+        let (names, walk) = self.path_find(node)?;
+        let Found::Declarations(named) = walk.found else { return None };
+        if walk.steps.len() < names.len() {
+            return None;
+        }
         match queries::declaration_signature(self.db, named.first()).kind {
             SignatureKind::Integer { value, declared: None } => {
                 self.seen.uses(self.view.last_token_span(node), Target::Declaration(named.first()));
@@ -131,13 +127,13 @@ impl BodyChecker<'_> {
                 None => self.error_expression(),
             },
             NodeKind::String => self.string_check(node, expected),
-            NodeKind::Number => self.integer_check(node, node, false, expected),
+            NodeKind::Number => self.integer_check(self.view.span(node), node, false, expected),
             NodeKind::Identifier | NodeKind::Member => match self.untyped_constant(node) {
-                Some(value) => self.integer_into(value, node, expected),
+                Some(value) => self.integer_into(value, self.view.span(node), expected),
                 None => panic!("a literal name names an integer constant without a type"),
             },
             _ => match self.view.children(node).last() {
-                Some(&number) => self.integer_check(node, number, true, expected),
+                Some(&number) => self.integer_check(self.view.span(node), number, true, expected),
                 None => self.error_expression(),
             },
         };
@@ -152,24 +148,18 @@ impl BodyChecker<'_> {
         let bytes = match lang::string_decode(self.view.token_bytes(node)) {
             Ok(bytes) => bytes,
             Err(problem) => {
-                let (offset, length, message) = match problem {
-                    StringProblem::UnknownEscape(offset, length) => (
-                        offset,
-                        length,
-                        "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
-                    ),
-                    StringProblem::InvalidScalar(offset, length) => {
-                        (offset, length, "`\\u{...}` takes a Unicode scalar value")
-                    }
-                    StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8"),
-                };
-                let at = Span::new(FileId(0), span.start + offset, span.start + offset + length);
+                let (at, message) = string_problem_text(&problem, span);
                 self.error(Code::LiteralInvalid, message.to_owned(), at, "here");
                 return self.error_expression();
             }
         };
+        self.text_into(&bytes, node, expected)
+    }
+
+    /// A string's bytes, a literal's or a constant's, into the type its place wants: a `String` or a `*u8`, R-106.
+    pub(super) fn text_into(&mut self, bytes: &[u8], node: NodeIndex, expected: Option<Type>) -> u32 {
         let start = self.body.text.len() as u32;
-        self.body.text.extend_from_slice(&bytes);
+        self.body.text.extend_from_slice(bytes);
         let expression = Expression::Text { start, end: self.body.text.len() as u32 };
         let byte_pointer = Type::scalar(Scalar::U8).pointer_to(self.db, false);
         if expected == Some(byte_pointer) {
@@ -180,7 +170,7 @@ impl BodyChecker<'_> {
                 return self.error_expression();
             }
             let message = "a string literal is a `String`, and `std/core.nl` marks no `@lang(.string)`".to_owned();
-            self.error(Code::LanguageItemInvalid, message, span, "a string literal");
+            self.error(Code::LanguageItemInvalid, message, self.view.token_span(node), "a string literal");
             return self.error_expression();
         };
         let checked = self.push(expression, Type::named(self.db, string));
@@ -191,14 +181,8 @@ impl BodyChecker<'_> {
     }
 
     /// An integer literal into the type its place wants, `s32` where it wants none, R-261, through the scalar's
-    /// literal hook, R-310. `node` is the literal with its `-`, where a type or range error stands, R-143.
-    pub(super) fn integer_check(
-        &mut self,
-        node: NodeIndex,
-        number: NodeIndex,
-        negative: bool,
-        expected: Option<Type>,
-    ) -> u32 {
+    /// literal hook, R-310. `at` is the literal with its `-`, where a type or range error stands, R-143.
+    pub(super) fn integer_check(&mut self, at: Span, number: NodeIndex, negative: bool, expected: Option<Type>) -> u32 {
         let magnitude = match lang::integer_parse(self.view.token_bytes(number)) {
             Ok(value) => value.magnitude,
             // A float literal without a place's type defaults to `f64`, R-261, with the floats' operators at P3.
@@ -213,16 +197,16 @@ impl BodyChecker<'_> {
             Err(problem) => {
                 // Only a place's own type has a range to name; with none, no candidate or default decided one.
                 let (message, span, label) = number_problem_describe(problem, &self.view, number, negative, expected);
-                let span = if problem == NumberProblem::TooWide { self.view.span(node) } else { span };
+                let span = if problem == NumberProblem::TooWide { at } else { span };
                 self.error(Code::LiteralInvalid, message, span, label);
                 return self.error_expression();
             }
         };
         let value = if negative { Integer::negative(magnitude) } else { Integer::positive(magnitude) };
-        self.integer_into(value, node, expected)
+        self.integer_into(value, at, expected)
     }
 
-    pub(super) fn integer_into(&mut self, value: Integer, at: NodeIndex, expected: Option<Type>) -> u32 {
+    pub(super) fn integer_into(&mut self, value: Integer, span: Span, expected: Option<Type>) -> u32 {
         let target = expected.unwrap_or(Type::scalar(Scalar::S32));
         if target.is_error() {
             return self.error_expression();
@@ -231,7 +215,6 @@ impl BodyChecker<'_> {
         if target.is_float() {
             harness::not_supported("P1a");
         }
-        let span = self.view.span(at);
         let Some(scalar) = target.as_scalar().filter(|scalar| scalar.is_integer()) else {
             let message = format!("expected `{}`, found an integer literal", self.name(target));
             self.error(Code::TypeMismatch, message, span, "an integer");
@@ -314,7 +297,14 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         let operators = queries::operators(self.db);
-        let found = operators.find(self.db, "", target, source);
+        let mut found = operators.find(self.db, "", target, source);
+        if found.count == 0
+            && let Some(read) =
+                self.operand_reads(source).find(|&read| operators.find(self.db, "", target, read).count > 0)
+        {
+            self.body.converted[checked as usize] = read;
+            found = operators.find(self.db, "", target, read);
+        }
         let span = self.view.token_span(node);
         match (found.first, found.count) {
             (Some(entry), 1) => {
@@ -323,9 +313,6 @@ impl BodyChecker<'_> {
                 self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node))
             }
             (None, _) if prelude_broken(self.db) => self.error_expression(),
-            (None, _) if self.operand_reads(source).any(|read| operators.find(self.db, "", target, read).count > 0) => {
-                harness::not_supported("P1a")
-            }
             // `noreturn` is every type's, so the target alone chooses, R-282's; the conversions into a float are P3's.
             (None, _) if source.is_never(self.db) => harness::not_supported("P2"),
             (None, _)
@@ -362,36 +349,24 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// `true` or `false`.
-    pub(super) fn boolean_check(&mut self, _node: NodeIndex) -> u32 {
-        harness::not_supported("P1a")
-    }
-
-    /// A prefix operator declared over its operand's type, `-x`.
-    pub(super) fn prefix_check(&mut self, _node: NodeIndex) -> u32 {
-        harness::not_supported("P1a")
-    }
-
-    /// A chain of infix operators, R-269: one operator repeated, folded as its group associates, so a second operator
-    /// of a group of `associativity = .none` is an error; chains of several operators wait for P1b's precedence pass.
-    pub(super) fn infix_check(&mut self, node: NodeIndex) -> u32 {
-        let children = self.view.children(node);
-        let is_operator = |view: &View<'_>, child: NodeIndex| view.kind(child) == NodeKind::Operator;
-        if children.len() < 3 || children.len().is_multiple_of(2) {
-            harness::not_supported("P1a");
+    /// A chain, R-269: a negated literal, prefix operators before one operand, R-113, or one binary operator repeated,
+    /// folded as its group associates, so a second operator of a group of `associativity = .none` is an error; chains of
+    /// several operators wait for P1b's precedence pass. Prefix operators bind tighter than every binary one.
+    pub(super) fn chain_check(&mut self, children: &[NodeIndex]) -> u32 {
+        let view = &self.view;
+        // An assignment inside an expression is the parser's error, R-116.
+        if children.iter().any(|&child| self.assigns(child)) {
+            return self.error_expression();
         }
-        let operators: Vec<NodeIndex> = children.iter().copied().skip(1).step_by(2).collect();
-        let operands: Vec<NodeIndex> = children.iter().copied().step_by(2).collect();
-        if operands.iter().any(|&operand| is_operator(&self.view, operand))
-            || operators.iter().any(|&operator| !is_operator(&self.view, operator))
-        {
-            harness::not_supported("P1a");
+        let operators: Vec<NodeIndex> = children.iter().copied().filter(|&child| view.is_infix(child)).collect();
+        let operands: Vec<&[NodeIndex]> = children.split(|&child| view.is_infix(child)).collect();
+        let Some(&first) = operators.first() else { return self.prefix_check(children) };
+        // An operator without one of its operands is the parser's error.
+        if operands.iter().any(|operand| operand.is_empty()) {
+            return self.error_expression();
         }
-        let symbol = self.view.token_text(operators[0]);
-        if operators.iter().any(|&operator| {
-            self.view.token_text(operator) != symbol
-                || Fixity::from_word(self.view.tree.data(operator)[0]) != Fixity::Infix
-        }) {
+        let symbol = view.token_text(first);
+        if operators.iter().any(|&operator| view.token_text(operator) != symbol) {
             harness::not_supported("P1b");
         }
         let associativity = match queries::operators(self.db).group(symbol) {
@@ -403,17 +378,18 @@ impl BodyChecker<'_> {
         };
         let folded = match associativity {
             Associativity::Left => {
-                let mut left = self.operand_of(operands[0]);
-                for (index, &right) in operands.iter().enumerate().skip(1) {
-                    left = Operand::Checked(self.binary_check(left, self.operand_of(right), operators[index - 1]));
+                let mut left = self.operand_run(operands[0]);
+                for (index, right) in operands.iter().enumerate().skip(1) {
+                    let right = self.operand_run(right);
+                    left = Operand::Checked(self.binary_check(left, right, operators[index - 1]));
                 }
                 left
             }
             Associativity::Right => {
-                let mut right = self.operand_of(operands[operands.len() - 1]);
+                let mut right = self.operand_run(operands[operands.len() - 1]);
                 for index in (0..operands.len() - 1).rev() {
-                    right =
-                        Operand::Checked(self.binary_check(self.operand_of(operands[index]), right, operators[index]));
+                    let left = self.operand_run(operands[index]);
+                    right = Operand::Checked(self.binary_check(left, right, operators[index]));
                 }
                 right
             }
@@ -423,7 +399,8 @@ impl BodyChecker<'_> {
                      one pair"
                 );
                 self.error(Code::ChainInvalid, message, self.view.token_span(operators[1]), "a second operator");
-                for &operand in &operands {
+                for operand in operands {
+                    let operand = self.operand_run(operand);
                     self.operand_alone(operand);
                 }
                 return self.error_expression();
@@ -436,19 +413,27 @@ impl BodyChecker<'_> {
     }
 
     /// An operand of a chain that folds to no value, checked alone so its own mistakes are reported once.
-    pub(super) fn operand_alone(&mut self, node: NodeIndex) {
-        match self.operand_of(node) {
+    fn operand_alone(&mut self, operand: Operand) {
+        match operand {
             Operand::Literal(literal) => {
                 self.literal_check(literal, Some(Type::ERROR));
             }
             Operand::Checked(_) => {}
             Operand::Node(node) => {
-                self.expression_check(node, None);
+                self.expression_check(node, Some(Type::ERROR));
             }
         }
     }
 
-    pub(super) fn operand_of(&self, node: NodeIndex) -> Operand {
+    /// An operand of a chain with the prefix operators before it, which are checked at once.
+    fn operand_run(&mut self, nodes: &[NodeIndex]) -> Operand {
+        match nodes {
+            [node] => self.operand_of(*node),
+            _ => Operand::Checked(self.run_check(nodes, None)),
+        }
+    }
+
+    fn operand_of(&self, node: NodeIndex) -> Operand {
         let mut inner = node;
         while let (NodeKind::Paren, Some(within)) = (self.view.kind(inner), self.view.slot(inner, 0)) {
             inner = within;
@@ -467,7 +452,7 @@ impl BodyChecker<'_> {
             // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float
             // alone names P3 first.
             for literal in [left, right] {
-                self.operand_alone(literal);
+                self.operand_alone(Operand::Literal(literal));
             }
             return self.value_waits("P2");
         }
@@ -481,13 +466,27 @@ impl BodyChecker<'_> {
             let right = self.operand_value(right, Some(self.type_of(left)));
             (left, right)
         };
-        let (left_type, right_type) = (self.type_of(left), self.type_of(right));
+        let (mut left_type, mut right_type) = (self.type_of(left), self.type_of(right));
         if left_type.is_error() || right_type.is_error() {
             return self.error_expression();
         }
         let symbol = self.view.token_text(operator);
         let operators = queries::operators(self.db);
-        let found = operators.find(self.db, symbol, left_type, right_type);
+        let mut found = operators.find(self.db, symbol, left_type, right_type);
+        let reads = match found.count {
+            0 => self.operands_read(symbol, left_type, right_type),
+            _ => Vec::new(),
+        };
+        // The choice among several is R-282's.
+        if reads.len() > 1 {
+            return self.value_waits("P2");
+        }
+        if let [(left_read, right_read)] = reads[..] {
+            self.body.converted[left as usize] = left_read;
+            self.body.converted[right as usize] = right_read;
+            (left_type, right_type) = (left_read, right_read);
+            found = operators.find(self.db, symbol, left_type, right_type);
+        }
         let span = self.view.token_span(operator);
         match (found.first, found.count) {
             (Some(entry), 1) => {
@@ -505,11 +504,14 @@ impl BodyChecker<'_> {
                 harness::not_supported("P3")
             }
             // R-031's operand join takes the wider of two integer types when one widens into the other, P2's.
-            (None, _) if left_type.widens_to(right_type) || right_type.widens_to(left_type) => {
+            (None, _)
+                if self
+                    .operand_pairs(left_type, right_type)
+                    .iter()
+                    .any(|(left, right)| left.widens_to(*right) || right.widens_to(*left)) =>
+            {
                 harness::not_supported("P2")
             }
-            // An operand that is a pointer reads as its pointee or passes as the `*T` of its `*mut T`, R-283.
-            (None, _) if self.operands_read(symbol, left_type, right_type) => harness::not_supported("P1a"),
             (None, _) => {
                 let message =
                     format!("no operator `{symbol}` takes `{}` and `{}`", self.name(left_type), self.name(right_type));
@@ -531,15 +533,20 @@ impl BodyChecker<'_> {
         pointee.map(|(pointee, _)| pointee).into_iter().chain(narrowed)
     }
 
-    /// Whether an operator, or R-031's join before one, takes two operands once a pointer among them is read.
-    fn operands_read(&self, symbol: &str, left: Type, right: Type) -> bool {
-        let operators = queries::operators(self.db);
+    /// The types two operands may stand as, their own first, each pointer also as what `operand_reads` gives.
+    fn operand_pairs(&self, left: Type, right: Type) -> Vec<(Type, Type)> {
         let rights: Vec<Type> = [right].into_iter().chain(self.operand_reads(right)).collect();
-        [left].into_iter().chain(self.operand_reads(left)).any(|left| {
-            rights.iter().any(|&right| {
-                operators.find(self.db, symbol, left, right).count > 0 || left.widens_to(right) || right.widens_to(left)
-            })
-        })
+        let lefts = [left].into_iter().chain(self.operand_reads(left));
+        lefts.flat_map(|left| rights.iter().map(move |&right| (left, right))).collect()
+    }
+
+    /// The types an operator takes two operands as once a pointer among them is read or passes as a reading one,
+    /// R-283.
+    fn operands_read(&self, symbol: &str, left: Type, right: Type) -> Vec<(Type, Type)> {
+        let operators = queries::operators(self.db);
+        let mut pairs = self.operand_pairs(left, right);
+        pairs.retain(|&(left, right)| operators.find(self.db, symbol, left, right).count > 0);
+        pairs
     }
 
     /// An operand checked: a literal into the integer type the other operand has, itself or read through a pointer,
@@ -556,4 +563,37 @@ impl BodyChecker<'_> {
             }
         }
     }
+}
+
+/// The number of a value that is one, parentheses around it unwrapped, and whether a `-` stands before it.
+pub(super) fn number_literal(view: &View<'_>, node: NodeIndex) -> Option<(bool, NodeIndex)> {
+    match view.kind(node) {
+        NodeKind::Number => Some((false, node)),
+        NodeKind::Paren => number_literal(view, view.slot(node, 0)?),
+        NodeKind::Chain => match view.children(node).as_slice() {
+            &[operator, number]
+                if view.kind(operator) == NodeKind::Operator
+                    && view.token_text(operator) == "-"
+                    && view.kind(number) == NodeKind::Number =>
+            {
+                Some((true, number))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where a string literal at `span` goes wrong, and why.
+pub(super) fn string_problem_text(problem: &StringProblem, span: Span) -> (Span, &'static str) {
+    let (offset, length, message) = match *problem {
+        StringProblem::UnknownEscape(offset, length) => (
+            offset,
+            length,
+            "no such escape, the escapes are `\\n`, `\\t`, `\\0`, `\\\\`, `\\\"`, `\\'` and `\\u{...}`",
+        ),
+        StringProblem::InvalidScalar(offset, length) => (offset, length, "`\\u{...}` takes a Unicode scalar value"),
+        StringProblem::InvalidUtf8(offset) => (offset, 1, "a string literal is valid UTF-8"),
+    };
+    (Span::new(FileId(0), span.start + offset, span.start + offset + length), message)
 }

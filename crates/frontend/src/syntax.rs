@@ -848,6 +848,9 @@ fn constants_find<'source>(tree: &SyntaxTree, source: &'source [u8]) -> Constant
 /// call, an index, a member or a literal after its type.
 pub const NESTING_MAX: u32 = 256;
 
+/// The words other languages write before a field's name, R-028, beside the reserved `pub`.
+const VISIBILITY_WORDS: &[&[u8]] = &[b"private", b"protected", b"public"];
+
 /// The node arrays' starting capacity per lexed token, trivia included, measured 2026-12-22: 0.51 nodes and 0.49
 /// `extra` words per token over LANGUAGE_SPEC's examples, 0.60 and 0.59 over the property tests' generated programs.
 const NODES_PER_TOKEN_NUMERATOR: usize = 3;
@@ -882,6 +885,7 @@ macro_rules! node_kinds {
                 }
             }
 
+            #[inline]
             pub fn shape(self) -> Shape {
                 match self {
                     $(Self::$kind => Shape::$shape,)*
@@ -2251,7 +2255,7 @@ impl Parser<'_> {
             self.expected("`const`");
             self.eat(TokenKind::Let);
         }
-        let name = self.pattern("a name", is_let);
+        let name = self.pattern("a name", is_let, |parser| parser.operand(OPERAND));
         self.stack.push(name);
         let declared_type = if self.eat(TokenKind::Colon) { self.type_expect() } else { 0 };
         self.stack.push(declared_type);
@@ -2275,7 +2279,7 @@ impl Parser<'_> {
 
     /// What a declaration names or takes apart: an operand, but no type's own expression, whose word is no name, R-122.
     /// A `const` names what it declares, so no literal stands there as one does in a `let` that takes a value apart.
-    fn pattern(&mut self, what: &str, is_let: bool) -> u32 {
+    fn pattern(&mut self, what: &str, is_let: bool, read: fn(&mut Self) -> u32) -> u32 {
         let unnamed = match self.peek() {
             TokenKind::Scope | TokenKind::Struct | TokenKind::Union | TokenKind::Enum => true,
             TokenKind::Pub | TokenKind::Distinct => self.distinct_starts(0),
@@ -2296,7 +2300,7 @@ impl Parser<'_> {
             self.expected(what);
         }
         let items = self.tree.named_items.len();
-        let node = self.operand(OPERAND);
+        let node = read(self);
         if node == 0 {
             self.expected(what);
         }
@@ -2365,6 +2369,11 @@ impl Parser<'_> {
         node
     }
 
+    /// A chain of operands, as `-1` is one in `let -1 := value`.
+    fn operand_chain(&mut self) -> u32 {
+        self.chain(OPERAND)
+    }
+
     fn symbol_eat(&mut self, text: &[u8]) -> bool {
         let found = self.symbol_at(0, text);
         if found {
@@ -2400,6 +2409,7 @@ impl Parser<'_> {
     /// A member with its marks and tags: a struct's `name: T = value;`, a union's `name: T;` or `name;`, or an enum's
     /// `name = value;` or `name;`.
     fn member(&mut self, aggregate: NodeKind) -> u32 {
+        self.visibility_refuse();
         let first = self.token(0);
         if matches!(self.peek(), TokenKind::At | TokenKind::Hash) {
             let annotations = self.annotations().0;
@@ -2423,6 +2433,47 @@ impl Parser<'_> {
         self.stack.push(value);
         self.semicolon_expect();
         self.list_node(NodeKind::Field, first, mark)
+    }
+
+    /// How many visibility words stand before a member's name: one in `pub x: u32;`, two in `private pub x: u32;` and
+    /// none in `private: u32;`, a field of that name.
+    fn visibility_count(&self) -> usize {
+        let is_word = |offset: usize| match self.kind_at(offset) {
+            TokenKind::Pub => true,
+            TokenKind::Identifier => VISIBILITY_WORDS.contains(&self.text_at(offset)),
+            _ => false,
+        };
+        let mut words = 0;
+        while is_word(words) {
+            words += 1;
+        }
+        // The last word is the name where no other name follows.
+        while words > 0 && self.kind_at(words) != TokenKind::Identifier {
+            words -= 1;
+        }
+        words
+    }
+
+    /// Refuses the visibility words before a member, R-028, one error for all of them, and passes over them.
+    fn visibility_refuse(&mut self) {
+        let words = self.visibility_count();
+        if words == 0 {
+            return;
+        }
+        let range = |parser: &Self, offset| parser.tree.tokens.range(TokenIndex(parser.token(offset)));
+        let (start, end, name) = (range(self, 0).start, range(self, words - 1).end, range(self, words).start);
+        let written: Vec<_> = (0..words).map(|offset| String::from_utf8_lossy(self.text_at(offset))).collect();
+        let written = written.join(" ");
+        let message = format!("a field has no visibility, and `{written}` goes");
+        let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+            .with_primary(Span::new(self.file, start, end), "no word stands before a field")
+            .with_note("every field is readable wherever its type is")
+            .with_help(format!("remove `{written}`"))
+            .with_edit(Applicability::Certain, Span::new(self.file, start, name), "");
+        self.tree.diagnostics.push(diagnostic);
+        for _ in 0..words {
+            self.advance();
+        }
     }
 
     /// Marks and tags, `@name(arguments)` and `#Name.{ ... }`, R-073, and whether they are marks alone.
@@ -2537,9 +2588,11 @@ impl Parser<'_> {
         let mut place = context;
         let is_type = matches!(context.whole, Whole::Function | Whole::FunctionType);
         let functions = is_type || context.whole == Whole::All;
+        let depth = self.depth;
         // The named items before the pattern after an `is`.
         let mut tested = None;
         loop {
+            self.depth = depth;
             if place.whole != Whole::None && self.whole_starts(0, place) {
                 let context = Context { statement: place.statement, ..context };
                 let whole =
@@ -2551,8 +2604,17 @@ impl Parser<'_> {
             }
             place.whole = Whole::None;
             let may_operate = matches!(self.peek(), TokenKind::Symbol | TokenKind::Dot | TokenKind::Not);
+            let (start, operand_mark) = (self.operand_start(), self.stack.len());
             while may_operate && (self.peek() == TokenKind::Not || (self.operator_at(0) && !self.spaced_right(0))) {
                 self.prefix_operator();
+            }
+            if self.limit_reached {
+                self.stack.truncate(operand_mark);
+                let deep = self.too_deep(start);
+                if deep != 0 {
+                    self.stack.push(deep);
+                }
+                break;
             }
             if may_operate && self.operator_at(0) {
                 let operator = self.operator(Fixity::Nullary);
@@ -2614,6 +2676,7 @@ impl Parser<'_> {
             let operator = self.operator(Fixity::Infix);
             self.stack.push(operator);
         }
+        self.depth = depth;
         match self.stack.len() - mark {
             0 => 0,
             1 if self.tree.kinds.get(self.stack[mark] as usize) != Some(&NodeKind::Operator) => {
@@ -2624,13 +2687,23 @@ impl Parser<'_> {
     }
 
     /// Pushes a prefix operator. Touching on both sides makes it infix, R-257, and an infix operator here has no left
-    /// operand.
+    /// operand. Joined `*` and `&` are one token of an operator each, so each is a level of nesting, as is any other
+    /// operator; the level of `&mut` is its `mut`'s.
     fn prefix_operator(&mut self) {
         if self.peek() == TokenKind::Symbol && !self.spaced_left(0) {
             self.expected("an operand");
         }
+        let symbol = self.text_at(0);
+        let joined = symbol.iter().all(|byte| matches!(byte, b'*' | b'&'));
+        let symbols = if joined { symbol.len() } else { 1 };
         let operator = self.operator(Fixity::Prefix);
         self.stack.push(operator);
+        let levels = symbols - usize::from(self.peek() == TokenKind::Mut);
+        for _ in 0..levels {
+            if !self.nest() {
+                return;
+            }
+        }
     }
 
     /// An operand of a chain with what its place adds: a `let` entry, a `T: Interface`, or `mut` after an operator.
@@ -3607,7 +3680,7 @@ impl Parser<'_> {
     /// `let pattern := value`, an entry of a form or a guard, R-276, its value ending at the `and` that joins the next.
     fn binding(&mut self) -> u32 {
         let first = self.advance();
-        let pattern = self.pattern("a pattern", true);
+        let pattern = self.pattern("a pattern", true, Self::operand_chain);
         if !self.eat(TokenKind::ColonEqual) {
             self.expected("`:=`");
         }
@@ -4570,6 +4643,47 @@ mod tests {
             assert_eq!(codes_of(&nested_source(shape, levels + 1)), [Code::NestingTooDeep], "257 levels of {shape}");
             assert_eq!(codes_of(&nested_source(shape, levels * 20)), [Code::NestingTooDeep], "5120 levels of {shape}");
         }
+    }
+
+    #[test]
+    fn each_joined_prefix_symbol_is_a_level() {
+        for symbol in ["*", "&"] {
+            for (levels, codes) in [(256, &[][..]), (257, &[Code::NestingTooDeep]), (50_000, &[Code::NestingTooDeep])] {
+                let symbols = symbol.repeat(levels);
+                assert_eq!(codes_of(&format!("scope main;\nconst v := {symbols}x;\n")), codes, "{levels} {symbol}");
+                let inner = symbol.repeat(levels - 1);
+                let source = format!("scope main;\nconst v := f({inner}x, 1);\nconst after := 1;\n");
+                assert_eq!(codes_of(&source), codes, "a call and {levels} - 1 {symbol} in it");
+            }
+        }
+        let flat = format!("scope main;\nconst v := {}*x;\n", "*x + ".repeat(1000));
+        assert_eq!(codes_of(&flat), [], "operators of neighbouring operands are not nested");
+    }
+
+    #[test]
+    fn a_visibility_word_before_a_field_is_one_error_a_certain_fix_deletes() {
+        for word in ["private", "public", "protected", "pub", "private pub", "pub public"] {
+            for (members, fixed) in [
+                ("struct { WORD health: u32; mana: u32; }", "struct { health: u32; mana: u32; }"),
+                ("struct { health: u32; WORD mana: u32 = 3; }", "struct { health: u32; mana: u32 = 3; }"),
+                ("union { WORD idle; counted: u32; }", "union { idle; counted: u32; }"),
+                ("union { idle; WORD counted: u32; }", "union { idle; counted: u32; }"),
+            ] {
+                let source = format!("scope main;\nconst S := {};\n", members.replace("WORD", word));
+                let tree = parse(source.as_bytes(), FileId(0), "main");
+                let [diagnostic] = tree.diagnostics.as_slice() else { panic!("{source}: {:?}", tree.diagnostics) };
+                let at = source.find(word).expect("the word stands in the source") as u32;
+                let span = diagnostic.labels[0].span;
+                assert_eq!((span.start, span.end), (at, at + word.len() as u32), "at the word: {source}");
+                let [edit] = diagnostic.edits.as_slice() else { panic!("one edit: {diagnostic:?}") };
+                assert_eq!(edit.applicability, Applicability::Certain, "{source}");
+                let mut text = source.clone();
+                text.replace_range(edit.span.start as usize..edit.span.end as usize, &edit.text);
+                assert_eq!(text, format!("scope main;\nconst S := {fixed};\n"));
+                assert_eq!(codes_of(&text), [], "{text}");
+            }
+        }
+        assert_eq!(codes_of("scope main;\nconst S := struct { private: u32; public: u32; };\n"), []);
     }
 
     #[test]

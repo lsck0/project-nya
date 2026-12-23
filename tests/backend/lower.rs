@@ -31,6 +31,7 @@
 mod calls;
 mod control;
 mod places;
+mod program;
 mod scalars;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -4373,9 +4374,10 @@ fn program_module(database: &Database, name: &str) -> backend::ir::Module {
     assert_eq!(database.phase_awaited(), None, "every body lowers");
     for &file in database.files() {
         let path = database.path(file);
-        assert!(database.file_diagnostics(file).is_empty(), "{} parses clean", path.display());
+        let diagnostics = database.file_diagnostics(file);
+        assert!(diagnostics.is_empty(), "{} parses clean: {diagnostics:?}", path.display());
         assert!(database.file_check_diagnostics(file).is_empty(), "{} checks clean", path.display());
-        for &declaration in &database.file_summary(file).declarations {
+        for declaration in database.declarations(file) {
             let Some(input) = database.function_input(declaration) else { continue };
             if database.path(file) == Path::new(ROOT_PATH) && database.declaration_key(declaration).name == "main" {
                 entry = Some(inputs.len() as u32);

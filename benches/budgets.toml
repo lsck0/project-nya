@@ -64,7 +64,19 @@ fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
 probes = ["scope_declarations", "prelude", "language_items", "declaration_signature", "declaration_layout", "body_check", "function_code", "functions_lower", "lower", "lower.module"]
 log = ["check.input", "lower.function"]
-counters = ["check.expressions", "check.layouts", "check.inputs", "check.declarations", "check.cache_hits", "check.functions_lowered", "lower.expressions"]
+counters = ["check.expressions", "check.blocks", "check.arms", "check.patterns", "check.guards", "check.targets", "check.layouts", "check.inputs", "check.declarations", "check.cache_hits", "check.functions_lowered", "lower.expressions"]
+dump = "check"
+
+[stage.names]
+sources = ["crates/frontend/src/check/names.rs", "crates/frontend/src/check/scopes.rs"]
+bench = "compile_frontend::names"
+gate = "compile_frontend::names"
+instructions = 56828061
+fuzz = "check"
+tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
+probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_ahead", "needs_too_long", "cycles", "variant_order"]
+log = ["check.input"]
+counters = ["check.declarations", "check.cache_hits"]
 dump = "check"
 
 [stage.query]
@@ -224,6 +236,10 @@ instructions = 591691
 bench = "hot_reload::session"
 instructions = 0
 
+[bench.check_literal]            # One literal of a struct of 4,000 fields, linear in them
+bench = "compile_frontend::check_literal"
+instructions = 0
+
 [speed.compile_cold]
 target_ms = 3000
 gate_ms = 6000
@@ -302,6 +318,7 @@ cpu_hours = 2
 "tests/checklist.rs::r378_bench_check_fails_planted_regression" = "cf7bb6df66ee5a22ee7717106dadd0c2"
 
 [gate.P1a.tests]
+"tests/frontend/check/places.rs::r028_a_visibility_word_before_a_field_is_an_error_its_certain_fix_deletes" = "5281d5816dccd8381d24ee1af6ed5863"
 "tests/backend/lower.rs::r121_division_traps_with_its_kind" = "596153ca5f98a1bcb894cbb90fd40862"
 "tests/frontend/check.rs::r102_named_field_and_variant_literals_take_the_type_expected_where_they_stand" = "b8e16329f403ccd68b232b45c427f7d3"
 "tests/backend/lower.rs::r326_core_evaluation_order_golden" = "92bf1589a78c876845a1e7bbddbf18e7"

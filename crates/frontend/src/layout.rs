@@ -4,10 +4,12 @@
 //! its payloads. Every target of R-002 has 8-byte pointers and these scalar alignments, so the layout names no target
 //! until one differs.
 
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::check::{Db, SignatureKind, Type, TypeKey};
-use crate::database::{Declaration, declaration_layout, declaration_signature};
+use crate::database::{Declaration, declaration_index, declaration_layout, declaration_signature};
 use crate::lang::Scalar;
 
 /// The size and alignment of a pointer and of a function value, which is a function's address.
@@ -25,7 +27,7 @@ pub const FRAME_BYTES_MAX: u64 = i32::MAX as u64;
 pub enum LayoutKind {
     /// No bytes: the error type, a declaration in error, `void`.
     Empty,
-    /// A type without a value, a union of no variants, R-060.
+    /// A type without a value, R-060: a union no variant of which can be built, or a struct holding such a type by value.
     Never,
     Scalar(Scalar),
     /// A pointer or a function value.
@@ -134,10 +136,72 @@ fn parts_of(kind: &SignatureKind) -> Vec<Option<Type>> {
     }
 }
 
+/// The most layouts a thread builds inside one another. Types that hold one another deeper are laid out from the
+/// innermost, so no program's types need a stack of their depth.
+const NESTED_BUILDS_MAX: u32 = 64;
+
+thread_local! {
+    /// The layouts this thread is building, each for the one before it. It decides how a layout is reached, never what
+    /// it is.
+    static NESTED_BUILDS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// One layout's build counted in `NESTED_BUILDS` until it ends, a cancelled query's unwinding included.
+struct NestedBuild;
+
+impl NestedBuild {
+    /// The build and how many are around it.
+    fn enter() -> (Self, u32) {
+        let around = NESTED_BUILDS.get();
+        NESTED_BUILDS.set(around + 1);
+        (Self, around)
+    }
+}
+
+impl Drop for NestedBuild {
+    fn drop(&mut self) {
+        NESTED_BUILDS.set(NESTED_BUILDS.get() - 1);
+    }
+}
+
+/// The declared types `declaration` holds by value, each once, those of one part after another.
+pub(crate) fn declarations_held(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
+    let mut met = BTreeSet::new();
+    let parts = parts_of(&declaration_signature(db, declaration).kind).into_iter().flatten();
+    parts.filter_map(|part| part.as_named(db)).filter(|&part| met.insert(declaration_index(part))).collect()
+}
+
+/// Lays out what `declaration` holds at any depth, the innermost types first, so each finds its parts' layouts built.
+fn layouts_held_build(db: Db<'_>, declaration: Declaration) {
+    let mut met = BTreeSet::from([declaration_index(declaration)]);
+    let mut open = vec![(declaration, declarations_held(db, declaration).into_iter())];
+    while let Some((holder, parts)) = open.last_mut() {
+        if let Some(part) = parts.next() {
+            if met.insert(declaration_index(part)) {
+                open.push((part, declarations_held(db, part).into_iter()));
+            }
+            continue;
+        }
+        if *holder != declaration {
+            declaration_layout(db, *holder);
+        }
+        open.pop();
+    }
+}
+
 /// `declaration_layout`'s body. A part without a size leaves the whole without one, a cycle's before a size's, so the
 /// answer does not depend on the order of the parts.
 pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> TypeLayout {
+    let (_nested, around) = NestedBuild::enter();
+    if around == NESTED_BUILDS_MAX {
+        layouts_held_build(db, declaration);
+    }
     let kind = &declaration_signature(db, declaration).kind;
+    if matches!(kind, SignatureKind::Struct(_) | SignatureKind::Union(_))
+        && crate::database::needs_too_long(db, declaration)
+    {
+        return TypeLayout::cyclic();
+    }
     let layouts: Vec<Option<Arc<TypeLayout>>> =
         parts_of(kind).into_iter().map(|part| part.map(|part| type_layout(db, part))).collect();
     let holds = |wanted: &LayoutKind| layouts.iter().flatten().any(|layout| layout.kind == *wanted);
@@ -147,6 +211,17 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> 
     if holds(&LayoutKind::TooLarge) {
         return TypeLayout::too_large();
     }
+    // A struct needs a value of every part, a union one of any variant: a variant that carries nothing is one.
+    let is_never =
+        |part: &Option<Arc<TypeLayout>>| part.as_ref().is_some_and(|layout| matches!(layout.kind, LayoutKind::Never));
+    let without_value = match kind {
+        SignatureKind::Struct(_) => layouts.iter().any(is_never),
+        SignatureKind::Union(_) => layouts.iter().all(is_never),
+        _ => false,
+    };
+    if without_value {
+        return TypeLayout::of(0, 1, LayoutKind::Never);
+    }
     let parts: Vec<(u64, u32)> =
         layouts.iter().map(|part| part.as_ref().map_or((0, 1), |layout| (layout.size, layout.align))).collect();
     match kind {
@@ -155,7 +230,6 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> 
             Some((offsets, size, align)) => TypeLayout::of(size, align, LayoutKind::Struct { offsets }),
             None => TypeLayout::too_large(),
         },
-        SignatureKind::Union(_) if parts.is_empty() => TypeLayout::of(0, 1, LayoutKind::Never),
         SignatureKind::Union(_) => union_place(&parts),
         _ => TypeLayout::of(0, 1, LayoutKind::Empty),
     }

@@ -19,10 +19,10 @@ use harness::log::Level;
 
 use crate::check::{self, Db};
 use crate::database::{
-    self as queries, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Program, SourceFile,
+    self as queries, Declaration, DeclarationEntry, DeclarationKind, DeclarationSyntax, Program, ScopeTarget,
+    SourceFile,
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
-use crate::loader;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 /// The import and the name that make a call a group literal, `meta.precedence_groups(.{ ... })`.
@@ -133,8 +133,11 @@ pub struct FilePrecedence {
     broken: bool,
     /// An entry or a whole literal did not read as far as its name, so a group missing here may be the one it declares.
     partial: bool,
-    /// A declaration binds a pattern's names, which P6 reads, so one declared nowhere else may be one of them.
+    /// A declaration binds the names of a pattern over a value, which P6 reads, so one declared nowhere else may be one
+    /// of them.
     patterns: bool,
+    /// The names scope patterns bind, R-142, whose scopes the table follows at P6 with every other pattern's.
+    pattern_names: Vec<TextRange>,
     /// The import whose `precedence_groups` a literal calls that is not `std/meta`'s, by its index: where the program
     /// does not hold it, it may be a misspelt one, and the file is partial.
     literal_import: Option<u32>,
@@ -266,9 +269,10 @@ impl FilePrecedence {
         })
     }
 
-    /// Ends the run at a name that only a pattern may bind.
-    fn pattern_refuse(&self) {
-        if self.patterns {
+    /// Ends the run at a name that a pattern binds, or may bind where nothing else declares it.
+    fn pattern_refuse(&self, name: &str, declared: bool) {
+        let mut bound = self.pattern_names.iter();
+        if self.patterns && !declared || bound.any(|&bound| self.text_of(bound) == name) {
             harness::not_supported("P6");
         }
     }
@@ -324,10 +328,8 @@ impl FilePrecedence {
         let name = view.first(scope);
         let import = self.imports.iter().position(|import| self.text_of(import.name) == name);
         let Some(import) = import.filter(|_| scope != callee) else {
-            if !declares(name) {
-                self.pattern_refuse();
-                self.partial = true;
-            }
+            self.pattern_refuse(name, declares(name));
+            self.partial |= !declares(name);
             return;
         };
         if self.text_of(self.imports[import].path) != META_PATH {
@@ -450,6 +452,12 @@ pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecede
         let name = text_push(&mut read.text, summary.text_of(entry.name));
         let path = text_push(&mut read.text, path);
         read.imports.push(ImportBinding { name, path });
+    }
+    for (entry, _, syntax, node) in copies(&[DeclarationKind::Alias], false) {
+        if syntax.tree.slot(node, 0).is_some_and(|name| syntax.tree.kind(name) != NodeKind::Identifier) {
+            let name = text_push(&mut read.text, summary.text_of(entry.name));
+            read.pattern_names.push(name);
+        }
     }
     // An operator's name and mark say how it folds; whether its value is a function, `(_ <+> _) := join`, is typed.
     for (_, declaration, syntax, node) in copies(&[DeclarationKind::Function, DeclarationKind::Constant], true) {
@@ -718,11 +726,20 @@ impl Missing {
     }
 }
 
+/// What an import names, R-021.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Imported {
+    /// A file, by its position in the table's order.
+    File(usize),
+    /// A directory's scope, which holds scopes and declares no group.
+    Directory,
+}
+
 /// Joins the files' groups and heads into the table.
 struct TableBuilder<'files> {
     files: &'files [Arc<FilePrecedence>],
     /// The file each import of each file names: `None` when the program does not hold it.
-    imported: Vec<Vec<Option<usize>>>,
+    imported: Vec<Vec<Option<Imported>>>,
     /// The first file is the prelude, whose groups every file sees.
     has_prelude: bool,
     /// Each group's index by its file and name.
@@ -761,18 +778,19 @@ impl<'files> TableBuilder<'files> {
         } else {
             match read.imports.iter().position(|import| read.text_of(import.name) == qualifier) {
                 None => {
-                    read.pattern_refuse();
+                    read.pattern_refuse(qualifier, false);
                     format!("no scope named `{qualifier}` is imported here")
                 }
-                Some(import) => {
-                    let target = self.imported[file][import].filter(|&target| !files[target].broken)?;
-                    match self.by_name.get(&(target, written)) {
+                Some(import) => match self.imported[file][import]? {
+                    Imported::Directory => format!("`{qualifier}` declares no precedence group `{written}`"),
+                    Imported::File(target) if files[target].broken => return None,
+                    Imported::File(target) => match self.by_name.get(&(target, written)) {
                         None if self.partial[target] => return None,
                         Some(&group) if self.entries[group].1.public => return Some(group),
                         Some(_) => format!("the literal declaring `{qualifier}.{written}` is not `pub`"),
                         None => format!("`{qualifier}` declares no precedence group `{written}`"),
-                    }
-                }
+                    },
+                },
             }
         };
         self.problem(name.place, "names no group", message, None);
@@ -1057,11 +1075,11 @@ pub(crate) fn precedence_table_build(db: Db<'_>) -> PrecedenceTable {
     let positions: BTreeMap<_, usize> =
         order.iter().enumerate().map(|(position, &file)| (file.path(db).as_path(), position)).collect();
     let files: Vec<Arc<FilePrecedence>> = order.iter().map(|&file| queries::file_precedence(db, file)).collect();
-    let import_find = |path: &str| {
-        let path = loader::import_resolve(program.layout(db), path).ok()?;
-        positions.get(path.as_path()).copied()
+    let import_find = |path: &str| match check::import_scope(db, path)? {
+        ScopeTarget::File(file) => positions.get(file.path(db).as_path()).copied().map(Imported::File),
+        ScopeTarget::Directory(_) => Some(Imported::Directory),
     };
-    let imported: Vec<Vec<Option<usize>>> = files
+    let imported: Vec<Vec<Option<Imported>>> = files
         .iter()
         .map(|read| read.imports.iter().map(|import| import_find(read.text_of(import.path))).collect())
         .collect();

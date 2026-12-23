@@ -22,7 +22,10 @@ use harness::log::Level;
 use serde_json::{Map, Value, json};
 
 use crate::check::{self, SignatureKind, Type};
-use crate::database::{Database, Declaration, DeclarationKind, SourceFile, declaration_name, name_text};
+use crate::database::{
+    Database, Declaration, DeclarationKind, FileSummary, SourceFile, alias_target, body_summary, declaration_name,
+    name_text,
+};
 use crate::diagnostic::{Diagnostic, FileId, LineIndex, SourceView, Span, span_json};
 use crate::loader::{Loaded, SOURCE_EXTENSION};
 
@@ -110,6 +113,11 @@ impl Seen<'_> {
     /// `nya check`'s, which records nothing.
     pub(crate) const NOTHING: Seen<'static> = Seen(None);
 
+    /// Whether anything is recorded, asked before work only a recording needs.
+    pub(crate) fn is_recording(self) -> bool {
+        self.0.is_some()
+    }
+
     fn push(self, name: impl FnOnce(Declaration) -> Name) {
         if let Some(recording) = self.0 {
             let mut recording = recording.borrow_mut();
@@ -170,6 +178,16 @@ pub(crate) fn names_build(db: check::Db<'_>, declaration: Declaration) -> Declar
     check::declaration_read(db, declaration, Seen(Some(&recording)));
     let mut names = recording.into_inner().names;
     names.names.sort_by_key(|name| (name.start, std::cmp::Reverse(name.end)));
+    // What an alias names comes before the alias itself, both used where the alias is written.
+    let is_alias = |name: &Name| {
+        matches!(name.target, Target::Declaration(named)
+            if check::declaration_kind(db, named) == Some(DeclarationKind::Alias))
+    };
+    for of_span in names.names.chunk_by_mut(|left, right| (left.start, left.end) == (right.start, right.end)) {
+        if of_span.iter().any(|name| name.target != of_span[0].target) {
+            of_span.sort_by_key(is_alias);
+        }
+    }
     names.names.dedup();
     names.types.sort_by_key(|typed| (typed.start, std::cmp::Reverse(typed.end)));
     names.types.dedup();
@@ -205,12 +223,82 @@ pub struct TypeAnswer {
     pub overload: Option<Declaration>,
 }
 
-/// The declaration whose bytes hold `offset` of a file, with where its copy starts.
-fn declaration_at(database: &Database, file: SourceFile, offset: u32) -> Option<(Declaration, u32)> {
+/// A declaration of a file or of a function's body in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Placed {
+    declaration: Declaration,
+    /// Where its copy starts in the file.
+    start: u32,
+    kind: DeclarationKind,
+    /// Whether it is an alias whose path starts from an import, `scope "std".io`.
+    imports: bool,
+    has_constants: bool,
+}
+
+const _: () = assert!(size_of::<Placed>() == 12);
+
+impl Placed {
+    /// The declaration at `index` of a summary whose copy starts at `base` of the file.
+    fn of(summary: &FileSummary, index: usize, base: u32) -> Self {
+        let entry = &summary.entries[index];
+        Self {
+            declaration: summary.declarations[index],
+            start: base + entry.start,
+            kind: entry.kind,
+            imports: summary.text_of(entry.target).starts_with('"'),
+            has_constants: entry.has_constants,
+        }
+    }
+}
+
+/// Every declaration of a file in source order, a function's before those of its body, R-050.
+fn declarations(database: &Database, file: SourceFile) -> Vec<Placed> {
     let summary = database.file_summary(file);
-    let after = summary.entries.partition_point(|entry| entry.start <= offset);
-    let index = after.checked_sub(1)?;
-    Some((summary.declarations[index], summary.entries[index].start))
+    let mut found = Vec::with_capacity(summary.entries.len());
+    let mut open: Vec<Placed> = Vec::new();
+    for index in 0..summary.entries.len() {
+        open.push(Placed::of(&summary, index, 0));
+        while let Some(placed) = open.pop() {
+            found.push(placed);
+            if placed.has_constants {
+                let body = body_summary(database, placed.declaration);
+                let inner = (0..body.names.entries.len()).rev();
+                open.extend(inner.map(|index| Placed::of(&body.names, index, placed.start)));
+            }
+        }
+    }
+    found
+}
+
+/// The innermost declaration whose bytes hold `offset` of a file, with where its copy starts.
+fn declaration_at(database: &Database, file: SourceFile, offset: u32) -> Option<(Declaration, u32)> {
+    let mut found = placed_before(database, &database.file_summary(file), 0, offset)?;
+    while found.has_constants {
+        let body = body_summary(database, found.declaration);
+        let Some(inner) = placed_before(database, &body.names, found.start, offset) else { break };
+        let length = database.declaration_syntax(inner.declaration)?.source.len() as u32;
+        if offset >= inner.start + length {
+            break;
+        }
+        found = inner;
+    }
+    Some((found.declaration, found.start))
+}
+
+/// The last declaration of a summary that starts at or before `offset`; of a scope pattern's, which share one copy, the
+/// one with a name there.
+fn placed_before(database: &Database, summary: &FileSummary, base: u32, offset: u32) -> Option<Placed> {
+    let within = offset.checked_sub(base)?;
+    let after = summary.entries.partition_point(|entry| entry.start <= within);
+    let last = after.checked_sub(1)?;
+    let start = summary.entries[last].start;
+    let first = summary.entries.partition_point(|entry| entry.start < start);
+    let names_offset = |&index: &usize| {
+        let names = database.declaration_names(summary.declarations[index]);
+        names.name_at(within - start).is_some()
+    };
+    let named = if first == last { None } else { (first..after).find(names_offset) };
+    Some(Placed::of(summary, named.unwrap_or(last), base))
 }
 
 /// What the name at `offset` of a file means, and the name's bytes.
@@ -279,37 +367,59 @@ pub fn definition(database: &Database, target: Target) -> Option<Location> {
     Some(Location::moved(holder.file(database), database.declaration_start(holder)?, name.start, name.end))
 }
 
-/// Every use of a target in the program, its declaration left out, by file and position. A declaration that does not
-/// write the target's name is not checked, since no use can stand in it.
+/// Every use of a target in the program, its declaration left out, by file and position. A declaration that writes
+/// neither the target's name nor that of an alias of it is not checked, since no use can stand in it.
 pub fn references(database: &Database, target: Target) -> Vec<Location> {
     let _span = harness::probe!("query.references");
     let mut found = Vec::new();
     let mut searched: u64 = 0;
+    let mut in_file: Vec<Location> = Vec::new();
     let written = match target {
         Target::Local { function, .. } => {
             declaration_uses(database, function, target, &mut found);
             return found;
         }
-        Target::Declaration(declaration) => check::written_as(database, declaration),
-        Target::Field { .. } => target_name(database, target),
-        Target::Scope(_) => String::new(),
+        Target::Declaration(declaration) => written_names(database, declaration),
+        Target::Field { .. } => vec![target_name(database, target)],
+        Target::Scope(_) => Vec::new(),
     };
     for &file in database.files() {
-        let summary = database.file_summary(file);
-        for (&declaration, entry) in summary.declarations.iter().zip(&summary.entries) {
+        for placed in declarations(database, file) {
             let may_use = match target {
-                Target::Scope(_) => entry.kind == DeclarationKind::Import,
-                _ => database.declaration_syntax(declaration).is_some_and(|syntax| holds(&syntax.source, &written)),
+                Target::Scope(_) => placed.kind == DeclarationKind::Import || placed.imports,
+                _ => database
+                    .declaration_syntax(placed.declaration)
+                    .is_some_and(|syntax| written.iter().any(|name| holds(&syntax.source, name))),
             };
             if may_use {
                 searched += 1;
-                declaration_uses(database, declaration, target, &mut found);
+                declaration_uses(database, placed.declaration, target, &mut in_file);
             }
         }
+        // A body's declarations stand among the uses of their function, and a scope pattern's share their import.
+        in_file.sort_unstable_by_key(|location| (location.start, location.end));
+        in_file.dedup();
+        found.append(&mut in_file);
     }
     harness::counter!("query.searched", searched);
     harness::log!(Level::Debug, "query.references", searched, found.len() as u64);
     found
+}
+
+/// The names a use of a declaration may be written by: its own and those of the aliases that name it.
+fn written_names(database: &Database, declaration: Declaration) -> Vec<String> {
+    let mut written = vec![check::written_as(database, declaration)];
+    for &file in database.files() {
+        let aliases = declarations(database, file).into_iter().filter(|placed| placed.kind == DeclarationKind::Alias);
+        for alias in aliases.map(|placed| placed.declaration) {
+            if alias_target(database, alias).holds(declaration) {
+                written.push(check::written_as(database, alias));
+            }
+        }
+    }
+    written.sort_unstable();
+    written.dedup();
+    written
 }
 
 fn declaration_uses(database: &Database, declaration: Declaration, target: Target, found: &mut Vec<Location>) {
@@ -331,11 +441,8 @@ pub fn symbols(database: &Database, pattern: &str) -> Vec<Declaration> {
     let _span = harness::probe!("query.symbols");
     let mut found = Vec::new();
     for &file in database.files().iter().filter(|&&file| !check::file_broken(database, file)) {
-        for &declaration in &database.file_summary(file).declarations {
-            if check::declaration_path(database, declaration).contains(pattern) {
-                found.push(declaration);
-            }
-        }
+        let named = declarations(database, file).into_iter().map(|placed| placed.declaration);
+        found.extend(named.filter(|&declaration| check::declaration_path(database, declaration).contains(pattern)));
     }
     harness::log!(Level::Debug, "query.symbols", found.len() as u64, 0);
     found
@@ -351,12 +458,18 @@ pub fn symbol_find(database: &Database, symbol: &str) -> Vec<Target> {
         if database.scope_path(file) == symbol {
             found.push(Target::Scope(file));
         }
-        let summary = database.file_summary(file);
-        for (&declaration, entry) in summary.declarations.iter().zip(&summary.entries) {
+        for placed in declarations(database, file) {
+            let declaration = placed.declaration;
             // A name `symbol` does not hold is no part of it, unless `symbol` is a C function's, R-057, which its
             // `symbol = "..."` may state.
-            let c_symbol = entry.kind == DeclarationKind::Function && !symbol.contains(['.', '(']);
-            if !c_symbol && !symbol.contains(declaration_name(database, declaration)) {
+            let c_symbol = placed.kind == DeclarationKind::Function && !symbol.contains(['.', '(']);
+            // An operator has no name; its symbol holds its form, `(_ + _)` or `(_)`, or nothing where it is in error.
+            // A member's symbol holds its type's own name, where its declaration may write an alias of the type.
+            let is_held = match check::name_last(declaration_name(database, declaration)) {
+                "" => symbol.contains("(_") || symbol.ends_with('.'),
+                name => symbol.contains(name),
+            };
+            if !c_symbol && !is_held {
                 continue;
             }
             let own = database.function_symbol(declaration);
@@ -521,8 +634,7 @@ pub fn names_dump(loaded: &Loaded) -> Vec<(Map<String, Value>, String)> {
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let path = database.path(file).to_string_lossy();
-        for &declaration in &database.file_summary(file).declarations {
-            let start = database.declaration_start(declaration).unwrap_or_default();
+        for Placed { declaration, start, .. } in declarations(database, file) {
             let names = database.declaration_names(declaration);
             let mut push = |what: &str, from: u32, to: u32, text: String| {
                 let (from, to) = (from + start, to + start);

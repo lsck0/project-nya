@@ -1,4 +1,4 @@
-error[N0007]: `shapes` names no file: `/project/tests/diagnostics/shapes.nl` does not exist
+error[N0007]: `shapes` names no file and no directory: `/project/tests/diagnostics/shapes.nl` does not exist
  --> /project/tests/diagnostics/N0007.nl:3:23
   |
 3 | const shapes := scope "shapes";

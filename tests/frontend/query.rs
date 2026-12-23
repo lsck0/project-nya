@@ -224,3 +224,137 @@ fn a_parameter_of_a_function_type_has_a_type_and_is_no_local() {
     let declared = definition(database, target).expect("the parameter is declared");
     assert_eq!(declared.start, offset(source, ", size: u64", "size"), "the function's own parameter");
 }
+
+/// A program of one main file and the scope `other` that checks clean.
+fn checked_program(main: &str, other: &str) -> Loaded {
+    let loaded = program(&[(MAIN, main), ("/project/other.nl", other)]);
+    for &file in loaded.database.files() {
+        let diagnostics = loaded.database.file_check_diagnostics(file);
+        assert!(diagnostics.is_empty(), "the program checks: {diagnostics:?}");
+    }
+    loaded
+}
+
+/// Where main uses what `symbol` names, by offset.
+fn uses_in_main(loaded: &Loaded, symbol: &str) -> Vec<u32> {
+    let database = &loaded.database;
+    let targets = symbol_find(database, symbol);
+    assert_eq!(targets.len(), 1, "`{symbol}` is one thing: {targets:?}");
+    assert_eq!(target_symbol(database, targets[0]).as_deref(), Some(symbol));
+    let main = file(loaded, MAIN);
+    references(database, targets[0]).iter().filter(|found| found.file == main).map(|found| found.start).collect()
+}
+
+/// The symbol of what the name at a place of main means.
+fn meant(loaded: &Loaded, source: &str, context: &str, inside: &str) -> Option<String> {
+    let (target, _) = target_at(&loaded.database, file(loaded, MAIN), offset(source, context, inside))?;
+    target_symbol(&loaded.database, target)
+}
+
+#[test]
+fn a_body_s_declarations_answer_as_a_file_s_do() {
+    let source = "scope main;
+
+const helper := fn(x: u32) -> u32 { return x; };
+const outer := fn(x: u32) -> u32 {
+    const LIMIT := 7;
+    const inner := fn(y: u32) -> u32 {
+        const deep := fn(z: u32) -> u32 { return helper(z); };
+        return deep(y) + LIMIT;
+    };
+    return helper(inner(x));
+};
+";
+    let loaded = checked_program(source, "scope other;\n");
+    let database = &loaded.database;
+    let main = file(&loaded, MAIN);
+    let at = |context: &str, inside: &str| offset(source, context, inside);
+    assert_eq!(
+        uses_in_main(&loaded, "main.helper(u32) -> u32"),
+        [at("helper(z)", "helper"), at("helper(inner", "helper")]
+    );
+    let inner = "main.outer(u32) -> u32.inner(u32) -> u32";
+    assert_eq!(uses_in_main(&loaded, inner), [at("inner(x)", "inner")]);
+    assert_eq!(uses_in_main(&loaded, "main.outer(u32) -> u32.LIMIT"), [at("+ LIMIT", "LIMIT")]);
+    assert_eq!(meant(&loaded, source, "inner := fn", "inner").as_deref(), Some(inner));
+    assert_eq!(meant(&loaded, source, "LIMIT := 7", "LIMIT").as_deref(), Some("main.outer(u32) -> u32.LIMIT"));
+    let deep = symbols(database, "deep");
+    assert_eq!(deep.len(), 1, "a pattern finds a body's function: {deep:?}");
+    assert_eq!(meant(&loaded, source, "deep(y)", "deep"), Some(database.function_symbol(deep[0])));
+    let typed =
+        type_at(database, main, at("helper(z)", "z")).expect("a parameter of the innermost function has a type");
+    assert_eq!((type_symbol(database, typed.written), typed.location.start), ("u32".into(), at("helper(z)", "z")));
+    let (after, _) = target_at(database, main, at("(inner(x))", "x")).expect("a use past the inner functions");
+    assert_eq!(definition(database, after).map(|found| found.start), Some(at("outer := fn(x", "x")));
+}
+
+#[test]
+fn an_alias_is_a_use_of_what_it_names_and_so_is_each_use_of_it() {
+    let source = "scope main;
+
+const other := scope \"other\";
+const Pair := struct { v: u32; };
+const Q := Pair;
+const Q.doubled := fn(q: Q) -> u32 { return q.v; };
+const LIMIT := 7;
+const BOUND: u32 = LIMIT;
+const helper := fn(x: u32) -> u32 { return x; };
+const again := helper;
+const far := other.size;
+const f := fn(p: Q) -> u32 {
+    const near := again;
+    let made := Q.{ v = near(p.v) };
+    return again(made.v) + far() + Q.doubled(p);
+};
+";
+    let loaded = checked_program(source, "scope other;\npub const size := fn() -> u32 { return 3; };\n");
+    let at = |context: &str, inside: &str| offset(source, context, inside);
+    let of_alias = [
+        at("const Q.doubled", "Q"),
+        at("fn(q: Q)", "Q)"),
+        at("fn(p: Q)", "Q)"),
+        at("Q.{", "Q"),
+        at("+ Q.doubled", "Q"),
+    ];
+    assert_eq!(uses_in_main(&loaded, "main.Q"), of_alias);
+    let of_type: Vec<u32> = [at(":= Pair;", "Pair")].into_iter().chain(of_alias).collect();
+    assert_eq!(uses_in_main(&loaded, "main.Pair"), of_type);
+    assert_eq!(
+        uses_in_main(&loaded, "main.Pair.v"),
+        [at("q.v", "v"), at("{ v = near", "v"), at("p.v", "v"), at("made.v", "v")]
+    );
+    assert_eq!(uses_in_main(&loaded, "main.Pair.doubled(main.Pair) -> u32"), [at("+ Q.doubled", "doubled")]);
+    let of_helper =
+        [at(":= helper", "helper"), at(":= again", "again"), at("near(p", "near"), at("again(made", "again")];
+    assert_eq!(uses_in_main(&loaded, "main.helper(u32) -> u32"), of_helper);
+    assert_eq!(uses_in_main(&loaded, "main.again"), [at(":= again", "again"), at("again(made", "again")]);
+    assert_eq!(uses_in_main(&loaded, "main.LIMIT"), [at("= LIMIT", "LIMIT")]);
+    assert_eq!(uses_in_main(&loaded, "other.size() -> u32"), [at("other.size", "size"), at("far()", "far")]);
+    assert_eq!(uses_in_main(&loaded, "main.other"), [at("other.size", "other")]);
+    assert_eq!(meant(&loaded, source, "fn(p: Q)", "Q)").as_deref(), Some("main.Pair"), "a use means what is named");
+    assert_eq!(meant(&loaded, source, "const Q := Pair", "Q").as_deref(), Some("main.Q"));
+}
+
+#[test]
+fn a_scope_pattern_s_names_are_told_apart() {
+    let source = "scope main;
+
+const .{ size as s, wide } := scope \"other\";
+const f := fn() -> u32 { return s() + wide(); };
+";
+    let other = "scope other;
+pub const size := fn() -> u32 { return 3; };
+pub const wide := fn() -> u32 { return 4; };
+";
+    let loaded = checked_program(source, other);
+    let at = |context: &str, inside: &str| offset(source, context, inside);
+    assert_eq!(uses_in_main(&loaded, "other.size() -> u32"), [at("size as", "size"), at("s()", "s")]);
+    assert_eq!(uses_in_main(&loaded, "other.wide() -> u32"), [at("wide }", "wide"), at("wide()", "wide")]);
+    assert_eq!(uses_in_main(&loaded, "main.s"), [at("s()", "s")]);
+    assert_eq!(uses_in_main(&loaded, "main.wide"), [at("wide()", "wide")]);
+    assert_eq!(uses_in_main(&loaded, "other"), [at("\"other\"", "\"")], "the pattern's import is a use of the scope");
+    assert_eq!(meant(&loaded, source, "as s,", "s,").as_deref(), Some("main.s"));
+    assert_eq!(meant(&loaded, source, "size as", "size").as_deref(), Some("other.size() -> u32"));
+    assert_eq!(meant(&loaded, source, "wide }", "wide").as_deref(), Some("other.wide() -> u32"));
+    assert_eq!(meant(&loaded, source, "\"other\"", "\"").as_deref(), Some("other"));
+}

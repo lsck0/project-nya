@@ -1,9 +1,11 @@
-//! Blocks and statements: a path ends where a statement or a `noreturn` call leaves it.
+//! Blocks and statements: a path ends where a statement or a `noreturn` call leaves it; what `switch`, `loop` and blocks
+//! used as values compute, natively, and where a passed `limit` traps.
 
 use backend::ir::module_verify;
 use backend::ir::opcode::Opcode;
+use harness::sim::{Random, SeededTest, seeded_run};
 
-use super::{database_with, exiting, module_run, program_module, root_function};
+use super::{database_with, exiting, module_run, program_module, program_run, root_function};
 
 #[test]
 fn a_block_that_leaves_the_function_ends_it_and_what_follows_is_not_lowered() {
@@ -55,4 +57,704 @@ fn an_operand_that_never_returns_ends_the_path_before_the_row_that_takes_it() {
         assert!(opcodes.ends_with(&[Opcode::CallC, Opcode::Trap]), "{name}: {opcodes:?}");
         assert_eq!(module_run(module).code, Some(42), "{name}");
     }
+}
+
+const NUMBERS: &str = "const Reading := union {
+    counted: s32;
+    scaled: Pair;
+    missing;
+};
+
+const Pair := struct {
+    left: s32;
+    right: s32;
+};
+
+";
+
+/// The exit code of a program whose `main` exits with `answer()`, or `None` when a signal ends it.
+fn answer_run(declarations: &str, name: &str) -> Option<i32> {
+    let source = exiting(&format!("{NUMBERS}{declarations}"), "    exit(answer());\n");
+    let module = program_module(&database_with(source.as_bytes()), name);
+    assert_eq!(module_verify(&module), Ok(()), "{declarations}");
+    module_run(module).code
+}
+
+fn answers(name: &str, declarations: &str, expected: i32) {
+    assert_eq!(answer_run(declarations, name), Some(expected), "{declarations}");
+}
+
+#[test]
+fn a_switch_takes_the_first_arm_that_matches() {
+    answers(
+        "lower_switch_integers",
+        "const LAST: s32 = 9;\n\nconst pick := fn(value: s32) -> s32 {\n    return switch value {\n        case 0, 7 { 1 }\n        \
+         case -2 { 2 }\n        case n if n < 0 { 3 }\n        case LAST { 4 }\n        case _ { 0 }\n    };\n};\n\n\
+         const answer := fn() -> s32 {\n    return pick(7) + (pick(-2) * 5) + (pick(-3) * 25) + pick(9) + pick(3) + (pick(0) * 125);\n};\n",
+        1 + 10 + 75 + 4 + 125,
+    );
+    answers(
+        "lower_switch_truth",
+        "const pick := fn(value: b8) -> s32 {\n    return switch value {\n        case true { 40 }\n        case false { 2 }\n    };\n};\n\n\
+         const last := fn(value: b8) -> s32 {\n    switch value {\n        case false { return 0; }\n        case _ { return 100; }\n    }\n};\n\n\
+         const answer := fn() -> s32 {\n    return pick(true) + pick(false) + last(true) + last(false);\n};\n",
+        142,
+    );
+}
+
+#[test]
+fn a_switch_binds_a_variant_s_payload_and_a_guard_reads_it() {
+    answers(
+        "lower_switch_union",
+        "const total := fn(reading: Reading) -> s32 {\n    return switch reading {\n        case .counted(n) if n > 10 and let half := n - 10 and half < 5 { half }\n        \
+         case .scaled(pair) if let .counted(n) := Reading.counted(pair.left) and n == 3 { n * pair.right }\n        \
+         case .counted(n) { n * 10 }\n        case .scaled(_) { 100 }\n        case .missing { 1 }\n    };\n};\n\n\
+         const answer := fn() -> s32 {\n    return total(.counted(12)) + total(.counted(4)) + total(.scaled(.{ left = 3, right = 7 }))\n        \
+         + total(.scaled(.{ left = 4, right = 7 })) + total(.missing);\n};\n"
+            .replace("Reading.counted(pair.left)", "wrapped(pair.left)")
+            .replace("const total", "const wrapped := fn(value: s32) -> Reading {\n    return .counted(value);\n};\n\nconst total")
+            .as_str(),
+        2 + 40 + 21 + 100 + 1,
+    );
+}
+
+/// An aggregate cannot cross an edge between blocks, so each arm writes it into one slot.
+#[test]
+fn a_switch_and_a_labelled_block_give_aggregates() {
+    answers(
+        "lower_switch_aggregate",
+        "const build := fn(value: s32) -> Pair {\n    return block:found {\n        switch value {\n            \
+         case 0 { break found .{ left = 1, right = 2 }; }\n            case _ {}\n        }\n        \
+         switch value {\n            case 1 { .{ left = 10, right = 20 } }\n            case _ { .{ left = value, right = value } }\n        }\n    };\n};\n\n\
+         const answer := fn() -> s32 {\n    let none := build(0);\n    let one := build(1);\n    let more := build(50);\n    \
+         return none.left + none.right + one.left + one.right + more.left + more.right;\n};\n",
+        133,
+    );
+}
+
+#[test]
+fn nested_loops_leave_and_repeat_the_one_they_name() {
+    answers(
+        "lower_loop_labels",
+        "const answer := fn() -> s32 {\n    let mut total: s32 = 0;\n    let mut row: s32 = 0;\n    loop:rows {\n        \
+         row = row + 1;\n        let mut column: s32 = 0;\n        loop {\n            column = column + 1;\n            \
+         switch column > 3 {\n                case true { break; }\n                case false {}\n            }\n            \
+         switch row == 2 {\n                case true { continue rows; }\n                case false {}\n            }\n            \
+         switch row == 4 {\n                case true { break rows; }\n                case false {}\n            }\n            \
+         total = total + column;\n        }\n        total = total + 10;\n    }\n    return (total * 4) + row;\n};\n",
+        // Rows 1 and 3 add 1 + 2 + 3 and 10 each, rows 2 and 4 nothing.
+        32 * 4 + 4,
+    );
+}
+
+/// A type without a value holds its parts' effects and ends its path where a value of it would be, R-060.
+#[test]
+fn a_value_of_an_empty_type_runs_its_parts_and_ends_the_path() {
+    let declarations = "const Dead := struct {\n    left: s32;\n    right: noreturn;\n};\n\n\
+        const Only := union {\n    never: noreturn;\n};\n\n\
+        const leave := fn(status: s32) -> noreturn {\n    exit(status);\n};\n\n\
+        const pointed := fn(dead: *Dead) -> s32 {\n    return dead.left;\n};\n\n\
+        const field := fn(dead: Dead) -> s32 {\n    return dead.left;\n};\n\n";
+    let bodies = [
+        "    let dead: Dead = .{ left = 1, right = leave(3) };\n    return field(dead);\n",
+        "    let only: Only = .never(leave(3));\n    return 1;\n",
+        "    switch true {\n        case true if leave(3) {}\n        case _ { return 1; }\n    }\n",
+    ];
+    for (index, body) in bodies.into_iter().enumerate() {
+        let program = format!("{declarations}const answer := fn() -> s32 {{\n{body}}};\n");
+        answers(&format!("lower_empty_{index}"), &program, 3);
+    }
+}
+
+/// The operand of a call ends the path before the value a `break` hands on is made, and no path joins there.
+#[test]
+fn a_break_whose_value_never_arrives_leaves_nothing_to_join() {
+    let program = "const same := fn(x: u32) -> u32 {\n    return x;\n};\n\n\
+                   const kept := fn(done: b8) -> u32 {\n    let x: u32 = block:a {\n        \
+                   switch done {\n            case true { break a 3; }\n            case false { break a same({ exit(7); }); }\n        \
+                   }\n    };\n    return x;\n};\n\nconst never := fn() -> u32 {\n    \
+                   let x: u32 = block:a { break a same({ exit(7); }); };\n};\n\n";
+    let answer =
+        |call: &str| format!("{program}const answer := fn() -> s32 {{\n    let x := {call};\n    return 1;\n}};\n");
+    assert_eq!(answer_run(&answer("kept(true)"), "lower_break_kept"), Some(1));
+    assert_eq!(answer_run(&answer("kept(false)"), "lower_break_dies"), Some(7));
+    assert_eq!(answer_run(&answer("never()"), "lower_break_never"), Some(7));
+}
+
+/// The bound is the count of back edges, so `limit iterations 3` runs its block at most four times, R-067.
+#[test]
+fn a_loop_past_its_limit_traps_at_its_word() {
+    let program = |bound: &str, last: u32| {
+        format!(
+            "const LIMIT: u32 = 3;\n\nconst counted := fn(bound: u8) -> s32 {{\n    let mut count: s32 = 0;\n    \
+             loop limit iterations {bound} {{\n        count = count + 1;\n        switch count == {last} {{\n            \
+             case true {{ return count; }}\n            case false {{ continue; }}\n        }}\n    }}\n}};\n\n\
+             const answer := fn() -> s32 {{\n    return counted(3);\n}};\n"
+        )
+    };
+    for (index, bound) in ["3", "bound", "LIMIT"].into_iter().enumerate() {
+        let name = format!("lower_loop_limit_{index}");
+        assert_eq!(answer_run(&program(bound, 4), &format!("{name}_kept")), Some(4), "{bound}");
+        assert_eq!(
+            answer_run(&program(bound, 5), &format!("{name}_passed")),
+            None,
+            "{bound}: the trap ends the process"
+        );
+    }
+    let source = exiting(&program("3", 5), "    exit(answer());\n");
+    let module = program_module(&database_with(source.as_bytes()), "lower_loop_limit_site");
+    let counted = root_function(&module, "counted");
+    let declared = source.find("const counted").expect("the function is declared");
+    let word = source[declared..].find("loop").expect("the loop stands in it") as u32;
+    assert!(counted.sites.iter().any(|site| site.offset == word), "R-121: at the `loop` word: {:?}", counted.sites);
+}
+
+const GENERATED_DEPTH_MAX: u32 = 4;
+const GENERATED_STEPS_MAX: u32 = 20_000;
+
+/// What the generated programs share: numbers of their type without a context, and a union made from a number.
+const GENERATED_HEAD: &str = "scope main;
+
+const N0: u64 = 0;
+const N1: u64 = 1;
+const N2: u64 = 2;
+const N3: u64 = 3;
+const N4: u64 = 4;
+const N5: u64 = 5;
+
+const Pair := struct {
+    left: u64;
+    right: u64;
+};
+
+const Kind := union {
+    one: u64;
+    pair: Pair;
+    none;
+};
+
+const kind_of := fn(value: u64) -> Kind {
+    return switch value {
+        case 0 { .none }
+        case n if n < 4 { .one(n) }
+        case _ { .pair(.{ left = value, right = value + 1 }) }
+    };
+};
+
+const mark := fn(value: u64) -> u64 {
+    decimal_put(value);
+    byte_put(32);
+    return value;
+};
+
+";
+
+/// A number of a generated program.
+enum Number {
+    Literal(u64),
+    /// A variable, by its index and how it is written.
+    Variable(usize, String),
+    Marked(Box<Number>),
+    Sum(Box<Number>, Box<Number>),
+    Switch(Box<Choice>),
+    Block {
+        label: Option<usize>,
+        steps: Vec<Step>,
+        value: Box<Number>,
+    },
+}
+
+enum Step {
+    Set(usize, Number),
+    Switch(Choice),
+    /// A loop that leaves itself once its counter passes `turns`, with the back edges its `limit` allows.
+    Loop {
+        label: usize,
+        turns: u64,
+        limit: Option<u64>,
+        steps: Vec<Step>,
+    },
+    Block {
+        label: usize,
+        steps: Vec<Step>,
+    },
+    /// `break`, by the target it leaves, whether it names it, and the value it hands on.
+    Break {
+        label: usize,
+        named: bool,
+        value: Option<Number>,
+    },
+    Continue {
+        label: usize,
+        named: bool,
+    },
+}
+
+enum Scrutinee {
+    Number(Number),
+    Less(Number, Number),
+    Kind(Number),
+}
+
+/// A `switch`: each arm's patterns, as numbers of its scrutinee's own order or `None` for any, the variable it binds,
+/// its guard's two sides, its statements and, where the `switch` is a number, its value.
+struct Choice {
+    scrutinee: Scrutinee,
+    arms: Vec<ChoiceArm>,
+}
+
+struct ChoiceArm {
+    patterns: Vec<Option<u64>>,
+    binding: Option<usize>,
+    guard: Option<(Number, Number)>,
+    steps: Vec<Step>,
+    value: Option<Number>,
+}
+
+/// Why a step does not go on to the next one.
+enum Leave {
+    Break(usize, u64),
+    Continue(usize),
+    Trap,
+    /// Past the steps or the numbers a program may take: the generator draws another.
+    Discard,
+}
+
+/// What a jump may name where it stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Around {
+    Loop,
+    Block,
+    Value,
+}
+
+struct ControlGenerator {
+    random: Random,
+    names: usize,
+    /// The variables in scope, by their index and how a number reads them; the first three are written too.
+    variables: Vec<(usize, String)>,
+    around: Vec<(usize, Around)>,
+}
+
+impl ControlGenerator {
+    fn draw(&mut self, limit: usize) -> usize {
+        self.random.below(limit as u64) as usize
+    }
+
+    fn name(&mut self) -> usize {
+        self.names += 1;
+        self.names
+    }
+
+    fn number(&mut self, depth: u32) -> Number {
+        let kinds = if depth == 0 { 3 } else { 8 };
+        match self.draw(kinds) {
+            0 => Number::Literal(self.draw(6) as u64),
+            1 | 2 => {
+                let index = self.draw(self.variables.len());
+                let (variable, text) = self.variables[index].clone();
+                Number::Variable(variable, text)
+            }
+            3 => Number::Marked(Box::new(self.number(depth - 1))),
+            4 => Number::Sum(Box::new(self.number(depth - 1)), Box::new(self.number(depth - 1))),
+            5 | 6 => Number::Switch(Box::new(self.choice(depth - 1, true))),
+            _ => {
+                let label = (self.draw(3) > 0).then(|| self.name());
+                self.around.extend(label.map(|label| (label, Around::Value)));
+                let scope = self.variables.len();
+                let steps = self.steps(depth - 1);
+                let value = Box::new(self.number(depth - 1));
+                self.variables.truncate(scope);
+                self.around.truncate(self.around.len() - usize::from(label.is_some()));
+                Number::Block { label, steps, value }
+            }
+        }
+    }
+
+    fn steps(&mut self, depth: u32) -> Vec<Step> {
+        (0..1 + self.draw(3)).map(|_| self.step(depth)).collect()
+    }
+
+    fn step(&mut self, depth: u32) -> Step {
+        match self.draw(if depth == 0 { 1 } else { 6 }) {
+            0 | 1 => Step::Set(self.draw(3), self.number(depth)),
+            2 | 3 => Step::Switch(self.choice(depth - 1, false)),
+            4 => {
+                let label = self.name();
+                let turns = 1 + self.draw(3) as u64;
+                let limit = [None, Some(turns - 1), Some(turns), Some(turns + 1)][self.draw(4)];
+                Step::Loop { label, turns, limit, steps: self.target_steps(label, Around::Loop, depth) }
+            }
+            _ => {
+                let label = self.name();
+                Step::Block { label, steps: self.target_steps(label, Around::Block, depth) }
+            }
+        }
+    }
+
+    fn target_steps(&mut self, label: usize, around: Around, depth: u32) -> Vec<Step> {
+        self.around.push((label, around));
+        let steps = self.steps(depth - 1);
+        self.around.pop();
+        steps
+    }
+
+    /// A statement that leaves what is around it, when anything is.
+    fn jump(&mut self, depth: u32) -> Option<Step> {
+        if self.around.is_empty() {
+            return None;
+        }
+        let index = self.draw(self.around.len());
+        let (label, around) = self.around[index];
+        let innermost = self.around[index + 1..].iter().all(|&(_, inner)| inner != Around::Loop);
+        let named = around != Around::Loop || !innermost || self.draw(2) == 0;
+        Some(match around {
+            Around::Loop if self.draw(2) == 0 => Step::Continue { label, named },
+            Around::Value => Step::Break { label, named, value: Some(self.number(depth)) },
+            _ => Step::Break { label, named, value: None },
+        })
+    }
+
+    /// A `switch` whose arms cover its scrutinee, each reached, the last of which goes on after it.
+    fn choice(&mut self, depth: u32, gives: bool) -> Choice {
+        let scrutinee = match self.draw(3) {
+            0 => Scrutinee::Number(self.number(depth)),
+            1 => Scrutinee::Less(self.number(depth), self.number(depth)),
+            _ => Scrutinee::Kind(self.number(depth)),
+        };
+        let count = match scrutinee {
+            Scrutinee::Number(_) => None,
+            Scrutinee::Less(..) => Some(2),
+            Scrutinee::Kind(_) => Some(3),
+        };
+        let mut left: Vec<u64> = (0..count.unwrap_or(6)).collect();
+        let mut arms = Vec::new();
+        while !left.is_empty() && self.draw(5) > 0 {
+            let value = left[self.draw(left.len())];
+            if self.draw(3) == 0 {
+                let patterns = vec![[None, Some(value)][self.draw(2)]];
+                arms.push(self.choice_arm(&scrutinee, patterns, true));
+                continue;
+            }
+            left.retain(|&other| other != value);
+            let mut patterns = vec![Some(value)];
+            if left.len() > 1 && self.draw(4) == 0 {
+                patterns.push(left.pop());
+            }
+            arms.push(self.choice_arm(&scrutinee, patterns, false));
+        }
+        if count.is_none() || !left.is_empty() {
+            arms.push(self.choice_arm(&scrutinee, vec![None], false));
+        }
+        let last = arms.len() - 1;
+        for (index, (arm, bound)) in arms.iter_mut().enumerate() {
+            let scope = self.variables.len();
+            self.variables.extend(bound.take());
+            if arm.guard.is_some() {
+                arm.guard = Some((self.number(depth.min(1)), self.number(depth.min(1))));
+            }
+            if self.draw(2) == 0 {
+                arm.steps = self.steps(depth);
+            }
+            let jump = if index < last && self.draw(3) == 0 { self.jump(depth) } else { None };
+            if jump.is_none() && gives {
+                arm.value = Some(self.number(depth));
+            }
+            arm.steps.extend(jump);
+            self.variables.truncate(scope);
+        }
+        Choice { scrutinee, arms: arms.into_iter().map(|(arm, _)| arm).collect() }
+    }
+
+    /// An arm before its guard, statements and value are drawn, with the variable they read.
+    fn choice_arm(
+        &mut self,
+        scrutinee: &Scrutinee,
+        patterns: Vec<Option<u64>>,
+        guarded: bool,
+    ) -> (ChoiceArm, Option<(usize, String)>) {
+        let name = self.name();
+        let text = match (scrutinee, patterns.as_slice()) {
+            (Scrutinee::Number(_), [None]) if guarded => Some(format!("v{name}")),
+            (Scrutinee::Kind(_), [Some(0)]) => Some(format!("v{name}")),
+            (Scrutinee::Kind(_), [Some(1)]) => Some(format!("(v{name}.left + v{name}.right)")),
+            _ => None,
+        };
+        let text = text.filter(|_| self.draw(3) > 0);
+        let arm = ChoiceArm {
+            patterns,
+            binding: text.is_some().then_some(name),
+            guard: guarded.then_some((Number::Literal(0), Number::Literal(0))),
+            steps: Vec::new(),
+            value: None,
+        };
+        (arm, text.map(|text| (name, text)))
+    }
+}
+
+/// A generated program as nya writes it.
+struct ControlPrinter(String);
+
+impl ControlPrinter {
+    fn number(&mut self, number: &Number) {
+        match number {
+            Number::Literal(value) => self.0.push_str(&format!("N{value}")),
+            Number::Variable(_, text) => self.0.push_str(text),
+            Number::Marked(inner) => {
+                self.0.push_str("mark(");
+                self.number(inner);
+                self.0.push(')');
+            }
+            Number::Sum(left, right) => self.pair(left, " + ", right),
+            Number::Switch(choice) => {
+                self.0.push('(');
+                self.choice(choice);
+                self.0.push(')');
+            }
+            Number::Block { label, steps, value } => {
+                self.0.push('(');
+                if let Some(label) = label {
+                    self.0.push_str(&format!("block:l{label} "));
+                }
+                self.block(steps, Some(value));
+                self.0.push(')');
+            }
+        }
+    }
+
+    fn pair(&mut self, left: &Number, operator: &str, right: &Number) {
+        self.0.push('(');
+        self.number(left);
+        self.0.push_str(operator);
+        self.number(right);
+        self.0.push(')');
+    }
+
+    fn block(&mut self, steps: &[Step], value: Option<&Number>) {
+        self.0.push_str("{\n");
+        for step in steps {
+            self.step(step);
+            self.0.push('\n');
+        }
+        if let Some(value) = value {
+            self.number(value);
+        }
+        self.0.push('}');
+    }
+
+    fn step(&mut self, step: &Step) {
+        match step {
+            Step::Set(variable, value) => {
+                self.0.push_str(&format!("v{variable} = "));
+                self.number(value);
+                self.0.push(';');
+            }
+            Step::Switch(choice) => self.choice(choice),
+            Step::Loop { label, turns, limit, steps } => {
+                let limit = limit.map_or("none".to_owned(), |limit| format!("iterations {limit}"));
+                self.0.push_str(&format!(
+                    "let mut c{label}: u64 = 0;\nloop:l{label} limit {limit} {{\nc{label} = c{label} + 1;\n\
+                     switch c{label} > {turns} {{ case true {{ break; }} case false {{}} }}\n"
+                ));
+                self.block(steps, None);
+                self.0.push('}');
+            }
+            Step::Block { label, steps } => {
+                self.0.push_str(&format!("block:l{label} "));
+                self.block(steps, None);
+            }
+            Step::Break { label, named, value } => {
+                self.0.push_str(&if *named { format!("break l{label}") } else { "break".to_owned() });
+                if let Some(value) = value {
+                    self.0.push(' ');
+                    self.number(value);
+                }
+                self.0.push(';');
+            }
+            Step::Continue { label, named } => {
+                self.0.push_str(&if *named { format!("continue l{label};") } else { "continue;".to_owned() });
+            }
+        }
+    }
+
+    fn choice(&mut self, choice: &Choice) {
+        self.0.push_str("switch ");
+        match &choice.scrutinee {
+            Scrutinee::Number(number) => self.number(number),
+            Scrutinee::Less(left, right) => self.pair(left, " < ", right),
+            Scrutinee::Kind(number) => {
+                self.0.push_str("kind_of(");
+                self.number(number);
+                self.0.push(')');
+            }
+        }
+        self.0.push_str(" {\n");
+        for arm in &choice.arms {
+            let bound = arm.binding.map(|binding| format!("v{binding}"));
+            let patterns: Vec<String> = arm
+                .patterns
+                .iter()
+                .map(|pattern| match (&choice.scrutinee, pattern) {
+                    (_, None) => bound.clone().unwrap_or("_".to_owned()),
+                    (Scrutinee::Number(_), Some(value)) => value.to_string(),
+                    (Scrutinee::Less(..), Some(value)) => (*value == 1).to_string(),
+                    (Scrutinee::Kind(_), Some(variant)) => {
+                        let bound = bound.as_ref().map_or(String::new(), |bound| format!("({bound})"));
+                        format!("{}{bound}", [".one", ".pair", ".none"][*variant as usize])
+                    }
+                })
+                .collect();
+            self.0.push_str(&format!("case {} ", patterns.join(", ")));
+            if let Some((left, right)) = &arm.guard {
+                self.0.push_str("if ");
+                self.pair(left, " < ", right);
+                self.0.push(' ');
+            }
+            self.block(&arm.steps, arm.value.as_ref());
+            self.0.push('\n');
+        }
+        self.0.push('}');
+    }
+}
+
+/// A generated program run here, statement by statement as the specs state each, the reference of its native run.
+struct ControlEvaluator {
+    values: Vec<u64>,
+    output: String,
+    steps: u32,
+}
+
+impl ControlEvaluator {
+    fn number(&mut self, number: &Number) -> Result<u64, Leave> {
+        Ok(match number {
+            Number::Literal(value) => *value,
+            Number::Variable(variable, _) => self.values[*variable],
+            Number::Marked(inner) => {
+                let value = self.number(inner)?;
+                self.output.push_str(&format!("{value} "));
+                value
+            }
+            Number::Sum(left, right) => {
+                let left = self.number(left)?;
+                left.checked_add(self.number(right)?).ok_or(Leave::Discard)?
+            }
+            Number::Switch(choice) => self.choice(choice)?,
+            Number::Block { label, steps, value } => {
+                let run = self.run(steps).and_then(|()| self.number(value));
+                match run {
+                    Err(Leave::Break(target, value)) if Some(target) == *label => value,
+                    run => run?,
+                }
+            }
+        })
+    }
+
+    fn less(&mut self, left: &Number, right: &Number) -> Result<bool, Leave> {
+        let left = self.number(left)?;
+        Ok(left < self.number(right)?)
+    }
+
+    fn choice(&mut self, choice: &Choice) -> Result<u64, Leave> {
+        // A scrutinee's order in its patterns, and what a pattern of it binds.
+        let (order, bound) = match &choice.scrutinee {
+            Scrutinee::Number(number) => {
+                let value = self.number(number)?;
+                (value, value)
+            }
+            Scrutinee::Less(left, right) => (u64::from(self.less(left, right)?), 0),
+            Scrutinee::Kind(number) => match self.number(number)? {
+                0 => (2, 0),
+                value @ 1..=3 => (0, value),
+                value => (1, value.checked_mul(2).and_then(|twice| twice.checked_add(1)).ok_or(Leave::Discard)?),
+            },
+        };
+        for arm in &choice.arms {
+            if !arm.patterns.iter().any(|pattern| pattern.is_none_or(|value| value == order)) {
+                continue;
+            }
+            if let Some(binding) = arm.binding {
+                self.values[binding] = bound;
+            }
+            if let Some((left, right)) = &arm.guard
+                && !self.less(left, right)?
+            {
+                continue;
+            }
+            self.run(&arm.steps)?;
+            return arm.value.as_ref().map_or(Ok(0), |value| self.number(value));
+        }
+        panic!("a generated `switch` covers every value")
+    }
+
+    fn run(&mut self, steps: &[Step]) -> Result<(), Leave> {
+        for step in steps {
+            self.steps += 1;
+            if self.steps > GENERATED_STEPS_MAX {
+                return Err(Leave::Discard);
+            }
+            match step {
+                Step::Set(variable, value) => self.values[*variable] = self.number(value)?,
+                Step::Switch(choice) => {
+                    self.choice(choice)?;
+                }
+                Step::Loop { label, turns, limit, steps } => {
+                    for turn in 0..*turns {
+                        match self.run(steps) {
+                            Err(Leave::Break(target, _)) if target == *label => break,
+                            Err(Leave::Continue(target)) if target == *label => {}
+                            run => run?,
+                        }
+                        if *limit == Some(turn) {
+                            return Err(Leave::Trap);
+                        }
+                    }
+                }
+                Step::Block { label, steps } => match self.run(steps) {
+                    Err(Leave::Break(target, _)) if target == *label => {}
+                    run => run?,
+                },
+                Step::Break { label, value, .. } => {
+                    let value = value.as_ref().map_or(Ok(0), |value| self.number(value))?;
+                    return Err(Leave::Break(*label, value));
+                }
+                Step::Continue { label, .. } => return Err(Leave::Continue(*label)),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Generated programs of nested `switch`es, loops and labelled blocks, as statements and as values, print natively what
+/// the reference evaluator prints, and trap where a `limit` is passed.
+#[test]
+fn generated_control_flow_runs_as_the_reference_evaluator_does() {
+    let name = "lower::control::generated_control_flow_runs_as_the_reference_evaluator_does";
+    seeded_run(&SeededTest::new("backend", name, 200), |seed| {
+        let variables = (0..3).map(|index| (index, format!("v{index}"))).collect();
+        let mut generator =
+            ControlGenerator { random: Random::from_seed(seed), names: 2, variables, around: Vec::new() };
+        let (steps, output, trapped) = loop {
+            let mut steps = generator.steps(GENERATED_DEPTH_MAX);
+            let last = |index: usize| Number::Marked(Box::new(Number::Variable(index, format!("v{index}"))));
+            steps.extend((0..3).map(|index| Step::Set(index, last(index))));
+            let values = vec![0; generator.names + 1];
+            let mut evaluator = ControlEvaluator { values, output: String::new(), steps: 0 };
+            match evaluator.run(&steps) {
+                Ok(()) => break (steps, evaluator.output, false),
+                Err(Leave::Trap) => break (steps, evaluator.output, true),
+                Err(Leave::Discard) => {}
+                Err(Leave::Break(..) | Leave::Continue(_)) => panic!("a generated jump leaves what is around it"),
+            }
+        };
+        let mut printer = ControlPrinter(GENERATED_HEAD.to_owned());
+        printer.0.push_str("const main := fn() {\nlet mut v0: u64 = 0;\nlet mut v1: u64 = 0;\nlet mut v2: u64 = 0;\n");
+        printer.block(&steps, None);
+        printer.0.push_str("\n};\n");
+        let (code, printed) = program_run("control_generated", &printer.0);
+        if (code != 0, printed.as_str()) != (trapped, output.as_str()) {
+            let expected = if trapped { "a trap" } else { "0" };
+            return Err(format!("{}\ngives {code}, {printed:?}; {expected}, {output:?} expected", printer.0));
+        }
+        Ok(())
+    });
 }

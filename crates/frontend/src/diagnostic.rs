@@ -217,12 +217,38 @@ pub enum Code {
     /// A program whose objects the linker refused: it imports a symbol no library defines, R-337.
     LinkRefused = 29,
     /// A name declared, given or bound twice: a second function of one name, operator or conversion in a scope, equal
-    /// in parameter and result types, R-186.
+    /// in parameter and result types, R-186, a field, a variant, a literal's field, R-102, or another name of one scope,
+    /// or one shadowing a constant or a `let mut`, R-210, R-258, R-021.
     NameTaken = 30,
     /// A `const _` without a tag, which nothing can reach, R-064.
     TagMissing = 31,
     /// A new name in a pattern without `as`, or an `as` that gives none, its fix the one spelling, R-212.
     PatternNameInvalid = 32,
+    /// A struct literal without a field that has no default, R-049.
+    FieldMissing = 33,
+    /// A write or a `&mut` through what no `mut` marks, R-047, or one of a value that is no place, R-113.
+    PlaceInvalid = 34,
+    /// A `switch` that leaves a value of its scrutinee to no arm, R-046.
+    SwitchUncovered = 35,
+    /// A `case` no value reaches, since the arms before it take all of its own, R-046.
+    ArmUnreachable = 36,
+    /// A pattern its scrutinee's type does not have, or a value where a constant stands, R-212.
+    PatternInvalid = 37,
+    /// A `break` or `continue` out of no loop or label, or one its target does not take, R-284.
+    JumpInvalid = 38,
+    /// A `limit` clause its loop does not take, R-067.
+    LimitInvalid = 39,
+    /// A block used as a value that control leaves at its end without one, R-061, or a value where a function's body
+    /// ends, R-050.
+    BlockValueInvalid = 40,
+    /// A constant, type or alias whose computation needs itself, once per cycle, R-198.
+    NeedsItself = 41,
+    /// A `let mut` from an untyped value that states no type, R-210.
+    TypeUnstated = 42,
+    /// A constant, type or alias that needs more than `check::NEEDS_MAX` others in a row, R-198.
+    NeedsTooLong = 43,
+    /// Two scopes or declarations of one stable symbol, R-025.
+    SymbolTaken = 44,
 }
 
 /// The digits every code is written with, R-145.
@@ -267,6 +293,18 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::NameTaken, summary: "name taken" },
     CodeEntry { code: Code::TagMissing, summary: "missing tag" },
     CodeEntry { code: Code::PatternNameInvalid, summary: "invalid pattern name" },
+    CodeEntry { code: Code::FieldMissing, summary: "field missing" },
+    CodeEntry { code: Code::PlaceInvalid, summary: "place not writable" },
+    CodeEntry { code: Code::SwitchUncovered, summary: "uncovered switch" },
+    CodeEntry { code: Code::ArmUnreachable, summary: "unreachable arm" },
+    CodeEntry { code: Code::PatternInvalid, summary: "invalid pattern" },
+    CodeEntry { code: Code::JumpInvalid, summary: "invalid break or continue" },
+    CodeEntry { code: Code::LimitInvalid, summary: "invalid limit" },
+    CodeEntry { code: Code::BlockValueInvalid, summary: "invalid block value" },
+    CodeEntry { code: Code::NeedsItself, summary: "a value or type that needs itself" },
+    CodeEntry { code: Code::TypeUnstated, summary: "type not stated" },
+    CodeEntry { code: Code::NeedsTooLong, summary: "too many values or types needed in a row" },
+    CodeEntry { code: Code::SymbolTaken, summary: "two declarations of one symbol" },
 ];
 
 impl Code {

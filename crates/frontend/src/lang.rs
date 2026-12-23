@@ -548,7 +548,7 @@ const FAMILIES: &[(&str, &str)] = &[
     ("atomic.", "P9"),
     ("volatile.", "P8"),
     ("cpu.", "P3"),
-    ("meta.", "P1a"),
+    ("meta.", "P5"),
     ("literal.", "P5"),
     ("build.", "P5"),
     ("bench.", "P7"),
@@ -642,6 +642,29 @@ const _: () = assert!(size_of::<Integer>() == 32);
 const _: () = assert!(size_of::<Operation>() == 1);
 const _: () = assert!(size_of::<Intrinsic>() == 3);
 
+// ------------------------------------------------------------------------------------------------- meta primitives
+
+/// A `meta` primitive P1a reaches, the row `meta` primitives of COMPILER_SPEC, Intrinsics: what `std/meta` declares
+/// without a body, and the checker types by its arguments.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Primitive {
+    /// `meta.element(pointer, index)`, R-247.
+    Element,
+}
+const _: () = assert!(size_of::<Primitive>() == 1);
+
+/// Each primitive by the name after `meta.`.
+const PRIMITIVES: &[(&str, Primitive)] = &[("element", Primitive::Element)];
+
+impl Primitive {
+    /// The primitive `@intrinsic("meta.<name>")` names, `None` for another name or one a later phase brings.
+    pub fn parse(name: &str) -> Option<Self> {
+        let name = name.strip_prefix("meta.")?;
+        PRIMITIVES.iter().find(|(known, _)| *known == name).map(|(_, primitive)| *primitive)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,7 +731,9 @@ mod tests {
         assert_eq!(intrinsic_parse("u8.frobnicate"), Err(IntrinsicProblem::Unknown));
         assert_eq!(intrinsic_parse("u32.shift_left"), Err(IntrinsicProblem::Later("P5")));
         assert_eq!(intrinsic_parse("f32.float_add"), Err(IntrinsicProblem::Later("P3")));
-        assert_eq!(intrinsic_parse("meta.element"), Err(IntrinsicProblem::Later("P1a")));
+        assert_eq!(intrinsic_parse("meta.fields"), Err(IntrinsicProblem::Later("P5")));
+        assert_eq!(Primitive::parse("meta.element"), Some(Primitive::Element));
+        assert_eq!((Primitive::parse("meta.fields"), Primitive::parse("element")), (None, None));
         assert_eq!(intrinsic_parse("u8.convert_wrap.u16"), Err(IntrinsicProblem::Later("P2")));
     }
 

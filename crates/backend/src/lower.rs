@@ -4,7 +4,8 @@
 //! A place is a `ptr`, or such a value, whose bytes a `field` or a `load` reads where they are.
 //!
 //! This file walks the body's rows; `lower/` lowers them, a file per item of P1a: `places.rs`, `calls.rs`, `control.rs`
-//! and `scalars.rs`. A row whose item has not landed reports not supported yet.
+//! and `scalars.rs`, and `program.rs` gathers a program's modules. A row whose item has not landed reports not supported
+//! yet.
 
 use std::collections::BTreeMap;
 
@@ -19,8 +20,10 @@ use crate::ir::{Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolK
 mod calls;
 mod control;
 mod places;
+mod program;
 mod scalars;
 
+pub use program::{entry_declared, program_lower};
 pub use scalars::opcode_of;
 
 /// The machine class of a scalar.
@@ -92,7 +95,9 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
     let symbol = table.add(SymbolKind::Function, input.symbol.as_bytes());
     let _span = harness::probe!("lower", u64::from(symbol.0));
     let parameters: Vec<Type> = input.parameters.iter().map(|&parameter| ir_type(parameter)).collect();
-    let mut builder = FunctionBuilder::new(symbol, &parameters, ir_type(input.result));
+    // A parameter of `void` is no parameter of the lowered function, as its argument is none of the call.
+    let passed: Vec<Type> = parameters.iter().copied().filter(|parameter| !parameter.is_void()).collect();
+    let mut builder = FunctionBuilder::new(symbol, &passed, ir_type(input.result));
     for layout in &input.aggregates {
         let parts: Vec<(u64, Type)> =
             input.aggregate_parts(layout).iter().map(|&(offset, part)| (offset, ir_type(part))).collect();
@@ -104,10 +109,13 @@ pub fn function_lower(input: &FunctionInput, table: &mut SymbolTable) -> IrFunct
         builder,
         locals: vec![Storage::Undefined; input.body.locals.len()],
         places: vec![None; input.body.places.len()],
+        exits: vec![None; input.body.targets.len()],
     };
-    for index in 0..input.parameters.len() as u32 {
-        let value = lowerer.builder.parameter(index);
-        lowerer.local_define(index, value);
+    let mut position = 0;
+    for (local, parameter) in parameters.iter().enumerate() {
+        let value = if parameter.is_void() { Value::NONE } else { lowerer.builder.parameter(position) };
+        position += u32::from(!parameter.is_void());
+        lowerer.local_define(local as u32, value);
     }
     lowerer.body();
     harness::log!(Level::Debug, "lower.function", text = &input.symbol);
@@ -143,6 +151,8 @@ struct Lowerer<'input, 'table> {
     locals: Vec<Storage>,
     /// Each place's address once computed, so rows sharing a place evaluate its operands once.
     places: Vec<Option<Value>>,
+    /// Where a `break` and a `continue` of each target go, once its lowering has begun.
+    exits: Vec<Option<control::Exit>>,
 }
 
 impl Lowerer<'_, '_> {
@@ -168,8 +178,8 @@ impl Lowerer<'_, '_> {
             Expression::Call { callee, arguments } => self.call(callee, arguments),
             Expression::CallValue { callee, arguments } => self.call_value(shape, callee, arguments),
             Expression::Intrinsic { intrinsic, arguments } => self.intrinsic(intrinsic, arguments, site),
-            Expression::Element { pointer, index } => self.element(pointer, index),
-            Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms),
+            Expression::Element { place, index } => self.element(place, index),
+            Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms, site),
             Expression::Loop { block, target } => self.repeat(block, target, site),
             Expression::Block { block, target } => self.block_value(shape, block, target),
         };

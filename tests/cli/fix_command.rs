@@ -362,18 +362,18 @@ fn fix_undoes_a_rename_that_took_effect_and_reported_an_error() {
     assert_eq!(text_of(&plain, "helper.nl"), HELPER_BROKEN);
 }
 
-/// What the file's text alone decides is fixed though its program does not load yet, here for an import of the whole
-/// `std`, P5's, and a phase that stops the run stays reported.
+/// What the file's text alone decides is fixed though its program does not check yet, here for a pattern of a `let`,
+/// P6's, and a phase that stops the run stays reported.
 #[test]
 fn fix_writes_new_names_with_as_where_the_program_stops_at_a_later_phase() {
     let source = |word| {
         format!(
-            "scope main;\n\nconst std := scope \"std\";\n\nconst main := fn() {{\n    let .{{ width{word}w }} := size;\n}};\n"
+            "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {{\n    let .{{ width{word}w }} := size;\n}};\n"
         )
     };
     let platform = project(&[("main.nl", &source(" = "))]);
     let run = nya(&platform, &["fix", "/project/main.nl"]);
-    let reported = "nya fix: changed `/project/main.nl` before it stopped, edits 1\nnya fix: not supported yet: P5\n";
+    let reported = "nya fix: changed `/project/main.nl` before it stopped, edits 1\nnya fix: not supported yet: P6\n";
     assert_eq!((run.code, run.stderr.as_str()), (2, reported), "{}", run.stdout);
     assert_eq!(text_of(&platform, "main.nl"), source(" as "));
 

@@ -23,7 +23,7 @@ use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replac
 
 use crate::commands::Invocation;
 use crate::format_command::{FileKind, file_kind};
-use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, program_diagnostics, program_report, std_directory};
+use crate::{EXIT_ENVIRONMENT, EXIT_USAGE, Output, Target, program_report, std_directory};
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
 /// edits halve each round, and one fix reveals the next a few times, not without end.
@@ -81,7 +81,7 @@ pub(crate) fn fix(
         }
         harness::not_supported(phase);
     }
-    program_report(&round.loaded, |file| program_diagnostics(&round.loaded, file), output)
+    program_report(&round.loaded, |file| round.loaded.checked_diagnostics(file), output)
 }
 
 /// What a round asks of the program.
@@ -223,7 +223,7 @@ impl Round {
         };
         let diagnostics = |&file| match depth {
             Depth::File => loaded.database.file_diagnostics(file).to_vec(),
-            Depth::Program => program_diagnostics(&loaded, file),
+            Depth::Program => loaded.checked_diagnostics(file),
         };
         let diagnostics = loaded.database.files().iter().map(diagnostics).collect();
         Self { loaded, diagnostics }

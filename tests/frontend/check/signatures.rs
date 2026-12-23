@@ -118,8 +118,8 @@ fn a_type_holding_itself_by_value_is_never_clean_though_nothing_uses_it() {
     let platform = platform_with_std(Seed(0));
     let types = "const A := struct { b: B; };\n\nconst B := struct { a: A; };\n";
     for rest in ["", "\nconst f := fn(a: *A) { };\n"] {
-        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{types}{rest}").as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-198's error: {rest}");
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{types}{rest}").as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0041".to_owned(), 3)]), "{diagnostics:?}");
     }
 }
 
@@ -133,13 +133,22 @@ fn a_name_declared_twice_in_a_scope_or_a_struct_is_never_clean() {
         "const f := 1;\n\nconst f := fn() {};",
         "const f := fn() {};\n\nconst f := 1;",
     ] {
-        let (code, errors) = check_error_text(&platform, format!("scope main;\n\n{twice}\n").as_bytes());
-        assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-210's error: {twice}");
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{twice}\n").as_bytes());
+        assert_eq!((code, diagnostics.len()), (1, 1), "R-210's error: {twice}: {diagnostics:?}");
+        assert_eq!(diagnostics[0]["code"], "N0030", "{twice}");
     }
-    let equal = b"scope main;\n\nconst f := fn(a: u8) {};\n\nconst f := fn(a: u16) {};\n\nconst f := fn(b: u8) {};\n";
-    let (_, code, diagnostics) = check_run(&platform, equal);
-    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0030".to_owned(), 7)]), "equal overloads, R-186");
-    let untagged = b"scope main;\n\nconst _ := 1;\n\nconst _ := 2;\n\nconst f := fn(a: u8) {};\n\n\
+    for (equal, line) in [
+        ("const f := fn(a: u8) {};\n\nconst f := fn(a: u16) {};\n\nconst f := fn(b: u8) {};", 7),
+        ("const P := struct {};\n\nconst P.f := fn(a: u8) {};\n\nconst P.f := fn(b: u8) {};", 7),
+        ("const P := struct {};\n\nconst Q := P;\n\nconst P.f := fn(a: u8) {};\n\nconst Q.f := fn(b: u8) {};", 9),
+        ("const g := fn() {\n    const f := fn(a: u8) {};\n    const f := fn(b: u8) {};\n};", 5),
+    ] {
+        let (_, code, diagnostics) = check_run(&platform, format!("scope main;\n\n{equal}\n").as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0030".to_owned(), line)]), "R-186: {equal}");
+    }
+    let untagged =
+        b"scope main;\n\nconst _ := 1;\n\nconst _ := 2;\n\nconst P := struct {};\n\nconst P.f := fn(a: u8) {};\n\n\
+        const P.f := fn(a: u16) {};\n\nconst f := fn(a: u8) {};\n\n\
         const f := fn(a: u16) {};\n";
     let (_, code, diagnostics) = check_run(&platform, untagged);
     let expected = vec![("N0031".to_owned(), 3), ("N0031".to_owned(), 5)];

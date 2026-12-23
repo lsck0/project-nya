@@ -16,12 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use backend::codegen_llvm::{CodegenError, CodegenOptions, Object, modules_generate};
-use backend::ir::Module;
 use backend::link::{LinkError, executable_link};
 use backend::lower;
 
-use frontend::check::Implementation;
-use frontend::database::{self, Database, Declaration, SourceFile, SourceText};
+use frontend::database::{self, SourceFile, SourceText};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -541,14 +539,14 @@ fn check(
         Some("fold") => fold_dump(&loaded, output),
         _ => {}
     }
-    let mut exit_code = program_report(&loaded, |file| program_diagnostics(&loaded, file), output);
+    let mut exit_code = program_report(&loaded, |file| loaded.checked_diagnostics(file), output);
     let declarations = loaded.database.check_count();
     harness::log!(Level::Debug, "check.program", declarations, output.counts.of("errors"));
     if exit_code == EXIT_SUCCESS {
         loaded.database.functions_lower();
         exit_code = program_report(&loaded, |file| loaded.database.file_code_diagnostics(file), output);
     }
-    if exit_code == EXIT_SUCCESS && name != "check" && !entry_declared(&loaded, root) {
+    if exit_code == EXIT_SUCCESS && name != "check" && !lower::entry_declared(&loaded, root) {
         root_report(&loaded, root, &Diagnostic::entry_missing(FileId(0), &root.to_string_lossy()), output);
         exit_code = EXIT_PROGRAM;
     }
@@ -567,7 +565,7 @@ fn check(
             harness::not_supported(phase);
         }
         if dump == Some("codegen") {
-            for module in modules_lower(&loaded, root) {
+            for module in lower::program_lower(&loaded, root) {
                 for item in module.items() {
                     output.event(&dump_event("codegen", item.fields(), &item.line()));
                 }
@@ -578,105 +576,19 @@ fn check(
     (exit_code, Some((loaded, root)))
 }
 
-/// Every diagnostic of a loaded file, its own, its imports' and the checker's.
-fn program_diagnostics(loaded: &Loaded, file: SourceFile) -> Vec<Diagnostic> {
-    let mut diagnostics = loaded.diagnostics(file);
-    diagnostics.extend(loaded.database.file_check_diagnostics(file));
-    diagnostics
-}
-
-/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature, a
-/// declared type's layout and its body's rows.
+/// `-compiler_dump check`: one event per declaration of every file that checks, in load order, with its signature,
+/// a type's layout and its body's rows.
 fn check_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let path = database.path(file).to_string_lossy().into_owned();
-        for &declaration in &database.file_summary(file).declarations {
+        for declaration in database.declarations(file) {
             let (mut fields, line) = database.declaration_item(declaration);
             fields.insert("path".to_owned(), path.clone().into());
             output.event(&dump_event("check", fields, &format!("{path} {line}")));
         }
     }
-}
-
-/// Whether the declaration is the function a program enters, `main := fn()` with a body, whatever its body holds.
-fn is_entry(database: &Database, declaration: Declaration) -> bool {
-    database.declaration_key(declaration).name == ROOT_FUNCTION
-        && database.declaration_signature(declaration).function().is_some_and(|function| {
-            let result = function.result.as_named(database);
-            function.implementation == Implementation::Body
-                && function.parameters.is_empty()
-                && result.is_some_and(|result| Some(result) == database.language_items().void)
-        })
-}
-
-/// Whether the root file declares the program's entry.
-fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
-    let database = &loaded.database;
-    let file = database.file(root).expect("the root file that checked is loaded");
-    database.file_summary(file).declarations.iter().any(|&declaration| is_entry(database, declaration))
-}
-
-/// One module per file that declares a function to lower, in load order, its functions in source order; the root
-/// file's module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts
-/// the query the build loop keys on, COMPILER_SPEC, Salsa.
-fn modules_lower(loaded: &Loaded, root: &Path) -> Vec<Arc<Module>> {
-    let database = &loaded.database;
-    let mut modules = Vec::new();
-    for loaded_file in &loaded.files {
-        let file = loaded_file.file;
-        let mut inputs = Vec::new();
-        let mut starts = Vec::new();
-        let mut entry = None;
-        for &declaration in &database.file_summary(file).declarations {
-            if database.function_code(declaration).is_none() {
-                continue;
-            }
-            let Some(input) = database.function_input(declaration) else { continue };
-            if database.path(file) == root && entry.is_none() && is_entry(database, declaration) {
-                entry = Some(inputs.len() as u32);
-            }
-            inputs.push(input);
-            starts.push(database.declaration_start(declaration).expect("a lowered declaration stands in its file"));
-        }
-        if inputs.is_empty() {
-            continue;
-        }
-        let name = module_name(database.layout(), database.path(file));
-        let mut module = lower::module_lower(&name, &inputs, entry);
-        let lines = LineIndex::new(database.text(file).bytes());
-        lower::module_sites_place(&mut module, &database.path(file).to_string_lossy(), |function, offset| {
-            let position = lines.position(starts[function] + offset);
-            (position.line, position.column)
-        });
-        modules.push(Arc::new(module));
-    }
-    modules
-}
-
-/// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
-/// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
-/// other byte; a file of the toolchain's `std/` opens with `std-_`, and one not ending in `.nl` ends in `-_`. No two
-/// paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`.
-fn module_name(layout: &Layout, path: &Path) -> String {
-    let (mut name, relative) = match path.strip_prefix(&layout.std) {
-        Ok(relative) => (format!("{}-_", loader::STD_DIRECTORY), relative),
-        Err(_) => (String::new(), path.strip_prefix(&layout.project).unwrap_or(path)),
-    };
-    let bytes = relative.as_os_str().as_encoded_bytes();
-    let stem = bytes.strip_suffix(b".nl");
-    for &byte in stem.unwrap_or(bytes) {
-        match byte {
-            b'/' => name.push_str("--"),
-            b'_' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => name.push(char::from(byte)),
-            _ => name.push_str(&format!("-{byte:02x}")),
-        }
-    }
-    if stem.is_none() {
-        name.push_str("-_");
-    }
-    name
 }
 
 /// Held by each `build` and `run` of this process while it links, so one thread never rewrites an object in
@@ -685,8 +597,6 @@ fn module_name(layout: &Layout, path: &Path) -> String {
 /// lock, and another process's build of the same project is not ordered against it.
 static OUT_WRITER: Mutex<()> = Mutex::new(());
 
-/// The function the root file's module enters, until the `root` item lands at P5.
-const ROOT_FUNCTION: &str = "main";
 /// Where a build writes its objects and its executable, under the project root, R-021.
 const OBJECT_DIRECTORY: &str = "out/cache";
 const EXECUTABLE_DIRECTORY: &str = "out/bin";
@@ -704,7 +614,7 @@ fn build(
     let _span = harness::probe!("build");
     let (exit_code, loaded) = check(invocation, target, platform, executor, output);
     let Some((loaded, root)) = loaded.filter(|_| exit_code == EXIT_SUCCESS) else { return exit_code };
-    let modules = modules_lower(&loaded, &root);
+    let modules = lower::program_lower(&loaded, &root);
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let objects = objects_or_crash(modules_generate(executor, modules, &CodegenOptions::host()));
     let project = &loaded.database.layout().project;
@@ -987,6 +897,15 @@ fn load_dump(loaded: &Loaded, output: &Output<'_>) {
         fields.insert("scope".to_owned(), summary.scope_name().into());
         fields.insert("declarations".to_owned(), Value::Array(declarations));
         fields.insert("imports".to_owned(), Value::Array(imports));
+        output.event(&dump_event("load", fields, &line));
+    }
+    for (path, scopes) in database.directory_names() {
+        let path = path.to_string_lossy().into_owned();
+        let line = format!("{path} directory scopes {}", scopes.join(" "));
+        let mut fields = Map::new();
+        fields.insert("path".to_owned(), path.into());
+        fields.insert("status".to_owned(), "directory".into());
+        fields.insert("scopes".to_owned(), scopes.into());
         output.event(&dump_event("load", fields, &line));
     }
 }
@@ -1368,6 +1287,8 @@ impl<'console> Output<'console> {
 
 #[cfg(test)]
 mod tests {
+    use backend::ir::Module;
+
     use super::*;
 
     #[test]
@@ -1447,36 +1368,6 @@ mod tests {
             assert!(commands::FORMATS.contains(&text));
         }
         assert_eq!(Format::parse("pretty"), None);
-    }
-
-    #[test]
-    fn module_names_are_valid_and_tell_every_path_apart() {
-        let layout = Layout { std: "/toolchain/std".into(), project: "/project".into() };
-        let name = |path: &str| module_name(&layout, Path::new(path));
-        assert_eq!(name("/project/main.nl"), "main");
-        assert_eq!(name("/project/a/b.nl"), "a--b");
-        assert_eq!(name("/project/a-b.nl"), "a-2db");
-        assert_eq!(name("/toolchain/std/io.nl"), "std-_io");
-        let paths = [
-            "/project/a/b.nl",
-            "/project/a-b.nl",
-            "/project/a.b.nl",
-            "/project/a--b.nl",
-            "/project/a-2db.nl",
-            "/project/a_b.nl",
-            "/project/a b.nl",
-            "/project/\u{e9}.nl",
-            "/project/main",
-            "/project/main.nl",
-            "/project/std/io.nl",
-            "/project/std-_io.nl",
-            "/toolchain/std/io.nl",
-            "/elsewhere/io.nl",
-        ];
-        let names: std::collections::BTreeSet<String> = paths.iter().map(|path| name(path)).collect();
-        assert_eq!(names.len(), paths.len(), "{names:?}");
-        let valid = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
-        assert!(names.iter().all(|name| name.bytes().all(valid)), "{names:?}");
     }
 
     #[test]

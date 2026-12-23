@@ -13,7 +13,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,8 +23,11 @@ use harness::intern::{NameId, NameInterner, TypePool};
 use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
-use crate::check::{self, CheckedBody, FunctionInput, LanguageItems, Operators, Signature, Type, TypeKey};
+use crate::check::{
+    self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, Needs, Operators, Signature, Type, TypeKey,
+};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
+use crate::lang::Scalar;
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
 use crate::precedence::{self, FilePrecedence, FoldedChains, PrecedenceTable};
@@ -68,12 +71,35 @@ pub struct SourceFile {
     pub text: SourceText,
 }
 
-/// The program's file set, sorted by path, the one input whole-program queries read, and the layout its imports
-/// resolve under, set once.
+/// A directory an import names or one inside it, which stands as a scope of its files, R-021.
+#[salsa::input(debug)]
+pub struct SourceDirectory {
+    #[returns(ref)]
+    pub path: PathBuf,
+    /// The files and directories its scope is made of, sorted, as its listing gave them: what else of it the program
+    /// loads, by a path of its own, is no part of its scope.
+    #[returns(ref)]
+    pub held: Vec<PathBuf>,
+}
+
+/// What an import names, R-021: a file's scope, or a directory's, which holds its files' and directories' scopes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScopeTarget {
+    File(SourceFile),
+    Directory(SourceDirectory),
+}
+
+const _: () = assert!(size_of::<SourceDirectory>() == 8);
+const _: () = assert!(size_of::<ScopeTarget>() == 12);
+
+/// The program's file set and the directories its imports read, each sorted by path, the one input whole-program
+/// queries read, and the layout its imports resolve under, set once.
 #[salsa::input(singleton, debug)]
 pub struct Program {
     #[returns(ref)]
     pub files: Vec<SourceFile>,
+    #[returns(ref)]
+    pub directories: Vec<SourceDirectory>,
     #[returns(ref)]
     pub layout: Layout,
 }
@@ -97,12 +123,15 @@ impl salsa::plumbing::FromId for DeclarationId {
     }
 }
 
-/// A declaration by its stable symbol, R-025: its file, its name, its signature syntax hash when it is a function, 0
-/// otherwise, and its ordinal among the file's declarations of an equal key, R-186.
+/// A declaration by its stable symbol, R-025: its file, the function whose body declares it, `None` for one of the file's
+/// scope, its name, its signature syntax hash when it is a function, 0 otherwise, and its ordinal among the
+/// declarations of an equal key, R-186.
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = DeclarationId, debug)]
 pub struct Declaration {
     #[returns(copy)]
     pub file: SourceFile,
+    #[returns(copy)]
+    pub owner: Option<Declaration>,
     #[returns(copy)]
     pub name: NameId,
     #[returns(copy)]
@@ -213,16 +242,27 @@ pub(crate) fn file_summary(db: &dyn salsa::Database, file: SourceFile) -> Arc<Fi
     let _span = harness::probe!("file_summary");
     let parsed = file_parse(db, file);
     let mut summary = summary_build(&parsed.tree, file.text(db).bytes());
-    let names = Names::get(db).interner(db);
-    summary.declarations = summary
-        .entries
-        .iter()
-        .map(|entry| {
-            let name = names.intern(summary.text_of(entry.name));
-            Declaration::new(db, file, name, signature_join(entry.signature), entry.ordinal)
-        })
-        .collect();
+    summary.declarations_intern(db, file, None);
     Arc::new(summary)
+}
+
+/// The constants a function's body declares, R-050, R-210, with their positions in the function's copy: `file_summary`'s
+/// twin one scope further in. Asked only of a function whose `DeclarationEntry::has_constants` says it has any.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn body_summary(db: &dyn salsa::Database, function: Declaration) -> Arc<BodySummary> {
+    let _span = harness::probe!("body_summary");
+    let Some(syntax) = declaration_syntax(db, function) else { return Arc::default() };
+    let mut summary = body_summary_build(&syntax);
+    summary.names.declarations_intern(db, function.file(db), Some(function));
+    Arc::new(summary)
+}
+
+/// The declaration table of a function's body, `scope_declarations`' twin: its constants by name with their blocks,
+/// position-free, so an edit that only moves them leaves what reads their names unexecuted.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn body_declarations(db: &dyn salsa::Database, function: Declaration) -> Arc<BodyTable> {
+    let _span = harness::probe!("body_declarations");
+    Arc::new(BodyTable::new(&body_summary(db, function)))
 }
 
 #[salsa::tracked(returns(clone))]
@@ -239,9 +279,15 @@ pub(crate) fn file_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> Ar
 #[salsa::tracked(returns(clone))]
 pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<DeclarationSyntax>> {
     let _span = harness::probe!("declaration_syntax");
+    if let Some(owner) = declaration.owner(db) {
+        let summary = body_summary(db, owner);
+        let entry = summary.names.declared(db, declaration)?;
+        let syntax = declaration_syntax(db, owner)?;
+        return Some(Arc::new(subtree_copy(&syntax.tree, &syntax.source, entry.node, None)));
+    }
     let file = declaration.file(db);
     let summary = file_summary(db, file);
-    let entry = summary.find(declaration_name(db, declaration), declaration.signature(db), declaration.ordinal(db))?;
+    let entry = summary.declared(db, declaration)?;
     let parsed = file_parse(db, file);
     Some(Arc::new(subtree_copy(&parsed.tree, file.text(db).bytes(), entry.node, None)))
 }
@@ -260,15 +306,73 @@ pub(crate) fn scope_declarations(db: &dyn salsa::Database, file: SourceFile) -> 
     let _span = harness::probe!("scope_declarations");
     let summary = file_summary(db, file);
     let broken = !file_diagnostics(db, file).is_empty();
-    let mut names = DeclarationTable { broken, ..DeclarationTable::default() };
-    for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
-        let name = text_push(&mut names.text, summary.text_of(entry.name));
-        names.entries.push(NameEntry { name, declaration, kind: entry.kind, public: entry.public });
-    }
-    let mut order: Vec<u32> = (0..names.entries.len() as u32).collect();
-    order.sort_by(|&left, &right| names.name_of(left).cmp(names.name_of(right)).then(left.cmp(&right)));
-    names.order = order;
-    Arc::new(names)
+    Arc::new(DeclarationTable::new(&summary, broken))
+}
+
+/// What an alias names once every alias on the way is followed, R-198; the error's silent nothing for one on a cycle or
+/// past `check::NEEDS_MAX`. It follows them itself, asking no other alias's.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn alias_target(db: &dyn salsa::Database, declaration: Declaration) -> Found {
+    let _span = harness::probe!("alias_target");
+    check::alias_target_build(db, declaration)
+}
+
+/// The declarations a constant's value or a type's layout needs, in source order, each once, R-198.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn declaration_needs(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Vec<Declaration>> {
+    let _span = harness::probe!("declaration_needs");
+    Arc::new(check::declaration_needs_build(db, declaration))
+}
+
+/// The declarations a run of `check::NEEDS_NEAR << doublings` needs leads to, each once. It asks only for runs half as
+/// long, so however long the needs run, the queries nest no deeper than `doublings`.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn needs_ahead(
+    db: &dyn salsa::Database,
+    declaration: Declaration,
+    needs: Needs,
+    doublings: u32,
+) -> Arc<Vec<Declaration>> {
+    let _span = harness::probe!("needs_ahead");
+    Arc::new(check::needs_ahead_build(db, declaration, needs, doublings))
+}
+
+/// Whether the declaration needs itself, needs one that does or needs more than `check::NEEDS_MAX` in a row, so that
+/// nothing may compute it. A query that asks another declaration's twin asks this first, and so never nests deeper.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    let _span = harness::probe!("needs_too_long");
+    check::needs_too_long_build(db, declaration)
+}
+
+/// The cycles of the program's constants, aliases and types, R-198, found by one search over all of them; asked only
+/// once a declaration cannot be computed.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn cycles(db: &dyn salsa::Database) -> Arc<Cycles> {
+    let _span = harness::probe!("cycles");
+    Arc::new(check::cycles_build(db))
+}
+
+/// The program's files by scope path, R-025, the first by path of several with one.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn scope_paths(db: &dyn salsa::Database) -> Arc<BTreeMap<String, SourceFile>> {
+    let _span = harness::probe!("scope_paths");
+    Arc::new(check::scope_paths_build(db))
+}
+
+/// The scopes a directory's scope holds, R-021, from the stated names of its files and its directories' own names.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn directory_scopes(db: &dyn salsa::Database, directory: SourceDirectory) -> Arc<DirectoryTable> {
+    let _span = harness::probe!("directory_scopes");
+    Arc::new(check::directory_scopes_build(db, directory))
+}
+
+/// The names a file's scope binds twice or takes from the prelude, R-210, position-free: each diagnostic names its
+/// declarations by `declaration_file_id`.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn scope_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> Arc<Vec<Diagnostic>> {
+    let _span = harness::probe!("scope_diagnostics");
+    Arc::new(check::scope_diagnostics_build(db, file))
 }
 
 /// The prelude, `std/core.nl`, when the program holds it, R-258, found once per file set.
@@ -286,11 +390,20 @@ pub(crate) fn language_items(db: &dyn salsa::Database) -> Arc<LanguageItems> {
 }
 
 /// Reads the declaration's `signature_syntax`, the `scope_declarations` of the scopes its names reach, the language
-/// items and the signatures of the imports it names, nothing positioned, R-381.
-#[salsa::tracked(returns(clone))]
+/// items and the signatures of the imports and constants it names, nothing positioned, R-381. A constant on a cycle
+/// has the error's signature, wherever the cycle was entered, and its `body_check` says so, R-198.
+#[salsa::tracked(returns(clone), cycle_result = declaration_signature_cyclic)]
 pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Signature> {
     let _span = harness::probe!("declaration_signature");
     Arc::new(check::signature_build(db, declaration))
+}
+
+fn declaration_signature_cyclic(
+    _db: &dyn salsa::Database,
+    _id: salsa::Id,
+    _declaration: Declaration,
+) -> Arc<Signature> {
+    Arc::new(Signature::error())
 }
 
 /// The layout of a declared type, R-330, the memo of `layout::type_layout`, whose other types need none. A type that
@@ -304,6 +417,13 @@ pub(crate) fn declaration_layout(db: &dyn salsa::Database, declaration: Declarat
 
 fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declaration: Declaration) -> Arc<TypeLayout> {
     Arc::new(TypeLayout::cyclic())
+}
+
+/// The indices of a union's variants in the order of their names, for `check::variant_find`.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn variant_order(db: &dyn salsa::Database, declaration: Declaration) -> Arc<[u32]> {
+    let _span = harness::probe!("variant_order");
+    check::variant_order_build(db, declaration)
 }
 
 /// Every operator declaration of the program and its index, for the choice of operators and conversions.
@@ -349,6 +469,11 @@ pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> 
     let _span = harness::probe!("body_check");
     let body = check::body_build(db, declaration);
     harness::counter!("check.expressions", body.expressions.len() as u64);
+    harness::counter!("check.blocks", body.blocks.len() as u64);
+    harness::counter!("check.arms", body.arms.len() as u64);
+    harness::counter!("check.patterns", body.patterns.len() as u64);
+    harness::counter!("check.guards", body.guards.len() as u64);
+    harness::counter!("check.targets", body.targets.len() as u64);
     Arc::new(body)
 }
 
@@ -360,12 +485,12 @@ pub(crate) fn declaration_names(db: &dyn salsa::Database, declaration: Declarati
     Arc::new(query::names_build(db, declaration))
 }
 
-/// Whether a declaration may lower: its file parsed and it duplicates none above it. A query of its own, so another
+/// Whether a declaration of a file that parsed may lower: it duplicates none above it. A query of its own, so another
 /// declaration's new name or signature executes no `function_code` but its dependants'.
 #[salsa::tracked(returns(copy))]
 pub(crate) fn declaration_lowers(db: &dyn salsa::Database, declaration: Declaration) -> bool {
     let _span = harness::probe!("declaration_lowers");
-    !check::file_broken(db, declaration.file(db)) && check::function_duplicated(db, declaration).is_none()
+    check::function_duplicated(db, declaration).is_none()
 }
 
 /// The hash and the stack of the function's lowered code, `None` for a declaration that lowers to no function or when
@@ -521,7 +646,8 @@ impl Database {
     pub fn new(layout: Layout, threads: usize) -> Self {
         let mut database =
             Self { storage: salsa::Storage::new(Some(Box::new(query_event))), cache_hits: Arc::default() };
-        let _program = Program::builder(Vec::new(), layout).layout_durability(Durability::HIGH).new(&database);
+        let _program =
+            Program::builder(Vec::new(), Vec::new(), layout).layout_durability(Durability::HIGH).new(&database);
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
@@ -612,13 +738,31 @@ impl Database {
         self.asked(|database| function_code(database, declaration)).map(|code| code.hash)
     }
 
+    /// Panics when a program no diagnostic reports holds a body that did not check, which a declaration in error
+    /// elsewhere or a value that waits for a later phase would explain and nothing here does.
+    pub fn bodies_clean_assert(&self) {
+        for &file in self.files() {
+            for declaration in self.declarations(file) {
+                let name = self.declaration_key(declaration).name;
+                let body = self.body_check(declaration);
+                assert!(
+                    body.is_clean() || body.waits_for.is_some(),
+                    "the body of `{name}` is in error and none is reported"
+                );
+            }
+        }
+    }
+
     /// Asks every declaration's `function_code`, which lowers each function of a program that checked to nya IR and
     /// hashes it, PROJECT_SPEC, Week 4; returns how many lowered.
     pub fn functions_lower(&self) -> u64 {
         let _span = harness::probe!("functions_lower");
+        if cfg!(debug_assertions) {
+            self.bodies_clean_assert();
+        }
         let mut lowered = 0;
         for &file in self.files() {
-            for &declaration in &self.file_summary(file).declarations {
+            for declaration in self.declarations(file) {
                 lowered += u64::from(self.function_code(declaration).is_some());
             }
         }
@@ -630,14 +774,13 @@ impl Database {
     /// program with it once nothing else is wrong.
     pub fn phase_awaited(&self) -> Option<&'static str> {
         self.files().iter().find_map(|&file| {
-            self.file_summary(file).declarations.iter().find_map(|&declaration| self.body_check(declaration).waits_for)
+            self.declarations(file).into_iter().find_map(|declaration| self.body_check(declaration).waits_for)
         })
     }
 
     /// Counts what a check read, the declarations of every file and the cache hits so far; returns the declarations.
     pub fn check_count(&self) -> u64 {
-        let declarations: u64 =
-            self.files().iter().map(|&file| self.file_summary(file).declarations.len() as u64).sum();
+        let declarations: u64 = self.files().iter().map(|&file| self.declarations(file).len() as u64).sum();
         harness::counter!("check.declarations", declarations);
         harness::counter!("check.cache_hits", self.cache_hits());
         declarations
@@ -654,7 +797,21 @@ impl Database {
         let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
         let signature = self.declaration_signature(declaration);
         let body = self.body_check(declaration);
-        signature.diagnostics.iter().chain(&body.diagnostics).map(|found| self.diagnostic_moved(found, start)).collect()
+        let moved = |diagnostic: &Diagnostic| self.diagnostic_moved(diagnostic, start);
+        signature.diagnostics.iter().chain(&body.diagnostics).map(moved).collect()
+    }
+
+    /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
+    pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for declaration in self.declarations(file) {
+            let code = self.asked(|database| function_code(database, declaration));
+            let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
+            let error = check::frame_diagnostic(self, declaration, code.frame_bytes);
+            let start = self.declaration_start(declaration);
+            diagnostics.extend(error.zip(start).map(|(error, start)| self.diagnostic_moved(&error, start)));
+        }
+        diagnostics
     }
 
     /// A cached diagnostic with its places in their files: its own copy's moved by `start`, another declaration's by
@@ -674,33 +831,53 @@ impl Database {
         diagnostic
     }
 
-    /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
-    pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
-        let mut diagnostics = Vec::new();
-        for &declaration in &self.file_summary(file).declarations {
-            let code = self.asked(|database| function_code(database, declaration));
-            let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
-            let error = check::frame_diagnostic(self, declaration, code.frame_bytes);
-            let start = self.declaration_start(declaration);
-            diagnostics.extend(error.zip(start).map(|(error, start)| self.diagnostic_moved(&error, start)));
-        }
-        diagnostics
-    }
-
     /// The checker's diagnostics of a file, in position order; none for a file that did not read or parse, whose own
     /// diagnostics are its one report, R-380.
     pub fn file_check_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         if check::file_broken(self, file) {
             return Vec::new();
         }
-        self.asked(|database| check::names_unique_check(database, file));
-        let summary = self.file_summary(file);
-        let mut diagnostics: Vec<Diagnostic> =
-            summary.declarations.iter().flat_map(|&declaration| self.declaration_diagnostics(declaration)).collect();
-        diagnostics
-            .extend(summary.declarations.iter().filter_map(|&declaration| self.duplicate_diagnostic(declaration)));
+        let mut diagnostics: Vec<Diagnostic> = self
+            .declarations(file)
+            .into_iter()
+            .flat_map(|declaration| self.declaration_diagnostics(declaration))
+            .collect();
+        let named_twice = self.asked(|database| scope_diagnostics(database, file));
+        diagnostics.extend(named_twice.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
+        let named = self.declarations(file);
+        diagnostics.extend(named.into_iter().filter_map(|declaration| self.duplicate_diagnostic(declaration)));
+        diagnostics.extend(check::directory_diagnostics(self, file));
+        diagnostics.extend(check::scope_path_diagnostics(self, file));
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        diagnostics
+        // Each name a scope pattern binds reads the statement's own parts, whose one mistake is one error, R-142.
+        let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
+        for diagnostic in diagnostics {
+            let start = diagnostic.primary().map(|label| label.span.start);
+            let mut beside =
+                distinct.iter().rev().take_while(|other| other.primary().map(|label| label.span.start) == start);
+            if !beside.any(|other| *other == diagnostic) {
+                distinct.push(diagnostic);
+            }
+        }
+        distinct
+    }
+
+    /// The file's declarations in source order, each followed by the constants of its body.
+    pub fn declarations(&self, file: SourceFile) -> Vec<Declaration> {
+        fn stack_push(stack: &mut Vec<(Declaration, bool)>, summary: &FileSummary) {
+            let entries = summary.declarations.iter().zip(&summary.entries).rev();
+            stack.extend(entries.map(|(&declaration, entry)| (declaration, entry.has_constants)));
+        }
+        let mut declarations = Vec::new();
+        let mut stack = Vec::new();
+        stack_push(&mut stack, &self.file_summary(file));
+        while let Some((declaration, has_constants)) = stack.pop() {
+            declarations.push(declaration);
+            if has_constants {
+                stack_push(&mut stack, &body_summary(self, declaration).names);
+            }
+        }
+        declarations
     }
 
     /// The error of a declaration that duplicates one above it, R-186, at the later name and naming the earlier. It is
@@ -720,10 +897,13 @@ impl Database {
 
     /// Where the declaration's copy starts in its file.
     pub fn declaration_start(&self, declaration: Declaration) -> Option<u32> {
-        let summary = self.file_summary(declaration.file(self));
-        summary
-            .find(declaration_name(self, declaration), declaration.signature(self), declaration.ordinal(self))
-            .map(|entry| entry.start)
+        match declaration.owner(self) {
+            Some(owner) => {
+                let start = body_summary(self, owner).names.declared(self, declaration)?.start;
+                Some(self.declaration_start(owner)? + start)
+            }
+            None => self.file_summary(declaration.file(self)).declared(self, declaration).map(|entry| entry.start),
+        }
     }
 
     /// The scope path of a file, R-025.
@@ -754,6 +934,33 @@ impl Database {
     pub fn file(&self, path: &Path) -> Option<SourceFile> {
         let files = self.files();
         files.binary_search_by(|file| file.path(self).as_path().cmp(path)).ok().map(|index| files[index])
+    }
+
+    /// The directories the program reads as scopes, sorted by path, R-021.
+    pub fn directories(&self) -> &[SourceDirectory] {
+        Program::get(self).directories(self)
+    }
+
+    /// Each directory whose scope the program names, in path order, with the names that scope holds, R-021.
+    pub fn directory_names(&self) -> Vec<(PathBuf, Vec<String>)> {
+        let names = |directory: &SourceDirectory| {
+            let table = self.asked(|database| directory_scopes(database, *directory));
+            table.entries.iter().map(|entry| table.name_of(entry).to_owned()).collect()
+        };
+        self.directories().iter().map(|directory| (directory.path(self).clone(), names(directory))).collect()
+    }
+
+    /// Adds the directories the loader read for an import, those the program does not hold.
+    pub fn directories_add(&mut self, listed: Vec<(PathBuf, Vec<PathBuf>)>) {
+        let mut directories = self.directories().to_vec();
+        for (path, held) in listed {
+            if let Err(at) = directories.binary_search_by(|directory| directory.path(self).cmp(&path)) {
+                directories.insert(at, SourceDirectory::new(self, path, held));
+            }
+        }
+        if directories.len() > self.directories().len() {
+            Program::get(self).set_directories(self).with_durability(Durability::LOW).to(directories);
+        }
     }
 
     pub fn path(&self, file: SourceFile) -> &Path {
@@ -938,6 +1145,9 @@ pub enum DeclarationKind {
     Function,
     Type,
     Import,
+    /// Another name of what a name finds, without a type of its own: `const area := geometry.area;`, or a name of a
+    /// scope pattern, `const .{ area } := geometry;`, R-021.
+    Alias,
 }
 
 impl DeclarationKind {
@@ -947,25 +1157,34 @@ impl DeclarationKind {
             Self::Function => "function",
             Self::Type => "type",
             Self::Import => "import",
+            Self::Alias => "alias",
         }
     }
 }
 
-/// A top level declaration of a file's summary.
+/// A declaration of a file's or a body's summary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeclarationEntry {
-    /// Its node in the file's tree, the `Annotated` node when it carries marks.
+    /// Its node in the summary's tree, the `Annotated` node when it carries marks.
     pub node: NodeIndex,
-    /// Its name in `FileSummary::text`, empty for a pattern, whose names R-212 binds at P6.
+    /// Its name in `FileSummary::text`, a type's member's as `Counter.doubled`, empty for an
+    /// operator's and for a pattern over a value, whose
+    /// names R-212 binds at P6.
     pub name: [u32; 2],
+    /// An alias's path in `FileSummary::text`, as `NameEntry::target` holds it, else empty.
+    pub target: [u32; 2],
+    /// Its place among the names of its scope pattern, 0 outside one.
+    pub binding: u32,
     pub ordinal: u32,
     /// Its signature syntax hash when it is a function, else 0, held as two words.
     pub signature: [u64; 2],
-    /// Where its copy starts in the file, its first token's byte.
+    /// Where its copy starts in the summary's source, its first token's byte.
     pub start: u32,
     pub kind: DeclarationKind,
     /// Whether it is `pub`, which an import's member names need, R-021.
     pub public: bool,
+    /// Whether it is a function whose body declares constants, which `body_summary` then holds.
+    pub has_constants: bool,
 }
 
 /// A declaration of a scope's `DeclarationTable`.
@@ -973,6 +1192,11 @@ pub struct DeclarationEntry {
 pub struct NameEntry {
     /// Its name in `DeclarationTable::text`.
     pub name: [u32; 2],
+    /// An alias's path in `DeclarationTable::text`, its names joined by `.`, `geometry.area`, or after an import's
+    /// path in its quotes, `"std".io.println`; else empty.
+    pub target: [u32; 2],
+    /// Its place among the names of its scope pattern, 0 outside one.
+    pub binding: u32,
     pub declaration: Declaration,
     pub kind: DeclarationKind,
     pub public: bool,
@@ -985,14 +1209,70 @@ pub struct DeclarationTable {
     pub entries: Vec<NameEntry>,
     /// The entries' indices sorted by name, then source order, for `named`.
     pub order: Vec<u32>,
+    /// The positions in `order` of the types' members, `Counter.doubled`, sorted by the name after the last `.`, then
+    /// source order, for `members_named`.
+    pub members: Vec<u32>,
     pub text: String,
     pub broken: bool,
 }
 
 impl DeclarationTable {
+    fn new(summary: &FileSummary, broken: bool) -> Self {
+        let mut names = Self { broken, ..Self::default() };
+        for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
+            let name = text_push(&mut names.text, summary.text_of(entry.name));
+            let target = text_push(&mut names.text, summary.text_of(entry.target));
+            names.entries.push(NameEntry {
+                name,
+                target,
+                binding: entry.binding,
+                declaration,
+                kind: entry.kind,
+                public: entry.public,
+            });
+        }
+        // The summary's order goes by name first, so only each name's own run is left to sort.
+        let mut order = summary.order.clone();
+        for run in order.chunk_by_mut(|&left, &right| names.name_of(left) == names.name_of(right)) {
+            run.sort_unstable();
+        }
+        names.order_set(order);
+        names
+    }
+
+    fn order_set(&mut self, order: Vec<u32>) {
+        self.order = order;
+        let is_member = |position: &u32| self.name_of(self.order[*position as usize]).contains('.');
+        let mut members: Vec<u32> = (0..self.order.len() as u32).filter(is_member).collect();
+        let key = |position: u32| (self.member_of(position), self.order[position as usize]);
+        members.sort_by(|&left, &right| key(left).cmp(&key(right)));
+        self.members = members;
+    }
+
+    /// The name after the last `.` of the member at a position of `order`.
+    fn member_of(&self, position: u32) -> &str {
+        let name = self.name_of(self.order[position as usize]);
+        name.rsplit_once('.').map_or(name, |(_, member)| member)
+    }
+
+    /// The positions in `order` of the members named `name`, whatever type each is of, in source order.
+    pub fn members_named(&self, name: &str) -> &[u32] {
+        let start = self.members.partition_point(|&position| self.member_of(position) < name);
+        let count = self.members[start..].partition_point(|&position| self.member_of(position) == name);
+        &self.members[start..start + count]
+    }
+
     fn name_of(&self, index: u32) -> &str {
-        let range = self.entries[index as usize].name;
+        self.text_of(self.entries[index as usize].name)
+    }
+
+    pub fn text_of(&self, range: [u32; 2]) -> &str {
         self.text.get(range[0] as usize..range[1] as usize).unwrap_or_default()
+    }
+
+    /// The entry of a declaration of name `name`; `None` once the file no longer declares it.
+    pub fn entry(&self, name: &str, declaration: Declaration) -> Option<&NameEntry> {
+        self.named(name).map(|position| self.ordered(position)).find(|entry| entry.declaration == declaration)
     }
 
     /// The indices into `order` of the declarations named `name`, by binary search, source order within.
@@ -1008,6 +1288,139 @@ impl DeclarationTable {
     }
 }
 
+/// The parent of a body's outermost block.
+pub const BLOCK_NONE: u32 = u32::MAX;
+
+/// A block of a function's body that declares constants, by its node in the function's copy, and the nearest such block
+/// around it, `BLOCK_NONE` without one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ConstantBlock {
+    pub node: NodeIndex,
+    pub parent: u32,
+}
+
+/// The constants of a function's body, those of a function inside it left to its own summary: a summary whose nodes and
+/// positions are the function's copy's, and the block each stands in.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct BodySummary {
+    pub names: FileSummary,
+    /// The index in `blocks` of each entry's block.
+    pub entry_blocks: Vec<u32>,
+    /// A block before the blocks inside it.
+    pub blocks: Vec<ConstantBlock>,
+    /// In source order.
+    pub local_uses: Vec<LocalUse>,
+}
+
+/// A path of a constant of a body, in its type, its signature or its value, that starts from a name some local around
+/// the constant has, R-210.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LocalUse {
+    /// The range of entries the constant's statement declares, a scope pattern's names all of them.
+    pub entries: [u32; 2],
+    /// The name in the summary's text.
+    pub name: [u32; 2],
+    /// The name's bytes in the function's copy, where it is used and where the innermost local of it is bound.
+    pub span: [u32; 2],
+    pub bound: [u32; 2],
+    /// Whether the path stands where a value does rather than a type.
+    pub is_value: bool,
+}
+const _: () = assert!(size_of::<LocalUse>() == 36);
+
+/// A body's constants by name with their blocks: a `BodySummary` without positions.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct BodyTable {
+    pub names: Arc<DeclarationTable>,
+    /// The block of each entry of `names`, whose order puts one block's declarations of a name side by side.
+    pub entry_blocks: Vec<u32>,
+    /// The nearest declaring block around each block, `BLOCK_NONE` without one.
+    pub parents: Vec<u32>,
+    /// The locals that entries name: a range of entries and a name in `local_text`, by entry.
+    locals: Vec<([u32; 2], [u32; 2])>,
+    local_text: String,
+}
+
+impl BodyTable {
+    fn new(summary: &BodySummary) -> Self {
+        let mut names = DeclarationTable::new(&summary.names, false);
+        let mut order = std::mem::take(&mut names.order);
+        order.sort_by(|&left, &right| {
+            let key = |index: u32| (names.name_of(index), summary.entry_blocks[index as usize], index);
+            key(left).cmp(&key(right))
+        });
+        names.order_set(order);
+        let mut local_text = String::new();
+        let mut local = |used: &LocalUse| (used.entries, text_push(&mut local_text, summary.names.text_of(used.name)));
+        Self {
+            locals: summary.local_uses.iter().map(&mut local).collect(),
+            local_text,
+            names: Arc::new(names),
+            entry_blocks: summary.entry_blocks.clone(),
+            parents: summary.blocks.iter().map(|block| block.parent).collect(),
+        }
+    }
+
+    /// Whether a local around the constant at `entry` has `name`, which the constant writes.
+    pub fn is_local(&self, entry: u32, name: &str) -> bool {
+        let first = self.locals.partition_point(|([_, end], _)| *end <= entry);
+        let own = self.locals[first..].iter().take_while(|([start, _], _)| *start <= entry);
+        own.into_iter().any(|(_, [start, end])| self.local_text.get(*start as usize..*end as usize) == Some(name))
+    }
+
+    /// The positions of `names`' order that hold the declarations of `name` in one block, in source order.
+    pub fn named(&self, name: &str, block: u32) -> Range<usize> {
+        let positions = self.names.named(name);
+        let block_of = |index: &u32| self.entry_blocks[*index as usize];
+        let order = &self.names.order[positions.clone()];
+        let start = positions.start + order.partition_point(|index| block_of(index) < block);
+        let end = positions.start + order.partition_point(|index| block_of(index) <= block);
+        start..end
+    }
+}
+
+/// A scope a directory's scope holds: its name, a range of `DirectoryTable::text`, and what it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DirectoryEntry {
+    pub name: [u32; 2],
+    pub target: ScopeTarget,
+}
+
+/// A directory's scopes sorted by name, then files before directories in path order, and whether a file of it did not
+/// read or parse, whose stated name may be missing.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DirectoryTable {
+    pub entries: Vec<DirectoryEntry>,
+    pub text: String,
+    pub broken: bool,
+}
+
+impl DirectoryTable {
+    pub fn name_of(&self, entry: &DirectoryEntry) -> &str {
+        self.text.get(entry.name[0] as usize..entry.name[1] as usize).unwrap_or_default()
+    }
+
+    /// The scopes named `name`, more than one an error of R-021.
+    pub fn named(&self, name: &str) -> &[DirectoryEntry] {
+        let start = self.entries.partition_point(|entry| self.name_of(entry) < name);
+        let count = self.entries[start..].partition_point(|entry| self.name_of(entry) == name);
+        &self.entries[start..start + count]
+    }
+
+    /// Adds a scope, in any order; `sort` orders them once all are added.
+    pub fn push(&mut self, name: &str, target: ScopeTarget) {
+        let name = text_push(&mut self.text, name);
+        self.entries.push(DirectoryEntry { name, target });
+    }
+
+    /// Orders the scopes by name, those of one name as they were added.
+    pub fn sort(&mut self) {
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.sort_by(|left, right| self.name_of(left).cmp(self.name_of(right)));
+        self.entries = entries;
+    }
+}
+
 /// A `scope "path"` of a file, anywhere in it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Import {
@@ -1018,8 +1431,10 @@ pub struct Import {
     pub span: [u32; 2],
 }
 
-const _: () = assert!(size_of::<DeclarationEntry>() == 40);
-const _: () = assert!(size_of::<NameEntry>() == 16);
+const _: () = assert!(size_of::<DeclarationEntry>() == 56);
+const _: () = assert!(size_of::<NameEntry>() == 28);
+const _: () = assert!(size_of::<DirectoryEntry>() == 20);
+const _: () = assert!(size_of::<ConstantBlock>() == 8);
 const _: () = assert!(size_of::<Import>() == 16);
 const _: () = assert!(size_of::<DeclarationKind>() == 1);
 
@@ -1031,6 +1446,8 @@ const _: () = assert!(size_of::<DeclarationKind>() == 1);
 pub struct FileSummary {
     /// The scope line's stated name in `text`, empty when the file has none.
     pub scope_name: [u32; 2],
+    /// The stated name's bytes in the file, where a diagnostic about it points.
+    pub scope_name_span: [u32; 2],
     pub declarations: Vec<Declaration>,
     /// One per declaration, in the same order.
     pub entries: Vec<DeclarationEntry>,
@@ -1042,6 +1459,11 @@ pub struct FileSummary {
 }
 
 impl FileSummary {
+    /// Each declaration and whether its body declares constants.
+    pub fn declared_constants(&self) -> impl Iterator<Item = (Declaration, bool)> {
+        self.declarations.iter().zip(&self.entries).map(|(&declaration, entry)| (declaration, entry.has_constants))
+    }
+
     pub fn text_of(&self, range: [u32; 2]) -> &str {
         self.text.get(range[0] as usize..range[1] as usize).unwrap_or_default()
     }
@@ -1056,6 +1478,33 @@ impl FileSummary {
 
     fn key(&self, entry: &DeclarationEntry) -> (&str, u128, u32) {
         (self.text_of(entry.name), signature_join(entry.signature), entry.ordinal)
+    }
+
+    /// Interns each entry's declaration, of `file`'s scope or of `owner`'s body.
+    fn declarations_intern(&mut self, db: &dyn salsa::Database, file: SourceFile, owner: Option<Declaration>) {
+        let names = Names::get(db).interner(db);
+        self.declarations = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let name = names.intern(self.text_of(entry.name));
+                Declaration::new(db, file, owner, name, signature_join(entry.signature), entry.ordinal)
+            })
+            .collect();
+    }
+
+    /// Sorts `order` by stable key, for `find`.
+    fn entries_order(&mut self) {
+        let mut order: Vec<u32> = (0..self.entries.len() as u32).collect();
+        order.sort_by(|&left, &right| {
+            self.key(&self.entries[left as usize]).cmp(&self.key(&self.entries[right as usize]))
+        });
+        self.order = order;
+    }
+
+    /// The entry of a declaration of this scope.
+    fn declared(&self, db: &dyn salsa::Database, declaration: Declaration) -> Option<&DeclarationEntry> {
+        self.find(declaration_name(db, declaration), declaration.signature(db), declaration.ordinal(db))
     }
 
     /// The entry of a stable key, by binary search over `order`.
@@ -1093,6 +1542,107 @@ fn declaration_node(tree: &SyntaxTree, statement: NodeIndex) -> Option<NodeIndex
         NodeKind::Annotated => tree.slot(statement, 1).filter(|&item| tree.kind(item) == NodeKind::Declaration),
         _ => None,
     }
+}
+
+/// A name a scope pattern binds and the names from the pattern's scope down to what it binds, R-021.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct PatternBinding {
+    pub name: NodeIndex,
+    pub path: Vec<NodeIndex>,
+}
+
+const _: () = assert!(size_of::<PatternBinding>() == 32);
+
+/// The names `.{ area, volume as size, solid = .{ cube } }` binds, in source order; `None` for any other pattern.
+pub(crate) fn pattern_bindings(tree: &SyntaxTree, source: &[u8], pattern: NodeIndex) -> Option<Vec<PatternBinding>> {
+    let mut bindings = Vec::new();
+    // The items not yet read, the next one last, each with the names above it.
+    let mut open: Vec<(NodeIndex, Vec<NodeIndex>)> = Vec::new();
+    let items_open = |open: &mut Vec<(NodeIndex, Vec<NodeIndex>)>, literal: NodeIndex, above: &[NodeIndex]| {
+        if tree.kind(literal) != NodeKind::Literal || tree.slot(literal, 0).is_some() {
+            return None;
+        }
+        let items: Vec<NodeIndex> = tree.children(tree.slot(literal, 1)?).collect();
+        open.extend(items.into_iter().rev().map(|item| (item, above.to_vec())));
+        Some(())
+    };
+    items_open(&mut open, pattern, &[])?;
+    while let Some((item, mut path)) = open.pop() {
+        let parts: Vec<NodeIndex> = match tree.kind(item) {
+            NodeKind::Identifier => vec![item, item],
+            NodeKind::Rename | NodeKind::Chain => tree.children(item).collect(),
+            _ => return None,
+        };
+        let (key, bound) = match *parts.as_slice() {
+            [key, bound] => (key, bound),
+            [key, assign, bound] if tree.tokens.text(tree.main_token(assign), source) == b"=" => (key, bound),
+            _ => return None,
+        };
+        if tree.kind(key) != NodeKind::Identifier {
+            return None;
+        }
+        path.push(key);
+        match tree.kind(bound) {
+            NodeKind::Identifier => bindings.push(PatternBinding { name: bound, path }),
+            _ => items_open(&mut open, bound, &path)?,
+        }
+    }
+    (!bindings.is_empty()).then_some(bindings)
+}
+
+/// The names of `name` or `scope.inner.name`, parentheses around it unwrapped, each by its token; `None` for any other
+/// expression.
+pub(crate) fn path_tokens(tree: &SyntaxTree, node: NodeIndex) -> Option<Vec<TokenIndex>> {
+    let mut names = Vec::new();
+    let mut at = node;
+    while let (NodeKind::Paren, Some(inner)) = (tree.kind(at), tree.slot(at, 0)) {
+        at = inner;
+    }
+    while tree.kind(at) == NodeKind::Member {
+        names.push(tree.last_token(at));
+        at = tree.slot(at, 0)?;
+    }
+    if tree.kind(at) != NodeKind::Identifier {
+        return None;
+    }
+    names.push(tree.main_token(at));
+    names.reverse();
+    names.iter().all(|&name| tree.tokens.kind(name) == TokenKind::Identifier).then_some(names)
+}
+
+/// A name a declaration gives another and the path it names, as `NameEntry::target` writes it.
+struct AliasName {
+    name: NodeIndex,
+    target: String,
+}
+
+const _: () = assert!(size_of::<AliasName>() == 32);
+
+/// The aliases a declaration states: its one name over a path, or every name of its scope pattern over a path or an
+/// import, R-021; none for a declaration with a type or a value of its own.
+fn aliases_of(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex) -> Vec<AliasName> {
+    let (Some(name), None, Some(value)) =
+        (tree.slot(declaration, 0), tree.slot(declaration, 1), tree.slot(declaration, 2))
+    else {
+        return Vec::new();
+    };
+    let text = |token: TokenIndex| String::from_utf8_lossy(tree.tokens.text(token, source)).into_owned();
+    let path = path_tokens(tree, value).map(|names| names.into_iter().map(text).collect::<Vec<String>>().join("."));
+    if tree.kind(name) == NodeKind::Identifier {
+        return path.into_iter().map(|target| AliasName { name, target }).collect();
+    }
+    let import = || {
+        let path = tree.slot(value, 0).filter(|_| tree.kind(value) == NodeKind::ScopeImport)?;
+        tree.slot(value, 1).is_none().then(|| text(tree.main_token(path)))
+    };
+    let Some(base) = path.or_else(import) else { return Vec::new() };
+    let bindings = pattern_bindings(tree, source, name).unwrap_or_default();
+    let under = |binding: PatternBinding| {
+        let names = binding.path.iter().map(|&name| text(tree.main_token(name)));
+        let target = [base.clone()].into_iter().chain(names).collect::<Vec<String>>().join(".");
+        AliasName { name: binding.name, target }
+    };
+    bindings.into_iter().map(under).collect()
 }
 
 /// A declaration's kind and, for a function with one, its body.
@@ -1135,47 +1685,248 @@ fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
     [start, text.len() as u32]
 }
 
-/// The summary of a file's tree, its declarations not yet interned. Ordinals count over the names as the summary
-/// holds them, borrowed from the source when it is valid UTF-8, so no declaration allocates its name here.
+/// How many declarations of each name and signature a summary holds so far. The names are borrowed from the source
+/// when it is valid UTF-8, so no declaration allocates its name here.
+type Ordinals<'source> = BTreeMap<(Cow<'source, str>, u128), u32>;
+
+/// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order.
+fn entry_push<'source>(
+    summary: &mut FileSummary,
+    ordinals: &mut Ordinals<'source>,
+    tree: &SyntaxTree,
+    source: &'source [u8],
+    statement: NodeIndex,
+) {
+    let Some(declaration) = declaration_node(tree, statement) else { return };
+    let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
+    let start = tree.byte_range(statement).start;
+    let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
+    let mut push =
+        |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, has_constants| {
+            let name = text_push(&mut summary.text, &name_text);
+            let target = text_push(&mut summary.text, target);
+            let ordinal = ordinals.entry((name_text, signature)).or_insert(0);
+            summary.entries.push(DeclarationEntry {
+                node: statement,
+                name,
+                target,
+                binding,
+                ordinal: *ordinal,
+                signature: signature_split(signature),
+                start,
+                kind,
+                public,
+                has_constants,
+            });
+            *ordinal += 1;
+        };
+    let aliases = aliases_of(tree, source, declaration);
+    for (binding, alias) in aliases.iter().enumerate() {
+        push(name_of(alias.name), (&alias.target, binding as u32), DeclarationKind::Alias, 0, false);
+    }
+    if !aliases.is_empty() {
+        return;
+    }
+    let (kind, body) = declaration_shape(tree, declaration);
+    // A type's member, `Counter.doubled`, is a name of the type's scope that no identifier equals.
+    let name = tree.slot(declaration, 0).and_then(|name| path_tokens(tree, name)).map(|names| match names.as_slice() {
+        [name] => String::from_utf8_lossy(tree.tokens.text(*name, source)),
+        names => {
+            let texts = names.iter().map(|&name| String::from_utf8_lossy(tree.tokens.text(name, source)));
+            Cow::Owned(texts.collect::<Vec<_>>().join("."))
+        }
+    });
+    let signature = if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
+    let has_constants = body.is_some_and(|body| constants_within(tree, body));
+    push(name.unwrap_or_default(), ("", 0), kind, signature, has_constants);
+}
+
+/// Whether a `const` stands among a node's tokens.
+pub(crate) fn constants_within(tree: &SyntaxTree, node: NodeIndex) -> bool {
+    let (first, last) = (tree.main_token(node).0 as usize, tree.last_token(node).0 as usize);
+    tree.tokens.kinds.get(first..=last).is_some_and(|kinds| kinds.contains(&TokenKind::Const))
+}
+
+/// The constants of a function's body from the function's copy, their declarations not yet interned. A function written
+/// inside the body keeps its own.
+fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
+    let (tree, source) = (&syntax.tree, syntax.source.as_slice());
+    let mut summary = BodySummary::default();
+    let body = declaration_node(tree, SyntaxTree::ROOT).and_then(|declaration| declaration_shape(tree, declaration).1);
+    let mut constants: Vec<(NodeIndex, u32)> = Vec::new();
+    let mut stack: Vec<(NodeIndex, u32)> = body.map(|body| (body, BLOCK_NONE)).into_iter().collect();
+    while let Some((node, around)) = stack.pop() {
+        if tree.kind(node) == NodeKind::Function || !constants_within(tree, node) {
+            continue;
+        }
+        let mut block = around;
+        if tree.kind(node) == NodeKind::Block {
+            let declares = |statement: NodeIndex| {
+                declaration_node(tree, statement)
+                    .is_some_and(|declaration| tree.tokens.kind(tree.main_token(declaration)) != TokenKind::Let)
+            };
+            let declared = constants.len();
+            let next = summary.blocks.len() as u32;
+            constants.extend(tree.children(node).filter(|&child| declares(child)).map(|child| (child, next)));
+            if constants.len() > declared {
+                summary.blocks.push(ConstantBlock { node, parent: around });
+                block = next;
+            }
+        }
+        stack.extend(tree.children(node).map(|child| (child, block)));
+    }
+    constants.sort_unstable_by_key(|&(node, _)| tree.main_token(node).0);
+    let mut ordinals = Ordinals::new();
+    let mut uses: Vec<([u32; 2], TokenIndex, bool)> = Vec::new();
+    for (node, block) in constants {
+        let first = summary.names.entries.len() as u32;
+        entry_push(&mut summary.names, &mut ordinals, tree, source, node);
+        summary.entry_blocks.resize(summary.names.entries.len(), block);
+        let entries = [first, summary.names.entries.len() as u32];
+        let Some(constant) = declaration_node(tree, node) else { continue };
+        for (path, is_value) in constant_paths(tree, constant) {
+            let first = path_tokens(tree, path).and_then(|names| names.first().copied());
+            uses.extend(first.map(|name| (entries, name, is_value)));
+        }
+    }
+    summary.names.entries_order();
+    // The language's own types are no local's name, R-210, and most constants name nothing else.
+    let text = |token: TokenIndex| std::str::from_utf8(tree.tokens.text(token, source)).unwrap_or_default();
+    uses.retain(|&(_, name, _)| Scalar::from_name(text(name)).is_none());
+    let bytes = |token: TokenIndex| {
+        let range = tree.tokens.range(token);
+        [range.start, range.end]
+    };
+    let function = declaration_node(tree, SyntaxTree::ROOT).and_then(|declaration| tree.slot(declaration, 2));
+    let Some(function) = function.filter(|_| !uses.is_empty()) else { return summary };
+    let wanted: BTreeSet<&str> = uses.iter().map(|&(_, name, _)| text(name)).collect();
+    // By name, then by where its scope starts.
+    let mut locals: Vec<(&str, BodyLocal)> = body_locals(tree, function)
+        .into_iter()
+        .map(|local| (text(local.name), local))
+        .filter(|(name, _)| *name != "_" && wanted.contains(name))
+        .collect();
+    locals.sort_unstable_by_key(|(name, local)| (*name, local.seen[0]));
+    for (entries, token, is_value) in uses {
+        let name = text(token);
+        let before = locals.partition_point(|(other, local)| (*other, local.seen[0]) <= (name, token.0));
+        let of_name = locals[..before].iter().rev().take_while(|(other, _)| *other == name);
+        let Some((_, local)) = of_name.into_iter().find(|(_, local)| token.0 < local.seen[1]) else { continue };
+        let name = text_push(&mut summary.names.text, name);
+        summary.local_uses.push(LocalUse { entries, name, span: bytes(token), bound: bytes(local.name), is_value });
+    }
+    summary
+}
+
+/// A name a function binds to a local and the tokens it is seen in, the first and the one past the last.
+#[derive(Clone, Copy)]
+struct BodyLocal {
+    name: TokenIndex,
+    seen: [u32; 2],
+}
+const _: () = assert!(size_of::<BodyLocal>() == 12);
+
+/// The locals of a function, those of a function inside it left out: its parameters, seen in the whole of it, each
+/// `let`, seen after it to the end of its block, and the names of a pattern, seen to the end of its `case` or form.
+fn body_locals(tree: &SyntaxTree, function: NodeIndex) -> Vec<BodyLocal> {
+    let past = |node: NodeIndex| tree.last_token(node).0 + 1;
+    let mut locals = Vec::new();
+    for parameter in tree.slot(function, 1).into_iter().flat_map(|list| tree.children(list)) {
+        let name = tree.slot(parameter, 0).filter(|_| tree.kind(parameter) == NodeKind::Parameter);
+        let seen = [tree.main_token(function).0, past(function)];
+        locals.extend(name.map(|name| BodyLocal { name: tree.main_token(name), seen }));
+    }
+    let mut stack: Vec<(NodeIndex, u32)> = tree.slot(function, 5).map(|body| (body, past(body))).into_iter().collect();
+    while let Some((node, end)) = stack.pop() {
+        let mut bind = |pattern: NodeIndex, bound: NodeIndex, end: u32| {
+            let seen = [past(bound), end];
+            locals.extend(pattern_locals(tree, pattern).into_iter().map(|name| BodyLocal { name, seen }));
+        };
+        let mut inner = end;
+        match tree.kind(node) {
+            NodeKind::Function => continue,
+            NodeKind::Block | NodeKind::Form => inner = past(node),
+            NodeKind::Case => {
+                inner = past(node);
+                let children: Vec<NodeIndex> = tree.children(node).collect();
+                for &pattern in children.split_last().map_or(&[][..], |(_, patterns)| patterns) {
+                    bind(pattern, pattern, inner);
+                }
+            }
+            NodeKind::Declaration if tree.tokens.kind(tree.main_token(node)) == TokenKind::Let => {
+                tree.slot(node, 0).into_iter().for_each(|name| bind(name, node, end));
+            }
+            NodeKind::LetOperand => tree.slot(node, 0).into_iter().for_each(|pattern| bind(pattern, node, end)),
+            _ => {}
+        }
+        stack.extend(tree.children(node).map(|child| (child, inner)));
+    }
+    locals
+}
+
+/// The names a pattern may bind: its own, or that of a variant's payload, `.some(value)`.
+fn pattern_locals(tree: &SyntaxTree, pattern: NodeIndex) -> Vec<TokenIndex> {
+    let names: Vec<NodeIndex> = match tree.kind(pattern) {
+        NodeKind::Identifier => vec![pattern],
+        NodeKind::Call => tree.slot(pattern, 1).into_iter().flat_map(|payload| tree.children(payload)).collect(),
+        _ => Vec::new(),
+    };
+    names
+        .into_iter()
+        .filter(|&name| tree.kind(name) == NodeKind::Identifier)
+        .map(|name| tree.main_token(name))
+        .collect()
+}
+
+/// The paths a constant writes in source order, each with whether it stands where a value does rather than a type: the
+/// type its own name is a member of, and those of its type and its value. The body of a function is left out: it sees
+/// no local of the body around it.
+fn constant_paths(tree: &SyntaxTree, constant: NodeIndex) -> Vec<(NodeIndex, bool)> {
+    let part = |node: NodeIndex, slot: usize, is_value: bool| tree.slot(node, slot).map(|part| (part, is_value));
+    let mut paths = Vec::new();
+    let owner = part(constant, 0, false).filter(|&(name, _)| tree.kind(name) == NodeKind::Member);
+    let mut stack: Vec<(NodeIndex, bool)> =
+        [part(constant, 2, true), part(constant, 1, false), owner].into_iter().flatten().collect();
+    while let Some((node, is_value)) = stack.pop() {
+        match tree.kind(node) {
+            NodeKind::Identifier | NodeKind::Member => paths.push((node, is_value)),
+            NodeKind::Block => {}
+            // The name of a member or a parameter is none it looks up; a function type's may be its type alone.
+            NodeKind::Field | NodeKind::Parameter if tree.slot(node, 1).is_some() => {
+                stack.extend([part(node, 2, true), part(node, 1, false)].into_iter().flatten());
+            }
+            NodeKind::Field => stack.extend(part(node, 2, true)),
+            NodeKind::Literal | NodeKind::Convert => {
+                stack.extend([part(node, 1, true), part(node, 0, false)].into_iter().flatten());
+            }
+            kind => {
+                let is_value = is_value && !matches!(kind, NodeKind::Function | NodeKind::Struct | NodeKind::Union);
+                let first = stack.len();
+                stack.extend(tree.children(node).map(|child| (child, is_value)));
+                stack[first..].reverse();
+            }
+        }
+    }
+    paths
+}
+
+/// The summary of a file's tree, its declarations not yet interned.
 fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
     let mut summary = FileSummary::default();
-    let mut ordinals: BTreeMap<(Cow<'_, str>, u128), u32> = BTreeMap::new();
+    let mut ordinals = Ordinals::new();
     for statement in tree.children(SyntaxTree::ROOT) {
         if tree.kind(statement) == NodeKind::ScopeLine {
             if let Some(name) = tree.slot(statement, 0) {
                 let scope_name = String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
                 summary.scope_name = text_push(&mut summary.text, &scope_name);
+                let bytes = tree.byte_range(name);
+                summary.scope_name_span = [bytes.start, bytes.end];
             }
             continue;
         }
-        let Some(declaration) = declaration_node(tree, statement) else { continue };
-        let (kind, body) = declaration_shape(tree, declaration);
-        let name_bytes: &[u8] = match tree.slot(declaration, 0) {
-            Some(name) if tree.kind(name) == NodeKind::Identifier => tree.tokens.text(tree.main_token(name), source),
-            _ => b"",
-        };
-        let name_text = String::from_utf8_lossy(name_bytes);
-        let name = text_push(&mut summary.text, &name_text);
-        let signature =
-            if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
-        let ordinal = ordinals.entry((name_text, signature)).or_insert(0);
-        let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
-        summary.entries.push(DeclarationEntry {
-            node: statement,
-            name,
-            ordinal: *ordinal,
-            signature: signature_split(signature),
-            start: tree.byte_range(statement).start,
-            kind,
-            public,
-        });
-        *ordinal += 1;
+        entry_push(&mut summary, &mut ordinals, tree, source, statement);
     }
-    let mut order: Vec<u32> = (0..summary.entries.len() as u32).collect();
-    order.sort_by(|&left, &right| {
-        summary.key(&summary.entries[left as usize]).cmp(&summary.key(&summary.entries[right as usize]))
-    });
-    summary.order = order;
+    summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
     for (index, kind) in tree.kinds.iter().enumerate() {
         if *kind != NodeKind::ScopeImport {

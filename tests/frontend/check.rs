@@ -19,7 +19,9 @@ mod input;
 mod integers;
 mod names;
 mod operators;
+mod patterns;
 mod places;
+mod scopes;
 mod signatures;
 mod types;
 
