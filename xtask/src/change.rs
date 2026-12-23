@@ -1,8 +1,8 @@
-//! The change the gate judges, PROJECT_SPEC, Development: the commit it is measured against, and each of its steps, a
-//! commit or the working tree's edits, with the dated Decisions entries it adds. `cargo xtask ci` resolves that commit
-//! once, before a step can write to a tracked file, and hands it to every check as `--parent <sha>`; a check run by
-//! hand resolves it itself. `cargo xtask budgets` compares `benches/budgets.toml` across each step: a budget loosened,
-//! reset or dropped fails unless a dated decision of the step or an earlier one of the change names its row.
+//! The change the gate judges, PROJECT_SPEC, Development: the commit it is measured against, what the working tree
+//! changes of it, and each unlanded commit between them, with the dated Decisions entries each adds. `cargo xtask ci`
+//! resolves that commit once, before a step can write to a tracked file, and hands it to every check as `--parent
+//! <sha>`; a check run by hand resolves it itself. `cargo xtask budgets` compares `benches/budgets.toml` across them: a
+//! budget loosened, reset or dropped fails unless a dated decision of the change names its row.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,6 +49,9 @@ pub struct Parent {
     /// Whether the repository has no remote, so that nothing says which commits landed.
     pub remote_missing: bool,
 }
+
+/// What a check of the change says where there is none.
+pub const NOTHING_LINE: &str = "ci: skip change, nothing differs from origin/master";
 
 /// What a run in a repository without a remote says once.
 pub const REMOTE_MISSING_LINE: &str =
@@ -117,41 +120,31 @@ pub fn file_at(root: &Path, commit: &str, path: &str) -> Result<Option<String>, 
 pub struct Change {
     /// The parent's full id, `None` when the change's commit has none.
     pub parent: Option<String>,
+    /// What the working tree is judged against: the parent, or `HEAD` where the trunk's remote holds it, since what
+    /// landed passed its own gate.
+    base: Option<String>,
+    /// Whether the trunk's remote holds `HEAD`.
+    landed: bool,
     steps: Vec<Step>,
 }
 
-/// A commit of the change against its first parent, or the working tree, `after` `None`, against `HEAD`.
+/// An unlanded commit against one of its parents, or the edits, `after` `None`, against `HEAD`, the next such commit.
 struct Step {
     before: String,
     after: Option<String>,
 }
 
-/// The tree without a file, which the first commit is measured against.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
-/// The steps from the parent to the working tree, oldest first. A clean tree at the trunk's remote does not say which
-/// commits were pushed together, and its last commit's entry may stand in the one before, so there every commit of the
-/// history is a step.
-fn steps_list(root: &Path, parent: &str) -> Result<Vec<Step>, Failures> {
-    let Some(head) = commit_resolve(root, "HEAD")? else { return Ok(Vec::new()) };
+/// The unlanded commits, oldest first, and the edits, each against each of its parents: a merge that keeps one side takes back what
+/// the other tightened.
+fn steps_list(root: &Path, parent: &str, head: &str) -> Result<Vec<Step>, Failures> {
     let mut steps = Vec::new();
-    if head != parent {
-        let landed = match commit_resolve(root, LANDED_REF)? {
-            Some(landed) => merge_base(root, &landed, &head)? == head,
-            None => false,
-        };
-        let before_change = format!("^{parent}");
-        let mut arguments = vec!["rev-list", "--reverse", "--topo-order", "--parents", &head];
-        if !landed {
-            arguments.push(&before_change);
-        }
-        for line in git(&arguments, root)?.lines() {
-            let mut ids = line.split(' ').map(str::to_owned);
-            let after = ids.next();
-            steps.push(Step { before: ids.next().unwrap_or_else(|| EMPTY_TREE.to_owned()), after });
-        }
+    let arguments = ["rev-list", "--reverse", "--topo-order", "--parents", head, &format!("^{parent}")];
+    for line in git(&arguments, root)?.lines() {
+        let mut ids = line.split(' ').map(str::to_owned);
+        let after = ids.next();
+        steps.extend(ids.map(|before| Step { before, after: after.clone() }));
     }
-    steps.push(Step { before: head, after: None });
+    steps.push(Step { before: head.to_owned(), after: None });
     Ok(steps)
 }
 
@@ -180,41 +173,56 @@ impl Change {
     }
 
     fn against(parent: Option<String>, root: &Path) -> Result<Self, Failures> {
-        let steps = parent.as_deref().map_or(Ok(Vec::new()), |parent| steps_list(root, parent))?;
-        Ok(Self { parent, steps })
+        let head = commit_resolve(root, "HEAD")?;
+        let landed = match (commit_resolve(root, LANDED_REF)?, &head) {
+            (Some(landed), Some(head)) => merge_base(root, &landed, head)? == *head,
+            _ => false,
+        };
+        let base = if landed { head.clone() } else { parent.clone() };
+        let steps = match (&base, &head) {
+            (Some(base), Some(head)) if base != head => steps_list(root, base, head)?,
+            _ => Vec::new(),
+        };
+        Ok(Self { parent, base, landed, steps })
     }
 
-    /// Runs `check` over the texts of `paths` before and after each step that touches one, a missing file an empty
-    /// text, and whether a dated Decisions entry that the step or an earlier one adds names a word. An entry added
-    /// later excuses nothing: a commit that has not landed can still take it in.
-    pub fn steps_check(
+    /// Runs `check` over the texts of `paths` before and after, a missing file an empty text, and whether the dated
+    /// Decisions entries added between the two name a word. The whole change, its base against the working tree as its
+    /// files stand, is judged always. Each unlanded commit and the edits are judged beside it, by their own entries and
+    /// those of the commits before, only for what a later one hides from the whole: a gate test frozen in one and rewritten in
+    /// the next is new to both. A failure of the whole is said once, without its commit. Gives whether nothing differs
+    /// from the trunk's remote, so that nothing was judged.
+    pub fn check(
         &self,
         root: &Path,
         paths: &[&str],
         check: impl Fn(&[String], &[String], &dyn Fn(&str) -> bool) -> Result<(), Failures>,
-    ) -> Result<(), Failures> {
-        let mut failures = Failures::default();
-        let mut decisions = Vec::new();
-        for step in &self.steps {
-            let revisions: Vec<&str> = [step.before.as_str()].into_iter().chain(step.after.as_deref()).collect();
-            let diff = |options: &[&str], paths: &[&str]| {
-                let fixed = ["diff", "--no-color", "--no-ext-diff"];
-                git(&[fixed.as_slice(), options, &revisions, &["--"], paths].concat(), root)
-            };
-            decisions.extend(decisions_added(&diff(&[], &[PROJECT_SPEC_PATH])?));
-            if diff(&["--name-only"], paths)?.is_empty() {
+    ) -> Result<bool, Failures> {
+        let Some(base) = &self.base else { return Ok(false) };
+        let texts = |revision: Option<&str>| -> Result<Vec<String>, Failures> {
+            paths.iter().map(|path| Ok(text_at(root, revision, path)?.unwrap_or_default())).collect()
+        };
+        let decided = Decisions::between(root, base, None)?;
+        let (before, after) = (texts(Some(base))?, texts(None)?);
+        if self.landed && before == after && git(&["status", "--porcelain", "--untracked-files=no"], root)?.is_empty() {
+            return Ok(true);
+        }
+        let mut failures = check(&before, &after, &|name| decided.names(name)).err().unwrap_or_default();
+        let whole = failures.lines.clone();
+        let mut earlier = Vec::new();
+        for Step { before, after } in &self.steps {
+            earlier.push(Decisions::between(root, before, after.as_deref())?);
+            let (texts_before, texts_after) = (texts(Some(before))?, texts(after.as_deref())?);
+            if texts_before == texts_after {
                 continue;
             }
-            let texts = |revision: Option<&str>| -> Result<Vec<String>, Failures> {
-                paths.iter().map(|path| Ok(text_at(root, revision, path)?.unwrap_or_default())).collect()
-            };
-            let (before, after) = (texts(Some(&step.before))?, texts(step.after.as_deref())?);
-            let decides = |name: &str| decisions.iter().any(|entry| names(entry, name));
-            let Err(step_failures) = check(&before, &after, &decides) else { continue };
-            let place = step.after.as_ref().map(|commit| format!(", in {}", &commit[..12])).unwrap_or_default();
-            failures.lines.extend(step_failures.lines.into_iter().map(|line| line + &place));
+            let decides = |name: &str| earlier.iter().any(|decisions| decisions.names(name));
+            let hidden = check(&texts_before, &texts_after, &decides).err().unwrap_or_default().lines;
+            let hidden = hidden.into_iter().filter(|line| !whole.contains(line));
+            let place = after.as_deref().map_or("the working tree", |commit| &commit[..12]);
+            failures.lines.extend(hidden.map(|line| format!("{line}, in {place}")));
         }
-        failures.into_result()
+        failures.into_result().map(|()| false)
     }
 }
 
@@ -233,29 +241,59 @@ fn text_at(root: &Path, revision: Option<&str>, path: &str) -> Result<Option<Str
 /// Whether `text` holds `name` with no identifier character on either side, so `stage.lex` is not named by
 /// `stage.lexer`.
 pub fn names(text: &str, name: &str) -> bool {
-    let identifier = |character: char| character.is_alphanumeric() || character == '_';
-    text.match_indices(name)
-        .any(|(start, _)| !text[..start].ends_with(identifier) && !text[start + name.len()..].starts_with(identifier))
+    names_count(text, name) > 0
 }
 
-/// The dated Decisions entries a diff adds, each its added line `- YYYY-MM-DD, ...` joined with the added lines
-/// indented under it, so an entry names a function on any of its lines.
-fn decisions_added(diff: &str) -> Vec<String> {
-    let mut entries: Vec<String> = Vec::new();
-    let mut open = false;
-    for line in diff.lines() {
-        let dated = line.strip_prefix("+- ").filter(|added| date_leads(added));
-        if let Some(added) = dated {
-            entries.push(added.to_owned());
-            open = true;
-        } else if let (true, Some(continued), Some(entry)) = (open, line.strip_prefix("+  "), entries.last_mut()) {
-            entry.push(' ');
-            entry.push_str(continued.trim_start());
-        } else {
-            open = false;
-        }
+fn names_count(text: &str, name: &str) -> usize {
+    let identifier = |character: char| character.is_alphanumeric() || character == '_';
+    text.match_indices(name)
+        .filter(|(start, _)| {
+            !text[..*start].ends_with(identifier) && !text[start + name.len()..].starts_with(identifier)
+        })
+        .count()
+}
+
+/// What a change adds to the dated Decisions entries, whole ones and lines of one that stood before, and what it takes
+/// out of the file.
+struct Decisions {
+    added: String,
+    removed: String,
+}
+
+impl Decisions {
+    /// Between a commit and another, or the working tree without one.
+    fn between(root: &Path, before: &str, after: Option<&str>) -> Result<Self, Failures> {
+        // Every line of the file as context, so that an added line shows the entry it stands in.
+        let options = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=1000000000", before];
+        let path = ["--", PROJECT_SPEC_PATH];
+        let arguments: Vec<&str> = options.into_iter().chain(after).chain(path).collect();
+        git(&arguments, root).map(|diff| Self::parse(&diff))
     }
-    entries
+
+    /// An entry is a line `- YYYY-MM-DD, ...` with the lines indented under it.
+    fn parse(diff: &str) -> Self {
+        let (mut added, mut removed) = (String::new(), String::new());
+        let mut dated = false;
+        // Neither the header, whose `+++` is no added line, nor `\ No newline at end of file`.
+        let lines = diff.lines().skip_while(|line| !line.starts_with("@@")).skip(1);
+        for line in lines.filter(|line| !line.starts_with('\\')) {
+            if let Some(line) = line.strip_prefix('-') {
+                removed.extend([line, "\n"]);
+                continue;
+            }
+            let text = line.get(1..).unwrap_or_default();
+            dated = text.strip_prefix("- ").map_or(dated && text.starts_with("  "), date_leads);
+            if dated && line.starts_with('+') {
+                added.extend([text, "\n"]);
+            }
+        }
+        Self { added, removed }
+    }
+
+    /// Whether the entries name the word anew: a line written again with the word it held decides nothing.
+    fn names(&self, name: &str) -> bool {
+        names_count(&self.added, name) > names_count(&self.removed, name)
+    }
 }
 
 /// Whether `text` starts with `YYYY-MM-DD,`.
@@ -326,11 +364,14 @@ pub fn budgets_run(arguments: &[String]) -> Result<(), Failures> {
     if let Some(argument) = rest.first() {
         return Err(Failures::one("xtask", "budgets", format!("unknown argument {argument}")));
     }
-    budgets_steps_check(&change, root)
+    if budgets_change_check(&change, root)? {
+        line_print(NOTHING_LINE);
+    }
+    Ok(())
 }
 
-fn budgets_steps_check(change: &Change, root: &Path) -> Result<(), Failures> {
-    change.steps_check(root, &[BUDGETS_PATH], |before, after, decides| {
+fn budgets_change_check(change: &Change, root: &Path) -> Result<bool, Failures> {
+    change.check(root, &[BUDGETS_PATH], |before, after, decides| {
         let [before, after] = [before, after].map(|texts| toml_parse(BUDGETS_PATH, &texts[0]));
         budgets_check(&before?, &after?, decides).into_result()
     })
@@ -411,12 +452,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decisions_added_joins_each_dated_entry_with_its_lines() {
-        let diff = "@@ -1,2 +1,7 @@\n context\n+- 2026-12-22, the gates, by the designer: `first_test`,\n\
-                    +  `second_test` and\n+    `third_test`.\n+- not dated `fourth_test`\n+  `fifth_test`\n\
-                    - 2026-01-01, removed `sixth_test`\n+  `seventh_test`\n+- 2026 lines `eighth_test`\n";
-        let entries = decisions_added(diff);
-        assert_eq!(entries, ["2026-12-22, the gates, by the designer: `first_test`, `second_test` and `third_test`."]);
+    fn decisions_are_what_a_diff_adds_to_dated_entries() {
+        let diff = "--- a/file\n+++ b/file\n@@ -1,9 +1,12 @@\n ## Decisions\n+outside `heading_test`\n\
+                    +- 2026-12-22, the gates, by the designer: `first_test`,\n+  `second_test` and\n+    `third_test`.\n\
+                    +- not dated `fourth_test`\n+  `fifth_test`\n - 2026-01-01, stood before\n   as its line did\n\
+                    +  and names `sixth_test`,\n-  `seventh_test` once\n\\ No newline at end of file\n+  `seventh_test` twice, `eighth_test`.\n\
+                    - 2026-01-02, stood and names `ninth_test`\n \n+  after a blank line `tenth_test`\n";
+        let decisions = Decisions::parse(diff);
+        for (name, named) in [
+            ("first_test", true),
+            ("second_test", true),
+            ("third_test", true),
+            ("sixth_test", true),
+            ("eighth_test", true),
+            ("heading_test", false),
+            ("fourth_test", false),
+            ("fifth_test", false),
+            ("seventh_test", false),
+            ("ninth_test", false),
+            ("tenth_test", false),
+        ] {
+            assert_eq!(decisions.names(name), named, "{name}");
+        }
     }
 
     #[test]
@@ -441,9 +498,9 @@ mod tests {
         let arguments = ["--check", "--parent", &first].map(str::to_owned);
         let Ok((given, rest)) = Change::take("hash", &arguments, root) else { panic!("the parent is given") };
         assert_eq!((given.parent.as_deref(), rest), (Some(first.as_str()), vec!["--check".to_owned()]));
-        assert_eq!(given.steps.len(), 2, "the commit and the edit");
+        assert_eq!((given.base.as_deref(), given.steps.len()), (Some(first.as_str()), 2), "the commit and the edit");
         let Ok((resolved, _)) = Change::take("hash", &[], root) else { panic!("the parent resolves") };
-        assert_eq!((resolved.parent.as_deref(), resolved.steps.len()), (Some(second.as_str()), 1));
+        assert_eq!((resolved.parent.as_deref(), resolved.steps.len()), (Some(second.as_str()), 0));
 
         for (arguments, message) in [
             (vec!["--parent"], "ci: FAIL xtask hash --parent needs a commit or none"),
@@ -456,7 +513,7 @@ mod tests {
         let Ok((none, _)) = Change::take("hash", &["--parent".to_owned(), "none".to_owned()], root) else {
             panic!("none is a parent")
         };
-        assert!(none.parent.is_none() && none.steps.is_empty());
+        assert!(none.parent.is_none() && none.base.is_none() && none.steps.is_empty());
     }
 
     /// The parent, a failure its message.
@@ -482,15 +539,17 @@ mod tests {
         assert!(parent(&root.join("absent")).is_err(), "git fails outside a tree");
     }
 
-    /// The index holds a file's old times once it is written again with the same text, which `git status` corrects.
+    /// The index holds a file's old times once they are set anew, which `git status` corrects.
     #[test]
     fn parent_commit_leaves_the_index_as_it_is() {
         let scratch = Scratch::new("parent-index");
         let root = &scratch.0;
         write(root, "file", "1\n");
         scratch.commit("first");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        write(root, "file", "1\n");
+        // Seconds apart, since git takes times of one second as equal where it is built so.
+        let earlier = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let file = std::fs::File::options().write(true).open(root.join("file")).expect("the file opens");
+        file.set_modified(earlier).expect("its time is set");
         let index = || std::fs::read(root.join(".git/index")).expect("the index reads");
         let before = index();
         assert_eq!(parent(root), Ok(None));
@@ -560,11 +619,18 @@ mod tests {
     /// What `cargo xtask budgets` says of the tree, each line without what all share.
     fn loosened(root: &Path) -> Vec<String> {
         let (change, _) = Change::take("budgets", &[], root).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
-        let failures = budgets_steps_check(&change, root).err().unwrap_or_default();
+        let said = match budgets_change_check(&change, root) {
+            Ok(nothing) => {
+                if nothing {
+                    vec![NOTHING_LINE.to_owned()]
+                } else {
+                    Vec::new()
+                }
+            }
+            Err(failures) => failures.lines,
+        };
         let shared = " without a dated Decisions entry naming stage.parse";
-        failures
-            .lines
-            .iter()
+        said.iter()
             .map(|line| line.replace("ci: FAIL budgets stage.parse instructions ", "").replace(shared, ""))
             .collect()
     }
@@ -574,65 +640,159 @@ mod tests {
     }
 
     fn entry_add(root: &Path) {
-        write(root, PROJECT_SPEC_PATH, "## Decisions\n- 2026-12-23, `stage.parse` rises.\n");
+        entries_write(root, "- 2026-12-23, `stage.parse` rises.\n");
+    }
+
+    fn entries_write(root: &Path, entries: &str) {
+        write(root, PROJECT_SPEC_PATH, &format!("## Decisions\n{entries}"));
+    }
+
+    /// A repository whose remote holds its one commit, a budget of 100 under the entries.
+    fn landed(name: &str, entries: &str) -> Scratch {
+        let scratch = Scratch::new(name);
+        entries_write(&scratch.0, entries);
+        parse_budget(&scratch.0, 100);
+        scratch.commit("base");
+        land(&scratch);
+        scratch
+    }
+
+    fn land(scratch: &Scratch) {
+        scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
     }
 
     #[test]
-    fn steps_check_judges_each_unlanded_commit_and_the_edits_beyond() {
-        let scratch = Scratch::new("steps");
+    fn check_judges_the_whole_change_and_what_a_later_commit_hides() {
+        let scratch = Scratch::new("change-whole");
         let root = &scratch.0;
-        write(root, PROJECT_SPEC_PATH, "## Decisions\n");
+        entries_write(root, "");
         scratch.commit("base");
-        scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
+        land(&scratch);
         parse_budget(root, 50);
-        scratch.commit("frozen in the change itself");
-        parse_budget(root, 60);
-        assert_eq!(loosened(root), ["raised from 50 to 60"], "an edit");
+        scratch.commit("new in the change itself");
         parse_budget(root, 500);
+        assert_eq!(loosened(root), ["raised from 50 to 500, in the working tree"], "the next commit");
         let raise = scratch.commit("raised");
         let raised = [format!("raised from 50 to 500, in {}", &raise[..12])];
-        assert_eq!(loosened(root), raised, "a commit");
+        assert_eq!(loosened(root), raised, "the budget is new to the whole");
         entry_add(root);
-        assert_eq!(loosened(root), raised, "a later entry excuses nothing");
+        assert_eq!(loosened(root), raised, "a commit that has not landed can still take its entry in");
         scratch.git(&["add", "--all"]);
         scratch.git(&["commit", "--quiet", "--amend", "--message", "raised"]);
         assert!(loosened(root).is_empty(), "the entry of the commit itself");
         parse_budget(root, 600);
-        assert!(loosened(root).is_empty(), "the entry of an earlier unlanded commit");
         scratch.commit("raised again");
+        assert!(loosened(root).is_empty(), "the entry of an earlier unlanded commit");
+        land(&scratch);
+        assert_eq!(loosened(root), [NOTHING_LINE]);
+        parse_budget(root, 700);
+        assert_eq!(loosened(root), ["raised from 600 to 700"], "a landed entry excuses no later change");
         std::fs::remove_file(root.join(BUDGETS_PATH)).expect("the budgets are there");
-        assert!(loosened(root).is_empty(), "the entry names the row a missing file drops");
-        scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
-        assert_eq!(loosened(root), ["dropped, 600 on the parent"], "a landed entry excuses no later change");
+        assert_eq!(loosened(root), ["dropped, 600 on the parent"]);
     }
 
-    /// A clean tree at the remote says of every commit what the change said of it before its push.
+    /// What landed passed its gate, and nothing mends it: a loosening there fails no later run.
     #[test]
-    fn steps_check_says_the_same_before_and_after_the_push() {
-        for entry_first in [true, false] {
-            let scratch = Scratch::new(&format!("steps-push-{entry_first}"));
-            let root = &scratch.0;
-            write(root, PROJECT_SPEC_PATH, "## Decisions\n");
-            parse_budget(root, 50);
-            scratch.commit("base");
-            scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
-            if entry_first {
-                entry_add(root)
-            } else {
-                parse_budget(root, 500)
-            }
-            scratch.commit("first of the push");
-            if entry_first {
-                parse_budget(root, 500)
-            } else {
-                write(root, "file", "")
-            }
-            scratch.commit("last of the push");
-            let before = loosened(root);
-            assert_eq!(before.is_empty(), entry_first, "{before:?}");
-            scratch.git(&["update-ref", LANDED_REF, "HEAD"]);
-            assert_eq!(loosened(root), before);
-        }
+    fn check_never_judges_landed_history_again() {
+        let scratch = landed("change-landed", "- 2026-12-21, `stage.parse` rose once.\n");
+        let root = &scratch.0;
+        parse_budget(root, 900);
+        scratch.commit("raised");
+        assert_eq!(loosened(root)[0], "raised from 100 to 900", "an old entry excuses nothing before the push");
+        land(&scratch);
+        assert_eq!(loosened(root), [NOTHING_LINE]);
+        write(root, "stray", "");
+        assert_eq!(loosened(root), [NOTHING_LINE], "a stray file changes nothing");
+        write(root, "file", "");
+        scratch.commit("next");
+        assert!(loosened(root).is_empty(), "the next change answers for itself");
+        write(root, "file", "edited");
+        assert!(loosened(root).is_empty());
+        land(&scratch);
+        assert!(loosened(root).is_empty(), "an edit on the landed commit is judged");
+        scratch.git(&["checkout", "--quiet", "--force", "--detach", "HEAD^"]);
+        assert_eq!(loosened(root), [NOTHING_LINE], "an older landed commit");
+    }
+
+    #[test]
+    fn check_counts_a_line_added_to_an_entry_that_stood() {
+        let entry = "- 2026-12-21, the budgets,\n  `stage.parse` rose.\n";
+        let scratch = landed("change-entry", entry);
+        let root = &scratch.0;
+        parse_budget(root, 900);
+        entries_write(root, "- 2026-12-21, the budgets, `stage.parse`\n  rose.\n");
+        assert_eq!(loosened(root), ["raised from 100 to 900"], "the entry wrapped anew says nothing new");
+        entries_write(root, &format!("{entry}  Later `stage.parse` rose again.\n"));
+        assert!(loosened(root).is_empty());
+        scratch.commit("raised");
+        assert!(loosened(root).is_empty());
+    }
+
+    /// The trunk tightens the budget and the merge keeps the old side, before the trunk's remote holds it and after.
+    #[test]
+    fn check_fails_a_merge_that_takes_back_what_the_other_side_tightened() {
+        let scratch = landed("change-merge", "");
+        let root = &scratch.0;
+        scratch.git(&["checkout", "--quiet", "-b", "topic"]);
+        write(root, "file", "");
+        scratch.commit("work");
+        scratch.git(&["checkout", "--quiet", "master"]);
+        parse_budget(root, 50);
+        scratch.commit("tightened");
+        land(&scratch);
+        scratch.git(&["checkout", "--quiet", "topic"]);
+        assert!(loosened(root).is_empty(), "the trunk's later commits are not the change");
+        scratch.git(&["merge", "--quiet", "--strategy", "ours", "--message", "merge", "master"]);
+        assert_eq!(loosened(root), ["raised from 50 to 100"]);
+        parse_budget(root, 50);
+        assert_eq!(loosened(root).len(), 1, "the merge itself still says so");
+        assert!(loosened(root)[0].starts_with("raised from 50 to 100, in "));
+        scratch.git(&["add", "--all"]);
+        scratch.git(&["commit", "--quiet", "--amend", "--message", "merge"]);
+        assert!(loosened(root).is_empty(), "the merge takes both sides");
+    }
+
+    #[test]
+    fn check_needs_the_entry_in_the_tree_that_lands() {
+        let scratch = landed("change-dropped-entry", "");
+        let root = &scratch.0;
+        entry_add(root);
+        scratch.commit("entry");
+        parse_budget(root, 900);
+        scratch.commit("raised");
+        assert!(loosened(root).is_empty());
+        entries_write(root, "");
+        assert_eq!(loosened(root), ["raised from 100 to 900"], "an edit takes the entry out");
+        scratch.commit("entry dropped");
+        assert_eq!(loosened(root), ["raised from 100 to 900"]);
+    }
+
+    #[test]
+    fn check_takes_no_entry_a_merge_brought_from_the_trunk() {
+        let scratch = landed("change-merged-entry", "");
+        let root = &scratch.0;
+        scratch.git(&["checkout", "--quiet", "-b", "topic"]);
+        write(root, "file", "");
+        scratch.commit("work");
+        scratch.git(&["checkout", "--quiet", "master"]);
+        entry_add(root);
+        scratch.commit("the trunk's reason");
+        land(&scratch);
+        scratch.git(&["checkout", "--quiet", "topic"]);
+        scratch.git(&["merge", "--quiet", "--message", "merge", "master"]);
+        parse_budget(root, 900);
+        scratch.commit("raised");
+        assert_eq!(loosened(root), ["raised from 100 to 900"]);
+    }
+
+    /// `git diff` and `git status` take the index's word that the file is unchanged.
+    #[test]
+    fn check_reads_the_file_git_is_told_to_overlook() {
+        let scratch = landed("change-overlooked", "");
+        let root = &scratch.0;
+        parse_budget(root, 900);
+        scratch.git(&["update-index", "--assume-unchanged", BUDGETS_PATH]);
+        assert_eq!(loosened(root), ["raised from 100 to 900"]);
     }
 
     #[test]

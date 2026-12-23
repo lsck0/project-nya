@@ -184,7 +184,7 @@ pub fn ci_run(arguments: &[String]) -> Result<ExitCode, Failures> {
         Some(root) => root.to_path_buf(),
         None => std::env::current_dir().map_err(|error| Failures::one("ci", "directory", error))?,
     };
-    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, Queue::machine()?, variables_inherited());
+    let mut ci = Ci::new(root, "cargo".into(), xtask, mode, None, variables_inherited());
     Ok(if ci.run() { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
@@ -204,7 +204,10 @@ struct Ci {
     failing: Vec<String>,
     /// The `ci: skip <test> wall time` lines printed, each once.
     clauses_skipped: BTreeSet<String>,
-    queue: Queue,
+    /// The machine's, `None`, or a test's own.
+    queue: Option<Queue>,
+    /// The lines of the xtask commands' output printed, each once.
+    said: BTreeSet<String>,
     /// What each part of the run took, in order, and when the last one ended.
     times: Vec<(String, Duration)>,
     lap: Instant,
@@ -268,7 +271,7 @@ impl Ci {
         cargo: PathBuf,
         xtask: PathBuf,
         mode: Mode,
-        queue: Queue,
+        queue: Option<Queue>,
         inherited: impl Iterator<Item = String>,
     ) -> Self {
         let cleared = inherited.filter(|name| variable_is_cleared(name));
@@ -284,6 +287,7 @@ impl Ci {
             failing: Vec::new(),
             clauses_skipped: BTreeSet::new(),
             queue,
+            said: BTreeSet::new(),
             times: Vec::new(),
             lap: Instant::now(),
             #[cfg(test)]
@@ -333,8 +337,7 @@ impl Ci {
 
         self.step_fmt();
         self.step_xtask(&["lines", "--parent", &parent]);
-        self.step_xtask(&["hash", "--check", "--parent", &parent]);
-        self.step_xtask(&["budgets", "--parent", &parent]);
+        self.step_change(&parent);
         self.step_honesty(current, &tests);
         self.step_markers(&temporaries);
         self.step_tools(&budgets);
@@ -374,6 +377,8 @@ impl Ci {
         self.step_xtask(&[&["trace"], judged.as_slice(), &failing].concat());
         self.lap_end("trace");
         self.step_xtask(&[&["parent", "--parent", &parent], judged.as_slice(), &failing].concat());
+        // Again: the tree the steps read may have changed since, while the run waited or worked.
+        self.step_change(&parent);
         self.lap_end("parent");
         let today = self.output("date", &["+%Y-%m-%d"]).stdout;
         self.step_days(&phase, &header, today.trim());
@@ -381,13 +386,21 @@ impl Ci {
         Ok(())
     }
 
+    /// The gate tests and the budgets the change loosens.
+    fn step_change(&mut self, parent: &str) {
+        self.step_xtask(&["hash", "--check", "--parent", parent]);
+        self.step_xtask(&["budgets", "--parent", parent]);
+    }
+
     /// Waits for one of the machine's slots. No step's limit runs yet and no part's time counts the wait.
     fn slot_take(&mut self) -> Result<Ticket, Failures> {
-        let ticket = self.queue.ticket_take()?;
+        // Resolved only here, so that a machine without a place for it has run the checks before it fails.
+        let queue = self.queue.take().map_or_else(Queue::machine, Ok)?;
+        let ticket = queue.ticket_take()?;
         let mut told = false;
-        while let Some(runs) = self.queue.runs_before(&ticket)? {
+        while let Some(runs) = queue.runs_before(&ticket)? {
             if !told {
-                let slots = self.queue.slots;
+                let slots = queue.slots;
                 self.print(&format!(
                     "ci: waiting until {runs} earlier runs end, this machine works on {slots} at once"
                 ));
@@ -730,19 +743,20 @@ impl Ci {
         }
     }
 
-    /// An xtask command as a process of its own, whose `ci: ` lines are the step's.
+    /// An xtask command as a process of its own, whose `ci: ` lines are the step's. A line the run has said, a finding
+    /// of a check that runs twice, is said and counted once.
     fn step_xtask(&mut self, arguments: &[&str]) {
         let outcome = self.output(&self.xtask, arguments);
-        let mut failures = 0;
+        let mut failed = false;
         for line in outcome.stdout.lines().filter(|line| line.starts_with("ci: ")) {
-            failures += usize::from(line.starts_with("ci: FAIL"));
-            self.print(line);
+            let failure = !outcome.succeeded() && line.starts_with("ci: FAIL");
+            failed |= failure;
+            if self.said.insert(line.to_owned()) {
+                self.failures += usize::from(failure);
+                self.print(line);
+            }
         }
-        if outcome.succeeded() {
-            return;
-        }
-        self.failures += failures;
-        if failures == 0 {
+        if !outcome.succeeded() && !failed {
             self.fail(arguments[0], "xtask", reason_last(&outcome.stderr));
         }
     }
@@ -1056,7 +1070,14 @@ mod tests {
             fs::set_permissions(root.join("bin").join(program), fs::Permissions::from_mode(0o755)).expect("executable");
         }
         let queue = Queue { directory: root.join("slots"), slots: 1 };
-        let ci = Ci::new(root.clone(), root.join("bin/cargo"), root.join("bin/xtask"), mode, queue, std::iter::empty());
+        let ci = Ci::new(
+            root.clone(),
+            root.join("bin/cargo"),
+            root.join("bin/xtask"),
+            mode,
+            Some(queue),
+            std::iter::empty(),
+        );
         (scratch, ci)
     }
 
@@ -1105,7 +1126,7 @@ mod tests {
         ];
         let inherited = kept.iter().chain(&steering).chain(&["NYA_CI"]).map(|name| (*name).to_owned());
         let queue = Queue { directory: "slots".into(), slots: 1 };
-        let ci = Ci::new(".".into(), "cargo".into(), "xtask".into(), Mode::Fast, queue, inherited);
+        let ci = Ci::new(".".into(), "cargo".into(), "xtask".into(), Mode::Fast, Some(queue), inherited);
         let cleared: Vec<&String> =
             ci.environment.iter().filter(|(_, value)| value.is_none()).map(|(n, _)| n).collect();
         assert_eq!(cleared, steering);
@@ -1313,25 +1334,63 @@ mod tests {
             "bench --check".to_owned(),
             "trace --mode full --failing".to_owned(),
             format!("parent --parent {parent} --mode full --failing"),
+            format!("hash --check --parent {parent}"),
+            format!("budgets --parent {parent}"),
         ];
         assert_eq!(calls, expected);
         assert!(ci.printed.last().is_some_and(|line| line.starts_with("ci: took ")), "{:?}", ci.printed);
+    }
+
+    /// Commits the files a run reads before its first step.
+    fn project_commit(scratch: &Scratch) {
+        let root = &scratch.0;
+        write(root, TODO_PATH, "phase: P0\nstarted: 2026-12-22\ntimebox_days: 100000\n\n");
+        write(root, MANIFEST_PATH, "[package]\nname = \"scratch\"\n");
+        write(root, REQUIREMENTS_PATH, "[R-001]\ntests = []\n");
+        write(root, BUDGETS_PATH, "[tools]\n");
+        write(root, PROJECT_SPEC_PATH, "");
+        scratch.commit("first");
+    }
+
+    /// The check of the frozen tests passes at the start and fails once a step of the run has changed the tree.
+    #[test]
+    fn steps_run_judges_the_change_again_before_the_verdict() {
+        let xtask = "echo 'ci: skip said twice'\nif [ $1 = hash ] && [ -e weakened ]; then\n\
+                     echo 'ci: FAIL frozen t rehashed'; exit 1; fi";
+        let (scratch, mut ci) = stand_in("ci-again", Mode::Fast, "[ $1 = clippy ] && touch weakened; exit 0", xtask);
+        project_commit(&scratch);
+        assert!(ci.steps_run().is_ok());
+        let place = |wanted: &str| {
+            let places: Vec<usize> = (0..ci.printed.len()).filter(|index| ci.printed[*index] == wanted).collect();
+            assert_eq!(places.len(), 1, "{wanted}: {:?}", ci.printed);
+            places[0]
+        };
+        assert!(place("ci: skip said twice") < place("ci: FAIL frozen t rehashed"));
+        let xtask = calls(&ci, "xtask");
+        let order: Vec<&str> = xtask.iter().filter_map(|call| call.split(' ').next()).collect();
+        assert_eq!(order, ["lines", "hash", "budgets", "structure", "trace", "parent", "hash", "budgets"]);
+
+        // A finding that stands from the start is one failure, however often it is found.
+        let (scratch, mut ci) = stand_in("ci-twice", Mode::Fast, "", "echo \"ci: FAIL $1 x\"; exit 1");
+        project_commit(&scratch);
+        assert!(ci.steps_run().is_ok());
+        for check in ["hash", "budgets"] {
+            let line = format!("ci: FAIL {check} x");
+            assert_eq!(ci.printed.iter().filter(|printed| **printed == line).count(), 1, "{:?}", ci.printed);
+        }
+        let failures = ci.printed.iter().filter(|line| line.starts_with("ci: FAIL")).count();
+        assert_eq!(ci.failures, failures, "{:?}", ci.printed);
     }
 
     /// The checks that build nothing say what fails while the run still waits, and no build starts before its slot.
     #[test]
     fn steps_run_checks_what_needs_no_build_before_it_waits_for_a_slot() {
         let (scratch, mut ci) = stand_in("ci-slot", Mode::Fast, "", "echo \"ci: FAIL $1 x\"; exit 1");
-        let root = ci.root.clone();
-        write(&root, TODO_PATH, "phase: P0\nstarted: 2026-12-22\ntimebox_days: 100000\n\n");
-        write(&root, MANIFEST_PATH, "[package]\nname = \"scratch\"\n");
-        write(&root, REQUIREMENTS_PATH, "[R-001]\ntests = []\n");
-        write(&root, BUDGETS_PATH, "[tools]\n");
-        write(&root, PROJECT_SPEC_PATH, "");
-        scratch.commit("first");
-        let Ok(held) = ci.queue.ticket_take() else { panic!("the slot is free") };
+        project_commit(&scratch);
+        let Some(queue) = &ci.queue else { panic!("the run has its own queue") };
+        let Ok(held) = queue.ticket_take() else { panic!("the slot is free") };
         // Gives the slot back a while after the run has its ticket, and says how long the run waited at least.
-        let ticket = ci.queue.directory.join("1");
+        let ticket = queue.directory.join("1");
         let release = std::thread::spawn(move || {
             while !ticket.exists() {
                 std::thread::sleep(POLL);

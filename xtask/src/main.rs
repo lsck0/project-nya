@@ -21,7 +21,7 @@ mod parent;
 mod queue;
 mod trace;
 
-use change::Change;
+use change::{Change, NOTHING_LINE};
 use counts::{Counts, bench_id, counts_measure};
 
 const REQUIREMENTS_PATH: &str = "tests/requirements.toml";
@@ -240,7 +240,7 @@ fn frozen_check(now: &FrozenGate, mut hash_of: impl FnMut(&ListedTest) -> Result
 }
 
 /// A test of `parent` that `now` drops, retags or rehashes carries a dated decision naming it.
-fn frozen_step_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&str) -> bool) -> Failures {
+fn frozen_change_check(parent: &FrozenGate, now: &FrozenGate, decides: impl Fn(&str) -> bool) -> Failures {
     let mut failures = Failures::default();
     let listed: BTreeMap<&str, &ListedTest> = now.tests.iter().map(|test| (test.id.as_str(), test)).collect();
     for before in &parent.tests {
@@ -267,10 +267,14 @@ fn hash_check(tests: Vec<ListedTest>, change: &Change) -> Result<(), Failures> {
     let now = FrozenGate { tests, budgets: toml_parse(BUDGETS_PATH, &file_read(BUDGETS_PATH)?)? };
     let mut sources = TestSources::default();
     let mut failures = frozen_check(&now, |test| sources.hash(test));
-    let steps = change.steps_check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
-        frozen_step_check(&FrozenGate::parse(before)?, &FrozenGate::parse(after)?, decides).into_result()
+    let judged = change.check(Path::new("."), FROZEN_PATHS, |before, after, decides| {
+        frozen_change_check(&FrozenGate::parse(before)?, &FrozenGate::parse(after)?, decides).into_result()
     });
-    failures.lines.extend(steps.err().unwrap_or_default().lines);
+    match judged {
+        Ok(true) => trace::line_print(NOTHING_LINE),
+        Ok(false) => {}
+        Err(judged) => failures.lines.extend(judged.lines),
+    }
     failures.into_result()
 }
 
@@ -328,7 +332,7 @@ fn hash_write(tests: &[ListedTest]) -> Result<(), Failures> {
 }
 
 /// `hash` prints each listed test's hash, `hash --check [--parent <sha|none>]` compares them with the frozen ones in
-/// `benches/budgets.toml` and those across each step of the change, `hash --write` stores them there.
+/// `benches/budgets.toml` and those across the change, `hash --write` stores them there.
 fn hash_run(arguments: &[String]) -> Result<(), Failures> {
     let tests = requirements_listed_tests()?;
     match arguments.first().map(String::as_str) {
@@ -898,7 +902,7 @@ mod tests {
                 .ok_or_else(|| Failures::one("frozen", &test.id, "is not hashed"))
         };
         let mut failures = frozen_check(now, hash_of);
-        failures.lines.extend(frozen_step_check(parent, now, |function| function == decided).lines);
+        failures.lines.extend(frozen_change_check(parent, now, |function| function == decided).lines);
         failures.lines.iter().map(|line| line.trim_start_matches("ci: FAIL frozen ").to_owned()).collect()
     }
 
