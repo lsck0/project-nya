@@ -719,7 +719,7 @@ impl SignatureReader<'_> {
             let span = self.view.token_span(mark.node);
             let argument = mark.arguments.first().copied();
             let one = mark.arguments.len() == 1;
-            match mark.name.as_str() {
+            match mark.name {
                 "lang" => {
                     if !std {
                         let message = "`@lang` marks a declaration of the toolchain's `std/` only".to_owned();

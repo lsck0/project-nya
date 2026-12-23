@@ -102,7 +102,10 @@ fn file_at(db: Db<'_>, path: &Path) -> Option<SourceFile> {
 }
 
 pub fn file_is_std(db: Db<'_>, file: SourceFile) -> bool {
-    file.path(db).starts_with(&layout(db).std)
+    let (path, std) = (file.path(db), &layout(db).std);
+    // The bytes answer for a file of `std/`, without a walk over the components of both paths.
+    let below = path.as_os_str().as_encoded_bytes().strip_prefix(std.as_os_str().as_encoded_bytes());
+    below.is_some_and(|below| below.starts_with(b"/")) || path.starts_with(std)
 }
 
 /// The prelude, `std/core.nl`, when the program holds it, through its query.
@@ -429,15 +432,15 @@ fn binding_spans(db: Db<'_>, view: &View<'_>, node: NodeIndex, declaration: Decl
 }
 
 /// A mark of the copy's declaration: its name, its node and its arguments.
-struct Mark {
-    name: String,
+struct Mark<'syntax> {
+    name: &'syntax str,
     node: NodeIndex,
     arguments: Vec<NodeIndex>,
 }
-const _: () = assert!(size_of::<Mark>() == 56);
+const _: () = assert!(size_of::<Mark<'_>>() == 48);
 
 /// The marks before the copy's declaration, in source order; a tag ends the run, P6's.
-fn marks(view: &View<'_>) -> Vec<Mark> {
+fn marks<'syntax>(view: &View<'syntax>) -> Vec<Mark<'syntax>> {
     if view.kind(SyntaxTree::ROOT) != NodeKind::Annotated {
         return Vec::new();
     }
@@ -449,13 +452,13 @@ fn marks(view: &View<'_>) -> Vec<Mark> {
         }
         let Some(operand) = view.slot(node, 0) else { continue };
         let (name, arguments) = match view.kind(operand) {
-            NodeKind::Identifier => (view.token_text(operand).to_owned(), Vec::new()),
+            NodeKind::Identifier => (view.token_text(operand), Vec::new()),
             NodeKind::Call => {
-                let name = view.slot(operand, 0).map_or("", |callee| view.token_text(callee)).to_owned();
+                let name = view.slot(operand, 0).map_or("", |callee| view.token_text(callee));
                 let arguments = view.slot(operand, 1).map(|list| view.children(list)).unwrap_or_default();
                 (name, arguments)
             }
-            _ => (view.text(operand).to_owned(), Vec::new()),
+            _ => (view.text(operand), Vec::new()),
         };
         found.push(Mark { name, node, arguments });
     }

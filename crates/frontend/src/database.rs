@@ -951,6 +951,15 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, Option
     })
 }
 
+/// A declaration of a file and where its copy starts in it.
+#[derive(Clone, Copy)]
+struct PlacedDeclaration {
+    declaration: Declaration,
+    start: u32,
+}
+
+const _: () = assert!(size_of::<PlacedDeclaration>() == 8);
+
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize) -> Self {
@@ -1010,9 +1019,8 @@ impl Database {
                 diagnostics.push(self.precedence_diagnostic(problem));
             }
         }
-        for declaration in self.declarations(file) {
+        for PlacedDeclaration { declaration, start } in self.declarations_placed(file) {
             let folded = self.expression_fold(declaration);
-            let start = self.declaration_start(declaration).unwrap_or(0);
             diagnostics.extend(folded.diagnostics.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, start)));
         }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
@@ -1187,12 +1195,11 @@ impl Database {
     /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
     pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        for declaration in self.declarations(file) {
+        for PlacedDeclaration { declaration, start } in self.declarations_placed(file) {
             let code = self.asked(|database| function_code(database, declaration));
             let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
             let error = check::frame_diagnostic(self, declaration, code.frame_bytes);
-            let start = self.declaration_start(declaration);
-            diagnostics.extend(error.zip(start).map(|(error, start)| self.diagnostic_moved(&error, start)));
+            diagnostics.extend(error.map(|error| self.diagnostic_moved(&error, start)));
         }
         diagnostics
     }
@@ -1237,10 +1244,9 @@ impl Database {
     /// `file_check` in steps, for a caller that goes on past one that fails: `run` gets the byte a step's failure
     /// belongs to and the step, and answers what it found, `None` when it failed, or why to stop.
     pub fn file_check_by<Stop>(&self, file: SourceFile, run: CheckRun<'_, Stop>) -> Result<Vec<Diagnostic>, Stop> {
-        let mut declarations: Vec<(Declaration, u32)> = Vec::new();
+        let mut declarations: Vec<PlacedDeclaration> = Vec::new();
         run(0, &mut |database| {
-            let starts = database.declarations(file).into_iter();
-            declarations = starts.filter_map(|named| Some((named, database.declaration_start(named)?))).collect();
+            declarations = database.declarations_placed(file);
             StepFound::default()
         })?;
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
@@ -1248,7 +1254,7 @@ impl Database {
             diagnostics.extend(run(at, step)?.unwrap_or_default().diagnostics);
             Ok(())
         };
-        for &(declaration, start) in &declarations {
+        for &PlacedDeclaration { declaration, start } in &declarations {
             step_run(start, &mut |database| {
                 let signature = database.declaration_signature(declaration);
                 signature.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect()
@@ -1264,7 +1270,7 @@ impl Database {
             found.iter().map(|found| database.diagnostic_moved(found, 0)).collect()
         })?;
         // It reads the signatures of every function of the name, so its failure is the file's and not the declaration's.
-        for &(declaration, _) in &declarations {
+        for &PlacedDeclaration { declaration, .. } in &declarations {
             step_run(0, &mut |database| database.duplicate_diagnostic(declaration).into_iter().collect())?;
         }
         step_run(0, &mut |database| database.file_fold_diagnostics(file).into_iter().collect())?;
@@ -1287,17 +1293,25 @@ impl Database {
 
     /// The file's declarations in source order, each followed by the constants of its body.
     pub fn declarations(&self, file: SourceFile) -> Vec<Declaration> {
-        fn stack_push(stack: &mut Vec<(Declaration, bool)>, summary: &FileSummary) {
+        self.declarations_placed(file).into_iter().map(|placed| placed.declaration).collect()
+    }
+
+    /// `declarations`, each with where its copy starts in the file.
+    fn declarations_placed(&self, file: SourceFile) -> Vec<PlacedDeclaration> {
+        /// Pushes the entries of a summary whose own text starts at `start` of the file.
+        fn stack_push(stack: &mut Vec<(PlacedDeclaration, bool)>, summary: &FileSummary, start: u32) {
             let entries = summary.declarations.iter().zip(&summary.entries).rev();
-            stack.extend(entries.map(|(&declaration, entry)| (declaration, entry.has_constants)));
+            stack.extend(entries.map(|(&declaration, entry)| {
+                (PlacedDeclaration { declaration, start: start + entry.start }, entry.has_constants)
+            }));
         }
         let mut declarations = Vec::new();
         let mut stack = Vec::new();
-        stack_push(&mut stack, &self.file_summary(file));
-        while let Some((declaration, has_constants)) = stack.pop() {
-            declarations.push(declaration);
+        stack_push(&mut stack, &self.file_summary(file), 0);
+        while let Some((placed, has_constants)) = stack.pop() {
+            declarations.push(placed);
             if has_constants {
-                stack_push(&mut stack, &body_summary(self, declaration).names);
+                stack_push(&mut stack, &body_summary(self, placed.declaration).names, placed.start);
             }
         }
         declarations
@@ -1895,8 +1909,9 @@ impl DeclarationTable {
     /// The indices into `order` of the declarations named `name`, by binary search, source order within.
     pub fn named(&self, name: &str) -> std::ops::Range<usize> {
         let start = self.order.partition_point(|&index| self.name_of(index) < name);
-        let end = start + self.order[start..].partition_point(|&index| self.name_of(index) == name);
-        start..end
+        // A name has few declarations, so its run is walked.
+        let count = self.order[start..].iter().take_while(|&&index| self.name_of(index) == name).count();
+        start..start + count
     }
 
     /// The entry at a position of `order`.
@@ -2302,18 +2317,19 @@ fn declaration_expands(tree: &SyntaxTree, source: &[u8], declaration: NodeIndex)
 /// comments, positions nor a body edit change it.
 fn signature_hash(tree: &SyntaxTree, source: &[u8], statement: NodeIndex, body: Option<NodeIndex>) -> u128 {
     let skipped = body.map_or(0..0, |body| tree.main_token(body).0..tree.last_token(body).0 + 1);
-    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    // One run of bytes hashed at once, which costs a fraction of a hasher fed three pieces for each token.
+    let mut significant: Vec<u8> = Vec::new();
     for index in tree.main_token(statement).0..=tree.last_token(statement).0 {
         let kind = tree.tokens.kind(TokenIndex(index));
         if skipped.contains(&index) || kind.is_trivia() {
             continue;
         }
         let text = tree.tokens.text(TokenIndex(index), source);
-        hasher.update(&[kind as u8]);
-        hasher.update(&(text.len() as u32).to_le_bytes());
-        hasher.update(text);
+        significant.push(kind as u8);
+        significant.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        significant.extend_from_slice(text);
     }
-    hasher.digest128()
+    xxhash_rust::xxh3::xxh3_128(&significant)
 }
 
 fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
