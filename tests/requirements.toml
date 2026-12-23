@@ -43,6 +43,7 @@ tests = [
     { test = "tests/frontend/format.rs::r004_format_puts_a_function_s_clauses_on_their_own_lines_and_every_other_clause_after_what_it_constrains", phase = "P1a" },
     { test = "tests/frontend/format.rs::r004_format_takes_no_style_options", phase = "P1a" },
     { test = "tests/properties.rs::r004_generated_programs_format_idempotently_over_10k_seeds", phase = "P1a" },
+    { test = "tests/examples.rs::r004_format_check_leaves_std_and_examples_as_written", phase = "P1a" },
 ]
 
 [R-005]

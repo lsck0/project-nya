@@ -255,6 +255,7 @@ cpu_hours = 2
 "tests/frontend/syntax.rs::r122_limit_is_no_name_anywhere" = "13bd056f6689dadebd042b064637d182"
 "tests/frontend/check.rs::r284_loop_label_stands_before_the_limit_and_break_and_continue_name_it" = "0835656a29778284d739032cd395ddb1"
 "tests/backend/lower.rs::r284_break_and_continue_of_a_labelled_loop_act_on_the_loop_they_name" = "6ccee25467c554dc8ce3a9f2d39ad48b"
+"tests/examples.rs::r004_format_check_leaves_std_and_examples_as_written" = "a9ff9a6ed493dad443616d30cb9cff19"
 "tests/properties.rs::r007_std_core_operator_fixture_needs_no_grammar_change" = "1cdf01b0106394adc3cf739a045b043b"
 "tests/properties.rs::r007_grammar_parses_new_word_forms_and_literal_holes" = "60fe5f1d24bcd50219f921451a709518"
 "tests/properties.rs::r007_grammar_parses_every_std_and_example_file" = "19a8f05e7a8f63e3d932d0033d3aa02a"
