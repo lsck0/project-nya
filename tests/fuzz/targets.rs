@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frontend::database::Database;
+use fuzz::checkout::std_reached;
 use fuzz::fuzz::{MutationRun, mutation_run};
 use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::model::first_light_case;
@@ -15,7 +16,8 @@ use harness::sim::{FileSystem, Platform, Random, RealFileSystem, Seed, SeededTes
 const HELLO_PATH: &str = "examples/hello/main.nl";
 const PARSE_DIFFERENTIAL_SEED: Seed = Seed(0x7061_7273);
 /// The directories whose every `.nl` file the grammar holds to, R-007, seeding the mutated half of the differential.
-const GRAMMAR_GROUND: &[&str] = &["std", "examples"];
+const GRAMMAR_GROUND: &[&str] = &["std", EXAMPLES_DIRECTORY];
+const EXAMPLES_DIRECTORY: &str = "examples";
 /// Generated programs that seed the mutated half of the parser differential beside the grammar's ground.
 const PARSE_DIFFERENTIAL_GENERATED_CORPUS: u64 = 64;
 const PARSE_DIFFERENTIAL_INPUT_NS_LIMIT: u64 = 10_000_000_000;
@@ -406,6 +408,19 @@ fn mutation_corpus() -> Vec<Vec<u8>> {
     corpus
 }
 
+/// The corpus of a target that checks: the programs of `examples/` and the small ones, and of `std/` what they reach,
+/// since the rest of the library waits for later phases and would lower nothing.
+fn checked_corpus() -> Vec<Vec<u8>> {
+    let mut programs = Vec::new();
+    nl_sources(&RealFileSystem::new(), Path::new(EXAMPLES_DIRECTORY), &mut programs);
+    assert!(!programs.is_empty(), "examples/ holds programs");
+    programs.extend(SMALL_PROGRAMS.iter().map(|program| program.to_vec()));
+    let sources: Vec<&[u8]> = programs.iter().map(Vec::as_slice).collect();
+    let mut corpus: Vec<Vec<u8>> = std_reached(&sources).iter().map(|(_, text)| text.to_vec()).collect();
+    corpus.append(&mut programs);
+    corpus
+}
+
 const MUTATED_SEED: Seed = Seed(0x6d75_7473);
 const MUTATED_INPUT_NS_LIMIT: u64 = 10_000_000_000;
 /// The mutations each target takes at `./ci full`, by what one input of it costs.
@@ -414,12 +429,11 @@ const MUTATED_PARSE_INPUTS: u64 = 100_000;
 const MUTATED_CHECK_INPUTS: u64 = 10_000;
 const MUTATED_DIFFERENTIAL_INPUTS: u64 = 100_000;
 
-/// Runs `target` over `inputs` mutations of the corpus and fails on each finding, naming its input.
-fn mutated_run(name: &str, target: fn(&[u8]), inputs: u64) -> u64 {
+/// Runs `target` over `inputs` mutations of `corpus` and fails on each finding, naming its input.
+fn mutated_run(name: &str, target: fn(&[u8]), corpus: Vec<Vec<u8>>, inputs: u64) -> u64 {
     let platform = Platform::real();
     let inputs = ci_budget(inputs, platform.environment.as_ref());
-    let run =
-        MutationRun { seed: MUTATED_SEED, inputs, corpus: mutation_corpus(), input_ns_limit: MUTATED_INPUT_NS_LIMIT };
+    let run = MutationRun { seed: MUTATED_SEED, inputs, corpus, input_ns_limit: MUTATED_INPUT_NS_LIMIT };
     let report = mutation_run(target, &run, platform.clock.as_ref());
     assert_eq!(report.inputs, inputs);
     let findings: Vec<String> = report
@@ -434,17 +448,22 @@ fn mutated_run(name: &str, target: fn(&[u8]), inputs: u64) -> u64 {
 
 #[test]
 fn lex_target_holds_over_mutated_sources() {
-    mutated_run("lex", fuzz::targets::lex, MUTATED_LEX_INPUTS);
+    mutated_run("lex", fuzz::targets::lex, mutation_corpus(), MUTATED_LEX_INPUTS);
 }
 
 #[test]
 fn parse_target_holds_over_mutated_sources() {
-    mutated_run("parse", fuzz::targets::parse, MUTATED_PARSE_INPUTS);
+    mutated_run("parse", fuzz::targets::parse, mutation_corpus(), MUTATED_PARSE_INPUTS);
 }
 
 #[test]
 fn parse_differential_target_holds_over_mutated_sources() {
-    mutated_run("parse_differential", fuzz::targets::parse_differential, MUTATED_DIFFERENTIAL_INPUTS);
+    mutated_run(
+        "parse_differential",
+        fuzz::targets::parse_differential,
+        mutation_corpus(),
+        MUTATED_DIFFERENTIAL_INPUTS,
+    );
 }
 
 /// Of `check`'s mutated inputs, one in this many at least lowers a function, so a run over inputs that all fail to
@@ -459,7 +478,7 @@ fn check_target_holds_over_mutated_sources() {
             LOWERED.fetch_add(1, Ordering::Relaxed);
         }
     };
-    let inputs = mutated_run("check", target, MUTATED_CHECK_INPUTS);
+    let inputs = mutated_run("check", target, checked_corpus(), MUTATED_CHECK_INPUTS);
     let lowered = LOWERED.load(Ordering::Relaxed);
     assert!(lowered * CHECK_LOWERED_SHARE >= inputs, "{lowered} of {inputs} inputs lower a function");
 }
