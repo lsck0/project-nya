@@ -2,7 +2,7 @@
 
 use backend::codegen_spirv::{Binding, Form, Shader, Stage, shader_generate};
 use backend::ir::opcode::Opcode;
-use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type, Value};
+use backend::ir::{Class, Field, FunctionBuilder, Module, SymbolKind, Symbols, Type, Value};
 use harness::sim::Platform;
 
 use fuzz::generate_shader::{F32, F32X2, F32X4, S32, U32, lane_read, lanes_join, slice_element, slice_layout};
@@ -212,4 +212,30 @@ fn a_uniforms_narrow_array_is_refused() {
     );
     let rule = refusal(&shader);
     assert!(rule.contains("`f32x4[n]`"), "`{rule}` names no elements that work");
+}
+
+/// A C union, whose fields share their bytes, is refused by itself and as a struct's field, R-091.
+#[test]
+fn a_c_union_in_a_buffer_is_refused() {
+    for is_nested in [false, true] {
+        let layout = Type::layout(u32::from(is_nested));
+        let shader = Draft::new().parameter("bits", POINTER, Binding::Uniform { slot: 0, value: layout });
+        let shader = shader.finish(
+            Stage::Compute,
+            (Type::VOID, Vec::new()),
+            |builder| {
+                let fields = [F32, U32].map(|field_type| Field { offset: 0, field_type, align: 0 });
+                let union = builder.layout_add_c(4, 4, true, &fields);
+                if is_nested {
+                    builder.layout_add(16, 16, &[(0, union)]);
+                }
+            },
+            |_, builder| {
+                builder.load(F32, builder.parameter(0));
+                builder.return_value(None);
+            },
+        );
+        let rule = refusal(&shader);
+        assert!(rule.contains("a C union"), "nested: {is_nested}: {rule}");
+    }
 }

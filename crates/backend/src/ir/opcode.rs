@@ -315,8 +315,11 @@ opcodes! {
     CallValue = "call_value", "type: the result class, layout or void; first: a ptr to a nya function; second: the \
         extra index of the argument count and the arguments",
         "a call of the nya function a function value holds, the caller's context passed first, R-315", [Stack];
-    CallC = "call_c", "type: the result class or void; first: a c_fn value; second: the extra index of the argument \
-        count and the arguments", "a call by the C ABI of R-303, passing no context", [];
+    CallC = "call_c", "type: the result class, vector, layout or void; first: a c_fn value; second: the extra index of \
+        the argument count and the arguments", "a call by the C ABI of R-303, passing no context", [];
+    CallCVariadic = "call_c_variadic", "type: as `call_c`'s; first: a c_fn value of a variadic C function; second: the \
+        extra index of the number of its own parameters, then the argument count and the arguments, those after its own \
+        promoted", "a call by the C ABI of R-303, passing no context", [];
     TailCall = "tail_call", "type: the function's result; first: the callee's symbol; second: the extra index of the \
         argument count and the arguments", "a call that replaces the frame and gives the function its result, R-390",
         [];
@@ -437,6 +440,8 @@ impl Opcode {
                 | Self::Load
                 | Self::Call
                 | Self::CallValue
+                | Self::CallC
+                | Self::CallCVariadic
                 | Self::TailCall
                 | Self::AddOverflow
                 | Self::SubtractOverflow

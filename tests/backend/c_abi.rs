@@ -45,7 +45,7 @@ fn signatures(kind: CTypeKind, size_bytes: u64, align_bytes: u32, fields: &[CFie
         types,
         fields: fields.to_vec(),
         parameters: vec![RECORD],
-        signatures: vec![CSignature { result: RECORD, parameters_start: 0, parameters_count: 1 }],
+        signatures: vec![CSignature { result: RECORD, parameters_start: 0, parameters_count: 1, fixed_count: NONE }],
     }
 }
 

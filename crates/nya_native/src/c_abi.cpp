@@ -12,12 +12,23 @@
 #include "clang/AST/Decl.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/RecordLayout.h"
+#include "clang/Basic/Builtins.h"
+#include "clang/Basic/CodeGenOptions.h"
+#include "clang/Basic/Diagnostic.h"
+#include "clang/Basic/DiagnosticIDs.h"
+#include "clang/Basic/DiagnosticOptions.h"
+#include "clang/Basic/FileManager.h"
+#include "clang/Basic/IdentifierTable.h"
+#include "clang/Basic/LangOptions.h"
+#include "clang/Basic/LangStandard.h"
+#include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
+#include "clang/Basic/TargetOptions.h"
 #include "clang/CodeGen/CGFunctionInfo.h"
 #include "clang/CodeGen/CodeGenABITypes.h"
 #include "clang/CodeGen/ModuleBuilder.h"
-#include "clang/Frontend/CompilerInstance.h"
-#include "clang/Frontend/CompilerInvocation.h"
+#include "clang/Lex/HeaderSearchOptions.h"
+#include "clang/Lex/PreprocessorOptions.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/LLVMContext.h"
@@ -57,6 +68,7 @@ struct Signature {
     uint32_t result;
     uint32_t parameters_start;
     uint32_t parameters_count;
+    uint32_t fixed_count;
 };
 
 enum PassingKind : uint32_t { IGNORE, DIRECT, INDIRECT };
@@ -82,7 +94,7 @@ struct Part {
     uint16_t padding;
 };
 
-static_assert(sizeof(Type) == 24 && sizeof(Field) == 24 && sizeof(Signature) == 12);
+static_assert(sizeof(Type) == 24 && sizeof(Field) == 24 && sizeof(Signature) == 16);
 static_assert(sizeof(Passing) == 20 && sizeof(Part) == 24);
 
 struct Request {
@@ -103,46 +115,68 @@ struct Answer {
 
 // ----------------------------------------------------------------------------------------------------------- the unit
 
-// An empty C translation unit for one target, and the code generator that classifies its types.
+// An empty C translation unit for one target, and the code generator that classifies its types. It is put together
+// from its parts, since a `CompilerInstance` also prepares the reading of source, half its cost: a command line and a
+// preprocessor with the target's macros.
 class Unit {
 public:
-    // riscv64 is RV64GC with lp64d on every row, as nya's own code there is, though clang's driver takes another for
-    // `none`: C sources are compiled with the same two.
-    bool open(const char *triple_name) {
-        llvm::Triple triple(triple_name);
-        std::vector<const char *> arguments = {"-triple", triple_name, "-x", "c", "-std=c17", "-ffreestanding"};
-        if (triple.isRISCV64()) {
-            for (const char *word : {"-target-abi", "lp64d", "-target-feature", "+m", "-target-feature", "+a",
-                                     "-target-feature", "+f", "-target-feature", "+d", "-target-feature", "+c"}) {
-                arguments.push_back(word);
-            }
-        }
-        arguments.push_back("signatures.c");
-        auto files = llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
-        compiler.createVirtualFileSystem(files, new clang::IgnoringDiagConsumer());
-        compiler.createDiagnostics(new clang::IgnoringDiagConsumer(), true);
-        if (!clang::CompilerInvocation::CreateFromArgs(
-                compiler.getInvocation(), arguments, compiler.getDiagnostics()
-            )) {
-            return false;
-        }
-        if (!compiler.createTarget()) return false;
-        compiler.createFileManager();
-        compiler.createSourceManager();
-        compiler.createPreprocessor(clang::TU_Complete);
-        compiler.createASTContext();
-        generator = clang::CreateLLVMCodeGen(compiler, "signatures", context);
-        generator->Initialize(compiler.getASTContext());
-        return !compiler.getDiagnostics().hasErrorOccurred();
+    explicit Unit(const char *triple) : target_options(target_options_of(triple)) {}
+
+    bool open() {
+        target = clang::TargetInfo::CreateTargetInfo(diagnostics, target_options);
+        if (!target) return false;
+        std::vector<std::string> includes;
+        clang::LangOptions::setLangDefaults(
+            language, clang::Language::C, target->getTriple(), includes, clang::LangStandard::lang_c17
+        );
+        language.Freestanding = true;
+        target->adjust(diagnostics, language, nullptr);
+        context.emplace(language, sources, identifiers, selectors, builtins, clang::TU_Complete);
+        context->InitBuiltinTypes(*target);
+        generator = clang::CreateLLVMCodeGen(
+            diagnostics, "signatures", no_files, header_options, preprocessor_options, code_options, llvm_context
+        );
+        generator->Initialize(*context);
+        return !diagnostics.hasErrorOccurred();
     }
 
-    clang::ASTContext &ast() { return compiler.getASTContext(); }
+    clang::ASTContext &ast() { return *context; }
     clang::CodeGen::CodeGenModule &module() { return generator->CGM(); }
     const llvm::DataLayout &data_layout() { return generator->GetModule()->getDataLayout(); }
 
 private:
-    llvm::LLVMContext context;
-    clang::CompilerInstance compiler;
+    // riscv64 is RV64GC with lp64d on every row, as nya's own code there is, though clang's driver takes another for
+    // `none`: C sources are compiled with the same two.
+    static clang::TargetOptions target_options_of(const char *triple) {
+        clang::TargetOptions options;
+        options.Triple = triple;
+        if (llvm::Triple(triple).isRISCV64()) {
+            options.ABI = "lp64d";
+            options.FeaturesAsWritten = {"+m", "+a", "+f", "+d", "+c"};
+        }
+        return options;
+    }
+
+    // Each member refers to earlier ones, so they are destroyed in the reverse order.
+    clang::TargetOptions target_options;
+    clang::DiagnosticOptions diagnostic_options;
+    clang::DiagnosticsEngine diagnostics{
+        clang::DiagnosticIDs::create(), diagnostic_options, new clang::IgnoringDiagConsumer()
+    };
+    llvm::IntrusiveRefCntPtr<clang::TargetInfo> target;
+    clang::LangOptions language;
+    clang::HeaderSearchOptions header_options;
+    clang::PreprocessorOptions preprocessor_options;
+    clang::CodeGenOptions code_options;
+    llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem> no_files =
+        llvm::makeIntrusiveRefCnt<llvm::vfs::InMemoryFileSystem>();
+    clang::FileManager files{clang::FileSystemOptions(), no_files};
+    clang::SourceManager sources{diagnostics, files};
+    clang::IdentifierTable identifiers;
+    clang::SelectorTable selectors;
+    clang::Builtin::Context builtins;
+    std::optional<clang::ASTContext> context;
+    llvm::LLVMContext llvm_context;
     std::unique_ptr<clang::CodeGenerator> generator;
 };
 
@@ -359,8 +393,8 @@ const char *passing_add(
 }
 
 void classify(const Request &request, Answer &answer) {
-    Unit unit;
-    if (!unit.open(request.triple)) {
+    Unit unit(request.triple);
+    if (!unit.open()) {
         answer.error = std::string("clang has no target `") + request.triple + "`";
         return;
     }
@@ -369,7 +403,7 @@ void classify(const Request &request, Answer &answer) {
     auto &ast = unit.ast();
     for (size_t index = 0; index < request.signatures_count; index++) {
         const Signature &signature = request.signatures[index];
-        std::vector<clang::QualType> parameters;
+        std::vector<clang::CanQualType> parameters;
         auto is_over_aligned = [&](uint32_t type_id) {
             const Type &type = request.types[type_id];
             return (type.kind == RECORD || type.kind == UNION) && type.align_bytes > RECORD_ALIGN_MAX;
@@ -378,16 +412,17 @@ void classify(const Request &request, Answer &answer) {
         for (uint32_t place = 0; place < signature.parameters_count; place++) {
             uint32_t type_id = request.parameters[signature.parameters_start + place];
             is_refused |= is_over_aligned(type_id);
-            parameters.push_back(types[type_id]);
+            parameters.push_back(ast.getCanonicalParamType(types[type_id]));
         }
         std::string name = "C signature " + std::to_string(index);
         if (is_refused) {
             answer.error = name + " passes a record aligned over 16 bytes by value";
             return;
         }
-        clang::QualType function = ast.getFunctionType(types[signature.result], parameters, {});
-        const auto &information = clang::CodeGen::arrangeFreeFunctionType(
-            unit.module(), ast.getCanonicalType(function).castAs<clang::FunctionProtoType>()
+        clang::CodeGen::RequiredArgs required = clang::CodeGen::RequiredArgs::All;
+        if (signature.fixed_count != NONE) required = clang::CodeGen::RequiredArgs(signature.fixed_count);
+        const auto &information = clang::CodeGen::arrangeFreeFunctionCall(
+            unit.module(), ast.getCanonicalType(types[signature.result]), parameters, {}, required
         );
         const char *unknown = passing_add(information.getReturnInfo(), true, unit.data_layout(), answer);
         for (const auto &argument : information.arguments()) {

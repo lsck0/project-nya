@@ -170,6 +170,12 @@ operator whose declaration has a body, and for nothing the grammar already colou
   Phases table in the change that lands them: the last three P5, the text writer and the refusal of a secret P6.
 - P5's row closes parts of R-046, R-120, R-211, R-212, R-236 and R-253, which list no P5 test yet. They are written with
   P5's gate tests, before its first item, or `cargo xtask trace` fails once P5 is the current phase.
+- C signatures with structs by value, R-303, P3: the back end lowers them, both ways and variadic, and the frontend's half
+  waits for `wip/p3-values` on `master`. `c_import_types_check` in `check/signatures.rs` still refuses them. Missing:
+  `FunctionInput` carrying a union's mark, a field's own alignment and an array's element, where `LayoutKind::Storage`
+  gives none today, for `FunctionBuilder::layout_add_c`; the errors of R-303 at the call, a record aligned over 16 bytes
+  by value and an `f16` where C has none, which code generation alone states; and `@c_export` and `@c_layout` in the
+  checker, for which the gate test `tests/c_abi/aggregate.rs` waits.
 - Golden cases that the eleven decisions of 2026-12-23 name and that join `tests/golden/language.md` in the change that
   lands what they show. With the binder, R-304, P8: `s22_r304_bound_struct_fields_default_to_zero` and
   `s22_r304_bound_union_field_has_no_default_error`. With the shader backend, R-092, P10: `s31_texture_load_on_the_cpu`,

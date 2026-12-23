@@ -246,12 +246,16 @@ impl Words {
             return Ok(self.shape_add(Shape::Lanes(class, lanes)));
         }
         let layout = *function.layout(value_type).ok_or("a type names no layout of its function")?;
+        if layout.is_union {
+            return Err("a C union, whose fields share their bytes, has no form in a shader".to_owned());
+        }
         let mut fields = Vec::with_capacity(layout.field_count as usize);
         for index in 0..layout.field_count {
             let field = function.field(&layout, index).ok_or("a layout's field lies outside `extra`")?;
             fields.push((field.offset, field.field_type));
         }
-        const _: () = assert!(FIELD_WORDS == 3);
+        // The fourth word is a field's own alignment, which its offset already follows.
+        const _: () = assert!(FIELD_WORDS == 4);
         if let [(0, element)] = fields.as_slice()
             && let Some((size, align)) = function.size_align(*element)
             && size > 0

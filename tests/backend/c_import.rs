@@ -3,6 +3,8 @@
 use std::fmt::Write;
 use std::path::Path;
 
+use backend::c_import::CSignatureTable;
+use backend::ir::{Class, Field, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use fuzz::differential::{clang_link, object_build, process_run};
 use harness::sim::{Platform, Random, Seed};
 
@@ -122,4 +124,81 @@ void show(int8_t a, uint16_t b, bool c) { printf(\"%d %d %d\\n\", a, b, c); }
     let printed = output.succeeded(&path("caller")).expect("the caller exits 0");
     let expected = "-128 255 32767 65535 2147483647 4294967295 5 6 -128 254 7 1\n-3 65535 1\n";
     assert_eq!(String::from_utf8_lossy(&printed), expected);
+}
+
+/// A function calling a C function with the value at an address, of the type `argument` adds, `fixed` parameters of a
+/// variadic one before it.
+fn call_module(argument: impl FnOnce(&mut FunctionBuilder) -> Type, fixed: Option<u32>) -> Module {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.call");
+    let pointer = Type::class(Class::Pointer);
+    let mut builder = FunctionBuilder::new(symbol, &[pointer], Type::VOID);
+    let argument = argument(&mut builder);
+    let address = builder.address(symbols.add(SymbolKind::CFunction, b"c_function"));
+    let value = builder.load(argument, builder.parameter(0));
+    match fixed {
+        Some(fixed) => builder.call_c_variadic(address, Type::VOID, fixed, &[builder.parameter(0), value]),
+        None => builder.call_c(address, Type::VOID, &[value]),
+    };
+    builder.return_value(None);
+    Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
+}
+
+fn refusal(module: &Module, triple: &str) -> String {
+    match CSignatureTable::new(module, triple) {
+        Ok(_) => panic!("the call is refused on {triple}"),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// What C cannot declare, and what clang or LLVM does not lower, is an error and never another call, R-303.
+#[test]
+fn a_c_call_no_c_declaration_matches_is_refused() {
+    let linux = "x86_64-unknown-linux-gnu";
+    let word = Type::class(Class::U64);
+    let refused = |argument: &dyn Fn(&mut FunctionBuilder) -> Type| refusal(&call_module(argument, None), linux);
+    let wide = refused(&|builder| builder.layout_add(32, 32, &[(0, word), (8, word)]));
+    assert!(wide.contains("aligned over 16 bytes"), "{wide}");
+    let bytes_alone = refused(&|builder| builder.layout_add(16, 8, &[]));
+    assert!(bytes_alone.contains("another size"), "{bytes_alone}");
+    let overlapping = refused(&|builder| builder.layout_add(8, 8, &[(0, word), (0, word)]));
+    assert!(overlapping.contains("another size") || overlapping.contains("elsewhere"), "{overlapping}");
+    let union = |builder: &mut FunctionBuilder| {
+        let field = Field { offset: 0, field_type: word, align: 0 };
+        builder.layout_add_c(8, 8, true, &[field, field])
+    };
+    assert!(CSignatureTable::new(&call_module(union, None), linux).is_ok(), "the same bytes as a union");
+
+    let half = |_: &mut FunctionBuilder| Type::class(Class::F16);
+    let missing = refusal(&call_module(half, None), "wasm64-unknown-unknown");
+    assert!(missing.contains("no C type"), "{missing}");
+    let variadic = refusal(&call_module(half, Some(1)), "aarch64-pc-windows-gnu");
+    assert!(variadic.contains("variadic"), "{variadic}");
+    for (fixed, triple) in [(None, "aarch64-pc-windows-gnu"), (Some(1), "aarch64-unknown-linux-gnu")] {
+        assert!(CSignatureTable::new(&call_module(half, fixed), triple).is_ok(), "{fixed:?} on {triple}");
+    }
+}
+
+/// Equal signatures of one module are one row of clang's tables, whichever layouts of which functions state them, and
+/// a module without C asks clang nothing.
+#[test]
+fn equal_signatures_share_one_classification() {
+    let pair = |builder: &mut FunctionBuilder| {
+        builder.layout_add(4, 4, &[(0, Type::class(Class::U32))]);
+        builder.layout_add(16, 8, &[(0, Type::class(Class::U64)), (8, Type::class(Class::F64))])
+    };
+    let mut module = call_module(pair, None);
+    let mut second = module.functions[0].clone();
+    second.symbol = module.symbols.add(SymbolKind::Function, b"unit.second");
+    module.functions.push(second);
+    let instruction = module.functions[0].instructions.iter().position(|found| found.opcode.name() == "call_c");
+    let instruction = instruction.expect("the call") as u32;
+    let table = CSignatureTable::new(&module, "x86_64-unknown-linux-gnu").expect("a classification");
+    let [first, second] = [0, 1].map(|function| table.call(function, instruction).expect("a signature"));
+    assert!(std::ptr::eq(first.prototype, second.prototype));
+    assert_eq!(first.prototype.parameters.len(), 2, "an integer and a float register");
+    assert!(table.export(0).is_none() && table.call(0, 0).is_none());
+
+    module.functions.clear();
+    assert!(CSignatureTable::new(&module, "no target").is_ok(), "clang is not asked");
 }

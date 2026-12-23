@@ -180,6 +180,7 @@ crates/
     lower/program.rs        a checked program's modules, the entry and the trap sites' positions
     codegen_llvm.rs         every mode: a module per file, `-O2` per file for release, ORC under nya run, ThinLTO
                             units, R-069
+    codegen_llvm/c_call.rs  values crossing to and from C, and the function C calls around an exported one, R-058
     codegen_llvm/number.rs  the conversions of R-042 and the fused multiply-add of a target without one
     codegen_llvm/wasm.rs    copies and checked arithmetic without the intrinsics `wasm64`'s FastISel lacks, R-294
     debug_info.rs           DWARF and CodeView through DIBuilder, R-162
@@ -313,8 +314,8 @@ tests/
                             against GPU, and a trapping compute shader whose error buffer, read back through SDL,
                             holds the kind, site and lane, R-091, R-121, R-094, R-095
   c_abi/                    seeded signatures called from nya into clang-built C and back, per target, R-057, R-303,
-                            and classifier.rs, clang's classification of generated signatures against the declarations
-                            it writes itself
+                            classifier.rs, clang's classification of generated signatures against the declarations it
+                            writes itself, and c_call.rs, generated IR calling C and called by it
   bind/                     nya bind over the headers of every shipped library, every offset checked by clang and the
                             output equal to bindings/, R-304, R-403; from the binder's landing the
                             headers of SDL3, ufbx and Box3D in bind/<library>/, which backend/bind.rs proves
@@ -1535,7 +1536,6 @@ xtask ci` fails an `#[ignore]` test.
 | `type_substitution`       | P3         | the interpreter                                                            |
 | `println_function`        | P5         | R-209's `io.println` and `io.print` macros                                 |
 | `println_write_results`   | P7         | the own exits of `println` and `print` through `context.processes`, R-224, 141 on a broken pipe and 74 on another write failure, and the short-write loop |
-| `c_scalar_classes`        | P3         | clang's classification of every C signature, R-303                         |
 | `trap_without_report`     | P1a        | the default handler's trap line, `nya.trap_sites` and status 101, R-121    |
 | `devenv_c_headers`        | P8         | the C headers `nya` ships per target, R-011, R-013; until then `nya bind` reads the devenv's glibc's, for `x86_64-linux` alone |
 
@@ -7187,7 +7187,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   record aligned over 16 bytes by value, a target clang does not know and any decision the tables cannot hold. The shim
   runs none of clang's semantic analysis, so the Rust side first refuses what C cannot declare. `riscv64` is RV64GC with
   `lp64d` on every row, as nya's own code there is; clang's driver takes `lp64` for `none`, so C sources of that row are
-  to be compiled with `-march=rv64gc -mabi=lp64d`. A variadic signature is not described, since its syntax is open.
+  to be compiled with `-march=rv64gc -mabi=lp64d`. A variadic call is described by the types of its arguments, once
+  promoted, and how many of them are the function's own.
   `tests/c_abi/classifier.rs` compares generated signatures over scalars, vectors, bit-fields, nested structs and unions
   and aligned records and fields with the declarations the pinned clang writes for the same C on every target row of
   R-012, `wasm64-unknown-unknown` standing for the web, and `tests/backend/c_abi.rs` holds the bytes of the parts to
@@ -8161,3 +8162,29 @@ confirmed it. Requirement ids point to where the rule lives now.
   stand in no other crate. The trap report, ORC and lld each come back to the designer with a measured number; the row
   reserves no room for them. Added by the agent: the crate goes from 3,453 lines to 3,651 with what lands beside the C
   values, 24 of the 198 lines being the target machine that each thread keeps from one module to the next.
+- 2026-12-23, values crossing to and from C in the back end, decided by the agent under the principles of R-303 (no
+  classifier of nya's own) and "never a silent wrong call". Each file module describes its distinct C signatures, of
+  calls and of functions C calls, to clang once, over the IR's own layouts, `crates/backend/src/c_import.rs`, and a
+  module without one asks nothing; `codegen_llvm/c_call.rs` moves the bytes by the answer. This replaces the temporary
+  `c_scalar_classes`, and with it a 128-bit scalar crosses on `x86_64-windows` too.
+  - The unit clang classifies in is put together from its parts, without a `CompilerInstance`, whose command line and
+    preprocessor with the target's macros are over half the cost and serve only the reading of source.
+  - An IR layout says whether it is a C union and what alignment a field was given by itself, since clang passes both
+    otherwise than a struct of the same bytes, and the hash, the dump and the verifier read them. A nya union with a tag
+    is a struct of its tag and payloads and has no mark. A layout that clang lays out otherwise is refused.
+  - A value that one LLVM value does not carry whole crosses through a slot of the frame, rounded up to 16 bytes, since
+    a register read whole reaches past the last bytes of a small struct. An aggregate passed by address is a copy, as in
+    every nya call. `frame_bytes` counts the most any target takes, so R-330's limit and the IR hash name no target.
+  - A function C calls is the nya function and, by its C symbol, one by C's convention around it, which builds the
+    context, the temporary `empty_context`, and calls it. Rejected: one function by C's convention alone (nya's own
+    calls would pass no context, and `tail` would not hold).
+  - A variadic call is an opcode of its own, `call_c_variadic`, which says how many arguments are the function's own.
+    The others are promoted before it, and the verifier refuses one that is not. `f16` is not promoted, as C leaves
+    `_Float16`. On `aarch64-windows` LLVM 23.1.7 ends the process on a variadic `f16`, in clang's own output too, so
+    there it is an error.
+  - The checker refuses aggregates in a C signature until its lowering builds them, and then states these errors at the
+    call; until then code generation alone does.
+  - `tests/c_abi/c_call.rs` holds it over the signatures `classifier.rs` generates: on every target row each LLVM
+    declaration, definition and variadic call equals the one clang writes for the same C, and on the host the calls run
+    in both directions at `-O0` and `-O2` with every byte of a field compared. Controls leave out a mark or change a
+    field's class and must fail.

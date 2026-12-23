@@ -13,11 +13,11 @@
 //! what every build hands LLVM before any pass, R-348; one call's overlapping writable arguments, their alias scopes
 //! and no unaliased-pointer attribute, R-087; and the kinds `checks = .off` removes, never as an assumption, R-121.
 
+mod c_call;
 mod number;
 mod wasm;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -30,7 +30,6 @@ use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
     Class, FunctionBuilder, IrFunction, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
 };
-use harness::NotSupported;
 use harness::jobs::{Executor, SimulatedExecutor, Spawner, ThreadExecutor};
 use harness::sim::{
     FileSystem, Platform, ProcessCommand, Random, RealFileSystem, Seed, SeededTest, SimulatedConsole, files_remove,
@@ -38,7 +37,6 @@ use harness::sim::{
 };
 use harness::trace::chrome_counter_total;
 
-use fuzz::differential::clang_version_check;
 use fuzz::generate_ir::{hello_module, module_random, module_random_blocks, string_constant, string_layout};
 
 use crate::{
@@ -153,6 +151,13 @@ pub(crate) fn opcode_module(opcode: Opcode) -> Module {
             let signed = builder.unary(Opcode::Convert, Type::class(Class::S32), right);
             let absolute = builder.call_c(address, Type::class(Class::S32), &[signed]);
             builder.unary(Opcode::Convert, u32_type, absolute)
+        }
+        Opcode::CallCVariadic => {
+            let print = symbols.add(SymbolKind::CFunction, b"printf");
+            let text = symbols.add(SymbolKind::Text, b"%u");
+            let (address, format) = (builder.address(print), builder.address(text));
+            let printed = builder.call_c_variadic(address, Type::class(Class::S32), 1, &[format, left]);
+            builder.unary(Opcode::Convert, u32_type, printed)
         }
         Opcode::Local | Opcode::Store => {
             let slot = builder.local(u32_type);
@@ -808,6 +813,8 @@ fn scalar_rows_module() -> Module {
                 Opcode::ReduceAnd | Opcode::ReduceOr | Opcode::FloatMultiplyAdd | Opcode::TailCall => {}
                 Opcode::AtomicLoad | Opcode::AtomicStore | Opcode::AtomicRmw | Opcode::Fence => {}
                 Opcode::CompareExchange | Opcode::CompareExchangeWeak => {}
+                // FastISel lowers no variadic call on `aarch64`; `tests/c_abi/c_call.rs` holds them to clang's.
+                Opcode::CallCVariadic => {}
                 // `every_float_conversion_falls_back_only_where_the_spec_says` and `number.rs` hold these.
                 Opcode::ConvertRound | Opcode::ConvertTruncate => {}
                 Opcode::Asm => assert!(opcode.phase().is_some(), "`{opcode}` is built, so its rows belong here"),
@@ -1258,194 +1265,6 @@ fn wasm64_types_a_c_function_over_every_part_of_a_split_module() {
     for result in split(Some(Class::S64), Class::S32) {
         let error = result.expect_err("two parts disagree");
         assert!(error.to_string().contains("`write`"), "{error}");
-    }
-}
-
-/// A triple of each target row of R-012.
-const C_TRIPLES: [&str; 9] = [
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "riscv64-unknown-linux-gnu",
-    "x86_64-linux-android",
-    "aarch64-linux-android",
-    "riscv64-linux-android",
-    "x86_64-pc-windows-gnu",
-    "aarch64-pc-windows-gnu",
-    "wasm64-unknown-unknown",
-];
-
-/// Whether codegen refuses `class` in a C call on `triple` until clang's classifier lowers it, R-303.
-fn c_call_refused(class: Class, triple: &str) -> bool {
-    class.bits() == 128 && triple == "x86_64-pc-windows-gnu"
-}
-
-fn c_type_name(class: Class) -> &'static str {
-    match class {
-        Class::B8 => "_Bool",
-        Class::U8 => "unsigned char",
-        Class::S8 => "signed char",
-        Class::U16 => "unsigned short",
-        Class::S16 => "short",
-        Class::U32 => "unsigned",
-        Class::S32 => "int",
-        Class::U64 => "unsigned long long",
-        Class::S64 => "long long",
-        Class::U128 => "unsigned __int128",
-        Class::S128 => "__int128",
-        Class::Pointer => "void *",
-        Class::F32 => "float",
-        Class::F64 => "double",
-        Class::Void | Class::B1 | Class::F16 => panic!("no C parameter has the class {}", class.name()),
-    }
-}
-
-/// C calls in nya IR and the same calls in C, one function per class in `classes`: a C function taking the class past
-/// the registers and returning it, then one taking that result in a register and on the stack among 64-bit words; and
-/// one function taking every class in turn. An integer argument has every bit set, so its upper bits show who
-/// widens it.
-fn c_calls_module(classes: &[Class]) -> (Module, String) {
-    const WORDS: usize = 9;
-    let mut symbols = Symbols::default();
-    let mut functions = Vec::new();
-    let mut source = String::new();
-    let argument = |builder: &mut FunctionBuilder, class: Class| match class {
-        Class::Pointer => (builder.parameter(0), "pointer".to_owned()),
-        Class::B8 => (builder.integer(class, 1), "1".to_owned()),
-        Class::F32 => (builder.integer(class, u128::from(1.5f32.to_bits())), "1.5f".to_owned()),
-        Class::F64 => (builder.integer(class, u128::from(1.5f64.to_bits())), "1.5".to_owned()),
-        _ => (builder.integer(class, u128::MAX >> (128 - class.bits())), format!("({})-1", c_type_name(class))),
-    };
-    let mut caller = |name: &str, first: &[Class], result: Class, word_count: usize| {
-        let symbol = symbols.add(SymbolKind::Function, format!("unit.{name}").as_bytes());
-        let give = symbols.add(SymbolKind::CFunction, format!("give_{name}").as_bytes());
-        let take = symbols.add(SymbolKind::CFunction, format!("take_{name}").as_bytes());
-        let mut builder = FunctionBuilder::new(symbol, &[Type::class(Class::Pointer)], Type::VOID);
-        let (values, texts): (Vec<Value>, Vec<String>) =
-            first.iter().map(|class| argument(&mut builder, *class)).unzip();
-        let address = builder.address(give);
-        let given = builder.call_c(address, Type::class(result), &values);
-        let word = builder.integer(Class::U64, 7);
-        // clang keeps a `_Bool` as an `i1`, which it masks out of the byte a call returned; nya keeps the byte.
-        let passed = if result == Class::B8 { builder.integer(result, 1) } else { given };
-        let mut taken = vec![word; word_count + 2];
-        taken[0] = passed;
-        taken[word_count + 1] = passed;
-        let address = builder.address(take);
-        builder.call_c(address, Type::VOID, &taken);
-        builder.return_value(None);
-        functions.push(builder.finish());
-        let passed = if result == Class::B8 { "1" } else { "given" };
-        let (result, words) = (c_type_name(result), "unsigned long long, ".repeat(word_count));
-        let types: Vec<&str> = first.iter().map(|class| c_type_name(*class)).collect();
-        writeln!(source, "{result} give_{name}({});", types.join(", ")).expect("a String writes");
-        writeln!(source, "void take_{name}({result}, {words}{result});").expect("a String writes");
-        writeln!(source, "void {name}(void *context, void *pointer) {{").expect("a String writes");
-        writeln!(source, "    {result} given = give_{name}({});", texts.join(", ")).expect("a String writes");
-        writeln!(source, "    take_{name}({passed}, {}{passed});\n}}", "7, ".repeat(word_count))
-            .expect("a String writes");
-    };
-    for class in classes {
-        caller(&format!("each_{}", class.name()), &[*class; 10], *class, WORDS);
-    }
-    caller("mixed", &[classes, classes].concat(), Class::U64, WORDS);
-    (Module { name: "unit".to_owned(), symbols, functions, entry: None }, source)
-}
-
-/// `line` without the function's number in the label of a constant it reads, `.LCPI11_0`, which counts the functions
-/// before it in its file.
-fn pool_label_strip(line: &str) -> String {
-    let Some((before, rest)) = line.split_once("LCPI") else { return line.to_owned() };
-    let label = rest.trim_start_matches(|character: char| character.is_ascii_digit());
-    format!("{before}LCPI{}", pool_label_strip(label))
-}
-
-/// The instructions of each function clang writes for `input`, a C or an IR file, at `-O2` on `triple`, directives,
-/// labels and comments left out.
-fn clang_instructions(platform: &Platform, triple: &str, input: &Path) -> BTreeMap<String, Vec<String>> {
-    let output = input.with_extension(format!("{}.s", input.extension().unwrap_or_default().to_string_lossy()));
-    let mut words = arguments(&["-S", "-O2", "-ffreestanding", "-fno-builtin", "-fno-optimize-sibling-calls"]);
-    words.extend(arguments(&["-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-Wno-override-module"]));
-    // nya's declarations promise no `nounwind`, which orders the instructions of a prologue.
-    words.push("-fexceptions".to_owned());
-    words.extend([format!("--target={triple}"), "-o".to_owned(), output.to_string_lossy().into_owned()]);
-    words.push(input.to_string_lossy().into_owned());
-    // Nix's compiler wrapper otherwise adds the host's hardening to every target.
-    let environment = vec![("NIX_HARDENING_ENABLE".to_owned(), String::new())];
-    let command = ProcessCommand { program: PathBuf::from("clang"), arguments: words, directory: None, environment };
-    let ran = platform.processes.run(&command).expect("clang runs");
-    assert_eq!(ran.code, Some(0), "clang on {triple}: {}", String::from_utf8_lossy(&ran.stderr));
-    let text = String::from_utf8(platform.files.read(&output).expect("the assembly reads")).expect("UTF-8");
-    // `#` starts an immediate on `aarch64`.
-    let comment = if triple.starts_with("aarch64") { "//" } else { "#" };
-    let mut functions: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut name = String::new();
-    for line in text.lines() {
-        let code = line.split(comment).next().unwrap_or_default();
-        let line = code.split_whitespace().collect::<Vec<_>>().join(" ");
-        if let Some(label) = line.strip_suffix(':') {
-            let label = label.trim_matches('"').trim_start_matches("unit.");
-            if label.starts_with("each_") || label == "mixed" {
-                name = label.to_owned();
-                functions.insert(name.clone(), Vec::new());
-            }
-        } else if !line.is_empty() && !line.starts_with('.') && !name.is_empty() {
-            functions.get_mut(&name).expect("inserted at its label").push(pool_label_strip(&line));
-        }
-    }
-    functions
-}
-
-/// A C call compiles to the instructions the pinned clang gives the same call in C, for every scalar class, in the
-/// registers and past them, taken and returned, on every target row: which side widens a narrow scalar, where a
-/// 128-bit one lies and how a stack argument is written, R-303, R-057.
-#[test]
-fn c_calls_compile_to_clangs_instructions_on_every_target() {
-    let platform = Platform::real();
-    clang_version_check(&platform).expect("the pinned clang");
-    let classes = Class::ALL.iter().copied().filter(|class| !matches!(class, Class::Void | Class::B1 | Class::F16));
-    let classes: Vec<Class> = classes.collect();
-    for triple in C_TRIPLES {
-        let taken: Vec<Class> = classes.iter().copied().filter(|class| !c_call_refused(*class, triple)).collect();
-        let (module, source) = c_calls_module(&taken);
-        let text = target_object(triple, module).expect("the calls generate").text.expect("text was asked");
-        let base = Path::new(BUILD_DIRECTORY).join("c_calls").join(triple);
-        let (nya, c) = (base.with_extension("ll"), base.with_extension("c"));
-        platform.files.write(&nya, text.as_bytes()).expect("the IR writes");
-        platform.files.write(&c, source.as_bytes()).expect("the C source writes");
-        let (given, expected) =
-            (clang_instructions(&platform, triple, &nya), clang_instructions(&platform, triple, &c));
-        assert_eq!(expected.len(), taken.len() + 1, "clang compiles every function on {triple}");
-        for (name, instructions) in &expected {
-            assert!(!instructions.is_empty(), "`{name}` has instructions on {triple}");
-            assert_eq!(given.get(name), Some(instructions), "`{name}` on {triple}, nya left and clang right");
-        }
-    }
-}
-
-/// `x86_64-windows` passes a 128-bit integer by a pointer and returns it in a vector register, which only clang's
-/// classifier lowers, R-303: until it is linked, codegen reports the call as not supported yet, taken or returned,
-/// never passing it as a pair of registers C does not read.
-#[test]
-fn a_128_bit_c_scalar_is_not_supported_yet_on_x86_64_windows() {
-    for class in [Class::U128, Class::S128] {
-        for (parameter, result) in [(class, Class::S32), (Class::S32, class)] {
-            let module = || {
-                let mut symbols = Symbols::default();
-                let symbol = symbols.add(SymbolKind::Function, b"unit.call");
-                let function = symbols.add(SymbolKind::CFunction, b"c_function");
-                let mut builder = FunctionBuilder::new(symbol, &[Type::class(parameter)], Type::VOID);
-                let address = builder.address(function);
-                let argument = builder.parameter(0);
-                builder.call_c(address, Type::class(result), &[argument]);
-                builder.return_value(None);
-                Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
-            };
-            target_object("aarch64-pc-windows-gnu", module()).expect("a register pair is what C takes there");
-            let refused = std::panic::catch_unwind(|| target_object("x86_64-pc-windows-gnu", module()));
-            let Err(payload) = refused else { panic!("the call is refused") };
-            let phase = payload.downcast_ref::<NotSupported>().expect("as not supported yet");
-            assert_eq!(*phase, NotSupported("P3"), "{} to {}", parameter.name(), result.name());
-        }
     }
 }
 

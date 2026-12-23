@@ -225,24 +225,29 @@ impl Type {
     }
 }
 
-/// An aggregate's layout: its size, alignment and fields, each field three words of `extra`, its offset's low and
-/// high halves and its type.
+/// An aggregate's layout: its size, alignment and fields, each field four words of `extra`, its offset's low and high
+/// halves, its type and its own alignment. An array is one field at 0, repeated to the layout's size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
     pub size: u64,
     pub align: u32,
     pub fields_start: u32,
     pub field_count: u32,
+    /// A C union, every field at 0, which C passes unlike a struct of the same bytes, R-303. A nya union is none: its
+    /// layout is a tag and its payloads.
+    pub is_union: bool,
 }
 
 /// The words of `extra` one field takes.
-pub const FIELD_WORDS: u32 = 3;
+pub const FIELD_WORDS: u32 = 4;
 
 /// A field of a layout, read out of `extra`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Field {
     pub offset: u64,
     pub field_type: Type,
+    /// The alignment the field was given by itself, 0 where it has its type's: a C call may pass the two apart, R-303.
+    pub align: u32,
 }
 
 /// An SSA value: an instruction's index, or with `Value::ARGUMENT` set, the `extra` index of a block argument's type.
@@ -411,6 +416,8 @@ pub struct IrFunction {
     pub sites: Vec<TrapSite>,
     /// The file the sites lie in, as its diagnostics name it, R-121: a text symbol, `None` until `sites_place`.
     pub path: Option<SymbolIndex>,
+    /// The C function C calls this one as, R-058, by C's convention.
+    pub c_symbol: Option<SymbolIndex>,
 }
 
 /// One file's functions, the unit of one LLVM module: its name orders its objects for the link.
@@ -430,7 +437,7 @@ const _: () = assert!(size_of::<Layout>() == 24);
 const _: () = assert!(size_of::<Block>() == 24);
 const _: () = assert!(size_of::<Instruction>() == 16);
 const _: () = assert!(size_of::<Symbol>() == 12);
-const _: () = assert!(size_of::<IrFunction>() == 160);
+const _: () = assert!(size_of::<IrFunction>() == 168);
 const _: () = assert!(size_of::<TrapSite>() == 16);
 const _: () = assert!(size_of::<Edge<'_>>() == 24);
 
@@ -512,7 +519,8 @@ impl IrFunction {
         }
         let start = index.checked_mul(FIELD_WORDS).and_then(|offset| layout.fields_start.checked_add(offset))? as usize;
         let words = self.extra.get(start..start + FIELD_WORDS as usize)?;
-        Some(Field { offset: u64::from(words[0]) | (u64::from(words[1]) << 32), field_type: Type(words[2]) })
+        let offset = u64::from(words[0]) | (u64::from(words[1]) << 32);
+        Some(Field { offset, field_type: Type(words[2]), align: words[3] })
     }
 
     /// Whether `place` is a field of three lanes with another field where a fourth would lie, which only a
@@ -687,6 +695,35 @@ impl IrFunction {
         }
     }
 
+    /// The arguments of a `call_c` or a `call_c_variadic`, `None` for a record outside `extra`.
+    pub fn c_call(&self, instruction: &Instruction) -> Option<CCall<'_>> {
+        let [_, record] = instruction.operands;
+        match instruction.opcode {
+            Opcode::CallC => Some(CCall { fixed: None, arguments: self.list(record)? }),
+            Opcode::CallCVariadic => {
+                let fixed = *self.words(record, 1)?.first()?;
+                Some(CCall { fixed: Some(fixed), arguments: self.list(record.checked_add(1)?)? })
+            }
+            _ => None,
+        }
+    }
+
+    /// The size and alignment of the slot a value crossing to or from C may take: an aggregate's, a vector's and a
+    /// 128-bit integer's, none for another scalar, which crosses as itself on every target.
+    pub fn c_slot(&self, crossing: Type) -> Option<CSlot> {
+        if crossing.as_class().is_some_and(|class| class.bits() <= 64) {
+            return None;
+        }
+        let (size, align) = self.size_align(crossing)?;
+        Some(CSlot { size: size.next_multiple_of(u64::from(C_SLOT_ALIGN)), align: align.max(C_SLOT_ALIGN) })
+    }
+
+    /// The slots of a C call's arguments and result, the most any target takes.
+    fn c_call_slots(&self, call: CCall<'_>, result: Type) -> impl Iterator<Item = CSlot> {
+        let arguments = call.arguments.iter().filter_map(|argument| self.value_type(Value(*argument)));
+        arguments.chain([result]).filter_map(|crossing| self.c_slot(crossing))
+    }
+
     /// The bytes of the stack slots codegen gives the function: each `local`, the aggregate a `load`, a call or a
     /// flagged row gives, a call's vector and the copy of each aggregate a call passes and is not given; `u64::MAX` for
     /// more than a `u64` counts. A `tail_call` may take fewer.
@@ -695,18 +732,27 @@ impl IrFunction {
         let is_given =
             |argument: Value| argument.as_instruction().is_some_and(|index| given.binary_search(&index).is_ok());
         let mut end = 0u64;
-        let mut slot = |slot_type: Type| {
-            if let Some((size, align)) = self.size_align(slot_type) {
-                let start = end.checked_next_multiple_of(u64::from(align));
-                end = start.and_then(|start| start.checked_add(size)).unwrap_or(u64::MAX);
-            }
+        let mut slot_add = |size: u64, align: u32| {
+            let start = end.checked_next_multiple_of(u64::from(align));
+            end = start.and_then(|start| start.checked_add(size)).unwrap_or(u64::MAX);
         };
         for instruction in self.instructions.iter().filter(|instruction| instruction.opcode.has_slot()) {
+            if let Some(call) = self.c_call(instruction) {
+                for slot in self.c_call_slots(call, instruction.type_word) {
+                    slot_add(slot.size, slot.align);
+                }
+                continue;
+            }
             let Instruction { opcode, type_word, operands: [_, list] } = *instruction;
             let is_call = matches!(opcode, Opcode::Call | Opcode::CallValue | Opcode::TailCall);
             // A `tail_call`'s result is written where its caller's is.
             let is_result = opcode != Opcode::TailCall
                 && (type_word.as_layout().is_some() || (is_call && type_word.as_vector().is_some()));
+            let mut slot = |slot_type: Type| {
+                if let Some((size, align)) = self.size_align(slot_type) {
+                    slot_add(size, align);
+                }
+            };
             if opcode == Opcode::Local || is_result {
                 slot(type_word);
             }
@@ -719,6 +765,24 @@ impl IrFunction {
         }
         end
     }
+}
+
+/// The alignment of the slot a value crosses to or from C in, and what its size is rounded to: a register read whole
+/// may reach past the value's last bytes, and none is wider.
+pub const C_SLOT_ALIGN: u32 = 16;
+
+/// The size and alignment of a slot a value crosses to or from C in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CSlot {
+    pub size: u64,
+    pub align: u32,
+}
+
+/// A C call's arguments, of a variadic one with how many are its function's own parameters.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CCall<'function> {
+    pub fixed: Option<u32>,
+    pub arguments: &'function [u32],
 }
 
 /// The value four words of `extra` hold, low first.
@@ -778,6 +842,7 @@ impl FunctionBuilder {
                 cleanup_scopes: Vec::new(),
                 sites: Vec::new(),
                 path: None,
+                c_symbol: None,
             },
             labels: Vec::new(),
             site: SITE_NONE,
@@ -870,14 +935,35 @@ impl FunctionBuilder {
         Value::argument(start + index)
     }
 
-    /// Adds an aggregate layout of `fields`, each its offset and type.
+    /// Adds an aggregate layout of `fields`, each its offset and type, aligned as its type is.
     pub fn layout_add(&mut self, size: u64, align: u32, fields: &[(u64, Type)]) -> Type {
+        let layout = Layout { size, align, fields_start: 0, field_count: 0, is_union: false };
+        let fields =
+            fields.iter().map(|(offset, field_type)| Field { offset: *offset, field_type: *field_type, align: 0 });
+        self.layout_push(layout, fields)
+    }
+
+    /// Adds a layout with what only a C declaration says: whether it is a union and each field's own alignment.
+    pub fn layout_add_c(&mut self, size: u64, align: u32, is_union: bool, fields: &[Field]) -> Type {
+        let layout = Layout { size, align, fields_start: 0, field_count: 0, is_union };
+        self.layout_push(layout, fields.iter().copied())
+    }
+
+    /// Adds `layout`, its fields those given, which get their place here.
+    fn layout_push(&mut self, layout: Layout, fields: impl ExactSizeIterator<Item = Field>) -> Type {
         let fields_start = self.function.extra.len() as u32;
-        for (offset, field_type) in fields {
-            self.function.extra.extend([*offset as u32, (*offset >> 32) as u32, field_type.0]);
+        let field_count = fields.len() as u32;
+        for Field { offset, field_type, align } in fields {
+            self.function.extra.extend([offset as u32, (offset >> 32) as u32, field_type.0, align]);
         }
-        self.function.layouts.push(Layout { size, align, fields_start, field_count: fields.len() as u32 });
+        self.function.layouts.push(Layout { fields_start, field_count, ..layout });
         Type::layout(self.function.layouts.len() as u32 - 1)
+    }
+
+    /// Makes the function one C calls by `symbol`, a C function's, R-058: code generation defines it by C's convention
+    /// around this one.
+    pub fn c_symbol_set(&mut self, symbol: SymbolIndex) {
+        self.function.c_symbol = Some(symbol);
     }
 
     /// Appends an instruction to the block begun last; its value is its index.
@@ -1088,6 +1174,15 @@ impl FunctionBuilder {
         self.instruction_push(Opcode::CallC, result, [callee.0, list])
     }
 
+    /// A call of a variadic C function whose own parameters take the first `fixed` arguments, the others promoted as C
+    /// promotes, R-303.
+    pub fn call_c_variadic(&mut self, callee: Value, result: Type, fixed: u32, arguments: &[Value]) -> Value {
+        let record = self.function.extra.len() as u32;
+        self.function.extra.push(fixed);
+        self.list_push(arguments.iter().map(|argument| argument.0));
+        self.instruction_push(Opcode::CallCVariadic, result, [callee.0, record])
+    }
+
     pub fn return_value(&mut self, value: Option<Value>) {
         self.instruction_push(Opcode::Return, Type::VOID, [value.unwrap_or(Value::NONE).0, Value::NONE.0]);
     }
@@ -1220,6 +1315,34 @@ type Signature = (Vec<CallType>, CallType);
 /// codegen declares it by, so two symbols of one name are one callee.
 type Signatures<'module> = BTreeMap<&'module [u8], Signature>;
 
+/// Holds each function C calls to a C function's symbol of its own, or gives the broken rule.
+fn c_symbols_verify(module: &Module) -> Result<(), String> {
+    let mut names: BTreeSet<&[u8]> = BTreeSet::new();
+    for function in &module.functions {
+        let Some(c_symbol) = function.c_symbol else { continue };
+        let symbol = module.symbols.get(c_symbol).filter(|symbol| symbol.kind == SymbolKind::CFunction);
+        let symbol = symbol.ok_or("C calls a function by a C function's symbol")?;
+        let name = module.symbols.symbol_bytes(symbol);
+        if !names.insert(name) {
+            return Err(format!("C calls two functions by `{}`", String::from_utf8_lossy(name)));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a field may state its own alignment: it has none, or one its offset keeps and its layout covers.
+fn is_own_align(field: &Field, layout_align: u32) -> bool {
+    if field.align == 0 {
+        return true;
+    }
+    field.align.is_power_of_two() && field.offset.is_multiple_of(field.align.into()) && field.align <= layout_align
+}
+
+/// Whether C promotes an argument of `class` after a variadic function's own. It leaves `_Float16` as it is.
+fn is_c_promoted(class: Class) -> bool {
+    class == Class::F32 || (class.bits() < 32 && class != Class::F16)
+}
+
 /// Checks every rule of the module; the first broken one is the error.
 pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
     let module_error =
@@ -1296,6 +1419,7 @@ pub fn module_verify(module: &Module) -> Result<(), VerifyError> {
         }
     }
     let layout_hashes: Vec<Vec<u128>> = module.functions.iter().map(IrFunction::layout_hashes).collect();
+    c_symbols_verify(module).map_err(module_error)?;
     let mut signatures: Signatures<'_> = BTreeMap::new();
     for (function, layouts) in module.functions.iter().zip(&layout_hashes) {
         let _span = harness::probe!("ir.verify", u64::from(function.symbol.0));
@@ -1516,6 +1640,14 @@ impl<'module> FunctionVerifier<'module> {
                 if !fits || field.offset % u64::from(align) != 0 || align > layout.align {
                     return Err(self.error(None, format!("layout {index}'s field {field_index} is misplaced")));
                 }
+                if layout.is_union && field.offset != 0 {
+                    return Err(self.error(None, format!("layout {index} is a union, its fields at 0")));
+                }
+                if !is_own_align(&field, layout.align) {
+                    let rule = "0 or a power of two that divides its offset and is at most the layout's";
+                    let field = format!("layout {index}'s field {field_index}");
+                    return Err(self.error(None, format!("{field}'s own alignment is {rule}")));
+                }
             }
         }
         Ok(())
@@ -1529,6 +1661,10 @@ impl<'module> FunctionVerifier<'module> {
         }
         if function.blocks.is_empty() {
             return Err(self.error(None, "a function has an entry block"));
+        }
+        if function.c_symbol.is_some() && !self.is_c_signature() {
+            let rule = "a function C calls takes and returns scalars other than b1, vectors of numbers and aggregates";
+            return Err(self.error(None, rule));
         }
         for parameter in function.parameters() {
             if !self.is_parameter(Type(*parameter)) {
@@ -1584,6 +1720,52 @@ impl<'module> FunctionVerifier<'module> {
     /// Whether a function takes a parameter of a type: what crosses calls, and an aggregate as its address.
     fn is_parameter(&self, value_type: Type) -> bool {
         Self::crosses_calls(value_type) || self.function.layout(value_type).is_some()
+    }
+
+    /// Whether C takes a value of a type and gives one: a scalar other than `b1`, a vector of numbers or an aggregate,
+    /// what clang makes of which code generation asks it, R-303.
+    fn crosses_c(&self, value_type: Type) -> bool {
+        match value_type.as_lanes() {
+            Some((class, 1)) => !matches!(class, Class::Void | Class::B1),
+            Some((class, _)) => !class.is_boolean() && class != Class::Pointer,
+            None => self.function.layout(value_type).is_some(),
+        }
+    }
+
+    /// Whether C can call the function by its types.
+    fn is_c_signature(&self) -> bool {
+        let is_result = self.function.result.is_void() || self.crosses_c(self.function.result);
+        is_result && self.function.parameters().iter().all(|parameter| self.crosses_c(Type(*parameter)))
+    }
+
+    /// A `call_c` or `call_c_variadic` of `block`: a callee C gave, values C takes, and after a variadic function's own
+    /// parameters what C promotes to.
+    fn c_call_verify(&self, index: u32, block: u32, instruction: &Instruction) -> Result<(), VerifyError> {
+        let fail = |rule: &str| Err(self.error(Some(index), rule));
+        let [callee, _] = instruction.operands;
+        let result = instruction.type_word;
+        if self.operand_class(index, block, callee)? != Class::Pointer {
+            return fail("the callee is a c_fn value, a ptr");
+        }
+        if !result.is_void() && !self.crosses_c(result) {
+            return fail("a C call returns void, a scalar other than b1, a vector of numbers or an aggregate");
+        }
+        let call = self.function.c_call(instruction);
+        let call = call.ok_or_else(|| self.error(Some(index), "no argument list"))?;
+        let own = call.fixed.map_or(call.arguments.len(), |fixed| fixed as usize);
+        if own > call.arguments.len() {
+            return fail("a variadic C call passes an argument for each fixed parameter");
+        }
+        for (position, argument) in call.arguments.iter().enumerate() {
+            let argument_type = self.operand(index, block, *argument)?;
+            if !self.crosses_c(argument_type) {
+                return fail("a C argument is a scalar other than b1, a vector of numbers or an aggregate");
+            }
+            if position >= own && argument_type.as_class().is_some_and(is_c_promoted) {
+                return fail("an argument after a variadic C function's own is promoted as C promotes, R-303");
+            }
+        }
+        Ok(())
     }
 
     /// Each cleanup scope lies in an earlier one, and a block of deferred code in the scope around its own.
@@ -2034,23 +2216,7 @@ impl<'module> FunctionVerifier<'module> {
                 }
                 self.arguments(index, block, second).map(|_| ())
             }
-            Opcode::CallC => {
-                if self.operand_class(index, block, first)? != Class::Pointer {
-                    return fail("the callee is a c_fn value, a ptr");
-                }
-                let crosses = |class: Class| !matches!(class, Class::Void | Class::B1 | Class::F16);
-                if !class.is_some_and(|class| class == Class::Void || crosses(class)) {
-                    return fail("a C call returns void or a scalar other than b1 and f16");
-                }
-                let arguments =
-                    self.function.list(second).ok_or_else(|| self.error(Some(index), "no argument list"))?;
-                for argument in arguments {
-                    if !crosses(self.operand_class(index, block, *argument)?) {
-                        return fail("a C argument is a scalar other than b1 and f16; another needs R-303, P3");
-                    }
-                }
-                Ok(())
-            }
+            Opcode::CallC | Opcode::CallCVariadic => self.c_call_verify(index, block, instruction),
             Opcode::Return => {
                 self.exit_verify(index, block)?;
                 if !type_word.is_void() {
@@ -2357,6 +2523,8 @@ impl IrFunction {
         writer.layouts_write();
         writer.symbol(self.symbol);
         writer.type_word(self.result);
+        writer.word(u32::from(self.c_symbol.is_some()));
+        self.c_symbol.into_iter().for_each(|symbol| writer.symbol(symbol));
         writer.word(self.cleanup_scopes.len() as u32);
         self.cleanup_scopes.iter().for_each(|parent| writer.word(*parent));
         writer.word(self.blocks.len() as u32);
@@ -2527,6 +2695,12 @@ impl IrFunction {
                 [Operand::Callee(SymbolIndex(first)), arguments(second)].into_iter().for_each(visit);
             }
             Opcode::CallValue | Opcode::CallC => [value(first), arguments(second)].into_iter().for_each(visit),
+            Opcode::CallCVariadic => match self.words(second, 1) {
+                Some(fixed) => {
+                    [value(first), Operand::Number(fixed[0]), arguments(second + 1)].into_iter().for_each(visit);
+                }
+                None => visit(Operand::Invalid),
+            },
             Opcode::Yield => visit(Operand::Number(first)),
             Opcode::Check | Opcode::Trap => {
                 if instruction.opcode == Opcode::Check {
@@ -2600,6 +2774,7 @@ impl IrFunction {
             state.update(&layout.size.to_le_bytes());
             state.update(&layout.align.to_le_bytes());
             state.update(&layout.field_count.to_le_bytes());
+            state.update(&u32::from(layout.is_union).to_le_bytes());
             for index in 0..layout.field_count {
                 let Some(field) = self.field(layout, index) else {
                     // A corrupt count of fields may be any `u32`; none after the first missing one says more.
@@ -2607,6 +2782,7 @@ impl IrFunction {
                     break;
                 };
                 state.update(&field.offset.to_le_bytes());
+                state.update(&field.align.to_le_bytes());
                 match (field.field_type.as_lanes(), field.field_type.as_layout()) {
                     (Some(_), _) => state.update(&field.field_type.0.to_le_bytes()),
                     (None, Some(nested)) if (nested as usize) < hashes.len() => {
@@ -2647,6 +2823,7 @@ impl<S: Sink> StreamWriter<'_, S> {
             self.sink.put(&layout.size.to_le_bytes());
             self.word(layout.align);
             self.word(layout.field_count);
+            self.word(u32::from(layout.is_union));
             for index in 0..layout.field_count {
                 let Some(field) = self.function.field(&layout, index) else {
                     self.word(WORD_INVALID);
@@ -2654,6 +2831,7 @@ impl<S: Sink> StreamWriter<'_, S> {
                 };
                 self.sink.put(&field.offset.to_le_bytes());
                 self.type_word(field.field_type);
+                self.word(field.align);
             }
         }
     }
@@ -2938,13 +3116,19 @@ impl Dumper<'_> {
         if index == 0 {
             let parameters = function.entry().map(|entry| self.types_text(function.block_types(entry)));
             let (name, result) = (self.symbol_text(function.symbol), self.type_text(function.result));
-            lines.push(format!("{name} := fn({}) -> {result}", parameters.unwrap_or_default()));
+            let c_name = function.c_symbol.map(|symbol| format!(" by {}", self.symbol_text(symbol)));
+            let parameters = parameters.unwrap_or_default();
+            lines.push(format!("{name} := fn({parameters}) -> {result}{}", c_name.unwrap_or_default()));
             for (number, layout) in self.layouts.order.iter().enumerate() {
                 let layout = &function.layouts[*layout as usize];
                 let fields = (0..layout.field_count).map_while(|field| function.field(layout, field));
-                let fields = fields.map(|field| format!("{} at {}", self.type_text(field.field_type), field.offset));
+                let fields = fields.map(|field| {
+                    let align = if field.align == 0 { String::new() } else { format!(" align {}", field.align) };
+                    format!("{} at {}{align}", self.type_text(field.field_type), field.offset)
+                });
                 let fields = fields.collect::<Vec<_>>().join(", ");
-                lines.push(format!("layout{number}: size {}, align {}, ({fields})", layout.size, layout.align));
+                let union = if layout.is_union { "union " } else { "" };
+                lines.push(format!("layout{number}: size {}, align {}, {union}({fields})", layout.size, layout.align));
             }
             for (scope, parent) in function.cleanup_scopes.iter().enumerate() {
                 lines.push(format!("scope{scope}: in {}", scope_text(*parent)));

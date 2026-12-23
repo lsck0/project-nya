@@ -243,6 +243,7 @@ paths = ["editors/nvim/**"]
 sources = [
     "crates/backend/src/ir.rs",
     "crates/backend/src/ir/opcode.rs",
+    "crates/backend/src/c_import.rs",
     "crates/backend/src/codegen_llvm.rs",
     "crates/backend/src/codegen_llvm/**",
     "crates/backend/src/codegen_spirv.rs",

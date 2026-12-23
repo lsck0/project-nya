@@ -203,6 +203,69 @@ mod llvm {
         Sign,
     }
 
+    /// What a C function's LLVM parameter says beside its type.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum CMark {
+        Extended(Extension),
+        /// Where it goes to the stack, at a multiple of these bytes there: `alignstack`.
+        StackAligned(u32),
+        /// The address the callee writes its result of `size` bytes to: `sret`.
+        Result {
+            size: u64,
+            align: u32,
+        },
+        /// The address of `size` bytes the call copies among its stack arguments: `byval`.
+        ByValue {
+            size: u64,
+            align: u32,
+        },
+    }
+
+    /// One LLVM parameter of a C function.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct CParameter {
+        pub value_type: ValueType,
+        /// 0 for one value, else an array of that many.
+        pub count: u32,
+        pub mark: CMark,
+    }
+
+    /// A C function as LLVM declares it: several results are one struct of them.
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct CPrototype {
+        pub parameters: Vec<CParameter>,
+        /// Of a variadic function's call, how many of the parameters are the function's own.
+        pub fixed: Option<u32>,
+        pub results: Vec<ValueType>,
+        pub result_extension: Extension,
+    }
+
+    impl CPrototype {
+        /// The parameters the function's type holds: a variadic one's own alone.
+        pub fn declared(&self) -> &[CParameter] {
+            let count = self.fixed.map_or(self.parameters.len(), |fixed| fixed as usize);
+            self.parameters.get(..count).unwrap_or(&self.parameters)
+        }
+
+        /// Whether the two are of one LLVM function type.
+        pub fn is_type_of(&self, other: &Self) -> bool {
+            let (own, others) = (self.declared(), other.declared());
+            let is_same = |(own, other): (&CParameter, &CParameter)| {
+                own.value_type == other.value_type && own.count == other.count
+            };
+            self.fixed.is_some() == other.fixed.is_some()
+                && self.results == other.results
+                && own.len() == others.len()
+                && own.iter().zip(others).all(is_same)
+        }
+    }
+
+    /// An attribute of a function or call and the result or parameter it stands at.
+    struct PlacedAttribute {
+        location: AttributeLoc,
+        attribute: Attribute,
+    }
+
     /// The integer operations LLVM gives without flags: no `nsw`, `nuw` or `exact`, R-348.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub enum IntegerOperation {
@@ -926,11 +989,84 @@ mod llvm {
             result: Option<ValueType>,
         ) -> Result<FunctionId, NativeError> {
             let function_type = self.function_type(parameters, result)?;
+            Ok(self.function_add(name, function_type))
+        }
+
+        /// Declares a C function as `function_declare` does a nya one.
+        pub fn function_declare_c(&mut self, name: &str, prototype: &CPrototype) -> Result<FunctionId, NativeError> {
+            let function_type = self.function_type_c(prototype)?;
+            let declared = self.function_add(name, function_type);
+            let function = self.function(declared)?;
+            for placed in self.attributes_c(prototype, prototype.declared()) {
+                function.add_attribute(placed.location, placed.attribute);
+            }
+            Ok(declared)
+        }
+
+        fn function_type_c(&self, prototype: &CPrototype) -> Result<FunctionType<'context>, NativeError> {
+            let mut parameters: Vec<BasicMetadataTypeEnum<'context>> = Vec::new();
+            for parameter in prototype.declared() {
+                let value_type = self.basic_type(parameter.value_type)?;
+                parameters.push(match parameter.count {
+                    0 => value_type.into(),
+                    count => value_type.array_type(count).into(),
+                });
+            }
+            let mut results: Vec<BasicTypeEnum<'context>> = Vec::new();
+            for result in &prototype.results {
+                results.push(self.basic_type(*result)?);
+            }
+            let is_variadic = prototype.fixed.is_some();
+            Ok(match results.as_slice() {
+                [] => self.context.void_type().fn_type(&parameters, is_variadic),
+                [result] => result.fn_type(&parameters, is_variadic),
+                results => self.context.struct_type(results, false).fn_type(&parameters, is_variadic),
+            })
+        }
+
+        /// The attributes of a C function's or call's result and `parameters`.
+        fn attributes_c(&self, prototype: &CPrototype, parameters: &[CParameter]) -> Vec<PlacedAttribute> {
+            let mut placed = Vec::new();
+            if let Some(attribute) = self.extension_attribute(prototype.result_extension) {
+                placed.push(PlacedAttribute { location: AttributeLoc::Return, attribute });
+            }
+            for (index, parameter) in (0..).zip(parameters) {
+                let location = AttributeLoc::Param(index);
+                let attributes = self.mark_attributes(parameter.mark);
+                placed.extend(attributes.into_iter().map(|attribute| PlacedAttribute { location, attribute }));
+            }
+            placed
+        }
+
+        fn mark_attributes(&self, mark: CMark) -> Vec<Attribute> {
+            match mark {
+                CMark::Extended(extension) => self.extension_attribute(extension).into_iter().collect(),
+                CMark::StackAligned(align) => vec![self.number_attribute("alignstack", align)],
+                CMark::Result { size, align } => {
+                    vec![self.bytes_attribute("sret", size), self.number_attribute("align", align)]
+                }
+                CMark::ByValue { size, align } => {
+                    vec![self.bytes_attribute("byval", size), self.number_attribute("align", align)]
+                }
+            }
+        }
+
+        fn number_attribute(&self, name: &str, number: u32) -> Attribute {
+            self.context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), number.into())
+        }
+
+        /// An attribute whose type is `size` bytes.
+        fn bytes_attribute(&self, name: &str, size: u64) -> Attribute {
+            let kind = Attribute::get_named_enum_kind_id(name);
+            self.context.create_type_attribute(kind, self.bytes_type(size).into())
+        }
+
+        fn function_add(&mut self, name: &str, function_type: FunctionType<'context>) -> FunctionId {
             let function = self.module.add_function(name, function_type, Some(Linkage::External));
             let no_builtins = self.context.create_string_attribute("no-builtins", "");
             function.add_attribute(AttributeLoc::Function, no_builtins);
             self.functions.push(function);
-            Ok(FunctionId((self.functions.len() - 1) as u32))
+            FunctionId((self.functions.len() - 1) as u32)
         }
 
         /// Keeps a function about to be defined to this module, so every module may hold its own copy.
@@ -1196,6 +1332,26 @@ mod llvm {
         pub fn load(&mut self, value_type: ValueType, place: ValueId, align: u32) -> Result<ValueId, NativeError> {
             let place = self.pointer(place)?;
             let loaded = self.builder.build_load(self.basic_type(value_type)?, place, "").map_err(builder_error)?;
+            if let Some(instruction) = loaded.as_instruction_value() {
+                instruction.set_alignment(align).map_err(builder_error)?;
+            }
+            Ok(self.value_push(loaded))
+        }
+
+        /// Loads `count` values of `value_type` at `place` as one array, 0 for the one value itself.
+        pub fn load_array(
+            &mut self,
+            value_type: ValueType,
+            count: u32,
+            place: ValueId,
+            align: u32,
+        ) -> Result<ValueId, NativeError> {
+            if count == 0 {
+                return self.load(value_type, place, align);
+            }
+            let array = self.basic_type(value_type)?.array_type(count);
+            let place = self.pointer(place)?;
+            let loaded = self.builder.build_load(array, place, "").map_err(builder_error)?;
             if let Some(instruction) = loaded.as_instruction_value() {
                 instruction.set_alignment(align).map_err(builder_error)?;
             }
@@ -1665,35 +1821,51 @@ mod llvm {
             result: Option<ValueType>,
             arguments: &[ValueId],
         ) -> Result<Option<ValueId>, NativeError> {
-            self.call_c(callee, parameters, result, arguments, &[], Extension::None)
+            let function_type = self.function_type(parameters, result)?;
+            let call = self.call_through(callee, function_type, arguments)?;
+            Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
         }
 
-        /// A call through `callee` by the C calling convention, each narrow argument and the result widened as
-        /// `extensions` and `result_extension` say, R-303's scalar cases; `notail`, as every call.
-        pub fn call_c(
+        fn call_through(
             &mut self,
             callee: ValueId,
-            parameters: &[ValueType],
-            result: Option<ValueType>,
+            function_type: FunctionType<'context>,
             arguments: &[ValueId],
-            extensions: &[Extension],
-            result_extension: Extension,
-        ) -> Result<Option<ValueId>, NativeError> {
+        ) -> Result<CallSiteValue<'context>, NativeError> {
             let callee = self.pointer(callee)?;
-            let function_type = self.function_type(parameters, result)?;
             let arguments = self.arguments(arguments)?;
             let call =
                 self.builder.build_indirect_call(function_type, callee, &arguments, "").map_err(builder_error)?;
             call.set_tail_call_kind(LLVMTailCallKind::LLVMTailCallKindNoTail);
-            for (index, extension) in extensions.iter().enumerate() {
-                if let Some(attribute) = self.extension_attribute(*extension) {
-                    call.add_attribute(AttributeLoc::Param(index as u32), attribute);
-                }
+            Ok(call)
+        }
+
+        /// A call through `callee` by the C calling convention, one argument for each parameter of `prototype`, and its
+        /// results, R-303; `notail`, as every call.
+        pub fn call_c(
+            &mut self,
+            callee: ValueId,
+            prototype: &CPrototype,
+            arguments: &[ValueId],
+        ) -> Result<Vec<ValueId>, NativeError> {
+            let function_type = self.function_type_c(prototype)?;
+            let call = self.call_through(callee, function_type, arguments)?;
+            for placed in self.attributes_c(prototype, &prototype.parameters) {
+                call.add_attribute(placed.location, placed.attribute);
             }
-            if let Some(attribute) = self.extension_attribute(result_extension) {
-                call.add_attribute(AttributeLoc::Return, attribute);
+            let Some(returned) = call.try_as_basic_value().basic() else { return Ok(Vec::new()) };
+            if prototype.results.len() <= 1 {
+                return Ok(vec![self.value_push(returned)]);
             }
-            Ok(call.try_as_basic_value().basic().map(|value| self.value_push(value)))
+            let BasicValueEnum::StructValue(returned) = returned else {
+                return Err(NativeError::new("several results in no struct"));
+            };
+            let mut results = Vec::with_capacity(prototype.results.len());
+            for index in 0..prototype.results.len() as u32 {
+                let result = self.builder.build_extract_value(returned, index, "").map_err(builder_error)?;
+                results.push(self.value_push(result));
+            }
+            Ok(results)
         }
 
         fn extension_attribute(&self, extension: Extension) -> Option<Attribute> {
@@ -1716,6 +1888,21 @@ mod llvm {
             }
             .map_err(builder_error)?;
             Ok(())
+        }
+
+        /// Ends the block with a return of `values`, several as one struct of them.
+        pub fn return_values(&mut self, values: &[ValueId]) -> Result<(), NativeError> {
+            if values.len() <= 1 {
+                return self.return_value(values.first().copied());
+            }
+            let values: Vec<_> = values.iter().map(|value| self.value(*value)).collect::<Result<_, _>>()?;
+            let types: Vec<_> = values.iter().map(|value| value.get_type()).collect();
+            let mut returned = self.context.struct_type(&types, false).get_poison();
+            for (index, value) in (0..).zip(values) {
+                let inserted = self.builder.build_insert_value(returned, value, index, "").map_err(builder_error)?;
+                returned = inserted.into_struct_value();
+            }
+            self.builder.build_return(Some(&returned)).map_err(builder_error).map(|_| ())
         }
     }
 

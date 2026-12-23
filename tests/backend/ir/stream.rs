@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use backend::ir::opcode::Opcode;
 use backend::ir::{
-    Block, FunctionBuilder, Instruction, IrFunction, Layout, Module, SITE_NONE, SymbolIndex, SymbolKind, Symbols,
-    TrapSite, Type, Value, module_verify,
+    Block, Class, FIELD_WORDS, Field, FunctionBuilder, Instruction, IrFunction, Layout, Module, SITE_NONE, SymbolIndex,
+    SymbolKind, Symbols, TrapSite, Type, Value, module_verify,
 };
 use fuzz::generate_ir::{hello_module, module_random_blocks};
 use harness::sim::{Random, Seed};
@@ -140,6 +140,12 @@ impl Decoder<'_> {
             }
             "call" | "tail_call" => [self.symbol(), self.list()],
             "call_value" | "call_c" => [self.value(), self.list()],
+            "call_c_variadic" => {
+                let (callee, fixed) = (self.value(), self.word());
+                let index = self.record(&[fixed]);
+                self.list();
+                [callee, index]
+            }
             "check" | "trap" => {
                 let condition = if opcode == Opcode::Check { self.value() } else { NONE };
                 let kind = self.word();
@@ -172,14 +178,16 @@ impl Decoder<'_> {
     fn function(mut self) -> (Symbols, IrFunction) {
         for _ in 0..self.word() {
             let [low, high] = self.long();
-            let (align, field_count) = (self.word(), self.word());
-            let fields: Vec<[u32; 3]> = (0..field_count).map(|_| [self.word(), self.word(), self.word()]).collect();
+            let (align, field_count, is_union) = (self.word(), self.word(), self.word() == 1);
+            let fields: Vec<[u32; 4]> =
+                (0..field_count).map(|_| [self.word(), self.word(), self.word(), self.word()]).collect();
             let fields_start = self.record(fields.as_flattened());
             let size = u64::from(low) | u64::from(high) << 32;
-            self.function.layouts.push(Layout { size, align, fields_start, field_count });
+            self.function.layouts.push(Layout { size, align, fields_start, field_count, is_union });
         }
         self.function.symbol = SymbolIndex(self.symbol());
         self.function.result = Type(self.word());
+        self.function.c_symbol = (self.word() == 1).then(|| SymbolIndex(self.symbol()));
         self.function.cleanup_scopes = (0..self.word()).map(|_| self.word()).collect();
         let mut instructions_start = 0;
         for _ in 0..self.word() {
@@ -270,7 +278,7 @@ fn mutate(function: &mut IrFunction, random: &mut Random) {
     let step = near[pick(near.len())];
     let kind = pick(8);
     let change = |word: &mut u32| *word = if kind % 2 == 0 { word.wrapping_add(step) } else { other };
-    match pick(9) {
+    match pick(11) {
         0..=2 => {
             let index = pick(function.extra.len());
             function.extra.get_mut(index).into_iter().for_each(change);
@@ -292,11 +300,39 @@ fn mutate(function: &mut IrFunction, random: &mut Random) {
             let block = &mut function.blocks[index];
             change([&mut block.cleanup_scope, &mut block.cleanup_of, &mut block.argument_count][kind % 3]);
         }
+        8 => {
+            let index = pick(function.layouts.len());
+            function.layouts.get_mut(index).into_iter().for_each(|layout| layout.is_union ^= true);
+        }
+        9 => {
+            // A field's own alignment, the last of its words.
+            let layouts = function.layouts.iter().filter(|layout| layout.field_count > 0);
+            let words: Vec<u32> = layouts
+                .flat_map(|layout| (1..=layout.field_count).map(|field| layout.fields_start + field * FIELD_WORDS - 1))
+                .collect();
+            let align = 1 << (kind / 2);
+            words.get(pick(words.len())).into_iter().for_each(|word| function.extra[*word as usize] = align);
+        }
         _ => {
             let index = pick(function.sites.len());
             function.sites.get_mut(index).into_iter().for_each(|site| change(&mut site.offset));
         }
     }
+}
+
+/// A function C calls, over what a layout says for C alone: a union of one field in a struct whose field is aligned by
+/// itself.
+fn c_marks_module() -> Module {
+    let mut symbols = Symbols::default();
+    let symbol = symbols.add(SymbolKind::Function, b"unit.marks");
+    let layout = Type::layout(1);
+    let mut builder = FunctionBuilder::new(symbol, &[layout], layout);
+    let field = |field_type, align| Field { offset: 0, field_type, align };
+    let union = builder.layout_add_c(8, 8, true, &[field(Type::class(Class::F64), 0)]);
+    builder.layout_add_c(16, 16, false, &[field(union, 16)]);
+    builder.c_symbol_set(symbols.add(SymbolKind::CFunction, b"marks"));
+    builder.return_value(Some(builder.parameter(0)));
+    module_of(&symbols, &builder.finish())
 }
 
 #[test]
@@ -306,6 +342,7 @@ fn a_stream_reads_back_into_its_one_function() {
     const MUTANTS_PER_CODE: usize = 16;
     let mut modules: Vec<Module> = Opcode::landed().map(opcode_module).collect();
     modules.push(hello_module());
+    modules.push(c_marks_module());
     modules.extend((0..SEEDS).map(|seed| module_random_blocks(&mut Random::from_seed(Seed(seed)), "generated", 3)));
     let mut random = Random::from_seed(Seed(17));
     let mut seen = Seen::default();
@@ -339,7 +376,7 @@ fn a_stream_reads_back_into_its_one_function() {
 /// names another argument.
 #[test]
 fn an_unused_layout_changes_no_operand() {
-    let word = Type::class(backend::ir::Class::U32);
+    let word = Type::class(Class::U32);
     let build = |padded: bool, returns_first: bool| {
         let mut symbols = Symbols::default();
         let symbol = symbols.add(SymbolKind::Function, b"unit.f");

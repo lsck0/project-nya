@@ -6,7 +6,8 @@ mod stream;
 
 use backend::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use backend::ir::{
-    Class, Constant, FunctionBuilder, Layout, Module, SymbolIndex, SymbolKind, Symbols, Type, Value, module_verify,
+    Class, Constant, Field, FunctionBuilder, Layout, Module, SymbolIndex, SymbolKind, Symbols, Type, Value,
+    module_verify,
 };
 
 use frontend::layout::FRAME_BYTES_MAX;
@@ -707,7 +708,7 @@ fn verifier_rejects_b8_in_a_bitwise_row() {
 #[test]
 fn field_past_the_index_space_is_none() {
     let module = function_module(&[], Type::VOID, |_, _| None);
-    let layout = Layout { size: 16, align: 8, fields_start: u32::MAX - 1, field_count: 4 };
+    let layout = Layout { size: 16, align: 8, fields_start: u32::MAX - 1, field_count: 4, is_union: false };
     assert_eq!(module.functions[0].field(&layout, 3), None);
     let mut function = module.functions[0].clone();
     function.layouts.push(layout);
@@ -721,7 +722,7 @@ fn field_past_the_index_space_is_none() {
 fn a_layouts_missing_fields_are_read_once() {
     let module = function_module(&[], Type::VOID, |_, _| None);
     let mut function = module.functions[0].clone();
-    let layout = Layout { size: 16, align: 8, fields_start: u32::MAX - 1, field_count: u32::MAX };
+    let layout = Layout { size: 16, align: 8, fields_start: u32::MAX - 1, field_count: u32::MAX, is_union: false };
     function.layouts.extend([layout; 256]);
     let module = one_function(module.symbols, function);
     assert!(rule_broken(&module).contains("outside extra"));
@@ -736,8 +737,8 @@ fn hash_is_total_over_ir_the_verifier_rejects() {
     });
     let function = &mut module.functions[0];
     let fields_start = function.extra.len() as u32;
-    function.extra.extend([0, 0, Type::layout(0).0]);
-    function.layouts.push(Layout { size: 8, align: 8, fields_start, field_count: 1 });
+    function.extra.extend([0, 0, Type::layout(0).0, 0]);
+    function.layouts.push(Layout { size: 8, align: 8, fields_start, field_count: 1, is_union: false });
     function.blocks[0].arguments_start = u32::MAX;
     function.blocks[0].argument_count = 3;
     let hash = function.hash(&module.symbols);
@@ -1075,4 +1076,131 @@ fn a_frame_counts_no_copy_of_an_aggregate_only_the_call_reads() {
     };
     assert_eq!(frame_of(false), 24, "the slot of the load alone");
     assert_eq!(frame_of(true), 24 * 3, "a copy for each argument beside it");
+}
+
+/// The slots of a C call are the most any target takes: each aggregate and vector, given or returned, whole registers.
+#[test]
+fn a_frame_counts_a_slot_for_each_value_a_c_call_may_pass_in_memory() {
+    let word = Type::class(Class::U32);
+    let module = function_module(&[Type::layout(0), word], Type::layout(0), |builder, symbols| {
+        let layout = builder.layout_add(12, 4, &[(0, word), (4, word), (8, word)]);
+        let callee = symbols.add(SymbolKind::CFunction, b"c_function");
+        let address = builder.address(callee);
+        Some(builder.call_c(address, layout, &[builder.parameter(0), builder.parameter(1)]))
+    });
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module.functions[0].frame_bytes(), 16 + 16);
+}
+
+/// A function over a layout of one field, marked as a C union or not and its field aligned by itself or not, alone or
+/// as the field of another layout.
+fn marked_module(is_union: bool, align: u32, is_nested: bool) -> Module {
+    function_module(&[Type::class(Class::Pointer)], Type::VOID, |builder, _| {
+        let field = |field_type| Field { offset: 0, field_type, align };
+        let mut layout = builder.layout_add_c(16, 16, is_union, &[field(Type::class(Class::F64))]);
+        if is_nested {
+            layout = builder.layout_add(16, 16, &[(0, layout)]);
+        }
+        builder.load(layout, builder.parameter(0));
+        None
+    })
+}
+
+/// What only C's classification reads beside a layout's bytes, R-303, changes the function, R-017, and shows.
+#[test]
+fn a_layouts_c_marks_are_part_of_the_hash_and_the_dump() {
+    let text = |module: &Module| module.items().iter().map(|item| item.line() + "\n").collect::<String>();
+    for is_nested in [false, true] {
+        let marked = [(false, 0), (true, 0), (false, 16), (true, 16)]
+            .map(|(is_union, align)| marked_module(is_union, align, is_nested));
+        for (index, module) in marked.iter().enumerate() {
+            assert_eq!(module_verify(module), Ok(()));
+            for other in &marked[..index] {
+                let hash = |module: &Module| module.functions[0].hash(&module.symbols);
+                assert_ne!(hash(module), hash(other), "nested: {is_nested}");
+                assert_ne!(text(module), text(other), "nested: {is_nested}");
+            }
+        }
+        assert!(text(&marked[3]).contains("union (f64 at 0 align 16)"), "{}", text(&marked[3]));
+    }
+}
+
+#[test]
+fn verifier_rejects_a_union_of_fields_apart_and_a_field_off_its_own_alignment() {
+    let word = Type::class(Class::U32);
+    let layout_of = |is_union: bool, fields: [(u64, u32); 2]| {
+        function_module(&[], Type::VOID, |builder, _| {
+            let fields = fields.map(|(offset, align)| Field { offset, field_type: word, align });
+            builder.layout_add_c(16, 8, is_union, &fields);
+            None
+        })
+    };
+    assert_eq!(module_verify(&layout_of(true, [(0, 0), (0, 8)])), Ok(()));
+    assert_eq!(module_verify(&layout_of(false, [(0, 0), (8, 8)])), Ok(()));
+    assert!(rule_broken(&layout_of(true, [(0, 0), (4, 0)])).contains("a union, its fields at 0"));
+    for align in [3, 8, 16] {
+        let broken = rule_broken(&layout_of(false, [(0, 0), (4, align)]));
+        assert!(broken.contains("own alignment"), "{align}: {broken}");
+    }
+}
+
+/// A call of C with `argument` as the first argument after the `fixed` ones, each a pointer.
+fn c_call_module(argument: Type, fixed: Option<u32>) -> Module {
+    let pointer = Type::class(Class::Pointer);
+    function_module(&[pointer, pointer], Type::VOID, |builder, symbols| {
+        let address = builder.address(symbols.add(SymbolKind::CFunction, b"c_function"));
+        let argument = if argument == Type::class(Class::B1) {
+            builder.compare(Opcode::Equal, builder.parameter(0), builder.parameter(1))
+        } else {
+            builder.load(argument, builder.parameter(0))
+        };
+        match fixed {
+            Some(fixed) => builder.call_c_variadic(address, Type::VOID, fixed, &[builder.parameter(1), argument]),
+            None => builder.call_c(address, Type::VOID, &[builder.parameter(1), argument]),
+        };
+        None
+    })
+}
+
+#[test]
+fn verifier_holds_a_c_call_to_what_c_takes_and_promotes() {
+    let scalar = Type::class;
+    for taken in [scalar(Class::F16), scalar(Class::U8), scalar(Class::U128), Type::vector(Class::F32, 4)] {
+        assert_eq!(module_verify(&c_call_module(taken, None)), Ok(()));
+        assert_eq!(module_verify(&c_call_module(taken, Some(2))), Ok(()), "a parameter of its own");
+    }
+    for refused in [scalar(Class::B1), Type::vector(Class::B8, 4)] {
+        assert!(rule_broken(&c_call_module(refused, None)).contains("a C argument is"));
+    }
+    for promoted in [Class::B8, Class::U8, Class::S16, Class::F32] {
+        assert!(rule_broken(&c_call_module(scalar(promoted), Some(1))).contains("promoted"), "{promoted:?}");
+    }
+    for taken in [Class::S32, Class::F64, Class::F16, Class::Pointer] {
+        assert_eq!(module_verify(&c_call_module(scalar(taken), Some(1))), Ok(()), "{taken:?}");
+    }
+    assert!(rule_broken(&c_call_module(scalar(Class::S32), Some(3))).contains("each fixed parameter"));
+}
+
+#[test]
+fn verifier_holds_a_function_c_calls_to_a_c_symbol_of_its_own() {
+    let module = |kinds: [SymbolKind; 2], names: [&str; 2], parameter: Type| {
+        let mut symbols = Symbols::default();
+        let functions = [0, 1]
+            .map(|index| {
+                let symbol = symbols.add(SymbolKind::Function, format!("unit.f{index}").as_bytes());
+                let mut builder = FunctionBuilder::new(symbol, &[parameter], Type::VOID);
+                builder.c_symbol_set(symbols.add(kinds[index], names[index].as_bytes()));
+                builder.return_value(None);
+                builder.finish()
+            })
+            .to_vec();
+        Module { name: "unit".to_owned(), symbols, functions, entry: None }
+    };
+    let (c, word) = (SymbolKind::CFunction, Type::class(Class::U32));
+    assert_eq!(module_verify(&module([c; 2], ["first", "second"], word)), Ok(()));
+    assert!(rule_broken(&module([c; 2], ["same", "same"], word)).contains("two functions by `same`"));
+    let texts = module([c, SymbolKind::Text], ["first", "second"], word);
+    assert!(rule_broken(&texts).contains("a C function's symbol"));
+    let flags = module([c; 2], ["first", "second"], Type::vector(Class::B8, 4));
+    assert!(rule_broken(&flags).contains("a function C calls"));
 }

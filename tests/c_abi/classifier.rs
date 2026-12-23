@@ -16,12 +16,12 @@ use nya_native::c_abi::{
 };
 
 /// A target row of R-012, `wasm64` standing for the web, and what its C differs in.
-struct Target {
-    triple: &'static str,
+pub(super) struct Target {
+    pub(super) triple: &'static str,
     /// What the row's C is compiled with beside the triple.
-    flags: &'static [&'static str],
+    pub(super) flags: &'static [&'static str],
     /// Whether clang has `_Float16` there.
-    has_half: bool,
+    pub(super) has_half: bool,
     /// Whether a bit-field of another type's size starts a unit of its own, Microsoft's layout.
     splits_bit_fields: bool,
 }
@@ -30,7 +30,7 @@ const fn target(triple: &'static str) -> Target {
     Target { triple, flags: &[], has_half: true, splits_bit_fields: false }
 }
 
-const TARGETS: [Target; 12] = [
+pub(super) const TARGETS: [Target; 12] = [
     target("x86_64-unknown-linux-gnu"),
     target("aarch64-unknown-linux-gnu"),
     target("riscv64-unknown-linux-gnu"),
@@ -79,10 +79,10 @@ const HALF: u32 = 15;
 const VECTOR: u32 = 16;
 
 /// The table's types with C's name for each row, and the C that declares them.
-struct Case {
-    signatures: CSignatures,
-    names: Vec<String>,
-    source: String,
+pub(super) struct Case {
+    pub(super) signatures: CSignatures,
+    pub(super) names: Vec<String>,
+    pub(super) source: String,
 }
 
 /// The scalars, a target without `_Float16` holding a second `float` in its row.
@@ -197,7 +197,7 @@ fn record_draw(random: &mut Random, target: &Target, case: &mut Case, name: &str
     case.names.push(name.to_owned());
 }
 
-fn case_draw(seed: Seed, target: &Target) -> Case {
+pub(super) fn case_draw(seed: Seed, target: &Target) -> Case {
     let mut random = Random::from_seed(seed);
     let (types, names) = scalar_rows(target);
     let source = "typedef float F32x4 __attribute__((vector_size(16)));\n".to_owned();
@@ -226,6 +226,7 @@ fn signature_add(case: &mut Case, index: usize, result: u32, parameters: &[u32])
         result,
         parameters_start: case.signatures.parameters.len() as u32,
         parameters_count: parameters.len() as u32,
+        fixed_count: NONE,
     });
     case.signatures.parameters.extend(parameters);
     let names: Vec<&str> = parameters.iter().map(|type_id| case.names[*type_id as usize].as_str()).collect();
@@ -301,7 +302,7 @@ fn parameter_texts(calls: &CCalls, parameter: Passing) -> Vec<String> {
 }
 
 /// `text` split at the commas outside every bracket.
-fn top_level_split(text: &str) -> Vec<&str> {
+pub(super) fn top_level_split(text: &str) -> Vec<&str> {
     let (mut depth, mut start) = (0_i32, 0);
     let mut parts = Vec::new();
     for (index, character) in text.char_indices() {
@@ -322,7 +323,7 @@ fn top_level_split(text: &str) -> Vec<&str> {
 
 /// The LLVM type `text` starts with, a name replaced by its struct, a one-element struct by its element and clang's
 /// `i1` by the byte of a `_Bool`, and what follows it.
-fn type_split<'text>(text: &'text str, structs: &BTreeMap<&str, &str>) -> (String, &'text str) {
+pub(super) fn type_split<'text>(text: &'text str, structs: &BTreeMap<&str, &str>) -> (String, &'text str) {
     let mut depth = 0_i32;
     let end = text
         .char_indices()
@@ -346,7 +347,7 @@ fn type_split<'text>(text: &'text str, structs: &BTreeMap<&str, &str>) -> (Strin
 }
 
 /// The scalars and vectors of a result's LLVM type in order, which LLVM returns in registers alike however they nest.
-fn result_leaves(text: &str, structs: &BTreeMap<&str, &str>) -> Vec<String> {
+pub(super) fn result_leaves(text: &str, structs: &BTreeMap<&str, &str>) -> Vec<String> {
     let (resolved, _) = type_split(text, structs);
     if let Some(elements) = resolved.strip_prefix("{ ").and_then(|inner| inner.strip_suffix(" }")) {
         return top_level_split(elements).into_iter().flat_map(|element| result_leaves(element, structs)).collect();
@@ -363,7 +364,7 @@ fn result_leaves(text: &str, structs: &BTreeMap<&str, &str>) -> Vec<String> {
 }
 
 /// The bytes of the ` align <n>` among a parameter's attributes, 0 without one.
-fn align_of(attributes: &str) -> u32 {
+pub(super) fn align_of(attributes: &str) -> u32 {
     let digits = attributes.split(" align ").nth(1).unwrap_or("0");
     digits.split(|character: char| !character.is_ascii_digit()).next().unwrap_or_default().parse().unwrap_or(0)
 }
@@ -422,13 +423,8 @@ fn clang_texts(ir: &str) -> BTreeMap<usize, Vec<String>> {
     texts
 }
 
-/// `source`'s declarations in the LLVM IR the pinned clang writes for `triple`.
-fn clang_declarations(
-    platform: &Platform,
-    directory: &Path,
-    target: &Target,
-    source: &str,
-) -> Result<BTreeMap<usize, Vec<String>>, String> {
+/// The LLVM IR the pinned clang writes for `source` on `target`.
+pub(super) fn clang_ir(platform: &Platform, directory: &Path, target: &Target, source: &str) -> Result<String, String> {
     let input = directory.join("signatures.c");
     platform.files.write(&input, source.as_bytes()).map_err(|error| format!("the C source: {error}"))?;
     let triple = target.triple;
@@ -447,7 +443,7 @@ fn clang_declarations(
     if output.code != Some(0) {
         return Err(format!("clang on {triple}: {}", String::from_utf8_lossy(&output.stderr)));
     }
-    Ok(clang_texts(&String::from_utf8_lossy(&output.stdout)))
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// Fails at the first signature clang declares otherwise than its classification says, on any target.
@@ -456,7 +452,7 @@ fn case_check(platform: &Platform, seed: Seed) -> Result<(), String> {
         let (triple, case) = (target.triple, case_draw(seed, target));
         let directory =
             Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_abi_classifier").join(seed.0.to_string()).join(triple);
-        let declared = clang_declarations(platform, &directory, target, &case.source)?;
+        let declared = clang_texts(&clang_ir(platform, &directory, target, &case.source)?);
         let calls = case.signatures.classify(triple).map_err(|error| format!("{triple}: {error}\n{}", case.source))?;
         for index in 0..case.signatures.signatures.len() {
             let given = signature_text(&calls, index);

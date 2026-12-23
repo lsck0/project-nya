@@ -696,7 +696,9 @@ native macros too. A vendored package's macros run in the interpreter unless the
 `instructions: Vec<Instruction>`, each an opcode `u16`, a type word `u32` and two `u32` operands, `extra: Vec<u32>` and
 `layouts`, the function's own table of aggregate layouts. An instruction's type is a machine class, `b1`, `b8`, `u8` to
 `u128`, `s8` to `s128`, `f16`, `f32`, `f64`, `ptr` or a vector of one but `ptr`, or an index into `layouts` for an
-aggregate, never a `TypeId`. `f16` is only moved and converted, R-199: no arithmetic and no compare takes it. A row over
+aggregate, never a `TypeId`. A layout also says what C alone reads beside its bytes, R-303: whether it is a C union,
+and the alignment a field was given by itself. An array is a layout of one field repeated to its size. A function C
+calls, R-058, carries the C symbol it is called by. `f16` is only moved and converted, R-199: no arithmetic and no compare takes it. A row over
 vectors traps when any lane does, before any lane's result is used. A compare's predicate is part of the opcode, and a
 conversion's source type, signedness included, is its operand's machine class, since two operand words leave no room for
 either. nya IR's hash, the R-017 key, never reads an id value: a `call`'s `InstanceId` hashes as its stable symbol plus
@@ -772,7 +774,7 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `call`                                  | an `InstanceId`, arguments        | a direct call; under `nya run` and `nya watch` from P4, R-002, through its slot of R-019 | `stack` |
 | `call_value`                            | a `ptr` to a nya function, arguments | a call through a function value, by nya's convention: the context first, R-315, marked `notail` | `stack` |
 | `tail_call`                             | an `InstanceId`, arguments        | a call that replaces the frame and gives the function its result, R-390, a terminator; LLVM `musttail` then `ret` | none |
-| `call_c`                                | a `c_fn` value, arguments         | a call by the C ABI of R-303                              | none |
+| `call_c`, `call_c_variadic`             | a `c_fn` value, arguments, of a variadic function how many are its own parameters | a call by the C ABI of R-303, a variadic function's other arguments already promoted | none |
 | `yield`                                 | a source site number              | a schedule point of R-314, R-350                          | none |
 | `asm`                                   | the block of R-241                | what the block declares                                   | none |
 | `jump`, `branch`, `switch`, `return`    | blocks and their arguments, scalars and pointers | control transfer; a `cleanup` edge runs `defer` code      | none |

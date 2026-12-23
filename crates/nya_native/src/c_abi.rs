@@ -67,9 +67,12 @@ pub struct CSignature {
     /// Its rows of `CSignatures::parameters`.
     pub parameters_start: u32,
     pub parameters_count: u32,
+    /// Of a call of a variadic function, how many of the parameters are the function's own, the rest of the types the
+    /// arguments have once promoted, else `NONE`.
+    pub fixed_count: u32,
 }
 
-/// C signatures without variadic arguments, over types by row.
+/// C signatures over types by row.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct CSignatures {
     pub types: Vec<CType>,
@@ -136,7 +139,7 @@ pub struct Part {
 
 const _: () = assert!(size_of::<CType>() == 24);
 const _: () = assert!(size_of::<CField>() == 24);
-const _: () = assert!(size_of::<CSignature>() == 12);
+const _: () = assert!(size_of::<CSignature>() == 16);
 const _: () = assert!(size_of::<Passing>() == 20);
 const _: () = assert!(size_of::<Part>() == 24);
 
@@ -253,7 +256,8 @@ impl CSignatures {
                 && in_range(signature.parameters_start, signature.parameters_count, self.parameters.len())
                 && self.parameters[row(signature.parameters_start, signature.parameters_count)]
                     .iter()
-                    .all(|type_id| is_value(*type_id));
+                    .all(|type_id| is_value(*type_id))
+                && (signature.fixed_count == NONE || signature.fixed_count <= signature.parameters_count);
             if !holds {
                 return Err(NativeError::new(format!("C signature {index} names rows its tables do not hold")));
             }

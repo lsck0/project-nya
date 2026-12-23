@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+mod c_call;
 mod number;
 mod wasm;
 
@@ -30,11 +31,12 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 pub use nya_native::Optimization;
 use nya_native::{
-    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, Definition, EmitOptions, Extension, Fallbacks,
+    Address, Architecture, ArgumentId, AtomicUpdate, BlockId, CPrototype, Definition, EmitOptions, Fallbacks,
     FloatCompare, FloatOperation, FunctionId, GlobalId, IntegerOperation, Lane, ModuleWriter, NativeError, Ordering,
     OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
 
+use crate::c_import::CSignatureTable;
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
     Class, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
@@ -265,64 +267,101 @@ type Signature = (Vec<ValueType>, Option<ValueType>);
 
 /// The LLVM signature a file module's calls give a function it does not define: the first one's in symbol order, and
 /// whether every other agrees.
-struct ImportSignature {
-    parameters: Vec<ValueType>,
-    result: Option<ValueType>,
+struct ImportSignature<Signature> {
+    signature: Signature,
     agreed: bool,
 }
 
-/// The signature of each function that `module` does not define and names by address, by its symbol's bytes, as the
-/// calls of its functions, taken in `order`, give it. An address says nothing of a function's type, and no call of the
-/// module may either.
-fn import_signatures(module: &Module, order: &[u32]) -> BTreeMap<Box<[u8]>, ImportSignature> {
-    let functions = || order.iter().filter_map(|index| module.functions.get(*index as usize));
-    let nya_functions: BTreeSet<&[u8]> = functions()
-        .flat_map(|function| function.instructions.iter().map(move |instruction| (function, instruction)))
-        .filter(|(_, instruction)| instruction.opcode == Opcode::Const)
-        .filter_map(|(function, instruction)| function.constant(instruction.operands[0]))
-        .flat_map(|constant| constant.relocations)
-        .filter_map(|[_, symbol]| module.symbols.get(SymbolIndex(*symbol)))
-        .filter(|symbol| symbol.kind == SymbolKind::Function)
-        .map(|symbol| module.symbols.symbol_bytes(symbol))
-        .collect();
-    let mut signatures: BTreeMap<Box<[u8]>, ImportSignature> = BTreeMap::new();
-    for function in functions() {
-        for instruction in &function.instructions {
-            let [callee, list] = instruction.operands;
-            let is_c = instruction.opcode == Opcode::CallC;
-            let symbol = match instruction.opcode {
-                Opcode::CallC => Value(callee)
-                    .as_instruction()
-                    .and_then(|index| function.instruction(index))
-                    .filter(|address| address.opcode == Opcode::Const)
-                    .and_then(|address| function.constant(address.operands[0]))
-                    .and_then(|constant| constant.relocation_pairs().next())
-                    .and_then(|(_, symbol)| module.symbols.get(symbol))
-                    .filter(|symbol| symbol.kind == SymbolKind::CFunction),
-                Opcode::Call | Opcode::TailCall => module.symbols.get(SymbolIndex(callee)),
-                _ => None,
-            };
-            let Some(name) = symbol.map(|symbol| module.symbols.symbol_bytes(symbol)) else { continue };
-            if !is_c && !nya_functions.contains(name) {
-                continue;
-            }
-            let arguments = function.list(list).unwrap_or_default();
-            let types = arguments.iter().filter_map(|argument| function.value_type(Value(*argument)));
-            let result = instruction.type_word;
-            let (parameters, result) = if is_c {
-                (types.map(value_type).collect(), call_result(result, value_type))
-            } else {
-                nya_signature(result, types)
-            };
-            match signatures.get_mut(name) {
-                Some(first) => first.agreed &= first.parameters == parameters && first.result == result,
-                None => {
-                    signatures.insert(name.into(), ImportSignature { parameters, result, agreed: true });
-                }
+/// The import signatures of one kind of function by its symbol's bytes.
+type ImportSignatures<Signature> = BTreeMap<Box<[u8]>, ImportSignature<Signature>>;
+
+fn import_note<Signature>(
+    signatures: &mut ImportSignatures<Signature>,
+    name: &[u8],
+    signature: Signature,
+    is_same: impl Fn(&Signature, &Signature) -> bool,
+) {
+    if let Some(first) = signatures.get_mut(name) {
+        first.agreed &= is_same(&first.signature, &signature);
+        return;
+    }
+    signatures.insert(name.into(), ImportSignature { signature, agreed: true });
+}
+
+/// The names of the nya functions a module's constants hold the address of.
+fn functions_addressed(module: &Module) -> BTreeSet<&[u8]> {
+    let mut names = BTreeSet::new();
+    for function in &module.functions {
+        let constants = function.instructions.iter().filter(|instruction| instruction.opcode == Opcode::Const);
+        for constant in constants.filter_map(|instruction| function.constant(instruction.operands[0])) {
+            for (_, symbol) in constant.relocation_pairs() {
+                let symbol = module.symbols.get(symbol).filter(|symbol| symbol.kind == SymbolKind::Function);
+                names.extend(symbol.map(|symbol| module.symbols.symbol_bytes(symbol)));
             }
         }
     }
+    names
+}
+
+/// The signature of each nya function that `module` names by address, as the calls of its functions, taken in `order`,
+/// give it. An address says nothing of a function's type, and no call of the module may either.
+fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<Signature> {
+    let addressed = functions_addressed(module);
+    let mut signatures = BTreeMap::new();
+    if addressed.is_empty() {
+        return signatures;
+    }
+    for function in order.iter().filter_map(|index| module.functions.get(*index as usize)) {
+        for instruction in &function.instructions {
+            if !matches!(instruction.opcode, Opcode::Call | Opcode::TailCall) {
+                continue;
+            }
+            let [callee, arguments] = instruction.operands;
+            let Some(symbol) = module.symbols.get(SymbolIndex(callee)) else { continue };
+            let name = module.symbols.symbol_bytes(symbol);
+            if !addressed.contains(name) {
+                continue;
+            }
+            let arguments = function.list(arguments).unwrap_or_default();
+            let types = arguments.iter().filter_map(|argument| function.value_type(Value(*argument)));
+            let signature = nya_signature(instruction.type_word, types);
+            import_note(&mut signatures, name, signature, PartialEq::eq);
+        }
+    }
     signatures
+}
+
+/// The prototype of each C function a module names, by the first of its calls, or its definition's where C calls a
+/// function of the module by that name.
+fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignatureTable) -> ImportSignatures<CPrototype> {
+    let mut prototypes = BTreeMap::new();
+    for function_index in order {
+        let Some(function) = module.functions.get(*function_index as usize) else { continue };
+        for (index, instruction) in (0..).zip(&function.instructions) {
+            if !matches!(instruction.opcode, Opcode::CallC | Opcode::CallCVariadic) {
+                continue;
+            }
+            let Some(name) = c_callee_name(module, function, instruction) else { continue };
+            let Some(signature) = c_signatures.call(*function_index, index) else { continue };
+            import_note(&mut prototypes, name, signature.prototype.clone(), CPrototype::is_type_of);
+        }
+    }
+    for (index, function) in (0..).zip(&module.functions) {
+        let Some(symbol) = function.c_symbol.and_then(|symbol| module.symbols.get(symbol)) else { continue };
+        let Some(signature) = c_signatures.export(index) else { continue };
+        let defined = ImportSignature { signature: signature.prototype.clone(), agreed: true };
+        prototypes.insert(module.symbols.symbol_bytes(symbol).into(), defined);
+    }
+    prototypes
+}
+
+/// The C function a C call names, `None` where it calls through a value.
+fn c_callee_name<'module>(module: &'module Module, function: &IrFunction, call: &Instruction) -> Option<&'module [u8]> {
+    let callee = Value(call.operands[0]).as_instruction()?;
+    let address = function.instruction(callee).filter(|address| address.opcode == Opcode::Const)?;
+    let (_, symbol) = function.constant(address.operands[0])?.relocation_pairs().next()?;
+    let symbol = module.symbols.get(symbol).filter(|symbol| symbol.kind == SymbolKind::CFunction)?;
+    Some(module.symbols.symbol_bytes(symbol))
 }
 
 /// A verified module and its functions in symbol order, built once and shared by its parts: the order splits it and,
@@ -332,16 +371,24 @@ struct OrderedModule {
     module: Arc<Module>,
     /// Indices into the module's functions, sorted by their symbols' bytes, which the verifier made unique.
     order: Vec<u32>,
-    import_signatures: BTreeMap<Box<[u8]>, ImportSignature>,
+    import_signatures: ImportSignatures<Signature>,
+    /// Likewise of each C function, one that C calls by its definition's.
+    c_prototypes: ImportSignatures<CPrototype>,
+    c_signatures: CSignatureTable,
 }
 
 impl OrderedModule {
-    fn new(module: Arc<Module>) -> Result<Self, CodegenError> {
+    fn new(module: Arc<Module>, target: &TargetOptions) -> Result<Self, CodegenError> {
         module_verify(&module).map_err(CodegenError::Invalid)?;
         let mut order: Vec<u32> = (0..module.functions.len() as u32).collect();
         order.sort_unstable_by(|left, right| module.function_name(*left).cmp(module.function_name(*right)));
+        let c_signatures = CSignatureTable::new(&module, &target.triple).map_err(|error| CodegenError::Native {
+            module: module.name.clone(),
+            error: NativeError { message: error.to_string() },
+        })?;
         let import_signatures = import_signatures(&module, &order);
-        Ok(Self { module, order, import_signatures })
+        let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
+        Ok(Self { module, order, import_signatures, c_prototypes, c_signatures })
     }
 
     /// The function defining the symbol with `name`, a binary search of the order.
@@ -406,7 +453,8 @@ pub fn modules_generate(
     options: &CodegenOptions,
 ) -> Vec<Result<Object, CodegenError>> {
     let names: Vec<String> = modules.iter().map(|module| module.name.clone()).collect();
-    let ordered = map(executor, modules, Arc::new(OrderedModule::new));
+    let target = options.target.clone();
+    let ordered = map(executor, modules, Arc::new(move |module| OrderedModule::new(module, &target)));
     let mut results: Vec<Option<Result<Object, CodegenError>>> = Vec::new();
     let mut parts = Vec::new();
     let mut part_slots = Vec::new();
@@ -439,7 +487,7 @@ pub fn modules_generate(
 
 /// Generates one module whole, on the calling thread, as one part.
 pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
-    let ordered = Arc::new(OrderedModule::new(module.clone())?);
+    let ordered = Arc::new(OrderedModule::new(module.clone(), &options.target)?);
     let end = ordered.order.len() as u32;
     let generated = part_generate(&ModulePart { module: ordered, name: module.name.clone(), start: 0, end }, options)?;
     let mut counts = Counts::default();
@@ -657,32 +705,6 @@ fn nya_signature(result: Type, parameters: impl Iterator<Item = Type>) -> Signat
     (types, call_result(result, prototype_type))
 }
 
-/// How a C scalar is widened in its register, as clang 23.1.7 classifies it for the target: a class under 32 bits by
-/// its own sign, and on `riscv64` a 32-bit one, `u32` too, by sign to 64. The ABIs of `aarch64` and of Windows leave
-/// the upper bits to whoever reads them, a boolean on Windows apart, so there a widened result would be a false
-/// promise.
-// temporary(c_scalar_classes): until P3
-fn extension(class: Class, target: &TargetOptions, architecture: Architecture) -> Extension {
-    if architecture == Architecture::Aarch64 || (target.is_windows() && class != Class::B8) {
-        return Extension::None;
-    }
-    match class {
-        Class::B8 | Class::U8 | Class::U16 => Extension::Zero,
-        Class::S8 | Class::S16 => Extension::Sign,
-        Class::U32 | Class::S32 if architecture == Architecture::Riscv64 => Extension::Sign,
-        _ => Extension::None,
-    }
-}
-
-/// Refuses a scalar whose C form is not its class's register: `x86_64-windows` passes a 128-bit integer by a pointer
-/// and returns it in a vector register, which clang's classifier lowers, R-303.
-// temporary(c_scalar_classes): until P3
-fn c_scalar_check(class: Class, target: &TargetOptions, architecture: Architecture) {
-    if class.bits() == 128 && target.is_windows() && architecture == Architecture::X86_64 {
-        harness::not_supported("P3");
-    }
-}
-
 fn invalid(message: &str) -> NativeError {
     NativeError { message: format!("verified IR broke a rule codegen relies on: {message}") }
 }
@@ -690,6 +712,8 @@ fn invalid(message: &str) -> NativeError {
 /// A function body being written: its context pointer, for an aggregate result the address the caller's slot gives,
 /// its blocks and the value each argument and instruction gave.
 struct Body<'module> {
+    /// The function's index in its module.
+    index: u32,
     function: &'module IrFunction,
     context: ValueId,
     result_address: Option<ValueId>,
@@ -744,7 +768,6 @@ struct PartWriter<'part, 'writer, 'context> {
     ordered: &'part OrderedModule,
     part: &'part ModulePart,
     writer: &'writer mut ModuleWriter<'context>,
-    target: &'part TargetOptions,
     architecture: Architecture,
     optimization: Optimization,
     /// Each declared function by its symbol's bytes, so one name is declared once.
@@ -766,7 +789,6 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             ordered: &part.module,
             part,
             writer,
-            target: &options.target,
             architecture: options.target.architecture()?,
             optimization: options.optimization,
             functions: BTreeMap::new(),
@@ -786,7 +808,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
             self.nya_function_declare(function.symbol, &Self::signature(function))?;
         }
         for index in part.functions() {
-            self.function_write(self.function_at(*index)?)?;
+            let function = self.function_at(*index)?;
+            self.function_write(*index, function)?;
+            self.c_export_write(*index, function)?;
         }
         for (class, function) in std::mem::take(&mut self.multiply_adds) {
             number::float_multiply_add_define(self.writer, function, class)?;
@@ -962,14 +986,9 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 Ok(Address::Global(global))
             }
             SymbolKind::CFunction => {
-                if let Some(function) = self.functions.get(bytes) {
-                    return Ok(Address::Function(*function));
-                }
-                let text = std::str::from_utf8(bytes).map_err(|_| invalid("a C symbol that is not UTF-8"))?;
-                let (parameters, result) = self.import_signature(text)?.unwrap_or_default();
-                let function = self.writer.function_declare(text, &parameters, result)?;
-                self.functions.insert(bytes, function);
-                Ok(Address::Function(function))
+                let prototypes = &self.ordered.c_prototypes;
+                let prototype = self.import_signature(prototypes, bytes)?;
+                Ok(Address::Function(self.c_function_declare(symbol, prototype)?))
             }
             SymbolKind::Function => {
                 if bytes == YIELD_SYMBOL.as_bytes() {
@@ -981,8 +1000,8 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 let signature = match self.ordered.definition(bytes) {
                     Some(definition) => Self::signature(definition),
                     None => {
-                        let text = std::str::from_utf8(bytes).map_err(|_| invalid("a symbol that is not UTF-8"))?;
-                        self.import_signature(text)?.unwrap_or_else(|| nya_signature(Type::VOID, std::iter::empty()))
+                        let signature = self.import_signature(&self.ordered.import_signatures, bytes)?;
+                        signature.cloned().unwrap_or_else(|| nya_signature(Type::VOID, std::iter::empty()))
                     }
                 };
                 Ok(Address::Function(self.nya_function_declare(symbol, &signature)?))
@@ -992,22 +1011,48 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
 
     /// The signature the file module's calls give the function `name` it does not define, `None` for no call. On
     /// `wasm64`, where the object holds it, none and two that differ are errors.
-    fn import_signature(&self, name: &str) -> Result<Option<Signature>, NativeError> {
-        let signature = self.ordered.import_signatures.get(name.as_bytes());
+    fn import_signature<Signature>(
+        &self,
+        signatures: &'part ImportSignatures<Signature>,
+        name: &[u8],
+    ) -> Result<Option<&'part Signature>, NativeError> {
+        let signature = signatures.get(name);
         if self.architecture == Architecture::Wasm64 && !signature.is_some_and(|signature| signature.agreed) {
+            let name = String::from_utf8_lossy(name);
             let message = format!("the function `{name}` needs one signature from the module's calls on wasm64");
             return Err(NativeError { message });
         }
-        Ok(signature.map(|signature| (signature.parameters.clone(), signature.result)))
+        Ok(signature.map(|signature| &signature.signature))
     }
 
-    fn function_write(&mut self, function: &'part IrFunction) -> Result<(), NativeError> {
+    /// A C function, declared once by name: with no `prototype`, one that takes and returns nothing.
+    fn c_function_declare(
+        &mut self,
+        symbol: SymbolIndex,
+        prototype: Option<&CPrototype>,
+    ) -> Result<FunctionId, NativeError> {
+        let entry = self.module.symbols.get(symbol).ok_or_else(|| invalid("a symbol out of range"))?;
+        let name = self.module.symbols.symbol_bytes(entry);
+        if let Some(function) = self.functions.get(name) {
+            return Ok(*function);
+        }
+        let text = std::str::from_utf8(name).map_err(|_| invalid("a C symbol that is not UTF-8"))?;
+        let function = match prototype {
+            Some(prototype) => self.writer.function_declare_c(text, prototype)?,
+            None => self.writer.function_declare(text, &[], None)?,
+        };
+        self.functions.insert(name, function);
+        Ok(function)
+    }
+
+    fn function_write(&mut self, index: u32, function: &'part IrFunction) -> Result<(), NativeError> {
         let llvm_function = self.nya_function_declare(function.symbol, &Self::signature(function))?;
         self.writer.body_begin(llvm_function)?;
         let context = self.writer.parameter(0)?;
         let leading = leading_parameters(function.result).len() as u32;
         let result_address = if leading > 1 { Some(self.writer.parameter(1)?) } else { None };
         let mut body = Body {
+            index,
             function,
             context,
             result_address,
@@ -1615,31 +1660,7 @@ impl<'part, 'writer, 'context> PartWriter<'part, 'writer, 'context> {
                 }
                 loaded
             }
-            Opcode::CallC => {
-                let list = function.list(second).ok_or_else(|| invalid("a C call without arguments"))?;
-                let mut parameters = Vec::with_capacity(list.len());
-                let mut arguments = Vec::with_capacity(list.len());
-                let mut extensions = Vec::with_capacity(list.len());
-                let result = Self::class_of(instruction.type_word)?;
-                c_scalar_check(result, self.target, self.architecture);
-                for argument in list {
-                    let (value, argument_type) = operand(*argument)?;
-                    let class = Self::class_of(argument_type)?;
-                    c_scalar_check(class, self.target, self.architecture);
-                    parameters.push(value_type(argument_type));
-                    arguments.push(value);
-                    extensions.push(extension(class, self.target, self.architecture));
-                }
-                let callee = operand(first)?.0;
-                return self.writer.call_c(
-                    callee,
-                    &parameters,
-                    call_result(instruction.type_word, value_type),
-                    &arguments,
-                    &extensions,
-                    extension(result, self.target, self.architecture),
-                );
-            }
+            Opcode::CallC | Opcode::CallCVariadic => return self.c_call_write(body, index, instruction),
             Opcode::Return => {
                 let returned = if first == Value::NONE.0 { None } else { Some(operand(first)?) };
                 match (returned, body.result_address) {
@@ -1776,7 +1797,7 @@ mod tests {
             })
             .collect();
         let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions, entry: None });
-        Arc::new(OrderedModule::new(module).expect("the module verifies"))
+        Arc::new(OrderedModule::new(module, &TargetOptions::host()).expect("the module verifies"))
     }
 
     #[test]
@@ -1803,21 +1824,6 @@ mod tests {
         assert_eq!(names.len(), 12);
         assert_eq!((names[0], names[2], names[11]), ("unit.00", "unit.02", "unit.11"));
         assert!(names.is_sorted(), "{names:?}");
-    }
-
-    #[test]
-    fn narrow_c_scalars_extend_as_clang_does() {
-        let of = |class, triple: &str| {
-            let target = TargetOptions { triple: triple.to_owned() };
-            extension(class, &target, target.architecture().expect("an R-012 architecture"))
-        };
-        assert_eq!(of(Class::U8, "x86_64-unknown-linux-gnu"), Extension::Zero);
-        assert_eq!(of(Class::S16, "x86_64-unknown-linux-gnu"), Extension::Sign);
-        assert_eq!(of(Class::U32, "x86_64-unknown-linux-gnu"), Extension::None);
-        assert_eq!(of(Class::Pointer, "riscv64-unknown-linux-gnu"), Extension::None);
-        assert_eq!(of(Class::U32, "riscv64-unknown-linux-gnu"), Extension::Sign);
-        assert_eq!(of(Class::S16, "x86_64-pc-windows-gnu"), Extension::None);
-        assert_eq!(of(Class::B8, "aarch64-unknown-linux-gnu"), Extension::None);
     }
 
     #[test]
