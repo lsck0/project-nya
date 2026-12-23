@@ -86,6 +86,102 @@ file = "src/libm/e_atan2.c"
 lines = [3, 10]
 
 [[licences]]
+part = "xsettings-client"
+licence = "HPND-sell-variant"
+file = "src/video/x11/xsettings-client.c"
+lines = [2, 22]
+
+[[licences]]
+part = "SDL's window settings of X11, Igalia's"
+licence = "Zlib"
+file = "src/video/x11/SDL_x11settings.c"
+lines = [2, 19]
+
+[[licences]]
+part = "SDL's OpenGL of X11, NVIDIA's part"
+licence = "Zlib"
+file = "src/video/x11/SDL_x11opengl.c"
+lines = [2, 20]
+
+[[licences]]
+part = "SDL_rotate, from SDL_gfx"
+licence = "Zlib"
+file = "src/video/SDL_rotate.c"
+lines = [5, 29]
+
+[[licences]]
+part = "qsort"
+licence = "Zlib"
+file = "src/stdlib/SDL_qsort.c"
+lines = [100, 121]
+
+[[licences]]
+part = "controller_type"
+licence = "Zlib"
+file = "src/joystick/controller_type.c"
+lines = [2, 18]
+
+[[licences]]
+part = "Steam's controller constants"
+licence = "Zlib"
+file = "src/joystick/hidapi/steam/controller_constants.h"
+lines = [2, 19]
+
+[[licences]]
+part = "Steam's controller structures"
+licence = "Zlib"
+file = "src/joystick/hidapi/steam/controller_structs.h"
+lines = [2, 19]
+
+[[licences]]
+part = "SDL's driver of Logitech's wheels"
+licence = "Zlib"
+file = "src/joystick/hidapi/SDL_hidapi_lg4ff.c"
+lines = [2, 21]
+
+[[licences]]
+part = "SDL's driver of Zuiki's controllers"
+licence = "Zlib"
+file = "src/joystick/hidapi/SDL_hidapi_zuiki.c"
+lines = [2, 20]
+
+[[licences]]
+part = "SDL's driver of SInput"
+licence = "Zlib"
+file = "src/joystick/hidapi/SDL_hidapi_sinput.c"
+lines = [2, 19]
+
+[[licences]]
+part = "SDL's driver of the Steam Deck"
+licence = "Zlib"
+file = "src/joystick/hidapi/SDL_hidapi_steamdeck.c"
+lines = [2, 19]
+
+[[licences]]
+part = "SDL's haptics through HIDAPI"
+licence = "Zlib"
+file = "src/haptic/hidapi/SDL_hidapihaptic.c"
+lines = [2, 19]
+
+[[licences]]
+part = "SDL's haptics of Logitech's wheels"
+licence = "Zlib"
+file = "src/haptic/hidapi/SDL_hidapihaptic_lg4ff.c"
+lines = [2, 22]
+
+[[licences]]
+part = "SDL's camera through PipeWire"
+licence = "Zlib"
+file = "src/camera/pipewire/SDL_camera_pipewire.c"
+lines = [2, 20]
+
+[[licences]]
+part = "SDL's evdev capabilities and `SDL_ReadSurfacePixel`, Collabora's"
+licence = "Zlib"
+file = "src/core/linux/SDL_evdev_capabilities.c"
+lines = [2, 20]
+
+[[licences]]
 part = "Wayland's protocols"
 licence = "MIT"
 file = "generated/x86_64-linux/wayland/LICENSE.txt"
