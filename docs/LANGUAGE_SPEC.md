@@ -7115,8 +7115,9 @@ ns 1 2 096b6a9c12d76735
       `unknown_fields` steps over. Where neither an element nor a field that declares a default is around it, an option
       that declares none being no such field, it stays an error, and so does each past the 1000th in the list, while a
       field past it is stepped over without a word. A field of a `Keyed` that names no value of `K` is `unknown_field`,
-      and with `skipped` it is stepped over as such a field is, no `unknown_fields` needed. That it needs nothing more
-      is the acceptance test of R-072, R-170 and R-225.
+      and with `skipped` it is stepped over as such a field is, no `unknown_fields` needed, and goes into the list once
+      for each type and name, however many tables hold it. That it needs nothing more is the acceptance test of R-072,
+      R-170 and R-225.
 - [ ] **R-408** A library, `std/serde`, not the language: an `.ns` file is nya serialization, one value of one type,
       written by a program and read back fast: a save, a level an editor writes, a cache, a recording, the build's
       output. It is read in one pass with no evaluation: no name refers to another, `400 * 2` is a `syntax` error, and
@@ -7150,13 +7151,14 @@ ns 1 2 096b6a9c12d76735
       `skipped` takes it, R-177. The one exception is a `Keyed`, R-177, since an enum gains and loses values without a
       version: a key that a file of any version leaves out takes `V`'s default and is `missing_field` where `V` has
       none. `V` has one where nobody has to guess it: `.none` for an option, 0 for a number, `false`, an empty `String`
-      or `Slice`, a `Keyed` whose own `V` has one, any other struct each of whose fields declares one, and an array, a
-      tuple and a `distinct` without a predicate whose parts have one; an enum, a union, a `char`, a `distinct` with a
-      predicate and every other type have none, an enum's first value being nobody's choice. A key that `K` no longer
-      has goes into `skipped` where that is given. JSON fills a key left out only with `absent = .fill`, and `.nc` only
-      from what the file lies over, R-410. A file newer than its reader is `version_differs`. A change no such rule
-      covers, a field renamed or of another meaning, is code: `serde.ns_version(bytes)` returns `Result(u32,
-      serde.Error)`, and the program reads an old file as the old struct and converts it.
+      or `Slice`, a `Keyed` whose own `V` has one, any other struct each of whose fields declares one, an empty set of
+      `flags`, and an array, a tuple and a `distinct` without a predicate or a `@niche` whose parts have one; an enum, a
+      union, a `char`, an `@opaque` type but `flags` and every other type have none, an enum's first value being
+      nobody's choice. A key that `K` no longer has goes into `skipped` where that is given. JSON fills a key left out
+      only with `absent = .fill`, and `.nc` only from what the file lies over, R-410. A file newer than its reader is
+      `version_differs`. A change no such rule covers, a field renamed or of another meaning, is code:
+      `serde.ns_version(bytes)` returns `Result(u32, serde.Error)`, and the program reads an old file as the old struct
+      and converts it.
 - [ ] **R-409** A library, `std/serde`, not the language: the binary form of `.ns` is a header of 24 bytes, a schema and
       the value. Every integer is little-endian and of the width written here. The header is the magic `89 6E 79 73`,
       `\x89nys`, a `u16` format version, 1, a `u16` of flags, bit 0 set where the type holds a secret and the call
@@ -7204,20 +7206,21 @@ ns 1 2 096b6a9c12d76735
       data is written twice and cyclic data ends in `limit_exceeded`. A binary file is never opaque. `serde.ns_dump(out:
       *mut text.Buffer, bytes)`, returning `Result(void, serde.Error)`, needs no type: it writes the file as the text
       form, with the form, the versions, the sizes, the count of values and the schema as `//` lines under the first,
-      and reads back as the same value. The sizes and the count leave the secret values out, since a size can tell a
-      password's length. `serde.ns_difference(T, bytes, out)` compares the file's schema with `T`'s and returns
-      `Result(u32, serde.Error)`, the number of differences, writing one line for each: the field's path, its type in
-      the file and in `T`, and what a read does, `armor: absent in the file, u32 in the type, since 3: takes its
-      default`, `mana: u32 in the file, removed: skipped`, `camera.zoom: f64 in the file, f32 in the type: refused`; of
-      a `Keyed`'s key that is new it says that it takes its default, or that it is refused where `V` has none, and of
-      one that is gone that it is refused without `skipped`. A `type_differs` from `ns_parse` names both types the same
-      way. A value the schema marks secret, whatever it holds, is dumped as `<redacted>`, so reading a dump that holds
-      one is `redacted`, R-177. `nya query data <file>`, R-340, prints the dump, and with `-type <symbol>` the
-      differences. `benches/serde` measures, over a save of mixed records and a mesh of one `Plain` slice, bytes per
-      second for reading and writing each form, with an equal and with a differing schema, `json_parse` and `json_write`
-      over the same values, a plain copy of the bytes, and `nc_parse` over a theme of 200 fields. Its gates are orders,
-      never figures nobody measured: binary reads faster than text and text faster than JSON; the absolute budgets are
-      the first measurement's, at P8.
+      and reads back as the same value. A file has a field's name once and its dump has it for every value, so a dump is
+      at most 256 bytes for each byte of the file and 65,536 more, `limit_exceeded` past that. The sizes and the count
+      leave the secret values out, since a size can tell a password's length. `serde.ns_difference(T, bytes, out)`
+      compares the file's schema with `T`'s and returns `Result(u32, serde.Error)`, the number of differences, writing
+      one line for each: the field's path, its type in the file and in `T`, and what a read does, `armor: absent in the
+      file, u32 in the type, since 3: takes its default`, `mana: u32 in the file, removed: skipped`, `camera.zoom: f64
+      in the file, f32 in the type: refused`; of a `Keyed`'s key that is new it says that it takes its default, or that
+      it is refused where `V` has none, and of one that is gone that it is refused without `skipped`. A `type_differs`
+      from `ns_parse` names both types the same way. A value the schema marks secret, whatever it holds, is dumped as
+      `<redacted>`, so reading a dump that holds one is `redacted`, R-177. `nya query data <file>`, R-340, prints the
+      dump, and with `-type <symbol>` the differences. `benches/serde` measures, over a save of mixed records and a mesh
+      of one `Plain` slice, bytes per second for reading and writing each form, with an equal and with a differing
+      schema, `json_parse` and `json_write` over the same values, a plain copy of the bytes, and `nc_parse` over a theme
+      of 200 fields. Its gates are orders, never figures nobody measured: binary reads faster than text and text faster
+      than JSON; the absolute budgets are the first measurement's, at P8.
 - [ ] **R-410** A library, `std/serde`, not the language: an `.nc` file is nya configuration, written by a person and
       read by a program: settings, themes, balance tables, a project's description. It is written in nya's own
       expression syntax, never a second language, and holds only what configuration needs. A file holds `const`

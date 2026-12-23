@@ -6420,16 +6420,20 @@ confirmed it. Requirement ids point to where the rule lives now.
   not compile without them, R-177; the plain form, which goes through neither, takes none but a set of `flags`, whose
   names or bits the library checks itself. Decided by the agent under R-130: `wire`, which the code has as
   `std/net/wire`, is `std/wire`, since it reaches no network, and a pure module that writes a document would otherwise
-  need the network's grant. Rejected: an exemption for it in R-130 (a list of exceptions to read before a grant can be
-  trusted), one form for messages and files (a schema per message costs more than most messages, and a file without one
-  cannot be read after its type changes), and a redacted plain form (a message is only ever read back).
+  need the network's grant. Decided by the agent under R-409's "Hostile input costs no more than its size": `ns_dump`
+  stops past 256 bytes of text for each byte of the file and 65,536 more, since a small file can name a long field once
+  and hold very many values of it; `ns_parse` still reads such a file as its type. Rejected: an exemption for it in
+  R-130 (a list of exceptions to read before a grant can be trusted), one form for messages and files (a schema per
+  message costs more than most messages, and a file without one cannot be read after its type changes), and a redacted
+  plain form (a message is only ever read back).
 - 2026-12-23, a `Keyed` in a document, decided by the agent under the principles of R-177 and R-408, found by the review
   of the engine's port: `std/keyed`'s table is written by the names of its keys, as a struct is, in all but the plain
   form, whose two ends run one build. By position, a value added to the enum in the middle would hand every later value
   to another key with no error. An enum carries no version, so a new key takes its default from any `.ns` file, though
   never an enum's first value, which nobody chose, and one that is gone is an error unless the reader asks for
-  `skipped`. R-177, R-408, R-409. Rejected: a list of pairs as a map has (nothing would say which keys are missing), and
-  a `Since` on an enum's values (a tag for each, for what a default answers).
+  `skipped`, which lists it once for each type and name, so a save of many tables does not fill the list with one key.
+  R-177, R-408, R-409. Rejected: a list of pairs as a map has (nothing would say which keys are missing), and a `Since`
+  on an enum's values (a tag for each, for what a default answers).
 - 2026-12-23, `nya fix`, decided by the agent, under the principles of R-141 (an edit is `certain` where the fix is
   certain), R-380 and Failure modes (a run that fails leaves the files as they were):
   - The program is checked in rounds over the files held in memory, each read once, a read that failed kept as its
