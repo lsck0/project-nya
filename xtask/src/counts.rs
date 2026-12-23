@@ -298,6 +298,7 @@ fn kept_write(path: &Path, kept: &BTreeMap<String, (String, u64)>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::scratch::program_write;
 
     #[test]
     fn parallel_map_keeps_the_order_and_runs_each_item_once() {
@@ -333,9 +334,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nya-xtask-reuse-{}", std::process::id()));
         let write = |name: &str, text: &str| fs::write(root.join(name), text).expect("the scratch file is written");
         let program = |name: &str, version: &str| {
-            use std::os::unix::fs::PermissionsExt;
-            write(name, &format!("#!/bin/sh\necho {version}\n"));
-            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o755)).expect("it is made executable");
+            program_write(&root.join(name), &format!("#!/bin/sh\necho {version}\n"));
         };
         fs::create_dir_all(root.join("std/sub")).expect("the scratch directory is made");
         for name in ["bench", "xtask", "runner", "std/io.nl", "std/sub/math.nl"] {

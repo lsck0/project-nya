@@ -440,7 +440,9 @@ fn budgets_change_check(change: &Change, root: &Path) -> Result<bool, Failures> 
 #[cfg(test)]
 pub mod scratch {
     use std::fs;
+    use std::io::Write;
     use std::path::PathBuf;
+    use std::process::Stdio;
 
     use super::*;
 
@@ -503,6 +505,21 @@ pub mod scratch {
         let path = root.join(path);
         fs::create_dir_all(path.parent().expect("a file has a directory")).expect("the directory is made");
         fs::write(path, text).expect("the file is written");
+    }
+
+    /// Writes an executable script through a child process. Were it written here, a process another test's thread starts
+    /// meanwhile would inherit the open file until its own exec, and the script would not start: "Text file busy".
+    pub fn program_write(path: &Path, script: &str) {
+        let mut writer = Command::new("sh")
+            .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("sh starts");
+        let mut input = writer.stdin.take().expect("its input is piped");
+        input.write_all(script.as_bytes()).expect("the script is handed over");
+        drop(input);
+        assert!(writer.wait().is_ok_and(|status| status.success()), "{} is written", path.display());
     }
 }
 

@@ -1147,19 +1147,19 @@ fn day_format(day: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::change::scratch::{Scratch, write};
+    use crate::change::scratch::{Scratch, program_write, write};
 
     /// A run over a scratch tree, its `cargo` and `xtask` shell scripts that append their arguments to `cargo.log` and
     /// `xtask.log` before their body.
     fn stand_in(name: &str, mode: Mode, cargo: &str, xtask: &str) -> (Scratch, Ci) {
         let scratch = Scratch::new(name);
         let root = fs::canonicalize(&scratch.0).expect("the scratch directory exists");
+        fs::create_dir(root.join("bin")).expect("the directory is made");
         for (program, body) in [("cargo", cargo), ("xtask", xtask)] {
-            write(&root, &format!("bin/{program}"), &format!("#!/bin/sh\necho \"$*\" >> {program}.log\n{body}\n"));
-            fs::set_permissions(root.join("bin").join(program), fs::Permissions::from_mode(0o755)).expect("executable");
+            let script = format!("#!/bin/sh\necho \"$*\" >> {program}.log\n{body}\n");
+            program_write(&root.join("bin").join(program), &script);
         }
         let queue = Queue { directory: root.join("slots"), slots: 1 };
         let ci = Ci::new(
