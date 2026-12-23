@@ -2,9 +2,7 @@
 //! P1a is this file's.
 
 use super::names::Found;
-use super::{
-    BodyChecker, Expression, OperatorMatches, SignatureKind, Type, View, name_lost, prelude, prelude_broken,
-};
+use super::{BodyChecker, Expression, OperatorMatches, SignatureKind, Type, View, name_lost, prelude, prelude_broken};
 use crate::database::{self as queries, SourceFile};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{EXPONENT_MAX, Form, INTEGER_BITS_MAX, Number, NumberFault};
