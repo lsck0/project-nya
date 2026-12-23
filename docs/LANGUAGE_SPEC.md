@@ -6478,51 +6478,57 @@ const warn := fn(message: String, site: meta.Location = meta.caller()) {
 - [ ] **R-432** A library, `std/live`, not the language: `context.live`, R-200, is the list of everything a running
       program holds open, one `live.Registry` for the whole program: each arena, file, socket, process, thread, lock,
       timer, cache or pool, and whatever a program or library of its own adds. The module that makes an object lists it,
-      so nobody else has to: `context.live.open(&KIND, name, site)` returns a `live.Object`, `close(object)` takes it
-      off, and in between `set`, `add`, `subtract`, `capacity_set`, `state_set`, `text_set`, `link_set`, `rename` and
+      so nobody else has to: `context.live.open(&KIND, name, site, key)` returns a `live.Object`, `close(object)` takes
+      it off and returns whether it was open, so that a second release leaves alone what the first gave back, and in
+      between `set`, `set_all`, `add`, `subtract`, `capacity_set`, `state_set`, `text_set`, `link_set`, `rename` and
       `failed` say what became of it. `KIND` is a `live.Kind`, a constant of that module: the kind's name; its numbers,
       each with a unit and with what reaching its capacity means, `.refuses`, `.evicts` or `.overwrites`; its states;
       the names of its links to other objects, a lock `held by` a thread; its texts; and `sample`, a function for the
-      numbers only the system knows. An entry holds its name, the site and the thread that made it, when that was, its
-      sequence number, by which a person names it, `#12`, each number with its value, its peak and its capacity, its
-      state, links and texts, and its last failure with how many there were. A number that nothing knows is listed as
-      unknown, never as 0. A `live.Object` left at its default stands for one that is not listed, and every call takes
-      it. The registry also holds what `log.count`, `log.gauge` and `log.histogram`, R-265, add up to, the double
-      releases of R-318 and the notes for the crash report: `crash.note(name, words)` of `std/crash` leaves a line
-      there, what the program is at or which file it reads, a second one of the same name replacing the first and an
-      empty one taking it away. Every build lists, `release` included, so a shipped program can be asked too. What each
-      build holds: the objects, their names, sites, states, links, texts, failures and every number that moves off a hot
-      path in all of them; the numbers of a hot path, as each push into an arena, kept behind the constant
-      `live.IS_MEASURING`, only in the measuring builds of R-259; the stacks that made and released an object, which a
-      leak and a double release are printed with, in `debug`, `dev`, `test` and `fuzz`. The cost: opening and closing an
-      object is a clock read, a short lock and a copy of its name; moving a number takes no lock, two atomic additions
-      around the store; nothing allocates, and the memory is zeros the system gives only for as many objects as were
-      open at once, 65 536 at most in the program's own registry. Every bound is a constant of `std/live`: past the last
-      object, metric or note the program goes on and the registry counts what it left out, and a name or a text too long
-      keeps its end. One walk serves every reader, `context.live.walk(.{ kind, since })`, which allocates nothing, reads
-      each entry whole and may miss one opened or closed meanwhile; `read(object)` reads one, `metric_read(index)` a
-      metric, and `write(out)` writes the whole list as text, first how much is missing from it. The readers are these.
-      The program itself, for an overlay or a health page. The console, `std/console`: its commands list what is open,
-      whole or of one kind, count it by kind, show one object with its links and the calls that made it, start the peaks
-      again, list the double releases and the metrics, and follow an object or a metric as it changes. The control
-      socket, R-265, R-353, and `std/mcp`, which run those console commands with the rights the program gave the peer,
-      so they read the list no other way. The crash report, R-208: the capture takes no lock and calls no `sample`,
-      skips an entry that was half written, and writes the notes and the whole list. The checker of R-318, which prints
-      as a leak each object opened since a test, or `main`, began and still listed at its end; arenas, heaps and
-      threads, whose own modules report what is left of them, it leaves to those. A name, a text, a failure or a note is
-      plain text that all of these show, so whoever writes one leaves a secret out, and a `#secret` value in a hole
-      reads `<redacted>`, R-208. Order and sequence numbers follow from the calls alone, never from an address or a real
-      clock, so a seed lists the same twice; a test and each `sim.run` get a registry of their own, `with context.live =
-      &mut registry`, from `live.Registry.create(memory, objects_max)`. An object is moved and closed in the registry it
-      was opened in, since another one may hold an entry of the same place and generation. So whatever may outlive a
-      change of `context.live` keeps a `live.Listed`, which `live.Listed.open(&KIND, name, site)` returns and which
-      holds the registry beside the object, with the same calls; the registry must outlive the entry, so what is made
-      inside a simulation is closed there. The registry's type is `@synchronizes`, R-250, and a new thread takes that of
-      `context.defaults`, R-200, which a test and each `sim.run` replace with the registry of their own. The tests: at
-      P7, over a seeded sequence of opening, moving and closing on one thread, the walk equals a model of the list at
-      every step and one seed lists the same twice; at P9, with threads that do so under a seeded schedule, a walk
-      returns no entry that was never true, and every object open at the end is listed once; at P10 a capture made at
-      any step ends without waiting. That it needs nothing more is the acceptance test of R-200 and R-259.
+      numbers only the system knows, which gets the `key` the object was opened with. An entry holds its name, the site
+      and the thread that made it, when that was, its sequence number, by which a person names it, `#12`, each number
+      with its value, its peak and its capacity, its state, links and texts, and its last failure with how many there
+      were. A number that nothing knows is listed as unknown, never as 0. A `live.Object` left at its default stands for
+      one that is not listed, and every call takes it. The registry also holds what `log.count`, `log.gauge` and
+      `log.histogram`, R-265, add up to, the double releases of R-318 and the notes for the crash report:
+      `crash.note(name, words)` of `std/crash` leaves a line there, what the program is at or which file it reads, a
+      second one of the same name replacing the first and an empty one taking it away. Every build lists, `release`
+      included, so a shipped program can be asked too. What each build holds: the objects, their names, sites, states,
+      links, texts, failures and every number that moves off a hot path in all of them; the numbers of a hot path, as
+      each push into an arena, kept behind the constant `live.IS_MEASURING`, only in the measuring builds of R-259; the
+      stacks that made and released an object, which a leak and a double release are printed with, in `debug`, `dev`,
+      `test` and `fuzz`. The cost: opening an object is a clock read, a short lock and a copy of its name, closing one
+      the lock and the wait for a `sample` of it that runs, and both a stack where the build keeps stacks; `rename` and
+      `failed` take the lock too; moving a number takes none, two atomic additions around the store, and `set_all` moves
+      many for the same two; nothing allocates, and the memory is zeros the system gives only for as many objects as
+      were open at once, 65 536 at most in the program's own registry. Every bound is a constant of `std/live`: past the
+      last object, metric or note the program goes on and the registry counts what it left out, and a name or a text too
+      long keeps its end. One walk serves every reader, `context.live.walk(.{ kind, since })`, which allocates nothing
+      and may miss an object opened or closed meanwhile. An entry never mixes two objects, a name, a failure and a text
+      are never half of one, a text that keeps changing reading as unknown, and each number, the state and each link is
+      what it was at some moment of the read, though not all at the same one; `read(object)` reads one,
+      `metric_read(index)` a metric, and `write(out)` writes the whole list as text, first how much is missing from it.
+      The readers are these. The program itself, for an overlay or a health page. The console, `std/console`: its
+      commands list what is open, whole or of one kind, count it by kind, show one object with its links and the calls
+      that made it, start the peaks again, list the double releases and the metrics, and follow an object or a metric as
+      it changes. The control socket, R-265, R-353, and `std/mcp`, which run those console commands with the rights the
+      program gave the peer, so they read the list no other way. The crash report, R-208: the capture takes no lock and
+      calls no `sample`, skips an object that was being opened, and writes the notes and the whole list. The checker of
+      R-318, which prints as a leak each object opened since a test, or `main`, began and still listed at its end;
+      arenas, heaps and threads, whose own modules report what is left of them, it leaves to those. A name, a text, a
+      failure or a note is plain text that all of these show, so whoever writes one leaves a secret out, and a `#secret`
+      value in a hole reads `<redacted>`, R-208. Order and sequence numbers follow from the calls alone, never from an
+      address or a real clock, so a seed lists the same twice; a test and each `sim.run` get a registry of their own,
+      `with context.live = &mut registry`, from `live.Registry.create(memory, objects_max)`. An object is moved and
+      closed in the registry it was opened in, since another one may hold an entry of the same place and generation. So
+      whatever may outlive a change of `context.live` keeps a `live.Listed`, which `live.Listed.open(&KIND, name, site)`
+      returns and which holds the registry beside the object, with the same calls, its `close` returning nothing; the
+      registry must outlive the entry, so what is made inside a simulation is closed there. The registry's type is
+      `@synchronizes`, R-250, and a new thread takes that of `context.defaults`, R-200, which a test and each `sim.run`
+      replace with the registry of their own. The tests: at P7, over a seeded sequence of opening, moving and closing on
+      one thread, the walk equals a model of the list at every step and one seed lists the same twice; at P9, with
+      threads that do so under a seeded schedule, a walk returns no value that its object never had and no entry that
+      mixes two objects, and every object open at the end is listed once; at P10 a capture made at any step ends without
+      waiting. That it needs nothing more is the acceptance test of R-200 and R-259.
 
 ## Proofs, dropped
 
