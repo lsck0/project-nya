@@ -3,9 +3,8 @@
 //! The marks are the compiler's own, R-092: `@gpu.position`, `@gpu.target(n)`, `@gpu.uniform(n)`, `@gpu.storage(n)`,
 //! `@gpu.sampler(n)`, `@gpu.texture(n)`, `@gpu.texture(n, .rgba16_float)`, `@gpu.workgroup(n)`, `@gpu.invocation`,
 //! `@gpu.layout(.std140)`, `@gpu.layout(.std430)`, and on a `u32` parameter of a vertex entry `@gpu.vertex_index` and
-//! `@gpu.instance_index`. Vulkan counts these two from the draw's `first_vertex` and `first_instance`, Direct3D 12 from
-//! 0, so a program whose shader reads one passes 0 there. The marks are public names of this scope, which another
-//! module takes and hands on as it does the declarations below.
+//! `@gpu.instance_index`, both counted from the draw's `first_vertex` and `first_instance`. The marks are public names
+//! of this scope, which another module takes and hands on as it does the declarations below.
 //!
 //! ```nya
 //! @shader(.fragment)
@@ -285,10 +284,8 @@ pub const Stage := enum u8 {
 
 /// The bytes SDL takes as `code`, a constant, R-093.
 @intrinsic("gpu.spirv") pub const spirv: fn($entry: meta.Function) -> Slice(*u8);
-/// The same entry as HLSL, WGSL and DXIL, R-094. DXIL needs DXC on the build host.
-@intrinsic("gpu.hlsl") pub const hlsl: fn($entry: meta.Function) -> String;
+/// The same entry as WGSL, for WebGPU in the browser, R-094.
 @intrinsic("gpu.wgsl") pub const wgsl: fn($entry: meta.Function) -> String;
-@intrinsic("gpu.dxil") pub const dxil: fn($entry: meta.Function) -> Slice(*u8);
 @intrinsic("gpu.shader_info") pub const shader_info: fn($entry: meta.Function) -> ShaderInfo;
 /// What the types of two entries say of their pipeline, R-093. The vertex entry's result and the fragment entry's input
 /// agree field by field, or the call does not compile.
