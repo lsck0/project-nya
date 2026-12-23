@@ -278,67 +278,97 @@ pub struct ReplaceError {
 /// each whole, and all old contents beside them. Nothing is synced to the disk, so a power loss may lose what the
 /// system had not written yet, old and new contents alike.
 pub fn files_replace(files: &dyn FileSystem, replacements: &[Replacement]) -> Result<(), ReplaceError> {
-    let failed = |index: usize, error: io::Error, unrestored: Vec<Staged>| ReplaceError {
-        path: replacements[index].path.clone(),
-        error,
-        unrestored,
-    };
-    let discard = |staged: &[Staged]| {
-        for staged in staged {
-            let _absent = files.remove_file(&staged.beside);
-        }
-    };
-    let count = replacements.len();
-    let old = replacements.iter().map(|replacement| (&replacement.path, &replacement.before));
-    let new = replacements.iter().map(|replacement| (&replacement.path, &replacement.after));
-    let mut staged: Vec<Staged> = Vec::with_capacity(2 * count);
-    for (index, (path, bytes)) in old.chain(new).enumerate() {
-        match files.replace_stage(path, bytes) {
-            Ok(next) => staged.push(next),
-            Err(error) => {
-                discard(&staged);
-                return Err(failed(index % count, error, Vec::new()));
-            }
-        }
-    }
-    let new = staged.split_off(count);
-    let old = staged;
-    let unchanged = |index: usize| {
-        let Replacement { path, before, .. } = &replacements[index];
-        if files.read(path)? == *before { Ok(()) } else { Err(io::Error::other("it changed during the run")) }
-    };
-    // Every file is compared before the first rename, so an early save needs no undo, and again before its own.
-    // A failure is the renames tried before it, its file and its error.
-    let compared = (0..count).try_for_each(|index| unchanged(index).map_err(|error| (0, index, error)));
-    let replaced = compared.and_then(|()| {
-        new.iter().enumerate().try_for_each(|(index, next)| {
-            unchanged(index).map_err(|error| (index, index, error))?;
-            files.rename(&next.beside, &next.path).map_err(|error| (index + 1, index, error))
-        })
-    });
-    let Err((tried, index, error)) = replaced else {
-        discard(&old);
+    let old = files_stage(files, replacements, |replacement| &replacement.before)?;
+    let new = files_stage(files, replacements, |replacement| &replacement.after)
+        .inspect_err(|_| staged_discard(files, &old))?;
+    let Err(failure) = staged_rename(files, replacements, &new) else {
+        staged_discard(files, &old);
         return Ok(());
     };
     // One that was renamed is not beside its file any more.
-    discard(&new);
-    discard(&old[tried..]);
-    // A rename that reported an error may have taken effect, so what a file holds decides, and one that does not read
-    // may hold a save: only contents seen to be this run's are written over, only old ones seen in place are discarded.
-    let holds = |path: &Path, bytes: &[u8]| files.read(path).is_ok_and(|read| read == bytes);
-    let restored = |old: &Staged, replacement: &Replacement| {
-        if holds(&old.path, &replacement.after) && files.rename(&old.beside, &old.path).is_ok() {
-            return true;
+    staged_discard(files, &new);
+    staged_discard(files, &old[failure.renames_tried..]);
+    let mut unrestored = Vec::new();
+    for (old, replacement) in old.into_iter().take(failure.renames_tried).zip(replacements) {
+        if !file_restore(files, &old, replacement) {
+            unrestored.push(old);
         }
-        let stands = holds(&old.path, &replacement.before);
-        if stands {
-            discard(std::slice::from_ref(old));
+    }
+    let path = replacements[failure.index].path.clone();
+    Err(ReplaceError { path, error: failure.error, unrestored })
+}
+
+/// Stages what `contents` gives for each replacement beside its file, in order, or nothing when one fails.
+fn files_stage(
+    files: &dyn FileSystem,
+    replacements: &[Replacement],
+    contents: impl Fn(&Replacement) -> &[u8],
+) -> Result<Vec<Staged>, ReplaceError> {
+    let mut staged = Vec::with_capacity(replacements.len());
+    for replacement in replacements {
+        match files.replace_stage(&replacement.path, contents(replacement)) {
+            Ok(next) => staged.push(next),
+            Err(error) => {
+                staged_discard(files, &staged);
+                return Err(ReplaceError { path: replacement.path.clone(), error, unrestored: Vec::new() });
+            }
         }
-        stands
-    };
-    let tried = old.into_iter().take(tried).zip(replacements);
-    let unrestored = tried.filter(|(old, replacement)| !restored(old, replacement));
-    Err(failed(index, error, unrestored.map(|(old, _)| old).collect()))
+    }
+    Ok(staged)
+}
+
+fn staged_discard(files: &dyn FileSystem, staged: &[Staged]) {
+    for staged in staged {
+        let _absent = files.remove_file(&staged.beside);
+    }
+}
+
+/// Why `staged_rename` stopped: the replacement that failed, its error and the renames tried until then, its own among
+/// them when that is what failed.
+struct RenameFailure {
+    renames_tried: usize,
+    index: usize,
+    error: io::Error,
+}
+
+/// Renames each new file into place. Every file is compared before the first rename, so an early save needs no undo,
+/// and again before its own.
+fn staged_rename(files: &dyn FileSystem, replacements: &[Replacement], new: &[Staged]) -> Result<(), RenameFailure> {
+    for (index, replacement) in replacements.iter().enumerate() {
+        unchanged_check(files, replacement).map_err(|error| RenameFailure { renames_tried: 0, index, error })?;
+    }
+    for (index, (replacement, next)) in replacements.iter().zip(new).enumerate() {
+        unchanged_check(files, replacement).map_err(|error| RenameFailure { renames_tried: index, index, error })?;
+        files.rename(&next.beside, &next.path).map_err(|error| RenameFailure {
+            renames_tried: index + 1,
+            index,
+            error,
+        })?;
+    }
+    Ok(())
+}
+
+/// An error when the file no longer holds the contents the replacement was made from.
+fn unchanged_check(files: &dyn FileSystem, replacement: &Replacement) -> io::Result<()> {
+    if files.read(&replacement.path)? != replacement.before {
+        return Err(io::Error::other("it changed during the run"));
+    }
+    Ok(())
+}
+
+/// Gives a file whose rename was tried its old contents back and returns whether they are seen in place. A rename that
+/// reported an error may have taken effect, so what the file holds decides, and one that does not read may hold a save:
+/// only contents seen to be this run's are written over, only old ones seen in place are discarded.
+fn file_restore(files: &dyn FileSystem, old: &Staged, replacement: &Replacement) -> bool {
+    let holds = |bytes: &[u8]| files.read(&old.path).is_ok_and(|read| read == bytes);
+    if holds(&replacement.after) && files.rename(&old.beside, &old.path).is_ok() {
+        return true;
+    }
+    let is_in_place = holds(&replacement.before);
+    if is_in_place {
+        staged_discard(files, std::slice::from_ref(old));
+    }
+    is_in_place
 }
 
 /// Copies every file under `from_directory` of `from` to the same relative path under `to_directory` of `to`, an
@@ -826,11 +856,50 @@ fn process_command(command: &ProcessCommand) -> std::process::Command {
     process
 }
 
+/// What one read of a process's stream gave.
+struct StreamChunk {
+    stream: ProcessStream,
+    bytes: Vec<u8>,
+}
+
+/// Gives `receive` what the child writes to its two pipes, in the order it comes, until both are closed.
+fn child_streams_forward(child: &mut std::process::Child, receive: &mut StreamReceiver<'_>) -> io::Result<()> {
+    let output = child.stdout.take().expect("the child's standard output is a pipe");
+    let error = child.stderr.take().expect("the child's standard error is a pipe");
+    let output_closed = AtomicBool::new(false);
+    let error_closed = AtomicBool::new(false);
+    // Holding no more than one read keeps a program that outruns the reader waiting, as a pipe does.
+    let (error_sender, receiver) = sync_channel(0);
+    let output_sender = error_sender.clone();
+    std::thread::scope(|scope| {
+        let output_forward = || pipe_forward(ProcessStream::Output, output, output_sender, &output_closed);
+        let error_forward = || pipe_forward(ProcessStream::Error, error, error_sender, &error_closed);
+        let started = std::thread::Builder::new().spawn_scoped(scope, output_forward).and_then(|output_thread| {
+            let error_thread = std::thread::Builder::new().spawn_scoped(scope, error_forward)?;
+            Ok([output_thread, error_thread])
+        });
+        // The process's end closes its pipes, which ends the thread that did start.
+        let threads = started.inspect_err(|_| {
+            let _killed = child.kill();
+        })?;
+        for StreamChunk { stream, bytes } in receiver {
+            if receive(stream, &bytes) {
+                continue;
+            }
+            match stream {
+                ProcessStream::Output => output_closed.store(true, Ordering::Relaxed),
+                ProcessStream::Error => error_closed.store(true, Ordering::Relaxed),
+            }
+        }
+        threads.into_iter().try_for_each(|thread| thread.join().expect("a pipe's thread does not panic"))
+    })
+}
+
 /// Sends what `pipe` gives until its end or until `closed`, then closes it.
 fn pipe_forward(
     stream: ProcessStream,
     mut pipe: impl Read,
-    sender: &SyncSender<(ProcessStream, Vec<u8>)>,
+    sender: SyncSender<StreamChunk>,
     closed: &AtomicBool,
 ) -> io::Result<()> {
     let mut buffer = vec![0; STREAM_READ_BYTES];
@@ -838,7 +907,8 @@ fn pipe_forward(
         match pipe.read(&mut buffer) {
             Ok(0) => break,
             Ok(count) => {
-                if sender.send((stream, buffer[..count].to_vec())).is_err() {
+                let bytes = buffer[..count].to_vec();
+                if sender.send(StreamChunk { stream, bytes }).is_err() {
                     break;
                 }
             }
@@ -857,44 +927,7 @@ impl Processes for RealProcesses {
 
     fn run_streamed(&self, command: &ProcessCommand, receive: &mut StreamReceiver<'_>) -> io::Result<Option<i32>> {
         let mut child = process_command(command).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        let output = child.stdout.take().expect("the child's standard output is a pipe");
-        let error = child.stderr.take().expect("the child's standard error is a pipe");
-        let (output_closed, error_closed) = (AtomicBool::new(false), AtomicBool::new(false));
-        // Holding no more than one read keeps a program that outruns the reader waiting, as a pipe does.
-        let (sender, receiver) = sync_channel(0);
-        let error_sender = sender.clone();
-        let forwarded = std::thread::scope(|scope| {
-            let threads = std::thread::Builder::new()
-                .spawn_scoped(scope, || {
-                    let sender = sender;
-                    pipe_forward(ProcessStream::Output, output, &sender, &output_closed)
-                })
-                .and_then(|output| {
-                    let error = std::thread::Builder::new().spawn_scoped(scope, || {
-                        let sender = error_sender;
-                        pipe_forward(ProcessStream::Error, error, &sender, &error_closed)
-                    })?;
-                    Ok([output, error])
-                });
-            let threads = match threads {
-                Ok(threads) => threads,
-                Err(refused) => {
-                    // The process's end closes its pipes, which ends the thread that did start.
-                    let _killed = child.kill();
-                    return Err(refused);
-                }
-            };
-            for (stream, bytes) in receiver {
-                if !receive(stream, &bytes) {
-                    let closed = match stream {
-                        ProcessStream::Output => &output_closed,
-                        ProcessStream::Error => &error_closed,
-                    };
-                    closed.store(true, Ordering::Relaxed);
-                }
-            }
-            threads.into_iter().try_for_each(|thread| thread.join().expect("a pipe's thread does not panic"))
-        });
+        let forwarded = child_streams_forward(&mut child, receive);
         let status = child.wait()?;
         forwarded?;
         Ok(status.code())
@@ -1059,9 +1092,10 @@ fn path_resolve(path: &Path) -> io::Result<Cow<'_, Path>> {
     if path.as_os_str().is_empty() {
         return Err(error_not_found(path));
     }
-    let absolute = match path.is_absolute() {
-        true => Cow::Borrowed(path),
-        false => Cow::Owned(Path::new(SIMULATED_CURRENT_DIRECTORY).join(path)),
+    let absolute = if path.is_absolute() {
+        Cow::Borrowed(path)
+    } else {
+        Cow::Owned(Path::new(SIMULATED_CURRENT_DIRECTORY).join(path))
     };
     if !absolute.components().any(|component| component == Component::ParentDir) {
         return Ok(absolute);
@@ -1812,18 +1846,21 @@ pub fn ci_budget(full: u64, environment: &dyn Environment) -> u64 {
 /// times as many at a phase gate. Panics on an `NYA_SEED` that is no decimal or `0x` hexadecimal `u64`.
 pub fn seeds_pick(test: &SeededTest, environment: &dyn Environment) -> Vec<Seed> {
     if let Some(text) = environment.variable("NYA_SEED") {
-        let text = text.trim();
-        let parsed = match text.strip_prefix("0x") {
-            Some(hexadecimal) => u64::from_str_radix(hexadecimal, 16),
-            None => text.parse(),
-        };
-        return match parsed {
-            Ok(seed) => vec![Seed(seed)],
-            Err(error) => panic!("NYA_SEED is `{text}`, no u64: {error}"),
-        };
+        return vec![seed_parse(text.trim())];
     }
     let factor = if ci_gate(environment) { GATE_SEED_FACTOR } else { 1 };
     (0..test.seeds_full.saturating_mul(factor)).map(Seed).collect()
+}
+
+fn seed_parse(text: &str) -> Seed {
+    let parsed = match text.strip_prefix("0x") {
+        Some(hexadecimal) => u64::from_str_radix(hexadecimal, 16),
+        None => text.parse(),
+    };
+    match parsed {
+        Ok(seed) => Seed(seed),
+        Err(error) => panic!("NYA_SEED is `{text}`, no u64: {error}"),
+    }
 }
 
 /// Panics when a test over the standard faults met none: `failed` counts the reads that failed over its seeds, none
