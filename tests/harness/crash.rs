@@ -169,6 +169,20 @@ fn not_supported_crashes_without_report() {
 }
 
 #[test]
+fn not_supported_logs_where_it_was_reached() {
+    hook_install();
+    let (platform, _) = platform_with_memory_files();
+    let session = session_counting(Level::Debug, None);
+    let line = line!() + 1;
+    let crash = catch(&context(), &platform, || not_supported("P3")).expect_err("not_supported panics");
+    let trace = session.end();
+    assert_eq!(crash, Crash::NotSupported("P3"));
+    let logged = trace.events.iter().find(|event| trace.name(event) == "not_supported").expect("the place is logged");
+    let place = trace.text(logged).expect("the event carries the place");
+    assert!(place.starts_with(&format!("{}:{line}:", file!())), "{place}");
+}
+
+#[test]
 fn panic_writes_report_named_by_its_hash() {
     hook_install();
     let (platform, files) = platform_with_memory_files();

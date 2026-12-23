@@ -16,11 +16,12 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::panic::{AssertUnwindSafe, PanicHookInfo};
+use std::panic::{AssertUnwindSafe, Location, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, Once};
 
 use crate::jobs::{JobContext, lock};
+use crate::log::Level;
 use crate::sim::{Platform, Seed, panic_message};
 use crate::trace::{self, ThreadStack};
 
@@ -31,8 +32,12 @@ pub const CRASH_DIRECTORY: &str = "out/crash/compiler";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NotSupported(pub &'static str);
 
-/// Ends the current run at something a later phase brings, PROJECT_SPEC, Development.
+/// Ends the current run at something a later phase brings, PROJECT_SPEC, Development. The compiler's debug log says
+/// where it was reached.
+#[track_caller]
 pub fn not_supported(phase: &'static str) -> ! {
+    let place = Location::caller().to_string();
+    crate::log!(Level::Debug, "not_supported", text = &place);
     std::panic::panic_any(NotSupported(phase))
 }
 
