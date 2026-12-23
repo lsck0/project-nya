@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::change::{GIT_REPOSITORY_VARIABLES, PARENT_NONE, Parent, REMOTE_MISSING_LINE, names, parent_commit};
+use crate::change::{
+    GIT_REPOSITORY_VARIABLES, PARENT_NONE, Parent, REMOTE_MISSING_LINE, parent_commit, text_names_word,
+};
 use crate::queue::{POLL, Queue, Ticket};
 use crate::trace::{
     Mode, TestFunction, TestTarget, line_print, listed_function, manifest_names, table_row_cells, target_is_full,
@@ -1220,10 +1222,10 @@ fn marker_problem(line: &str, temporaries: &BTreeMap<String, String>) -> Option<
             Some(_) => None,
         };
     }
-    if names(&line, "temporary") && line.contains(TEMPORARY) {
+    if text_names_word(&line, "temporary") && line.contains(TEMPORARY) {
         return Some(format!("a temporary marker is `// {TEMPORARY}<name>): until P<n>`"));
     }
-    if MARKERS.iter().any(|marker| names(&line, marker)) {
+    if MARKERS.iter().any(|marker| text_names_word(&line, marker)) {
         let [first, second, third, last] = MARKERS;
         return Some(format!("a {first}, {second}, {third} or {last} marker"));
     }

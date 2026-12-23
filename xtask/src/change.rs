@@ -143,7 +143,7 @@ fn commit_resolve(step: &str, root: &Path, revision: &str) -> Result<Option<Stri
 }
 
 /// The text of `path` at `commit`, `None` when the commit does not hold it.
-pub fn file_at(step: &str, root: &Path, commit: &str, path: &str) -> Result<Option<String>, Failures> {
+pub fn file_in_commit(step: &str, root: &Path, commit: &str, path: &str) -> Result<Option<String>, Failures> {
     if git(step, &["ls-tree", "--name-only", commit, "--", path], root)?.trim().is_empty() {
         return Ok(None);
     }
@@ -189,7 +189,7 @@ fn steps_list(step: &str, root: &Path, parent: &str, head: &str) -> Result<Vec<S
 impl Change {
     /// Takes `--parent <sha|none>` out of `arguments` and gives the change against it, resolving the parent when the
     /// line does not name it, with the arguments left.
-    pub fn take(step: &str, arguments: &[String], root: &Path) -> Result<(Self, Vec<String>), Failures> {
+    pub fn from_arguments(step: &str, arguments: &[String], root: &Path) -> Result<(Self, Vec<String>), Failures> {
         let mut rest = arguments.to_vec();
         let Some(index) = rest.iter().position(|argument| argument == "--parent") else {
             let parent = parent_commit(step, root)?;
@@ -319,7 +319,7 @@ impl StepDecisions {
 /// The text of `path` at the revision, or in the working tree without one.
 fn text_at(step: &str, root: &Path, revision: Option<&str>, path: &str) -> Result<Option<String>, Failures> {
     if let Some(revision) = revision {
-        return file_at(step, root, revision, path);
+        return file_in_commit(step, root, revision, path);
     }
     match std::fs::read_to_string(root.join(path)) {
         Ok(text) => Ok(Some(text)),
@@ -330,7 +330,7 @@ fn text_at(step: &str, root: &Path, revision: Option<&str>, path: &str) -> Resul
 
 /// Whether `text` holds `name` with no identifier character on either side, so `stage.lex` is not named by
 /// `stage.lexer`.
-pub fn names(text: &str, name: &str) -> bool {
+pub fn text_names_word(text: &str, name: &str) -> bool {
     names_count(text, name) > 0
 }
 
@@ -485,7 +485,7 @@ fn budgets_check(parent: &toml::Table, now: &toml::Table, decides: impl Fn(&str)
 /// `budgets [--parent <sha|none>]`.
 pub fn budgets_run(arguments: &[String]) -> Result<(), Failures> {
     let root = Path::new(".");
-    let (change, rest) = Change::take("budgets", arguments, root)?;
+    let (change, rest) = Change::from_arguments("budgets", arguments, root)?;
     if let Some(argument) = rest.first() {
         return Err(Failures::one("xtask", "budgets", format!("unknown argument {argument}")));
     }
@@ -622,10 +622,10 @@ mod tests {
 
     #[test]
     fn names_takes_whole_words_only() {
-        assert!(names("raises `stage.lex`.", "stage.lex"));
-        assert!(names("stage.lexer and stage.lex", "stage.lex"));
+        assert!(text_names_word("raises `stage.lex`.", "stage.lex"));
+        assert!(text_names_word("stage.lexer and stage.lex", "stage.lex"));
         for text in ["raises stage.lexer", "raises substage.lex", "raises stage.lex_fast", ""] {
-            assert!(!names(text, "stage.lex"), "{text}");
+            assert!(!text_names_word(text, "stage.lex"), "{text}");
         }
     }
 
@@ -640,10 +640,10 @@ mod tests {
         // A step of the gate writes to a tracked file: the parent resolved before it still judges the commit.
         write(root, BUDGETS_PATH, "\n\n");
         let arguments = ["--check", "--parent", &first].map(str::to_owned);
-        let Ok((given, rest)) = Change::take("hash", &arguments, root) else { panic!("the parent is given") };
+        let Ok((given, rest)) = Change::from_arguments("hash", &arguments, root) else { panic!("the parent is given") };
         assert_eq!((given.parent.as_deref(), rest), (Some(first.as_str()), vec!["--check".to_owned()]));
         assert_eq!((given.base.as_deref(), given.steps.len()), (Some(first.as_str()), 2), "the commit and the edit");
-        let Ok((resolved, _)) = Change::take("hash", &[], root) else { panic!("the parent resolves") };
+        let Ok((resolved, _)) = Change::from_arguments("hash", &[], root) else { panic!("the parent resolves") };
         assert_eq!((resolved.parent.as_deref(), resolved.steps.len()), (Some(second.as_str()), 0));
 
         for (arguments, message) in [
@@ -651,10 +651,12 @@ mod tests {
             (vec!["--parent", "absent"], "ci: FAIL xtask hash --parent absent is no commit"),
         ] {
             let arguments: Vec<String> = arguments.into_iter().map(str::to_owned).collect();
-            let Err(failures) = Change::take("hash", &arguments, root) else { panic!("{arguments:?} is refused") };
+            let Err(failures) = Change::from_arguments("hash", &arguments, root) else {
+                panic!("{arguments:?} is refused")
+            };
             assert_eq!(failures.lines, [message]);
         }
-        let Ok((none, _)) = Change::take("hash", &["--parent".to_owned(), "none".to_owned()], root) else {
+        let Ok((none, _)) = Change::from_arguments("hash", &["--parent".to_owned(), "none".to_owned()], root) else {
             panic!("none is a parent")
         };
         assert!(none.parent.is_none() && none.base.is_none() && none.steps.is_empty());
@@ -692,8 +694,11 @@ mod tests {
         assert_eq!(parent(root), Ok(Some(first.clone())), "a clean tree has HEAD^ as its parent");
         write(root, "stray", "1\n");
         assert_eq!(parent(root), Ok(Some(first.clone())), "a stray file is not the change, the commit is");
-        assert!(matches!(file_at("parent", root, &first, "file").as_ref().map(Option::as_deref), Ok(Some("1\n"))));
-        assert!(matches!(file_at("parent", root, &first, "absent"), Ok(None)));
+        assert!(matches!(
+            file_in_commit("parent", root, &first, "file").as_ref().map(Option::as_deref),
+            Ok(Some("1\n"))
+        ));
+        assert!(matches!(file_in_commit("parent", root, &first, "absent"), Ok(None)));
         assert!(parent(&root.join("absent")).is_err(), "git fails outside a tree");
     }
 
@@ -723,7 +728,7 @@ mod tests {
         // No repository above the directory answers for it either.
         std::fs::write(root.join(".git"), "gitdir: absent\n").expect("the file is written");
         for step in ["lines", "budgets", "hash", "parent"] {
-            let Err(failures) = Change::take(step, &[], &root) else { panic!("{step} has a repository") };
+            let Err(failures) = Change::from_arguments(step, &[], &root) else { panic!("{step} has a repository") };
             let start = format!("ci: FAIL {step} git_rev-parse ");
             assert!(failures.lines[0].starts_with(&start), "{:?}", failures.lines);
         }
@@ -794,7 +799,8 @@ mod tests {
 
     /// What `cargo xtask budgets` says of the tree, each line without what all share.
     fn loosened(root: &Path) -> Vec<String> {
-        let (change, _) = Change::take("budgets", &[], root).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
+        let (change, _) =
+            Change::from_arguments("budgets", &[], root).unwrap_or_else(|failures| panic!("{:?}", failures.lines));
         let said = match budgets_change_check(&change, root) {
             Ok(nothing) => {
                 if nothing {

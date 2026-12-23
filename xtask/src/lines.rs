@@ -918,7 +918,7 @@ fn lines_check(root: &Path, parent: Option<&[Source]>) -> (String, Failures) {
 /// `lines [--parent <sha|none>]` counts each component's code lines, fails each one past its budget and reports each
 /// change against the parent.
 pub fn lines_run(arguments: &[String]) -> Result<(), Failures> {
-    let (change, rest) = Change::take(STEP, arguments, Path::new("."))?;
+    let (change, rest) = Change::from_arguments(STEP, arguments, Path::new("."))?;
     if let Some(argument) = rest.first() {
         return Err(Failures::one("xtask", STEP, format!("unknown argument {argument}")));
     }

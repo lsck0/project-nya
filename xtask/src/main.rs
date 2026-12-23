@@ -379,7 +379,7 @@ fn hash_run(arguments: &[String]) -> Result<(), Failures> {
     let Some((flag, rest)) = arguments.split_first() else { return hashes_print(&tests) };
     match flag.as_str() {
         "--check" => {
-            let (change, rest) = Change::take("hash", rest, Path::new("."))?;
+            let (change, rest) = Change::from_arguments("hash", rest, Path::new("."))?;
             match rest.first() {
                 None => hash_check(tests, &change),
                 Some(other) => Err(Failures::one("xtask", "hash", format!("unknown argument {other}"))),

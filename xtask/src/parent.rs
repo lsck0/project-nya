@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use crate::change::{Change, Decisions, file_at, git};
+use crate::change::{Change, Decisions, file_in_commit, git};
 use crate::ci::{ALONE_LIMIT, SHUTTLE_FLAGS, TOGETHER_LIMIT, environment_enter, stderr_lines_last};
 use crate::trace::{
     Mode, TestFunction, TestTarget, arguments_parse, line_print, listed_function, manifest_names, rust_files,
@@ -193,7 +193,7 @@ pub fn results_read(stdout: &str) -> BTreeMap<String, bool> {
 
 /// The tests of the parent commit, read through `git show`, with the parent's own targets and their body hashes.
 fn parent_tests(root: &Path, parent: &str) -> Result<BTreeMap<TestFunction, String>, Failures> {
-    let Some(manifest) = file_at("parent", root, parent, MANIFEST_PATH)? else { return Ok(BTreeMap::new()) };
+    let Some(manifest) = file_in_commit("parent", root, parent, MANIFEST_PATH)? else { return Ok(BTreeMap::new()) };
     let manifest = toml_parse(MANIFEST_PATH, &manifest)?;
     let targets = test_targets_parse(&manifest).unwrap_or_default();
     let listing = git("parent", &["ls-tree", "-r", "--name-only", "-z", parent, "--", TESTS_PATH], root)?;
@@ -609,7 +609,7 @@ impl Judged<'_> {
 /// or `--tier full`, which whoever lands runs.
 pub fn parent_run(arguments: &[String]) -> Result<ExitCode, Failures> {
     let root = Path::new(".");
-    let (change, rest) = Change::take("parent", arguments, root)?;
+    let (change, rest) = Change::from_arguments("parent", arguments, root)?;
     let mut tests = Tests::FullTier;
     let mut failing = BTreeSet::new();
     if rest == ["--tier", "full"] {
