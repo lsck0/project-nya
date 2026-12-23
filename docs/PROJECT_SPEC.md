@@ -7489,7 +7489,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   under its first. Every compiler diagnostic with an edit has a help, the missing `;` too. Help notes head the edits in
   order, and one past the edits stands with the notes, where it was dropped before. A secondary span of a cached result
   names its place by the declaration it stands in, `database::declaration_file_id`, or by a file, `database::file_id`,
-  and the driver renders every diagnostic of a run over one table of views, each file's line index built once. Three
+  and the driver renders each file's over the files they name, before the next file is checked, so that a stop at a
+  later phase's construct loses none written before it, each file's line index built once. Three
   diagnostics carry one from now: a second language item names the first, a mismatched argument the parameter it is
   passed to, and a problem of the precedence table the other declaration in its own file. An underline is measured in
   terminal cells by `unicode-width` 0.2.3, a new dependency, and a span over several lines is underlined on its first

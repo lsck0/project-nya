@@ -1570,8 +1570,8 @@ a failed link is told by exit codes alone, never by the words the program puts i
 stopped command counted.
 
 2026-12-23: P1a's diagnostic model from `wip/p1a-diagnostic-model`: `render_terminal`, `nya` colouring `human` on a
-terminal, R-336's `note:` lines, secondary spans in any file through one table of views, control characters shown as
-pictures, underlines by terminal cells, lines past 120 cells cut around their mark, and the `render` fuzz target;
-`r140_a_checker_diagnostic_carries_its_model_in_every_form` passes. Of R-140's P1a gate,
+terminal, R-336's `note:` lines, secondary spans in any file through a table of views for each file, control characters
+shown as pictures, underlines by terminal cells, lines past 120 cells cut around their mark, and the `render` fuzz
+target; `r140_a_checker_diagnostic_carries_its_model_in_every_form` passes. Of R-140's P1a gate,
 `r140_a_secondary_span_in_another_file_is_labelled_in_every_form` waits for R-021's directory scopes, whose error names
 the other file by `database::file_id`, and `r140_a_fix_comes_with_its_help_in_every_form` for R-262's `0755` fix.

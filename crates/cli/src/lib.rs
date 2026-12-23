@@ -1026,38 +1026,45 @@ fn fold_dump(loaded: &Loaded, output: &Output<'_>) {
     }
 }
 
-/// Writes the diagnostics `read` gives of every file, in path order and each file's in position order, R-380, over one
-/// view of each file any of them names, so a file's line index is built once, COMPILER_SPEC, Observability and
-/// accessibility, and returns the exit code they give.
+/// Writes the diagnostics `read` gives of every file, in path order and each file's in position order, R-380, and
+/// returns the exit code they give. Each file's are written before the next file is read, so a later phase's not
+/// supported yet loses none before it; a file's line index is built once, whichever diagnostics name it, COMPILER_SPEC,
+/// Observability and accessibility.
 fn program_report(loaded: &Loaded, read: impl Fn(SourceFile) -> Vec<Diagnostic>, output: &Output<'_>) -> u8 {
     let database = &loaded.database;
-    let mut named: Vec<SourceFile> = Vec::new();
-    let mut views_known: BTreeMap<FileId, FileId> = BTreeMap::new();
-    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut lines: BTreeMap<FileId, LineIndex> = BTreeMap::new();
+    let mut exit_code = EXIT_SUCCESS;
     for &file in database.files() {
-        let mut own = read(file);
-        own.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        for diagnostic in &mut own {
+        let mut diagnostics = read(file);
+        diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
+        let mut named: Vec<SourceFile> = Vec::new();
+        for diagnostic in &mut diagnostics {
             diagnostic.spans_map(|span| {
                 let shown = database.diagnostic_file(file, span.file);
-                let view = *views_known.entry(database::file_id(shown)).or_insert_with(|| {
+                let view = named.iter().position(|&known| known == shown).unwrap_or_else(|| {
                     named.push(shown);
-                    FileId(named.len() as u32 - 1)
+                    named.len() - 1
                 });
-                Span::new(view, span.start, span.end)
+                Span::new(FileId(view as u32), span.start, span.end)
             });
         }
-        diagnostics.append(&mut own);
+        for &shown in &named {
+            let index = || LineIndex::new(database.text(shown).bytes());
+            lines.entry(database::file_id(shown)).or_insert_with(index);
+        }
+        let paths: Vec<Cow<'_, str>> = named.iter().map(|&shown| database.path(shown).to_string_lossy()).collect();
+        let views: Vec<SourceView<'_>> = named
+            .iter()
+            .zip(&paths)
+            .map(|(&shown, path)| SourceView {
+                path,
+                source: database.text(shown).bytes(),
+                lines: &lines[&database::file_id(shown)],
+            })
+            .collect();
+        exit_code = exit_code.max(diagnostics_report(&diagnostics, &views, output));
     }
-    let paths: Vec<Cow<'_, str>> = named.iter().map(|&file| database.path(file).to_string_lossy()).collect();
-    let lines: Vec<LineIndex> = named.iter().map(|&file| LineIndex::new(database.text(file).bytes())).collect();
-    let views: Vec<SourceView<'_>> = named
-        .iter()
-        .zip(&paths)
-        .zip(&lines)
-        .map(|((&file, path), lines)| SourceView { path, source: database.text(file).bytes(), lines })
-        .collect();
-    diagnostics_report(&diagnostics, &views, output)
+    exit_code
 }
 
 /// Writes every diagnostic and returns the exit code they give: 1 on an error, R-337.
