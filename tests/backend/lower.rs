@@ -31,6 +31,7 @@
 mod calls;
 mod control;
 mod places;
+mod program;
 mod scalars;
 
 use std::collections::{BTreeMap, BTreeSet};
