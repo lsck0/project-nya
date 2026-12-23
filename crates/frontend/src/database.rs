@@ -2872,6 +2872,11 @@ mod tests {
 
     const CORE: &str = "scope core;\n@lang(.void) pub const void := struct {};\n";
 
+    /// `CORE` in as many lines, with the precedence group that `+` and `-` join.
+    const GROUPED_CORE: &str = "scope core;\n@lang(.void) pub const void := struct {}; \
+        const meta := scope \"std/meta\"; \
+        @lang(.precedence) pub const PRECEDENCE := meta.precedence_groups(.{ .add = .{} });\n";
+
     /// The codes of the file's check beside a prelude that declares `void`, each with its line.
     fn check_codes(text: &str) -> Vec<(Code, usize)> {
         file_codes([CORE, text], MAIN)
@@ -2919,11 +2924,12 @@ mod tests {
         assert_eq!(check_codes(&format!("{text}{}", conversion("Q"))), [(Code::NameTaken, 6)]);
         let operator = |scalar: &str, symbol: &str, name: &str| {
             format!(
-                "@intrinsic(\"{scalar}.{name}\") pub const {scalar}.(_ {symbol} _): fn(a: {scalar}, b: {scalar}) -> {scalar};\n"
+                "@precedence(.add) @intrinsic(\"{scalar}.{name}\") pub const {scalar}.(_ {symbol} _): \
+                 fn(a: {scalar}, b: {scalar}) -> {scalar};\n"
             )
         };
         let core = format!(
-            "{CORE}{}{}{}",
+            "{GROUPED_CORE}{}{}{}",
             operator("u8", "+", "add"),
             operator("u8", "-", "subtract"),
             operator("u16", "+", "add")
@@ -2936,9 +2942,11 @@ mod tests {
     #[test]
     fn an_operator_of_a_later_phase_in_a_broken_file_stops_no_other_files_duplicates() {
         let operator = |symbol: &str, name: &str| {
-            format!("@intrinsic(\"u8.{name}\") pub const u8.(_ {symbol} _): fn(a: u8, b: u8) -> u8;\n")
+            format!(
+                "@precedence(.add) @intrinsic(\"u8.{name}\") pub const u8.(_ {symbol} _): fn(a: u8, b: u8) -> u8;\n"
+            )
         };
-        let core = format!("{CORE}{}{}", operator("+", "add"), operator("-", "subtract"));
+        let core = format!("{GROUPED_CORE}{}{}", operator("+", "add"), operator("-", "subtract"));
         let broken = "scope main;\nconst f := fn(a: u32) -> u32 {\n    return a in;\n};\n\
             const (_ in _) := fn(value: $T, other: $T) -> T { return value; };\n";
         let (database, main) = loaded(broken);
@@ -2958,8 +2966,9 @@ mod tests {
              const g := fn(p: P) -> u32 {{ return u32.(p); }};\n"
         );
         assert_eq!(check_codes(&uses), [(Code::NameTaken, 4)]);
-        let operator = "@intrinsic(\"u8.add\") pub const u8.(_ + _): fn(a: u8, b: u8) -> u8;\n";
-        let core = format!("{CORE}{operator}{operator}const add := fn(a: u8, b: u8) -> u8 {{ return a + b; }};\n");
+        let operator = "@precedence(.add) @intrinsic(\"u8.add\") pub const u8.(_ + _): fn(a: u8, b: u8) -> u8;\n";
+        let core =
+            format!("{GROUPED_CORE}{operator}{operator}const add := fn(a: u8, b: u8) -> u8 {{ return a + b; }};\n");
         assert_eq!(file_codes([&core, "scope main;\n"], "/std/core.nl"), [(Code::NameTaken, 4)]);
     }
 
@@ -3018,8 +3027,10 @@ mod tests {
     }
 
     /// `std` with an operator, a conversion and a function, each query's own work in a project edit.
-    const OPERATORS_CORE: &str = "scope core;\n\n@lang(.void)\npub const void := struct {};\n\n\
-        @intrinsic(\"u8.add\") pub const u8.(_ + _): fn(left: u8, right: u8) -> u8;\n\n\
+    const OPERATORS_CORE: &str = "scope core;\n\nconst meta := scope \"std/meta\";\n\n\
+        @lang(.precedence) pub const PRECEDENCE := meta.precedence_groups(.{ .add = .{} });\n\n\
+        @lang(.void)\npub const void := struct {};\n\n\
+        @precedence(.add) @intrinsic(\"u8.add\") pub const u8.(_ + _): fn(left: u8, right: u8) -> u8;\n\n\
         pub const twice := fn(value: u8) -> u8 {\n    return value + value;\n};\n";
 
     /// The memos salsa verified or executed, as `query(id)`, while `after` ran, once `before` had run over `files` and
