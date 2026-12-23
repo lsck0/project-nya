@@ -8163,10 +8163,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   reserves no room for them. Added by the agent: the crate goes from 3,453 lines to 3,651 with what lands beside the C
   values, 24 of the 198 lines being the target machine that each thread keeps from one module to the next.
 - 2026-12-23, values crossing to and from C in the back end, decided by the agent under the principles of R-303 (no
-  classifier of nya's own) and "never a silent wrong call". Each file module describes its distinct C signatures, of
-  calls and of functions C calls, to clang once, over the IR's own layouts, `crates/backend/src/c_import.rs`, and a
-  module without one asks nothing; `codegen_llvm/c_call.rs` moves the bytes by the answer. This replaces the temporary
-  `c_scalar_classes`, and with it a 128-bit scalar crosses on `x86_64-windows` too.
+  classifier of nya's own) and "never a silent wrong call". A build asks clang once, since opening it for a target costs
+  540 thousand instructions and a signature few: each file module's job describes its distinct C signatures, of calls
+  and of functions C calls, over the IR's own layouts, the joined ones of all modules go to clang before code
+  generation, `crates/backend/src/c_import.rs`, and a build without one asks nothing; `codegen_llvm/c_call.rs` moves the
+  bytes by the answer. This replaces the temporary `c_scalar_classes`, and with it a 128-bit scalar crosses on
+  `x86_64-windows` too.
   - The unit clang classifies in is put together from its parts, without a `CompilerInstance`, whose command line and
     preprocessor with the target's macros are over half the cost and serve only the reading of source.
   - An IR layout says whether it is a C union and what alignment a field was given by itself, since clang passes both

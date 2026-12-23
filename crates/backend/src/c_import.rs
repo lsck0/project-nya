@@ -1,15 +1,19 @@
-//! How C passes the values of a module, R-303. The module's nya IR goes in, and out comes a `CSignatureTable`: for
-//! every C call, and for every nya function that C calls, how clang passes its parameters and its result, and the LLVM
-//! prototype that follows. No rule of any ABI is here. `CSignatureTable::classify` takes these steps:
+//! How C passes the values of a build, R-303. Its modules' nya IR goes in, and out comes a `CSignatureTable` for each:
+//! for every C call, and for every nya function that C calls, how clang passes its parameters and its result, and the
+//! LLVM prototype that follows. No rule of any ABI is here. The steps:
 //!
-//! 1. `signatures_describe` describes each distinct signature to clang, over the IR's own layouts.
-//! 2. `CSignatures::classify` has clang decide how each value is passed on the target.
-//! 3. `llvm_prototype` turns each decision into the LLVM prototype of the C function.
+//! 1. `ModuleSignatures::describe` describes each distinct signature of one module for clang, over the IR's own
+//!    layouts.
+//! 2. `CSignatureTable::classify_build` joins the modules' signatures by `signatures_join`, since opening clang costs
+//!    more than all it answers.
+//! 3. `ClassifiedSignatures::classify` has clang decide once how each value is passed on the target, and
+//!    `llvm_prototype` turns each decision into the LLVM prototype of the C function.
 //! 4. `variadic_half_check` refuses the one call that LLVM cannot compile.
 //!
 //! `codegen_llvm/c_call.rs` then writes the calls.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use nya_native::c_abi::{
     CCalls, CField, CSignature, CSignatures, CType, CTypeKind, NONE, Part, PartExtension, PartKind, Passing,
@@ -51,49 +55,84 @@ struct Wrapper {
 
 const _: () = assert!(size_of::<Wrapper>() == 8);
 
-/// The classified signatures of one module, empty and clang not asked where nothing crosses to C.
+/// One module's signatures as clang's tables hold them, and what in the module uses each. A module without C has none.
 #[derive(Default)]
-pub struct CSignatureTable {
-    calls: CCalls,
-    prototypes: Vec<CPrototype>,
+pub struct ModuleSignatures {
+    tables: CSignatures,
     /// In the order of the module's functions and their instructions.
     call_sites: Vec<CallSite>,
     /// In the order of the module's functions.
     wrappers: Vec<Wrapper>,
 }
 
-/// A module's signatures as clang's tables hold them, and what in the module uses each.
-struct DescribedSignatures {
-    tables: CSignatures,
+const _: () = assert!(size_of::<ModuleSignatures>() == 144);
+
+/// Clang's decisions for the signatures of `CSignatures`, and the prototype of each.
+#[derive(Default)]
+struct ClassifiedSignatures {
+    calls: CCalls,
+    prototypes: Vec<CPrototype>,
+}
+
+/// How C passes the values of one module; its calls and wrappers name rows of the build's signatures.
+#[derive(Default)]
+pub struct CSignatureTable {
+    build: Arc<ClassifiedSignatures>,
     call_sites: Vec<CallSite>,
     wrappers: Vec<Wrapper>,
 }
 
 impl CSignatureTable {
-    /// Classifies the C signatures of `module` for the target `triple`; the file's header lists the steps.
-    pub fn classify(module: &Module, triple: &str) -> Result<Self, NativeError> {
-        let described = signatures_describe(module)?;
-        let tables = &described.tables;
-        if tables.signatures.is_empty() {
-            return Ok(Self::default());
+    /// Classifies the signatures of every module of a build for the target `triple`, in the order of `modules`; clang
+    /// is asked once, or not at all where no module has one. The file's header lists the steps.
+    pub fn classify_build(modules: Vec<ModuleSignatures>, triple: &str) -> Vec<Result<Self, NativeError>> {
+        let joined = signatures_join(&modules);
+        if let Ok(build) = ClassifiedSignatures::classify(&joined.tables, triple) {
+            let build = Arc::new(build);
+            let tables = modules.into_iter().zip(&joined.rows);
+            return tables.map(|(module, rows)| Ok(Self::of_module(build.clone(), module, rows))).collect();
         }
-        let calls = tables.classify(triple)?;
-        let mut prototypes = Vec::with_capacity(tables.signatures.len());
-        for index in 0..tables.signatures.len() {
-            prototypes.push(llvm_prototype(tables, &calls, index)?);
+        // An error belongs to the modules that hold such a signature, so each is asked for by itself.
+        modules.into_iter().map(|module| Self::classify_module(module, triple)).collect()
+    }
+
+    pub fn classify_module(module: ModuleSignatures, triple: &str) -> Result<Self, NativeError> {
+        let build = Arc::new(ClassifiedSignatures::classify(&module.tables, triple)?);
+        Ok(Self { build, call_sites: module.call_sites, wrappers: module.wrappers })
+    }
+
+    /// The table of a module whose signature `index` is the build's `rows[index]`.
+    fn of_module(build: Arc<ClassifiedSignatures>, module: ModuleSignatures, rows: &[u32]) -> Self {
+        let ModuleSignatures { mut call_sites, mut wrappers, .. } = module;
+        for site in &mut call_sites {
+            site.signature = rows[site.signature as usize];
         }
-        variadic_half_check(triple, &prototypes)?;
-        Ok(Self { calls, prototypes, call_sites: described.call_sites, wrappers: described.wrappers })
+        for wrapper in &mut wrappers {
+            wrapper.signature = rows[wrapper.signature as usize];
+        }
+        Self { build, call_sites, wrappers }
     }
 
     fn view(&self, signature: u32) -> Option<CSignatureView<'_>> {
         let index = signature as usize;
         Some(CSignatureView {
-            prototype: self.prototypes.get(index)?,
-            result: self.calls.result(index),
-            parameters: self.calls.parameters(index),
-            calls: &self.calls,
+            prototype: self.build.prototypes.get(index)?,
+            result: self.build.calls.result(index),
+            parameters: self.build.calls.parameters(index),
+            calls: &self.build.calls,
         })
+    }
+
+    /// The module has no C call.
+    pub fn is_without_calls(&self) -> bool {
+        self.call_sites.is_empty()
+    }
+
+    /// The instructions of the module's function `function` that call C, each with its signature.
+    pub fn calls_of(&self, function: u32) -> impl Iterator<Item = (u32, CSignatureView<'_>)> {
+        let start = self.call_sites.partition_point(|site| site.function < function);
+        let sites = self.call_sites[start..].iter().take_while(move |site| site.function == function);
+        sites.filter_map(|site| Some((site.instruction, self.view(site.signature)?)))
     }
 
     /// The signature of the C call at `instruction` of the module's function `function`.
@@ -116,24 +155,39 @@ fn c_abi_error(reason: &str) -> NativeError {
 
 // ------------------------------------------------------------------------------------------- the signatures for clang
 
-fn signatures_describe(module: &Module) -> Result<DescribedSignatures, NativeError> {
-    let mut describer = Describer::default();
-    let mut call_sites = Vec::new();
-    let mut wrappers = Vec::new();
-    for (function_index, function) in (0..).zip(&module.functions) {
-        describer.layouts.clear();
-        if function.c_symbol.is_some() {
-            let signature = describer.function_describe(function)?;
-            wrappers.push(Wrapper { function: function_index, signature });
-        }
-        for (instruction_index, instruction) in (0..).zip(&function.instructions) {
-            if matches!(instruction.opcode, Opcode::CallC | Opcode::CallCVariadic) {
-                let signature = describer.call_describe(function, instruction)?;
-                call_sites.push(CallSite { function: function_index, instruction: instruction_index, signature });
+impl ModuleSignatures {
+    pub fn describe(module: &Module) -> Result<Self, NativeError> {
+        let mut describer = Describer::default();
+        let mut call_sites = Vec::new();
+        let mut wrappers = Vec::new();
+        for (function_index, function) in (0..).zip(&module.functions) {
+            describer.layouts.clear();
+            if function.c_symbol.is_some() {
+                let signature = describer.function_describe(function)?;
+                wrappers.push(Wrapper { function: function_index, signature });
+            }
+            for (instruction_index, instruction) in (0..).zip(&function.instructions) {
+                if matches!(instruction.opcode, Opcode::CallC | Opcode::CallCVariadic) {
+                    let signature = describer.call_describe(function, instruction)?;
+                    call_sites.push(CallSite { function: function_index, instruction: instruction_index, signature });
+                }
             }
         }
+        Ok(Self { tables: describer.tables, call_sites, wrappers })
     }
-    Ok(DescribedSignatures { tables: describer.tables, call_sites, wrappers })
+}
+
+/// The signatures of several modules in one set of tables, equal ones once.
+struct JoinedSignatures {
+    tables: CSignatures,
+    /// For each module the joined row of each of its signatures.
+    rows: Vec<Vec<u32>>,
+}
+
+fn signatures_join(modules: &[ModuleSignatures]) -> JoinedSignatures {
+    let mut describer = Describer::default();
+    let rows = modules.iter().map(|module| describer.tables_add(&module.tables)).collect();
+    JoinedSignatures { tables: describer.tables, rows }
 }
 
 /// A type's row before its fields have a place in the table, by which equal types share one.
@@ -161,6 +215,39 @@ struct Describer {
 }
 
 impl Describer {
+    /// Adds the signatures of tables another describer built, and gives the row here of each.
+    fn tables_add(&mut self, tables: &CSignatures) -> Vec<u32> {
+        // A type's own rows, its fields' and lanes' types, stand before it.
+        let mut types: Vec<u32> = Vec::with_capacity(tables.types.len());
+        for row in &tables.types {
+            let mut key = TypeKey { row: *row, fields: Vec::new() };
+            match row.kind {
+                CTypeKind::Vector => key.row.first = types[row.first as usize],
+                CTypeKind::Record | CTypeKind::Union => {
+                    let start = row.first as usize;
+                    key.fields.extend_from_slice(&tables.fields[start..start + row.count as usize]);
+                    for field in &mut key.fields {
+                        field.type_id = types[field.type_id as usize];
+                    }
+                    key.row.first = 0;
+                }
+                _ => {}
+            }
+            types.push(self.type_row_add(key));
+        }
+        let mut rows = Vec::with_capacity(tables.signatures.len());
+        for signature in &tables.signatures {
+            let start = signature.parameters_start as usize;
+            let parameters = &tables.parameters[start..start + signature.parameters_count as usize];
+            rows.push(self.signature_add(SignatureKey {
+                result: types[signature.result as usize],
+                parameters: parameters.iter().map(|parameter| types[*parameter as usize]).collect(),
+                fixed_count: signature.fixed_count,
+            }));
+        }
+        rows
+    }
+
     fn function_describe(&mut self, function: &IrFunction) -> Result<u32, NativeError> {
         let mut parameters = Vec::with_capacity(function.parameters().len());
         for parameter in function.parameters() {
@@ -335,6 +422,21 @@ fn array_layout(function: &IrFunction, layout: &Layout) -> Option<ArrayLayout> {
 }
 
 // ------------------------------------------------------------------------------------------------ the LLVM prototypes
+
+impl ClassifiedSignatures {
+    fn classify(tables: &CSignatures, triple: &str) -> Result<Self, NativeError> {
+        if tables.signatures.is_empty() {
+            return Ok(Self::default());
+        }
+        let calls = tables.classify(triple)?;
+        let mut prototypes = Vec::with_capacity(tables.signatures.len());
+        for index in 0..tables.signatures.len() {
+            prototypes.push(llvm_prototype(tables, &calls, index)?);
+        }
+        variadic_half_check(triple, &prototypes)?;
+        Ok(Self { calls, prototypes })
+    }
+}
 
 /// The LLVM type of a part, an array's of one element.
 pub fn part_type(part: &Part) -> ValueType {

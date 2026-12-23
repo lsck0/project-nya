@@ -36,7 +36,7 @@ use nya_native::{
     OverflowOperation, Predicate, TargetOptions, ValueId, ValueType,
 };
 
-use crate::c_import::CSignatureTable;
+use crate::c_import::{CSignatureTable, ModuleSignatures};
 use crate::ir::opcode::{AtomicOperation, MemoryOrdering, Opcode, TrapKind};
 use crate::ir::{
     Class, Edge, Instruction, IrFunction, Layout, Module, SymbolIndex, SymbolKind, TrapSite, Type, Value, VerifyError,
@@ -260,6 +260,10 @@ impl CodegenError {
         let message = format!("code generation of module `{module}` panicked: {}", record.message);
         Self::Crashed(PanicRecord { message, ..record })
     }
+
+    fn c_signature(module: &Module, error: &NativeError) -> Self {
+        Self::Native { module: module.name.clone(), error: error.clone() }
+    }
 }
 
 /// A function's LLVM parameters and result.
@@ -335,14 +339,12 @@ fn import_signatures(module: &Module, order: &[u32]) -> ImportSignatures<Signatu
 /// function of the module by that name.
 fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignatureTable) -> ImportSignatures<CPrototype> {
     let mut prototypes = BTreeMap::new();
-    for function_index in order {
+    let calling = if c_signatures.is_without_calls() { &[] } else { order };
+    for function_index in calling {
         let Some(function) = module.functions.get(*function_index as usize) else { continue };
-        for (index, instruction) in (0..).zip(&function.instructions) {
-            if !matches!(instruction.opcode, Opcode::CallC | Opcode::CallCVariadic) {
-                continue;
-            }
-            let Some(name) = c_callee_name(module, function, instruction) else { continue };
-            let Some(signature) = c_signatures.call(*function_index, index) else { continue };
+        for (index, signature) in c_signatures.calls_of(*function_index) {
+            let call = function.instructions.get(index as usize);
+            let Some(name) = call.and_then(|call| c_callee_name(module, function, call)) else { continue };
             import_signature_record(&mut prototypes, name, signature.prototype.clone(), CPrototype::has_same_type);
         }
     }
@@ -379,17 +381,62 @@ struct OrderedModule {
     c_signatures: CSignatureTable,
 }
 
-impl OrderedModule {
-    fn new(module: Arc<Module>, target: &TargetOptions) -> Result<Self, CodegenError> {
+/// A verified module with what one job reads out of it alone, before clang classifies the build's C signatures.
+struct VerifiedModule {
+    module: Arc<Module>,
+    order: Vec<u32>,
+    import_signatures: ImportSignatures<Signature>,
+    c_signatures: ModuleSignatures,
+}
+
+impl VerifiedModule {
+    fn new(module: Arc<Module>) -> Result<Self, CodegenError> {
         module_verify(&module).map_err(CodegenError::Invalid)?;
         let mut order: Vec<u32> = (0..module.functions.len() as u32).collect();
         order.sort_unstable_by(|left, right| module.function_name(*left).cmp(module.function_name(*right)));
-        let c_signatures = CSignatureTable::classify(&module, &target.triple).map_err(|error| {
-            CodegenError::Native { module: module.name.clone(), error: NativeError { message: error.to_string() } }
-        })?;
         let import_signatures = import_signatures(&module, &order);
+        let c_signatures =
+            ModuleSignatures::describe(&module).map_err(|error| CodegenError::c_signature(&module, &error))?;
+        Ok(Self { module, order, import_signatures, c_signatures })
+    }
+}
+
+/// The modules of one build with their C signatures classified, in their order, a rejected one as its error. Clang is
+/// opened once for all of them.
+fn modules_classify(
+    mut modules: Vec<Result<VerifiedModule, CodegenError>>,
+    triple: &str,
+) -> Vec<Result<OrderedModule, CodegenError>> {
+    let mut described = Vec::with_capacity(modules.len());
+    for module in modules.iter_mut().flatten() {
+        described.push(std::mem::take(&mut module.c_signatures));
+    }
+    let mut classified = CSignatureTable::classify_build(described, triple).into_iter();
+    let mut ordered = Vec::with_capacity(modules.len());
+    for module in modules {
+        ordered.push(module.and_then(|module| {
+            let c_signatures = classified.next().unwrap_or_else(|| Ok(CSignatureTable::default()));
+            let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&module.module, &error))?;
+            Ok(OrderedModule::new(module, c_signatures))
+        }));
+    }
+    ordered
+}
+
+impl OrderedModule {
+    fn new(verified: VerifiedModule, c_signatures: CSignatureTable) -> Self {
+        let VerifiedModule { module, order, import_signatures, .. } = verified;
         let c_prototypes = c_import_prototypes(&module, &order, &c_signatures);
-        Ok(Self { module, order, import_signatures, c_prototypes, c_signatures })
+        Self { module, order, import_signatures, c_prototypes, c_signatures }
+    }
+
+    /// One module that is a build of its own.
+    fn of_module(module: Arc<Module>, triple: &str) -> Result<Self, CodegenError> {
+        let mut verified = VerifiedModule::new(module)?;
+        let described = std::mem::take(&mut verified.c_signatures);
+        let c_signatures = CSignatureTable::classify_module(described, triple);
+        let c_signatures = c_signatures.map_err(|error| CodegenError::c_signature(&verified.module, &error))?;
+        Ok(Self::new(verified, c_signatures))
     }
 
     /// The function defining the symbol with `name`, a binary search of the order.
@@ -446,7 +493,8 @@ fn module_parts(module: Arc<OrderedModule>) -> Vec<ModulePart> {
 
 /// Generates every module, one job of `jobs::map` per LLVM module, and returns their objects in the order of
 /// `modules` and, within a split module, of its parts. Each module is verified and ordered once, one job per module,
-/// before its parts are generated; a module the verifier rejects is one error in place of its parts. The stage's
+/// before its parts are generated, and between the two clang classifies the C signatures of all, once, R-303; a module
+/// the verifier or clang rejects is one error in place of its parts. The stage's
 /// counters are recorded once, over every part that generated, zero included.
 pub fn modules_generate(
     executor: &dyn Executor,
@@ -454,22 +502,23 @@ pub fn modules_generate(
     options: &CodegenOptions,
 ) -> Vec<Result<Object, CodegenError>> {
     let names: Vec<String> = modules.iter().map(|module| module.name.clone()).collect();
-    let target = options.target.clone();
-    let ordered = map(executor, modules, Arc::new(move |module| OrderedModule::new(module, &target)));
+    let mut verified = Vec::with_capacity(modules.len());
+    for (result, module) in map(executor, modules, Arc::new(VerifiedModule::new)).into_iter().zip(names) {
+        verified.push(result.unwrap_or_else(|record| Err(CodegenError::crashed(&module, record))));
+    }
     let mut results: Vec<Option<Result<Object, CodegenError>>> = Vec::new();
     let mut parts = Vec::new();
     let mut part_slots = Vec::new();
-    for (result, module) in ordered.into_iter().zip(names) {
-        match result {
-            Ok(Ok(ordered)) => {
+    for ordered in modules_classify(verified, &options.target.triple) {
+        match ordered {
+            Ok(ordered) => {
                 for part in module_parts(Arc::new(ordered)) {
                     part_slots.push(results.len());
                     results.push(None);
                     parts.push(part);
                 }
             }
-            Ok(Err(error)) => results.push(Some(Err(error))),
-            Err(record) => results.push(Some(Err(CodegenError::crashed(&module, record)))),
+            Err(error) => results.push(Some(Err(error))),
         }
     }
     let part_names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
@@ -488,7 +537,7 @@ pub fn modules_generate(
 
 /// Generates one module whole, on the calling thread, as one part.
 pub fn module_generate(module: &Arc<Module>, options: &CodegenOptions) -> Result<Object, CodegenError> {
-    let ordered = Arc::new(OrderedModule::new(module.clone(), &options.target)?);
+    let ordered = Arc::new(OrderedModule::of_module(module.clone(), &options.target.triple)?);
     let end = ordered.order.len() as u32;
     let generated = part_generate(&ModulePart { module: ordered, name: module.name.clone(), start: 0, end }, options)?;
     let mut counts = Counts::default();
@@ -1798,7 +1847,7 @@ mod tests {
             })
             .collect();
         let module = Arc::new(Module { name: "unit".to_owned(), symbols, functions, entry: None });
-        Arc::new(OrderedModule::new(module, &TargetOptions::host()).expect("the module verifies"))
+        Arc::new(OrderedModule::of_module(module, &TargetOptions::host().triple).expect("the module verifies"))
     }
 
     #[test]

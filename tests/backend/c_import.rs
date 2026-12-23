@@ -3,10 +3,11 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use backend::c_import::CSignatureTable;
+use backend::c_import::{CSignatureTable, CSignatureView, ModuleSignatures};
 use backend::ir::{Class, Field, FunctionBuilder, Module, SymbolKind, Symbols, Type};
 use fuzz::differential::{clang_link, object_build, process_run};
 use harness::sim::{Platform, Random, Seed};
+use nya_native::NativeError;
 
 use crate::program_run;
 
@@ -144,8 +145,12 @@ fn call_module(argument: impl FnOnce(&mut FunctionBuilder) -> Type, fixed: Optio
     Module { name: "unit".to_owned(), symbols, functions: vec![builder.finish()], entry: None }
 }
 
+fn classify(module: &Module, triple: &str) -> Result<CSignatureTable, NativeError> {
+    CSignatureTable::classify_module(ModuleSignatures::describe(module)?, triple)
+}
+
 fn refusal(module: &Module, triple: &str) -> String {
-    match CSignatureTable::classify(module, triple) {
+    match classify(module, triple) {
         Ok(_) => panic!("the call is refused on {triple}"),
         Err(error) => error.to_string(),
     }
@@ -167,7 +172,7 @@ fn a_c_call_no_c_declaration_matches_is_refused() {
         let field = Field { offset: 0, field_type: word, align: 0 };
         builder.layout_add_c(8, 8, true, &[field, field])
     };
-    assert!(CSignatureTable::classify(&call_module(union, None), linux).is_ok(), "the same bytes as a union");
+    assert!(classify(&call_module(union, None), linux).is_ok(), "the same bytes as a union");
 
     let half = |_: &mut FunctionBuilder| Type::class(Class::F16);
     let missing = refusal(&call_module(half, None), "wasm64-unknown-unknown");
@@ -175,7 +180,7 @@ fn a_c_call_no_c_declaration_matches_is_refused() {
     let variadic = refusal(&call_module(half, Some(1)), "aarch64-pc-windows-gnu");
     assert!(variadic.contains("variadic"), "{variadic}");
     for (fixed, triple) in [(None, "aarch64-pc-windows-gnu"), (Some(1), "aarch64-unknown-linux-gnu")] {
-        assert!(CSignatureTable::classify(&call_module(half, fixed), triple).is_ok(), "{fixed:?} on {triple}");
+        assert!(classify(&call_module(half, fixed), triple).is_ok(), "{fixed:?} on {triple}");
     }
 }
 
@@ -193,12 +198,67 @@ fn equal_signatures_share_one_classification() {
     module.functions.push(second);
     let instruction = module.functions[0].instructions.iter().position(|found| found.opcode.name() == "call_c");
     let instruction = instruction.expect("the call") as u32;
-    let table = CSignatureTable::classify(&module, "x86_64-unknown-linux-gnu").expect("a classification");
+    let table = classify(&module, "x86_64-unknown-linux-gnu").expect("a classification");
     let [first, second] = [0, 1].map(|function| table.call(function, instruction).expect("a signature"));
     assert!(std::ptr::eq(first.prototype, second.prototype));
     assert_eq!(first.prototype.parameters.len(), 2, "an integer and a float register");
     assert!(table.wrapper(0).is_none() && table.call(0, 0).is_none());
 
     module.functions.clear();
-    assert!(CSignatureTable::classify(&module, "no target").is_ok(), "clang is not asked");
+    assert!(classify(&module, "no target").is_ok(), "clang is not asked");
+}
+
+/// A build asks clang once: the modules share what they have in common, each keeps its own answers, and a module whose
+/// signature is refused is the only one with an error.
+#[test]
+fn a_builds_modules_share_one_classification() {
+    let triple = "x86_64-unknown-linux-gnu";
+    let word = |_: &mut FunctionBuilder| Type::class(Class::U32);
+    let pair = |builder: &mut FunctionBuilder| {
+        builder.layout_add(16, 8, &[(0, Type::class(Class::U64)), (8, Type::class(Class::F64))])
+    };
+    let vectors = |builder: &mut FunctionBuilder| {
+        builder.layout_add(32, 16, &[(0, Type::vector(Class::F32, 4)), (16, Type::class(Class::U64))])
+    };
+    let wide = |builder: &mut FunctionBuilder| builder.layout_add(32, 32, &[(0, Type::class(Class::U64))]);
+    let modules = [
+        call_module(word, None),
+        Module { name: "empty".to_owned(), symbols: Symbols::default(), functions: Vec::new(), entry: None },
+        call_module(pair, None),
+        call_module(vectors, None),
+        call_module(pair, None),
+        call_module(word, Some(1)),
+    ];
+    let call_of = |module: &Module| {
+        let calls = module.functions.first()?.instructions.iter();
+        calls.clone().position(|found| found.opcode.name().starts_with("call_c")).map(|index| index as u32)
+    };
+    let build_classify = |modules: &[Module]| {
+        let described = modules.iter().map(|module| ModuleSignatures::describe(module).expect("described")).collect();
+        CSignatureTable::classify_build(described, triple)
+    };
+    let tables: Vec<CSignatureTable> =
+        build_classify(&modules).into_iter().map(|table| table.expect("a classification")).collect();
+    assert_eq!(tables.len(), modules.len());
+    for (table, module) in tables.iter().zip(&modules) {
+        let alone = classify(module, triple).expect("a classification");
+        let Some(call) = call_of(module) else {
+            assert!(table.is_without_calls());
+            continue;
+        };
+        let (shared, alone) = (table.call(0, call).expect("a call"), alone.call(0, call).expect("a call"));
+        assert_eq!(shared.prototype, alone.prototype);
+        let parts = |view: &CSignatureView<'_>| view.parameters.iter().map(|one| view.parts(*one).to_vec()).collect();
+        let (shared, alone): (Vec<_>, Vec<_>) = (parts(&shared), parts(&alone));
+        assert_eq!(shared, alone);
+    }
+    let prototype = |index: usize| {
+        let call = call_of(&modules[index]).expect("a call");
+        std::ptr::from_ref(tables[index].call(0, call).expect("a call").prototype)
+    };
+    assert_eq!(prototype(2), prototype(4), "one row for equal signatures of two modules");
+
+    let results = build_classify(&[call_module(word, None), call_module(wide, None), call_module(pair, None)]);
+    let refused: Vec<bool> = results.iter().map(Result::is_err).collect();
+    assert_eq!(refused, [false, true, false]);
 }
