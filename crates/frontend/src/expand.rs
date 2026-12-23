@@ -46,6 +46,10 @@ const RUN_DEPTH_MAX: u32 = CORE_NESTING_MAX - NESTING_MAX * 4;
 /// The most operands a template takes, the shape being 2 bits for each in a `u32`.
 const PARAMETERS_MAX: usize = 16;
 
+/// How deep calls of macros expand, each in what the one before returned, the call in the source being the first,
+/// R-274.
+const CALL_DEPTH_MAX: usize = 64;
+
 // -------------------------------------------------------------------------------------------------------- templates
 
 /// How a template takes an operand, R-268, by its parameter's type.
@@ -372,11 +376,14 @@ fn meta_type<'syntax>(
     import.map(|_| token_text(syntax, syntax.tree.last_token(declared)))
 }
 
-/// The macro a call of a file expands, R-255, by the path its callee writes, one of the file's own scope: a local takes
-/// no name of it, R-210.
+/// The macro a call of a file expands, R-255, by the path its callee writes, in parentheses or not, one of the file's
+/// own scope: a local takes no name of it, R-210.
 fn macro_called(db: Db<'_>, file: SourceFile, syntax: &DeclarationSyntax, call: NodeIndex) -> Option<Declaration> {
     let tree = &syntax.tree;
-    let callee = tree.slot(call, 0)?;
+    let mut callee = tree.slot(call, 0)?;
+    while let (NodeKind::Paren, Some(inner)) = (tree.kind(callee), tree.slot(callee, 0)) {
+        callee = inner;
+    }
     let object = tree.slot(callee, 0).filter(|_| tree.kind(callee) == NodeKind::Member);
     let is_long = object.is_some_and(|object| tree.kind(object) == NodeKind::Member);
     let macros = queries::macro_names(db, file);
@@ -1042,7 +1049,7 @@ enum Root {
     /// The quote's one expression, without a `;`.
     Expression(NodeIndex),
     /// The quote's one statement of another kind, which only a statement's place takes, so that what it declares is
-    /// seen after it.
+    /// seen after it. A macro's result is an expression, R-255, so the quote of one called by its name is its block.
     Statement(NodeIndex),
     /// The quote's block, so that what its statements declare ends with them.
     Block,
@@ -1183,12 +1190,19 @@ pub(crate) fn template_copy_build(
         });
     }
     sites.sort_unstable_by_key(|site| site.node);
+    let is_called = template.skeleton.is_empty();
     let mut statements = tree.children(template.quote);
     let root = match (statements.next(), statements.next()) {
-        (Some(statement), None) if tree.kind(statement) != NodeKind::ExpressionStatement => Root::Statement(statement),
+        (Some(statement), None) if tree.kind(statement) != NodeKind::ExpressionStatement => {
+            if is_called {
+                Root::Block
+            } else {
+                Root::Statement(statement)
+            }
+        }
         // What a form declares is seen after it, as the statement's own.
         (Some(statement), None) if is_ended(statement) => match tree.slot(statement, 0) {
-            Some(form) if tree.kind(form) == NodeKind::Form => Root::Statement(statement),
+            Some(form) if tree.kind(form) == NodeKind::Form && !is_called => Root::Statement(statement),
             _ => Root::Block,
         },
         (Some(statement), None) => {
@@ -2140,9 +2154,41 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             self.expansion.incomplete = true;
             return;
         }
-        if self.expands(declaration, &template, word) {
+        if self.depth_fits(tree.main_token(list), &template) && self.expands(declaration, &template, word) {
             self.use_push(piece_of(tree, node), word, declaration, &template);
         }
+    }
+
+    /// Whether a call of the template, by its opening parenthesis, stands at most `CALL_DEPTH_MAX` calls deep, each in
+    /// what the one before returned, or the error that shows them, R-274.
+    fn depth_fits(&mut self, opening: TokenIndex, template: &Template) -> bool {
+        let Reading::Again(core, _) = self.reading else { return true };
+        let around = std::iter::successors(core.expansion(self.mark(opening)), |inner| core.expansion(inner.outer));
+        let mut calls: Vec<Declaration> =
+            around.map(|expanded| expanded.template).filter(|&outer| queries::is_macro(self.db, outer)).collect();
+        if calls.len() < CALL_DEPTH_MAX {
+            return true;
+        }
+        let place = core.place(opening);
+        self.expansion.incomplete = true;
+        // A macro that places a call twice passes the bound twice, at one call of the source.
+        let is_same = |known: &Diagnostic| {
+            known.code == Code::NestingTooDeep && known.primary().is_some_and(|label| label.span == place)
+        };
+        if self.expansion.diagnostics.iter().any(is_same) {
+            return false;
+        }
+        calls.reverse();
+        let message =
+            format!("calls of macros expand past {CALL_DEPTH_MAX} levels, each in what the one before returned");
+        let mut diagnostic = Diagnostic::error(Code::NestingTooDeep, message).with_primary(place, "called here");
+        for (index, &call) in calls.iter().enumerate() {
+            let name = queries::template(self.db, call).map(|template| template.written()).unwrap_or_default();
+            diagnostic = diagnostic.with_note(format!("level {} is `{name}`", index + 1));
+        }
+        let refused = format!("level {} would be `{}`", calls.len() + 1, template.written());
+        self.expansion.diagnostics.push(diagnostic.with_note(refused));
+        false
     }
 
     /// `if a { } else { }`, and every form its leading word opens, R-270.
@@ -2390,7 +2436,7 @@ pub struct ExpandedUse {
     pub word: [u32; 2],
     /// The bytes of the whole use as written, as `word`.
     written: [u32; 2],
-    /// The expansion whose template wrote the use, 0 for one the user wrote.
+    /// The expansion whose template wrote the use, a call its parentheses and not its callee, 0 for one the user wrote.
     pub outer: u32,
     /// The name a `for` binds, its loop's second label: its bytes in `Expanded::variables` and its mark.
     variable: [u32; 2],
@@ -2685,6 +2731,12 @@ fn expanded_write(
             output.variables.extend_from_slice(bound_text(syntax, found.variable));
             variable_mark = mark(syntax.tree.last_token(found.variable));
         }
+        // A call is its parentheses' writer's, and what a template wrote stands for the outermost use around it.
+        let list = Some(found.piece.node).filter(|&node| syntax.tree.kind(node) == NodeKind::Call);
+        let list = list.and_then(|call| syntax.tree.slot(call, 1));
+        let outer = mark(list.map_or(found.word, |list| syntax.tree.main_token(list)));
+        let around = output.expansions.get((outer as usize).wrapping_sub(1)).map(|expanded| expanded.word);
+        let around = around.filter(|_| list.is_some());
         let quoted = &copy.template.syntax.tree;
         let starts = [Some(copy.template.quote), quoted.children(copy.template.quote).next()];
         output.expansions.push(ExpandedUse {
@@ -2695,13 +2747,13 @@ fn expanded_write(
             starts: starts.map(|node| quoted.byte_range(node.unwrap_or(copy.template.quote)).start),
             is_if: copy.template.skeleton.leading() == b"if",
             template: copy.declaration,
-            word: place(found.word),
-            written: {
+            word: around.unwrap_or_else(|| place(found.word)),
+            written: around.unwrap_or_else(|| {
                 let last = syntax.tree.slot(found.piece.node, (found.piece.to as usize).wrapping_sub(1));
                 let last = syntax.tree.last_token(last.unwrap_or(found.piece.node));
                 [place(piece_token(&syntax.tree, found.piece))[0], place(last)[1]]
-            },
-            outer: mark(found.word),
+            }),
+            outer,
             variable: [start, output.variables.len() as u32],
             variable_mark,
         });
@@ -4087,7 +4139,10 @@ mod tests {
             assert_eq!(expanded.origins.len(), expanded.syntax.tree.tokens.count() as usize, "an origin per token");
             // One with a diagnostic may still have become its core.
             let holds_form = expanded.syntax.tree.kinds.contains(&NodeKind::Form);
-            assert!(expanded.incomplete == holds_form || !expanded.diagnostics.is_empty(), "{main}");
+            // Nor is a macro's call a form, which the tree alone does not tell from a function's.
+            let may_hold_macro = expanded.incomplete && expanded.syntax.tree.kinds.contains(&NodeKind::Call);
+            let is_told = expanded.incomplete == holds_form || may_hold_macro || !expanded.diagnostics.is_empty();
+            assert!(is_told, "{main}");
             text = expanded.body_text().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
             diagnostics.extend(expanded.diagnostics);
         }
@@ -4182,10 +4237,10 @@ mod tests {
 
     #[test]
     fn a_name_a_let_else_may_not_bind_is_one_error() {
-        let main = "const main := fn(found: ?u32) {
+        let main = "const main := fn(found: u32) {
             let mut count: u32 = 1;
             count = 2;
-            if count == 2 { let .some(count) := found else { return; }; }
+            if count == 2 { let count := found else { return; }; }
         };\n";
         let diagnostics = project_checks(main);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -4521,6 +4576,7 @@ mod tests {
         const sum := fn($left: meta.Code, $right: meta.Code) -> meta.Code { return quote { $left + $right }; };
         const doubled := fn(value: u32) -> meta.Code { return quote { $value + $value }; };
         const squared := fn(value: meta.Expression) -> meta.Code { return quote { $value * $value }; };
+        const bind := fn($name: meta.Pattern, $value: meta.Code) -> meta.Code { return quote { let $name := $value; }; };
         const four := fn($part: meta.Code) -> meta.Code { return quote { twice($part); twice(sum(1, 2)); }; };\n";
 
     #[test]
@@ -4535,6 +4591,8 @@ mod tests {
             // A plain parameter's argument runs once, a tree's as often as it is placed.
             ("let x := doubled(next());", "{ let x := { let value: u32 = next(); value + value }; }"),
             ("let x := squared(next());", "{ let x := next() * next(); }"),
+            // What a quote declares ends with it, and only its caller binds what it returns.
+            ("bind(count, 3);", "{ { let count := 3; }; }"),
             // A quote's own calls expand in turn.
             ("four(go());", "{ { { go(); go(); }; { 1 + 2; 1 + 2; }; }; }"),
         ];
@@ -4555,6 +4613,7 @@ mod tests {
             ("const .{ next_of as following } := scope \"library\";", "following"),
             ("const outer := scope \"outer\";", "outer.after"),
             ("const outer := scope \"outer\";", "outer.library.next_of"),
+            ("const outer := scope \"outer\";", "(outer.library.next_of)"),
         ];
         for (import, callee) in cases {
             let main = format!("{import}\nconst main := fn() {{ let x := {callee}(a); }};\n");
@@ -4590,15 +4649,67 @@ mod tests {
         let second = "const twice := fn(count: u64) {};\nconst main := fn() {};\n";
         let message = "a macro is never overloaded, since what it returns is known only once it expands";
         assert_eq!(checked(&format!("{MACROS}{second}")), (vec![message.to_owned()], None));
+        // What is no function is declared twice, and a forward declaration misses its body: each one error.
+        let codes = |declared: &str| {
+            let main = format!("{MACROS}{declared}const main := fn() {{}};\n");
+            project_checks(&main).into_iter().map(|it| it.code).collect::<Vec<_>>()
+        };
+        assert_eq!(codes("const twice: u32 = 3;\n"), [Code::NameTaken]);
+        assert_eq!(codes("const twice: fn(part: u32) -> u32;\n"), [Code::BodyMissing]);
+        let injected = "const main := fn() -> u32 { bind(count, 3); return count; };\n";
+        assert_eq!(checked(&format!("{MACROS}{injected}")), (vec!["no value named `count`".to_owned()], None));
         let value = format!("{MACROS}const main := fn() {{ let held := twice; }};\n");
         assert_eq!(checked(&value), (vec!["`twice` is a macro, used as a value".to_owned()], None));
-        // One that runs code, and one of a body.
-        let waiting = [
-            "const later := fn() -> meta.Code { let code := quote { 1 }; return code; };\nconst main := fn() { later(); };\n",
-            "const main := fn() { const held := fn() -> meta.Code { return quote { 1 }; }; held(); };\n",
-        ];
-        for main in waiting {
-            assert_eq!(checked(main), (Vec::new(), Some(NotSupported("P5"))), "{main}");
+        // One that runs code waits with its whole file, one of a body with the value its call would be.
+        let runs = "const later := fn() -> meta.Code { let code := quote { 1 }; return code; };
+            const main := fn() { later(); };\n";
+        assert_eq!(checked(runs), (Vec::new(), Some(NotSupported("P5"))));
+        let held = "const main := fn() { const held := fn() -> meta.Code { return quote { 1 }; }; held(); };\n";
+        assert_eq!(checked(held), (Vec::new(), None));
+        let (database, file) = project(held, &[]);
+        let main = database.file_summary(file).declarations[1];
+        assert_eq!(database.body_check(main).waits_for, Some("P5"));
+    }
+
+    #[test]
+    fn calls_of_macros_expand_64_levels_deep() {
+        let chain = |count: usize| {
+            let mut main = "const m1 := fn() -> meta.Code { return quote { 1 }; };\n".to_owned();
+            for step in 2..=count {
+                let inner = step - 1;
+                main.push_str(&format!("const m{step} := fn() -> meta.Code {{ return quote {{ m{inner}() }}; }};\n"));
+            }
+            format!("{main}const main := fn() {{ let x := m{count}(); }};\n")
+        };
+        project_expands(&chain(CALL_DEPTH_MAX), &[], "{ let x := 1; }");
+        let past = CALL_DEPTH_MAX + 1;
+        let main = chain(past);
+        let (_, diagnostics) = project_core(&main, &[]);
+        let [diagnostic] = diagnostics.as_slice() else { panic!("{diagnostics:?}") };
+        assert_eq!(diagnostic.code, Code::NestingTooDeep);
+        let span = diagnostic.primary().expect("a place").span;
+        let written = "const main := fn() { let x := ".len() as u32;
+        assert_eq!([span.start, span.end], [written, written + format!("m{past}").len() as u32]);
+        let named = |level: usize| {
+            if level == past {
+                format!("level {level} would be `m1`")
+            } else {
+                format!("level {level} is `m{}`", past + 1 - level)
+            }
+        };
+        let notes: Vec<&str> = diagnostic.notes.iter().map(|note| note.text.as_str()).collect();
+        assert_eq!(notes, (1..=past).map(named).collect::<Vec<_>>());
+        // One that calls what it is handed needs nothing by name, so the bound alone ends it, at the call written.
+        let omega = "const omega := fn($f: meta.Code) -> meta.Code { return quote { $f($f) }; };\n";
+        let pair = "const pair := fn($f: meta.Code) -> meta.Code { return quote { $f($f); omega(omega); }; };\n";
+        for body in ["omega(omega);", "pair(omega);"] {
+            let main = format!("{omega}{pair}const main := fn() {{ {body} }};\n");
+            let (_, diagnostics) = project_core(&main, &[]);
+            let found: Vec<_> =
+                diagnostics.iter().map(|it| (it.code, it.primary().map(|label| label.span.start))).collect();
+            assert_eq!(found, [(Code::NestingTooDeep, Some("const main := fn() { ".len() as u32))], "{body}");
+            let checked: Vec<Code> = project_checks(&main).iter().map(|it| it.code).collect();
+            assert_eq!(checked, [Code::NestingTooDeep], "{body}");
         }
     }
 

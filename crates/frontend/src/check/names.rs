@@ -723,7 +723,8 @@ pub(super) fn local_type_error(name: &str, span: Span, bound: Span) -> Diagnosti
 /// The first function above `declaration` in its scope that it duplicates, R-186: of its name, a member's whichever alias
 /// of its type is written, or of its operator's or conversion's owner and symbol, and equal in parameter and result
 /// types. One whose signature is an error and a forward declaration, whose definition stands below it, R-256, duplicate
-/// nothing. A macro duplicates every function of its name, whatever its parameters, R-255.
+/// nothing. A macro and a function of its name duplicate each other whatever their parameters, R-255. Another kind of
+/// declaration of the name is `names_diagnostics`' error.
 pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
     let known = |declaration: Declaration| {
         let signature = queries::declaration_signature(db, declaration);
@@ -758,12 +759,13 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
     }?;
     // One function has no other to equal, so its signature is not asked for its name.
     let mut above = named.entries().map(|entry| entry.declaration).take_while(|&other| other != declaration).peekable();
-    let first = *above.peek()?;
-    if queries::is_macro(db, declaration) || queries::is_macro(db, first) {
-        return Some(first);
+    above.peek()?;
+    // A macro's signature is skipped, so `known` says nothing of one.
+    if queries::is_macro(db, declaration) {
+        return above.find(|&other| queries::is_macro(db, other) || known(other).is_some());
     }
     let told = known(declaration)?;
-    above.find(|&other| known(other).as_ref() == Some(&told))
+    above.find(|&other| queries::is_macro(db, other) || known(other).as_ref() == Some(&told))
 }
 
 impl<'checker> BodyChecker<'checker> {
@@ -1106,6 +1108,10 @@ impl<'checker> BodyChecker<'checker> {
                 self.value_waits("P3")
             }
             SignatureKind::Skipped if queries::is_macro(self.db, named.first()) => {
+                // An expansion that gave its error leaves its calls as written, a macro among their arguments.
+                if self.view.is_incomplete() {
+                    return self.error_expression();
+                }
                 let message = format!("`{name}` is a macro, used as a value");
                 self.error(Code::KindWrong, message, span, "only a call of it expands");
                 self.error_expression()
