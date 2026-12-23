@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, file_broken, declaration_path, type_symbol};
 use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
 use crate::lang::Scalar;
-use crate::layout::{LayoutKind, type_layout};
+use crate::layout::{LayoutKind, declarations_held, type_layout};
 use harness::log::Level;
 
 /// How the lowering lays out a type, the checker's answer so the lowering reads no type.
@@ -191,6 +191,45 @@ struct Shapes<'shapes> {
 impl Shapes<'_> {
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
+        let known = |declaration| self.known.contains_key(&declaration_index(declaration));
+        if written.as_named(self.db).is_none_or(known) {
+            return self.shape_with_parts(written);
+        }
+        // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes.
+        let mut open = vec![written];
+        while let Some(&next) = open.last() {
+            let held = self.aggregates_unknown(next);
+            if held.is_empty() {
+                open.pop();
+                if !open.is_empty() {
+                    self.shape_with_parts(next);
+                }
+            } else {
+                open.extend(held.into_iter().rev());
+            }
+        }
+        self.shape_with_parts(written)
+    }
+
+    /// The aggregates `written` holds by value whose layouts are not added yet; none of a type without a size.
+    fn aggregates_unknown(&self, written: Type) -> Vec<Type> {
+        let Some(declaration) = written.as_named(self.db) else { return Vec::new() };
+        if self.known.contains_key(&declaration_index(declaration))
+            || !matches!(type_layout(self.db, written).kind, LayoutKind::Struct { .. } | LayoutKind::Union { .. })
+        {
+            return Vec::new();
+        }
+        let held = declarations_held(self.db, declaration).into_iter();
+        held.filter(|held| !self.known.contains_key(&declaration_index(*held)))
+            .map(|held| Type::named(self.db, held))
+            .filter(|&held| {
+                matches!(type_layout(self.db, held).kind, LayoutKind::Struct { .. } | LayoutKind::Union { .. })
+            })
+            .collect()
+    }
+
+    /// `shape` of a type whose aggregates are added, so that asking for a part's goes no deeper.
+    fn shape_with_parts(&mut self, written: Type) -> Shape {
         if let Some(scalar) = written.as_scalar() {
             return Shape::Scalar(scalar);
         }
@@ -215,13 +254,17 @@ impl Shapes<'_> {
             LayoutKind::Struct { offsets } => {
                 let signature = queries::declaration_signature(self.db, declaration);
                 let SignatureKind::Struct(fields) = &signature.kind else { return Shape::Void };
-                offsets.iter().zip(fields).map(|(&offset, field)| (offset, self.shape(field.field_type))).collect()
+                offsets
+                    .iter()
+                    .zip(fields)
+                    .map(|(&offset, field)| (offset, self.shape_with_parts(field.field_type)))
+                    .collect()
             }
             LayoutKind::Union { tag, payload_offset } => {
                 let signature = queries::declaration_signature(self.db, declaration);
                 let SignatureKind::Union(variants) = &signature.kind else { return Shape::Void };
                 let payloads = variants.iter().map(|variant| {
-                    (*payload_offset, variant.payload.map_or(Shape::Void, |payload| self.shape(payload)))
+                    (*payload_offset, variant.payload.map_or(Shape::Void, |payload| self.shape_with_parts(payload)))
                 });
                 [(0, Shape::Scalar(*tag))].into_iter().chain(payloads).collect()
             }

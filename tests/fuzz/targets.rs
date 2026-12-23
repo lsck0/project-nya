@@ -810,6 +810,10 @@ const PLACE_SOURCES: &[&str] = &[
     "scope main;\nconst f := fn(a: u32) {\n    let mut b: u32 = a;\n    b = a +;\n};\n",
     "scope main;\nconst f := fn(a: u32) {\n    = a;\n};\n",
     "scope main;\nconst P := struct { x: u32; };\nconst f := fn() {\n    let p: P = .{ x = & };\n};\n",
+    // Places reached through a call that never returns, with values the place would have typed.
+    "scope main;\nconst meta := scope \"std/meta\";\nconst P := struct { x: u32; };\n@c_import const stop: fn() -> noreturn;\n\
+     const f := fn() {\n    *stop() = 1;\n};\nconst g := fn() {\n    stop().x = 2;\n};\nconst h := fn() {\n    \
+     meta.element(stop(), 1).x = 3;\n};\nconst i := fn() {\n    stop() = P.{ x = 4 };\n};\n",
 ];
 const CHECK_MUTATIONS: u64 = 2_000;
 

@@ -296,12 +296,17 @@ impl SignatureReader<'_> {
             }
             NodeKind::Chain => {
                 let children = view.children(node);
-                if let [operator] = children.as_slice()
-                    && view.token_text(*operator).bytes().all(|byte| byte == b'*')
+                if let [operator, operand @ ..] = children.as_slice()
+                    && view.kind(*operator) == NodeKind::Operator
+                    && view.token_text(*operator).bytes().all(|byte| matches!(byte, b'*' | b'&'))
+                    && (operand.is_empty() || view.token_text(*operator).contains('&'))
                 {
-                    let span = view.token_span(*operator);
-                    let message = "`*` points to the type after it, `*T`, and none stands there".to_owned();
-                    self.error(Code::OperatorUnknown, message, span, "no type");
+                    let (message, label) = if view.token_text(*operator).contains('&') {
+                        ("a pointer's type is written `*T`, and `&` points to a value", "no operator of a type")
+                    } else {
+                        ("`*` points to the type after it, `*T`, and none stands there", "no type")
+                    };
+                    self.error(Code::OperatorUnknown, message.to_owned(), view.token_span(*operator), label);
                     return Type::ERROR;
                 }
                 let [operator, operand] = children.as_slice() else { harness::not_supported("P1a") };

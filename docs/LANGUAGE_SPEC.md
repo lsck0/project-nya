@@ -433,8 +433,10 @@ pub const Item.fits := fn(item: *Item) -> b8 {
       (glyphs prototype: `src/check.rs#Checker::callee_resolve`).
 - [x] **R-028** Struct and union fields have no visibility. Every field of every struct is readable wherever the
       struct's layout is visible, all of it but an `@opaque` struct outside its declaring scope, R-133, and writable
-      there wherever the struct is reached through something `mut`, R-047. A visibility word before a field, `private
-      health: u32;`, is an error at that word, with a certain fix deleting it, R-141.
+      there wherever the struct is reached through something `mut`, R-047. A visibility word before a field or a
+      variant, `pub`, `private`, `public` or `protected`, as in `private health: u32;`, is an error at that word, with
+      a certain fix deleting it, R-141; several before one name are one error. The last three are names like any other
+      where no name follows, `private: u32;`.
 - [ ] ~~**R-023** A struct field marked `private` is visible only inside the declaring module.~~ Dropped, every field is
       public, R-028.
 

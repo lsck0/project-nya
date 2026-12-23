@@ -2130,30 +2130,43 @@ impl Parser<'_> {
         self.list_node(NodeKind::Field, first, mark)
     }
 
-    /// Whether a visibility word stands before a member's name, `pub x: u32;`; `private: u32` is a field of that name.
-    fn visibility_at(&self) -> bool {
-        let is_word = match self.peek() {
+    /// How many visibility words stand before a member's name: one in `pub x: u32;`, two in `private pub x: u32;` and
+    /// none in `private: u32;`, a field of that name.
+    fn visibility_count(&self) -> usize {
+        let is_word = |offset: usize| match self.kind_at(offset) {
             TokenKind::Pub => true,
-            TokenKind::Identifier => VISIBILITY_WORDS.contains(&self.text_at(0)),
+            TokenKind::Identifier => VISIBILITY_WORDS.contains(&self.text_at(offset)),
             _ => false,
         };
-        is_word && self.kind_at(1) == TokenKind::Identifier
+        let mut words = 0;
+        while is_word(words) {
+            words += 1;
+        }
+        // The last word is the name where no other name follows.
+        while words > 0 && self.kind_at(words) != TokenKind::Identifier {
+            words -= 1;
+        }
+        words
     }
 
-    /// Refuses the visibility word before a member, R-028, and passes over it.
+    /// Refuses the visibility words before a member, R-028, one error for all of them, and passes over them.
     fn visibility_refuse(&mut self) {
-        if !self.visibility_at() {
+        let words = self.visibility_count();
+        if words == 0 {
             return;
         }
-        let word = self.tree.tokens.range(TokenIndex(self.token(0)));
-        let name = self.tree.tokens.range(TokenIndex(self.token(1)));
-        let message = format!("a field has no visibility, and `{}` goes", String::from_utf8_lossy(self.text_at(0)));
+        let range = |parser: &Self, offset| parser.tree.tokens.range(TokenIndex(parser.token(offset)));
+        let (start, end, name) = (range(self, 0).start, range(self, words - 1).end, range(self, words).start);
+        let written: Vec<_> = (0..words).map(|offset| String::from_utf8_lossy(self.text_at(offset))).collect();
+        let message = format!("a field has no visibility, and `{}` goes", written.join(" "));
         let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
-            .with_primary(Span::new(self.file, word.start, word.end), "no word stands before a field")
+            .with_primary(Span::new(self.file, start, end), "no word stands before a field")
             .with_note("every field is readable wherever its type is, R-028")
-            .with_edit(Applicability::Certain, Span::new(self.file, word.start, name.start), "");
+            .with_edit(Applicability::Certain, Span::new(self.file, start, name), "");
         self.tree.diagnostics.push(diagnostic);
-        self.advance();
+        for _ in 0..words {
+            self.advance();
+        }
     }
 
     /// Marks and tags, `@name(arguments)` and `#Name.{ ... }`, R-073, and whether they are marks alone.
@@ -4301,7 +4314,7 @@ mod tests {
 
     #[test]
     fn a_visibility_word_before_a_field_is_one_error_a_certain_fix_deletes() {
-        for word in ["private", "public", "protected", "pub"] {
+        for word in ["private", "public", "protected", "pub", "private pub", "pub public"] {
             for (members, fixed) in [
                 ("struct { WORD health: u32; mana: u32; }", "struct { health: u32; mana: u32; }"),
                 ("struct { health: u32; WORD mana: u32 = 3; }", "struct { health: u32; mana: u32 = 3; }"),

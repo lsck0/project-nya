@@ -6400,11 +6400,15 @@ confirmed it. Requirement ids point to where the rule lives now.
 - 2026-12-23, operators without operands, joined pointer operators and visibility words, decided by the agent under the
   principles of R-257, R-028, R-337 (no crash on a program) and R-380 (one diagnostic for one mistake): an operator with
   nothing around it reads as one that takes no operand, R-257, so the parser accepts `x = &;` and the checker reports
-  `N0015`, saying of `&` and `*` which operand they want. Joined `*` and `&` are one token and an operator each, so
-  each counts against the nesting limit, in an expression as in a type, `N0004` past 256. The words R-028 refuses
-  before a field are `pub`, `private`, `public` and `protected`, each only where a name follows it, so a field may have
-  one of the last three as its name. Rejected: a parser's error for the operator (the grammar of R-007 and the parser
-  would part, and R-257's own operators with it).
+  `N0015`, saying of `&` and `*` which operand they want. A prefix operator holds the operand after it, so each is a
+  level of nesting beside those of the parser's edges, 2026-12-22, joined `*` and `&`, one token, being an operator
+  each, in an expression as in a type, and `N0004` stands past 256. A type a body infers has no such bound, a `let` that
+  points to the last one going one deeper, so nothing walks a type by recursion, and a diagnostic writes one 256 levels
+  deep and `...` for the rest. `&` in a type is `N0015` too. A place reached through a value that never returns,
+  `exit(3) = 1;`, gives the value on its right no type, so a literal there takes its own. The words R-028 refuses before
+  a field are `pub`, `private`, `public` and `protected`, each only where a name follows it, so a field may have one of
+  the last three as its name. Rejected: a parser's error for the operator (the grammar of R-007 and the parser would
+  part, and R-257's own operators with it).
 
 - 2026-12-23, constants of a function's body, decided by the agent under the principles of R-025 (one symbol in every
   build), R-198 (order says nothing), R-210 and R-381: a constant a body declares, a function among them, is a

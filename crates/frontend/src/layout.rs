@@ -4,10 +4,12 @@
 //! its payloads. Every target of R-002 has 8-byte pointers and these scalar alignments, so the layout names no target
 //! until one differs.
 
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::check::{Db, SignatureKind, Type, TypeKey};
-use crate::database::{Declaration, declaration_layout, declaration_signature};
+use crate::database::{Declaration, declaration_index, declaration_layout, declaration_signature};
 use crate::lang::Scalar;
 
 /// The size and alignment of a pointer and of a function value, which is a function's address.
@@ -134,9 +136,66 @@ fn parts_of(kind: &SignatureKind) -> Vec<Option<Type>> {
     }
 }
 
+/// The most layouts a thread builds inside one another. Types that hold one another deeper are laid out from the
+/// innermost, so no program's types need a stack of their depth.
+const NESTED_BUILDS_MAX: u32 = 64;
+
+thread_local! {
+    /// The layouts this thread is building, each for the one before it. It decides how a layout is reached, never what
+    /// it is.
+    static NESTED_BUILDS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// One layout's build counted in `NESTED_BUILDS` until it ends, a cancelled query's unwinding included.
+struct NestedBuild;
+
+impl NestedBuild {
+    /// The build and how many are around it.
+    fn enter() -> (Self, u32) {
+        let around = NESTED_BUILDS.get();
+        NESTED_BUILDS.set(around + 1);
+        (Self, around)
+    }
+}
+
+impl Drop for NestedBuild {
+    fn drop(&mut self) {
+        NESTED_BUILDS.set(NESTED_BUILDS.get() - 1);
+    }
+}
+
+/// The declared types `declaration` holds by value, each once, those of one part after another.
+pub(crate) fn declarations_held(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
+    let mut met = BTreeSet::new();
+    let parts = parts_of(&declaration_signature(db, declaration).kind).into_iter().flatten();
+    parts.filter_map(|part| part.as_named(db)).filter(|&part| met.insert(declaration_index(part))).collect()
+}
+
+/// Lays out what `declaration` holds at any depth, the innermost types first, so each finds its parts' layouts built.
+fn layouts_held_build(db: Db<'_>, declaration: Declaration) {
+    let mut met = BTreeSet::from([declaration_index(declaration)]);
+    let mut open = vec![(declaration, declarations_held(db, declaration).into_iter())];
+    while let Some((holder, parts)) = open.last_mut() {
+        if let Some(part) = parts.next() {
+            if met.insert(declaration_index(part)) {
+                open.push((part, declarations_held(db, part).into_iter()));
+            }
+            continue;
+        }
+        if *holder != declaration {
+            declaration_layout(db, *holder);
+        }
+        open.pop();
+    }
+}
+
 /// `declaration_layout`'s body. A part without a size leaves the whole without one, a cycle's before a size's, so the
 /// answer does not depend on the order of the parts.
 pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> TypeLayout {
+    let (_nested, around) = NestedBuild::enter();
+    if around == NESTED_BUILDS_MAX {
+        layouts_held_build(db, declaration);
+    }
     let kind = &declaration_signature(db, declaration).kind;
     if matches!(kind, SignatureKind::Struct(_) | SignatureKind::Union(_))
         && crate::database::needs_too_long(db, declaration)

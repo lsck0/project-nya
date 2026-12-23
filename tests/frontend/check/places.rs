@@ -1,9 +1,16 @@
 //! Places and structs: literals of structs and unions, a field of a struct place, and the one implicit conversion between
 //! pointers.
 
+use std::path::Path;
+
+use frontend::check::Type;
+use frontend::layout::LayoutKind;
+use frontend::loader::{Layout, load};
+use harness::jobs::ThreadExecutor;
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{SOURCE_PATH, STD_PATH, check_run, codes_and_lines, platform_with_std};
+use super::super::database::{database_of, declared};
 
 #[test]
 fn a_field_of_a_field_is_read_as_its_own_type() {
@@ -186,9 +193,12 @@ fn an_operator_without_its_operand_is_one_error() {
         let source = format!("let mut value: u32 = 1; {statement}");
         assert_eq!(statement_codes(&source), [("N0015".to_owned(), 15)], "{statement}");
     }
-    let source = b"scope main;\n\nconst f := fn(pointer: *) {};\n";
-    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
-    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0015".to_owned(), 3)]), "a `*` without its type");
+    for written in ["*", "&", "&&", "&u64", "&mut u64", "&*u64", "*&u64", "**&&u64"] {
+        let source = format!("scope main;\n\nconst f := fn(pointer: {written}) {{}};\n");
+        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0015".to_owned(), 3)]), "`{written}`");
+        assert_eq!(statement_codes(&format!("let pointer: {written} = 3;")), [("N0015".to_owned(), 15)], "{written}");
+    }
 }
 
 /// A `noreturn` value stands wherever a pointer or a struct is wanted, and gives `noreturn`.
@@ -201,6 +211,9 @@ fn a_place_form_takes_a_value_that_never_comes() {
         "let value: *Point = &mut stop().x;",
         "let value: *u8 = meta.element(stop(), 1);",
         "*stop() = 3;",
+        "*stop() = true;",
+        "stop() = \"text\";",
+        "stop() = Point.{ x = 1 };",
         "stop().x = 3;",
         "stop() = 3;",
         "meta.element(stop(), 1).x = 3;",
@@ -209,8 +222,55 @@ fn a_place_form_takes_a_value_that_never_comes() {
             "scope main;\n\nconst meta := scope \"std/meta\";\n\nconst Point := struct {{\n    x: u32;\n}};\n\n\
              @c_import const stop: fn() -> noreturn;\n\nconst f := fn() {{\n    {statement}\n}};\n"
         );
-        let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+        let platform = platform_with_std(Seed(0));
+        let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!((code, diagnostics.len()), (0, 0), "{statement}: {diagnostics:?}");
+        let layout = Layout { std: STD_PATH.into(), project: "/project".into() };
+        let executor = ThreadExecutor::new(1);
+        let database = load(&platform, &executor, layout, Path::new(SOURCE_PATH)).database;
+        let root = database.files().iter().copied().find(|&file| database.path(file) == Path::new(SOURCE_PATH));
+        let declarations = database.declarations(root.expect("the root is loaded"));
+        let lowered = declarations
+            .into_iter()
+            .any(|found| database.declaration_key(found).name == "f" && database.function_input(found).is_some());
+        assert!(lowered, "{statement}: a function that checks is lowered");
+    }
+}
+
+/// A type inferred one level deeper by each `let` passes what a program may write; its name is cut, and nothing that
+/// walks it needs a stack of its depth.
+#[test]
+fn a_type_deeper_than_any_written_one_is_named_up_to_a_depth() {
+    let mut source = "scope main;\n\nconst f := fn() {\n    let a0: u64 = 1;\n".to_owned();
+    for index in 1..=20_000 {
+        source.push_str(&format!("    let a{index} := &a{};\n", index - 1));
+    }
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), format!("{source}}};\n").as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let refused = format!("{source}    let last: u8 = a20000;\n}};\n");
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), refused.as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0009".to_owned(), 20_005)]));
+    let found = format!("expected `u8`, found `{}...`", "*".repeat(256));
+    assert_eq!(diagnostics[0]["message"].as_str(), Some(found.as_str()));
+}
+
+/// Structs that hold one another 20,000 deep, the outermost first, are laid out and lowered.
+#[test]
+fn a_chain_of_structs_needs_no_stack_of_its_length() {
+    let mut source = "scope main;\n\n".to_owned();
+    for index in (1..=20_000).rev() {
+        source.push_str(&format!("const T{index} := struct {{ held: T{}; }};\n", index - 1));
+    }
+    source.push_str(
+        "const T0 := struct { value: u64; };\n\nconst f := fn(value: *T20000) -> T20000 {\n    return value;\n};\n",
+    );
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let cycle = source.replacen("value: u64", "value: T20000", 1);
+    let database = database_of(&cycle);
+    for name in ["T20000", "T0", "T7"] {
+        let written = Type::named(&database, declared(&database, name));
+        assert_eq!(database.type_layout(written).kind, LayoutKind::Cyclic, "{name} holds itself");
     }
 }
 

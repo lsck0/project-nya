@@ -111,8 +111,9 @@ R-102, R-118; fields read and written through any place, R-028, R-113; `&`, `&mu
 read of R-283; `mut` held at each write, R-047; `meta.element`, R-247; and their lowering, natively up to the largest
 type. An operator without its operand is `N0015`, each joined `*` or `&` counts against the nesting limit, and a
 visibility word before a field is `N0003` with the fix that deletes it. The `check` fuzz target holds that a body the
-checker gave up on has a diagnostic, and `[bench.check_literal]` holds a literal's check linear in its fields. Indexed
-elements, P1b, defaults of fields, P3, and `limits.of`, P1b, report their phase.
+checker gave up on has a diagnostic, and `[bench.check_literal]` counts a literal's of 4,000 fields, a row that gates
+nothing before the first `cargo xtask ci full` writes its count. Indexed elements, P1b, defaults of fields, P3, and
+`limits.of`, P1b, report their phase.
 
 ## Next
 
@@ -121,8 +122,7 @@ elements, P1b, defaults of fields, P3, and `limits.of`, P1b, report their phase.
   `llvm_sys` only in `crates/nya_native`; the scan of emitted IR for `nsw`, `nuw`, `exact`, `inbounds` and `noundef`;
   `benches/compile_cold` with its fallback counts, the two `cargo build` times and the ORC, lld and IR per line
   measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
-  fix of `0x1.8`, R-262. At P2,
-  with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
+  fix of `0x1.8`, R-262. At P2, with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through

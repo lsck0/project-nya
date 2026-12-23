@@ -92,11 +92,16 @@ impl BodyChecker<'_> {
         let written = self.run_check(target, None);
         let place = self.place_named(written, target);
         let writable = place.is_some_and(|place| self.place_writable(place, self.run_span(target)));
-        let place_type = place.map_or(Type::ERROR, |place| self.body.place_types[place as usize]);
-        let value = self.run_check(value, Some(place_type));
+        let never = self.type_of(written).is_never(self.db);
+        // A target that never returns gives the value no type to take, and one in error takes any without a word.
+        let place_type = match place {
+            Some(place) => Some(self.body.place_types[place as usize]),
+            None => (!never).then_some(Type::ERROR),
+        };
+        let value = self.run_check(value, place_type);
         Some(match place {
             Some(place) if writable => Statement::Assign { place, value },
-            None if self.type_of(written).is_never(self.db) => {
+            None if never => {
                 self.unreached.push(value);
                 Statement::Expression(written)
             }
