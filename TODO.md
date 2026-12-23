@@ -194,6 +194,62 @@ corpus waits for the question on where its table is printed, Questions.
 - `xtask/src/change.rs`, `steps_list`: a loosening that landed without a Decisions entry fails a later branch that
   merges the trunk; it fails closed.
 
+Known wrong or unproven in the library of `std/`, found by reading:
+
+- `std/`: 306 of its 309 files have only been parsed. `nya check` stops at P5, in `std/math/shader.nl` at P1a, before
+  their types, so only the trunk's `core.nl`, `io.nl` and `meta.nl` are checked, and most of the library has never run.
+- `std/core.nl`, `io.nl` and `meta.nl` of the library wait on `wip/std-prelude`, the trunk's own in their place, so
+  `Slice`, `Result` and many more names of `std/` and `engine/` do not resolve. Each comes over in parts, a part as soon
+  as its phase lands. The phases below follow from Plan and what the files use; none was tried.
+- `std/meta.nl`, whole at P7, the first of the three: at P5 the intrinsics and types of reflection that name no `Result`
+  and no `?T`, at P6 those that do, R-034, R-035, and at P7 the rest, once `std/arena`, `std/error`, `std/list`,
+  `std/slice` and `std/text`, which it imports, check.
+- `std/core.nl`, whole at P9, block by block, each with those of its 19 imports it uses: at P1b `Option`, `Slice`,
+  ranges, `and`, `or` and the control forms the parser reads; at P5 the generic operators and the templates that splice
+  a label or a bound, `loop:$label` and `limit $bound`, 14 syntax errors today, R-268; at P6 `Result`, `!`, `?` and the
+  shapes, R-223, R-237; at P7 `Parseable`, printing and the test tags; at P9 `Sendable`, R-250.
+- `std/core.nl`, before it is whole: its names `bench`, `Integer`, `OneOf`, `Plain` and `traps` are also constants of
+  `std/build.nl`, `std/meta.nl`, `std/cli.nl`, `std/text/index.nl`, `std/test/index.nl` and `std/test/tags.nl`, which
+  R-021 then refuses as shadowing.
+- `std/core.nl`, `io.nl` and `meta.nl` import `std/text`, `io.nl` also `std/math`, and both are directories, which the
+  loader answers with `not supported yet: P5`. The loader reads the prelude for every program, so a part that brings one
+  of these imports stops all of them until then: before P5 only parts without them come over.
+- `std/io.nl`, whole at P9: at P5 `print` and `println` as macros, R-209; at P7 `Writer` and `Reader`, which need
+  `Result`, `std/error` and `std/text`; at P8 `eprint`, `eprintln` and the rest of R-317; at P9 `Stream`, whose lock
+  comes from `std/thread` and `std/atomic`, R-202, R-250.
+- `std/sim/process.nl`, `Program.run`: a child program that leaves does not close its files, so its locks stay.
+- `std/sim/schedule.nl`, `Schedule.threads_end`: a visitor that lost its host to the power and had no turn yet is told
+  `.exited` where a second visitor's exit follows. It needs a value, set once, that says why the visit ended.
+- `std/sim/schedule.nl`, `Schedule.step_begin`: each step looks at every thread the run ever started.
+- `std/sim/record.nl`, `Log.start_refused`: each start walks to the caller's next entry, to the end for a thread that
+  has none.
+- `std/sim/record.nl`, `record` around a simulated table: a thread ended between the inner join and `Thread.join` taking
+  the arena over leaves an arena listed as joined that nobody holds.
+- `std/sim/record.nl`, `Log.turn_wait`: a replay past its recording says so only after some tens of seconds.
+- `std/db/notice.nl`, the timed wait of `Subscription.wait`: it is not recorded, so a replay of it can diverge.
+- `std/sim/record.nl`, `replay_start`: a crash of the replay before the end of the recording, as without memory, ends
+  with the recorded status. That should count only at the entry `the crash`, any other crash being 101.
+- `std/sim/record.nl`, suspected: what a replay prints has the real result, so with `| head` a faithful replay may note
+  a loss, change its status and report a divergence. Such a write should answer with the full count.
+- `std/sim/record.nl`, a replayed crash: the program's own crash handler does not run, so what it printed is not shown,
+  and a supervised program that started again has no status in its recording, so its replay ends with 101.
+- `std/os/windows/signal.nl`, `handler`, suspected: it puts a signal into the outermost platform table and `next` takes
+  it from the innermost, so a recorded program never receives Ctrl-C. All should use the innermost.
+- `std/http/transport.nl`, `curl_transfer`, R-165: HTTP is not recorded, so a replay refuses each request with
+  `.not_recorded`. It needs a table for `context.http` beside those that `std/sim/record.nl` records, whose entry holds
+  the request's digest and the whole reply without its secret headers, and `Context.for_thread`, `std/context.nl`,
+  handing `http` on.
+- `std/sim/record.nl`, two tests to write for replays: a thread that nobody joins calls in a loop while the main thread
+  exits, and one thread traps after a long computation while another calls in a loop.
+- `std/console/shell.nl`, `script_step` with `Refused.format`: who presses a key bound to a command they may not run is
+  told its name, which `Console.binding_at` hides from them. It should say only that the key's line is not for them.
+- `std/console/shell.nl`, `binding_run` and `Console.fire`: where the key's script cannot begin, `fire` answers true,
+  the presser is told nothing, and each press logs a warning without a bound.
+- `std/db/connection.nl`, `Statement.column_name` and `Row.value`: their `requires` calls SQLite, which is not pure,
+  R-240.
+- `std/file.nl`, `name_draw`: with no entropy and a clock that stands, a second try draws the same name.
+- `std/file.nl`, the leftovers of a crash: the owner of the directory could put a pipe in place of one.
+
 ## Spec gaps decided by the agent
 
 - 2026-12-23, nya IR's remaining rows: vectors as type words, where `f16` stands, the module's own fused multiply-add,
