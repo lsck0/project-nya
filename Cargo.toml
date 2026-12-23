@@ -70,7 +70,7 @@ path = "tests/backend/main.rs"
 # spawning `NYA_BIN`; every other target is fast, PROJECT_SPEC, Development.
 
 [package.metadata.ci]
-full = ["cli", "determinism", "editors", "fuzz", "golden", "lsp", "simulation"]
+full = ["cli", "determinism", "editors", "fuzz", "golden", "lsp", "shaders", "simulation"]
 # The listed tests that exist only under `--cfg shuttle`, which `cargo xtask ci full`'s shuttle step alone builds and
 # runs.
 shuttle = ["tests/harness/jobs.rs::r015_shuttle_explores_the_pool_and_replays_a_failing_schedule_from_its_seed"]
@@ -138,6 +138,10 @@ path = "tests/lsp/main.rs"
 [[test]]
 name = "properties"
 path = "tests/properties.rs"
+
+[[test]]
+name = "shaders"
+path = "tests/shaders.rs"
 
 [[test]]
 name = "simulation"

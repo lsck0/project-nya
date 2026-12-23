@@ -19,6 +19,7 @@ use fuzz::generate_shader::{
 };
 
 use crate::BUILD_DIRECTORY;
+use crate::device::{device_run, runner_build};
 
 /// Runs a tool of the devenv over a module; its output, or what it says is wrong with the module.
 fn tool_run(platform: &Platform, program: &str, arguments: &[&str], module: &Path) -> Result<String, String> {
@@ -68,49 +69,13 @@ const LIBRARY_RUNS: SeededTest = SeededTest {
     name: "codegen_spirv::body::the_librarys_functions_give_the_cpus_results_on_a_device",
     seeds_full: 8,
 };
-fn exported(name: &str) -> String {
-    Platform::real().environment.variable(name).unwrap_or_else(|| panic!("the devenv exports {name}"))
-}
-
 fn spirv_directory() -> PathBuf {
     Path::new(BUILD_DIRECTORY).join("spirv")
 }
 
-/// `run.c` built against the devenv's SDL, one program for each test.
+/// The device's runner, one program for each test.
 pub(super) fn runner(platform: &Platform, name: &str) -> PathBuf {
-    let sdl = exported("NYA_SDL3");
-    let (include, library) = sdl.split_once(':').expect("NYA_SDL3 names two directories");
-    let program = spirv_directory().join(name);
-    platform.files.write(&program.with_extension("txt"), sdl.as_bytes()).expect("the directory is made");
-    let runpath = format!("-Wl,-rpath,{library}");
-    let output = program.to_string_lossy();
-    let words =
-        ["-std=c23", "-Wall", "-Werror", "-O1", "-I", include, "tests/backend/codegen_spirv/run.c", "-L", library];
-    let arguments = crate::arguments(&[words.as_slice(), &[&runpath, "-lSDL3", "-o", &output]].concat());
-    let command =
-        ProcessCommand { program: PathBuf::from("clang"), arguments, directory: None, environment: Vec::new() };
-    let built = platform.processes.run(&command).expect("clang runs");
-    assert_eq!(built.code, Some(0), "{}", String::from_utf8_lossy(&built.stderr));
-    program
-}
-
-/// Runs shaders through SDL's GPU API on Mesa's software device, with no window and Vulkan's validation layer on;
-/// what the runner writes to `output`. A warning is no failure: SDL's own barriers over a volume give one.
-fn device_run(platform: &Platform, program: &Path, arguments: Vec<String>, output: &Path) -> Result<Vec<u8>, String> {
-    let variables = [
-        ("SDL_VIDEO_DRIVER", "offscreen".to_owned()),
-        ("SDL_VULKAN_LIBRARY", exported("NYA_VULKAN_LOADER")),
-        ("VK_DRIVER_FILES", exported("NYA_VULKAN_DRIVER")),
-        ("VK_LAYER_PATH", exported("NYA_VULKAN_LAYERS")),
-    ];
-    let environment = variables.map(|(name, value)| (name.to_owned(), value)).to_vec();
-    let command = ProcessCommand { program: program.to_path_buf(), arguments, directory: None, environment };
-    let ran = platform.processes.run(&command).expect("the runner runs");
-    let said = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
-    if ran.code != Some(0) || said.contains("VUID") || said.contains("Validation Error") {
-        return Err(format!("the device's run ended with {:?}: {said}", ran.code));
-    }
-    platform.files.read(output).map_err(|error| error.to_string())
+    runner_build(platform, &spirv_directory().join(name))
 }
 
 fn shader_write(platform: &Platform, name: &str, code: &ShaderCode) -> String {
@@ -160,6 +125,15 @@ pub(super) fn compute_run(
         arguments.extend(written(4 * TRAP_BUFFER_WORDS.len()));
     }
     device_run(platform, program, arguments, &output)
+}
+
+/// The step a filter's place between two texels snaps to on the device, 2^-`subTexelPrecisionBits` of the way.
+fn filter_step(platform: &Platform, program: &Path) -> f32 {
+    let output = program.with_extension("limits");
+    let arguments = vec!["limits".to_owned(), output.to_string_lossy().into_owned()];
+    let bytes = device_run(platform, program, arguments, &output).unwrap_or_else(|error| panic!("{error}"));
+    let bits = u32::from_le_bytes(bytes.try_into().expect("the limit is one word"));
+    1.0 / (1u32 << bits) as f32
 }
 
 /// Draws the square; the target's bytes.
@@ -573,7 +547,8 @@ struct Texels {
 impl Texels {
     fn random(random: &mut Random, size: [usize; 3], lanes: usize) -> Self {
         let count = size.iter().product::<usize>() * lanes;
-        Self { size, lanes, values: (0..count).map(|_| random.below(256) as f32).collect() }
+        let values = (0..count).map(|_| random.below(u64::from(TEXEL_MAX) + 1) as f32).collect();
+        Self { size, lanes, values }
     }
 
     fn load(&self, [x, y, z]: [usize; 3], lane: usize) -> f32 {
@@ -602,6 +577,14 @@ impl Texels {
         [(x.0, y.1), (x.1, y.1), (x.1, y.0), (x.0, y.0)].map(|(x, y)| self.load([x, y, 0], 0))
     }
 
+    /// Whether `at` lies further than `step` from where the four texels `gather` gives change.
+    fn is_gather_certain(&self, at: [f32; 3], step: f32) -> bool {
+        [0, 1].into_iter().all(|axis| {
+            let place = at[axis] * self.size[axis] as f32 - 0.5;
+            (place - place.round()).abs() > step
+        })
+    }
+
     /// The runner's words for the texture behind a sampler.
     fn sampled(&self, platform: &Platform, name: &str) -> Vec<String> {
         let format = if self.lanes == 4 { "rgba32" } else { "r32" };
@@ -616,6 +599,8 @@ impl Texels {
 /// `f32x4`s each invocation of `library_shader` writes: a row for each function it calls.
 const LIBRARY_ROWS: usize = 7;
 const LIBRARY_THREADS: usize = 64;
+/// The texels of the test hold whole numbers from 0 to this.
+const TEXEL_MAX: u8 = 255;
 const COLORS_SIZE: [usize; 3] = [5, 3, 1];
 const IMAGE_SIDE: usize = 8;
 
@@ -748,6 +733,9 @@ fn the_librarys_functions_give_the_cpus_results_on_a_device() {
     let shader = library_shader();
     readers_take("library", &shader).unwrap_or_else(|error| panic!("{error}"));
     let code = shader_generate(&shader, Form::Combined).unwrap_or_else(|error| panic!("{error}"));
+    let step = filter_step(&platform, &program);
+    // COMPILER_SPEC, The SPIR-V backend: a step of the texels' range for each axis mixed, their format being exact.
+    let room_per_axis = f32::from(TEXEL_MAX) * step;
     seeded_run(&LIBRARY_RUNS, |seed| {
         let mut random = Random::from_seed(seed);
         let colors = Texels::random(&mut random, COLORS_SIZE, 4);
@@ -778,15 +766,16 @@ fn the_librarys_functions_give_the_cpus_results_on_a_device() {
         for (number, rows) in results.as_chunks::<{ 4 * LIBRARY_ROWS }>().0.iter().enumerate() {
             let place: [f32; 4] = std::array::from_fn(|lane| places[4 * number + lane]);
             let at = [place[0], place[1], place[2]];
-            // A filter's share has 8 bits on a device, a 256th of the texels' range for each axis it mixes along.
             let near = |row: usize, expected: [f32; 4], room: f32| {
                 let given = &rows[4 * row..4 * row + 4];
                 let is_near = given.iter().zip(expected).all(|(given, expected)| (given - expected).abs() <= room);
                 assert!(is_near, "row {row} at {place:?}: the device gives {given:?} and the CPU {expected:?}");
             };
-            near(0, std::array::from_fn(|lane| colors.sample([at[0], at[1], 0.5], lane)), 2.0);
-            near(1, depths.gather(at), 0.0);
-            near(2, std::array::from_fn(|lane| volume.sample(at, lane)), 3.0);
+            near(0, std::array::from_fn(|lane| colors.sample([at[0], at[1], 0.5], lane)), 2.0 * room_per_axis);
+            if depths.is_gather_certain(at, step) {
+                near(1, depths.gather(at), 0.0);
+            }
+            near(2, std::array::from_fn(|lane| volume.sample(at, lane)), 3.0 * room_per_axis);
             let texel = [number % COLORS_SIZE[0], number / COLORS_SIZE[0] % COLORS_SIZE[1], 0];
             near(3, std::array::from_fn(|lane| colors.load(texel, lane)), 0.0);
             near(4, [COLORS_SIZE[0] as f32, COLORS_SIZE[1] as f32, 1.0, IMAGE_SIDE as f32], 0.0);

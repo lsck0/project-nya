@@ -618,6 +618,69 @@ tests = [
     { test = "tests/backend/codegen_llvm.rs::r087_no_module_puts_an_unaliased_pointer_attribute_on_a_nya_function", phase = "P6" },
 ]
 
+[R-090]
+tests = [
+    { test = "tests/shaders.rs::r090_compute_shader_with_regions_lowers_to_structured_spirv_passing_spirv_val", phase = "P10" },
+    { test = "tests/shaders.rs::r090_each_region_is_one_spirv_construct_with_its_merge_block", phase = "P10" },
+    { test = "tests/shaders.rs::r090_a_compute_entrys_arithmetic_on_a_device_is_its_cpu_runs_within_the_bounds", phase = "P10" },
+    { test = "tests/shaders.rs::r090_an_entry_with_every_region_on_a_device_gives_its_cpu_runs_values", phase = "P10" },
+]
+
+[R-091]
+tests = [
+    { test = "tests/backend/codegen_spirv.rs::r091_recursion_reached_from_a_shader_is_an_error_at_the_entry_naming_the_path", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_registry_callback_reached_from_a_shader_is_an_error_at_the_entry_naming_the_path", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_c_import_reached_from_a_shader_is_an_error_at_the_entry_naming_the_path", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_allocation_reached_from_a_shader_is_an_error_at_the_entry_naming_the_path", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_pointer_to_a_local_in_a_shader_is_an_error_at_the_entry_naming_the_path", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_context_reached_from_a_shader_is_an_error_at_the_entry_naming_the_path", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_64_bit_scalars_in_a_shader_need_requires_gpu_int64", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_requires_gpu_int64_is_an_error_when_building_for_wasm64_web", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r091_a_shader_counts_and_indexes_in_u32_where_the_cpu_counts_in_u64", phase = "P10" },
+    { test = "tests/shaders.rs::r091_a_trap_on_a_device_is_read_back_by_the_program", phase = "P10" },
+]
+
+[R-092]
+tests = [
+    { test = "tests/backend/codegen_spirv.rs::r092_the_seven_gpu_marks_are_compiler_marks_and_a_misspelt_one_is_undefined", phase = "P10" },
+    { test = "tests/shaders.rs::r092_gpu_workgroup_is_the_entry_local_size", phase = "P10" },
+    { test = "tests/shaders.rs::r092_gpu_layout_gives_std140_and_std430_offsets_on_the_cpu", phase = "P10" },
+    { test = "tests/shaders.rs::r092_an_array_std140_would_spread_is_an_error_at_the_field", phase = "P10" },
+    { test = "tests/shaders.rs::r092_a_packed_three_lane_field_has_no_address", phase = "P10" },
+]
+
+[R-093]
+tests = [
+    { test = "tests/backend/codegen_spirv.rs::r093_spirv_is_a_compile_time_slice_of_bytes", phase = "P10" },
+    { test = "tests/backend/codegen_spirv.rs::r093_pipeline_checks_the_vertex_output_is_the_fragment_input_field_by_field", phase = "P10" },
+    { test = "tests/shaders.rs::r093_spirv_constant_is_the_entry_module_as_bytes", phase = "P10" },
+]
+
+[R-094]
+tests = [
+    { test = "tests/shaders.rs::r094_spirv_is_the_fixed_subset_and_passes_spirv_val_naga_and_spirv_cross", phase = "P10" },
+    { test = "tests/shaders.rs::r094_wgsl_translates_at_compile_time_keeping_nya_names", phase = "P10" },
+    { test = "tests/shaders.rs::r094_every_example_shader_passes_spirv_val_naga_and_spirv_cross", phase = "P10" },
+    { test = "tests/shaders.rs::r094_every_renderer_shader_passes_spirv_val_naga_and_spirv_cross", phase = "P12" },
+]
+
+[R-095]
+tests = [
+    { test = "tests/backend/codegen_spirv.rs::r095_std_check_flags_overflow_sensitive_code_in_a_shader_body", phase = "P10" },
+    { test = "tests/shaders.rs::r095_shader_arithmetic_wraps_and_divides_as_wgsl_on_the_cpu_and_at_compile_time", phase = "P10" },
+]
+
+[R-096]
+tests = [
+    { test = "tests/shaders.rs::r096_shader_info_gives_resource_counts_and_bindings_at_compile_time", phase = "P10" },
+]
+
+[R-097]
+tests = [
+    { test = "tests/shaders.rs::r097_changed_shader_hands_the_program_its_new_spirv_and_translations", phase = "P10" },
+    { test = "tests/shaders.rs::r097_pipeline_failing_validation_keeps_the_old_one_and_prints_the_diagnostic", phase = "P10" },
+]
+
 [R-100]
 tests = [
     { test = "tests/cli/commands.rs::r100_character_literal_holds_its_scalar_value_at_run_time", phase = "P3" },
@@ -2015,4 +2078,10 @@ tests = [
     { test = "tests/editors.rs::r402_queries_one_copy_in_the_plugin_and_used_by_core", phase = "P4" },
     { test = "tests/editors.rs::r402_text_object_af_is_a_function_in_visual_and_operator_pending_mode", phase = "P4" },
     { test = "tests/editors.rs::r402_text_object_if_is_a_body_in_visual_and_operator_pending_mode", phase = "P4" },
+]
+
+[R-406]
+tests = [
+    { test = "tests/shaders.rs::r406_a_pipeline_draws_on_a_device_what_its_cpu_run_gives", phase = "P10" },
+    { test = "tests/shaders.rs::r406_sdl_creates_every_example_shader_from_its_spirv_and_its_info", phase = "P10" },
 ]

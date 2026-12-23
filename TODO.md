@@ -161,6 +161,9 @@ corpus waits for the question on where its table is printed, Questions.
   `benches/compile_cold` with its fallback counts, the two `cargo build` times and the ORC, lld and IR per line
   measurements; the generator reaching each node kind, opcode and code 100 times; the core `loop`'s `limit` trap; the
   fix of `0x1.8`, R-262. At P2, with R-261: an integer literal past 65,536 bits in an untyped constant, R-262.
+- P10's gate for R-406, `tests/shaders.rs`: SDL creates every shader of `examples/` from `gpu.spirv` and
+  `gpu.shader_info`, and a pipeline of the test is drawn and held against its CPU run. Drawing or dispatching each
+  example itself needs its inputs, so that clause joins when `examples/` holds shaders, `overview.nl` first.
 - Week 1's remaining items in order: `tests/checklist.rs`, `tests/determinism.rs`, the dotfiles request.
 - Week 4's backend, landed ahead of the checker: `crates/backend` (`ir.rs`, `ir/opcode.rs`, `codegen_llvm.rs`,
   `link.rs`), `crates/nya_native` and `crates/fuzz/src/generate_ir.rs`, its `[stage.codegen]` row measured through

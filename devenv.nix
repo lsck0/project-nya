@@ -102,6 +102,8 @@ in
     NYA_VULKAN_LOADER = "${pkgs.vulkan-loader}/lib/libvulkan.so.1";
     NYA_VULKAN_DRIVER = "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.x86_64.json";
     NYA_VULKAN_LAYERS = "${pkgs.vulkan-validation-layers}/share/vulkan/explicit_layer.d";
+    # The headers that name Vulkan's limits, which SDL's GPU API does not tell.
+    NYA_VULKAN_HEADERS = "${pkgs.vulkan-headers}/include";
     NYA_SDL3 = "${lib.getDev pkgs.sdl3}/include:${lib.getLib pkgs.sdl3}/lib";
     # Nix's linker wrapper keeps rustc's response file instead of expanding it into an oversized argument list.
     NIX_LD_USE_RESPONSE_FILE = "1";

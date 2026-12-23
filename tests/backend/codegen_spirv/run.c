@@ -13,10 +13,18 @@
 //     draws a square over the whole target, `side` texels wide as the picture is, its corners a vertex attribute or
 //     what the vertex entry makes of its index, a `picture` of `-` for a fragment entry without a texture; the output
 //     is the target's RGBA bytes
+//   run create <vertex|fragment|compute> <module> <entry> <output> <samplers> <storage textures> <storage buffers>
+//              <uniform buffers> <read-write textures> <read-write buffers> <x> <y> <z>
+//     creates the shader, or the compute pipeline, from what `gpu.shader_info` says of it; the output is one byte
+//   run limits <output>
+//     the output is one `u32`, the device's `subTexelPrecisionBits`
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #include <stdlib.h>
 #include <string.h>
+#define VK_NO_PROTOTYPES
+#include <vulkan/vulkan_core.h>
 
 [[noreturn]] static void fail(const char *step) {
     SDL_Log("%s: %s", step, SDL_GetError());
@@ -295,6 +303,76 @@ static void draw(SDL_GPUDevice *device, char **arguments) {
     SDL_ReleaseGPUGraphicsPipeline(device, pipeline);
 }
 
+static void create(SDL_GPUDevice *device, char **arguments) {
+    size_t code_size;
+    void *code = need(SDL_LoadFile(arguments[1], &code_size), "module");
+    Uint32 counts[9];
+    for (int index = 0; index < 9; index += 1) counts[index] = (Uint32)atoi(arguments[4 + index]);
+    if (strcmp(arguments[0], "compute") == 0) {
+        SDL_GPUComputePipelineCreateInfo info = {
+            .code_size = code_size,
+            .code = code,
+            .entrypoint = arguments[2],
+            .format = SDL_GPU_SHADERFORMAT_SPIRV,
+            .num_samplers = counts[0],
+            .num_readonly_storage_textures = counts[1],
+            .num_readonly_storage_buffers = counts[2],
+            .num_uniform_buffers = counts[3],
+            .num_readwrite_storage_textures = counts[4],
+            .num_readwrite_storage_buffers = counts[5],
+            .threadcount_x = counts[6],
+            .threadcount_y = counts[7],
+            .threadcount_z = counts[8],
+        };
+        SDL_ReleaseGPUComputePipeline(device, need(SDL_CreateGPUComputePipeline(device, &info), "compute pipeline"));
+    } else {
+        bool is_vertex = strcmp(arguments[0], "vertex") == 0;
+        SDL_GPUShaderCreateInfo info = {
+            .code_size = code_size,
+            .code = code,
+            .entrypoint = arguments[2],
+            .format = SDL_GPU_SHADERFORMAT_SPIRV,
+            .stage = is_vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT,
+            .num_samplers = counts[0],
+            .num_storage_textures = counts[1],
+            .num_storage_buffers = counts[2],
+            .num_uniform_buffers = counts[3],
+        };
+        SDL_ReleaseGPUShader(device, need(SDL_CreateGPUShader(device, &info), "shader"));
+    }
+    SDL_free(code);
+    if (!SDL_SaveFile(arguments[3], "1", 1)) fail("output");
+}
+
+/// SDL's GPU API tells no limit, so this asks Vulkan for the device of the name SDL gives.
+static void limits(SDL_GPUDevice *device, const char *output) {
+    const char *name =
+        SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device), SDL_PROP_GPU_DEVICE_NAME_STRING, "");
+    PFN_vkGetInstanceProcAddr function_find = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
+    if (function_find == NULL) fail("vkGetInstanceProcAddr");
+    PFN_vkCreateInstance instance_create = (PFN_vkCreateInstance)function_find(NULL, "vkCreateInstance");
+    VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    VkInstance instance;
+    if (instance_create(&info, NULL, &instance) != VK_SUCCESS) fail("instance");
+    PFN_vkEnumeratePhysicalDevices devices_list =
+        (PFN_vkEnumeratePhysicalDevices)function_find(instance, "vkEnumeratePhysicalDevices");
+    PFN_vkGetPhysicalDeviceProperties properties_get =
+        (PFN_vkGetPhysicalDeviceProperties)function_find(instance, "vkGetPhysicalDeviceProperties");
+    PFN_vkDestroyInstance instance_destroy =
+        (PFN_vkDestroyInstance)function_find(instance, "vkDestroyInstance");
+    VkPhysicalDevice devices[SLOTS_MAX];
+    Uint32 device_count = SLOTS_MAX, bits = 0;
+    if (devices_list(instance, &device_count, devices) != VK_SUCCESS) fail("devices");
+    for (Uint32 index = 0; index < device_count; index += 1) {
+        VkPhysicalDeviceProperties properties;
+        properties_get(devices[index], &properties);
+        if (strcmp(properties.deviceName, name) == 0) bits = properties.limits.subTexelPrecisionBits;
+    }
+    instance_destroy(instance, NULL);
+    if (bits == 0) fail("the device's limits");
+    if (!SDL_SaveFile(output, &bits, sizeof bits)) fail("output");
+}
+
 int main(int count, char **arguments) {
     // Never a window or the desktop's display, whatever the environment says.
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "offscreen", SDL_HINT_OVERRIDE);
@@ -304,6 +382,10 @@ int main(int count, char **arguments) {
         compute(device, count - 2, arguments + 2);
     } else if (count == 10 && strcmp(arguments[1], "draw") == 0) {
         draw(device, arguments + 2);
+    } else if (count == 15 && strcmp(arguments[1], "create") == 0) {
+        create(device, arguments + 2);
+    } else if (count == 3 && strcmp(arguments[1], "limits") == 0) {
+        limits(device, arguments[2]);
     } else {
         fail("usage");
     }

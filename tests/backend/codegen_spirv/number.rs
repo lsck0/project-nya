@@ -7,6 +7,8 @@ use fuzz::generate_shader::{DEPTH_DRIVEN, Words, shader_main, shader_random};
 
 use super::body::{bytes_write, compute_run, runner, words_bytes, written};
 
+/// The exit status of a trapped program, R-121.
+const TRAP_STATUS: i32 = 101;
 /// Each compared shader is one process on the CPU and one device.
 const COMPARED_SHADERS: SeededTest = SeededTest {
     target: "backend",
@@ -32,8 +34,8 @@ fn generated_shaders_give_the_cpus_results_on_a_device() {
         let bytes = compute_run(&platform, &program, ("compared", &shader.name), &code, &resources)?;
         let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect();
         let (written, report) = words.split_at(input.len());
-        // A signal ends the run at a trap.
-        if on_cpu.code.is_none() {
+        // A signal ends the run at a trap, or the trap handler with its status once it is linked in, R-121.
+        if matches!(on_cpu.code, None | Some(TRAP_STATUS)) {
             trapped += 1;
             assert!(!report.is_empty() && report[0] > 0, "the CPU trapped and the device reported nothing");
             assert!((report[2] as usize) < code.sites.len(), "the report names site {}", report[2]);

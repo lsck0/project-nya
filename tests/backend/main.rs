@@ -7,6 +7,8 @@ mod c_abi;
 mod c_import;
 mod codegen_llvm;
 mod codegen_spirv;
+#[path = "../device.rs"]
+mod device;
 mod hot;
 mod ir;
 #[path = "../lines.rs"]
