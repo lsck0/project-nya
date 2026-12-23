@@ -489,7 +489,7 @@ fn format_spaces_not_from_every_operand_and_touches_prefix_symbols() {
         }
     }
     formatted_assert("scope main;\nconst x := not(a);\n", "scope main;\nconst x := not (a);\n");
-    formatted_assert("scope main;\nif not (a) { }\n", "scope main;\nif not (a) {}\n");
+    formatted_assert("scope main;\nconst x := if not (a) { };\n", "scope main;\nconst x := if not (a) {};\n");
     formatted_assert("scope main;\nconst x := -(a) + !(b);\n", "scope main;\nconst x := -(a) + !(b);\n");
 }
 
@@ -498,10 +498,13 @@ fn format_spaces_not_from_every_operand_and_touches_prefix_symbols() {
 #[test]
 fn format_spaces_a_comment_touching_a_symbol_once() {
     formatted_assert(
-        "scope main;\nlet v := values[1..// the rest\n];\n",
-        "scope main;\nlet v := values[\n    1.. // the rest\n];\n",
+        "scope main;\nconst v := values[1..// the rest\n];\n",
+        "scope main;\nconst v := values[\n    1.. // the rest\n];\n",
     );
-    formatted_assert("scope main;\nOneOf(...//c\n);\n", "scope main;\nOneOf(\n    ..., //c\n);\n");
+    formatted_assert(
+        "scope main;\nconst o := OneOf(...//c\n);\n",
+        "scope main;\nconst o := OneOf(\n    ..., //c\n);\n",
+    );
     formatted_assert(
         "scope main;\nconst a:// the count\n u32 = 1;\n",
         "scope main;\nconst a: // the count\n    u32 = 1;\n",
@@ -512,5 +515,5 @@ fn format_spaces_a_comment_touching_a_symbol_once() {
 /// R-262: a field after a member `.` and a space is one decimal integer, so joining them keeps the fields.
 #[test]
 fn format_joins_a_member_digit_to_its_dot() {
-    formatted_assert("scope main;\nlet p := pair. 1.2;\n", "scope main;\nlet p := pair.1.2;\n");
+    formatted_assert("scope main;\nconst p := pair. 1.2;\n", "scope main;\nconst p := pair.1.2;\n");
 }

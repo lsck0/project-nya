@@ -420,6 +420,36 @@ fn watched_run_stalled_past_the_limit_claims_no_call_that_barely_ran() {
     assert_eq!(watched.hang, None, "the second call ran {STALLED_LOOKS} ns by the clock");
 }
 
+/// A clock whose readings stand for a watchdog that got the processor late: each returns once the first call has ended,
+/// or after a tenth of a second when no call runs yet.
+struct LateClock {
+    now: SimulatedClock,
+    call_ended: AtomicBool,
+}
+
+impl Clock for LateClock {
+    fn now_ns(&self) -> u64 {
+        let real = RealClock::new();
+        while !self.call_ended.load(Ordering::Acquire) && real.now_ns() < 100_000_000 {
+            std::hint::spin_loop();
+        }
+        self.now.now_ns()
+    }
+}
+
+#[test]
+fn watched_run_counts_a_first_call_that_ends_before_the_watchdog_looks() {
+    let call_ns = 1_000;
+    let clock = Arc::new(LateClock { now: SimulatedClock::new(), call_ended: AtomicBool::new(false) });
+    let called = clock.clone();
+    let work = Arc::new(move |_: usize| {
+        called.now.advance(call_ns);
+        called.call_ended.store(true, Ordering::Release);
+    });
+    let watched = watched_run(work, 0, 1, clock.as_ref(), 1_000_000).unwrap();
+    assert_eq!(watched.slowest_ns, call_ns, "the call took all the time the clock passed");
+}
+
 /// A panic's payload whose drop, after its call has returned, starts the clock and holds the runner there until the
 /// watchdog has read it `RETURNED_READINGS` times, or for a second when the watchdog stops looking.
 struct HoldingPayload(Arc<SteppingClock>);

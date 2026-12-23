@@ -113,6 +113,7 @@ vim.env.PATH = saved_path
 local fake_binary = vim.fs.joinpath(scratch, 'nya')
 write_file(fake_binary, table.concat({
   '#!/bin/sh',
+  ("printf '%%s\\n' \"$*\" >>'%s'"):format(vim.fs.joinpath(scratch, 'lines')),
   'case "$1" in',
   'lsp) [ -n "$NYA_TEST_LSP_FAIL" ] && { echo "nya lsp: not supported yet: P4" >&2; exit 2; }',
   ("  exec '%s' --headless --clean -l '%s' ;;"):format(vim.v.progpath, vim.fs.joinpath(test_root, 'server.lua')),
@@ -238,6 +239,28 @@ check_equal(
   end, messages),
   1
 )
+
+-- `:Nya` runs a command on the current buffer's file and takes no argument of its own.
+vim.cmd.edit(first)
+local lines_path = vim.fs.joinpath(scratch, 'lines')
+for _, command in ipairs({ 'build', 'check', 'run', 'test', 'watch' }) do
+  vim.fn.delete(lines_path)
+  local reported = #messages
+  vim.cmd.Nya(command)
+  local want = ('%s -format json %s'):format(command, vim.api.nvim_buf_get_name(first_buffer))
+  wait('command ran ' .. command, function()
+    return #messages > reported
+  end)
+  check_equal('command line ' .. command, vim.fn.filereadable(lines_path) == 1 and vim.fn.readfile(lines_path), { want })
+  vim.fn.delete(lines_path)
+  vim.cmd.Nya({ args = { command, 'other.nl' } })
+  check_equal('command argument ' .. command, messages[#messages], ('Nya %s takes no argument'):format(command))
+end
+vim.cmd.enew()
+vim.cmd.Nya('check')
+check_equal('command without a file', messages[#messages], 'Nya check: the buffer has no file')
+vim.wait(200)
+check_equal('refused commands run nothing', vim.fn.filereadable(lines_path), 0)
 
 -- The parser, built with the pinned CLI, current until grammar.js is newer.
 local build_failure = false

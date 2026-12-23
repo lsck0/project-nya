@@ -4,9 +4,11 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::{BodyChecker, Db, Expression, Local, Place, SignatureKind, Statement, Type, file_broken, prelude};
+use super::{
+    BodyChecker, Db, Expression, Implementation, Local, Place, SignatureKind, Statement, file_broken, prelude,
+};
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, DeclarationTable, NameEntry, SourceFile, declaration_name,
+    self as queries, Declaration, DeclarationKind, DeclarationTable, NameEntry, SourceFile, declaration_name, name_text,
 };
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::Scalar;
@@ -72,7 +74,7 @@ pub(super) fn name_find(db: Db<'_>, file: SourceFile, name: &str) -> Found {
 }
 
 /// Refuses a file whose scope declares a name twice, R-210, until the error naming both declarations lands, but for
-/// `const _` and a function's overloads, which differ in their parameters or their result, R-186.
+/// `const _` and the declarations of functions, whose own error `function_duplicated` finds, R-186.
 pub(crate) fn names_unique_check(db: Db<'_>, file: SourceFile) {
     let names = queries::scope_declarations(db, file);
     let mut position = 0;
@@ -84,20 +86,8 @@ pub(crate) fn names_unique_check(db: Db<'_>, file: SourceFile) {
         if run.len() < 2 || matches!(name, "" | "_") {
             continue;
         }
-        let mut overloads: Vec<(Vec<Type>, Type)> = Vec::new();
-        for entry in run.map(|position| names.ordered(position)) {
-            if entry.kind != DeclarationKind::Function {
-                harness::not_supported("P1a");
-            }
-            let signature = queries::declaration_signature(db, entry.declaration);
-            let Some(function) = signature.function().filter(|_| signature.diagnostics.is_empty()) else { continue };
-            let overload = (function.parameters.clone(), function.result);
-            // A type of a file that did not parse is in error without a word here, R-380, and equals no other.
-            let is_error = overload.1.is_error() || overload.0.contains(&Type::ERROR);
-            if !is_error && overloads.contains(&overload) {
-                harness::not_supported("P2");
-            }
-            overloads.push(overload);
+        if run.map(|position| names.ordered(position)).any(|entry| entry.kind != DeclarationKind::Function) {
+            harness::not_supported("P1a");
         }
     }
 }
@@ -109,6 +99,46 @@ pub(super) fn member_find(db: Db<'_>, target: Option<SourceFile>, name: &str) ->
         Some(public) => Found::Declarations(public),
         None => Found::Nothing { silent: file_broken(db, target) },
     }
+}
+
+/// The first function above `declaration` in its scope that it duplicates, R-186: of its name, or of its operator's or
+/// conversion's owner and symbol, and equal in parameter and result types. One whose signature is an error and a
+/// forward declaration, whose definition stands below it, R-256, duplicate nothing.
+pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Option<Declaration> {
+    let known = |declaration: Declaration| {
+        let signature = queries::declaration_signature(db, declaration);
+        let function = signature.function()?;
+        let owner = match &signature.kind {
+            SignatureKind::Operator(operator) => Some(&operator.owner),
+            _ => None,
+        };
+        // A type in error can be silent here, reported at the import that gives none.
+        let error = !signature.diagnostics.is_empty()
+            || function.parameters.iter().chain([&function.result]).chain(owner).any(|written| written.is_error());
+        (!error && function.implementation != Implementation::Missing).then_some(signature)
+    };
+    let file = declaration.file(db);
+    let table = queries::scope_declarations(db, file);
+    let named = table.named(declaration_name(db, declaration));
+    if named.len() < 2 {
+        return None;
+    }
+    let signature = known(declaration)?;
+    if let SignatureKind::Operator(operator) = &signature.kind {
+        let operators = queries::operators(db);
+        let (symbol, function) = (name_text(db, operator.operator), &operator.function);
+        let alike = operators.alike(db, file, symbol, operator.owner, &function.parameters, function.result);
+        let mut above = alike.map(|entry| entry.declaration).take_while(|&other| other != declaration);
+        return above.find(|&other| known(other).is_some());
+    }
+    let function = signature.function()?;
+    let mut above = named.map(|position| table.ordered(position).declaration).take_while(|&other| other != declaration);
+    above.find(|&other| {
+        known(other)
+            .as_ref()
+            .and_then(|other| other.function())
+            .is_some_and(|other| (&other.parameters, other.result) == (&function.parameters, function.result))
+    })
 }
 
 impl<'checker> BodyChecker<'checker> {

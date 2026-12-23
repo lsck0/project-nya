@@ -284,8 +284,6 @@ pub enum NodeKind {
     BitAnd,
     BitOr,
     BitXor,
-    ShiftLeft,
-    ShiftRight,
     Equal,
     NotEqual,
     Less,
@@ -1588,8 +1586,7 @@ impl<'replay> Generator<'replay> {
     }
 
     /// `left operator right` of `result_type` over operands of `operand_type`. The expected type never flows through
-    /// an operator, so one operand has a type of its own. A shift's is its left, whose type the result has; its right
-    /// has the same type, as P1a's operators take both operands of one type, an untyped literal there taking it.
+    /// an operator, so one operand has a type of its own.
     fn operation_generate(
         &mut self,
         operator: NodeKind,
@@ -1597,8 +1594,7 @@ impl<'replay> Generator<'replay> {
         operand_type: TypeIndex,
         depth: u32,
     ) -> u32 {
-        let shift = matches!(operator, NodeKind::ShiftLeft | NodeKind::ShiftRight);
-        let left = self.scalar_generate(operand_type, depth + 1, shift);
+        let left = self.scalar_generate(operand_type, depth + 1, false);
         let right = self.scalar_generate(operand_type, depth + 1, !left.own_type);
         self.node_push(operator, result_type, left.node, right.node)
     }
@@ -1722,17 +1718,13 @@ impl<'replay> Generator<'replay> {
             return false;
         }
         let (root_type, mutable, whole) = match root.kind {
-            RootKind::Value => (
-                binding.type_index,
-                binding.mutable,
-                !(query.addressable && self.program.is_pointer(binding.type_index)),
-            ),
+            RootKind::Value => (binding.type_index, binding.mutable, self.value_whole(root, query)),
             RootKind::Pointee | RootKind::Element => {
                 let Some((pointee, writes)) = self.program.pointee(binding.type_index) else { return false };
                 if root.kind == RootKind::Element && !query.element_allowed {
                     return false;
                 }
-                (pointee, writes, root.kind == RootKind::Pointee && !query.addressable)
+                (pointee, writes, root.kind == RootKind::Pointee && self.pointee_whole(pointee, query))
             }
         };
         if query.mutable && !mutable {
@@ -1742,6 +1734,20 @@ impl<'replay> Generator<'replay> {
             return whole || self.program.is_struct(root_type);
         }
         (whole && root_type == query.target) || self.struct_reaches(root_type, query.target)
+    }
+
+    /// Whether the query takes a binding itself: any but the address `&pointer`, whose type `**T` begins with one
+    /// symbol run, `**`, that names no operator, R-257, where `&mut pointer` has the type `*mut *T`.
+    fn value_whole(&self, root: Root, query: PlaceQuery) -> bool {
+        let binding = self.bindings[root.binding as usize];
+        !query.addressable || query.mutable || !self.program.is_pointer(binding.type_index)
+    }
+
+    /// Whether the query takes a pointer's whole pointee: a read, a write, or `&mut *pointer`, `&*` being one symbol
+    /// run. A pointer is never written through a pointer, since what the place it reaches must outlive, R-327, is
+    /// not its root binding's depth.
+    fn pointee_whole(&self, pointee: TypeIndex, query: PlaceQuery) -> bool {
+        if query.addressable { query.mutable } else { !query.mutable || !self.program.is_pointer(pointee) }
     }
 
     fn place_exists(&self, query: PlaceQuery) -> bool {
@@ -1782,11 +1788,10 @@ impl<'replay> Generator<'replay> {
         let pointee = self.program.pointee(binding.type_index).map_or(binding.type_index, |(pointee, _)| pointee);
         let any = query.target == TypeIndex::NONE;
         let whole = root.kind == RootKind::Pointee
-            && !query.addressable
+            && self.pointee_whole(pointee, query)
             && if any { !self.program.is_struct(pointee) || !self.chooser.happens() } else { pointee == query.target };
         let (mut node, mut current) = self.root_node(root, whole);
-        let mut can_stop = whole
-            || (root.kind == RootKind::Value && !(query.addressable && self.program.is_pointer(binding.type_index)));
+        let mut can_stop = whole || (root.kind == RootKind::Value && self.value_whole(root, query));
         while !whole
             && if any {
                 self.program.is_struct(current) && !(can_stop && !self.chooser.happens())
@@ -1860,7 +1865,7 @@ impl<'replay> Generator<'replay> {
     }
 }
 
-const OPERATORS_UNSIGNED: [NodeKind; 10] = [
+const OPERATORS_UNSIGNED: [NodeKind; 8] = [
     NodeKind::Add,
     NodeKind::Subtract,
     NodeKind::Multiply,
@@ -1869,8 +1874,6 @@ const OPERATORS_UNSIGNED: [NodeKind; 10] = [
     NodeKind::BitAnd,
     NodeKind::BitOr,
     NodeKind::BitXor,
-    NodeKind::ShiftLeft,
-    NodeKind::ShiftRight,
 ];
 const COMPARISONS: [NodeKind; 6] = [
     NodeKind::Equal,
@@ -2422,8 +2425,6 @@ pub fn operator_symbol(kind: NodeKind) -> Option<&'static [u8]> {
         NodeKind::BitAnd => b"&",
         NodeKind::BitOr => b"|",
         NodeKind::BitXor => b"^",
-        NodeKind::ShiftLeft => b"<<",
-        NodeKind::ShiftRight => b">>",
         NodeKind::Equal => b"==",
         NodeKind::NotEqual => b"!=",
         NodeKind::Less => b"<",

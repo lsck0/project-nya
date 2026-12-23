@@ -1057,9 +1057,14 @@ pub fn stem_stated(snippet: &str) -> &str {
     if end == 0 { "main" } else { &name[..end] }
 }
 
+/// The snippets that are statements of a body, which a file's scope does not hold, R-210.
+const CORPUS_BODIES: &[usize] = &[4, 7, 9, 10, 11, 12, 14, 15];
+
 #[test]
 fn parse_spec_corpus_without_errors_and_print_it_back() {
     for (index, snippet) in CORPUS.iter().enumerate() {
+        let body = CORPUS_BODIES.contains(&index).then(|| format!("const body := fn() {{\n{snippet}}};\n"));
+        let snippet = body.as_deref().unwrap_or(snippet);
         let tree = parse(snippet.as_bytes(), FileId(0), stem_stated(snippet));
         let errors: Vec<String> = tree
             .diagnostics
@@ -1114,11 +1119,11 @@ fn parse_reports_nesting_past_256_levels_once_and_prints_it_back() {
 
 #[test]
 fn parse_keeps_the_next_line_after_a_missing_semicolon() {
-    let source = b"scope main;\nlet a := 1 b\nlet c := 2;\n";
+    let source = b"scope main;\nconst a := 1 b\nconst c := 2;\n";
     let tree = parse(source, FileId(0), "main");
     let codes: Vec<Code> = tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect();
     assert_eq!(codes, [Code::UnexpectedToken]);
-    let after = Span::new(FileId(0), 22, 22);
+    let after = Span::new(FileId(0), 24, 24);
     let diagnostic = &tree.diagnostics[0];
     assert_eq!(diagnostic.primary().map(|label| label.span), Some(after), "the error stands where the `;` goes");
     let kinds: Vec<NodeKind> = tree.children(SyntaxTree::ROOT).map(|node| tree.kind(node)).collect();
@@ -1311,7 +1316,10 @@ fn parse_reports_touching_form_operands_and_empty_list_items() {
         assert_eq!(codes, [Code::UnexpectedToken], "{:?}", String::from_utf8_lossy(source));
         assert_eq!(print(&tree, source).as_deref(), Ok(source));
     }
-    assert!(parse(b"scope main;\nf a 'c';\n", FileId(0), "main").diagnostics.is_empty(), "spaced, `a` is a word");
+    assert!(
+        parse(b"scope main;\nconst g := fn() { f a 'c'; };\n", FileId(0), "main").diagnostics.is_empty(),
+        "spaced, `a` is a word"
+    );
 }
 
 /// A free `>>-` over a step, a call taking a step first, a function returning one, and a file-scope braceless step
@@ -1454,7 +1462,7 @@ fn parse_reports_every_semicolon_after_a_block_and_the_errors_inside_it() {
         let found = problems(source.as_bytes());
         assert_eq!(found.iter().map(|problem| problem.1).collect::<Vec<u32>>(), wrong, "{source:?}");
         let fixed = certain_edits_apply(source.as_bytes(), &parse(source.as_bytes(), FileId(0), "main"));
-        assert_eq!(String::from_utf8_lossy(&fixed), format!("scope main;\n{expected}\n"));
+        assert_eq!(String::from_utf8_lossy(&fixed), marks_take(expected).0);
         assert_eq!(problems(&fixed), [], "{expected:?} parses clean");
         assert!(frontend::format::format(source.as_bytes(), FileId(0), "main").is_ok(), "{source:?} formats");
     }
@@ -1477,10 +1485,24 @@ fn parse_reports_every_semicolon_after_a_block_and_the_errors_inside_it() {
     }
 }
 
-/// `marked` as a file, and where its reported tokens start: a `§` after a `}` or a `§` stands for a `;`, and any other
-/// only before the token.
+#[test]
+fn parse_reports_a_statement_no_scope_holds_once_and_never_beside_the_lexers_error() {
+    for (text, expected) in [
+        ("let x := 1;", Code::UnexpectedToken),
+        ("go();", Code::UnexpectedToken),
+        ("@inline é\nconst f := fn() {};", Code::InvalidToken),
+        ("cönst f := fn() {};", Code::InvalidToken),
+    ] {
+        let source = format!("scope main;\n{text}\n");
+        let found: Vec<Code> = problems(source.as_bytes()).iter().map(|problem| problem.0).collect();
+        assert_eq!(found, [expected], "{source:?}");
+    }
+}
+
+/// `marked` as the body of a function in a file, and where its reported tokens start: a `§` after a `}` or a `§` stands
+/// for a `;`, and any other only before the token.
 fn marks_take(marked: &str) -> (String, Vec<u32>) {
-    let mut source = "scope main;\n".to_owned();
+    let mut source = "scope main;\nconst body := fn() {\n".to_owned();
     let mut starts = Vec::new();
     for part in marked.split_inclusive('§') {
         let text = part.trim_end_matches('§');
@@ -1492,7 +1514,7 @@ fn marks_take(marked: &str) -> (String, Vec<u32>) {
             }
         }
     }
-    source.push('\n');
+    source.push_str("\n};\n");
     (source, starts)
 }
 
@@ -1583,7 +1605,7 @@ fn lex_a_colon_and_a_member_digit_beside_trivia_as_themselves() {
             if source.starts_with("pair.") { &["pair", ".", "1", ".", "2"] } else { &["pair", ".", "1.2"] };
         assert_eq!(texts, expected, "{source:?}");
     }
-    let shape = tree_shape(b"scope main;\nlet p := pair. 1.2;\n");
+    let shape = tree_shape(b"scope main;\nconst p := pair. 1.2;\n");
     assert_eq!(shape.matches("member").count(), 2, "two fields:\n{shape}");
 }
 
@@ -1591,15 +1613,16 @@ fn lex_a_colon_and_a_member_digit_beside_trivia_as_themselves() {
 #[test]
 fn parse_reads_with_inside_a_form_as_its_word_whatever_stands_before_it() {
     for (operand, kind) in [("path", "identifier"), ("\"x\"", "string"), ("f(x)", "call")] {
-        let shape = tree_shape(format!("scope main;\nopen {operand} with options {{ go(); }}\n").as_bytes());
+        let shape =
+            tree_shape(format!("scope main;\nconst x := open {operand} with options {{ go(); }};\n").as_bytes());
         assert_eq!(shape.matches("form\n").count(), 1, "one form after {operand}:\n{shape}");
         let elements: Vec<&str> =
             shape.lines().filter_map(|line| line.strip_prefix("    ")).filter(|line| !line.starts_with(' ')).collect();
         assert_eq!(elements, ["word", kind, "word", "identifier", "block"], "{shape}");
     }
-    let shape = tree_shape(b"scope main;\nif a { b(); } else with x { c(); }\n");
+    let shape = tree_shape(b"scope main;\nconst x := if a { b(); } else with x { c(); };\n");
     assert_eq!(shape.matches("form\n").count(), 1, "{shape}");
-    let shape = tree_shape(b"scope main;\nif a { with x { c(); } }\n");
+    let shape = tree_shape(b"scope main;\nconst x := if a { with x { c(); } };\n");
     assert_eq!(shape.matches("form\n").count(), 2, "a form in a block is no part of the outer one:\n{shape}");
 }
 
@@ -1607,6 +1630,7 @@ fn parse_reads_with_inside_a_form_as_its_word_whatever_stands_before_it() {
 /// error, a line break its certain fix where the form is a statement and no fix where it is a value or assigns itself.
 #[test]
 fn parse_reports_an_assignment_on_the_line_of_a_form_s_block_once() {
+    let body = |statements: &str| format!("scope main;\nconst body := fn() {{\n{statements}\n}};\n");
     let statements = [
         ("if a { b }§ c = 1;", "if a { b }\n c = 1;"),
         ("if a { b } else if d { e }§ c += 1;", "if a { b } else if d { e }\n c += 1;"),
@@ -1614,12 +1638,12 @@ fn parse_reports_an_assignment_on_the_line_of_a_form_s_block_once() {
         ("loop { if a { b }§ c = if d { 1 } else { 2 }; }", "loop { if a { b }\n c = if d { 1 } else { 2 }; }"),
     ];
     for (marked, expected) in statements {
-        let source = format!("scope main;\n{}\n", marked.replace('§', ""));
-        let name = "scope main;\n".len() + marked.find('§').unwrap_or(0) + 1;
+        let source = body(&marked.replace('§', ""));
+        let name = body("").len() - "\n};\n".len() + marked.find('§').unwrap_or(0) + 1;
         let fix = vec![(Applicability::Certain, "\n".to_owned())];
         assert_eq!(problems(source.as_bytes()), [(Code::UnexpectedToken, name as u32, fix)], "{source:?}");
         let fixed = certain_edits_apply(source.as_bytes(), &parse(source.as_bytes(), FileId(0), "main"));
-        let expected = format!("scope main;\n{}\n", expected.replace("\n c", " \nc"));
+        let expected = body(&expected.replace("\n c", " \nc"));
         assert_eq!(String::from_utf8_lossy(&fixed), expected);
         assert_eq!(problems(&fixed), [], "{expected:?} parses clean");
     }
@@ -1632,7 +1656,7 @@ fn parse_reports_an_assignment_on_the_line_of_a_form_s_block_once() {
         "retry { a(); } catch(e) { b(); }",
         "if a { b } c.d();",
     ] {
-        let found = problems(format!("scope main;\n{text}\n").as_bytes());
+        let found = problems(body(text).as_bytes());
         assert_eq!(found.len(), 1, "{text:?}: {found:?}");
         assert!(found[0].2.iter().all(|edit| edit.0 != Applicability::Certain), "{text:?}: {found:?}");
     }

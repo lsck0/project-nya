@@ -1274,10 +1274,9 @@ fn a_failed_link_or_start_is_one_error_and_exits_by_whose_fault_it_is() {
 fn an_imported_symbol_no_library_defines_exits_1_naming_it() {
     for (directory, symbol) in [
         ("undefined_symbol", "nya_no_such_symbol"),
-        ("undefined_symbol", "terminated with signal"),
-        ("undefined_symbol", "collect2: fatal error: ld terminated with signal 9 [Killed]"),
-        ("undefined_symbol", "clang: error: unable to execute command: Killed"),
         ("terminated with signal", "nya_no_such_symbol"),
+        ("collect2: fatal error: ld terminated with signal 9 [Killed]", "nya_no_such_symbol"),
+        ("clang: error: unable to execute command: Killed", "nya_no_such_symbol"),
     ] {
         let source = format!(
             "scope main;\n\n@c_import(.{{ symbol = \"{symbol}\" }}) const gone: fn(status: s32);\n\n\
@@ -1344,8 +1343,8 @@ fn a_command_that_stops_keeps_its_counts() {
     }
 }
 
-/// A `@c_import` symbol the compiler cannot call as C's is the program's error at its mark, R-337, from every command
-/// that checks, never a crash of the build behind the check.
+/// A `@c_import` symbol the compiler cannot call as C's is the program's error where it stands, R-337, from every
+/// command that checks, never a crash of the build behind the check.
 #[test]
 fn an_import_of_a_symbol_c_cannot_define_exits_1_from_check_build_and_run() {
     for symbol in ["main", "", "llvm.trap", ".LC0", ".text"] {
@@ -1363,7 +1362,7 @@ fn an_import_of_a_symbol_c_cannot_define_exits_1_from_check_build_and_run() {
             let errors = errors_of(&events);
             assert_eq!((code, errors.len()), (EXIT_PROGRAM, 1), "nya {command}, `{symbol}`: {events:?}");
             assert_eq!(errors[0]["code"], "N0013", "nya {command}, `{symbol}`");
-            assert_eq!(errors[0]["spans"][0]["line"], 3, "nya {command}, `{symbol}`: at the mark");
+            assert_eq!(errors[0]["spans"][0]["line"], 3, "nya {command}, `{symbol}`: at the symbol");
         }
     }
 }

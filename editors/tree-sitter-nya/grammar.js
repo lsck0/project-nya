@@ -114,7 +114,7 @@ module.exports = grammar({
 
   rules: {
     source_file: ($) =>
-      seq(optional(seq($.scope_line, repeat(alias($._scope_mark, $.mark)))), repeat($._statement)),
+      seq(optional(seq($.scope_line, repeat(alias($._scope_mark, $.mark)))), repeat($.const_declaration)),
 
     comment: (_) => token(prec(1, seq("//", /[^\n]*/))),
     doc_comment: (_) => token(prec(2, seq("///", /[^\n]*/))),
@@ -253,7 +253,7 @@ module.exports = grammar({
     /** Prefix operators and their operand, `*mut u8`, which no infix operator goes on. */
     _prefix_chain: ($) => prec.right(1, seq(repeat1(seq($.operator, optional("mut"))), $._operand)),
 
-    scope_literal: ($) => seq("scope", "{", repeat($._statement), "}"),
+    scope_literal: ($) => seq("scope", "{", repeat($.const_declaration), "}"),
 
     import_expression: ($) => seq("scope", field("path", $.string)),
 

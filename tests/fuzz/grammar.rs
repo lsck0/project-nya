@@ -273,6 +273,15 @@ const ACCEPTED: &[&str] = &[
     "f *x.y in z {}",
     "const T.(_.+ _) := f;",
     r#"asm(.x)[in a2 = base +1] { "a" }"#,
+    "g(&mut *p);",
+    "const g := fn(p: *mut *u8, q: *mut *mut u8) -> *mut *u8 {};",
+    "const S := struct { p: *mut *u8; };",
+    "const g := fn() limit depth 8 and calls 1 {};",
+    "loop limit iterations 8 and depth 4 { break; }",
+    "loop limit iterations N + 1 { break; }",
+    "let y := not *p;",
+    "let y := a and not -p;",
+    "const g := fn() -> @must_use u8 { return 1; };",
 ];
 
 const REFUSED: &[&str] = &[
@@ -360,6 +369,72 @@ const REFUSED: &[&str] = &[
     "for:ou(a, b) in xs { y; }",
     "for:ou[a] { y; }",
     "xs.map(fn(p) p + if a { b });",
+    // Marks stand before a declaration, a field, a parameter, a result type and a block alone, R-073.
+    "@trace f();",
+    "@trace return;",
+    "@trace x = 1;",
+    "#T.{} f();",
+    "return @a 0;",
+    "let x := @a 1;",
+    "f(@a x);",
+    "let x := #A.{} { 1 };",
+    "let g := fn() -> u8 { @a 0 };",
+    "@ inline const g := fn() {};",
+    "@std .inline const g := fn() {};",
+    // A reserved word names nothing, R-122.
+    "let if := 3;",
+    "let (if, b) := t;",
+    "let .some(while) := t else { return; };",
+    "let mut for: u32 = 1;",
+    "const while := fn() {};",
+    "const g := fn() -> if {};",
+    "const g := fn(x: if) {};",
+    "const g := fn(switch: u8) {};",
+    "const x: while = 1;",
+    "let S := struct { in: u8; };",
+    // `mut` follows a `&` or a `*`, once, or a `let`, R-047, R-210.
+    "mut a = 3;",
+    "let y := &mut mut a;",
+    "const g := fn(x: mut u8) {};",
+    "const g := fn(x: *mut mut u8) {};",
+    "const g := fn(mut a: u8) {};",
+    "const mut a := 1;",
+    // A struct holds fields alone, and a scope `const` declarations alone, R-210.
+    "const S := struct { let a := 1; };",
+    "const S := struct { a: u8; let b := 2; };",
+    "const S := struct { const a := 1; };",
+    "const s := scope { let a := 1; };",
+    "const s := scope { main(); };",
+    // A value follows `:=` without a type and `=` after one, R-210.
+    "let x: u8 := 3;",
+    "let x = 3;",
+    "let _ = 2;",
+    "const g = 1;",
+    "const g: u8 := 1;",
+    // An assignment is no value, R-269, and a statement that ends in a block takes no `;`, R-027.
+    "{ a = b }",
+    "let x := { a = 2 };",
+    "a = b = c;",
+    "a += b = c;",
+    "return a = b;",
+    "let x := a = b;",
+    "let x := .{ y = a = b };",
+    "loop {};",
+    "block:a {};",
+    "switch true { case true {} case false {} };",
+];
+
+/// Sources of a file's scope, which holds `const` declarations alone, R-210.
+const SCOPE_REFUSED: &[&str] = &[
+    "main();",
+    "let a := 1;",
+    "let mut a: u8 = 1;",
+    "@align(8) let a := 1;",
+    "a = 1;",
+    "return;",
+    "{ }",
+    "if a { b }",
+    "@ c_import(.{ library = \"c\" }) const w: fn(x: s32) -> s32;",
 ];
 
 #[test]
@@ -373,6 +448,20 @@ fn both_parsers_accept_the_core_forms_with_equal_outlines() {
 fn both_parsers_refuse_what_the_spec_refuses() {
     for body in REFUSED {
         assert_eq!(agreement(body), Agreement::Refused, "{body:?}");
+    }
+    for text in SCOPE_REFUSED {
+        let source = format!("scope main;\nconst main := fn() {{}};\n{text}\n");
+        assert_eq!(parse_compare(source.as_bytes()), Ok(Agreement::Refused), "{text:?}");
+    }
+    // The language's whitespace is a space, a tab and the line breaks, and a file opens with its scope line, R-238.
+    let stray: &[&[u8]] = &[
+        b"scope main;\nconst x := 1;\x0c\n",
+        b"scope main;\nconst x := 1;\n\x0c",
+        b"scope main;\x0b\nconst x := 1;\n",
+        b"\xef\xbb\xbfscope main;\nconst x := 1;\n",
+    ];
+    for source in stray {
+        assert_eq!(parse_compare(source), Ok(Agreement::Refused), "{:?}", String::from_utf8_lossy(source));
     }
     let no_scope_line: &[&[u8]] = &[b"", b"const x := 1;\n", b"/// doc\nscope main;\n", b"scope main;\n// \xff\n"];
     for source in no_scope_line {

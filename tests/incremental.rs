@@ -14,7 +14,7 @@ mod session;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use frontend::database::{Database, SourceText};
+use frontend::database::{Database, FunctionCode, SourceText};
 use frontend::loader::{self, Layout, Loaded};
 use harness::jobs::SimulatedExecutor;
 use harness::log::Level;
@@ -313,4 +313,24 @@ fn inserted_line_executes_no_signature_or_body_check() {
     });
     let expected = BTreeMap::from([("scope_declarations", 1), ("declaration_signature", 0), ("body_check", 0)]);
     assert_eq!(counts, expected, "the moved declarations' names are equal, so no check executes again");
+}
+
+#[test]
+fn sibling_signature_edit_executes_no_code_of_a_function_that_reads_nothing_of_it() {
+    let mut loaded = program_load();
+    loaded.database.code_hasher_install(|_| FunctionCode { hash: 1, frame_bytes: 0 });
+    let every_code_ask = |database: &Database| {
+        for &declaration in &database.file_summary(loaded.files[0].file).declarations {
+            database.function_code(declaration);
+        }
+    };
+    every_code_ask(&loaded.database);
+    let inserted = DATABASE_MAIN.to_owned() + "\nconst another := fn() {};\n";
+    let edit = [SourceText::read(inserted.into_bytes())];
+    let counts = database_executions_of(&["declaration_lowers", "function_code"], || {
+        loaded.database.apply_edit(&[PathBuf::from(MAIN_PATH)], edit.to_vec());
+        every_code_ask(&loaded.database);
+    });
+    assert_eq!(counts["function_code"], 1, "only the new function's code is asked for: {counts:?}");
+    assert!(counts["declaration_lowers"] > 1, "each declaration's question is asked again: {counts:?}");
 }

@@ -1,0 +1,7 @@
+error[N0031]: a `const _` has no name, and only a tag reaches it, `#Name.{ ... } const _ := ...;`
+ --> /project/tests/diagnostics/N0031.nl:3:7
+  |
+3 | const _ := fn(count: u32) -> u32 {
+  |       ^ no tag
+
+check: errors 1

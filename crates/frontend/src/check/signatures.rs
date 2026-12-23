@@ -315,15 +315,21 @@ impl SignatureReader<'_> {
         match name_find(self.db, self.file, name) {
             Found::Declarations(named) => {
                 self.seen.uses(span, Target::Declaration(named.first()));
-                let signature = queries::declaration_signature(self.db, named.first());
-                match signature.kind {
-                    SignatureKind::Import(target) => Ok(target),
-                    SignatureKind::Error => Err(()),
-                    _ => {
-                        self.error(Code::KindWrong, format!("`{name}` is no scope"), span, "a scope goes here");
-                        Err(())
+                // The syntax before the signature, which may be the one being read, `fn(x: f.T)` of `f`.
+                let may_be_scope = match declaration_kind(self.db, named.first()) {
+                    Some(DeclarationKind::Import) => true,
+                    Some(DeclarationKind::Constant) => !constant_is_number(self.db, named.first()),
+                    _ => false,
+                };
+                if may_be_scope {
+                    match queries::declaration_signature(self.db, named.first()).kind {
+                        SignatureKind::Import(target) => return Ok(target),
+                        SignatureKind::Error => return Err(()),
+                        _ => {}
                     }
                 }
+                self.error(Code::KindWrong, format!("`{name}` is no scope"), span, "a scope goes here");
+                Err(())
             }
             Found::Nothing { silent: true } => Err(()),
             _ => {
@@ -416,6 +422,14 @@ impl SignatureReader<'_> {
             }
         }
     }
+}
+
+/// Whether a constant's value is a number, read from syntax alone.
+fn constant_is_number(db: Db<'_>, constant: Declaration) -> bool {
+    let Some(syntax) = queries::signature_syntax(db, constant) else { return false };
+    let view = View::new(&syntax);
+    let value = view.declaration().and_then(|node| view.slot(node, 2));
+    value.is_some_and(|value| view.kind(value) == NodeKind::Number)
 }
 
 /// The marks a declaration may carry at week 4 and what they gave.
@@ -528,10 +542,11 @@ impl SignatureReader<'_> {
                         Some(_) => None,
                     };
                     let mut valid = items.is_some();
+                    let mut symbol_node = mark.node;
                     for (key, value) in items.unwrap_or_default() {
                         match (key.as_str(), string_value(&self.view, value)) {
                             ("library", Some(text)) => library = text,
-                            ("symbol", Some(text)) => symbol = Some(text),
+                            ("symbol", Some(text)) => (symbol, symbol_node) = (Some(text), value),
                             _ => valid = false,
                         }
                     }
@@ -552,6 +567,7 @@ impl SignatureReader<'_> {
                     let symbol = symbol.unwrap_or_else(|| self.declared_name());
                     if let Some(reason) = lang::c_symbol_problem(&symbol) {
                         let message = format!("`@c_import` cannot call `{}`: {reason}", symbol.escape_debug());
+                        let span = self.view.token_span(symbol_node);
                         self.error(Code::MarkInvalid, message, span, "no C function's symbol");
                         continue;
                     }
@@ -599,9 +615,6 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
         return Signature::error();
     }
     let mut reader = SignatureReader { db, file, view, diagnostics: Vec::new(), seen };
-    if reader.view.token_text(node) == "let" {
-        harness::not_supported("P1a");
-    }
     for slot in [3, 4] {
         if reader.view.slot(node, slot).is_some() {
             harness::not_supported("P1a");
@@ -610,6 +623,12 @@ pub(super) fn signature_read<'read>(db: Db<'read>, declaration: Declaration, see
     let std = file_is_std(db, file);
     let marks = reader.marks_read(std);
     let name_node = reader.view.slot(node, 0);
+    // A tagged one, R-175, ended the run at its tag.
+    if let Some(name) = name_node.filter(|_| reader.declared_name() == "_") {
+        let message = "a `const _` has no name, and only a tag reaches it, `#Name.{ ... } const _ := ...;`";
+        reader.error(Code::TagMissing, message.to_owned(), reader.view.token_span(name), "no tag");
+        return Signature { diagnostics: reader.diagnostics, ..Signature::error() };
+    }
     let declared_type = reader.view.slot(node, 1);
     let value = reader.view.slot(node, 2);
     if let Some(name) = name_node {

@@ -3,7 +3,7 @@
 use std::hash::{Hash as _, Hasher as _};
 
 use super::{Db, SignatureKind, Type, View, program_files};
-use crate::database::{self as queries, Declaration, DeclarationKind, name_text};
+use crate::database::{self as queries, Declaration, DeclarationKind, SourceFile, name_text};
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// How a precedence group's chain of one operator folds, R-269: from the left by default, from the right, or not at
@@ -67,6 +67,15 @@ fn operator_key(symbol: &str, first: Type, second: Type) -> u64 {
     hasher.finish()
 }
 
+/// The types an operator is found by: `(left, right)` for a binary operator, `(target, source)` for a conversion.
+fn operand_types(owner: Type, parameters: &[Type]) -> (Type, Type) {
+    match parameters {
+        [source] => (owner, *source),
+        [left, right] => (*left, *right),
+        _ => (Type::ERROR, Type::ERROR),
+    }
+}
+
 impl Operators {
     pub fn symbol(&self, entry: &OperatorEntry) -> &str {
         &self.text[entry.symbol[0] as usize..entry.symbol[1] as usize]
@@ -76,27 +85,48 @@ impl Operators {
         &self.types[entry.parameters[0] as usize..entry.parameters[1] as usize]
     }
 
-    /// The entry's key: `(left, right)` for a binary operator, `(target, source)` for a conversion.
     fn key(&self, entry: &OperatorEntry) -> (Type, Type) {
-        match self.parameters(entry) {
-            [source] => (entry.owner, *source),
-            [left, right] => (*left, *right),
-            _ => (Type::ERROR, Type::ERROR),
-        }
+        operand_types(entry.owner, self.parameters(entry))
+    }
+
+    /// The operators of `symbol` over the types `operand_types` gives, in file and source order.
+    fn of_key(&self, symbol: &str, operands: (Type, Type)) -> impl Iterator<Item = &OperatorEntry> {
+        let key = operator_key(symbol, operands.0, operands.1);
+        let start = self.keys.partition_point(|&(hash, _)| hash < key);
+        let run = self.keys[start..].iter().take_while(move |&&(hash, _)| hash == key);
+        run.map(|&(_, index)| &self.entries[index as usize])
+            .filter(move |entry| self.symbol(entry) == symbol && self.key(entry) == operands)
+    }
+
+    /// The operators and conversions of `file` no use tells from one declared there with the symbol, the owner and the
+    /// types given, itself among them, R-186, in source order.
+    pub fn alike<'operators>(
+        &'operators self,
+        db: Db<'operators>,
+        file: SourceFile,
+        symbol: &str,
+        owner: Type,
+        parameters: &[Type],
+        result: Type,
+    ) -> impl Iterator<Item = &'operators OperatorEntry> {
+        self.of_key(symbol, operand_types(owner, parameters)).filter(move |entry| {
+            (entry.owner, entry.result, self.parameters(entry)) == (owner, result, parameters)
+                && entry.declaration.file(db) == file
+        })
     }
 
     /// The operators `symbol` over `left` and `right`, or with an empty symbol the conversions into `left` from
-    /// `right`.
-    pub fn find(&self, symbol: &str, left: Type, right: Type) -> OperatorMatches {
-        let key = operator_key(symbol, left, right);
-        let start = self.keys.partition_point(|&(hash, _)| hash < key);
+    /// `right`; a duplicate counts with the first, since its own error is the only one, R-186.
+    pub fn find(&self, db: Db<'_>, symbol: &str, left: Type, right: Type) -> OperatorMatches {
         let mut matches = OperatorMatches { first: None, count: 0 };
-        for &(_, index) in self.keys[start..].iter().take_while(|&&(hash, _)| hash == key) {
-            let entry = &self.entries[index as usize];
-            if self.symbol(entry) == symbol && self.key(entry) == (left, right) {
-                matches.count += 1;
-                matches.first = matches.first.or(Some(*entry));
+        for entry in self.of_key(symbol, (left, right)) {
+            let file = entry.declaration.file(db);
+            let mut alike = self.alike(db, file, symbol, entry.owner, self.parameters(entry), entry.result);
+            if alike.next().is_some_and(|first| first.declaration != entry.declaration) {
+                continue;
             }
+            matches.count += 1;
+            matches.first = matches.first.or(Some(*entry));
         }
         matches
     }

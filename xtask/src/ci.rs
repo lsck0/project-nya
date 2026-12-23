@@ -611,18 +611,24 @@ impl Ci {
         }
     }
 
+    /// The workspace, whose tests turn every feature of `crates/fuzz` on, and that crate without one, as a fuzz wrapper
+    /// that reaches no backend builds it.
     fn step_clippy(&mut self) {
-        let command = "clippy --workspace --all-targets --message-format short -- -D warnings";
-        let outcome = self.cargo(&command.split(' ').collect::<Vec<_>>());
-        if outcome.succeeded() {
-            return;
-        }
-        let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
-        if findings.is_empty() {
-            self.fail("clippy", "workspace", format!("failed without a finding: {}", reason_last(&outcome.stderr)));
-        }
-        for (location, message) in findings {
-            self.fail("clippy", location, message);
+        for (subject, selection) in
+            [("workspace", "--workspace --all-targets"), ("crates/fuzz", "--package fuzz --lib")]
+        {
+            let command = format!("clippy {selection} --message-format short -- -D warnings");
+            let outcome = self.cargo(&command.split(' ').collect::<Vec<_>>());
+            if outcome.succeeded() {
+                continue;
+            }
+            let findings: Vec<(&str, &str)> = outcome.stderr.lines().filter_map(clippy_finding_parse).collect();
+            if findings.is_empty() {
+                self.fail("clippy", subject, format!("failed without a finding: {}", reason_last(&outcome.stderr)));
+            }
+            for (location, message) in findings {
+                self.fail("clippy", location, message);
+            }
         }
     }
 
@@ -1054,6 +1060,17 @@ mod tests {
         ci.step_nya_sim();
         assert_eq!(ci.failures, 1);
         assert_eq!(calls(&ci, "cargo"), ["build --release --package cli --features simulation --bin nya-sim"]);
+    }
+
+    #[test]
+    fn step_clippy_also_judges_the_fuzz_crate_without_its_features() {
+        let body = "case \"$*\" in *'--package fuzz'*) echo 'a.rs:1:2: error: unresolved import' >&2; exit 1;; esac";
+        let (_scratch, mut ci) = stand_in("ci-clippy", Mode::Fast, body, "");
+        ci.step_clippy();
+        assert_eq!(ci.printed, ["ci: FAIL clippy a.rs:1:2 unresolved import"]);
+        let selections = ["--workspace --all-targets", "--package fuzz --lib"];
+        let expected = selections.map(|selection| format!("clippy {selection} --message-format short -- -D warnings"));
+        assert_eq!(calls(&ci, "cargo"), expected);
     }
 
     #[test]

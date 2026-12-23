@@ -1,0 +1,10 @@
+error[N0030]: a second function of one name in one scope, whose parameter and result types tell no use of it from the first
+ --> /project/tests/diagnostics/N0030.nl:7:7
+  |
+3 | const first := fn(count: u32) -> u32 {
+  |       ----- first here
+...
+7 | const first := fn(total: u32) -> u32 {
+  |       ^^^^^ again here
+
+check: errors 1

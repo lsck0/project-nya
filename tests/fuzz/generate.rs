@@ -524,9 +524,6 @@ enum Rule {
     ElementIndex,
     /// A pointer stored into a place points at what outlives the place's root binding, R-327.
     Lifetime,
-    /// A shift's left operand has a type of its own, an unsigned one, the shift's, and its right has the same type, as
-    /// P1a's operators take both operands of one type; the mixed widths of R-116 wait for P2.
-    Shift,
     /// A loop's `limit iterations` is an untyped literal or a `u64` constant, at most 16 so every loop ends soon,
     /// R-067.
     LoopLimit,
@@ -658,14 +655,7 @@ impl Soundness<'_> {
             if (read(left) && right_borrowed) || (read(right) && left_borrowed) {
                 self.broken.push((Rule::PointerRead, node));
             }
-            if matches!(entry.kind, NodeKind::ShiftLeft | NodeKind::ShiftRight) {
-                let unsigned =
-                    self.program.type_entry(left.type_index).is_some_and(|found| found.kind == TypeKind::Unsigned);
-                let left_typed = !left_borrowed && left.type_index == entry.type_index;
-                if !left_typed || !unsigned || right.type_index != left.type_index {
-                    self.broken.push((Rule::Shift, node));
-                }
-            } else if left_borrowed && right_borrowed {
+            if left_borrowed && right_borrowed {
                 self.broken.push((Rule::OperandTyped, node));
             }
             self.expression(entry.first, depth, Wanted::Typed);
@@ -701,12 +691,11 @@ impl Soundness<'_> {
     }
 
     /// Whether a value has no type of its own: an untyped integer or boolean literal, R-261, R-115, or an operator
-    /// folding untyped operands, which stays untyped, a shift by its left operand alone.
+    /// folding untyped operands, which stays untyped.
     fn untyped(&self, node: u32) -> bool {
         let entry = node_at(self.program, node);
         match entry.kind {
             NodeKind::Integer | NodeKind::Boolean => true,
-            NodeKind::ShiftLeft | NodeKind::ShiftRight => self.untyped(entry.first),
             kind if operator_symbol(kind).is_some() => self.untyped(entry.first) && self.untyped(entry.second),
             _ => false,
         }
@@ -783,29 +772,41 @@ fn generate_stored_pointers_outlive_their_place() {
 }
 
 #[test]
-fn generate_shift_left_operands_have_their_own_type() {
-    let test =
-        SeededTest { target: "fuzz", name: "generate_shift_left_operands_have_their_own_type", seeds_full: 10_000 };
-    seeded_run(&test, |seed| rule_kept(Rule::Shift, seed));
-}
-
-#[test]
 fn generate_loop_limits_are_small_literals_or_constants() {
     let test =
         SeededTest { target: "fuzz", name: "generate_loop_limits_are_small_literals_or_constants", seeds_full: 10_000 };
     seeded_run(&test, |seed| rule_kept(Rule::LoopLimit, seed));
 }
 
+/// The symbol tokens of `source`.
+fn symbols_found(source: &[u8]) -> Vec<Vec<u8>> {
+    let tokens = lex(source);
+    tokens.items(source).filter(|item| item.kind == TokenKind::Symbol).map(|item| item.text.to_vec()).collect()
+}
+
+/// The shifts land at P5 with R-116's `$U: Unsigned` right operand, so no P1a program holds one.
 #[test]
-fn generate_shifts_take_untyped_and_typed_right_operands() {
-    let shifts = |program: &Program| -> Vec<(Node, Node)> {
-        let shift = |node: &&Node| matches!(node.kind, NodeKind::ShiftLeft | NodeKind::ShiftRight);
-        program.nodes.iter().filter(shift).map(|node| (*node, node_at(program, node.second))).collect()
-    };
-    let found: Vec<(Node, Node)> = (0..500).flat_map(|seed| shifts(&program_generate(Seed(seed), &OPTIONS))).collect();
-    assert!(found.iter().any(|(_, right)| right.kind == NodeKind::Integer), "no shift by an untyped literal");
-    assert!(found.iter().any(|(_, right)| right.kind != NodeKind::Integer), "no shift by a typed operand");
-    assert!(found.iter().all(|(shift, right)| right.type_index == shift.type_index), "a shift by another width");
+fn generate_writes_no_shift_before_p5() {
+    for seed in 0..500 {
+        let program = program_generate(Seed(seed), &OPTIONS);
+        let shift = symbols_found(&program.source).into_iter().find(|text| text == b"<<" || text == b">>");
+        assert_eq!(shift, None, "seed {seed} writes a shift:\n{}", String::from_utf8_lossy(&program.source));
+    }
+}
+
+/// `&mut *pointer` and pointers to pointers, `*mut *T`, which the parser reads a prefix operator after `mut` for.
+#[test]
+fn generate_reborrows_and_points_at_pointers() {
+    let programs: Vec<Program> = (0..2_000).map(|seed| program_generate(Seed(seed), &OPTIONS)).collect();
+    let holds =
+        |text: &str| programs.iter().any(|program| program.source.windows(text.len()).any(|at| at == text.as_bytes()));
+    assert!(holds("&mut *"), "no program takes `&mut *pointer`");
+    assert!(holds(": *mut *"), "no program states a pointer to a pointer");
+    for program in &programs {
+        let symbols = symbols_found(&program.source);
+        let run = symbols.iter().find(|text| *text == b"**" || *text == b"&*" || *text == b"&&");
+        assert_eq!(run, None, "one run names no operator, R-257:\n{}", String::from_utf8_lossy(&program.source));
+    }
 }
 
 /// The rules one edit of a sound tree breaks, and the edit.
@@ -817,10 +818,9 @@ fn generate_soundness_walk_finds_planted_breaks() {
         .map(|seed| program_generate(Seed(seed), &OPTIONS))
         .find(|program| {
             let has = |kind: NodeKind| program.nodes.iter().any(|node| node.kind == kind);
-            let shift = program.nodes.iter().any(|node| node.kind == NodeKind::ShiftLeft);
-            has(NodeKind::Let) && has(NodeKind::Element) && has(NodeKind::PointerRead) && has(NodeKind::Loop) && shift
+            has(NodeKind::Let) && has(NodeKind::Element) && has(NodeKind::PointerRead) && has(NodeKind::Loop)
         })
-        .expect("some seed generates a let, a `meta.element`, a pointer read, a loop and a shift");
+        .expect("some seed generates a let, a `meta.element`, a pointer read and a loop");
     assert_eq!(Soundness::check(&program), []);
     let position = |kind: NodeKind| program.nodes.iter().position(|node| node.kind == kind).expect("present") as u32;
     let untyped = |type_index: TypeIndex, value: u32| Node {
@@ -842,6 +842,7 @@ fn generate_soundness_walk_finds_planted_breaks() {
         let let_node = &mut planted.nodes[position(NodeKind::Let) as usize];
         (let_node.mark, let_node.type_index, let_node.second) = (mark, TypeIndex::B8, value);
     };
+    let pointer = program.nodes[program.nodes[position(NodeKind::PointerRead) as usize].first as usize].type_index;
     let plants: [Plant; 7] = [
         (&[Rule::ElementIndex], &|planted| {
             let element = planted.nodes[position(NodeKind::Element) as usize];
@@ -867,9 +868,36 @@ fn generate_soundness_walk_finds_planted_breaks() {
             let value = node_append(planted, equal(read, right));
             let_bind(planted, LET_STATED, value);
         }),
-        (&[Rule::Shift], &|planted| {
-            let shift = planted.nodes[position(NodeKind::ShiftLeft) as usize];
-            planted.nodes[shift.first as usize] = untyped(shift.type_index, 1);
+        // `let outer = ..; { let inner = ..; outer = &inner; }` as a function's body.
+        (&[Rule::Lifetime], &|planted| {
+            let (outer, inner) = (0, 1);
+            let entry = planted.type_entry(pointer).expect("the pointer read's type exists");
+            let pointee = TypeIndex(entry.target);
+            let node = |kind: NodeKind, type_index: TypeIndex, first: u32, second: u32| Node {
+                kind,
+                mark: if kind == NodeKind::Let { LET_STATED | LET_MUTABLE } else { 0 },
+                type_index,
+                first,
+                second,
+            };
+            let list_append = |planted: &mut Program, items: &[u32]| {
+                let start = planted.extra.len() as u32;
+                planted.extra.push(items.len() as u32);
+                planted.extra.extend(items);
+                start
+            };
+            let value = node_append(planted, untyped(pointee, 0));
+            let let_inner = node_append(planted, node(NodeKind::Let, pointee, inner, value));
+            let target = node_append(planted, node(NodeKind::Binding, pointee, inner, NONE));
+            let address = node_append(planted, node(NodeKind::Address, pointer, target, NONE));
+            let place = node_append(planted, node(NodeKind::Binding, pointer, outer, NONE));
+            let assign = node_append(planted, node(NodeKind::Assign, TypeIndex::NONE, place, address));
+            let inner_body = list_append(planted, &[let_inner, assign]);
+            let block = node_append(planted, node(NodeKind::Block, TypeIndex::NONE, NONE, inner_body));
+            let let_outer = node_append(planted, node(NodeKind::Let, pointer, outer, value));
+            let body = list_append(planted, &[let_outer, block]);
+            let function = planted.functions.iter_mut().rfind(|function| function.kind != FunctionKind::CImport);
+            function.expect("a program has a function").body = body;
         }),
         (&[Rule::LoopLimit], &|planted| {
             let looped = planted.nodes[position(NodeKind::Loop) as usize];
@@ -1006,6 +1034,6 @@ fn the_reducer_shrinks_a_generated_program_to_the_smallest_with_a_loop() {
     let text = String::from_utf8_lossy(&reduction.program).into_owned();
     assert!(has_loop(&reduction.program), "{text}");
     assert!(reduction.program.len() < program.source.len(), "{text} is smaller");
-    let pinned = "scope generated_1;\n\nconst Reading2 := struct {\n    sensor_3: u8;\n};\n\nconst Reading4 := struct {\n    sensor_5: u8;\n    sensor_6: u8;\n    sensor_7: u8;\n    sensor_8: u8;\n};\n\nconst main := fn() {\n    compute_9();\n    let total_12: u8 = 0;\n    let total_13 := u8.(0);\n};\n\nconst compute_9 := fn() {\n    loop limit iterations 1 {\n        switch b8.(false) {\n            case true {\n                break;\n            }\n            case false {}\n        }\n    }\n};\n\nconst compute_10 := fn(total_11: *mut u8) {};\n\n@c_import const write: fn(descriptor: s32, bytes: *u8, count: u64) -> s64;\n";
+    let pinned = "scope generated_1;\n\nconst Reading2 := struct {\n    sensor_3: u8;\n};\n\nconst Reading4 := struct {\n    sensor_5: u8;\n};\n\nconst main := fn() {\n    loop limit iterations 1 {\n        switch b8.(false) {\n            case true {\n                break;\n            }\n            case false {}\n        }\n    }\n};\n";
     assert_eq!(text, pinned);
 }

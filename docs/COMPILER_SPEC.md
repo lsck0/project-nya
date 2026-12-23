@@ -138,6 +138,7 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | lowering         | `function_ir(instance)`, a plain function inside `function_code` | `IrFunction`, dropped after hashing and codegen, never memoized | per instance |
 | whole program    | `call_graph`, `tagged(tag)`, checks  | built from per-instance `callees` and per-file tag lists     | waits, R-015     |
 | build loop       | `build_loop(program)`                | `BuildJournal`                                               | one thread       |
+| lowerable        | `declaration_lowers(declaration)`    | whether its file parsed and it duplicates none above it      | per declaration  |
 | machine code     | `function_code(instance, mode, target)` | `CodeHash` of the IR lowered inline; objects into `out/cache/`, R-017 | per instance, objects per file |
 | shader code      | `shader_code(entry)`                 | SPIR-V bytes, `gpu.spirv`'s value, R-090, R-093              | per entry        |
 | link or patch    | outside salsa                        | ELF, PE, wasm, or patches to the agent                       | serial           |
@@ -1784,7 +1785,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `lex`                        | bytes                         | no panic; the tokens' texts give the input   |
 | `parse`                      | bytes                         | no panic; printing the tree gives the input  |
 | `parse_differential`         | generated and mutated source  | hand parser and tree-sitter accept alike     |
-| `check`                      | `arbitrary` program structure | a diagnostic or success, never panic or hang; from week 4 a success is also lowered, and LLVM's verifier accepts every module |
+| `check`                      | mutated source and generated program structure | a diagnostic or success, never panic or hang, a later phase's not supported yet leaving out its declaration alone; from week 4 a success is also lowered, and LLVM's verifier accepts every module |
 | `query`                      | bytes                         | the queries of R-340 at every place: each span lies in its file, a name's use is among its declaration's references |
 | `codegen`                    | generated IR of the opcode table's rows, seeded by the input | the IR verifier, LLVM's verifier and code generation accept it, one object per module, never panic |
 | `interpret`                  | generated terminating program | equals the LLVM `-O0` and `-O2` output, NaN and denormal inputs included, by canonical encoding |

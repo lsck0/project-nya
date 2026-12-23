@@ -2,8 +2,11 @@
 
 use std::panic::catch_unwind;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use frontend::database::Database;
 use fuzz::fuzz::{MutationRun, mutation_run};
+use fuzz::generate::{GenerateOptions, program_generate};
 use fuzz::model::first_light_case;
 use fuzz::targets::Plant;
 use fuzz::targets::{OverloadVerdict, Resolution};
@@ -188,10 +191,11 @@ fn parse_target_holds_on_edge_inputs() {
 /// touching, which spacing turned into words; a token running to the end or a line break at the edge of a statement
 /// kept as written; a `:` touching a comment; a number before a member `.` and a digit; an empty list item; a blank
 /// line after a `|>`; and inputs a review found: `not` before a symbol, a symbol before a comment where a list gains
-/// its comma, a field `1.2` after a spaced member `.`, a function returning a function type, a `;` after a block.
+/// its comma, a field `1.2` after a spaced member `.`, a function returning a function type, a `;` after a block, a lone
+/// `\r` or a `$` between a symbol and a comment.
 #[test]
 fn parse_target_holds_on_found_inputs() {
-    let found: [&[u8]; 18] = [
+    let found: [&[u8]; 28] = [
         b"scope main;\nconst f := fn() limit depth 8 requires x {};\n",
         b"scope main;\nf a'c';\n",
         b"unroll aunion'c'true1isis;",
@@ -210,6 +214,16 @@ fn parse_target_holds_on_found_inputs() {
         b"scope main;\nconst f := fn(n: u32) -> fn(x: u32) { return g; };\n",
         b"scope main;\nconst f := fn() { {}; if a {}; };\n",
         b"scope my-file;\nconst a := 1;\n",
+        b"not *0;",
+        b"scope main;\nconst f := fn() { let y := not *p; };\n",
+        b"scope main;\nconst f := fn() { let y := not -p; };\n",
+        b"scope main;\nconst f := fn() { let y := not &p; };\n",
+        b"scope main;\nconst f := fn() { let y := a and not *p; };\n",
+        b"scope main;\nconst f := fn() -> b8 { return not *p == 1; };\n",
+        b"scope main;\n/\r// note\nconst x := 1;\n",
+        b"/$// x\n",
+        b"scope main;\n/$// doc\nconst x := 1;\n",
+        b"a *$//!b\n",
     ];
     for input in found {
         fuzz::targets::parse(input);
@@ -259,6 +273,32 @@ const CHECK_INPUTS: &[&[u8]] = &[
     b"scope main;\nconst S := struct { a: Missing; };\nconst f := fn(s: S) {};\nconst broken := ;\n",
     b"scope main;\nconst f := fn(a: Missing) {};\nconst g := fn() { f(1); };\nconst broken := ;\n",
     b"scope main;\nconst f := fn() {};\nconst f := fn() {};\nconst broken := ;\n",
+    b"scope main;\nconst f := fn() {}; const f := fn() {};\n",
+    b"scope main;\nconst P := struct { x: u32; }; const u32.(_) := fn(a: P) -> u32 { return a.x; }; const u32.(_) := fn(a: P) -> u32 { return a.x; };\n",
+    b"scope main;\nconst _ := fn() {}; const _ := fn() {};\n",
+    b"scope main;\nconst x: x.T = 3;\n",
+    b"scope main;\nconst f := fn(x: PRECEDENCE.T) {};\n",
+    b"scope main;\nconst P := struct { x: U; };\nconst U := union { a; };\nconst f := fn(p: *P) {};\n",
+    b"scope main;\nconst S := struct { s: S; };\nconst f := fn(x: S) {};\n",
+    b"scope main;\n@c_import(.{ symbol = \"llvm.trap\" }) const t: fn(x: s32) -> s32;\nconst h := fn() -> s32 { return t(3); };\n",
+    b"scope main;\n@c_import(.{ symbol = \"main.h() -> s32\" }) const t: fn() -> s32;\nconst h := fn() -> s32 { return t(); };\n",
+    b"scope main;\nconst x: x.T = y;\n",
+    b"scope main;\nconst f := fn() -> u8 { return @a 0; };\n",
+    b"scope main;\nconst f := fn() { let x := @a 1; };\n",
+    b"scope main;\nconst f := fn(x: u8) { f((a: 3)); f((a: 3,)); };\n",
+    b"scope main;\nconst f := fn() -> u8 { return 3;; };\n",
+    b"scope main;\nconst f := fn(x: f.T) {};\n",
+    b"scope main;\nconst g := fn(x: s32) -> s33 { return x; };\nconst h := fn() -> s32 { return g(3); };\n",
+    b"scope main;\nconst S := struct { x: u0; };\nconst h := fn(s: S) {};\n",
+    b"scope main;\nconst main := fn() { let x := @trace(\"a\") { 1 }; };\n",
+    b"scope main;\nconst f := fn() -> u8 { return @trace(\"a\") { 0 }; };\n",
+    b"scope main;\nconst f := fn() -> @must_use u8 { return 1; };\n",
+    b"scope main;\nconst g: fn(x: u8) -> u8;\nconst g := fn(x: u8) -> u8 { return x; };\n",
+    b"scope main;\nconst h := fn() -> s32;\nconst main := fn() {};\n",
+    b"scope main;\nconst h := fn() -> s32;\nconst f := fn() -> s32 { return h(); };\n",
+    b"scope main;\nconst h := fn(x) missing;\nconst main := fn() missing;\n",
+    b"scope main;\n@c_import(.{ symbol = \"\" }) const abs: fn(x: s32) -> s32;\nconst h := fn() -> s32 { return abs(3); };\n",
+    b"scope main;\n@c_import(.{ symbol = \"a\\0b\" }) const abs: fn(x: s32) -> s32;\nconst h := fn() -> s32 { return abs(3); };\n",
 ];
 
 #[test]
@@ -301,6 +341,181 @@ fn nl_sources(files: &RealFileSystem, directory: &Path, found: &mut Vec<Vec<u8>>
             nl_sources(files, &path, found);
         }
     }
+}
+
+/// Small programs with what the ground's few files hold little of: word operators, prefix operators beside them,
+/// pointers, literals, casts, marks, calls and constants.
+const SMALL_PROGRAMS: &[&[u8]] = &[
+    b"scope main;\nconst f := fn(p: *u32, q: *mut *mut u32) -> b8 { return not *p == 1 and a or not -b < ~c; };\n",
+    b"scope main;\nconst f := fn(p: *mut u32) { let q := &mut *p; *q = *p + 1; g(q, &p.x, not *q); };\n",
+    b"scope main;\nconst add := fn(a: u32, b: u32) -> u32 {\n    return a + b + 1;\n};\nconst two := add;\n",
+    b"scope main;\nconst LIMIT := 7;\nconst wide := fn(x: u8) -> u64 { let y: u8 = LIMIT; return u64.(y) * u64.(x); };\n",
+    b"scope main;\nconst S := struct { x: u32; p: *mut u8; };\nconst g := fn(s: *S) -> u32 { return s.x; };\n",
+    b"scope main;\n@c_import(.{ symbol = \"abs\" })\nconst abs: fn(x: s32) -> s32;\nconst h := fn() -> s32 { return abs(-3); };\n",
+    b"scope main;\nconst io := scope \"std/io\";\nconst main := fn() { io.println(\"hi\"); let mut n: s16 = -4; n = n - 1; };\n",
+    b"scope main;\nconst f := fn(x: u8) -> @must_use u8 { @trace(\"f\") { f(x); } return @trace(\"a\") { x }; };\n",
+];
+
+/// The mutator's corpus: every source file the grammar holds to and the small programs.
+fn mutation_corpus() -> Vec<Vec<u8>> {
+    let files = RealFileSystem::new();
+    let mut corpus = Vec::new();
+    for directory in GRAMMAR_GROUND {
+        nl_sources(&files, Path::new(directory), &mut corpus);
+    }
+    assert!(!corpus.is_empty(), "the ground holds source files");
+    corpus.extend(SMALL_PROGRAMS.iter().map(|program| program.to_vec()));
+    corpus
+}
+
+const MUTATED_SEED: Seed = Seed(0x6d75_7473);
+const MUTATED_INPUT_NS_LIMIT: u64 = 10_000_000_000;
+/// The mutations each target takes at `./ci full`, by what one input of it costs.
+const MUTATED_LEX_INPUTS: u64 = 1_000_000;
+const MUTATED_PARSE_INPUTS: u64 = 100_000;
+const MUTATED_CHECK_INPUTS: u64 = 10_000;
+const MUTATED_DIFFERENTIAL_INPUTS: u64 = 100_000;
+
+/// Runs `target` over `inputs` mutations of the corpus and fails on each finding, naming its input.
+fn mutated_run(name: &str, target: fn(&[u8]), inputs: u64) -> u64 {
+    let platform = Platform::real();
+    let inputs = ci_budget(inputs, platform.environment.as_ref());
+    let run =
+        MutationRun { seed: MUTATED_SEED, inputs, corpus: mutation_corpus(), input_ns_limit: MUTATED_INPUT_NS_LIMIT };
+    let report = mutation_run(target, &run, platform.clock.as_ref());
+    assert_eq!(report.inputs, inputs);
+    let findings: Vec<String> = report
+        .findings
+        .iter()
+        .take(8)
+        .map(|finding| format!("{}: {:?}", finding.message, String::from_utf8_lossy(&finding.input)))
+        .collect();
+    assert!(findings.is_empty(), "{} findings of the {name} target:\n{}", report.findings.len(), findings.join("\n"));
+    inputs
+}
+
+#[test]
+fn lex_target_holds_over_mutated_sources() {
+    mutated_run("lex", fuzz::targets::lex, MUTATED_LEX_INPUTS);
+}
+
+#[test]
+fn parse_target_holds_over_mutated_sources() {
+    mutated_run("parse", fuzz::targets::parse, MUTATED_PARSE_INPUTS);
+}
+
+#[test]
+fn parse_differential_target_holds_over_mutated_sources() {
+    mutated_run("parse_differential", fuzz::targets::parse_differential, MUTATED_DIFFERENTIAL_INPUTS);
+}
+
+/// Of `check`'s mutated inputs, one in this many at least lowers a function, so a run over inputs that all fail to
+/// parse, or all wait for a later phase, fails, and so does one whose checker or lowering gave up on every body.
+const CHECK_LOWERED_SHARE: u64 = 200;
+
+#[test]
+fn check_target_holds_over_mutated_sources() {
+    static LOWERED: AtomicU64 = AtomicU64::new(0);
+    let target = |bytes: &[u8]| {
+        if fuzz::targets::check_reach_from(bytes, Database::function_input).lowered > 0 {
+            LOWERED.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let inputs = mutated_run("check", target, MUTATED_CHECK_INPUTS);
+    let lowered = LOWERED.load(Ordering::Relaxed);
+    assert!(lowered * CHECK_LOWERED_SHARE >= inputs, "{lowered} of {inputs} inputs lower a function");
+}
+
+/// Of `check`'s generated programs, one in this many at least lowers a function.
+const CHECK_GENERATED_LOWERED_SHARE: u64 = 2;
+
+/// The structured half of `check`'s inputs: programs of P1a's core, valid by construction.
+#[test]
+fn check_target_holds_over_generated_programs() {
+    let test =
+        SeededTest { target: "fuzz", name: "targets::check_target_holds_over_generated_programs", seeds_full: 10_000 };
+    let mut lowered: u64 = 0;
+    seeded_run(&test, |seed| {
+        let source = program_generate(seed, &GenerateOptions::STANDARD).source;
+        let reach = catch_unwind(|| fuzz::targets::check_reach_from(&source, Database::function_input))
+            .map_err(|_| format!("the target panics on:\n{}", String::from_utf8_lossy(&source)))?;
+        if reach.declarations == 0 {
+            return Err(format!("a generated program does not parse:\n{}", String::from_utf8_lossy(&source)));
+        }
+        lowered += u64::from(reach.lowered > 0);
+        Ok(())
+    });
+    let programs = seeds_pick(&test, Platform::real().environment.as_ref()).len() as u64;
+    // A replay runs its one seed, which may be a program that lowers nothing.
+    if programs > 1 {
+        assert!(lowered * CHECK_GENERATED_LOWERED_SHARE >= programs, "{lowered} of {programs} programs lower");
+    }
+}
+
+/// A declaration that waits for a later phase leaves out itself alone: the one beside it is still judged and lowered,
+/// and a struct is judged and lowers nothing.
+#[test]
+fn check_target_judges_what_stands_beside_a_later_phase() {
+    let source = b"scope main;\nconst f := fn() {\n    loop { break; }\n};\nconst g := fn() -> u8 { return 1; };\n\
+        const S := struct { x: u8; };\n";
+    let reach = fuzz::targets::check_reach_from(source, Database::function_input);
+    assert_eq!((reach.declarations, reach.judged, reach.lowered), (3, 2, 1));
+    assert_eq!(
+        fuzz::targets::check_reach_from(
+            b"scope main;\nconst f := fn() -> u8 { return 3;; };\n",
+            Database::function_input
+        )
+        .declarations,
+        0
+    );
+    let scope = b"scope main;\nconst s := scope { pub const T := struct { x: u8; }; };\nconst f := fn(x: s.T) {};\n";
+    let reach = fuzz::targets::check_reach_from(scope, Database::function_input);
+    assert_eq!((reach.declarations, reach.judged), (2, 0), "a scope literal is a scope, though not supported yet");
+}
+
+/// A type past the largest size, R-330, has no layout, so a function over it has no input and none is due.
+#[test]
+fn check_target_takes_a_type_too_large() {
+    let mut source = "scope main;\nconst T0 := struct { a: u64; };\n".to_owned();
+    for index in 1..60 {
+        let half = index - 1;
+        source.push_str(&format!("const T{index} := struct {{ a: T{half}; b: T{half}; }};\n"));
+    }
+    source.push_str("const f := fn(value: T59) -> u8 { return 1; };\n");
+    assert_eq!(fuzz::targets::check_reach_from(source.as_bytes(), Database::function_input).lowered, 0);
+}
+
+/// A function that checked and has no input to lower is a finding, and one that calls a function in error is none.
+#[test]
+fn check_target_finds_a_planted_missing_input() {
+    let planted = |source: &'static [u8]| {
+        catch_unwind(move || fuzz::targets::check_reach_from(source, |_, _| None)).map(|reach| reach.lowered)
+    };
+    assert!(planted(b"scope main;\nconst f := fn() -> u8 { return 1; };\n").is_err());
+    let caller = b"scope main;\nconst g := fn() -> s33 { return 1; };\nconst f := fn() { g(); };\n";
+    assert_eq!(planted(caller).ok(), Some(0));
+    assert_eq!(planted(b"scope main;\nconst S := struct { x: u8; };\n").ok(), Some(0));
+}
+
+/// Under libFuzzer, whose panic hook aborts, `check`'s wrapper keeps the hook from a later phase's not supported yet and
+/// from no other panic.
+#[test]
+fn a_later_phase_unwinds_past_the_hook_the_check_wrapper_finds() {
+    static HOOKED: AtomicU64 = AtomicU64::new(0);
+    let thread = std::thread::current().id();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == thread {
+            HOOKED.fetch_add(1, Ordering::Relaxed);
+        } else {
+            previous(info);
+        }
+    }));
+    fuzz::targets::not_supported_unwinds();
+    fuzz::targets::check(b"scope main;\nconst f := fn() {\n    loop {\n        break;\n    }\n};\n");
+    assert_eq!(HOOKED.load(Ordering::Relaxed), 0, "the hook saw a later phase");
+    assert!(catch_unwind(|| panic!("a finding")).is_err());
+    assert_eq!(HOOKED.load(Ordering::Relaxed), 1, "the hook missed a finding");
 }
 
 #[test]

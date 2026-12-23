@@ -338,12 +338,31 @@ local function buffer_setup(buffer)
 end
 
 local function command_complete(lead, line)
-  if #vim.split(line, '%s+', { trimempty = false }) <= 2 then
-    return vim.tbl_filter(function(command)
-      return vim.startswith(command, lead)
-    end, commands)
+  if #vim.split(line, '%s+', { trimempty = false }) > 2 then
+    return {}
   end
-  return vim.fn.getcompletion(lead, 'file')
+  return vim.tbl_filter(function(command)
+    return vim.startswith(command, lead)
+  end, commands)
+end
+
+--- `:Nya <command>`: a CLI command runs on the current buffer's file, and none takes an argument, R-402.
+local function command_dispatch(options)
+  local command = options.fargs[1]
+  local path = vim.api.nvim_buf_get_name(0)
+  if not vim.list_contains(commands, command) then
+    vim.notify(('unknown command: Nya %s'):format(command), levels.ERROR)
+  elseif #options.fargs > 1 then
+    vim.notify(('Nya %s takes no argument'):format(command), levels.ERROR)
+  elseif command == 'parser' then
+    M.parser_build()
+  elseif path == '' then
+    vim.notify(('Nya %s: the buffer has no file'):format(command), levels.ERROR)
+  elseif command == 'watch' then
+    M.watch_start({ path })
+  else
+    M.command_run(command, { path })
+  end
 end
 
 function M.setup()
@@ -371,19 +390,11 @@ function M.setup()
       buffer_setup(event.buf)
     end,
   })
-  vim.api.nvim_create_user_command('Nya', function(options)
-    local command = options.fargs[1]
-    local arguments = vim.tbl_map(vim.fn.expandcmd, vim.list_slice(options.fargs, 2))
-    if command == 'parser' then
-      M.parser_build()
-    elseif command == 'watch' then
-      M.watch_start(arguments)
-    elseif vim.list_contains(commands, command) then
-      M.command_run(command, arguments)
-    else
-      vim.notify(('unknown command: Nya %s'):format(command), levels.ERROR)
-    end
-  end, { nargs = '+', complete = command_complete, desc = 'nya toolchain' })
+  vim.api.nvim_create_user_command(
+    'Nya',
+    command_dispatch,
+    { nargs = '+', complete = command_complete, desc = 'nya toolchain' }
+  )
   vim.api.nvim_create_autocmd('VimLeavePre', {
     group = group,
     callback = function()

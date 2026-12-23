@@ -196,6 +196,11 @@ pub enum Code {
     EnvironmentFailed = 28,
     /// A program whose objects the linker refused: it imports a symbol no library defines, R-337.
     LinkRefused = 29,
+    /// A name declared, given or bound twice: a second function of one name, operator or conversion in a scope, equal
+    /// in parameter and result types, R-186.
+    NameTaken = 30,
+    /// A `const _` without a tag, which nothing can reach, R-064.
+    TagMissing = 31,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -234,6 +239,8 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::ProgramSignalled, summary: "a signal ended the program" },
     CodeEntry { code: Code::EnvironmentFailed, summary: "the environment failed" },
     CodeEntry { code: Code::LinkRefused, summary: "the linker refused the program" },
+    CodeEntry { code: Code::NameTaken, summary: "name taken" },
+    CodeEntry { code: Code::TagMissing, summary: "missing tag" },
 ];
 
 impl Code {

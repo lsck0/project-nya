@@ -137,12 +137,13 @@ fn a_name_declared_twice_in_a_scope_or_a_struct_is_never_clean() {
         assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P1a\n"), "R-210's error: {twice}");
     }
     let equal = b"scope main;\n\nconst f := fn(a: u8) {};\n\nconst f := fn(a: u16) {};\n\nconst f := fn(b: u8) {};\n";
-    let (code, errors) = check_error_text(&platform, equal);
-    assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P2\n"), "equal overloads, R-186");
-    let allowed = b"scope main;\n\nconst _ := 1;\n\nconst _ := 2;\n\nconst f := fn(a: u8) {};\n\n\
+    let (_, code, diagnostics) = check_run(&platform, equal);
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0030".to_owned(), 7)]), "equal overloads, R-186");
+    let untagged = b"scope main;\n\nconst _ := 1;\n\nconst _ := 2;\n\nconst f := fn(a: u8) {};\n\n\
         const f := fn(a: u16) {};\n";
-    let (_, code, diagnostics) = check_run(&platform, allowed);
-    assert_eq!((code, diagnostics.len()), (0, 0), "overloads and `const _` repeat a name, R-210: {diagnostics:?}");
+    let (_, code, diagnostics) = check_run(&platform, untagged);
+    let expected = vec![("N0031".to_owned(), 3), ("N0031".to_owned(), 5)];
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, expected), "`_` repeats, and each needs its tag, R-064");
 }
 
 #[test]

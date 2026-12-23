@@ -307,7 +307,7 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         let operators = queries::operators(self.db);
-        let found = operators.find("", target, source);
+        let found = operators.find(self.db, "", target, source);
         let span = self.view.token_span(node);
         match (found.first, found.count) {
             (Some(entry), 1) => {
@@ -316,7 +316,7 @@ impl BodyChecker<'_> {
                 self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node))
             }
             (None, _) if prelude_broken(self.db) => self.error_expression(),
-            (None, _) if self.operand_reads(source).any(|read| operators.find("", target, read).count > 0) => {
+            (None, _) if self.operand_reads(source).any(|read| operators.find(self.db, "", target, read).count > 0) => {
                 harness::not_supported("P1a")
             }
             // `noreturn` is every type's, so the target alone chooses, R-282's; the conversions into a float are P3's.
@@ -480,7 +480,7 @@ impl BodyChecker<'_> {
         }
         let symbol = self.view.token_text(operator);
         let operators = queries::operators(self.db);
-        let found = operators.find(symbol, left_type, right_type);
+        let found = operators.find(self.db, symbol, left_type, right_type);
         let span = self.view.token_span(operator);
         match (found.first, found.count) {
             (Some(entry), 1) => {
@@ -530,7 +530,7 @@ impl BodyChecker<'_> {
         let rights: Vec<Type> = [right].into_iter().chain(self.operand_reads(right)).collect();
         [left].into_iter().chain(self.operand_reads(left)).any(|left| {
             rights.iter().any(|&right| {
-                operators.find(symbol, left, right).count > 0 || left.widens_to(right) || right.widens_to(left)
+                operators.find(self.db, symbol, left, right).count > 0 || left.widens_to(right) || right.widens_to(left)
             })
         })
     }

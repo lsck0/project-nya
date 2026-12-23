@@ -43,7 +43,7 @@ pub(crate) use dump::declaration_item;
 pub(crate) use input::function_input_build;
 pub(crate) use input::written_as;
 pub use input::{AggregateLayout, CalleeInput, Conversion, FunctionInput, Shape, declaration_path, function_symbol};
-pub(crate) use names::names_unique_check;
+pub(crate) use names::{function_duplicated, names_unique_check};
 pub(crate) use operators::operators_build;
 pub use operators::{Associativity, OperatorEntry, OperatorMatches, Operators, SymbolGroup};
 pub(crate) use signatures::signature_build;
@@ -787,6 +787,7 @@ impl BodyChecker<'_> {
             NodeKind::Mut => self.mutable_check(node),
             NodeKind::Switch => self.switch_check(node),
             NodeKind::Loop => self.loop_check(node),
+            NodeKind::Annotated => harness::not_supported("P1a"),
             NodeKind::Block | NodeKind::LabeledBlock => self.block_value_check(node),
             NodeKind::Index | NodeKind::Form => harness::not_supported("P1b"),
             NodeKind::OperatorName | NodeKind::MemberOperator | NodeKind::Distinct => harness::not_supported("P2"),

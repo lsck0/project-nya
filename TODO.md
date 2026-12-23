@@ -1354,6 +1354,15 @@ directories and `-`; `FileSystem::replace` and standard input in `sim.rs`; the g
 `format_idempotent` over 10 000 generated programs through the formatter and the command, and `format_command_schedules`
 under faulted reads and writes.
 
+2026-12-23, `wip/fix-fuzz-editors`: the findings of the review of the fuzz targets and the editors, PROJECT_SPEC,
+Decisions, 2026-12-23. `check` judges each declaration by itself, asks an input of every function that checked and
+generates code for them, over every source of `examples/` and `std/` and eight small programs, mutated, as `lex` and
+`parse` are, and over the generator's programs; each cause found is a regression input of `tests/fuzz/targets.rs`. The
+parser and grammar findings are cases of `tests/fuzz/grammar.rs`. A forward declaration, R-256, is still `N0019`, and a
+body of one expression, R-219, is not supported yet, P6. `N0030` is a second equal function, operator or conversion of
+one scope and `N0031` a `const _` without a tag; a name that two declarations bind which are not both functions is
+not supported yet, P1a. Both have their golden in `tests/diagnostics/`.
+
 2026-12-23: landed `wip/tree-sitter-loader`: the grammar's loader in `crates/nya_native`, `tree_sitter_parse` and the
 parser differential, week 2's "hand parser and tree-sitter agree on generated and mutated input". The disagreements it
 found are fixed on the side that broke the spec and listed in PROJECT_SPEC, Decisions, 2026-12-23, with a test each in

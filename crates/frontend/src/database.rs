@@ -331,6 +331,14 @@ pub(crate) fn declaration_names(db: &dyn salsa::Database, declaration: Declarati
     Arc::new(query::names_build(db, declaration))
 }
 
+/// Whether a declaration may lower: its file parsed and it duplicates none above it. A query of its own, so another
+/// declaration's new name or signature executes no `function_code` but its dependants'.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn declaration_lowers(db: &dyn salsa::Database, declaration: Declaration) -> bool {
+    let _span = harness::probe!("declaration_lowers");
+    !check::file_broken(db, declaration.file(db)) && check::function_duplicated(db, declaration).is_none()
+}
+
 /// The hash and the stack of the function's lowered code, `None` for a declaration that lowers to no function or when
 /// no lowering is installed, as on the check-only path.
 #[salsa::tracked(returns(copy))]
@@ -470,6 +478,12 @@ pub struct DeclarationKey<'database> {
     pub name: &'database str,
     pub signature: u128,
     pub ordinal: u32,
+}
+
+/// Whether a caught panic is only the echo of an earlier one: a query that recovers from cycles and panicked, a later
+/// phase's not supported yet among the causes, gives each later asker of the revision this in place of its own panic.
+pub fn panic_is_echo(payload: &(dyn std::any::Any + Send)) -> bool {
+    matches!(payload.downcast_ref::<salsa::Cancelled>(), Some(salsa::Cancelled::PropagatedPanic))
 }
 
 /// A diagnostic of a declaration's copy, which starts at `start` in its file, in the file.
@@ -659,8 +673,25 @@ impl Database {
         let summary = self.file_summary(file);
         let mut diagnostics: Vec<Diagnostic> =
             summary.declarations.iter().flat_map(|&declaration| self.declaration_diagnostics(declaration)).collect();
+        diagnostics
+            .extend(summary.declarations.iter().filter_map(|&declaration| self.duplicate_diagnostic(declaration)));
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         diagnostics
+    }
+
+    /// The error of a declaration that duplicates one above it, R-186, at the later name and naming the earlier. It is
+    /// the file's, not the declaration's: it holds the place of another, which no position-free query may.
+    pub fn duplicate_diagnostic(&self, declaration: Declaration) -> Option<Diagnostic> {
+        let earlier = check::function_duplicated(self, declaration)?;
+        let span = |declaration| {
+            let start = self.declaration_start(declaration)?;
+            let span = check::declaration_name_span(self, declaration)?;
+            Some(Span::new(span.file, span.start + start, span.end + start))
+        };
+        let message = "a second function of one name in one scope, whose parameter and result types tell no use of it \
+                       from the first";
+        let diagnostic = Diagnostic::error(Code::NameTaken, message.to_owned());
+        Some(diagnostic.with_primary(span(declaration)?, "again here").with_secondary(span(earlier)?, "first here"))
     }
 
     /// Where the declaration's copy starts in its file.
@@ -1248,6 +1279,101 @@ mod tests {
     const SOURCE: &str = "scope main;\n\nconst io := scope \"std/io\";\n\n@c_import(.{ library = \"c\" })\n\
         const write: fn(descriptor: s32) -> s64;\n\nconst add := fn(a: u32, b: u32) -> u32 {\n    return a + b;\n};\n\n\
         const Pair := struct { a: u32; };\nconst add := fn(a: u8) -> u8 { return a; };\n";
+
+    const CORE: &str = "scope core;\n@lang(.void) pub const void := struct {};\n";
+
+    /// The codes of the file's check beside a prelude that declares `void`, each with its line.
+    fn check_codes(text: &str) -> Vec<(Code, usize)> {
+        file_codes([CORE, text], MAIN)
+    }
+
+    /// The codes of the check of `path`, the prelude or the main file of those two texts, each with its line.
+    fn file_codes(texts: [&str; 2], path: &str) -> Vec<(Code, usize)> {
+        let mut database = database();
+        let paths = ["/std/core.nl", MAIN];
+        let edit = database.apply_edit(&paths.map(PathBuf::from), texts.map(read).into());
+        let file = edit.added.into_iter().find(|&file| database.path(file) == Path::new(path)).expect("it is added");
+        let text = texts[usize::from(path == MAIN)];
+        assert!(database.file_diagnostics(file).is_empty(), "{text}");
+        let line = |diagnostic: &Diagnostic| {
+            let start = diagnostic.primary().map_or(0, |label| label.span.start as usize);
+            text[..start].matches('\n').count() + 1
+        };
+        database.file_check_diagnostics(file).iter().map(|diagnostic| (diagnostic.code, line(diagnostic))).collect()
+    }
+
+    #[test]
+    fn a_duplicate_is_reported_once_and_a_forward_declaration_is_none() {
+        let twice = "scope main;\nconst f := fn() {};\nconst f := fn() {};\nconst f := fn(x: u8) {};\n";
+        assert_eq!(check_codes(twice), [(Code::NameTaken, 3)]);
+        for forward in [
+            "scope main;\nconst g: fn(x: u8) -> u8;\nconst g := fn(x: u8) -> u8 { return x; };\n",
+            "scope main;\nconst main: fn();\nconst main := fn() {};\n",
+        ] {
+            assert_eq!(check_codes(forward), [(Code::BodyMissing, 2)], "the definition duplicates nothing: {forward}");
+        }
+        let refused = "scope main;\n@inlined const f := fn() {};\nconst f := fn() {};\n";
+        assert_eq!(check_codes(refused), [(Code::MarkInvalid, 2)], "a declaration in error duplicates nothing");
+        let unresolved = "scope main;\nconst io := scope \"missing\";\nconst f := fn(x: io.A) {};\n\
+            const f := fn(x: io.B) {};\nconst P := struct {};\nconst P.(_) := fn(x: io.A) -> P { return x; };\n\
+            const P.(_) := fn(x: io.B) -> P { return x; };\n";
+        assert_eq!(check_codes(unresolved), [], "a type an import without a file gives is an error, the import's");
+    }
+
+    #[test]
+    fn a_duplicate_conversion_or_operator_is_an_error_at_the_second() {
+        let conversion = |parameter: &str| format!("const u32.(_) := fn(a: {parameter}) -> u32 {{ return a.x; }};\n");
+        let types = "scope main;\nconst P := struct { x: u32; };\nconst Q := struct { x: u32; };\n";
+        let text = format!("{types}{}{}", conversion("P"), conversion("Q"));
+        assert_eq!(check_codes(&text), [], "another source is another conversion");
+        assert_eq!(check_codes(&format!("{text}{}", conversion("Q"))), [(Code::NameTaken, 6)]);
+        let operator = |scalar: &str, symbol: &str, name: &str| {
+            format!(
+                "@intrinsic(\"{scalar}.{name}\") pub const {scalar}.(_ {symbol} _): fn(a: {scalar}, b: {scalar}) -> {scalar};\n"
+            )
+        };
+        let core = format!(
+            "{CORE}{}{}{}",
+            operator("u8", "+", "add"),
+            operator("u8", "-", "subtract"),
+            operator("u16", "+", "add")
+        );
+        let codes = |core: &str| file_codes([core, "scope main;\n"], "/std/core.nl");
+        assert_eq!(codes(&core), []);
+        assert_eq!(codes(&format!("{core}{}", operator("u8", "+", "add"))), [(Code::NameTaken, 6)]);
+    }
+
+    #[test]
+    fn a_use_of_a_duplicate_takes_the_first_and_is_no_second_error() {
+        let calls = "scope main;\nconst f := fn(x: u8) {};\nconst f := fn(x: u8) {};\n\
+            const g := fn(x: u8) { f(x); f(3); };\n";
+        assert_eq!(check_codes(calls), [(Code::NameTaken, 3)]);
+        let conversion = "const u32.(_) := fn(a: P) -> u32 { return a.x; };\n";
+        let uses = format!(
+            "scope main;\nconst P := struct {{ x: u32; }};\n{conversion}{conversion}\
+             const g := fn(p: P) -> u32 {{ return u32.(p); }};\n"
+        );
+        assert_eq!(check_codes(&uses), [(Code::NameTaken, 4)]);
+        let operator = "@intrinsic(\"u8.add\") pub const u8.(_ + _): fn(a: u8, b: u8) -> u8;\n";
+        let core = format!("{CORE}{operator}{operator}const add := fn(a: u8, b: u8) -> u8 {{ return a + b; }};\n");
+        assert_eq!(file_codes([&core, "scope main;\n"], "/std/core.nl"), [(Code::NameTaken, 4)]);
+    }
+
+    #[test]
+    fn a_const_underscore_without_a_tag_is_an_error_at_it() {
+        for value in ["fn() {}", "3", "struct {}", "scope \"main\""] {
+            let text = format!("scope main;\nconst _ := {value};\nconst _ := {value};\n");
+            assert_eq!(check_codes(&text), [(Code::TagMissing, 2), (Code::TagMissing, 3)], "{value}");
+        }
+    }
+
+    #[test]
+    fn a_c_import_names_a_symbol() {
+        for symbol in ["", "\\0", "ab\\0s", "a b", "é", "gone)", ".text", "main.f() -> void", "llvm.trap", "main"] {
+            let text = format!("scope main;\n@c_import(.{{ symbol = \"{symbol}\" }})\nconst abs: fn(x: s32) -> s32;\n");
+            assert_eq!(check_codes(&text), [(Code::MarkInvalid, 2)], "{text}");
+        }
+    }
 
     fn loaded(text: &str) -> (Database, SourceFile) {
         let mut database = database();

@@ -12,7 +12,6 @@ pub mod generate_ir;
 #[cfg(feature = "tree_sitter")]
 pub mod grammar;
 pub mod model;
-#[cfg(feature = "backend")]
 pub mod oracle;
 pub mod port;
 pub mod reduce;

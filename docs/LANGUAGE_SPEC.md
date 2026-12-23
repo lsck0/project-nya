@@ -3761,13 +3761,14 @@ pub const version_get := fn() -> Version {
 
 - [ ] **R-057** A C function is declared where it is used, as Jai's `#foreign` does: a typed constant with no value,
       marked `@c_import`, `@c_import(.{ library = "c" }) const getenv: fn(name: *u8) -> ?*u8;`. The symbol is the
-      constant's name unless `symbol` names another; one that is empty, holds a control character or a parenthesis,
-      starts with `.`, the assembler's labels and sections, or with `llvm.`, or is `main`, the C `main` around the
-      program's own, is an error at the mark. The library is one `build.nl` links, R-013, one `nya` ships, R-403, or the
-      platform's C library in a single file. A call uses the C calling convention (glyphs prototype:
-      `src/codegen.rs#program_emit`). A C pointer that may be null is `?*T`, R-254, and a string literal passes as `*u8`
-      as it is, R-106. Every `@c_import` is an effect a grant names, `std/crypto`'s excepted, R-130: a module that
-      reaches one is granted its library as `"c/<library>"`, so a simulation lists every C call and swaps or fixes it.
+      constant's name unless `symbol` names another; one that is empty, holds a blank, a parenthesis or anything but
+      printable ASCII, starts with `.`, the assembler's labels and sections, or with `llvm.`, or is `main`, the C `main`
+      around the program's own, is an error at the symbol, or at the mark that states none. The library is one
+      `build.nl` links, R-013, one `nya` ships, R-403, or the platform's C library in a single file. A call uses the C
+      calling convention (glyphs prototype: `src/codegen.rs#program_emit`). A C pointer that may be null is `?*T`,
+      R-254, and a string literal passes as `*u8` as it is, R-106. Every `@c_import` is an effect a grant names,
+      `std/crypto`'s excepted, R-130: a module that reaches one is granted its library as `"c/<library>"`, so a
+      simulation lists every C call and swaps or fixes it.
 - [ ] **R-058** A function marked `@c_export("symbol")` is callable from C, and a struct marked `@c_layout` has C
       layout, computed as clang lays out the same struct for the target, R-303. A `@c_layout` struct with a `b1`
       field is an error, since C bit-fields exist only in a `.ni` as `bits(n)`, R-227, R-239, and so is one with no

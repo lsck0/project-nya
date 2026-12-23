@@ -469,14 +469,19 @@ fn character_scan(source: &[u8], mut position: usize) -> (TokenKind, usize) {
     (TokenKind::CharacterUnterminated, source.len())
 }
 
-/// A run of symbol characters from `position`, never across `//`, a `$` joining between two, `<$>`, R-192; `dots` lets
-/// `.` join, after a leading `..`.
+/// A run of symbol characters from `position`, never across `//`, a `$` joining between two of them, `<$>`, R-192;
+/// `dots` lets `.` join, after a leading `..`.
 fn symbol_end(source: &[u8], mut position: usize, dots: bool) -> usize {
     while let Some(&byte) = source.get(position) {
-        let comment = byte == b'/' && source.get(position + 1) == Some(&b'/');
-        let between =
-            || source.get(position + 1).is_some_and(|&next| is_symbol(next)) && is_symbol(source[position - 1]);
-        if comment || !(is_symbol(byte) || (dots && byte == b'.') || (!dots && byte == b'$' && between())) {
+        let rest = &source[position + 1..];
+        let between = || {
+            rest.first().is_some_and(|&next| is_symbol(next))
+                && !rest.starts_with(b"//")
+                && is_symbol(source[position - 1])
+        };
+        if source[position..].starts_with(b"//")
+            || !(is_symbol(byte) || (dots && byte == b'.') || (!dots && byte == b'$' && between()))
+        {
             break;
         }
         position += 1;
@@ -1860,7 +1865,8 @@ impl Parser<'_> {
             let start = self.position;
             let statement = match mode {
                 Statements::Members(aggregate) => self.member(aggregate),
-                _ => self.statement(mode),
+                Statements::File | Statements::Scope => self.scope_statement(mode),
+                Statements::Block | Statements::Quote => self.statement(mode),
             };
             if statement != 0 {
                 self.stack.push(statement);
@@ -1877,6 +1883,33 @@ impl Parser<'_> {
                 }
             }
         }
+    }
+
+    /// A statement of a scope, which holds `const` declarations alone, R-210: any other is parsed whole and is one error
+    /// at its first token, unless it reported one of its own or the lexer reported one of its tokens or the next.
+    fn scope_statement(&mut self, mode: Statements) -> u32 {
+        let start = self.position;
+        let reported = self.tree.diagnostics.len();
+        let statement = self.statement(mode);
+        let item = match self.tree.kinds.get(statement as usize) {
+            Some(NodeKind::Annotated) => self.tree.data[statement as usize][1],
+            _ => statement,
+        };
+        let holds = match self.tree.kinds.get(item as usize) {
+            Some(NodeKind::ScopeLine) => true,
+            Some(NodeKind::Declaration) => self.tree.tokens.kind(TokenIndex(self.first_token(item))) != TokenKind::Let,
+            _ => false,
+        };
+        let silent = self.tree.diagnostics.len() == reported
+            && !(start..=self.position).any(|position| {
+                self.significant.get(position).is_some_and(|&token| self.tree.tokens.kind(TokenIndex(token)).is_error())
+            });
+        if statement != 0 && !holds && silent {
+            let end = std::mem::replace(&mut self.position, start);
+            self.expected("a `const` declaration");
+            self.position = end;
+        }
+        statement
     }
 
     /// One statement of a run of `mode`. A scope line below the file's start, which N0001 already reports, is a
@@ -3732,11 +3765,20 @@ mod tests {
         }
     }
 
-    /// The statements of `body` after a scope line, each as `sexp`, and the diagnostics' codes.
+    /// `body` as a function's, whose block holds any statement, R-210.
+    fn body_source(body: &str) -> String {
+        format!("scope main;\nconst body := fn() {{\n{body}\n}};\n")
+    }
+
+    /// The statements of a function's `body`, each as `sexp`, and the diagnostics' codes.
     fn statements(body: &str) -> (Vec<String>, Vec<Code>) {
-        let source = format!("scope main;\n{body}");
+        let source = body_source(body);
         let tree = parse(source.as_bytes(), FileId(0), "main");
-        let statements = tree.children(SyntaxTree::ROOT).skip(1).map(|node| sexp(&tree, source.as_bytes(), node));
+        // The function is the declaration's last child, its block the function's.
+        let last = |node| tree.children(node).last().expect("the declaration holds a function, it a block");
+        let declaration = tree.children(SyntaxTree::ROOT).nth(1).expect("a declaration follows the scope line");
+        let block = last(last(declaration));
+        let statements = tree.children(block).map(|node| sexp(&tree, source.as_bytes(), node));
         (statements.collect(), tree.diagnostics.iter().map(|diagnostic| diagnostic.code).collect())
     }
 
@@ -4208,12 +4250,7 @@ mod tests {
             "()" => ("", "f", "()"),
             _ => panic!("no shape {shape}"),
         };
-        let body = format!("{}{inner}{}", open.repeat(levels), close.repeat(levels));
-        if shape == "{" || shape == "[" {
-            format!("scope main;\n{body}\n")
-        } else {
-            format!("scope main;\nconst v := {body};\n")
-        }
+        format!("scope main;\nconst v := {}{inner}{};\n", open.repeat(levels), close.repeat(levels))
     }
 
     #[test]
@@ -4234,6 +4271,15 @@ mod tests {
         let last = tree.child_last(SyntaxTree::ROOT).map(|node| sexp(&tree, source.as_bytes(), node));
         assert_eq!(last.as_deref(), Some("(declaration identifier:after number:1)"));
         assert_eq!(tree.kinds.iter().filter(|&&kind| kind == NodeKind::Error).count(), 1);
+    }
+
+    #[test]
+    fn a_scope_holds_constants_alone_and_reports_anything_else_once() {
+        for text in ["main();", "let a := 1;", "@align(8) let a := 1;", "a = 1;", "{ f(); }", "return;", "let a := 1"] {
+            assert_eq!(codes_of(&format!("scope main;\n{text}\n")), [Code::UnexpectedToken], "{text}");
+            assert_eq!(codes_of(&format!("scope main;\nconst s := scope {{ {text} }};\n")), [Code::UnexpectedToken]);
+        }
+        assert_eq!(codes_of("scope main;\npub const a := 1;\n@inline const s := scope { const b := 1; };\n"), []);
     }
 
     #[test]

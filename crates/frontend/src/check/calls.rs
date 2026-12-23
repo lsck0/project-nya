@@ -70,15 +70,17 @@ impl BodyChecker<'_> {
             Callees::Functions(functions) => functions,
             Callees::Silent => return self.arguments_alone(&arguments),
         };
-        let signatures: Vec<(Declaration, FunctionSignature)> = candidates
-            .iter()
-            .filter_map(|&declaration| {
-                let signature = queries::declaration_signature(self.db, declaration);
-                signature.function().cloned().map(|function| (declaration, function))
-            })
-            .collect();
-        if signatures.len() != candidates.len() {
-            return self.arguments_alone(&arguments);
+        let mut signatures: Vec<(Declaration, FunctionSignature)> = Vec::with_capacity(candidates.len());
+        for declaration in candidates {
+            let signature = queries::declaration_signature(self.db, declaration);
+            let Some(function) = signature.function() else { return self.arguments_alone(&arguments) };
+            // No call tells a duplicate from the first, R-186, whose one error is the duplicate's own.
+            let is_duplicate = signatures
+                .iter()
+                .any(|(_, earlier)| (&earlier.parameters, earlier.result) == (&function.parameters, function.result));
+            if !is_duplicate {
+                signatures.push((declaration, function.clone()));
+            }
         }
         // A call of `noreturn` ends the path whatever its arguments are, so a wrong one misses no `return`, R-380.
         self.path_ended |= signatures.iter().all(|(_, function)| function.result.is_never(self.db));

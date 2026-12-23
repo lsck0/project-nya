@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, file_broken, scope_path, type_symbol};
+use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, scope_path, type_symbol};
 use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
 use crate::lang::Scalar;
 use crate::layout::{LayoutKind, type_layout};
@@ -138,10 +138,11 @@ pub(crate) fn written_as(db: Db<'_>, declaration: Declaration) -> String {
 }
 
 /// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration, one
-/// of a file that did not parse, whose text a recovery may have guessed, and one that touches the error type among them:
-/// a name an imported file that did not parse may have declared is an error without a diagnostic.
+/// of a file that did not parse, whose text a recovery may have guessed, one duplicating another, one that calls or
+/// holds a declaration whose own signature is an error, reported where it stands, and one that touches the error type
+/// among them: a name an imported file that did not parse may have declared is an error without a diagnostic.
 pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Option<FunctionInput> {
-    if file_broken(db, declaration.file(db)) {
+    if !queries::declaration_lowers(db, declaration) {
         return None;
     }
     let signature = queries::declaration_signature(db, declaration);
@@ -159,7 +160,9 @@ pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Opti
     for &callee in &body.callees {
         let callee_signature = queries::declaration_signature(db, callee);
         let callee_function = callee_signature.function()?;
-        if callee_function.parameters.iter().any(|parameter| parameter.is_error()) {
+        if !callee_signature.diagnostics.is_empty()
+            || callee_function.parameters.iter().any(|written| written.is_error())
+        {
             return None;
         }
         let start = text.len() as u32;
@@ -219,15 +222,18 @@ impl Shapes<'_> {
         if let Some(scalar) = written.as_scalar() {
             return Shape::Scalar(scalar);
         }
-        let TypeKey::Named(declaration) = *written.key(self.db) else {
-            if written.is_error() {
-                self.sized = false;
-                return Shape::Void;
-            }
-            return Shape::Pointer;
-        };
+        if written.is_error() {
+            self.sized = false;
+            return Shape::Void;
+        }
+        let TypeKey::Named(declaration) = *written.key(self.db) else { return Shape::Pointer };
         if let Some(&index) = self.known.get(&declaration_index(declaration)) {
             return Shape::Aggregate(index);
+        }
+        let signature = queries::declaration_signature(self.db, declaration);
+        if signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty() {
+            self.sized = false;
+            return Shape::Void;
         }
         let layout = type_layout(self.db, written);
         let parts: Vec<(u64, Shape)> = match &layout.kind {
@@ -240,12 +246,10 @@ impl Shapes<'_> {
             LayoutKind::Scalar(scalar) => return Shape::Scalar(*scalar),
             LayoutKind::Pointer => return Shape::Pointer,
             LayoutKind::Struct { offsets } => {
-                let signature = queries::declaration_signature(self.db, declaration);
                 let SignatureKind::Struct(fields) = &signature.kind else { return Shape::Void };
                 offsets.iter().zip(fields).map(|(&offset, field)| (offset, self.shape(field.field_type))).collect()
             }
             LayoutKind::Union { tag, payload_offset } => {
-                let signature = queries::declaration_signature(self.db, declaration);
                 let SignatureKind::Union(variants) = &signature.kind else { return Shape::Void };
                 let payloads = variants.iter().map(|variant| {
                     (*payload_offset, variant.payload.map_or(Shape::Void, |payload| self.shape(payload)))

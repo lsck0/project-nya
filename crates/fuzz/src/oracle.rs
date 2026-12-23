@@ -11,14 +11,19 @@
 //! None reads the checker: each computes its answer from its own model of the case, which the generator renders into
 //! a complete program for the checker to judge.
 
+#[cfg(feature = "backend")]
 use std::path::{Path, PathBuf};
 
 use harness::not_supported;
-use harness::sim::{Platform, Seed};
+#[cfg(feature = "backend")]
+use harness::sim::Platform;
+use harness::sim::Seed;
 
+#[cfg(feature = "backend")]
 use crate::executors::Executor;
 
 /// Where one oracle run reads and writes.
+#[cfg(feature = "backend")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct OracleOptions<'a> {
     /// The `nya` executable whose linked clang builds each C twin and which builds each probe.
@@ -32,6 +37,7 @@ pub struct OracleOptions<'a> {
 }
 
 /// One executor's comparison of a probe with its C twin.
+#[cfg(feature = "backend")]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ExecutorReport {
     pub executor: Executor,
@@ -40,6 +46,7 @@ pub struct ExecutorReport {
 }
 
 /// One probe's run: the ported file, the commit it compared against and what each executor gave.
+#[cfg(feature = "backend")]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ProbeReport {
     /// The ported C file, relative to the C repository's root.
@@ -59,6 +66,7 @@ pub struct ProbeReport {
 }
 
 /// Runs every probe `options.pins_path` pins against its C twin; a report per probe, or why the oracle did not run.
+#[cfg(feature = "backend")]
 pub fn oracle_run(_platform: &Platform, _options: &OracleOptions) -> Result<Vec<ProbeReport>, String> {
     Err("not supported yet: P3".to_owned())
 }

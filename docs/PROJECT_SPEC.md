@@ -1286,41 +1286,41 @@ setting that cargo, rustc, rustdoc, clippy and libtest read from a variable, `RU
 them, but `CARGO_TARGET_DIR`; `SOURCE_DATE_EPOCH`; and `LD_LIBRARY_PATH`, which the cargo that runs xtask sets for it.
 It then resolves the change's parent commit before a step can write a tracked file, the `xtask` alias passing `--locked`
 so that building the command writes none, prints it, `ci: parent <commit>`, and hands it to every check of the change.
-`cargo xtask ci fast` runs, in this order: `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`;
-`cargo build --package cli --bin nya`, the executable cargo names exported as `NYA_BIN`; `cargo test` over every crate's
-unit tests and every fast test target with the fixed seed budget, the unlisted tests of every file among them, passing
-`--exact --skip <name>` for every test `tests/requirements.toml` lists; then the listed tests of each fast target
-together, `cargo test --test <file> -- --exact <name>...`, each result line classed by the first honesty rule, a listed
-test without one, each of a target that `[package.metadata.ci] alone` names, and every one where the wall-time clauses
-run or at a gate, run alone and classed by its exit status; the line budgets through `cargo xtask lines`; the budgets
-against the parent's, `cargo xtask budgets`: an `instructions`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or
-`survivors` of `benches/budgets.toml` raised or dropped, a measured `instructions` reset to 0 or a
-`one_mutation_pass_rate` lowered fails unless a dated Decisions entry the change adds names its row, `stage.lex`; the
-honesty checks below, frozen gate hashes and the `harness::not_supported` calls a search finds under `crates/` and in
-the files of the listed gate tests, where a stub stands, a test of the mechanism itself living in neither; the temporary
-markers below; the tool versions of `[tools]` on `PATH`; the structure checks of `cargo xtask structure`: LLVM crates
-only in `crates/nya_native` from P1a, salsa's macros only in `crates/frontend/src/database.rs` from P2, every version in
-`Cargo.toml` an exact `=` pin, the `nya` binary under its size budget, the skill's command table equal to the CLI's from
-P5; `nvim --headless` over `editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless
-test comparing the diagnostics the plugin receives with `nya check -format json`'s for each file, R-402; traceability
-and the tier check through `cargo xtask trace`; red on the parent through `cargo xtask parent`; and the days left.
-`cargo xtask ci full` runs the same steps and, before traceability, `cargo build --release --package cli --bin nya`,
-`NYA_BIN` then the release executable cargo names; the reference machine, the host's CPU compared with
-`[reference_machine]` and no other session's `fence` job running, exporting `NYA_REFERENCE=1` when both hold and
-printing `ci: skip reference` otherwise, since the wall-time clauses hold only on the idle reference machine; `cargo
-test --release` over the full tier's targets, then their listed tests the same way in release; `nya-sim` built in
-release with the `simulation` feature, which runs through the simulation tier's tests that spawn it, each a replayable
-seed, with no flag of its own; `cargo xtask fuzz-smoke`, every wrapper at once, one core each, 30 s of wall in all, an
-hour at a gate, once `fuzz/` exists; `cargo xtask bench --check` against `benches/budgets.toml`; `cargo xtask archives
---check` from P8, the shipped C archives built twice and compared with `vendor/archives.toml`, R-404; and
-`cargo-mutants` from P2, so traceability and red on the parent see every tier's results. Off the reference machine the
-same steps run and the wall-time clauses skip, so `cargo xtask ci full` passes on any host. A step the Plan brings later
-prints `ci: skip <step>`; one that cannot run, its tool failing to build or its files gone, fails, a search that errors
-and a `[tools]` row that is missing among them, and a budget the bench step writes is a line, `ci: bench <row> budget
-<n> set to <m>`, since it is to be committed. Every failure is one line, `ci: FAIL <step> <path or test> <message>`, but
-that of building xtask itself, which is cargo's own error, and the last lines print the timebox's days remaining from
-`TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on `PASS`. A hosted runner may later run the
-same command; it adds no step of its own.
+`cargo xtask ci fast` runs, in this order: `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings`,
+and `cargo clippy --package fuzz --lib -- -D warnings`, that crate without a feature; `cargo build --package cli --bin
+nya`, the executable cargo names exported as `NYA_BIN`; `cargo test` over every crate's unit tests and every fast test
+target with the fixed seed budget, the unlisted tests of every file among them, passing `--exact --skip <name>` for
+every test `tests/requirements.toml` lists; then the listed tests of each fast target together, `cargo test --test
+<file> -- --exact <name>...`, each result line classed by the first honesty rule, a listed test without one, each of a
+target that `[package.metadata.ci] alone` names, and every one where the wall-time clauses run or at a gate, run alone
+and classed by its exit status; the line budgets through `cargo xtask lines`; the budgets against the parent's, `cargo
+xtask budgets`: an `instructions`, `lines`, `gate_ms`, `budget_ms`, `target_ms` or `survivors` of `benches/budgets.toml`
+raised or dropped, a measured `instructions` reset to 0 or a `one_mutation_pass_rate` lowered fails unless a dated
+Decisions entry the change adds names its row, `stage.lex`; the honesty checks below, frozen gate hashes and the
+`harness::not_supported` calls a search finds under `crates/` and in the files of the listed gate tests, where a stub
+stands, a test of the mechanism itself living in neither; the temporary markers below; the tool versions of `[tools]` on
+`PATH`; the structure checks of `cargo xtask structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's
+macros only in `crates/frontend/src/database.rs` from P2, every version in `Cargo.toml` an exact `=` pin, the `nya`
+binary under its size budget, the skill's command table equal to the CLI's from P5; `nvim --headless` over
+`editors/nvim/` from P0, R-402, a missing `nvim` a `ci: FAIL`, never a skip, the headless test comparing the diagnostics
+the plugin receives with `nya check -format json`'s for each file, R-402; traceability and the tier check through `cargo
+xtask trace`; red on the parent through `cargo xtask parent`; and the days left. `cargo xtask ci full` runs the same
+steps and, before traceability, `cargo build --release --package cli --bin nya`, `NYA_BIN` then the release executable
+cargo names; the reference machine, the host's CPU compared with `[reference_machine]` and no other session's `fence`
+job running, exporting `NYA_REFERENCE=1` when both hold and printing `ci: skip reference` otherwise, since the wall-time
+clauses hold only on the idle reference machine; `cargo test --release` over the full tier's targets, then their listed
+tests the same way in release; `nya-sim` built in release with the `simulation` feature, which runs through the
+simulation tier's tests that spawn it, each a replayable seed, with no flag of its own; `cargo xtask fuzz-smoke`, every
+wrapper at once, one core each, 30 s of wall in all, an hour at a gate, once `fuzz/` exists; `cargo xtask bench --check`
+against `benches/budgets.toml`; `cargo xtask archives --check` from P8, the shipped C archives built twice and compared
+with `vendor/archives.toml`, R-404; and `cargo-mutants` from P2, so traceability and red on the parent see every tier's
+results. Off the reference machine the same steps run and the wall-time clauses skip, so `cargo xtask ci full` passes on
+any host. A step the Plan brings later prints `ci: skip <step>`; one that cannot run, its tool failing to build or its
+files gone, fails, a search that errors and a `[tools]` row that is missing among them, and a budget the bench step
+writes is a line, `ci: bench <row> budget <n> set to <m>`, since it is to be committed. Every failure is one line, `ci:
+FAIL <step> <path or test> <message>`, but that of building xtask itself, which is cargo's own error, and the last lines
+print the timebox's days remaining from `TODO.md` and `ci: PASS` or `ci: FAIL <count>`; the exit code is 0 only on
+`PASS`. A hosted runner may later run the same command; it adds no step of its own.
 
 A gate's run is the `cargo xtask ci full` run made while `TODO.md`'s header holds `gate: <phase>` naming its current
 phase, which the agent writes when it runs the phase's exit gate and which a new phase leaves stale, so no mode or
@@ -5424,12 +5424,10 @@ confirmed it. Requirement ids point to where the rule lives now.
   iterations N { ... }`, `N` an untyped literal or a `u64` constant of at most 16, the forms R-067 shows, so every loop
   ends soon; a run time bound, as in P1a's own `loop limit iterations count` over a `u64` `count`, is the generator's
   own choice to leave out for termination until the typed model of R-346, `crates/fuzz/src/model.rs`, can bound a run
-  time count, from P1a, week 5. The expected
-  type never flows through an operator, so one operand of each has a type of its own, `T.(literal)` typing an integer or
-  boolean literal, `b8.(true)`, and `T.(x)` widening as R-031 allows; `true` and `false` are untyped, R-115, so a `let`
-  of one, or of an operator folding untyped operands, states its type, as R-210 asks of a `let mut`. For a shift that
-  operand is the left one, whose type the result has, and the right has the same type, since P1a's operators are
-  declared over two operands of one type; a right operand of another unsigned width arrives with P2's R-116. A pointer
+  time count, from P1a, week 5. The expected type never flows through an operator, so one operand of each has a type of
+  its own, `T.(literal)` typing an integer or boolean literal, `b8.(true)`, and `T.(x)` widening as R-031 allows; `true`
+  and `false` are untyped, R-115, so a `let` of one, or of an operator folding untyped operands, states its type, as
+  R-210 asks of a `let mut`. No program shifts, by the entry of 2026-12-23 on the review of the fuzz targets. A pointer
   read stands only where its pointee is wanted, R-283: never as a `switch` scrutinee, a `:=` value, the operand of
   `T.(x)`, or an operator's operand beside an untyped literal or another read, so a `let` of one states its type. Until
   arrays exist every pointer's provenance is one local, one parameter's target or one string constant, so
@@ -5458,27 +5456,27 @@ confirmed it. Requirement ids point to where the rule lives now.
   own rpc client, which reads the Content-Length frames itself and keeps the last 4 KiB of the server's standard error,
   which `vim.lsp.rpc.start` only logs; a server that exits with a nonzero code or a signal, Neovim not having stopped
   it, turns the `nya` configuration off before Neovim learns of the exit and shows that text once, the server's own
-  message, so a phase that has not landed is never special-cased in Lua and never restarted. `:Nya <command>
-  <arguments>` passes its arguments to the CLI as typed, `%` and the other specials expanded, the CLI choosing its
-  default path; the binary is `NYA_BIN`, else `nya` on `PATH`, else the checkout's `target/debug/nya`. A quickfix item
-  sits at a diagnostic's primary span, else its first, its text `[code] message`, `E` or `W` by severity; the list opens
-  without taking the cursor, and a run ends in one message, the standard error's lines and any line that is no event,
-  then `nya <command>:` with the summary's nonzero counts and its exit code. `:Nya watch` replaces a running watch, the
-  replaced one ending silently, and at each `watch` event its list becomes the diagnostics since the event before; the
-  watch ends when Neovim does. The program's `output` events, R-336, are read by their `text` field, which R-336 implies
-  without naming, both streams in order: they head a run's end message and under `:Nya watch` show at each `watch`
-  event. Each prefixed literal is one injected document of its text pieces, its holes left out, never combined with
-  another literal of the file. `:Nya parser` first checks `tree-sitter --version` against `benches/budgets.toml
-  [tools]`, as `crates/fuzz`'s `build.rs` does, and writes `src/` in place, ignored there; a parser already loaded in
-  the session cannot be swapped, so a rebuild then asks for a restart. Folds follow `foldexpr` only, the fold level
-  staying the user's. Text objects map through an Ex command, so an operator applies to the selection they make, and the
-  inside of a block whose braces stand on their own lines selects linewise, as `i{` does. `./ci fast` runs the headless
-  test from the root, `nvim --headless --clean --cmd "set rtp^=editors/nvim" -l editors/nvim/test/run.lua`, by the
-  designer's decision below; the f-string hole's injection is a question in `TODO.md`, waiting for the grammar to parse
-  a hole's content. Rejected: `vim.lsp.rpc.start` with Neovim's exit warning (it names only the log, once per buffer),
-  `vim.lsp.rpc.create_read_loop` and `vim.lsp.rpc.client_errors` (private and undocumented in Neovim 0.13, free to
-  change), reading the server's message from the LSP log (a file format of Neovim's own), a `nya` line run before the
-  server to probe it (a second process for what the first one says).
+  message, so a phase that has not landed is never special-cased in Lua and never restarted. The clause that `:Nya
+  <command>` passes arguments to the CLI as typed is withdrawn on 2026-12-23, below; the binary is `NYA_BIN`, else `nya`
+  on `PATH`, else the checkout's `target/debug/nya`. A quickfix item sits at a diagnostic's primary span, else its
+  first, its text `[code] message`, `E` or `W` by severity; the list opens without taking the cursor, and a run ends in
+  one message, the standard error's lines and any line that is no event, then `nya <command>:` with the summary's
+  nonzero counts and its exit code. `:Nya watch` replaces a running watch, the replaced one ending silently, and at each
+  `watch` event its list becomes the diagnostics since the event before; the watch ends when Neovim does. The program's
+  `output` events, R-336, are read by their `text` field, which R-336 implies without naming, both streams in order:
+  they head a run's end message and under `:Nya watch` show at each `watch` event. Each prefixed literal is one injected
+  document of its text pieces, its holes left out, never combined with another literal of the file. `:Nya parser` first
+  checks `tree-sitter --version` against `benches/budgets.toml [tools]`, as `crates/fuzz`'s `build.rs` does, and writes
+  `src/` in place, ignored there; a parser already loaded in the session cannot be swapped, so a rebuild then asks for a
+  restart. Folds follow `foldexpr` only, the fold level staying the user's. Text objects map through an Ex command, so
+  an operator applies to the selection they make, and the inside of a block whose braces stand on their own lines
+  selects linewise, as `i{` does. `./ci fast` runs the headless test from the root, `nvim --headless --clean --cmd "set
+  rtp^=editors/nvim" -l editors/nvim/test/run.lua`, by the designer's decision below; the f-string hole's injection is a
+  question in `TODO.md`, waiting for the grammar to parse a hole's content. Rejected: `vim.lsp.rpc.start` with Neovim's
+  exit warning (it names only the log, once per buffer), `vim.lsp.rpc.create_read_loop` and `vim.lsp.rpc.client_errors`
+  (private and undocumented in Neovim 0.13, free to change), reading the server's message from the LSP log (a file
+  format of Neovim's own), a `nya` line run before the server to probe it (a second process for what the first one
+  says).
 
 - 2026-12-22, the Neovim plugin's headless test in `./ci` from P0, by the designer: `./ci fast`, and so `./ci full`,
   runs `nvim --headless --clean --cmd "set rtp^=editors/nvim" -l editors/nvim/test/run.lua` from the root with
@@ -6153,7 +6151,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   type's parameters as lists of its own, and a key owns no memory beside its node. Rejected: a lower limit for every
   type (a mapped file or a device's memory is one, through a pointer), and the size of each value alone (many legal
   values make one frame).
-
 - 2026-12-23, two parts of P1a's row move, decided by the designer:
   - R-121's run time `bounds` check moves to P1b, where arrays, slices and indexing land, R-113, R-221, R-278: at P1a
     `meta.element` on a pointer has no length, so no program could raise the trap. Rejected: keeping it at P1a with
@@ -6840,7 +6837,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   a value that holds a control character, a line separator or a mark that turns the writing direction. Until then a line
   break in a value ended the line and let the value write one of its own, and an escape sequence reached the terminal.
   Rejected: dropping such characters (the reader would not learn that they were there). No golden case changes.
-
 - 2026-12-23, one naming system for operations, by the designer, who read `@precedence(.bit_and) @intrinsic("u8.and")`
   in `std/core`: an operation has one name, never two. The rule and the words are chosen by the agent under that. A name
   is full words, never an abbreviation; an operation alone in its precedence group carries the group's name; a variant
@@ -6968,3 +6964,34 @@ confirmed it. Requirement ids point to where the rule lives now.
   `r105_embed_through_a_symlink_out_of_the_project_is_an_error_naming_the_path`,
   `r105_embed_through_dotdot_or_of_a_vendored_package_file_is_an_error_naming_the_path`,
   `r105_the_toolchains_std_embeds_only_from_std`.
+- 2026-12-23, the review of the fuzz targets and the editors, decided by the agent under the principles of
+  COMPILER_SPEC, Fuzzing, R-007, R-210, R-186, R-378 and R-402. The `check` target catches a later phase's not supported
+  yet per declaration and judges the rest, and lowers every function of the input's file that checked to one module both
+  verifiers and code generation accept, so its wrapper needs `nya-fuzz`'s `backend` feature. A function with a body and
+  no diagnostic, in a file whose signatures, imports and type layouts are without an error, must give the lowering an
+  input, and `check_reach_from` reports how many functions lowered: the seeded run over mutated sources fails when fewer
+  than one input in 200 lowers one, and the one over the generator's programs when fewer than one in 2 does, a replay of
+  one seed excepted. The wrapper reads bytes as source, so libFuzzer mutates source and the program structure comes from
+  the generator, not from `arbitrary`. A function has a lowering input only when its file parsed, it duplicates nothing,
+  every signature it calls or holds is without an error and every type it holds has a layout; an `@c_import` symbol,
+  R-057, is printable ASCII without blanks, where the entry on every command's output refused control characters alone,
+  and its error stands at the symbol where the mark states one; a C function whose name goes beyond ASCII is reached
+  through a C function of another name. Two functions of one name, operator or conversion of one owner in a scope, equal
+  in parameter and result types, are one error, `N0030`, at the later name with the earlier as its second label,
+  reported with the file's check and not the declaration's, whose query holds no other declaration's place; a
+  declaration whose signature is an error or holds a type that is one duplicates nothing, nor does a forward
+  declaration, whose definition stands below it, R-256. A use of a duplicated function, operator or conversion takes the
+  first, so the duplicate's error is the only one. A name two declarations bind that are not both functions, R-210, is
+  the error of P1a's names item. A `const _` without a tag is `N0031` at the `_`, R-064, and tags are P6's. Both parsers
+  take only `const` declarations at file scope and in a `scope { }`, R-210, where the entry on the parser differential
+  left any statement; the hand parser reports one error at such a statement's first token. The program generator writes
+  no shift, `std/core` declaring none before P5's `$U: Unsigned` right operand, R-116, and points at a pointer's target,
+  `&mut *p`, or at a pointer, `&mut p`. `:Nya build`, `run`, `test`, `check` and `watch` take no argument and pass the
+  current buffer's path, as R-402 and the entry on the plugin's names say; one given an argument, or run in a buffer
+  without a file, is a message and runs nothing. Rejected: a duplicate reported in the declaration's own diagnostics (an
+  edit above would execute its check again, R-381), a floor on judged declarations alone (a struct is judged and lowers
+  nothing), passing over a whole input at its first later phase, and lowering `std/`'s functions again for each input
+  (they are the same in every one, and inputs of their own). The harness watchdog counts a first call from before its
+  thread starts, since a watchdog that got the processor late counted a hang short. The gate's clippy also runs over
+  `crates/fuzz` alone without a feature, as a wrapper that reaches no backend builds it, since the workspace's run turns
+  every feature on; the oracle's answers to the front end no longer need `backend`, its probe runs do.

@@ -10,9 +10,9 @@
 //!
 //! An answer stops short of `nya check`: only the declarations a question reaches are checked, and one of those that
 //! the checker does not support yet ends the run as there. It leaves out `check::names_unique_check`, that a scope
-//! binds a name once but for overloads, so a program refused there still answers, the use of a value or a type meaning
-//! the first declaration of its name; and it leaves out the lowering, with the size of a function's frame. A checker's
-//! error is no part of an answer.
+//! binds a name once but for overloads, and the error of a duplicated function, R-186, so a program refused there still
+//! answers, a use meaning the first of the declarations it cannot tell apart; and it leaves out the lowering, with the
+//! size of a function's frame. A checker's error is no part of an answer.
 
 use std::cell::RefCell;
 use std::path::Path;

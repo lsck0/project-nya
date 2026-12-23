@@ -2,7 +2,7 @@
 //! property breaks. `fuzz/fuzz_targets/<name>.rs` wraps the same function for `cargo fuzz`.
 
 use std::cell::Cell;
-use std::panic::UnwindSafe;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once, OnceLock};
 
@@ -10,8 +10,9 @@ use std::sync::{Arc, Once, OnceLock};
 use backend::codegen_llvm::{CodegenError, CodegenOptions, modules_generate};
 #[cfg(feature = "backend")]
 use backend::ir::{Module, VerifyError};
-use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText};
-use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit};
+use frontend::check::{FunctionInput, Implementation, SignatureKind};
+use frontend::database::{Database, Declaration, DeclarationSyntax, SourceFile, SourceText, panic_is_echo};
+use frontend::diagnostic::{Applicability, Code, Diagnostic, Edit, Severity};
 use frontend::lang::{self, Integer, LiteralError, Scalar};
 use frontend::loader::{self, Layout};
 use frontend::query;
@@ -359,22 +360,16 @@ pub fn not_supported_unwinds() {
     }));
 }
 
-/// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
-/// yet; every diagnostic points inside its file; and every function that checks clean lowers to IR nya's verifier
-/// accepts and LLVM's too, one module per file, COMPILER_SPEC, Fuzzing.
-pub fn check(bytes: &[u8]) {
-    supported_run(|| check_run(bytes));
-}
-
 thread_local! {
     /// Whether this thread is inside `supported_run`, whose `NotSupported` panics are no finding.
     static SUPPORTED_RUN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `body` to its end or to what a later phase brings, `NotSupported`; any other panic goes on. libFuzzer's panic
-/// hook aborts before a panic unwinds, so the hook standing at the first call is kept from this function's
-/// `NotSupported` ones: caught alone, they would end the fuzzer at the first input a later phase reads.
-fn supported_run(body: impl FnOnce() + UnwindSafe) {
+/// What `work` gives, `None` when it reached what a later phase brings, `NotSupported` or its echo; any other panic goes
+/// on, and ends the run, so an echo is always a later phase's. libFuzzer's panic hook aborts before a panic unwinds, so
+/// the hook standing at the first call is kept from this function's `NotSupported` ones: caught alone, they would end
+/// the fuzzer at the first input a later phase reads.
+fn supported_run<Output>(work: impl FnOnce() -> Output) -> Option<Output> {
     static HOOK: Once = Once::new();
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
@@ -385,12 +380,12 @@ fn supported_run(body: impl FnOnce() + UnwindSafe) {
         }));
     });
     let outer = SUPPORTED_RUN.replace(true);
-    let ran = std::panic::catch_unwind(body);
+    let ran = std::panic::catch_unwind(AssertUnwindSafe(work));
     SUPPORTED_RUN.set(outer);
-    if let Err(payload) = ran
-        && !payload.is::<NotSupported>()
-    {
-        std::panic::resume_unwind(payload);
+    match ran {
+        Ok(output) => Some(output),
+        Err(payload) if payload.is::<NotSupported>() || panic_is_echo(payload.as_ref()) => None,
+        Err(payload) => std::panic::resume_unwind(payload),
     }
 }
 
@@ -405,31 +400,94 @@ fn input_load(bytes: &[u8]) -> loader::Loaded {
     loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH))
 }
 
-fn check_run(bytes: &[u8]) {
-    let loaded = input_load(bytes);
+/// What one `check` input reached: the declarations of its file, none when the file did not parse, those of them whose
+/// diagnostics and lowering were judged, no part waiting for a later phase, and the functions among those that lowered.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct CheckReach {
+    pub declarations: u32,
+    pub judged: u32,
+    pub lowered: u32,
+}
+
+/// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
+/// yet, which leaves out the declaration that reached it and no other; every diagnostic points inside its file; and
+/// every function that checks clean lowers, all to one module the IR verifier, LLVM's verifier and code generation
+/// accept.
+pub fn check(bytes: &[u8]) {
+    check_reach_from(bytes, Database::function_input);
+}
+
+/// `check`, telling what it reached, so a driver sees that its inputs are judged and not passed over. It reads the
+/// lowering's inputs through `function_input`, `Database::function_input` but where a test plants a missing one.
+pub fn check_reach_from(
+    bytes: &[u8],
+    function_input: fn(&Database, Declaration) -> Option<FunctionInput>,
+) -> CheckReach {
+    // An import of what P5 brings, a package or a directory, ends the load.
+    let Some(loaded) = supported_run(|| input_load(bytes)) else { return CheckReach::default() };
     let database = &loaded.database;
-    for &file in database.files() {
-        let length = database.text(file).bytes().len() as u32;
-        for diagnostic in database.file_check_diagnostics(file) {
+    let found = database.files().iter().copied().find(|&file| database.path(file) == Path::new(CHECK_PATH));
+    let file = found.expect("the load holds its root");
+    let length = database.text(file).bytes().len() as u32;
+    let spans_check = |diagnostics: &[Diagnostic]| {
+        for diagnostic in diagnostics {
             for label in &diagnostic.labels {
                 assert!(label.span.start <= label.span.end && label.span.end <= length, "{diagnostic:?}");
             }
         }
+    };
+    let load_diagnostics = loaded.diagnostics(file);
+    spans_check(&load_diagnostics);
+    let summary = database.file_summary(file);
+    if summary.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error) {
+        let lowered = summary.declarations.iter().any(|&declaration| function_input(database, declaration).is_some());
+        assert!(!lowered, "a file that did not parse lowers no function");
+        return CheckReach::default();
+    }
+    if let Some(diagnostics) = supported_run(|| database.file_check_diagnostics(file)) {
+        spans_check(&diagnostics);
+    }
+    // What uses a function, a type or an import in error has no input, so where one stands, none is due; a type's own
+    // check says whether it has a layout, R-198, R-330.
+    let signatures_sound = load_diagnostics.is_empty()
+        && summary.declarations.iter().all(|&declaration| {
+            let Some(signature) = supported_run(|| database.declaration_signature(declaration)) else { return true };
+            match signature.kind {
+                SignatureKind::Error => false,
+                SignatureKind::Struct(_) | SignatureKind::Union(_) => {
+                    supported_run(|| database.declaration_diagnostics(declaration))
+                        .is_some_and(|found| found.is_empty())
+                }
+                _ => signature.diagnostics.is_empty(),
+            }
+        });
+    let mut reach = CheckReach::default();
+    let mut inputs = Vec::new();
+    for &declaration in &summary.declarations {
+        let judged = supported_run(|| {
+            let mut diagnostics = database.declaration_diagnostics(declaration);
+            diagnostics.extend(database.duplicate_diagnostic(declaration));
+            spans_check(&diagnostics);
+            let input = function_input(database, declaration);
+            let signature = database.declaration_signature(declaration);
+            let is_defined =
+                signature.function().is_some_and(|function| function.implementation == Implementation::Body);
+            let is_due = is_defined && signatures_sound && diagnostics.is_empty();
+            assert!(input.is_some() || !is_due, "a function that checked has no input to lower");
+            #[cfg(feature = "backend")]
+            backend::lower::module_lower("check", input.as_slice(), None);
+            input
+        });
+        reach.declarations += 1;
+        if let Some(input) = judged {
+            reach.judged += 1;
+            reach.lowered += u32::from(input.is_some());
+            inputs.extend(input);
+        }
     }
     #[cfg(feature = "backend")]
-    let mut modules = Vec::new();
-    #[cfg(feature = "backend")]
-    for &file in database.files() {
-        let inputs: Vec<_> = database
-            .file_summary(file)
-            .declarations
-            .iter()
-            .filter_map(|&declaration| database.function_input(declaration))
-            .collect();
-        modules.push(Arc::new(backend::lower::module_lower("check", &inputs, None)));
-    }
-    #[cfg(feature = "backend")]
-    modules_verify(modules, "a function that checked");
+    modules_verify(vec![Arc::new(backend::lower::module_lower("check", &inputs, None))], "a function that checked");
+    reach
 }
 
 /// The names an input's queries ask about, spread over the file: each use's references walk the whole program.

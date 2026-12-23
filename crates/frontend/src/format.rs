@@ -1277,17 +1277,24 @@ mod tests {
     #[test]
     fn spacing_is_canonical_and_keeps_fixity() {
         assert_eq!(stable("scope main;\nconst x:=a+b *  -c;\n"), "scope main;\nconst x := a + b * -c;\n");
-        assert_eq!(stable("scope main;\nlet y := x!.bytes( ) ;\n"), "scope main;\nlet y := x!.bytes();\n");
-        assert_eq!(stable("scope main;\nlet s := t[ .. ] ;\n"), "scope main;\nlet s := t[..];\n");
+        assert_eq!(stable("scope main;\nconst y := x!.bytes( ) ;\n"), "scope main;\nconst y := x!.bytes();\n");
+        assert_eq!(stable("scope main;\nconst s := t[ .. ] ;\n"), "scope main;\nconst s := t[..];\n");
         assert_eq!(stable("scope main;\nconst p := .{x=1,y = 2};\n"), "scope main;\nconst p := .{ x = 1, y = 2 };\n");
         assert_eq!(stable("scope main;\nconst e := .{};\n"), "scope main;\nconst e := .{};\n");
-        assert_eq!(stable("scope main;\nlet t := (a,);\n"), "scope main;\nlet t := (a,);\n");
+        assert_eq!(stable("scope main;\nconst t := (a,);\n"), "scope main;\nconst t := (a,);\n");
         assert_eq!(
             stable("scope main;\nconst f := fn[a](b:u32)->u32{return b;};\n"),
             "scope main;\nconst f := fn[a](b: u32) -> u32 { return b; };\n"
         );
         assert_eq!(stable("scope main;\nconst (_ +  _) := f;\n"), "scope main;\nconst (_ + _) := f;\n");
-        assert_eq!(stable("scope main;\nlet n := not  x and a - -b;\n"), "scope main;\nlet n := not x and a - -b;\n");
+        assert_eq!(
+            stable("scope main;\nconst n := not  x and a - -b;\n"),
+            "scope main;\nconst n := not x and a - -b;\n"
+        );
+        for kept in ["not *p", "not -p", "a and not *p", "not not *p", "&mut *p", "return not *p == 1"] {
+            let source = format!("scope main;\nconst f := fn() {{\n    {kept};\n}};\n");
+            assert_eq!(stable(&source), source);
+        }
         assert_eq!(
             stable("scope main;\n@c_import( .{ library = \"c\" } )\nconst g: fn();\n"),
             "scope main;\n@c_import(.{ library = \"c\" })\nconst g: fn();\n"
@@ -1358,14 +1365,14 @@ mod tests {
     #[test]
     fn pipelines_break_before_each_pipe_once_too_long() {
         assert_eq!(
-            stable("scope main;\nlet n := xs\n    |> iter.count();\n"),
-            "scope main;\nlet n := xs |> iter.count();\n"
+            stable("scope main;\nconst n := xs\n    |> iter.count();\n"),
+            "scope main;\nconst n := xs |> iter.count();\n"
         );
         let stage = "iter.filter(fn(entity) entity.health < threshold)";
-        let source = format!("scope main;\nlet n := entities |> {stage} |> {stage} |> iter.sum();\n");
+        let source = format!("scope main;\nconst n := entities |> {stage} |> {stage} |> iter.sum();\n");
         assert_eq!(
             stable(&source),
-            format!("scope main;\nlet n := entities\n    |> {stage}\n    |> {stage}\n    |> iter.sum();\n")
+            format!("scope main;\nconst n := entities\n    |> {stage}\n    |> {stage}\n    |> iter.sum();\n")
         );
     }
 
@@ -1401,9 +1408,9 @@ mod tests {
         );
         assert_eq!(
             stable(
-                "scope main;\nconst S := struct { a: u32; }\nrequires a > 0;\nlet h: u32 = 1\n    requires h < 2;\n"
+                "scope main;\nconst S := struct { a: u32; }\nrequires a > 0;\nconst h: u32 = 1\n    requires h < 2;\n"
             ),
-            "scope main;\nconst S := struct { a: u32; } requires a > 0;\nlet h: u32 = 1 requires h < 2;\n"
+            "scope main;\nconst S := struct { a: u32; } requires a > 0;\nconst h: u32 = 1 requires h < 2;\n"
         );
     }
 

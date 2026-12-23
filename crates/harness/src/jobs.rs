@@ -545,6 +545,8 @@ where
     });
     let runner_shared = shared.clone();
     let watchdog = std::thread::current();
+    // Read before the thread exists, so a first call that hangs before this thread looks is not counted from its end.
+    let spawned_ns = clock.now_ns();
     let runner =
         std::thread::Builder::new().name("nya-watched".to_owned()).stack_size(WORKER_STACK_BYTES).spawn(move || {
             watched_runner(work.as_ref(), &runner_shared, first, end);
@@ -555,7 +557,7 @@ where
     let mut seen = first;
     // A look reads the clock before `finished`, so every call past the one a look saw running started after that
     // look's clock reading: the previous look's reading bounds the running call's start from below, `slowest_ns`.
-    let mut since_ns = clock.now_ns();
+    let mut since_ns = spawned_ns;
     let mut previous_look_ns = since_ns;
     // The call the last look saw running and the clock right after it did, which bounds the call's start from above:
     // a hang is judged from there, so a watchdog that stalled charges its stall to no call.

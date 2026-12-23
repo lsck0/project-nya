@@ -355,8 +355,8 @@ pub fn c_symbol_problem(symbol: &str) -> Option<&'static str> {
     if symbol.is_empty() {
         return Some("a symbol is not empty");
     }
-    if symbol.chars().any(char::is_control) {
-        return Some("a symbol holds no control character");
+    if !symbol.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Some("a symbol is printable ASCII without blanks");
     }
     if symbol.starts_with(ASSEMBLER_RESERVED_PREFIX) {
         return Some("the assembler keeps a leading `.` for its own labels and sections");
@@ -368,7 +368,7 @@ pub fn c_symbol_problem(symbol: &str) -> Option<&'static str> {
         return Some("it is the C `main` the compiler writes around the program's own");
     }
     // `<scope path>.<name>(<parameter types>) -> <result type>`, R-025.
-    symbol.contains(['(', ')']).then_some("a parenthesis stands in the stable symbols of nya functions alone, R-025")
+    symbol.contains(['(', ')']).then_some("a parenthesis stands in the stable symbols of nya functions alone")
 }
 
 // -------------------------------------------------------------------------------------------------- the item table

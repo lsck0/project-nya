@@ -289,6 +289,8 @@ pub fn tree_sitter_parse(source: &[u8]) -> Result<GrammarTree, String> {
     thread_local! {
         static PARSER: RefCell<Option<tree_sitter::Parser>> = const { RefCell::new(None) };
     }
+    let whitespace = |&byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
+    let trimmed = source.iter().rposition(|byte| !whitespace(byte)).map_or(0, |last| last + 1);
     let tree = PARSER.with_borrow_mut(|slot| {
         if slot.is_none() {
             let mut parser = tree_sitter::Parser::new();
@@ -297,7 +299,7 @@ pub fn tree_sitter_parse(source: &[u8]) -> Result<GrammarTree, String> {
         }
         // The token of a name after a block takes the blanks before it, so tree-sitter gives an error where a source
         // ends in them, `if a { b } `; they carry nothing.
-        let parsed = slot.as_mut().and_then(|parser| parser.parse(source.trim_ascii_end(), None));
+        let parsed = slot.as_mut().and_then(|parser| parser.parse(&source[..trimmed], None));
         parsed.ok_or_else(|| "tree-sitter gave no tree".to_owned())
     })?;
     let mut summary = GrammarTree::default();
@@ -704,6 +706,10 @@ impl GrammarTree {
     fn refusal(&self, source: &[u8]) -> Option<String> {
         if let Err(error) = std::str::from_utf8(source) {
             return Some(format!("byte {} is no UTF-8", error.valid_up_to()));
+        }
+        // Tree-sitter's runtime passes over one at the start of a source, before the grammar reads a byte.
+        if source.starts_with("\u{feff}".as_bytes()) {
+            return Some("a byte order mark stands above the scope line, R-238".to_owned());
         }
         let opening = (1..self.kinds.len()).find(|&child| !matches!(self.name(child), "comment" | "file_comment"));
         match opening.map(|child| self.name(child)) {
