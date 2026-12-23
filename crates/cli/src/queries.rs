@@ -18,7 +18,7 @@ use serde_json::Map;
 
 use crate::commands::Invocation;
 use crate::format_command::{Sources, sources_walk};
-use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, STD_CHECKOUT, Target, file_report};
+use crate::{EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, file_report, std_directory};
 
 /// How a query is asked and answered; `Err` names what an argument that means nothing named.
 #[derive(Clone, Copy)]
@@ -194,7 +194,7 @@ pub(crate) fn query(
 
 /// The program of `roots`, on a database of its own: no server publishes one before R-351's sockets.
 fn program_load(platform: &Platform, executor: &dyn Executor, project: PathBuf, roots: &[PathBuf]) -> Loaded {
-    let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
+    let layout = Layout { std: std_directory(platform), project };
     loader::load_roots(platform, executor, layout, roots)
 }
 

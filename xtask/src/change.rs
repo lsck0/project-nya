@@ -27,7 +27,7 @@ const UNMEASURED_AT_ZERO: &str = "instructions";
 // -------------------------------------------------------------------------------------------------------------- git
 
 /// Git's output. It takes no lock it can do without: a `git status` that refreshes the index looks to
-/// `crates/cli/build.rs` like a change of the tree, and everything over `cli` builds again.
+/// `crates/nya/build.rs` like a change of the tree, and `nya` links again.
 pub fn git(arguments: &[&str], directory: &Path) -> Result<String, Failures> {
     let output = Command::new("git")
         .arg("--no-optional-locks")
@@ -432,6 +432,7 @@ pub mod scratch {
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_OPTIONAL_LOCKS")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .status()

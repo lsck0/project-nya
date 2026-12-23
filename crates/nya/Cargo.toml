@@ -1,0 +1,15 @@
+[package]
+name = "nya"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Its build script records the commit and the tree's state, so every commit and every edit builds this package again:
+# nothing may depend on it, COMPILER_SPEC, Source layout.
+[dependencies]
+cli.workspace = true
+harness.workspace = true
+mimalloc.workspace = true
+
+[lints]
+workspace = true

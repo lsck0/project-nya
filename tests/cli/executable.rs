@@ -1,4 +1,4 @@
-//! `crates/cli/src/main.rs`, the `nya` executable: programs built and run through `$NYA_BIN`, COMPILER_SPEC, Source
+//! `crates/nya/src/main.rs`, the `nya` executable: programs built and run through `$NYA_BIN`, COMPILER_SPEC, Source
 //! layout.
 
 use std::path::Path;

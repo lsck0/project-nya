@@ -24,7 +24,7 @@ use harness::sim::{FileSystem, Platform, ReplaceError, Replacement, files_replac
 use crate::commands::Invocation;
 use crate::format_command::{FileKind, file_kind};
 use crate::{
-    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, STD_CHECKOUT, Target, file_report, program_diagnostics,
+    EXIT_ENVIRONMENT, EXIT_SUCCESS, EXIT_USAGE, Output, Target, file_report, program_diagnostics, std_directory,
 };
 
 /// The rounds, dropped ones too, after which edits that still make new ones are a fault of the compiler's: touching
@@ -60,7 +60,7 @@ pub(crate) fn fix(
         }
     }
     output.counts.name(&["errors", "warnings", "changed", "edits"]);
-    let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project: project.clone() };
+    let layout = Layout { std: std_directory(platform), project: project.clone() };
     // Loading or checking the program may stop at what a later phase brings, before a file is written: what the named
     // file's text alone decides is fixed all the same, and the phase reported.
     let settle = |depth| rounds_settle(platform, executor, &layout, root, depth);

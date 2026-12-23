@@ -719,15 +719,15 @@ impl Ci {
     /// Builds `nya` and exports the path cargo says it built, wherever its target directory is, as `NYA_BIN`.
     fn step_build(&mut self, release: bool) {
         let (step, flag) = if release { ("build-release", "--release ") } else { ("build-debug", "") };
-        let command = format!("build {flag}--package cli --bin nya");
+        let command = format!("build {flag}--package nya --bin nya");
         let arguments: Vec<&str> = command.split(' ').chain(["--message-format", "json-render-diagnostics"]).collect();
         let outcome = self.cargo(&arguments);
         if !outcome.succeeded() {
-            return self.fail(step, "crates/cli", format!("cargo {command} failed"));
+            return self.fail(step, "crates/nya", format!("cargo {command} failed"));
         }
         match executable_built(&outcome.stdout) {
             Some(nya) => self.environment_set("NYA_BIN", &nya),
-            None => self.fail(step, "crates/cli", "cargo build names no nya executable"),
+            None => self.fail(step, "crates/nya", "cargo build names no nya executable"),
         }
     }
 
@@ -1134,7 +1134,7 @@ mod tests {
         assert!(kept.iter().all(|name| !ci.environment.contains_key(*name)));
     }
 
-    /// Nix's shell exports 1980-01-01 as `SOURCE_DATE_EPOCH`, which `crates/cli/build.rs` would record as every build's
+    /// Nix's shell exports 1980-01-01 as `SOURCE_DATE_EPOCH`, which `crates/nya/build.rs` would record as every build's
     /// time, R-010; the gate clears the variable, so only the shell's own definition shows what a build by hand sees.
     #[test]
     fn the_devenv_leaves_a_build_its_commits_time_and_runs_no_script() {
@@ -1178,7 +1178,7 @@ mod tests {
         assert!(ci.printed.is_empty(), "{:?}", ci.printed);
         let (_scratch, mut ci) = stand_in("ci-build-none", Mode::Fast, "", "");
         ci.step_build(true);
-        assert_eq!(ci.printed, ["ci: FAIL build-release crates/cli cargo build names no nya executable"]);
+        assert_eq!(ci.printed, ["ci: FAIL build-release crates/nya cargo build names no nya executable"]);
     }
 
     #[test]

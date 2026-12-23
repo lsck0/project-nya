@@ -434,6 +434,55 @@ fn r378_bench_check_fails_planted_regression() {
     assert!(failures[0].contains("lex"), "the failure names the lex row: {}", failures[0]);
 }
 
+/// Compiles every bench and returns the name and the path of each executable, and what cargo compiled for them anew.
+fn benches_compiled(platform: &Platform) -> (Vec<(String, String)>, Vec<String>) {
+    let compiled = cargo_run(platform, &["bench", "--locked", "--benches", "--no-run", "--message-format", "json"]);
+    assert_eq!(compiled.code, Some(0), "cargo bench --no-run: {}", String::from_utf8_lossy(&compiled.stderr));
+    let (mut executables, mut anew) = (Vec::new(), Vec::new());
+    for line in String::from_utf8_lossy(&compiled.stdout).lines() {
+        let message: serde_json::Value = serde_json::from_str(line).expect("cargo writes JSON lines");
+        if message["reason"] != "compiler-artifact" {
+            continue;
+        }
+        let name = message["target"]["name"].as_str().expect("an artifact names its target").to_owned();
+        if message["fresh"] == false {
+            anew.push(name.clone());
+        }
+        if let Some(path) = message["executable"].as_str() {
+            executables.push((name, path.to_owned()));
+        }
+    }
+    executables.sort();
+    (executables, anew)
+}
+
+/// Only the `nya` executable records the commit and the state of the tree, so a commit or an edit of a document leaves
+/// every bench executable, and with it every kept count, as it is.
+#[test]
+fn an_edit_of_a_document_compiles_no_bench_again() {
+    let platform = Platform::real();
+    let (executables, _) = benches_compiled(&platform);
+    let names: Vec<&str> = executables.iter().map(|(name, _)| name.as_str()).collect();
+    for bench in ["compile_frontend", "compile_frontend_ir", "hot_reload", "hot_reload_ir"] {
+        assert!(names.contains(&bench), "{bench} is compiled: {names:?}");
+    }
+    let touch = ProcessCommand {
+        program: "touch".into(),
+        arguments: vec!["TODO.md".to_owned()],
+        directory: None,
+        environment: Vec::new(),
+    };
+    assert_eq!(platform.processes.run(&touch).expect("touch runs").code, Some(0));
+    assert_eq!(benches_compiled(&platform), (executables, Vec::new()), "what an edit of TODO.md compiles again");
+    // The commit reaches a build through that package's build script alone.
+    let nya =
+        cargo_run(&platform, &["tree", "--locked", "--package", "nya-tests", "--edges", "all", "--prefix", "none"]);
+    assert_eq!(nya.code, Some(0), "cargo tree: {}", String::from_utf8_lossy(&nya.stderr));
+    let packages = String::from_utf8_lossy(&nya.stdout).into_owned();
+    assert!(packages.lines().any(|line| line.starts_with("cli v")), "the benches link the cli library: {packages}");
+    assert!(!packages.lines().any(|line| line.starts_with("nya v")), "a bench depends on the package of the stamp");
+}
+
 /// A copy of the budgets with the lex row's budget at the measured count over `divisor`; its path.
 fn budgets_lex_scaled(platform: &Platform, measured: f64, divisor: f64, path: &str) -> String {
     let mut budgets = budgets_read();

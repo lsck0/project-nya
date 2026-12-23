@@ -102,7 +102,7 @@ tests = ["tests/harness/intern.rs", "tests/simulation/main.rs::type_pool_schedul
 
 [stage.driver]
 infrastructure = true
-sources = ["crates/cli/src/**", "crates/cli/build.rs"]
+sources = ["crates/cli/src/**", "crates/nya/src/**", "crates/nya/build.rs"]
 bench = "compile_frontend::command_parse"
 instructions = 46671
 tests = ["tests/cli/main.rs"]
@@ -116,8 +116,9 @@ tests = ["tests/fuzz/main.rs"]
 
 [component.cli]                 # Line budgets: CLI and driver
 lines = 4500
-paths = ["crates/cli/src/lib.rs", "crates/cli/src/main.rs", "crates/cli/src/commands.rs", "crates/cli/src/queries.rs",
-         "crates/cli/src/format_command.rs", "crates/cli/src/fix_command.rs", "crates/cli/src/bin/**"]
+paths = ["crates/cli/src/lib.rs", "crates/cli/src/commands.rs", "crates/cli/src/queries.rs",
+         "crates/cli/src/format_command.rs", "crates/cli/src/fix_command.rs", "crates/cli/src/bin/**",
+         "crates/nya/src/main.rs"]
 [component.harness]             # Line budgets: harness
 lines = 4000
 paths = ["crates/harness/src/**"]
@@ -292,7 +293,7 @@ cpu_hours = 2
 "tests/cli/commands.rs::r337_usage_errors_exit_2" = "a06d484f104dce2c552ad7a92c363791"
 "tests/cli/commands.rs::r337_declared_commands_exit_2_until_their_phase" = "d4a869dd013d9f8ef9b3e535eb6d564e"
 "tests/cli/commands.rs::r337_compiler_fault_exits_4_with_crash_report" = "58cd57da2aa6446c7541812962846675"
-"tests/cli/commands.rs::r010_version_prints_commit_and_dirty_flag" = "83aafd043da57b4a8283f812f7a1512c"
+"tests/cli/commands.rs::r010_version_prints_commit_and_dirty_flag" = "5460964aa7957c09c34f83709dc3b899"
 "tests/checklist.rs::r378_checklist_passes_over_every_crate" = "533f9017f0a2c0057f3d09a48a84300b"
 "tests/checklist.rs::r378_budgets_name_reference_machine_and_tools" = "19526eb99b17940c47c2c4a8fdcde7cb"
 "tests/checklist.rs::r378_bench_check_fails_planted_regression" = "cf7bb6df66ee5a22ee7717106dadd0c2"

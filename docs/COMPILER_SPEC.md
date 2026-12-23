@@ -342,36 +342,37 @@ at the import, Failure modes.
 The compiler is a Cargo workspace of as many crates as have a real boundary: `crates/harness` (simulation, executor,
 interners, tracing, logger and counters, crash funnel), `crates/frontend` (loading, parsing, names, types, the
 interpreter), `crates/backend` (nya IR, lowering to LLVM and SPIR-V, linking, hot reload, the debug adapter),
-`crates/lsp`, `crates/documentation`, `crates/cli`, the `nya` binary, and `crates/fuzz` (generator, model, mutator,
-reducer and every fuzz target's body in `targets.rs`), each tool depending only on what it reads. `crates/nya_native`
-beside them is the only crate where `unsafe_code` is allowed: the safe LLVM facade over `inkwell`, `llvm_sys::orc2` and
-the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, the signal handler, and,
-behind its `tree_sitter` feature, the loader of the tree-sitter grammar's C parser, R-007; its LLVM parts stand behind a
-feature of their own, so a build that needs only the loader links no LLVM; every other crate is `unsafe_code =
-"forbid"`, and `crates/backend` reaches LLVM only through that facade. No other crate names an LLVM type, `inkwell` and
-`llvm_sys` included, which a CI check over `crates/` holds from P1a, so the facade is the whole diff of an LLVM upgrade.
-ORC's executor side, which maps memory, applies relocations and runs wrapper calls inside the program, is `std/hot`,
-written in nya and speaking ORC's simple remote executor protocol, so a program links no LLVM, R-011; its safe points,
-slot swap and token check are nya from P4, and until P10 its memory mapping and relocation are LLVM's
+`crates/lsp`, `crates/documentation`, `crates/cli`, `crates/nya`, the `nya` binary, and `crates/fuzz` (generator, model,
+mutator, reducer and every fuzz target's body in `targets.rs`), each tool depending only on what it reads.
+`crates/nya_native` beside them is the only crate where `unsafe_code` is allowed: the safe LLVM facade over `inkwell`,
+`llvm_sys::orc2` and the C++ shims for ORC's out-of-process executor control and `lldMain`, clang for C sources, the
+signal handler, and, behind its `tree_sitter` feature, the loader of the tree-sitter grammar's C parser, R-007; its LLVM
+parts stand behind a feature of their own, so a build that needs only the loader links no LLVM; every other crate is
+`unsafe_code = "forbid"`, and `crates/backend` reaches LLVM only through that facade. No other crate names an LLVM type,
+`inkwell` and `llvm_sys` included, which a CI check over `crates/` holds from P1a, so the facade is the whole diff of an
+LLVM upgrade. ORC's executor side, which maps memory, applies relocations and runs wrapper calls inside the program, is
+`std/hot`, written in nya and speaking ORC's simple remote executor protocol, so a program links no LLVM, R-011; its
+safe points, slot swap and token check are nya from P4, and until P10 its memory mapping and relocation are LLVM's
 `OrcTargetProcess`, Hot reload (compiler side). Each crate holds one file per stage, listed under The toolchain
 repository, in File system structure. The simulation driver is the `nya-sim` binary of `crates/cli`, behind the
 `simulation` feature. `crates/cli` is a library, `src/lib.rs`, with `cli::run(arguments, &Platform) -> u8` over the
-traits of `sim.rs`, which `main.rs` and `bin/nya-sim.rs` call; tests drive the compiler through it in process, real or
-simulated. A test that needs the process itself, an exit code from a panic or a built executable run, spawns
-`target/<profile>/nya` through `Processes`, which `cargo xtask ci fast` builds first with `cargo build --package cli
---bin nya` and `cargo xtask ci full` with `--release`, and finds it through `NYA_BIN`; such a test's target is of the
-full tier, PROJECT_SPEC, Development. `Platform`, in `crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn
-Trait + Send + Sync>` per trait of Deterministic simulation's table but the executor, `files`, `clock`, `budget`, `git`,
-`processes`, `environment`, `sockets`, `console` and `entropy`, each field joining with its trait and its first user,
-and the seed; a job and the database each hold a clone. The simulated implementations, which run on the
-`SimulatedExecutor`'s one thread, keep their state behind a `Mutex` for the bound. The executor is no field: `cli::run`
-builds it after parsing its flags, a `SimulatedExecutor` seeded by `-compiler_seed` when that flag is given, else by the
-platform's seed when the platform is simulated, else a `ThreadExecutor` of `-compiler_threads` workers, the
-`Environment`'s thread count by default. `Platform::real()` builds the real implementations, and
-`Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform. `main.rs` reads its arguments
-through `Environment` and calls `cli::run(arguments, &Platform::real())`, and `nya-sim` and the tests pass the simulated
-one; the editor, agent and debugger connections are opened by their commands, never held in it. A test that spawns `nya`
-with `NYA_BIN` unset fails naming the variable.
+traits of `sim.rs`, which `crates/nya/src/main.rs`, as `process_run`, and `bin/nya-sim.rs` call; `crates/nya` is that
+binary and the build script recording R-010's metadata, a package nothing depends on, so a commit links it alone again;
+tests drive the compiler through `cli::run` in process, real or simulated. A test that needs the process itself, an exit
+code from a panic or a built executable run, spawns `target/<profile>/nya` through `Processes`, which `cargo xtask ci
+fast` builds first with `cargo build --package nya --bin nya` and `cargo xtask ci full` with `--release`, and finds it
+through `NYA_BIN`; such a test's target is of the full tier, PROJECT_SPEC, Development. `Platform`, in
+`crates/harness/src/sim.rs`, is a `Clone` struct of one `Arc<dyn Trait + Send + Sync>` per trait of Deterministic
+simulation's table but the executor, `files`, `clock`, `budget`, `git`, `processes`, `environment`, `sockets`, `console`
+and `entropy`, each field joining with its trait and its first user, and the seed; a job and the database each hold a
+clone. The simulated implementations, which run on the `SimulatedExecutor`'s one thread, keep their state behind a
+`Mutex` for the bound. The executor is no field: `cli::run` builds it after parsing its flags, a `SimulatedExecutor`
+seeded by `-compiler_seed` when that flag is given, else by the platform's seed when the platform is simulated, else a
+`ThreadExecutor` of `-compiler_threads` workers, the `Environment`'s thread count by default. `Platform::real()` builds
+the real implementations, and `Platform::simulated(seed, faults)` the seeded ones, both returning an owned platform.
+`main.rs` reads its arguments through `Environment` and calls `cli::run(arguments, &Platform::real())`, and `nya-sim`
+and the tests pass the simulated one; the editor, agent and debugger connections are opened by their commands, never
+held in it. A test that spawns `nya` with `NYA_BIN` unset fails naming the variable.
 
 The compiler's own builds have two profiles in `Cargo.toml`. Development, `dev`, is built for compile time and link
 speed: `incremental`, `codegen-units = 256`, `split-debuginfo = "unpacked"`, `debug = "line-tables-only"` for workspace
@@ -1977,7 +1978,7 @@ unmeasured is reset at its first measurement, P3's spikes or P10.
 
 | component | paths | lines | basis |
 | :-- | :-- | --: | :-- |
-| CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,main,commands,queries,format_command,fix_command}.rs`, `crates/cli/src/bin/**` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
+| CLI and driver: commands, output forms, query table, `nya mcp`, `nya-sim` | `crates/cli/src/{lib,commands,queries,format_command,fix_command}.rs`, `crates/cli/src/bin/**`, `crates/nya/src/main.rs` | 4.5k | measured 250 to 820 for 7 to 8 commands without JSON; v1 has about 30 commands with R-178's flag forms, help and completions 0.8k, dispatch 1k, R-336's three forms and R-341's trust section 0.5k, R-351's query table generating four surfaces 0.6k, `nya mcp` 0.4k, the warm database attach 0.3k, test and fuzz orchestration 0.5k, `nya-sim` 0.3k |
 | harness: simulation, executor, interners, tracing, logger and counters, crash funnel | `crates/harness/src/**` | 4k | measured 0.72 to 0.99k with interner, both executors, trace, crash, log and simulated files; adds the lock-free `TypeId` pool 0.4k, `GitRemote` and its seeded remote 0.5k, the watcher with its polling fallback 0.3k, the five traits of processes, environment, sockets, terminal and entropy 0.4k, the shuttle facade, `Budget` and fault probes 0.3k |
 | lexer, parser, tree, fold, precedence and shape families | `crates/frontend/src/{syntax,precedence}.rs` | 6k | measured 1.1 to 1.5k for the P1a grammar, about a third of v1's; 4.5k for the grammar and tree, 1k for the group graph, families and import rules, 0.5k for recovery, dumps and asserts; Zig's tokenizer, parser and AST are about 8k for a larger grammar |
 | formatter | `crates/frontend/src/format.rs` | 2.5k | measured 307 for a slice without width breaking; R-004's 120-column list and pipeline breaking, clause placement and kept comments over the whole grammar; Zig's `render.zig` is about 3k; its own row, since the formatter is a deliverable with its own users |
@@ -2193,7 +2194,7 @@ Further dependencies, pinned exactly at the versions measured 2026-12-22 on rust
 the executor; `bumpalo` 3.20.4 with `collections` for query scratch; `rustc-hash` 2.1.5 for unseeded maps; `hashbrown`
 0.17.2, `default-features = false`, for the interners' `HashTable`, the version `salsa` 0.29.0 and `naga` 31.0.1 take,
 so the tree holds one copy, whose names live in the never-moving chunks of Interned ids and arenas, written here;
-`mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in `crates/cli`, system malloc in tests;
+`mimalloc` 0.1.52 as the global allocator of the `nya` binary only, set in `crates/nya`, system malloc in tests;
 `notify` 9.0.1 and `notify-debouncer-full` 0.8.0 for the file watcher; `xxhash-rust` 0.8.21 with `xxh3` for content and
 cache hashes; `memmap2` 0.9.12 and `bytemuck` 1.25.2 for the mapped cache; `cc` 1.15.0 as a
 build-dependency of `crates/nya_native`, for its C and C++ shims and, behind its `tree_sitter` feature,

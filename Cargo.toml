@@ -6,6 +6,7 @@ members = [
     "crates/backend",
     "crates/nya_native",
     "crates/cli",
+    "crates/nya",
     "crates/fuzz",
     "xtask",
 ]

@@ -188,15 +188,16 @@ crates/
   lsp/src/language_server.rs  the LSP, R-005, R-312
   documentation/src/documentation.rs   nya doc, R-006
   cli/src/
-    lib.rs                  `cli::run`, the library `main.rs`, `nya-sim` and the tests call, Source layout, and
+    lib.rs                  `cli::run`, the library `nya`, `nya-sim` and the tests call, Source layout, and
                             `cli::language_server`, `nya lsp`'s entry over an `lsp_server::Connection`, R-005
-    main.rs                 the nya CLI, R-001
     commands.rs             every command and Jai-style flag once: parsing, help and completions, R-001, R-178
     fix_command.rs          nya fix: rounds of certain edits over files held in memory, all written or none, R-141
     format_command.rs       nya format's files: the walk, in place, +check and standard input, R-004
     queries.rs              the query table behind nya query, nya eval, nya doc and nya mcp, R-340, R-351
     runner.rs               the runner per target: qemu-user, qemu-system, Wine, adb, a headless browser, R-287
     bin/nya-sim.rs          the simulation driver, behind the `simulation` feature
+  nya/src/main.rs           the nya CLI, R-001, a package of its own that nothing depends on: its build.rs records the
+                            commit and the state of the tree, R-010, so a commit or an edit links this alone again
   fuzz/
     src/generate.rs         the seeded choice-sequence generator of valid P1a core programs, replayed from its choices
     src/generate_ir.rs      hello's nya IR and a seeded generator of valid IR, behind the `backend` feature
@@ -254,7 +255,7 @@ vendor/                     the headers, stubs and libraries nya ships to every 
 tests/
   harness/ frontend/ backend/ lsp/ documentation/ cli/ fuzz/   one <part>.rs per source file of that crate, and main.rs
   frontend/std_sources.rs   std's sources lexed, their items, operators, conversions and groups held to the specs
-  cli/executable.rs         the part of crates/cli/src/main.rs: the nya executable through NYA_BIN, the full tier
+  cli/executable.rs         the part of crates/nya/src/main.rs: the nya executable through NYA_BIN, the full tier
   determinism.rs            one seed, one event sequence
   determinism/cycle.expected  R-198's cycle diagnostic, rendered human, blessed by NYA_BLESS=1 as diagnostics/ are
   editors.rs                the Neovim plugin through `nvim --headless` over the checkout, R-402
@@ -1066,12 +1067,12 @@ full`. The items of a week land in the order listed; no item needs anything of a
   `SimulatedExecutor`, equal output under 100 schedule seeds), its probe, log event and counters. Week 2 adds the
   parser to the same file; `crates/frontend/src/diagnostic.rs`, the renderer the missing scope line goes through, joins
   the lex row and later each row whose stage reports.
-- `crates/cli/src/lib.rs`, `main.rs` and `commands.rs`: `cli::run(arguments, &Platform) -> u8`, which `main.rs` calls
-  with `Platform::real()`, building the executor from `-compiler_seed` and `-compiler_threads` after parsing, Source
-  layout; the command table of R-001 with R-178's flag forms, `-help`, `-format` and the exit codes of R-337. `version`
-  prints the commit and dirty flag, R-010; `check` reads the file through `FileSystem` and reports a missing `scope
-  name;` line from the lexer alone; every other command is declared and exits 2 with `not supported yet: P<n>`, the
-  phase the command's requirement is assigned to, R-337.
+- `crates/cli/src/lib.rs`, `commands.rs` and `crates/nya/src/main.rs`: `cli::run(arguments, &Platform) -> u8`, which
+  `main.rs` calls as `process_run`, with its build's metadata and `Platform::real()`, building the executor from
+  `-compiler_seed` and `-compiler_threads` after parsing, Source layout; the command table of R-001 with R-178's flag
+  forms, `-help`, `-format` and the exit codes of R-337. `version` prints the commit and dirty flag, R-010; `check`
+  reads the file through `FileSystem` and reports a missing `scope name;` line from the lexer alone; every other command
+  is declared and exits 2 with `not supported yet: P<n>`, the phase the command's requirement is assigned to, R-337.
 - `crates/fuzz/`: the skeleton, a byte target over the lexer in `src/targets.rs`, run by `cargo test` over the seeded
   byte mutator's first cut in `src/fuzz.rs`, which week 3 extends over `examples/` and `std/`; its infrastructure row
   names `crates/fuzz/src/**`, the bench `compile_frontend::mutate`, one million mutations, and `tests/fuzz/main.rs`.
@@ -1175,7 +1176,7 @@ The items land in dependency order, each adding the queries it serves; the hello
   Packages and the loader, so each file parses once. The loader's rounds parse their new files through `jobs::map` from
   their first commit; `loader.rs` and `database.rs` are the `[stage.load]` row, fuzzed by `incremental_edit`. The
   toolchain's `std/` is `<directory of the nya executable>/../std` when present, else the `std/` of the checkout it was
-  built from, recorded by `build.rs`; `NYA_STD` overrides both for tests. A single file's project root is its
+  built from, the one holding `crates/cli`; `NYA_STD` overrides both for tests. A single file's project root is its
   directory, and `out/` is written there.
 - `tests/incremental.rs`: the query-counter invariant of R-381 over `declaration_syntax` and `signature_syntax`: a
   body edit and an inserted line each execute only the queries R-381 allows, counted from the trace's query events. It
@@ -1224,7 +1225,7 @@ The items land in dependency order, each adding the queries it serves; the hello
   `main.nl`, its expected output `main.expected`, and a C twin beside it is `main.c`; `tests/examples.rs` runs every
   `examples/*/main.nl`. `tests/determinism.rs`'s hello test, written in P0's gate commit, passes at 1, 2 and the host's
   thread count with byte-identical executables from `nya build` and equal `nya run` output.
-- The week's command: `cargo run --package cli --bin nya -- run examples/hello/main.nl`.
+- The week's command: `cargo run --package nya --bin nya -- run examples/hello/main.nl`.
 - The gate of P0 passes `cargo xtask ci full`; P1a continues with structs, `switch` and `loop` in week 5.
 
 ## What v1 holds
@@ -1301,7 +1302,7 @@ structure`: LLVM crates only in `crates/nya_native` from P1a, salsa's macros onl
 from P2, every version in `Cargo.toml` an exact `=` pin, the `nya` binary under its size budget, the skill's command
 table equal to the CLI's from P5. These build nothing, so a change they fail learns it at once. The run then takes its
 slot, below, and runs: `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo clippy --package fuzz --lib
--- -D warnings`, that crate without a feature; `cargo build --package cli --bin nya`, the executable cargo names
+-- -D warnings`, that crate without a feature; `cargo build --package nya --bin nya`, the executable cargo names
 exported as `NYA_BIN`; `cargo test` over every crate's unit tests and every fast test target with the fixed seed budget,
 the unlisted tests of every file among them, passing `--exact --skip <name>` for every test `tests/requirements.toml`
 lists; then the listed tests of each fast target together, `cargo test --test <file> -- --exact <name>...`, each result
@@ -1311,7 +1312,7 @@ names, and every one where the wall-time clauses run or at a gate, run alone and
 comparing the diagnostics the plugin receives with `nya check -format json`'s for each file, R-402; traceability and the
 tier check through `cargo xtask trace`; red on the parent through `cargo xtask parent`; the frozen gate hashes and the
 budgets again, since the tree may have changed while the run waited or worked; and the days left. `cargo xtask ci full`
-runs the same steps and, before traceability, `cargo build --release --package cli --bin nya`, `NYA_BIN` then the
+runs the same steps and, before traceability, `cargo build --release --package nya --bin nya`, `NYA_BIN` then the
 release executable cargo names; the reference machine, the host's CPU compared with `[reference_machine]` and no other
 session's `fence` job running, exporting `NYA_REFERENCE=1` when both hold and printing `ci: skip reference` otherwise,
 since the wall-time clauses hold only on the idle reference machine; `cargo test --release` over the full tier's
@@ -7180,3 +7181,12 @@ confirmed it. Requirement ids point to where the rule lives now.
   parts took. Rejected: a pid file (a killed run leaves it, and its number is used again), a lock per slot (whoever
   looks first after a slot frees takes it, not whoever waited longest), and a queue inside `fence` (it is the machine's,
   and holds other work than this project's).
+- 2026-12-23, the commit reaches the `nya` executable alone, decided by the agent under the principles of Development, a
+  gate short enough to run before every commit: `crates/cli/build.rs` and `crates/cli/src/main.rs` move to the package
+  `crates/nya`, which nothing depends on and which hands its metadata, R-010, to `cli::process_run`; `cli::run` names
+  git's null object id. The library held the commit, the dirty flag and the commit's time, so a commit or an edit of
+  `TODO.md` compiled `cli`, every test over it and four fat-LTO benches again, 91 to 99 s for the benches. Two tests ask
+  the executable for what the library no longer knows, through `NYA_BIN`: `r010_version_prints_commit_and_dirty_flag`,
+  rehashed, and the unlisted one of the build's time. Rejected: a build script for the binary alone inside `cli` (cargo
+  runs one script for the package, and its library builds again with it), and asking git when `nya version` runs (an
+  installed `nya` has no repository).

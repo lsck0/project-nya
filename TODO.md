@@ -92,7 +92,7 @@ bodies to nya IR, an aggregate result through codegen's hidden result address; `
 program that checks and dumping `check` and `codegen`; `nya build` and `nya run` with `examples/hello`; the
 `language_item` and `check` fuzz targets with their wrappers; `FileSystem::rename` for the link; `tests/examples.rs`
 over the new CLI. The checker's codes follow master's `N0007`: `N0008` to `N0020`, `N0021` for a root without `main`,
-`N0022` for a second operator of a `.none` group. The week's command, `cargo run --package cli --bin nya -- run
+`N0022` for a second operator of a `.none` group. The week's command, `cargo run --package nya --bin nya -- run
 examples/hello/main.nl`, prints `hello, world`.
 
 P1a's shared ground for the checker track landed ahead on 2026-12-23: types as ids of a lock-free pool with pointers and

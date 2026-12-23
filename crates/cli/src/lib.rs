@@ -45,14 +45,15 @@ pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_ENVIRONMENT: u8 = 3;
 pub const EXIT_INTERNAL: u8 = 4;
 
-/// The checkout's `std/`, which `build.rs` records, where the toolchain's `std/` is when no `std/` stands beside the
-/// executable, PROJECT_SPEC, Week 4.
-pub const STD_CHECKOUT: &str = env!("NYA_STD_CHECKOUT");
+/// This crate's directory in the checkout it was built from, whose `std/` is the toolchain's when no `std/` stands
+/// beside the executable, PROJECT_SPEC, Week 4.
+const CRATE_DIRECTORY: &str = env!("CARGO_MANIFEST_DIR");
 
 /// The log level without `-compiler_log` or `NYA_COMPILER_LOG`.
 pub const LOG_LEVEL_DEFAULT: Level = Level::Info;
 
-/// The metadata `build.rs` records, R-010.
+/// The metadata of an executable, R-010, which `crates/nya` records of itself and gives to `process_run`. This library
+/// holds none of its own: whatever links it would build again after every commit and every edit of a document.
 pub struct BuildMetadata {
     pub commit: &'static str,
     pub dirty: bool,
@@ -62,22 +63,36 @@ pub struct BuildMetadata {
     pub mode: &'static str,
 }
 
-pub const BUILD: BuildMetadata = BuildMetadata {
-    commit: env!("NYA_BUILD_COMMIT"),
-    dirty: matches!(env!("NYA_BUILD_DIRTY").as_bytes(), b"true"),
-    built: env!("NYA_BUILD_TIMESTAMP"),
-    mode: env!("NYA_BUILD_MODE"),
-};
+impl BuildMetadata {
+    /// The metadata of `run`, called in process by a test, a bench or `nya-sim`: git's null object id, which names no
+    /// commit, and the epoch.
+    pub const UNSTAMPED: Self = Self {
+        commit: "0000000000000000000000000000000000000000",
+        dirty: true,
+        built: "1970-01-01T00:00:00Z",
+        mode: "unstamped",
+    };
 
-/// `nya version`'s line, which the crash report names too.
-pub fn version_line() -> String {
-    format!("nya commit {} dirty {} built {} mode {}", BUILD.commit, BUILD.dirty, BUILD.built, BUILD.mode)
+    /// `nya version`'s line, which the crash report names too.
+    pub fn line(&self) -> String {
+        format!("nya commit {} dirty {} built {} mode {}", self.commit, self.dirty, self.built, self.mode)
+    }
+
+    /// `nya version`'s event.
+    pub fn event(&self) -> Event {
+        let mut fields = Map::new();
+        fields.insert("commit".to_owned(), self.commit.into());
+        fields.insert("dirty".to_owned(), self.dirty.into());
+        fields.insert("built".to_owned(), self.built.into());
+        fields.insert("mode".to_owned(), self.mode.into());
+        Event::new("version", fields, &self.line())
+    }
 }
 
-/// The `nya` process, which `main.rs` runs: reads the command line through `Environment` and runs it, while a signal
-/// that stops the compiler, in LLVM or anywhere else, ends the process with its report and exit 4, COMPILER_SPEC, The
-/// crash funnel. A line `run` cannot take still ends in its one summary.
-pub fn process_run(platform: &Platform) -> u8 {
+/// The `nya` process, which `crates/nya` runs with its metadata: reads the command line through `Environment` and runs
+/// it, while a signal that stops the compiler, in LLVM or anywhere else, ends the process with its report and exit 4,
+/// COMPILER_SPEC, The crash funnel. A line `run` cannot take still ends in its one summary.
+pub fn process_run(platform: &Platform, build_metadata: &'static BuildMetadata) -> u8 {
     crash::hook_install();
     let started_ns = platform.clock.now_ns();
     let arguments = match platform.environment.arguments() {
@@ -89,14 +104,14 @@ pub fn process_run(platform: &Platform) -> u8 {
         }
     };
     let counts = Counts::default();
-    let watch = match signal_watch(&arguments, platform, started_ns, &counts) {
+    let watch = match signal_watch(&arguments, platform, build_metadata, started_ns, &counts) {
         Ok(watch) => watch,
         Err(error) => {
             let message = format!("nya: the crash handler cannot be installed: {error}");
             return line_refuse(&arguments, platform, started_ns, &message, EXIT_ENVIRONMENT);
         }
     };
-    let exit_code = line_run(&arguments, platform, started_ns, counts);
+    let exit_code = line_run(&arguments, platform, build_metadata, started_ns, counts);
     drop(watch);
     exit_code
 }
@@ -112,6 +127,7 @@ fn line_refuse(arguments: &[String], platform: &Platform, started_ns: u64, messa
 fn signal_watch(
     arguments: &[String],
     platform: &Platform,
+    build_metadata: &'static BuildMetadata,
     started_ns: u64,
     counts: &Counts,
 ) -> io::Result<SignalWatch> {
@@ -119,7 +135,7 @@ fn signal_watch(
     let (arguments, platform, counts) = (arguments.to_vec(), platform.clone(), counts.clone());
     jobs::watcher_start("nya-signals", move || {
         if let Some(signal) = nya_native::signal_wait() {
-            nya_native::process_exit(signal_end(signal, &arguments, &platform, started_ns, counts));
+            nya_native::process_exit(signal_end(signal, &arguments, &platform, build_metadata, started_ns, counts));
         }
     })?;
     Ok(watch)
@@ -127,7 +143,14 @@ fn signal_watch(
 
 /// Ends the line whose thread `signal` stopped as an internal error, Failure modes 9: the report, the replay line, the
 /// summary and exit 4. The stopped thread never runs on, so nothing else ends the line.
-fn signal_end(signal: &str, arguments: &[String], platform: &Platform, started_ns: u64, counts: Counts) -> u8 {
+fn signal_end(
+    signal: &str,
+    arguments: &[String],
+    platform: &Platform,
+    build_metadata: &BuildMetadata,
+    started_ns: u64,
+    counts: Counts,
+) -> u8 {
     let parsed = commands::parse(arguments, platform.environment.as_ref());
     let output = Output::new(format_of(&parsed, arguments), platform.console.as_ref(), counts);
     let seed_given = match &parsed {
@@ -137,7 +160,7 @@ fn signal_end(signal: &str, arguments: &[String], platform: &Platform, started_n
     let seed = seed_given.unwrap_or(platform.seed);
     // A signal outside the crash funnel's `catch` has no project yet: its report goes under the current directory.
     let root = platform.environment.current_directory().unwrap_or_default();
-    let outside = CrashContext { compiler_version: version_line(), command: arguments.to_vec(), seed, root };
+    let outside = CrashContext { compiler_version: build_metadata.line(), command: arguments.to_vec(), seed, root };
     let (message, report) = crash::signal_report(signal, outside, platform);
     let name = command_name(arguments).map_or("nya".to_owned(), |name| format!("nya {name}"));
     output.internal_error(&name, &message, &report, &replay_line(arguments, seed_given.is_none().then_some(seed)));
@@ -148,15 +171,21 @@ fn signal_end(signal: &str, arguments: &[String], platform: &Platform, started_n
 /// and `-help` among them, the last event is its one summary, R-336.
 pub fn run(arguments: &[String], platform: &Platform) -> u8 {
     crash::hook_install();
-    line_run(arguments, platform, platform.clock.now_ns(), Counts::default())
+    line_run(arguments, platform, &BuildMetadata::UNSTAMPED, platform.clock.now_ns(), Counts::default())
 }
 
 /// Runs one command line that began at `started_ns`, adding what it counts to `counts`.
-fn line_run(arguments: &[String], platform: &Platform, started_ns: u64, counts: Counts) -> u8 {
+fn line_run(
+    arguments: &[String],
+    platform: &Platform,
+    build_metadata: &BuildMetadata,
+    started_ns: u64,
+    counts: Counts,
+) -> u8 {
     let parsed = commands::parse(arguments, platform.environment.as_ref());
     let output = Output::new(format_of(&parsed, arguments), platform.console.as_ref(), counts);
     let exit_code = match parsed {
-        Ok(Parsed::Run(invocation)) => invocation_run(&invocation, arguments, platform, &output),
+        Ok(Parsed::Run(invocation)) => invocation_run(&invocation, arguments, platform, build_metadata, &output),
         Ok(Parsed::Help(text)) => {
             output.event(&help_event(text));
             EXIT_SUCCESS
@@ -293,8 +322,21 @@ impl Counts {
     }
 }
 
+/// The toolchain's `std/`: beside the executable, or else the checkout's, `crates/cli/../../std` without the `..`,
+/// which diagnostics would show.
+fn std_directory(platform: &Platform) -> PathBuf {
+    let checkout = Path::new(CRATE_DIRECTORY).ancestors().nth(2).unwrap_or(Path::new("/")).join("std");
+    loader::std_directory(platform, &checkout)
+}
+
 /// Builds the executor and runs the command inside a trace session and the crash funnel, then writes the trace.
-fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Platform, output: &Output<'_>) -> u8 {
+fn invocation_run(
+    invocation: &Invocation,
+    arguments: &[String],
+    platform: &Platform,
+    build_metadata: &BuildMetadata,
+    output: &Output<'_>,
+) -> u8 {
     let name = invocation.command.name;
     let seed_given = invocation.number("compiler_seed").map(Seed);
     if let Some(seed) = seed_given {
@@ -320,7 +362,7 @@ fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Plat
         Target::File { project, .. } => project.clone(),
         _ => current,
     };
-    let context = CrashContext { compiler_version: version_line(), command: arguments.to_vec(), seed, root };
+    let context = CrashContext { compiler_version: build_metadata.line(), command: arguments.to_vec(), seed, root };
     let session = trace::session_begin(SessionOptions {
         clock: platform.clock.clone(),
         fault_probe: invocation.text("compiler_fault").map(str::to_owned),
@@ -329,7 +371,7 @@ fn invocation_run(invocation: &Invocation, arguments: &[String], platform: &Plat
     let result = crash::catch(
         &context,
         platform,
-        AssertUnwindSafe(|| command_run(invocation, &target, platform, executor.as_ref(), output)),
+        AssertUnwindSafe(|| command_run(invocation, &target, platform, build_metadata, executor.as_ref(), output)),
     );
     let trace = session.end();
     let mut exit_code = match result {
@@ -430,6 +472,7 @@ fn command_run(
     invocation: &Invocation,
     target: &Target,
     platform: &Platform,
+    build_metadata: &BuildMetadata,
     executor: &dyn Executor,
     output: &Output<'_>,
 ) -> u8 {
@@ -453,7 +496,7 @@ fn command_run(
         "query" => queries::query(invocation, target, platform, executor, output),
         "version" => {
             let _span = harness::probe!("version");
-            output.event(&version_event());
+            output.event(&build_metadata.event());
             EXIT_SUCCESS
         }
         _ => panic!("nya {name} has landed in the command table and has no body in `command_run`"),
@@ -485,7 +528,7 @@ fn check(
         Target::File { project, root } => (project.clone(), root),
     };
     output.counts.name(&["errors", "warnings"]);
-    let layout = Layout { std: loader::std_directory(platform, Path::new(STD_CHECKOUT)), project };
+    let layout = Layout { std: std_directory(platform), project };
     let mut loaded = loader::load(platform, executor, layout, root);
     loaded.database.code_hasher_install(lower::function_hash);
     match invocation.text("compiler_dump") {
@@ -985,16 +1028,6 @@ pub fn dump_event(stage: &str, mut fields: Map<String, Value>, line: &str) -> Ev
     Event::new("dump", fields, line)
 }
 
-/// The build metadata, R-010.
-pub fn version_event() -> Event {
-    let mut fields = Map::new();
-    fields.insert("commit".to_owned(), BUILD.commit.into());
-    fields.insert("dirty".to_owned(), BUILD.dirty.into());
-    fields.insert("built".to_owned(), BUILD.built.into());
-    fields.insert("mode".to_owned(), BUILD.mode.into());
-    Event::new("version", fields, &version_line())
-}
-
 /// The last event of every run: its command, `null` for a line naming none, exit code, counts, time and the trust
 /// section of R-341, empty until P5 brings the kinds it counts, and `database` where the command answers from one. Its
 /// line lists the counts that are not zero.
@@ -1267,12 +1300,14 @@ mod tests {
 
     #[test]
     fn version_event_carries_the_build_metadata() {
-        let version = version_event();
-        assert!(version.short.starts_with(&format!("nya commit {} dirty ", BUILD.commit)));
+        let build = BuildMetadata { commit: "0123", dirty: false, built: "2026-12-23T08:26:40Z", mode: "release" };
+        let version = build.event();
+        assert_eq!(version.short, "nya commit 0123 dirty false built 2026-12-23T08:26:40Z mode release\n");
         let json: Value = serde_json::from_str(&version.render(Format::Json)).expect("one JSON line");
-        assert_eq!(json["commit"], BUILD.commit);
-        assert_eq!(json["dirty"], BUILD.dirty);
-        assert_eq!(json["mode"], BUILD.mode);
+        assert_eq!(json["commit"], build.commit);
+        assert_eq!(json["dirty"], build.dirty);
+        assert_eq!(json["built"], build.built);
+        assert_eq!(json["mode"], build.mode);
     }
 
     #[test]
@@ -1365,12 +1400,5 @@ mod tests {
         let results = modules_generate(&ThreadExecutor::new(1), vec![Arc::new(module)], &options);
         assert!(matches!(results.as_slice(), [Err(CodegenError::Native { .. })]), "{results:?}");
         objects_or_crash(results);
-    }
-
-    #[test]
-    fn build_metadata_is_recorded() {
-        assert!(BUILD.commit.len() == 40 && BUILD.commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert!(BUILD.built.ends_with('Z'), "{}", BUILD.built);
-        assert!(!BUILD.mode.is_empty());
     }
 }

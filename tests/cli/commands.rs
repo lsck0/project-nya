@@ -83,9 +83,9 @@ fn git_head() -> String {
 
 #[test]
 fn r010_version_prints_commit_and_dirty_flag() {
-    let (platform, console) = platform_simulated();
-    assert_eq!(cli::run(&arguments(&["version"]), &platform), 0);
-    let output = String::from_utf8(console.output()).expect("version prints UTF-8");
+    let version = nya_bin_run(&Platform::real(), ".", &["version"]);
+    assert_eq!(version.code, Some(0));
+    let output = String::from_utf8(version.stdout).expect("version prints UTF-8");
     let head = git_head();
     assert_eq!(head.len(), COMMIT_HEX_LENGTH);
     assert!(output.contains(&format!("commit {head}")), "version names the commit {head}: {output}");
@@ -275,8 +275,8 @@ fn compiler_seed_reseeds_the_file_read_faults() {
     assert!(outcomes.iter().any(|(code, _)| *code == 1), "some seed faults the read on platform seed 1");
 }
 
-/// The day count from 1970-01-01 of a civil date, Howard Hinnant's `days_from_civil`, the inverse of what `build.rs`
-/// formats with.
+/// The day count from 1970-01-01 of a civil date, Howard Hinnant's `days_from_civil`, the inverse of what
+/// `crates/nya/build.rs` formats with.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
@@ -312,7 +312,11 @@ fn build_timestamp_is_the_source_date_epoch_or_the_commit_time() {
             String::from_utf8(output.stdout).expect("UTF-8").trim().parse().expect("the commit time is a number")
         }
     };
-    let built = cli::BUILD.built;
+    let version = nya_bin_run(&platform, ".", &["version", "-format", "json"]);
+    let version = String::from_utf8(version.stdout).expect("json lines are UTF-8");
+    let event = version.lines().next().expect("the version event");
+    let event: serde_json::Value = serde_json::from_str(event).expect("one JSON event");
+    let built = event["built"].as_str().expect("the build's time");
     let number = |range: std::ops::Range<usize>| -> i64 { built[range].parse().expect("a number") };
     assert_eq!(built.len(), "2026-12-23T08:26:40Z".len(), "{built}");
     assert_eq!(

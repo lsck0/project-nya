@@ -1,6 +1,6 @@
 //! Records the build metadata of R-010 for `nya version`: the commit, whether the tree differs from it, the build's
-//! time from `SOURCE_DATE_EPOCH` or else the commit's, and the mode, Cargo's profile; and the checkout's `std/`, the
-//! toolchain's `std/` of an executable with none beside it, PROJECT_SPEC, Week 4.
+//! time from `SOURCE_DATE_EPOCH` or else the commit's, and the mode, Cargo's profile. It runs again after every commit
+//! and every edit of the tree, so it belongs to the package of the executable, which nothing depends on.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
@@ -90,7 +90,6 @@ fn main() -> Result<(), String> {
     println!("cargo::rustc-env=NYA_BUILD_DIRTY={dirty}");
     println!("cargo::rustc-env=NYA_BUILD_TIMESTAMP={}", rfc3339(timestamp));
     println!("cargo::rustc-env=NYA_BUILD_MODE={mode}");
-    println!("cargo::rustc-env=NYA_STD_CHECKOUT={root}/std");
     println!("cargo::rerun-if-env-changed=SOURCE_DATE_EPOCH");
     for path in git_paths()? {
         println!("cargo::rerun-if-changed={path}");

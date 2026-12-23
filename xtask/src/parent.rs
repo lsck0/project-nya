@@ -26,7 +26,6 @@ use crate::{Failures, ListedTest, requirements_listed_tests, target_directory, t
 
 const WORKTREE_PATH: &str = "target/parent";
 const PARENT_BIN_PATH: &str = "target/parent-bin/nya";
-const NYA_MAIN_PATH: &str = "crates/cli/src/main.rs";
 const TESTS_PATH: &str = "tests";
 const MANIFEST_PATH: &str = "Cargo.toml";
 /// The roots of the sources a test exercises: a change touching a file under one of them is a fix or feature, so a
@@ -230,12 +229,12 @@ impl Cargo<'_> {
         command.output().map_err(|error| Failures::one("parent", "cargo", error))
     }
 
-    fn nya_release_build(&self) -> Result<(), Failures> {
-        let output = self.run(&["build", "--release", "--package", "cli", "--bin", "nya"])?;
+    fn nya_release_build(&self, packages: &[&str]) -> Result<(), Failures> {
+        let output = self.run(&[&["build", "--release", "--bin", "nya"], packages].concat())?;
         if output.status.success() {
             return Ok(());
         }
-        Err(Failures::one("parent", self.directory.display(), "cargo build --release --package cli --bin nya failed"))
+        Err(Failures::one("parent", self.directory.display(), "cargo build --release --bin nya failed"))
     }
 
     /// Runs the tests, one `cargo test` per target, the full tier's in release under `cargo xtask ci full`, and returns
@@ -262,19 +261,17 @@ impl Cargo<'_> {
 
 /// Builds the parent's release `nya` and keeps it apart, then rebuilds the change's, since both land at the shared
 /// target directory's `release/nya`.
-fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<Option<PathBuf>, Failures> {
-    if !parent.directory.join(NYA_MAIN_PATH).exists() {
-        return Ok(None);
-    }
+fn parent_nya_build(parent: &Cargo, change: &Cargo) -> Result<PathBuf, Failures> {
     let io = |error| Failures::one("parent", PARENT_BIN_PATH, error);
-    parent.nya_release_build()?;
+    // By the executable's name alone: the parent may hold it in another package than the change does.
+    parent.nya_release_build(&["--workspace"])?;
     let kept = PathBuf::from(PARENT_BIN_PATH);
     if let Some(directory) = kept.parent() {
         fs::create_dir_all(directory).map_err(io)?;
     }
     fs::copy(parent.target.join("release").join("nya"), &kept).map_err(io)?;
-    change.nya_release_build()?;
-    Ok(Some(fs::canonicalize(&kept).map_err(io)?))
+    change.nya_release_build(&["--package", "nya"])?;
+    fs::canonicalize(&kept).map_err(io)
 }
 
 pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
@@ -311,7 +308,8 @@ pub fn parent_run(arguments: &[String]) -> Result<(), Failures> {
     let mut on_parent = Cargo { directory: &worktree, target: &target, mode: arguments.mode, nya: None };
     let checked = || regressions.iter().map(|(_, test)| test).chain(&added);
     let full_tier = checked().any(|test| target_is_full(&targets, &test.target));
-    let nya = if arguments.mode == Mode::Full && full_tier { parent_nya_build(&on_parent, &change)? } else { None };
+    let nya =
+        if arguments.mode == Mode::Full && full_tier { Some(parent_nya_build(&on_parent, &change)?) } else { None };
     on_parent.nya = nya.as_deref();
 
     let regressed: Vec<&TestFunction> = regressions.iter().map(|(_, test)| test).collect();
@@ -491,11 +489,11 @@ mod tests {
         fs::remove_dir_all(root.join("target")).expect("the worktree is removed");
     }
 
-    /// `crates/cli/build.rs` runs again for every move of the checked out branch, loose or packed, logged or not, from
-    /// this worktree or another, and never for another ref: a fetch or another worktree's commit must not compile `cli`
-    /// and every bench again.
+    /// `crates/nya/build.rs` runs again for every move of the checked out branch, loose or packed, logged or not, from
+    /// this worktree or another, and never for another ref: a fetch or another worktree's commit must not link `nya`
+    /// again.
     #[test]
-    fn cli_build_script_watches_no_ref_but_the_checked_out_branch() {
+    fn nya_build_script_watches_no_ref_but_the_checked_out_branch() {
         let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let root = checkout.join("target/xtask-tests").join(format!("build-script-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -504,7 +502,7 @@ mod tests {
         let script = root.join("build-script");
         let compiled = Command::new("rustc")
             .args(["--edition", "2024", "-C", "linker=clang", "-C", "link-arg=-fuse-ld=mold", "-o"])
-            .args([&script, &checkout.join("crates/cli/build.rs")])
+            .args([&script, &checkout.join("crates/nya/build.rs")])
             .status();
         assert!(compiled.is_ok_and(|status| status.success()), "the build script compiles");
         // What cargo compares: each path of git's the script names and when it was last written.

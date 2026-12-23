@@ -293,7 +293,6 @@ dependencies = [
  "frontend",
  "harness",
  "lsp-server",
- "mimalloc",
  "nya_native",
  "serde_json",
 ]
@@ -1301,6 +1300,15 @@ checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
 dependencies = [
  "hermit-abi",
  "libc",
+]
+
+[[package]]
+name = "nya"
+version = "0.0.0"
+dependencies = [
+ "cli",
+ "harness",
+ "mimalloc",
 ]
 
 [[package]]

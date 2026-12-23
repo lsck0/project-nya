@@ -1034,7 +1034,7 @@ mod tests {
         assert_eq!(test_mirror("crates/nya_native/src/facade.rs").as_deref(), Some("tests/backend/facade.rs"));
         for skipped in [
             "crates/cli/src/lib.rs",
-            "crates/cli/src/main.rs",
+            "crates/nya/src/main.rs",
             "crates/cli/src/bin/nya-sim.rs",
             "crates/harness/build.rs",
             "benches/inputs.rs",
