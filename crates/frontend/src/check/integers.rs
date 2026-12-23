@@ -37,16 +37,6 @@ pub(super) enum LiteralError {
     Refused(Code, String, &'static str),
 }
 
-/// The phase that brings an operator `std/core` writes as a template and whose right side is no value: the pattern of
-/// `value is pattern`, R-276, and the step of `value |> step()`, a call that lacks its first argument, R-218.
-fn template_phase(symbol: &str) -> Option<&'static str> {
-    match symbol {
-        "is" => Some("P1b"),
-        "|>" => Some("P6"),
-        _ => None,
-    }
-}
-
 impl LiteralError {
     /// The diagnostic at `span`, the literal under its sign; `None` for a malformed one, which has the parser's.
     pub(super) fn diagnostic(self, span: Span) -> Option<Diagnostic> {
@@ -535,12 +525,17 @@ impl<'checker> BodyChecker<'checker> {
     /// there and no value here, and its operands are checked alone, so their own mistakes are reported.
     pub(super) fn chain_check(&mut self, chain: NodeIndex) -> u32 {
         let Some(root) = self.folded.root(chain) else {
-            let mut is_right_value = true;
+            let mut symbol = "";
             for child in self.view.children(chain) {
                 if self.view.kind(child) == NodeKind::Operator {
-                    is_right_value = template_phase(self.view.token_text(child)).is_none();
-                } else if is_right_value {
-                    self.operand_alone(self.operand_of(child));
+                    symbol = self.view.token_text(child);
+                    continue;
+                }
+                match symbol {
+                    // A pattern, R-276.
+                    "is" => {}
+                    "|>" => self.step_check(child),
+                    _ => self.operand_alone(self.operand_of(child)),
                 }
             }
             return self.error_expression();
@@ -592,9 +587,17 @@ impl<'checker> BodyChecker<'checker> {
                 || self.view.is_incomplete() && symbol.starts_with(|first: char| first.is_ascii_alphabetic());
             operands.push(match (left, right) {
                 _ if is_reported => Operand::Checked(self.error_expression()),
-                (Some(value), Some(_)) if let Some(phase) = template_phase(symbol) => {
+                // `std/core` writes these two as templates, and the right side of neither is a value.
+                (Some(value), Some(_)) if symbol == "is" => {
                     self.operand_alone(value);
-                    Operand::Checked(self.value_waits(phase))
+                    Operand::Checked(self.value_waits("P1b"))
+                }
+                (Some(value), Some(step)) if symbol == "|>" => {
+                    self.operand_alone(value);
+                    if let Operand::Node(step) | Operand::Literal(step) = step {
+                        self.step_check(step);
+                    }
+                    Operand::Checked(self.value_waits("P6"))
                 }
                 (Some(left), Some(right)) => Operand::Checked(self.binary_check(left, right, node.operator)),
                 (None, Some(operand)) => self.prefix_check(node.operator, node.right, operand),

@@ -1,7 +1,7 @@
 //! Functions and calls: what a callee names, the choice of an overload, R-186, and the call itself. The item "functions
 //! and calls" of P1a is this file's.
 
-use super::names::Found;
+use super::names::{Found, path_names};
 use super::{
     BodyChecker, Db, Expression, FunctionSignature, Implementation, Place, SignatureKind, Type, declaration_span,
     name_lost,
@@ -107,6 +107,31 @@ impl BodyChecker<'_> {
                 Callees::Unknown
             }
         }
+    }
+
+    /// The step of `value |> step`, R-218, which P6 expands to the call with `value` as its first argument. Until then
+    /// its function is found, so that its name leads there, and its written arguments are checked alone; that the call
+    /// lacks one is no error.
+    pub(super) fn step_check(&mut self, step: NodeIndex) {
+        let mut callee = step;
+        loop {
+            match self.view.kind(callee) {
+                NodeKind::Call | NodeKind::Index => {
+                    let arguments = self.view.slot(callee, 1).map(|list| self.view.children(list)).unwrap_or_default();
+                    self.arguments_alone(&arguments, false);
+                }
+                NodeKind::Member if path_names(&self.view, callee).is_none() => {}
+                NodeKind::Paren | NodeKind::Postfix => {}
+                _ => break,
+            }
+            let Some(operand) = self.view.slot(callee, 0) else { return };
+            callee = operand;
+        }
+        if let Callees::Functions(functions) = self.callees_find(callee) {
+            self.seen_at(callee).uses(self.callee_span(callee), Target::Declaration(functions[0]));
+        }
+        // The function may return `noreturn`, R-380.
+        self.path_ended = true;
     }
 
     pub(super) fn call_check(&mut self, node: NodeIndex) -> u32 {
