@@ -334,8 +334,22 @@ fn a_mutable_local_s_help_names_the_type_operators_give() {
             None => assert!(!notes.contains("state it"), "{value} names no type: {notes}"),
         }
     }
-    let truth = "scope main;\nconst f := fn() { let mut c := true; c = false; };\n";
-    assert_eq!(errors(truth), [], "a truth alone has one type to take");
+}
+
+/// A `let mut` states the type of a number, whose size matters, and not that of a truth, R-210.
+#[test]
+fn a_mutable_local_takes_b8_from_a_bare_truth_and_no_type_from_a_number() {
+    for truth in ["true", "false"] {
+        let source = format!(
+            "scope main;\nconst takes := fn(value: *mut b8) {{}};\n\
+             const f := fn() {{ let mut added := {truth}; added = true; takes(&mut added); }};\n"
+        );
+        assert_eq!(errors(&source), [], "{truth} gives a `b8`");
+    }
+    for value in ["0", "(2 < 3) and true"] {
+        let source = format!("scope main;\nconst f := fn() {{ let mut n := {value}; }};\n");
+        assert_eq!(errors(&source), [("N0042".to_owned(), 2)], "{value} states its type");
+    }
 }
 
 #[test]

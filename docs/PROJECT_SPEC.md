@@ -7882,3 +7882,8 @@ confirmed it. Requirement ids point to where the rule lives now.
     `r094_wgsl_translates_at_compile_time_keeping_nya_names`; and
     `r097_changed_shader_hands_the_program_its_new_spirv_and_translations` and the helpers of the R-090 to R-094 tests
     in `tests/shaders.rs` read SPIR-V and WGSL alone, SPIRV-Cross as its command.
+- 2026-12-23, a bare truth in a `let mut`, decided by the designer: `let mut added := false;` needs no type and gives a
+  `b8`, R-210, R-115. The type is stated so that a number never takes a size by default, and a truth has no size to get
+  wrong. Rejected: every such line writes `: b8`, a word that tells the reader nothing. The exception is the word `true`
+  or `false` alone, the agent's reading of the decision, which was asked about that form: a constant expression that
+  folds to a truth, `(2 < 3) and true`, still states its type, `let mut ready: b8 = (2 < 3) and true;`, as `2 + 3` does.

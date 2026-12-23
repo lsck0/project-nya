@@ -1745,8 +1745,10 @@ const main: fn() -> Result(void, error.Error);
       or pattern binding at the body's top level that names a parameter binds one name twice in one block; it is never
       reassigned; `let mut name := value;` may be reassigned, R-047, and one initialized from an untyped value in
       R-261's sense, a literal, a folded literal expression such as `2 + 3`, a negated literal or an untyped constant,
-      states its type, `let mut frames: u64 = 0;`, R-261, so a counter never becomes an `s32` by default. A file scope
-      holds only `const`: there is no file level `let`, R-200, and a function sees its parameters, its locals, constants
+      states its type, `let mut frames: u64 = 0;`, R-261, so a counter never becomes an `s32` by default. A bare `true`
+      or `false` is the exception and gives a `b8`, `let mut added := false;`, its type written only for a `b1`. A file
+      scope holds only `const`: there is no file level `let`, R-200, and a function sees its parameters, its locals,
+      constants
       and the context, nothing else. So a function declared in a body may name its parameters and locals after any local
       of that body, a `let mut` included, which it does not shadow, since it never sees it; a constant of the body it
       does see, and naming one is the shadowing error. The language's own types are named in lowercase: scalars, vectors
@@ -2504,7 +2506,8 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       `let offset := -1;` is an `s32`; where the body then uses such a loop variable as another integer type, the
       error's `certain` help types the range, `for value in u32.(0)..100`, R-141. A count or an index states its type
       where it is declared, `let count: u64 = 0;`, or takes it from its place, and a `let mut` initialized only from
-      untyped literals must state it, R-210. An untyped float is an exact rational or negative zero, and a fold with a
+      untyped literals must state it, but for a bare `true` or `false`, R-210. An untyped float is an exact rational or
+      negative zero, and a fold with a
       float operand whose exact result is zero takes the sign IEEE 754 gives it rounding to nearest: prefix `-` flips
       it, so `-0.0` is negative zero and `-(-0.0)` is `0.0`; a product or quotient is negative zero when exactly one
       operand is negative, `0.0 * -2` and `-0.0 * 2` alike; a sum or difference only when both terms are negative zero,
@@ -2544,7 +2547,8 @@ let query := sql"select t.id, g.name from todos t left join tags g on g.todo_id 
       and `'z' - 'a'` is 25, and only a lone character literal or constant defaults to `char`. A character literal takes
       no float type: `let f: f32 = 'a';` is a compile error whose `certain` help writes `97.0`.
 - [ ] **R-115** `true` and `false` are untyped booleans, R-261: they take `b1` or `b8` from their place and are `b8`
-      where nothing gives one, and a `b1` reads as a `b8`, R-239, while a `b8` converts implicitly into a `b1`, since it
+      where nothing gives one, in a `let mut` too, R-210, and a `b1` reads as a `b8`, R-239, while a `b8` converts
+      implicitly into a `b1`, since it
       keeps every value, R-031, so `flags.visible = is_visible;` holds. `void` is `std/core`'s
       `pub const void := struct {};`,
       the result of every function written without `->`, R-401: any struct without fields has one value, `.{}`, of size
