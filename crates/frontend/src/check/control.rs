@@ -53,7 +53,7 @@ impl<'checker> BodyChecker<'checker> {
         self.block_statements(block, join);
         let reaches_end = self.joins.pop().is_some_and(|join| join.reached && !join.reported);
         if let Some(value) = self.block_value(block).filter(|&value| !self.view.tree.ends_in_block(value)) {
-            let message = "a function's body returns only through `return`, so it ends in no value, R-050".to_owned();
+            let message = "a function's body returns only through `return`, so it ends in no value".to_owned();
             self.error(Code::BlockValueInvalid, message, self.view.span(value), "a value");
         } else if reaches_end && Some(self.result) != self.void() && !self.result.is_error() {
             let message =
@@ -138,7 +138,7 @@ impl<'checker> BodyChecker<'checker> {
             Some((found, _)) if found == given => {}
             Some((found, first)) => {
                 let (found, given) = (self.name(found), self.name(given));
-                let message = format!("expected `{found}`, found `{given}`: each branch gives one type, R-061");
+                let message = format!("expected `{found}`, found `{given}`: each branch gives one type");
                 let error = Diagnostic::error(Code::TypeMismatch, message)
                     .with_primary(span, "of another type")
                     .with_secondary(first, format!("the first branch gives `{found}`"));
@@ -273,7 +273,7 @@ impl<'checker> BodyChecker<'checker> {
                 Some(checked)
             }
             _ => {
-                let message = "a `loop` takes `limit iterations N` or `limit none`, R-067".to_owned();
+                let message = "a `loop` takes `limit iterations N` or `limit none`".to_owned();
                 let at = entries.first().copied().unwrap_or(limit);
                 self.error(Code::LimitInvalid, message, self.view.token_span(at), "no limit of a loop");
                 None
@@ -361,7 +361,7 @@ impl<'checker> BodyChecker<'checker> {
         };
         if self.view.kind(statement) == NodeKind::Continue {
             if !target.is_loop {
-                let message = "`continue` repeats a loop, and this label is a block's, R-284".to_owned();
+                let message = "`continue` repeats a loop, and this label is a block's".to_owned();
                 let span = self.view.token_span(self.view.slot(statement, 0).unwrap_or(statement));
                 self.error(Code::JumpInvalid, message, span, "a block");
                 return None;
@@ -371,7 +371,7 @@ impl<'checker> BodyChecker<'checker> {
         if let Some(value) = value {
             if target.is_loop {
                 let message =
-                    "a `break` hands a value only to a labelled block, `block:name { ... }`, R-284".to_owned();
+                    "a `break` hands a value only to a labelled block, `block:name { ... }`".to_owned();
                 self.error(Code::JumpInvalid, message, self.view.token_span(value), "a loop has no value");
                 self.expression_check(value, None);
                 // The value the loop lacks is this error, so the loop's place does not miss it too, R-380.

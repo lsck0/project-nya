@@ -753,7 +753,7 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
     let scope = Scope::of(db, declaration);
     let mut reader = SignatureReader { db, scope, view, diagnostics: Vec::new() };
     if reader.view.token_text(node) == "let" {
-        let message = "a file scope holds only `const`: there is no `let` outside a body, R-210".to_owned();
+        let message = "a file scope holds only `const`: there is no `let` outside a body".to_owned();
         reader.error(Code::UnexpectedToken, message, reader.view.token_span(node), "a `let` in a file scope");
         return Signature { diagnostics: reader.diagnostics, ..Signature::error() };
     }

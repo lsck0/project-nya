@@ -179,7 +179,7 @@ impl Found {
             Self::Private(declaration) => {
                 let scope = scope_name(db, declaration.file(db));
                 let mut error =
-                    Diagnostic::error(Code::NameUnknown, format!("`{name}` is not `pub` in `{scope}`, R-022"))
+                    Diagnostic::error(Code::NameUnknown, format!("`{name}` is not `pub` in `{scope}`"))
                         .with_primary(span, "seen only inside its scope");
                 if let Some(declared) = declaration_name_span(db, *declaration) {
                     error = error.with_secondary(declared, "declared here without `pub`");
@@ -526,7 +526,7 @@ impl<'checker> BodyChecker<'checker> {
         self.scope.block = Some((owner, index));
         let shadowed = |name: &str, span: Span| match self.names.iter().rfind(|bound| bound.text == name) {
             Some(bound) => Some(
-                Diagnostic::error(Code::NameTaken, format!("`{name}` shadows a local, R-210"))
+                Diagnostic::error(Code::NameTaken, format!("`{name}` shadows a local"))
                     .with_primary(span, "bound again here")
                     .with_secondary(bound.span, "first bound here"),
             ),
@@ -552,10 +552,10 @@ impl<'checker> BodyChecker<'checker> {
         let refused = outer.and_then(|position| {
             let bound = self.names[position];
             if position >= self.block_names {
-                return Some((format!("`{text}` is bound twice in one block, R-210"), bound.span));
+                return Some((format!("`{text}` is bound twice in one block"), bound.span));
             }
             let mutable = self.body.locals[bound.local as usize].mutable;
-            mutable.then(|| (format!("`{text}` shadows an outer `let mut`, R-210"), bound.span))
+            mutable.then(|| (format!("`{text}` shadows an outer `let mut`"), bound.span))
         });
         if let Some((message, first)) = refused {
             let error = Diagnostic::error(Code::NameTaken, message)
@@ -618,7 +618,7 @@ impl<'checker> BodyChecker<'checker> {
                 continue;
             }
             let text = self.view.token_text(name);
-            let message = format!("`let mut {text}` starts from an untyped value and states no type, R-210");
+            let message = format!("`let mut {text}` starts from an untyped value and states no type");
             let error = Diagnostic::error(Code::TypeUnstated, message)
                 .with_primary(self.view.token_span(name), "of which type?")
                 .with_help(format!("state it, `let mut {text}: {scalar} = ...`"));
@@ -639,7 +639,7 @@ impl<'checker> BodyChecker<'checker> {
         }
         let error = match self.names.iter().rfind(|bound| bound.text == name) {
             Some(bound) => {
-                let message = format!("a constant is computed at compile time, and `{name}` is a local, R-210");
+                let message = format!("a constant is computed at compile time, and `{name}` is a local");
                 Some(
                     Diagnostic::error(Code::KindWrong, message)
                         .with_primary(span, "known only at run time")

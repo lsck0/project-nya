@@ -48,7 +48,7 @@ impl BodyChecker<'_> {
         };
         let Some(fields) = fields else {
             let message = if pointee.is_some_and(|pointee| pointee.is_pointer(self.db)) {
-                format!("`.` reads through one pointer, and `{}` has two, R-113", self.name(written))
+                format!("`.` reads through one pointer, and `{}` has two", self.name(written))
             } else {
                 format!("`{}` has no fields", self.name(object_type))
             };
@@ -157,15 +157,15 @@ impl BodyChecker<'_> {
     fn place_writable(&mut self, place: u32, span: Span) -> bool {
         let message = match self.place_root(place) {
             Place::Local(local) if self.body.locals[local as usize].mutable => return true,
-            Place::Local(_) => "only a local declared `let mut` is written, and a parameter never is, R-047".to_owned(),
+            Place::Local(_) => "only a local declared `let mut` is written, and a parameter never is".to_owned(),
             Place::Pointee(pointer) => {
                 let written = self.type_of(pointer);
                 if written.pointee(self.db).is_some_and(|(_, mutable)| mutable) {
                     return true;
                 }
-                format!("`{}` only reads what it points to; writing takes a `*mut` pointer, R-047", self.name(written))
+                format!("`{}` only reads what it points to; writing takes a `*mut` pointer", self.name(written))
             }
-            Place::Constant(_) => "a constant is read-only memory, R-113".to_owned(),
+            Place::Constant(_) => "a constant is read-only memory".to_owned(),
             Place::Value(_) | Place::Field { .. } => panic!("a place's root is a local, a pointee or a constant"),
         };
         self.error(Code::PlaceInvalid, message, span, "not marked `mut`");
@@ -209,7 +209,7 @@ impl BodyChecker<'_> {
     fn pointer_operator_check(&mut self, symbol: &str, operator: NodeIndex, operand: &[NodeIndex]) -> u32 {
         let (outer, inner) = symbol.split_at(1);
         if outer == "*" && inner.starts_with('*') {
-            let message = "an expression reads through one pointer; bind the inner one to a `let`, R-113".to_owned();
+            let message = "an expression reads through one pointer; bind the inner one to a `let`".to_owned();
             self.error(Code::PlaceInvalid, message, self.view.token_span(operator), "a second level");
             return self.error_expression();
         }
@@ -396,7 +396,7 @@ impl BodyChecker<'_> {
             .collect();
         if !missing.is_empty() {
             let message = format!(
-                "this literal of `{}` leaves out {}; it names every field without a default, R-049",
+                "this literal of `{}` leaves out {}; it names every field without a default",
                 self.name(written),
                 missing.join(", ")
             );

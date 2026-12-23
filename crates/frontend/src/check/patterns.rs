@@ -232,7 +232,7 @@ impl BodyChecker<'_> {
         let mut error = Diagnostic::error(Code::SwitchUncovered, message)
             .with_primary(self.view.token_span(node), "leaves a value out");
         if matches!(matched, Matched::Integer(_)) && missing.is_some() {
-            error = error.with_note("a `switch` over an integer ends in `case _ { ... }`, R-046");
+            error = error.with_note("a `switch` over an integer ends in `case _ { ... }`");
         }
         self.body.diagnostics.push(error);
     }

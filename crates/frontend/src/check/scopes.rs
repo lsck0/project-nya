@@ -96,7 +96,7 @@ pub(crate) fn directory_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<Diagnos
         return Vec::new();
     };
     let span = |file_id: FileId, range: [u32; 2]| Span::new(file_id, range[0], range[1]);
-    let message = format!("two scopes of `{}` are named `{name}`, R-021", directory.path(db).display());
+    let message = format!("two scopes of `{}` are named `{name}`", directory.path(db).display());
     let error = Diagnostic::error(Code::NameTaken, message)
         .with_primary(span(FileId(0), summary.scope_name_span), "stated here");
     vec![match directory_of(db, keeper, name) {
@@ -142,7 +142,7 @@ pub(super) fn shadow_error(db: Db<'_>, scope: Scope, name: &str, span: Span) -> 
     let around = scope.constants_find(db, name).map(|named| (named.first(), "a constant of the function around it"));
     let own = || Named::find(db, scope.file, name, false).map(|named| (named.first(), "a constant of this file"));
     match around.or_else(own) {
-        Some((declaration, what)) => Some(shadowing(db, format!("`{name}` shadows {what}, R-210"), span, declaration)),
+        Some((declaration, what)) => Some(shadowing(db, format!("`{name}` shadows {what}"), span, declaration)),
         None => outer_error(db, scope.file, name, span),
     }
 }
@@ -151,10 +151,10 @@ pub(super) fn shadow_error(db: Db<'_>, scope: Scope, name: &str, span: Span) -> 
 fn outer_error(db: Db<'_>, file: SourceFile, name: &str, span: Span) -> Option<Diagnostic> {
     let core = prelude(db).filter(|&core| core != file);
     if let Some(named) = core.and_then(|core| Named::find(db, core, name, true)) {
-        return Some(shadowing(db, format!("`{name}` shadows a name of the prelude, R-258"), span, named.first()));
+        return Some(shadowing(db, format!("`{name}` shadows a name of the prelude"), span, named.first()));
     }
     Scalar::from_name(name).map(|_| {
-        Diagnostic::error(Code::NameTaken, format!("`{name}` is one of the language's own types, R-210"))
+        Diagnostic::error(Code::NameTaken, format!("`{name}` is one of the language's own types"))
             .with_primary(span, "bound again here")
     })
 }
@@ -211,7 +211,7 @@ fn twice_error(db: Db<'_>, first: &NameEntry, entry: &NameEntry) -> Option<Diagn
         return None;
     }
     let span = declaration_name_span(db, entry.declaration)?;
-    let message = format!("`{}` is declared twice in one scope, R-210", declaration_name(db, entry.declaration));
+    let message = format!("`{}` is declared twice in one scope", declaration_name(db, entry.declaration));
     Some(shadowing(db, message, span, first.declaration))
 }
 
@@ -364,7 +364,7 @@ pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Dia
     let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| queries::needs_too_long(db, step));
     if is_first && let Some(span) = declaration_name_span(db, declaration) {
         let name = declaration_name(db, declaration);
-        let message = format!("`{name}` needs more than {NEEDS_MAX} declarations in a row to be computed, R-198");
+        let message = format!("`{name}` needs more than {NEEDS_MAX} declarations in a row to be computed");
         diagnostics.push(
             Diagnostic::error(Code::NeedsTooLong, message)
                 .with_primary(Span { file: FileId(0), ..span }, "the first one too far")
@@ -552,7 +552,7 @@ fn cycle_diagnostic(db: Db<'_>, steps: &[Step]) -> Diagnostic {
         (0..steps.len()).map(|step| format!("`{}` needs `{}`", name(step), name(step + 1))).collect();
     let mut error = Diagnostic::error(
         Code::NeedsItself,
-        format!("`{}` needs itself to be computed: {}, R-198", name(0), needs.join(", ")),
+        format!("`{}` needs itself to be computed: {}", name(0), needs.join(", ")),
     );
     for (index, (&(step, place), need)) in steps.iter().zip(&needs).enumerate() {
         let Some(&(_, span)) = declaration_uses(db, step).get(place as usize) else { continue };
@@ -588,11 +588,11 @@ pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Dia
         let [start, end] = queries::file_summary(db, file).scope_name_span;
         Span::new(id, start, end)
     };
-    let message = format!("the scope of `{}` is `{path}`, as another file's is, R-025", file.path(db).display());
+    let message = format!("the scope of `{}` is `{path}`, as another file's is", file.path(db).display());
     let error = Diagnostic::error(Code::SymbolTaken, message)
         .with_primary(stated(FileId(0), file), "stated here")
         .with_secondary(stated(queries::file_id(first), first), "and here")
-        .with_note("a `/` of a path is a `.` of its symbols, so a file's name holds none before `.nl`, R-306");
+        .with_note("a `/` of a path is a `.` of its symbols, so a file's name holds none before `.nl`");
     Some(error)
 }
 
@@ -605,7 +605,7 @@ fn member_diagnostics(db: Db<'_>, file: SourceFile, names: &DeclarationTable) ->
         let path = format!("{}.{owner}", scope_path(db, file));
         let other = *queries::scope_paths(db).get(&path)?;
         let first = Named::find(db, other, member, false)?.first();
-        let message = format!("`{name}` has the symbol of `{member}` in `{path}`, R-025");
+        let message = format!("`{name}` has the symbol of `{member}` in `{path}`");
         let error = Diagnostic::error(Code::SymbolTaken, message)
             .with_primary(declaration_name_span(db, declaration)?, "declared here");
         Some(error.with_secondary(declaration_name_span(db, first)?, "and here"))

@@ -2161,7 +2161,7 @@ impl Parser<'_> {
         let message = format!("a field has no visibility, and `{}` goes", written.join(" "));
         let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
             .with_primary(Span::new(self.file, start, end), "no word stands before a field")
-            .with_note("every field is readable wherever its type is, R-028")
+            .with_note("every field is readable wherever its type is")
             .with_edit(Applicability::Certain, Span::new(self.file, start, name), "");
         self.tree.diagnostics.push(diagnostic);
         for _ in 0..words {

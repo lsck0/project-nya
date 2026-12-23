@@ -172,7 +172,7 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Di
         ImportProblem::NotAPath => {
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` is no path from the project root or `std/`"))
                 .with_primary(span, "imported here")
-                .with_note("a path's segments are names, none empty, `.` or `..`, and a file's has no extension, R-026")
+                .with_note("a path's segments are names, none empty, `.` or `..`, and a file's has no extension")
         }
         ImportProblem::Unreadable(path, error) => {
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` names a directory that does not read"))
