@@ -1308,6 +1308,18 @@ pointer is written `*mut *T`; `**T` is one operator to the lexer and reports P1a
   rest. Recommendation: (a), with (b)'s 128-bit half and (c) decided on `benches/compile_cold`'s numbers at P4; it
   changes R-294's text, so it waits. Until then the lowering stays as it is.
 
+- 2026-12-23, the logger and the profiler of a new thread, R-200 and R-265. R-200 says that `context.for_thread` keeps
+  the parent's `logger`, so a chosen sink holds on every thread. But a `with context.logger` that names a logger in the
+  parent's block leaves the thread a pointer that dies with the block, R-188. Options: (a) as the coordinator proposes
+  and `std/context` is to be built: "`context.logger` and `context.profiler` of a new thread are those of
+  `context.defaults`, the one record of the program's observers that all its threads share, unless the call names
+  others, `context.for_thread(.{ logger = own })`. A program whose exporter is for every thread sets
+  `context.defaults.logger`; a `with` on `context.logger` holds for its own thread. A test and a simulation put a record
+  of their own in place, so they see what their threads log and trace." The field list then names `context.defaults`;
+  (b) as the text stands, whoever starts a thread inside such a `with` joining it before the block ends. Recommendation:
+  (a), since no call shows the stale pointer of (b); it reverses R-200's sentence and adds a public name, so it waits.
+  Until then R-200 stays as it is.
+
 ## Last stop
 
 2026-12-23: wrote six answers of the designer into the specs, logs on standard error, `cli.Diagnostics`, `scope
