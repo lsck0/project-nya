@@ -148,20 +148,20 @@ impl Run {
 struct Task {
     job: Job,
     job_context: JobContext,
-    context: Vec<Box<dyn Any + Send>>,
+    hook_contexts: Vec<Box<dyn Any + Send>>,
     run: Arc<Run>,
 }
 
 impl Task {
     fn new(job: Job, run: Arc<Run>) -> Self {
-        Self { job, job_context: JobContext::capture(), context: hook_contexts_capture(), run }
+        Self { job, job_context: JobContext::capture(), hook_contexts: hook_contexts_capture(), run }
     }
 
     /// Runs the job under its context, catching its panic into the run; true when it finished the run.
     fn execute(self, target: SpawnTarget) -> bool {
-        let Task { job, job_context, context, run } = self;
+        let Task { job, job_context, hook_contexts, run } = self;
         let job_context_guard = job_context.install();
-        let hook_guards = hook_contexts_install(context);
+        let hook_guards = hook_contexts_install(hook_contexts);
         let spawner = Spawner { target, run: run.clone() };
         let result = panic_catch(|| job(&spawner));
         drop(spawner);
