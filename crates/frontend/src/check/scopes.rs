@@ -47,14 +47,20 @@ fn directory_scope(db: Db<'_>, path: &Path) -> Option<ScopeTarget> {
 pub(crate) fn directory_scopes_build(db: Db<'_>, directory: SourceDirectory) -> DirectoryTable {
     let path = directory.path(db).as_path();
     let mut table = DirectoryTable::default();
-    for &file in program_files(db).iter().filter(|file| file.path(db).parent() == Some(path)) {
+    for &file in program_files(db)
+        .iter()
+        .filter(|file| file.path(db).parent() == Some(path) && !loader::is_hidden(file.path(db)))
+    {
         table.broken |= file_broken(db, file);
         let summary = queries::file_summary(db, file);
         if !summary.scope_name().is_empty() {
             table.push(summary.scope_name(), ScopeTarget::File(file));
         }
     }
-    for held in program_directories(db).iter().filter(|held| held.path(db).parent() == Some(path)) {
+    for held in program_directories(db)
+        .iter()
+        .filter(|held| held.path(db).parent() == Some(path) && !loader::is_hidden(held.path(db)))
+    {
         let name = held.path(db).file_name().unwrap_or_default().to_string_lossy();
         if let Some(target) = directory_scope(db, held.path(db)) {
             table.push(&name, target);

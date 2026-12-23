@@ -73,6 +73,8 @@ pub enum ImportProblem {
     NotAPath,
     /// The file the path names does not exist.
     Missing(PathBuf),
+    /// The directory the path names, or one in it, does not list, with its OS error, R-380.
+    Unreadable(PathBuf, String),
 }
 
 /// The two places an import's path may name: a file, and the directory whose scope it is when no file stands there.
@@ -113,10 +115,23 @@ struct DirectoryFiles {
     files: Vec<PathBuf>,
 }
 
-/// Lists a directory's scope into `found`, `index.nl` alone where it has one, else its files and, in turn, each
-/// directory in it; an entry whose name starts with a dot and a symbolic link are no part of it.
-fn directory_list(files: &dyn FileSystem, directory: &Path, found: &mut DirectoryFiles) -> io::Result<()> {
-    let mut open = vec![(directory.to_path_buf(), files.read_dir(directory)?)];
+/// Whether a path's last name starts with a dot, so no directory's scope holds it.
+pub fn is_hidden(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+/// Whether a directory's listing found no directory there, rather than one it could not read.
+fn is_no_directory(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
+/// Lists a directory's scope, `index.nl` alone where it has one, else its files and, in turn, each directory in it; an
+/// entry whose name starts with a dot and a symbolic link are no part of it. The error is the first directory's that
+/// did not list.
+fn directory_list(files: &dyn FileSystem, directory: &Path) -> Result<DirectoryFiles, (PathBuf, io::Error)> {
+    let entries = files.read_dir(directory).map_err(|error| (directory.to_path_buf(), error))?;
+    let mut found = DirectoryFiles::default();
+    let mut open = vec![(directory.to_path_buf(), entries)];
     while let Some((path, entries)) = open.pop() {
         found.directories.push(path.clone());
         let index = path.join(INDEX_FILE);
@@ -125,12 +140,12 @@ fn directory_list(files: &dyn FileSystem, directory: &Path, found: &mut Director
             continue;
         }
         for entry in entries {
-            let is_hidden = entry.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.'));
-            if is_hidden || files.is_symlink(&entry) {
+            if is_hidden(&entry) || files.is_symlink(&entry) {
                 continue;
             }
             match files.read_dir(&entry) {
                 Ok(held) => open.push((entry, held)),
+                Err(error) if !is_no_directory(&error) => return Err((entry, error)),
                 Err(_) if entry.extension().is_some_and(|extension| extension == SOURCE_EXTENSION) => {
                     found.files.push(entry);
                 }
@@ -138,7 +153,7 @@ fn directory_list(files: &dyn FileSystem, directory: &Path, found: &mut Director
             }
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// The one diagnostic of an import that names no file, at its path literal, R-143.
@@ -149,6 +164,11 @@ fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Di
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` is no path from the project root or `std/`"))
                 .with_primary(span, "imported here")
                 .with_note("a path's segments are names, none empty, `.` or `..`, and a file's has no extension, R-026")
+        }
+        ImportProblem::Unreadable(path, error) => {
+            Diagnostic::error(Code::ImportUnresolved, format!("`{text}` names a directory that does not read"))
+                .with_primary(span, "imported here")
+                .with_note(format!("`{}`: {error}", path.display()))
         }
         ImportProblem::Missing(path) => Diagnostic::error(
             Code::ImportUnresolved,
@@ -234,10 +254,16 @@ pub fn load(platform: &Platform, executor: &dyn Executor, layout: Layout, root: 
                     harness::log!(Level::Debug, "load.prelude_missing", text = &path.to_string_lossy());
                 }
                 (Err(error), Some((file, import, text, directory))) if error.kind() == io::ErrorKind::NotFound => {
-                    if directory_list(platform.files.as_ref(), &directory, &mut listed).is_err() {
-                        let problem = ImportProblem::Missing(path);
-                        import_diagnostics.push((file, import_diagnostic(&problem, &text, &import)));
-                    }
+                    let problem = match directory_list(platform.files.as_ref(), &directory) {
+                        Ok(mut held) => {
+                            listed.directories.append(&mut held.directories);
+                            listed.files.append(&mut held.files);
+                            continue;
+                        }
+                        Err((_, error)) if is_no_directory(&error) => ImportProblem::Missing(path),
+                        Err((unread, error)) => ImportProblem::Unreadable(unread, error.to_string()),
+                    };
+                    import_diagnostics.push((file, import_diagnostic(&problem, &text, &import)));
                 }
                 (read, _) => {
                     paths.push(path);

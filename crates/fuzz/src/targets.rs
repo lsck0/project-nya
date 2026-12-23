@@ -349,6 +349,14 @@ const CHECK_PATH: &str = "/project/main.nl";
 
 const CHECK_STD_PATH: &str = "/toolchain/std";
 
+/// A module beside the checked file, `parts`, which imports it back: an input that names it checks names across files.
+const CHECK_PARTS: (&str, &str) = (
+    "/project/parts.nl",
+    "scope parts;\nconst main := scope \"main\";\npub const Side := struct { width: u32; };\n\
+     pub const Side.LIMIT: u32 = 4;\npub const area := fn(side: Side) -> u32 { return side.width + Side.LIMIT; };\n\
+     pub const back := main.back;\nconst hidden := 1;\n",
+);
+
 /// The checkout's `std/` files, read once.
 fn std_files() -> &'static [(PathBuf, Vec<u8>)] {
     static FILES: OnceLock<Vec<(PathBuf, Vec<u8>)>> = OnceLock::new();
@@ -382,8 +390,8 @@ pub fn not_supported_unwinds() {
 }
 
 /// The checker over the input as a file beside the checkout's `std/`: no panic but a later phase's not supported
-/// yet; every diagnostic points inside its file; and every function that checks clean lowers to IR nya's verifier
-/// accepts and LLVM's too, one module per file, COMPILER_SPEC, Fuzzing.
+/// yet; every label of a diagnostic points inside the file it names; and every function that checks clean lowers to IR
+/// nya's verifier accepts and LLVM's too, one module per file, COMPILER_SPEC, Fuzzing.
 pub fn check(bytes: &[u8]) {
     supported_run(|| check_run(bytes));
 }
@@ -421,14 +429,16 @@ fn check_run(bytes: &[u8]) {
     for (path, text) in std_files() {
         platform.files.write(path, text).expect("the simulated file system writes");
     }
+    platform.files.write(Path::new(CHECK_PARTS.0), CHECK_PARTS.1.as_bytes()).expect("the simulated file system writes");
     platform.files.write(Path::new(CHECK_PATH), bytes).expect("the simulated file system writes");
     let layout = Layout { std: PathBuf::from(CHECK_STD_PATH), project: PathBuf::from("/project") };
     let loaded = loader::load(&platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(CHECK_PATH));
     let database = &loaded.database;
     for &file in database.files() {
-        let length = database.text(file).bytes().len() as u32;
         for diagnostic in database.file_check_diagnostics(file) {
             for label in &diagnostic.labels {
+                let shown = database.diagnostic_file(file, label.span.file);
+                let length = database.text(shown).bytes().len() as u32;
                 assert!(label.span.start <= label.span.end && label.span.end <= length, "{diagnostic:?}");
             }
         }

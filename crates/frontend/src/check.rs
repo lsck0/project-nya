@@ -354,16 +354,9 @@ fn binding_spans(db: Db<'_>, view: &View<'_>, node: NodeIndex, declaration: Decl
     if view.kind(name) != NodeKind::Literal {
         return Some(BindingSpans { name: view.span(name), path: base });
     }
-    let own = declaration_name(db, declaration);
-    let bindings: Vec<queries::PatternBinding> = queries::pattern_bindings(view.tree, view.source, name)?
-        .into_iter()
-        .filter(|binding| view.token_text(binding.name) == own)
-        .collect();
-    // A pattern binding one name twice is told apart by the ordinals of its aliases, the last of the scope's.
+    let bindings = queries::pattern_bindings(view.tree, view.source, name)?;
     let names = declaration_table(db, declaration);
-    let aliases = names.named(own).filter(|&position| names.ordered(position).kind == DeclarationKind::Alias).count();
-    let after = aliases.saturating_sub(declaration.ordinal(db) as usize + 1);
-    let binding = bindings.get(bindings.len().saturating_sub(after + 1)).or(bindings.last())?;
+    let binding = bindings.get(names.entry(declaration_name(db, declaration), declaration)?.binding as usize)?;
     let path = base.into_iter().chain(binding.path.iter().map(|&key| view.token_span(key))).collect();
     Some(BindingSpans { name: view.token_span(binding.name), path })
 }
@@ -720,11 +713,16 @@ pub(crate) fn body_build(db: Db<'_>, declaration: Declaration) -> CheckedBody {
         return type_body_build(db, declaration);
     }
     // A constant in error is on a cycle, names one that is, or has said what is wrong with it; so does an alias of one,
-    // which finds the constant though it stands on its cycle.
+    // which finds the constant or the type though it stands on its cycle.
     let is_in_error = match signature.kind {
-        SignatureKind::Alias(_) => queries::alias_target(db, declaration)
-            .declaration()
-            .is_some_and(|target| queries::declaration_signature(db, target).kind == SignatureKind::Error),
+        SignatureKind::Alias(_) => queries::alias_target(db, declaration).declaration().is_some_and(|target| {
+            match queries::declaration_signature(db, target).kind {
+                SignatureKind::Struct(_) | SignatureKind::Union(_) => {
+                    queries::declaration_layout(db, target).kind == LayoutKind::Cyclic
+                }
+                ref kind => *kind == SignatureKind::Error,
+            }
+        }),
         _ => signature.kind == SignatureKind::Error,
     };
     if is_in_error {

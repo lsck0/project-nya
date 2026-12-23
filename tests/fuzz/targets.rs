@@ -771,15 +771,35 @@ const CALL_SOURCES: &[&str] = &[
 ];
 const CALL_MUTATIONS: u64 = 2_000;
 
+/// Programs of names: imports, scope patterns, aliases, members of types, cycles through two files and shadowing.
+const NAME_SOURCES: &[&str] = &[
+    "scope main;\nconst .{ Side, area = measure } := scope \"parts\";\nconst parts := scope \"parts\";\n\
+     pub const back := parts.back;\nconst f := fn(side: Side) -> u32 { return measure(side) + parts.Side.LIMIT; };\n",
+    "scope main;\nconst .{ io = .{ print } } := scope \"std\";\nconst A := struct { b: *B; };\nconst B := A;\n\
+     const A.ONE := TWO;\nconst TWO: u8 = A.ONE;\npub const back := 3;\nconst g := fn() { print(\"a\"); };\n",
+    "scope main;\npub const back: u8 = LIMIT;\nconst LIMIT := 7;\nconst f := fn(value: u8) -> u8 {\n    \
+     const LOW := back;\n    let value := LOW;\n    { let value := value; }\n    return value;\n};\n",
+];
+
+#[test]
+fn check_target_holds_over_mutated_names_of_two_files() {
+    mutations_hold(Seed(0x6e61_6d65), NAME_SOURCES);
+}
+
 #[test]
 fn check_target_holds_over_mutated_calls_and_body_functions() {
+    mutations_hold(Seed(0x6361_6c6c), CALL_SOURCES);
+}
+
+/// Checks each source and its mutations.
+fn mutations_hold(seed: Seed, sources: &[&str]) {
     let run = MutationRun {
-        seed: Seed(0x6361_6c6c),
+        seed,
         inputs: CALL_MUTATIONS,
-        corpus: CALL_SOURCES.iter().map(|source| source.as_bytes().to_vec()).collect(),
+        corpus: sources.iter().map(|source| source.as_bytes().to_vec()).collect(),
         input_ns_limit: INCREMENTAL_INPUT_NS_LIMIT,
     };
-    for source in CALL_SOURCES {
+    for source in sources {
         fuzz::targets::check(source.as_bytes());
     }
     let report = mutation_run(fuzz::targets::check, &run, Platform::real().clock.as_ref());

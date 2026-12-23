@@ -6442,7 +6442,7 @@ confirmed it. Requirement ids point to where the rule lives now.
   and a constant is visible before the line that declares it. A
   type's member, `const Counter.doubled := ...`, is a declaration named `Counter.doubled` in the scope that declares
   the type, reached through the type alone; one on another scope's type reports P1b, with attached functions. Only a
-  file of `-` or non-ASCII characters in its path gets its path's hash after its module's name, so two paths never
-  share an object, and a stable symbol writes `void` and `noreturn` bare, as R-210 names them. Rejected: a pattern copied into one constant per name with
+  file of `-` or non-ASCII characters in its path gets its path's hash after its module's name, so `a-b.nl` and
+  `a/b.nl` have an object each, and a stable symbol writes `void` and `noreturn` bare, as R-210 names them. Rejected: a pattern copied into one constant per name with
   a value of its own (an overload set has none), and reporting a cycle where the query that met it stood (it depends on
   the schedule).

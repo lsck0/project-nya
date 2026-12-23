@@ -380,6 +380,10 @@ impl<'checker> BodyChecker<'checker> {
     /// one block, one shadowing an outer `let mut`, one shadowing a constant.
     pub(super) fn name_bind(&mut self, name: NodeIndex, local: u32) {
         let text = self.view.token_text(name);
+        // The discard binds nothing, R-061.
+        if text == "_" {
+            return;
+        }
         let span = self.view.token_span(name);
         let outer = self.names.iter().rposition(|bound| bound.text == text);
         let refused = outer.and_then(|position| {

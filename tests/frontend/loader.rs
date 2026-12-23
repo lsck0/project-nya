@@ -21,9 +21,9 @@ use frontend::loader::{Layout, STD_VARIABLE, load, project_root, std_directory};
 use harness::jobs::{Executor, SimulatedExecutor, ThreadExecutor};
 use harness::log::Level;
 use harness::sim::{
-    Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand, ProcessOutput, Processes,
-    Seed, SeededTest, SimulatedConsole, SimulatedEnvironment, SimulatedGitRemote, Submodule, directory_files,
-    git_repository_write, seeded_run,
+    FailingReads, Faults, FileSystem, GitCommit, GitEntry, GitFailure, GitFaults, Platform, ProcessCommand,
+    ProcessOutput, Processes, ReadFailure, Seed, SeededTest, SimulatedConsole, SimulatedEnvironment,
+    SimulatedGitRemote, Submodule, directory_files, git_repository_write, seeded_run,
 };
 use harness::trace::{EventKind, SessionOptions, session_begin};
 
@@ -2236,6 +2236,24 @@ fn a_directory_s_scope_loads_its_index_or_its_files() {
     let wanted = ["game/deep/inner.nl", "game/shapes/index.nl", "game/world.nl", "main.nl"]
         .map(|path| format!("/project/{path}"));
     assert_eq!(paths, wanted);
+}
+
+#[test]
+fn a_directory_that_does_not_list_is_one_error_with_its_cause() {
+    let sources = [
+        ("/project/main.nl", "scope main;\nconst game := scope \"game\";\n"),
+        ("/project/game/deep/inner.nl", "scope inner;\n"),
+    ];
+    for unread in ["/project/game", "/project/game/deep"] {
+        let platform = platform(&sources);
+        let failing = vec![(PathBuf::from(unread), ReadFailure::Error)];
+        let files = Arc::new(FailingReads { inner: platform.files.clone(), failing });
+        let platform = Platform { files, ..platform };
+        let loaded = load(&platform, &SimulatedExecutor::new(Seed(8)), layout(), Path::new("/project/main.nl"));
+        let [(_, diagnostic)] = loaded.import_diagnostics.as_slice() else { panic!("{:?}", loaded.import_diagnostics) };
+        assert_eq!(diagnostic.message, "`game` names a directory that does not read");
+        assert!(format!("{:?}", diagnostic.notes).contains(&format!("`{unread}`: ")), "{:?}", diagnostic.notes);
+    }
 }
 
 #[test]

@@ -194,6 +194,28 @@ fn a_type_s_member_is_named_through_it() {
 }
 
 #[test]
+fn a_pattern_s_one_mistake_is_one_error_at_its_own_name() {
+    let gone = "scope main;\n\nconst .{ a, b } := gone;\n";
+    assert_eq!(one_error(gone), ("N0008".to_owned(), vec![(3, "gone".to_owned())]));
+    let nested = "scope main;\n\nconst .{ gone = .{ a, b } } := scope \"std\";\n";
+    assert_eq!(one_error(nested), ("N0008".to_owned(), vec![(3, "gone".to_owned())]));
+    let platform = platform_with_std(Seed(0));
+    let same = b"scope main;\n\nconst .{\n    first = a,\n    second = a,\n} := scope \"std\";\n\
+        const .{ third = a } := scope \"std\";\n";
+    let (_, _, diagnostics) = check_run(&platform, same);
+    let missing: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "N0008").map(places).collect();
+    let wanted = [(4, "first"), (5, "second"), (7, "third")].map(|(line, name)| vec![(line, name.to_owned())]);
+    assert_eq!(missing, wanted);
+}
+
+#[test]
+fn a_member_stands_in_its_type_s_own_block_and_a_discard_binds_nothing() {
+    let hidden =
+        "scope main;\n\nconst f := fn(_: u8, _: u8) {\n    { const T := struct { }; }\n    const T.x := 1;\n};\n";
+    assert_eq!(one_error(hidden), ("N0008".to_owned(), vec![(5, "T".to_owned())]));
+}
+
+#[test]
 fn a_cycle_through_files_is_one_error_at_its_smallest_key() {
     let platform = platform_with_std(Seed(0));
     let left = b"scope left;\n\nconst main := scope \"main\";\npub const L: u8 = main.M;\n";

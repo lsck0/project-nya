@@ -11,7 +11,7 @@ use super::{
     path_scope, prelude, prelude_broken, scope_path, type_name,
 };
 use crate::database::{
-    self as queries, Declaration, DeclarationKind, NameEntry, ScopeTarget, declaration_name, name_intern, name_text,
+    self as queries, Declaration, DeclarationKind, ScopeTarget, declaration_name, name_intern, name_text,
 };
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Primitive, Scalar};
@@ -902,18 +902,29 @@ impl SignatureReader<'_> {
     fn member_owner_check(&mut self, declaration: Declaration, name: NodeIndex, kind: SignatureKind) -> SignatureKind {
         let Some(names) = path_names(&self.view, name) else { harness::not_supported("P5") };
         let (owner, span) = names[0];
-        let owners = declaration_table(self.db, declaration);
-        let is_type = |entry: &NameEntry| entry.kind == DeclarationKind::Type;
-        if names.len() == 2 && owners.named(owner).any(|position| is_type(owners.ordered(position))) {
-            return kind;
+        if names.len() > 2 {
+            harness::not_supported("P1b");
         }
-        let texts: Vec<&str> = names.iter().map(|(text, _)| *text).take(names.len() - 1).collect();
-        match path_walk(self.db, self.scope, &texts).found.missing(self.db, "type", owner, span) {
-            Some(error) => self.diagnostics.push(error),
-            // A member of another scope's type comes with P1b's attached functions.
-            None => harness::not_supported("P1b"),
+        let found = path_walk(self.db, self.scope, &[owner]).found;
+        if let Some(error) = found.missing(self.db, "type", owner, span) {
+            self.diagnostics.push(error);
+            return SignatureKind::Error;
         }
-        SignatureKind::Error
+        match found.declaration() {
+            Some(named) if declaration_kind(self.db, named) == Some(DeclarationKind::Type) => {
+                // A member of another scope's type comes with P1b's attached functions.
+                if Scope::of(self.db, named) != Scope::of(self.db, declaration) {
+                    harness::not_supported("P1b");
+                }
+                kind
+            }
+            None if found == (Found::Nothing { silent: true }) => SignatureKind::Error,
+            None if matches!(found, Found::Scalar(_)) => harness::not_supported("P1b"),
+            _ => {
+                self.error(Code::KindWrong, format!("`{owner}` is no type"), span, "a type goes here");
+                SignatureKind::Error
+            }
+        }
     }
 
     /// `Owner.(_ + _)` or `Owner.(_)`: the owner's type and the operator over the declared function.

@@ -736,7 +736,17 @@ impl Database {
         diagnostics.extend(named_twice.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
         diagnostics.extend(check::directory_diagnostics(self, file));
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
-        diagnostics
+        // Each name a scope pattern binds reads the statement's own parts, whose one mistake is one error, R-142.
+        let mut distinct: Vec<Diagnostic> = Vec::with_capacity(diagnostics.len());
+        for diagnostic in diagnostics {
+            let start = diagnostic.primary().map(|label| label.span.start);
+            let mut beside =
+                distinct.iter().rev().take_while(|other| other.primary().map(|label| label.span.start) == start);
+            if !beside.any(|other| *other == diagnostic) {
+                distinct.push(diagnostic);
+            }
+        }
+        distinct
     }
 
     /// The file's declarations in source order, each followed by the constants of its body.
@@ -1026,6 +1036,8 @@ pub struct DeclarationEntry {
     pub name: [u32; 2],
     /// An alias's path in `FileSummary::text`, as `NameEntry::target` holds it, else empty.
     pub target: [u32; 2],
+    /// Its place among the names of its scope pattern, 0 outside one.
+    pub binding: u32,
     pub ordinal: u32,
     /// Its signature syntax hash when it is a function, else 0, held as two words.
     pub signature: [u64; 2],
@@ -1046,6 +1058,8 @@ pub struct NameEntry {
     /// An alias's path in `DeclarationTable::text`, its names joined by `.`, `geometry.area`, or after an import's
     /// path in its quotes, `"std".io.print_line`; else empty.
     pub target: [u32; 2],
+    /// Its place among the names of its scope pattern, 0 outside one.
+    pub binding: u32,
     pub declaration: Declaration,
     pub kind: DeclarationKind,
     pub public: bool,
@@ -1068,7 +1082,14 @@ impl DeclarationTable {
         for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
             let name = text_push(&mut names.text, summary.text_of(entry.name));
             let target = text_push(&mut names.text, summary.text_of(entry.target));
-            names.entries.push(NameEntry { name, target, declaration, kind: entry.kind, public: entry.public });
+            names.entries.push(NameEntry {
+                name,
+                target,
+                binding: entry.binding,
+                declaration,
+                kind: entry.kind,
+                public: entry.public,
+            });
         }
         let mut order: Vec<u32> = (0..names.entries.len() as u32).collect();
         order.sort_by(|&left, &right| names.name_of(left).cmp(names.name_of(right)).then(left.cmp(&right)));
@@ -1213,8 +1234,8 @@ pub struct Import {
     pub span: [u32; 2],
 }
 
-const _: () = assert!(size_of::<DeclarationEntry>() == 48);
-const _: () = assert!(size_of::<NameEntry>() == 24);
+const _: () = assert!(size_of::<DeclarationEntry>() == 56);
+const _: () = assert!(size_of::<NameEntry>() == 28);
 const _: () = assert!(size_of::<DirectoryEntry>() == 20);
 const _: () = assert!(size_of::<ConstantBlock>() == 8);
 const _: () = assert!(size_of::<Import>() == 16);
@@ -1350,9 +1371,9 @@ pub(crate) fn pattern_bindings(tree: &SyntaxTree, source: &[u8], pattern: NodeIn
             NodeKind::Chain => tree.children(item).collect(),
             _ => return None,
         };
-        let (key, bound) = match parts.as_slice() {
-            &[key, bound] => (key, bound),
-            &[key, assign, bound] if tree.tokens.text(tree.main_token(assign), source) == b"=" => (key, bound),
+        let (key, bound) = match *parts.as_slice() {
+            [key, bound] => (key, bound),
+            [key, assign, bound] if tree.tokens.text(tree.main_token(assign), source) == b"=" => (key, bound),
             _ => return None,
         };
         if tree.kind(key) != NodeKind::Identifier {
@@ -1478,26 +1499,28 @@ fn entry_push<'source>(
     let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
     let start = tree.byte_range(statement).start;
     let name_of = |name: NodeIndex| String::from_utf8_lossy(tree.tokens.text(tree.main_token(name), source));
-    let mut push = |name_text: Cow<'source, str>, target: &str, kind, signature: u128, has_constants| {
-        let name = text_push(&mut summary.text, &name_text);
-        let target = text_push(&mut summary.text, target);
-        let ordinal = ordinals.entry((name_text, signature)).or_insert(0);
-        summary.entries.push(DeclarationEntry {
-            node: statement,
-            name,
-            target,
-            ordinal: *ordinal,
-            signature: signature_split(signature),
-            start,
-            kind,
-            public,
-            has_constants,
-        });
-        *ordinal += 1;
-    };
+    let mut push =
+        |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, has_constants| {
+            let name = text_push(&mut summary.text, &name_text);
+            let target = text_push(&mut summary.text, target);
+            let ordinal = ordinals.entry((name_text, signature)).or_insert(0);
+            summary.entries.push(DeclarationEntry {
+                node: statement,
+                name,
+                target,
+                binding,
+                ordinal: *ordinal,
+                signature: signature_split(signature),
+                start,
+                kind,
+                public,
+                has_constants,
+            });
+            *ordinal += 1;
+        };
     let aliases = aliases_of(tree, source, declaration);
-    for alias in &aliases {
-        push(name_of(alias.name), &alias.target, DeclarationKind::Alias, 0, false);
+    for (binding, alias) in aliases.iter().enumerate() {
+        push(name_of(alias.name), (&alias.target, binding as u32), DeclarationKind::Alias, 0, false);
     }
     if !aliases.is_empty() {
         return;
@@ -1505,7 +1528,7 @@ fn entry_push<'source>(
     let (kind, body) = declaration_shape(tree, declaration);
     // A type's member, `Counter.doubled`, is a name of the type's scope that no identifier equals.
     let name = tree.slot(declaration, 0).and_then(|name| path_tokens(tree, name)).map(|names| match names.as_slice() {
-        &[name] => String::from_utf8_lossy(tree.tokens.text(name, source)),
+        [name] => String::from_utf8_lossy(tree.tokens.text(*name, source)),
         names => {
             let texts = names.iter().map(|&name| String::from_utf8_lossy(tree.tokens.text(name, source)));
             Cow::Owned(texts.collect::<Vec<_>>().join("."))
@@ -1513,7 +1536,7 @@ fn entry_push<'source>(
     });
     let signature = if kind == DeclarationKind::Function { signature_hash(tree, source, statement, body) } else { 0 };
     let has_constants = body.is_some_and(|body| constants_within(tree, body));
-    push(name.unwrap_or_default(), "", kind, signature, has_constants);
+    push(name.unwrap_or_default(), ("", 0), kind, signature, has_constants);
 }
 
 /// Whether a `const` stands among a node's tokens.

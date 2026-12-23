@@ -865,7 +865,8 @@ fn load_declarations_position_free() {
 const CYCLE_FILES: usize = 3;
 const CYCLE_CONSTANTS_MAX: u64 = 12;
 
-/// Constants of several files, each a number or another's name, aliases and typed ones mixed: every cycle among them is
+/// Constants of several files, each a number or another's name, aliases and typed ones mixed, or as many types, each
+/// empty, an alias or a struct holding another by value: every cycle among them is
 /// one error, at its member with the smallest key and naming each member's use, every other constant checks clean, and
 /// an edit of one file leaves the database as a fresh one of the same texts, R-198, R-380, R-381.
 #[test]
@@ -873,7 +874,7 @@ fn check_reports_each_cycle_of_constants_once() {
     let test =
         SeededTest { target: "properties", name: "check_reports_each_cycle_of_constants_once", seeds_full: 1_000 };
     let paths: Vec<PathBuf> = (0..CYCLE_FILES).map(|file| PathBuf::from(format!("/project/f{file}.nl"))).collect();
-    let texts_write = |uses: &[Option<usize>], typed: &[bool]| -> Vec<String> {
+    let texts_write = |uses: &[Option<usize>], typed: &[bool], types: bool| -> Vec<String> {
         let mut texts: Vec<String> = (0..CYCLE_FILES)
             .map(|file| {
                 let imports = (0..CYCLE_FILES).map(|other| format!("const f{other} := scope \"f{other}\";\n"));
@@ -883,12 +884,17 @@ fn check_reports_each_cycle_of_constants_once() {
         for (constant, used) in uses.iter().enumerate() {
             let file = constant % CYCLE_FILES;
             let value = match used {
+                None if types => "struct { }".to_owned(),
                 None => "7".to_owned(),
                 Some(used) if used % CYCLE_FILES == file => format!("C{used:02}"),
                 Some(used) => format!("f{}.C{used:02}", used % CYCLE_FILES),
             };
-            let form = if typed[constant] { ": u8 =" } else { " :=" };
-            texts[file].push_str(&format!("pub const C{constant:02}{form} {value};\n"));
+            let declared = match (typed[constant], types, used) {
+                (true, true, Some(_)) => format!(" := struct {{ held: {value}; }}"),
+                (true, false, _) => format!(": u8 = {value}"),
+                _ => format!(" := {value}"),
+            };
+            texts[file].push_str(&format!("pub const C{constant:02}{declared};\n"));
         }
         texts
     };
@@ -905,9 +911,10 @@ fn check_reports_each_cycle_of_constants_once() {
         let mut uses: Vec<Option<usize>> =
             (0..count).map(|_| (random.below(5) > 0).then(|| random.below(count as u64) as usize)).collect();
         let typed: Vec<bool> = (0..count).map(|_| random.below(2) == 0).collect();
+        let types = random.below(2) == 0;
         let mut database = database_new();
         for round in 0..2 {
-            let texts = texts_write(&uses, &typed);
+            let texts = texts_write(&uses, &typed, types);
             database.apply_edit(&paths, sources(&texts));
             // Each constant names one other at most, so walking on from it as often as there are constants ends on a
             // cycle or at a number.
