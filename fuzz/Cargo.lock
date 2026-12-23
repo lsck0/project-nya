@@ -75,6 +75,7 @@ dependencies = [
 name = "fuzz"
 version = "0.0.0"
 dependencies = [
+ "cc",
  "frontend",
  "harness",
  "toml",
@@ -97,6 +98,7 @@ version = "0.0.0"
 dependencies = [
  "crossbeam-deque",
  "getrandom",
+ "hashbrown",
  "serde_json",
  "xxhash-rust",
 ]
