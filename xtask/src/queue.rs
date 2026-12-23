@@ -1,7 +1,13 @@
 //! The slots of `cargo xtask ci`, PROJECT_SPEC, Development: a few runs of one user build and test at once on a
-//! machine, whatever checkout each is in, and the others wait in the order they came. A run's ticket is a numbered file
-//! under the user's runtime directory, which the run holds locked while it waits and while it works. The kernel drops
-//! the lock however the run ends, so a killed run leaves the queue at once, and the next run to look removes its file.
+//! machine, whatever checkout each is in, and the others wait in the order they came.
+//!
+//! 1. `Queue::machine` finds the user's queue, a runtime directory of numbered files.
+//! 2. `Queue::ticket_take` adds the run's ticket, the next number, which the run holds locked while it waits and works.
+//! 3. `Queue::runs_before` says how many runs must end first; the run asks again every `POLL`.
+//! 4. Dropping the `Ticket` removes the file.
+//!
+//! The kernel drops the lock however the run ends, so a killed run leaves the queue at once, and the next run to look
+//! removes its file.
 
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -24,21 +30,6 @@ pub struct Queue {
     pub slots: usize,
 }
 
-/// A run's place in the queue, given up when dropped.
-pub struct Ticket {
-    number: u64,
-    path: PathBuf,
-    /// Holds the lock; it closes on exec, so no process the run starts keeps it.
-    _lock: File,
-}
-
-impl Drop for Ticket {
-    fn drop(&mut self) {
-        // One left behind is unlocked, and the next run to look removes it.
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 impl Queue {
     /// The user's queue on this machine. The cores are the machine's, since `fence` lets a process see only some.
     pub fn machine() -> Result<Self, Failures> {
@@ -53,8 +44,8 @@ impl Queue {
     /// The next place in the queue.
     pub fn ticket_take(&self) -> Result<Ticket, Failures> {
         fs::create_dir_all(&self.directory).map_err(|error| failure(&self.directory, &error))?;
-        self.guarded(|| {
-            let number = self.numbers_live()?.into_iter().max().map_or(0, |last| last + 1);
+        self.with_guard_locked(|| {
+            let number = self.tickets_held_list()?.into_iter().max().map_or(0, |last| last + 1);
             let path = self.directory.join(number.to_string());
             let lock = File::create(&path).map_err(|error| failure(&path, &error))?;
             lock.lock().map_err(|error| failure(&path, &error))?;
@@ -64,20 +55,13 @@ impl Queue {
 
     /// How many runs must end before the ticket's may work, `None` when it may.
     pub fn runs_before(&self, ticket: &Ticket) -> Result<Option<usize>, Failures> {
-        let live = self.guarded(|| self.numbers_live())?;
+        let live = self.with_guard_locked(|| self.tickets_held_list())?;
         let ahead = live.into_iter().filter(|number| *number < ticket.number).count();
         if ahead < self.slots { Ok(None) } else { Ok(Some(ahead + 1 - self.slots)) }
     }
 
-    fn guarded<Output>(&self, run: impl FnOnce() -> Result<Output, Failures>) -> Result<Output, Failures> {
-        let path = self.directory.join(GUARD_FILE);
-        let guard = File::create(&path).map_err(|error| failure(&path, &error))?;
-        guard.lock().map_err(|error| failure(&path, &error))?;
-        run()
-    }
-
     /// The numbers of the tickets a run holds; one nobody has locked is a killed run's, and goes.
-    fn numbers_live(&self) -> Result<Vec<u64>, Failures> {
+    fn tickets_held_list(&self) -> Result<Vec<u64>, Failures> {
         let directory_failure = |error| failure(&self.directory, &error);
         let mut live = Vec::new();
         for entry in fs::read_dir(&self.directory).map_err(directory_failure)? {
@@ -95,6 +79,28 @@ impl Queue {
             }
         }
         Ok(live)
+    }
+
+    fn with_guard_locked<Output>(&self, run: impl FnOnce() -> Result<Output, Failures>) -> Result<Output, Failures> {
+        let path = self.directory.join(GUARD_FILE);
+        let guard = File::create(&path).map_err(|error| failure(&path, &error))?;
+        guard.lock().map_err(|error| failure(&path, &error))?;
+        run()
+    }
+}
+
+/// A run's place in the queue, given up when dropped.
+pub struct Ticket {
+    number: u64,
+    path: PathBuf,
+    /// Holds the lock; it closes on exec, so no process the run starts keeps it.
+    _lock: File,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        // One left behind is unlocked, and the next run to look removes it.
+        let _ = fs::remove_file(&self.path);
     }
 }
 
