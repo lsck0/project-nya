@@ -6468,7 +6468,8 @@ confirmed it. Requirement ids point to where the rule lives now.
   by nested queries, and salsa walks the recorded row again after an edit, so computing it in another order first would
   still overflow a thread's stack. The one error stands at the first declaration too far. Two files of one scope path,
   `a/b.c.nl` and `a/b/c.nl`, are an error naming both, and so are a type's member and a file's declaration of one symbol,
-  since R-025 fixes the `/` of a path as the `.` of its symbols. A member declared through an alias of a type is the
+  since R-025 fixes the `/` of a path as the `.` of its symbols; a function's symbol holds its signature, so two of
+  unlike signatures stand together. A member declared through an alias of a type is the
   type's: found by either name, bound twice when both declare it, its symbol under the type's own name. A private
   overload reached through a public alias of its set stays callable: the alias names the set, and a set is one
   declaration to its users. `_` binds nothing anywhere, and its use as a value is an error. What a directory's scope

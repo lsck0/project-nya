@@ -526,6 +526,39 @@ fn a_type_s_member_and_a_file_s_declaration_of_one_symbol_are_one_error_naming_b
     assert_eq!(files, ["/project/main.nl", "/project/main/b.nl"]);
 }
 
+/// R-025: a function's symbol holds its parameter types and its result, so only an equal signature is a second
+/// function of one symbol, whichever of several overloads has it.
+#[test]
+fn a_type_s_member_and_a_file_s_declaration_of_two_symbols_stand_together() {
+    let run = |file: &str, member: &str| {
+        let platform = platform_with_std(Seed(0));
+        platform
+            .files
+            .write(Path::new("/project/main/b.nl"), format!("scope b;\n{file}\n").as_bytes())
+            .expect("a write");
+        let source = format!("scope main;\nconst other := scope \"main/b\";\nconst b := struct {{ }};\n{member}\n");
+        check_run(&platform, source.as_bytes()).2
+    };
+    let import = "@c_import(.{ symbol = \"getpid\", library = \"c\" })";
+    for (file, member) in [
+        ("pub const f := fn() { };", "const b.f := fn(x: u8) { };"),
+        ("pub const f := fn() -> u8 { return 1; };", "const b.f := fn() { };"),
+        ("pub const f := fn() { };\npub const f := fn(x: u16) { };", "const b.f := fn(x: u8) { };"),
+        (&format!("{import} pub const f: fn() -> s32;"), &format!("{import} const b.f: fn() -> s32;")),
+    ] {
+        assert_eq!(run(file, member), Vec::<serde_json::Value>::new(), "{file} {member}");
+    }
+    let overloads = "pub const f := fn() { };\npub const f := fn(x: u8) { };\npub const f := fn(x: u16) { };";
+    let diagnostics = run(overloads, "const b.f := fn(x: s8) { };\nconst b.f := fn(y: u8) { };");
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0]["code"], "N0039");
+    assert_eq!(places(&diagnostics[0]), [(5, "b.f".to_owned()), (3, "f".to_owned())]);
+    // A signature in error has no symbol to compare.
+    let diagnostics = run("pub const f := fn(x: missing) { };", "const b.f := fn(x: missing) { };");
+    assert_eq!(codes_and_lines(&diagnostics).len(), 2, "{diagnostics:?}");
+    assert!(diagnostics.iter().all(|diagnostic| diagnostic["code"] == "N0008"), "{diagnostics:?}");
+}
+
 #[test]
 fn a_cycle_through_files_is_one_error_at_its_smallest_key() {
     let platform = platform_with_std(Seed(0));

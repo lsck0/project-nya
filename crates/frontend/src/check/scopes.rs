@@ -11,8 +11,8 @@ use super::names::{
     Named, Scope, first_names, member_name, member_owner, path_names, path_walk, target_walk, type_members,
 };
 use super::{
-    Db, NEEDS_MAX, Type, View, binding_spans, declaration_kind, declaration_name_span, declaration_table, file_at,
-    file_broken, layout, prelude, program_files, scope_path,
+    Db, Implementation, NEEDS_MAX, Type, View, binding_spans, declaration_kind, declaration_name_span,
+    declaration_table, file_at, file_broken, function_symbol, layout, prelude, program_files, scope_path,
 };
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationTable, DirectoryEntry, DirectoryTable, NameEntry,
@@ -632,19 +632,31 @@ pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Dia
     Some(error)
 }
 
+/// The symbol a declaration has under its scope's path; `None` for a function of C, whose symbol is C's, R-057, and for
+/// a declaration whose signature is in error.
+fn member_symbol(db: Db<'_>, declaration: Declaration) -> Option<String> {
+    let signature = queries::declaration_signature(db, declaration);
+    let is_c =
+        signature.function().is_some_and(|function| matches!(function.implementation, Implementation::CImport { .. }));
+    (!is_c && signature.diagnostics.is_empty()).then(|| function_symbol(db, declaration))
+}
+
 /// The errors of a file's type members, `const shape.area := ...`, that have the symbol of a declaration of the file
-/// `shape.nl` in the directory of the file's own name, R-025, position-free.
+/// `shape.nl` in the directory of the file's own name, R-025, position-free. A function's holds its signature, so one
+/// of another signature is no second one of it.
 fn member_diagnostics(db: Db<'_>, file: SourceFile, names: &DeclarationTable) -> Vec<Diagnostic> {
     let taken = |declaration: Declaration| {
         let name = member_name(db, declaration)?;
         let (owner, member) = name.rsplit_once('.')?;
         let path = format!("{}.{owner}", scope_path(db, file));
         let other = *queries::scope_paths(db).get(&path)?;
-        let first = Named::find(db, other, member, false)?.first();
+        let symbol = member_symbol(db, declaration)?;
+        let named = Named::find(db, other, member, false)?;
+        let same = named.entries().find(|entry| member_symbol(db, entry.declaration).as_ref() == Some(&symbol))?;
         let message = format!("`{name}` has the symbol of `{member}` in `{path}`");
         let error = Diagnostic::error(Code::SymbolTaken, message)
             .with_primary(declaration_name_span(db, declaration)?, "declared here");
-        Some(error.with_secondary(declaration_name_span(db, first)?, "and here"))
+        Some(error.with_secondary(declaration_name_span(db, same.declaration)?, "and here"))
     };
     names.members.iter().filter_map(|&position| taken(names.ordered(position as usize).declaration)).collect()
 }
