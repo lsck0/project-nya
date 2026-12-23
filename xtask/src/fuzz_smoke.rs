@@ -59,7 +59,7 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
     let mut failures = Failures::default();
     let mut built = Vec::new();
     for target in &targets {
-        match target_build(target, &host, &directory) {
+        match target_build(target, &features_list(&manifest, target), &host, &directory) {
             Ok(()) => built.push(target),
             Err(message) => failures.push(STEP, target, message),
         }
@@ -67,7 +67,7 @@ pub fn fuzz_smoke_run(arguments: &[String]) -> Result<(), Failures> {
     let seconds = if ci_gate(&environment) { GATE_RUN_SECONDS } else { RUN_SECONDS };
     let mut runs = Vec::new();
     for target in built {
-        match target_spawn(target, &host, &directory, seconds) {
+        match target_spawn(target, &features_list(&manifest, target), &host, &directory, seconds) {
             Ok(run) => runs.push(run),
             Err(message) => failures.push(STEP, target, message),
         }
@@ -133,6 +133,16 @@ fn manifest_check(manifest: &str, targets: &[String]) -> Result<(), Failures> {
     failures.into_result()
 }
 
+/// The `required-features` of `target`'s `[[bin]]`, split by `,`, without which cargo builds no such binary.
+fn features_list(manifest: &str, target: &str) -> String {
+    let table: toml::Table = manifest.parse().unwrap_or_default();
+    let bins = table.get("bin").and_then(toml::Value::as_array).cloned().unwrap_or_default();
+    let bin = bins.iter().find(|bin| bin.get("name").and_then(toml::Value::as_str) == Some(target));
+    let features = bin.and_then(|bin| bin.get("required-features")).and_then(toml::Value::as_array);
+    let names: Vec<&str> = features.into_iter().flatten().filter_map(toml::Value::as_str).collect();
+    names.join(",")
+}
+
 /// Checks the devenv names the pinned nightly's `rustc` and that it is the version the spec measured, and returns its
 /// host triple, the explicit `--target` that keeps the sanitizer flags out of build scripts.
 fn toolchain_host(environment: &dyn Environment) -> Result<String, Failures> {
@@ -167,18 +177,18 @@ fn output_directory(environment: &dyn Environment) -> PathBuf {
 
 /// `cargo-fuzz-nightly <command> <target>` with the flags every invocation shares. The `CARGO` that `cargo xtask`
 /// sets names the stable cargo, so it is removed: nothing under cargo-fuzz runs the stable one.
-fn cargo_fuzz(command: &str, target: &str, host: &str, directory: &Path) -> Command {
+fn cargo_fuzz(command: &str, target: &str, features: &str, host: &str, directory: &Path) -> Command {
     let mut cargo = Command::new(FUZZ_CARGO);
     cargo
         .env_remove("CARGO")
-        .args([command, "--sanitizer", SANITIZER, "--target", host, "--target-dir"])
+        .args([command, "--features", features, "--sanitizer", SANITIZER, "--target", host, "--target-dir"])
         .arg(directory.join("build"))
         .arg(target);
     cargo
 }
 
-fn target_build(target: &str, host: &str, directory: &Path) -> Result<(), String> {
-    let output = cargo_fuzz("build", target, host, directory)
+fn target_build(target: &str, features: &str, host: &str, directory: &Path) -> Result<(), String> {
+    let output = cargo_fuzz("build", target, features, host, directory)
         .output()
         .map_err(|error| format!("cargo fuzz build does not run: {error}"))?;
     if output.status.success() {
@@ -193,7 +203,7 @@ fn target_build(target: &str, host: &str, directory: &Path) -> Result<(), String
     Err(format!("does not build: {reason}"))
 }
 
-fn target_spawn(target: &str, host: &str, directory: &Path, seconds: u64) -> Result<Run, String> {
+fn target_spawn(target: &str, features: &str, host: &str, directory: &Path, seconds: u64) -> Result<Run, String> {
     let corpus = directory.join("corpus").join(target);
     let artifacts = directory.join("artifacts").join(target);
     let logs = directory.join("logs");
@@ -203,7 +213,7 @@ fn target_spawn(target: &str, host: &str, directory: &Path, seconds: u64) -> Res
     let log_path = logs.join(format!("{target}.log"));
     let log = fs::File::create(&log_path).map_err(|error| format!("{}: {error}", log_path.display()))?;
     let log_copy = log.try_clone().map_err(|error| format!("{}: {error}", log_path.display()))?;
-    let mut command = cargo_fuzz("run", target, host, directory);
+    let mut command = cargo_fuzz("run", target, features, host, directory);
     command.arg(&corpus);
     command.args(SEED_CORPUS_PATHS.iter().filter(|path| Path::new(path).is_dir()));
     command
@@ -215,7 +225,8 @@ fn target_spawn(target: &str, host: &str, directory: &Path, seconds: u64) -> Res
         .stdout(log)
         .stderr(log_copy);
     let child = command.spawn().map_err(|error| format!("cargo fuzz run does not start: {error}"))?;
-    let replay = format!("{FUZZ_CARGO} run --target-dir {} {target}", directory.join("build").display());
+    let features = if features.is_empty() { String::new() } else { format!("--features {features} ") };
+    let replay = format!("{FUZZ_CARGO} run {features}--target-dir {} {target}", directory.join("build").display());
     Ok(Run { target: target.to_owned(), child, log_path, replay })
 }
 
@@ -365,6 +376,14 @@ mod tests {
     #[test]
     fn manifest_check_accepts_a_bin_per_wrapper() {
         assert!(manifest_check(MANIFEST, &["lex".to_owned()]).is_ok());
+    }
+
+    #[test]
+    fn features_list_gives_a_bins_required_features() {
+        assert_eq!(features_list(MANIFEST, "lex"), "");
+        let manifest = format!("{MANIFEST}required-features = [\"tree_sitter\", \"backend\"]\n");
+        assert_eq!(features_list(&manifest, "lex"), "tree_sitter,backend");
+        assert_eq!(features_list(&manifest, "parse"), "");
     }
 
     #[test]
