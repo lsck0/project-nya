@@ -61,8 +61,8 @@ fn a_literal_gives_one_error_for_each_mistake() {
         ("let sample: Sample = .located(.{ x = 1, y = 2 });", &[]),
         ("let point: Point = (.{ x = 1, y = 2 });", &[]),
         ("let point: Point = .{ x = 1, z = 2 };", &["N0020"]),
-        ("let point: Point = .{ x = 1, x = 2 };", &["N0024"]),
-        ("let point: Point = .{ x = 1 };", &["N0025"]),
+        ("let point: Point = .{ x = 1, x = 2 };", &["N0027"]),
+        ("let point: Point = .{ x = 1 };", &["N0028"]),
         ("let point: Point = .{ x = missing, y = 2 };", &["N0008"]),
         ("let point: Point = .{ x = 1, y = 2, z = missing };", &["N0020", "N0008"]),
         ("let number: u32 = .{ x = 1 };", &["N0009"]),
@@ -85,6 +85,52 @@ fn a_type_names_each_member_once() {
     for members in ["struct {\n    x: u32;\n    x: u8;\n}", "union {\n    x;\n    x: u8;\n}"] {
         let source = format!("scope main;\n\nconst Twice := {members};\n");
         let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
-        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0024".to_owned(), 5)]), "{members}");
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0027".to_owned(), 5)]), "{members}");
+    }
+}
+
+#[test]
+fn a_place_is_written_and_pointed_to_through_mut_alone() {
+    let (point, sample) = ("let mut point: Point = .{ x = 1, y = 2 };", "let fixed: Point = .{ x = 1, y = 2 };");
+    for (statement, codes) in [
+        (format!("{point} point = .{{ x = 3, y = point.x }};"), &[][..]),
+        (format!("{point} let pointer := &mut point; (*pointer).x = 3; pointer.y = 4;"), &[]),
+        (format!("{point} let pointer := &mut point; let inner := &mut pointer.x; *inner = 5;"), &[]),
+        (format!("{point} let pointer := &mut point; let copy: Point = pointer; let read: *Point = pointer;"), &[]),
+        (format!("{point} let pointer := &(point); let x := pointer.x + pointer.y;"), &[]),
+        (format!("{sample} fixed = .{{ x = missing, y = 2 }};"), &["N0029", "N0008"]),
+        (format!("{sample} let pointer := &fixed; pointer.x = 3;"), &["N0029"]),
+        (format!("{sample} let pointer := &fixed; let writer := &mut pointer.x;"), &["N0029"]),
+        (format!("{sample} let pointer: *mut Point = &fixed;"), &["N0009"]),
+        (format!("{point} point = 4;"), &["N0009"]),
+        (format!("{point} point.z = 4;"), &["N0020"]),
+        ("missing = 4;".to_owned(), &["N0008"]),
+        ("3 = 4;".to_owned(), &["N0029"]),
+        ("let pointer := &3;".to_owned(), &["N0029"]),
+        ("Point.{ x = 1, y = 2 }.x = 3;".to_owned(), &["N0029"]),
+        ("let number: u32 = 3; let read := *number;".to_owned(), &["N0015"]),
+        ("let number: u32 = 3; let outer := &number; let twice := &outer; let read := **twice;".to_owned(), &["N0029"]),
+        ("let mut number: u32 = 3; let value := (number = 4);".to_owned(), &["N0022"]),
+    ] {
+        let expected: Vec<(String, u64)> = codes.iter().map(|code| ((*code).to_owned(), 15)).collect();
+        assert_eq!(statement_codes(&statement), expected, "{statement}");
+    }
+}
+
+#[test]
+fn an_operand_and_a_conversion_read_a_pointer() {
+    for (statement, codes) in [
+        ("let sum := pointer + 1;", &[][..]),
+        ("let sum := 1 + pointer;", &[]),
+        ("let sum := pointer + pointer;", &[]),
+        ("let sum := *pointer + number;", &[]),
+        ("let sum := number + *pointer;", &[]),
+        ("let wide := u64.(pointer);", &[]),
+        ("let wide := u64.(*pointer);", &[]),
+        ("let sum := pointer + true_name;", &["N0008"]),
+    ] {
+        let source = format!("let number: u32 = 3; let pointer := &number; {statement}");
+        let expected: Vec<(String, u64)> = codes.iter().map(|code| ((*code).to_owned(), 15)).collect();
+        assert_eq!(statement_codes(&source), expected, "{statement}");
     }
 }

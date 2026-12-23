@@ -25,7 +25,7 @@ use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::lang::{self, Intrinsic, Scalar};
 use crate::layout::{self, LayoutKind};
 use crate::loader::{self, Layout};
-use crate::syntax::{NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
+use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 mod calls;
 mod control;
@@ -247,6 +247,11 @@ impl<'syntax> View<'syntax> {
         (self.kind(node) == NodeKind::EnumLiteral).then(|| self.text(node).trim_start_matches('.').trim())
     }
 
+    /// Whether a node of a chain is an operator between two operands.
+    fn is_infix(&self, node: NodeIndex) -> bool {
+        self.kind(node) == NodeKind::Operator && Fixity::from_word(self.tree.data(node)[0]) == Fixity::Infix
+    }
+
     /// Whether the subtree holds a node the parser could not read; its diagnostic is the file's.
     fn has_error_node(&self, node: NodeIndex) -> bool {
         let mut stack = vec![node];
@@ -358,9 +363,10 @@ pub enum Expression {
         intrinsic: Intrinsic,
         arguments: [u32; 2],
     },
-    /// `meta.element`: the pointer `index`, a `u64`, whole pointees on from `pointer`, R-247.
+    /// `meta.element`: the pointer `index`, a `u64`, whole values on from the first at `place`, the pointee of its
+    /// pointer, R-247.
     Element {
-        pointer: u32,
+        place: u32,
         index: u32,
     },
     /// A `switch`: its arms, a range of `CheckedBody::arms`, the first whose pattern matches taken.
@@ -720,10 +726,9 @@ impl BodyChecker<'_> {
             [] => self.error_expression(),
             [node] => self.expression_check(*node, expected),
             [operator, number] if self.negates(*operator, *number) => self.integer_check(*number, true, expected),
-            [first, .., last] => {
-                let span = Span { end: self.view.span(*last).end, ..self.view.span(*first) };
+            _ => {
                 let checked = self.chain_check(nodes);
-                self.value_place(checked, span, expected)
+                self.value_place(checked, self.run_span(nodes), expected)
             }
         }
     }
@@ -746,12 +751,14 @@ impl BodyChecker<'_> {
         if found.is_never(self.db) {
             return;
         }
-        // A value widening into its place is R-031's implicit widening, P2's, and P3's into a float.
-        if found.widens_to(expected) {
-            harness::not_supported(if expected.is_float() { "P3" } else { "P2" });
-        }
         if found.reads_as(self.db, expected) {
-            harness::not_supported("P1a");
+            self.body.converted[checked as usize] = expected;
+            return;
+        }
+        // A value widening into its place, read through a pointer or not, is R-031's implicit widening, P2's, and P3's
+        // into a float.
+        if found.passes_as(self.db, expected) {
+            harness::not_supported(if expected.is_float() { "P3" } else { "P2" });
         }
         let mut message = format!("expected `{}`, found `{}`", self.name(expected), self.name(found));
         let string = queries::language_items(self.db).string;

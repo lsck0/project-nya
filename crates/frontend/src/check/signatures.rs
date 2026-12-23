@@ -9,7 +9,7 @@ use super::{
 };
 use crate::database::{self as queries, Declaration, DeclarationKind, SourceFile, name_intern, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
-use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Scalar};
+use crate::lang::{self, Integer, Intrinsic, IntrinsicProblem, NumberProblem, Operation, Primitive, Scalar};
 use crate::loader;
 use crate::syntax::{NodeIndex, NodeKind, SyntaxTree};
 use harness::intern::NameId;
@@ -68,6 +68,8 @@ pub enum SignatureKind {
     Error,
     Function(FunctionSignature),
     Operator(OperatorSignature),
+    /// A `meta` primitive, whose arguments and result the checker knows.
+    Primitive(Primitive),
     Struct(Vec<FieldSignature>),
     /// A union's variants in declaration order, none for `noreturn`, R-060.
     Union(Vec<VariantSignature>),
@@ -136,6 +138,7 @@ impl Signature {
         let kind = match &self.kind {
             SignatureKind::Error => "error".to_owned(),
             SignatureKind::Function(function) => function_line(function),
+            SignatureKind::Primitive(primitive) => format!("primitive {primitive:?}").to_lowercase(),
             SignatureKind::Operator(operator) => {
                 let symbol = name_text(db, operator.operator);
                 let form = if symbol.is_empty() { "(_)".to_owned() } else { format!("(_ {symbol} _)") };
@@ -405,6 +408,7 @@ impl SignatureReader<'_> {
 struct MarksRead {
     item: Option<(&'static lang::ItemRow, NodeIndex)>,
     intrinsic: Option<(Intrinsic, NodeIndex)>,
+    primitive: Option<Primitive>,
     c_import: Option<(String, String)>,
     /// The group of `@precedence(.group)`, R-269.
     precedence: Option<String>,
@@ -481,6 +485,10 @@ impl SignatureReader<'_> {
                         self.error(Code::MarkInvalid, message, span, "no intrinsic named");
                         continue;
                     };
+                    if let Some(primitive) = Primitive::parse(&name) {
+                        read.primitive = Some(primitive);
+                        continue;
+                    }
                     match lang::intrinsic_parse(&name) {
                         Ok(intrinsic) => read.intrinsic = Some((intrinsic, mark.node)),
                         Err(IntrinsicProblem::Later(phase)) => harness::not_supported(phase),
@@ -587,6 +595,9 @@ pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature
         (None, None) => Implementation::Missing,
     };
     let function_type = declared_type.filter(|&node| reader.view.kind(node) == NodeKind::Function);
+    if let (Some(primitive), Some(_), None) = (marks.primitive, function_type, value) {
+        return Signature { kind: SignatureKind::Primitive(primitive), item: None, diagnostics: reader.diagnostics };
+    }
     let kind = match (function_type, value.map(|value| (value, reader.view.kind(value)))) {
         (Some(function), None) => {
             // A body on the type, a `:` written for `:=`, is `function_read`'s one error, R-380.

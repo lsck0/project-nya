@@ -2,9 +2,10 @@
 //! and calls" of P1a is this file's.
 
 use super::names::{Found, member_find, name_find};
-use super::{BodyChecker, Expression, FunctionSignature, Implementation, Type};
+use super::{BodyChecker, Expression, FunctionSignature, Implementation, Place, SignatureKind, Type};
 use crate::database::{self as queries, Declaration, DeclarationKind};
 use crate::diagnostic::{Code, Span};
+use crate::lang::{Primitive, Scalar};
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// What a callee names: functions to choose among, or nothing to say.
@@ -69,6 +70,11 @@ impl BodyChecker<'_> {
             Callees::Functions(functions) => functions,
             Callees::Silent => return self.arguments_alone(&arguments),
         };
+        if let [declaration] = candidates.as_slice()
+            && let SignatureKind::Primitive(primitive) = queries::declaration_signature(self.db, *declaration).kind
+        {
+            return self.primitive_call(primitive, &arguments, self.callee_span(callee));
+        }
         let signatures: Vec<(Declaration, FunctionSignature)> = candidates
             .iter()
             .filter_map(|&declaration| {
@@ -186,6 +192,29 @@ impl BodyChecker<'_> {
             // them: R-186's choice among parameter overloads, P2's.
             (Some(_), _) => harness::not_supported("P2"),
         }
+    }
+
+    /// A call of a `meta` primitive, typed by its arguments: `meta.element(pointer, index)` keeps its pointer's type,
+    /// `mut` included, R-247.
+    fn primitive_call(&mut self, primitive: Primitive, arguments: &[NodeIndex], span: Span) -> u32 {
+        let Primitive::Element = primitive;
+        let &[pointer_node, index] = arguments else {
+            let message = format!("this function takes 2 arguments, given {}", arguments.len());
+            self.error(Code::ArgumentsInvalid, message, span, "called here");
+            return self.arguments_alone(arguments);
+        };
+        let pointer = self.expression_check(pointer_node, None);
+        let index = self.expression_check(index, Some(Type::scalar(Scalar::U64)));
+        let written = self.type_of(pointer);
+        let Some((pointee, _)) = written.pointee(self.db) else {
+            if !written.is_error() {
+                let message = format!("expected a pointer, found `{}`", self.name(written));
+                self.error(Code::TypeMismatch, message, self.view.span(pointer_node), "no pointer");
+            }
+            return self.error_expression();
+        };
+        let place = self.place_push(Place::Pointee(pointer), pointee);
+        self.push(Expression::Element { place, index }, written)
     }
 
     pub(super) fn callee_span(&self, callee: NodeIndex) -> Span {

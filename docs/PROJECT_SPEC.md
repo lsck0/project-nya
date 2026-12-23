@@ -6378,3 +6378,17 @@ confirmed it. Requirement ids point to where the rule lives now.
   type would have to carry where its value came from). Still to change on their branches from `@secret`, each gate test
   rehashed there: `tests/backend/debug_adapter.rs` and `tests/frontend/meta.rs` of `wip/p10-gate-assembly`, and
   `std/environment.nl`, `std/cli.nl` and `std/crypto/` of `wip/std-file`, `wip/std-lexer-cli` and `wip/std-test-crypto`.
+- 2026-12-23, structs, places and `meta.element` in P1a, decided by the agent under the principles of R-113, R-047,
+  R-283 and R-380 (one diagnostic for one mistake): `N0027` is a name a type or a literal has already, `N0028` a literal
+  that leaves a field out, and `N0029` a write or a `&mut` no `mut` marks and one of a value that is no place, so R-047's
+  one code covers both. A literal with an unknown or repeated field reports that alone and not also the field the typo
+  left out, and a literal whose place has no type because another error took it is silent but for its own operands. A
+  place is a local, a pointee, a field of either or a constant; a field of a call's value is read and never written or
+  pointed to, since nothing keeps the storage. "At most one level", R-113, is per operator: `.` through a `**T` and
+  `**pointer` are errors, `a.next.value` and `*(*pointer)` read twice, each by its own operator. `std/meta` declares
+  `meta.element` once, `fn(pointer: *$T, index: u64) -> *T`, and the checker types a call of a `meta` primitive by its
+  arguments, so a `*mut T` steps to a `*mut T`; its row names the pointee as a place, whose layout is the step. A pointer
+  to a value without bytes is a slot of size 0, never null, R-254. A literal or variant where no type is expected reports
+  P3, with R-102's fix, and a compound assignment P2, with R-116's. Rejected: two declarations of `meta.element`, one
+  for each pointer (P5 lists each primitive once), and `$P` for the pointer (a bare `$P` reads a pointer given it,
+  R-283).

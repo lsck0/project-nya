@@ -189,9 +189,11 @@ pub enum Code {
     /// A function whose values need more stack than `layout::FRAME_BYTES_MAX`, R-330.
     FrameTooLarge = 26,
     /// A name a type or a literal has already: a field or variant declared twice, or a field given twice, R-102.
-    NameTaken = 30,
+    NameTaken = 27,
     /// A struct literal without a field that has no default, R-049.
-    FieldMissing = 31,
+    FieldMissing = 28,
+    /// A write or a `&mut` through what no `mut` marks, R-047, or one of a value that is no place, R-113.
+    PlaceInvalid = 29,
 }
 
 /// A code with its one-line summary, the table `nya explain +list` prints.
@@ -229,6 +231,7 @@ pub const CODES: &[CodeEntry] = &[
     CodeEntry { code: Code::FrameTooLarge, summary: "stack frame too large" },
     CodeEntry { code: Code::NameTaken, summary: "name taken" },
     CodeEntry { code: Code::FieldMissing, summary: "field missing" },
+    CodeEntry { code: Code::PlaceInvalid, summary: "place not writable" },
 ];
 
 impl Code {
@@ -755,9 +758,9 @@ mod tests {
     fn code_table_starts_at_n0001_in_order() {
         assert_eq!(CODES[0].code.to_string(), "N0001");
         assert_eq!(Code::MissingScopeLine.summary(), "missing scope line");
-        // A number between two rows is held by a change that has not landed.
-        let ordered = CODES.windows(2).all(|pair| pair[0].code.number() < pair[1].code.number());
-        assert!(ordered, "each code has a number of its own, in order");
+        for (index, entry) in CODES.iter().enumerate() {
+            assert_eq!(usize::from(entry.code.number()), index + 1, "codes are allocated in order");
+        }
     }
 
     #[test]

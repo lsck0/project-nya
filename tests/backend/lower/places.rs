@@ -92,3 +92,51 @@ fn a_constant_s_place_is_read_only_memory_holding_its_bytes() {
     assert_eq!(opcodes, [Opcode::Const, Opcode::Const, Opcode::Field, Opcode::Load, Opcode::Return]);
     assert_eq!(module_run(module).code, Some(42));
 }
+
+/// Writes through a local, a field of a field, a pointer to each, a pointer held in a struct and a union's place, each
+/// read back, with a copy taken before a write keeping what it read.
+#[test]
+fn writes_reach_every_place_and_no_copy_taken_before() {
+    let source = exiting(
+        "const Inner := struct {\n    narrow: u8;\n    wide: s32;\n};\n\n\
+         const Outer := struct {\n    first: Inner;\n    second: Inner;\n    link: *mut s32;\n};\n\n\
+         const set := fn(inner: *mut Inner, value: s32) {\n    inner.wide = value;\n};\n\n\
+         const read := fn(outer: *Outer) -> s32 {\n    return outer.second.wide;\n};\n",
+        "    let mut target: s32 = 0;\n    \
+         let mut outer: Outer = .{ first = .{ narrow = 1, wide = 1 }, second = .{ narrow = 2, wide = 2 }, link = &mut target };\n    \
+         let before := outer;\n    \
+         outer.first.wide = 10;\n    \
+         set(&mut outer.second, 20);\n    \
+         let pointer := &mut outer;\n    \
+         let link := pointer.link;\n    \
+         *link = 9;\n    \
+         pointer.first = pointer.second;\n    \
+         let sum := (outer.first.wide + read(pointer)) + target;\n    \
+         let kept := (before.first.wide + before.second.wide) - 10;\n    \
+         exit(sum + kept);\n",
+    );
+    let module = program_module(&database_with(source.as_bytes()), "lower_writes");
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module_run(module).code, Some(42), "20 + 20 + 9, 1 + 2 - 10");
+}
+
+/// `meta.element` over a struct of 8 bytes and over one without bytes, and the address of a value without bytes.
+#[test]
+fn an_element_steps_by_its_type_s_size() {
+    let source = exiting(
+        "const meta := scope \"std/meta\";\n\n@c_import const calloc: fn(count: u64, size: u64) -> *mut Pair;\n\n\
+         const Nothing := struct {};\n\nconst Pair := struct {\n    first: u8;\n    second: s32;\n};\n",
+        "    let pairs := calloc(3, 8);\n    \
+         meta.element(pairs, 1).second = 2;\n    \
+         let last := meta.element(pairs, 2);\n    \
+         *last = .{ second = 40, first = 1 };\n    \
+         let nothing: Nothing = .{};\n    \
+         let same := meta.element(&nothing, 7);\n    \
+         let empty: Nothing = *same;\n    \
+         let sum := meta.element(meta.element(pairs, 1), 1).second + meta.element(pairs, 1).second;\n    \
+         exit(sum + pairs.second);\n",
+    );
+    let module = program_module(&database_with(source.as_bytes()), "lower_element");
+    assert_eq!(module_verify(&module), Ok(()));
+    assert_eq!(module_run(module).code, Some(42));
+}

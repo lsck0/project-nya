@@ -6,7 +6,7 @@ use super::{Associativity, BodyChecker, Expression, SignatureKind, SymbolGroup, 
 use crate::database as queries;
 use crate::diagnostic::{Code, FileId, Span};
 use crate::lang::{self, Integer, NumberProblem, Scalar, StringProblem};
-use crate::syntax::{Fixity, NodeIndex, NodeKind};
+use crate::syntax::{NodeIndex, NodeKind};
 
 /// A number's problem as its diagnostic writes it: the message, where it stands and its label. A malformed one stands at
 /// its first wrong byte and names it, R-262. A literal past 128 bits is out of the range of every integer type, so with
@@ -309,14 +309,17 @@ impl BodyChecker<'_> {
             return self.error_expression();
         }
         let operators = queries::operators(self.db);
-        let found = operators.find("", target, source);
+        let mut found = operators.find("", target, source);
+        if found.count == 0
+            && let Some(read) = self.operand_reads(source).find(|&read| operators.find("", target, read).count > 0)
+        {
+            self.body.converted[checked as usize] = read;
+            found = operators.find("", target, read);
+        }
         let span = self.view.token_span(node);
         match (found.first, found.count) {
             (Some(entry), 1) => self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node)),
             (None, _) if prelude_broken(self.db) => self.error_expression(),
-            (None, _) if self.operand_reads(source).any(|read| operators.find("", target, read).count > 0) => {
-                harness::not_supported("P1a")
-            }
             // `noreturn` is every type's, so the target alone chooses, R-282's; the conversions into a float are P3's.
             (None, _) if source.is_never(self.db) => harness::not_supported("P2"),
             (None, _)
@@ -358,26 +361,24 @@ impl BodyChecker<'_> {
         harness::not_supported("P1a")
     }
 
-    /// A chain, R-269: a negated literal, or one binary operator repeated, folded as its group associates, so a
-    /// second operator of a group of `associativity = .none` is an error; chains of several operators wait for P1b's
-    /// precedence pass.
+    /// A chain, R-269: a negated literal, prefix operators before one operand, R-113, or one binary operator repeated,
+    /// folded as its group associates, so a second operator of a group of `associativity = .none` is an error; chains of
+    /// several operators wait for P1b's precedence pass. Prefix operators bind tighter than every binary one.
     pub(super) fn chain_check(&mut self, children: &[NodeIndex]) -> u32 {
-        let is_operator = |view: &View<'_>, child: NodeIndex| view.kind(child) == NodeKind::Operator;
-        if children.len() < 3 || children.len().is_multiple_of(2) {
+        let view = &self.view;
+        if let Some(&assignment) = children.iter().find(|&&child| self.assigns(child)) {
+            let message = "an assignment is a statement and gives no value, R-116".to_owned();
+            self.error(Code::ChainInvalid, message, view.token_span(assignment), "inside an expression");
+            return self.error_expression();
+        }
+        let operators: Vec<NodeIndex> = children.iter().copied().filter(|&child| view.is_infix(child)).collect();
+        let operands: Vec<&[NodeIndex]> = children.split(|&child| view.is_infix(child)).collect();
+        let Some(&first) = operators.first() else { return self.prefix_check(children) };
+        if operands.iter().any(|operand| operand.is_empty()) {
             harness::not_supported("P1a");
         }
-        let operators: Vec<NodeIndex> = children.iter().copied().skip(1).step_by(2).collect();
-        let operands: Vec<NodeIndex> = children.iter().copied().step_by(2).collect();
-        if operands.iter().any(|&operand| is_operator(&self.view, operand))
-            || operators.iter().any(|&operator| !is_operator(&self.view, operator))
-        {
-            harness::not_supported("P1a");
-        }
-        let symbol = self.view.token_text(operators[0]);
-        if operators.iter().any(|&operator| {
-            self.view.token_text(operator) != symbol
-                || Fixity::from_word(self.view.tree.data(operator)[0]) != Fixity::Infix
-        }) {
+        let symbol = view.token_text(first);
+        if operators.iter().any(|&operator| view.token_text(operator) != symbol) {
             harness::not_supported("P1b");
         }
         let associativity = match queries::operators(self.db).group(symbol) {
@@ -389,17 +390,18 @@ impl BodyChecker<'_> {
         };
         let folded = match associativity {
             Associativity::Left => {
-                let mut left = self.operand_of(operands[0]);
-                for (index, &right) in operands.iter().enumerate().skip(1) {
-                    left = Operand::Checked(self.binary_check(left, self.operand_of(right), operators[index - 1]));
+                let mut left = self.operand_run(operands[0]);
+                for (index, right) in operands.iter().enumerate().skip(1) {
+                    let right = self.operand_run(right);
+                    left = Operand::Checked(self.binary_check(left, right, operators[index - 1]));
                 }
                 left
             }
             Associativity::Right => {
-                let mut right = self.operand_of(operands[operands.len() - 1]);
+                let mut right = self.operand_run(operands[operands.len() - 1]);
                 for index in (0..operands.len() - 1).rev() {
-                    right =
-                        Operand::Checked(self.binary_check(self.operand_of(operands[index]), right, operators[index]));
+                    let left = self.operand_run(operands[index]);
+                    right = Operand::Checked(self.binary_check(left, right, operators[index]));
                 }
                 right
             }
@@ -409,7 +411,8 @@ impl BodyChecker<'_> {
                      one pair"
                 );
                 self.error(Code::ChainInvalid, message, self.view.token_span(operators[1]), "a second operator");
-                for &operand in &operands {
+                for operand in operands {
+                    let operand = self.operand_run(operand);
                     self.operand_alone(operand);
                 }
                 return self.error_expression();
@@ -422,19 +425,27 @@ impl BodyChecker<'_> {
     }
 
     /// An operand of a chain that folds to no value, checked alone so its own mistakes are reported once.
-    pub(super) fn operand_alone(&mut self, node: NodeIndex) {
-        match self.operand_of(node) {
+    fn operand_alone(&mut self, operand: Operand) {
+        match operand {
             Operand::Literal(literal) if !Self::literal_reads(&self.view, literal) => {
                 self.literal_check(literal, None);
             }
             Operand::Literal(_) | Operand::Checked(_) => {}
             Operand::Node(node) => {
-                self.expression_check(node, None);
+                self.expression_check(node, Some(Type::ERROR));
             }
         }
     }
 
-    pub(super) fn operand_of(&self, node: NodeIndex) -> Operand {
+    /// An operand of a chain with the prefix operators before it, which are checked at once.
+    fn operand_run(&mut self, nodes: &[NodeIndex]) -> Operand {
+        match nodes {
+            [node] => self.operand_of(*node),
+            _ => Operand::Checked(self.run_check(nodes, None)),
+        }
+    }
+
+    fn operand_of(&self, node: NodeIndex) -> Operand {
         if self.is_literal(node) && self.view.kind(node) != NodeKind::String {
             Operand::Literal(node)
         } else {
@@ -461,13 +472,21 @@ impl BodyChecker<'_> {
             let right = self.operand_value(right, Some(self.type_of(left)));
             (left, right)
         };
-        let (left_type, right_type) = (self.type_of(left), self.type_of(right));
+        let (mut left_type, mut right_type) = (self.type_of(left), self.type_of(right));
         if left_type.is_error() || right_type.is_error() {
             return self.error_expression();
         }
         let symbol = self.view.token_text(operator);
         let operators = queries::operators(self.db);
-        let found = operators.find(symbol, left_type, right_type);
+        let mut found = operators.find(symbol, left_type, right_type);
+        if found.count == 0
+            && let Some((left_read, right_read)) = self.operands_read(symbol, left_type, right_type)
+        {
+            self.body.converted[left as usize] = left_read;
+            self.body.converted[right as usize] = right_read;
+            (left_type, right_type) = (left_read, right_read);
+            found = operators.find(symbol, left_type, right_type);
+        }
         let span = self.view.token_span(operator);
         match (found.first, found.count) {
             (Some(entry), 1) => self.operator_call(entry.declaration, vec![left, right], self.view.start(operator)),
@@ -482,11 +501,14 @@ impl BodyChecker<'_> {
                 harness::not_supported("P3")
             }
             // R-031's operand join takes the wider of two integer types when one widens into the other, P2's.
-            (None, _) if left_type.widens_to(right_type) || right_type.widens_to(left_type) => {
+            (None, _)
+                if self
+                    .operand_pairs(left_type, right_type)
+                    .iter()
+                    .any(|(left, right)| left.widens_to(*right) || right.widens_to(*left)) =>
+            {
                 harness::not_supported("P2")
             }
-            // An operand that is a pointer reads as its pointee or passes as the `*T` of its `*mut T`, R-283.
-            (None, _) if self.operands_read(symbol, left_type, right_type) => harness::not_supported("P1a"),
             (None, _) => {
                 let message =
                     format!("no operator `{symbol}` takes `{}` and `{}`", self.name(left_type), self.name(right_type));
@@ -508,15 +530,23 @@ impl BodyChecker<'_> {
         pointee.map(|(pointee, _)| pointee).into_iter().chain(narrowed)
     }
 
-    /// Whether an operator, or R-031's join before one, takes two operands once a pointer among them is read.
-    fn operands_read(&self, symbol: &str, left: Type, right: Type) -> bool {
-        let operators = queries::operators(self.db);
+    /// The types two operands may stand as, their own first, each pointer also as what `operand_reads` gives.
+    fn operand_pairs(&self, left: Type, right: Type) -> Vec<(Type, Type)> {
         let rights: Vec<Type> = [right].into_iter().chain(self.operand_reads(right)).collect();
-        [left].into_iter().chain(self.operand_reads(left)).any(|left| {
-            rights.iter().any(|&right| {
-                operators.find(symbol, left, right).count > 0 || left.widens_to(right) || right.widens_to(left)
-            })
-        })
+        let lefts = [left].into_iter().chain(self.operand_reads(left));
+        lefts.flat_map(|left| rights.iter().map(move |&right| (left, right))).collect()
+    }
+
+    /// The types an operator takes two operands as once a pointer among them is read or passes as a reading one,
+    /// R-283; the choice among several is R-282's, P2's.
+    fn operands_read(&self, symbol: &str, left: Type, right: Type) -> Option<(Type, Type)> {
+        let operators = queries::operators(self.db);
+        let mut pairs = self.operand_pairs(left, right);
+        pairs.retain(|&(left, right)| operators.find(symbol, left, right).count > 0);
+        if pairs.len() > 1 {
+            harness::not_supported("P2");
+        }
+        pairs.first().copied()
     }
 
     /// An operand checked: a literal into the integer type the other operand has, itself or read through a pointer,

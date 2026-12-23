@@ -168,7 +168,7 @@ impl Lowerer<'_, '_> {
             Expression::Call { callee, arguments } => self.call(callee, arguments),
             Expression::CallValue { callee, arguments } => self.call_value(shape, callee, arguments),
             Expression::Intrinsic { intrinsic, arguments } => self.intrinsic(intrinsic, arguments, site),
-            Expression::Element { pointer, index } => self.element(pointer, index),
+            Expression::Element { place, index } => self.element(place, index),
             Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms),
             Expression::Loop { block, target } => self.repeat(block, target, site),
             Expression::Block { block, target } => self.block_value(shape, block, target),

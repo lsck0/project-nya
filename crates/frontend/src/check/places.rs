@@ -3,10 +3,13 @@
 //! of P1a is this file's.
 
 use super::names::member_find;
-use super::{BodyChecker, Expression, Place, SignatureKind, Type};
+use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
 use crate::database::{self as queries, name_text};
-use crate::diagnostic::Code;
+use crate::diagnostic::{Code, FileId, Span};
 use crate::syntax::{NodeIndex, NodeKind};
+
+/// `=` and R-116's compound assignments, whose list is fixed: any other symbol ending in `=` is an operator.
+const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="];
 
 impl BodyChecker<'_> {
     /// The place an expression names, for a part of it: the place a read is of, or else the value itself.
@@ -25,13 +28,13 @@ impl BodyChecker<'_> {
             return self.declaration_value(found, name, node);
         }
         let checked = self.expression_check(object, None);
-        let object_type = self.type_of(checked);
-        if object_type.is_error() {
+        let written = self.type_of(checked);
+        if written.is_error() {
             return self.error_expression();
         }
-        if object_type.is_pointer(self.db) {
-            harness::not_supported("P1a");
-        }
+        // `.` reads through one pointer level, R-113.
+        let pointee = written.pointee(self.db).map(|(pointee, _)| pointee);
+        let object_type = pointee.unwrap_or(written);
         let fields =
             match object_type.as_named(self.db).map(|declaration| queries::declaration_signature(self.db, declaration))
             {
@@ -43,20 +46,170 @@ impl BodyChecker<'_> {
                 None => None,
             };
         let Some(fields) = fields else {
-            let message = format!("`{}` has no fields", self.name(object_type));
+            let message = if pointee.is_some_and(|pointee| pointee.is_pointer(self.db)) {
+                format!("`.` reads through one pointer, and `{}` has two, R-113", self.name(written))
+            } else {
+                format!("`{}` has no fields", self.name(object_type))
+            };
             self.error(Code::FieldUnknown, message, span, "no field");
             return self.error_expression();
         };
         match fields.iter().position(|field| name_text(self.db, field.name) == name) {
             Some(index) => {
                 let field_type = fields[index].field_type;
-                let object = self.place_of(checked);
+                let object = match pointee {
+                    Some(pointee) => self.place_push(Place::Pointee(checked), pointee),
+                    None => self.place_of(checked),
+                };
                 let place = self.place_push(Place::Field { place: object, index: index as u32 }, field_type);
                 self.push(Expression::Read(place), field_type)
             }
             None => {
                 let message = format!("`{}` has no field `{name}`", self.name(object_type));
                 self.error(Code::FieldUnknown, message, span, "no such field");
+                self.error_expression()
+            }
+        }
+    }
+
+    /// Whether a node of a chain is `=` or a compound assignment.
+    pub(super) fn assigns(&self, node: NodeIndex) -> bool {
+        self.view.is_infix(node) && ASSIGNMENTS.contains(&self.view.token_text(node))
+    }
+
+    /// `place = value`, R-047, the place before the value, R-326; `None` for an expression that assigns nothing.
+    pub(super) fn assignment_check(&mut self, node: NodeIndex) -> Option<Statement> {
+        if self.view.kind(node) != NodeKind::Chain {
+            return None;
+        }
+        let children = self.view.children(node);
+        let at = children.iter().position(|&child| self.assigns(child))?;
+        if self.view.token_text(children[at]) != "=" {
+            harness::not_supported("P2");
+        }
+        let (target, value) = (&children[..at], &children[at + 1..]);
+        let place = self.place_check(target);
+        let writable = place.is_some_and(|place| self.place_writable(place, self.run_span(target)));
+        let place_type = place.map_or(Type::ERROR, |place| self.body.place_types[place as usize]);
+        let value = self.run_check(value, Some(place_type));
+        Some(match place {
+            Some(place) if writable => Statement::Assign { place, value },
+            _ => Statement::Expression(self.error_expression()),
+        })
+    }
+
+    /// The bytes of neighbouring nodes of a chain.
+    pub(super) fn run_span(&self, nodes: &[NodeIndex]) -> Span {
+        match nodes {
+            [first, .., last] => Span { end: self.view.span(*last).end, ..self.view.span(*first) },
+            _ => nodes.first().map_or(Span::new(FileId(0), 0, 0), |&node| self.view.span(node)),
+        }
+    }
+
+    /// The local, constant or value a place is a part of, or the pointee it is a part of.
+    fn place_root(&self, mut place: u32) -> Place {
+        while let Place::Field { place: object, .. } = self.body.places[place as usize] {
+            place = object;
+        }
+        self.body.places[place as usize]
+    }
+
+    /// The place neighbouring nodes of a chain name, R-113: a local, a pointee, a field of either, or a constant's
+    /// bytes. `None` after the error of what is none of them.
+    fn place_check(&mut self, nodes: &[NodeIndex]) -> Option<u32> {
+        let checked = self.run_check(nodes, None);
+        let written = self.type_of(checked);
+        if written.is_error() {
+            return None;
+        }
+        let mut named = nodes.first().copied().filter(|_| nodes.len() == 1);
+        while let Some(node) = named.filter(|&node| self.view.kind(node) == NodeKind::Paren) {
+            named = self.view.slot(node, 0);
+        }
+        let is_name = named.is_some_and(|node| matches!(self.view.kind(node), NodeKind::Identifier | NodeKind::Member));
+        match self.body.expressions[checked as usize] {
+            Expression::Read(place) if !matches!(self.place_root(place), Place::Value(_)) => Some(place),
+            // An integer a name gives is a constant's.
+            Expression::Integer(integer) if is_name => Some(self.place_push(Place::Constant(integer), written)),
+            _ => {
+                let message = "this is a value and no place: a place is a local, a field or what a pointer points to, \
+                               R-113"
+                    .to_owned();
+                self.error(Code::PlaceInvalid, message, self.run_span(nodes), "no place");
+                None
+            }
+        }
+    }
+
+    /// Whether `mut` marks a place, R-047: a `let mut` local, the pointee of a `*mut T`, or a field of either. The error
+    /// of one it does not stands at `span`.
+    fn place_writable(&mut self, place: u32, span: Span) -> bool {
+        let message = match self.place_root(place) {
+            Place::Local(local) if self.body.locals[local as usize].mutable => return true,
+            Place::Local(_) => "only a local declared `let mut` is written, and a parameter never is, R-047".to_owned(),
+            Place::Pointee(pointer) => {
+                let written = self.type_of(pointer);
+                if written.pointee(self.db).is_some_and(|(_, mutable)| mutable) {
+                    return true;
+                }
+                format!("`{}` only reads what it points to; writing takes a `*mut` pointer, R-047", self.name(written))
+            }
+            Place::Constant(_) => "a constant is read-only memory, R-113".to_owned(),
+            Place::Value(_) | Place::Field { .. } => panic!("a place's root is a local, a pointee or a constant"),
+        };
+        self.error(Code::PlaceInvalid, message, span, "not marked `mut`");
+        false
+    }
+
+    /// A chain of prefix operators and their operand: `&place`, `&mut place` and `*pointer`, R-113, which no `std`
+    /// declares, R-192.
+    pub(super) fn prefix_check(&mut self, nodes: &[NodeIndex]) -> u32 {
+        let [operator, operand @ ..] = nodes else { return self.error_expression() };
+        match self.view.token_text(*operator) {
+            "&" => self.address_check(operand),
+            "*" => self.pointee_check(*operator, operand),
+            _ => harness::not_supported("P1a"),
+        }
+    }
+
+    fn address_check(&mut self, operand: &[NodeIndex]) -> u32 {
+        let marked = match operand {
+            [node] if self.view.kind(*node) == NodeKind::Mut => self.view.slot(*node, 0),
+            _ => None,
+        };
+        let named = marked.map_or(operand.to_vec(), |inner| vec![inner]);
+        let Some(place) = self.place_check(&named) else { return self.error_expression() };
+        if marked.is_some() && !self.place_writable(place, self.run_span(&named)) {
+            return self.error_expression();
+        }
+        if let Place::Local(local) = self.place_root(place) {
+            self.body.locals[local as usize].addressed = true;
+        }
+        let pointer = self.body.place_types[place as usize].pointer_to(self.db, marked.is_some());
+        self.push(Expression::Address(place), pointer)
+    }
+
+    fn pointee_check(&mut self, operator: NodeIndex, operand: &[NodeIndex]) -> u32 {
+        let span = self.view.token_span(operator);
+        if let [next, _, ..] = operand
+            && self.view.token_text(*next) == "*"
+        {
+            let message = "an expression reads through one pointer; bind the inner one to a `let`, R-113".to_owned();
+            self.error(Code::PlaceInvalid, message, span, "a second level");
+            return self.error_expression();
+        }
+        let pointer = self.run_check(operand, None);
+        let written = self.type_of(pointer);
+        match written.pointee(self.db) {
+            Some((pointee, _)) => {
+                let place = self.place_push(Place::Pointee(pointer), pointee);
+                self.push(Expression::Read(place), pointee)
+            }
+            None if written.is_error() => self.error_expression(),
+            None => {
+                let message =
+                    format!("prefix `*` reads what a pointer points to, and `{}` is none", self.name(written));
+                self.error(Code::OperatorUnknown, message, span, "of no pointer");
                 self.error_expression()
             }
         }

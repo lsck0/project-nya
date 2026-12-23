@@ -191,7 +191,9 @@ impl<'checker> BodyChecker<'checker> {
             SignatureKind::Error => self.error_expression(),
             SignatureKind::Integer { value, declared } => self.integer_into(*value, node, *declared),
             SignatureKind::Float { .. } => harness::not_supported("P1a"),
-            SignatureKind::Function(_) | SignatureKind::Operator(_) => harness::not_supported("P3"),
+            SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Primitive(_) => {
+                harness::not_supported("P3")
+            }
             SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Skipped => {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, span, "a value goes here");

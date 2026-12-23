@@ -58,6 +58,9 @@ impl BodyChecker<'_> {
                     let row = Expression::Block { block, target: None };
                     return Some(Statement::Expression(self.push(row, written.unwrap_or(Type::ERROR))));
                 }
+                if let Some(assignment) = self.assignment_check(expression) {
+                    return Some(assignment);
+                }
                 Some(Statement::Expression(self.expression_check(expression, None)))
             }
             NodeKind::Return => {
