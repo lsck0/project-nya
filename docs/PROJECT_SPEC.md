@@ -6312,35 +6312,34 @@ confirmed it. Requirement ids point to where the rule lives now.
   name; and `std/serde` holds JSON beside both. R-177, R-238, R-306, R-007, R-402, R-018, R-408 to R-412, File kinds,
   the porting table, P5, P8. Reverses R-177's `.nc` of literals alone, read in one pass with no schema, where `400 * 2`
   was an error, and nyangine's `.nya` files all becoming `.nc`.
-  - `.ns`, drafted by the agent and decided by the designer 2026-12-23, under the principles of R-177, R-072, R-042 and
-    R-331, after nyangine's `serde_nya` and `serde_nya_binary`. Kept from nyangine: a text and a binary form of one
-    value, a version and a checksum in the text header, a leading `0x89`, refusal of unknown flags, trailing bytes and
-    duplicate fields, counts checked before allocating, a depth of 128, one encoding per value, and fields that belong
-    to a version. Changed: the reader is derived from the type, with no dynamic tree between; the text states no types,
-    since the type does; the checksum is one hash over the bytes, not a hash per value, and the binary form has one too,
-    since a save is copied by more than an atomic write; the binary form carries its schema once instead of a tag and a
-    key per value, so an equal schema reads with no lookup and a differing one still reads by name, where nyangine's
-    layout hash could only refuse. Rejected: tags per value (size and a branch each), a layout hash alone (an old save
-    becomes unreadable), varints (a loop and an overflow case per number), views into the input instead of copies (the
-    value's lifetime would hang on the file's bytes), the obfuscation flag (it hides nothing), and a schema file beside
-    the type (a second place to edit).
-  - `.nc`, drafted by the agent and decided by the designer 2026-12-23, under the principles of R-078, R-261, R-116,
-    R-081 and R-349: any order of declarations, as a scope's constants have; no effects, so the environment is laid over
-    the file by `std/config`; one evaluator in `std` that the compiler runs too, held to the compiler by the
-    `nc_expression` fuzz target and refusing where it cannot be exact; bounds on steps, bytes and depth, since shared
-    strings can double per line even without loops; polling at the program's own safe point through `context.files` and
-    `context.clock`. `serde.nc_write` is dropped, since data a program writes is `.ns` and a rewrite would lose what
-    makes the file an `.nc`. Rejected: a second evaluator in the compiler (two to keep alike), shipping the frontend in
-    the program (R-011's one small executable), a watcher thread or inotify (a value could change in the middle of a
-    frame, and the simulation would need a second model), keeping defaults for missing fields (R-177's rule that a file
-    holds every value, which also catches a half-written file).
-  - Decided by the designer, each as the draft recommended: `.nc` has expressions, `if` as a value and `let`, and no
-    functions or loops for now; no `.nc` file imports another in v1; a declaration's type is optional and checked when
-    stated; `.ns` is the one extension of both forms, told apart by the first bytes. Told to the designer, who did not
-    object: programs write `.ns` and never `.nc`, and `.ns` text states no types, unlike nyangine's. Rejected: functions
-    and `for`, closer to Lua (a step budget would then end real files), leaving out `let` (a theme could not name its
-    base colour), an import (cycles and a watch over many files), a required type (the struct gives it), bare `width =
-    800;` (not nya's syntax), a second extension for binary.
+  - `.ns`, decided by the agent, under the principles of R-177, R-072, R-042 and R-331, after nyangine's `serde_nya` and
+    `serde_nya_binary`. Kept from nyangine: a text and a binary form of one value, a version and a checksum in the text
+    header, a leading `0x89`, refusal of unknown flags, trailing bytes and duplicate fields, counts checked before
+    allocating, a depth of 128, one encoding per value, and fields that belong to a version. Changed: the reader is
+    derived from the type, with no dynamic tree between; the text states no types, unlike nyangine's, since the type
+    does; the checksum is one hash over the bytes, not a hash per value, and the binary form has one too, since a save
+    is copied by more than an atomic write; the binary form carries its schema once instead of a tag and a key per
+    value, so an equal schema reads with no lookup and a differing one still reads by name, where nyangine's layout hash
+    could only refuse. Rejected: tags per value (size and a branch each), a layout hash alone (an old save becomes
+    unreadable), varints (a loop and an overflow case per number), views into the input instead of copies (the value's
+    lifetime would hang on the file's bytes), the obfuscation flag (it hides nothing), and a schema file beside the type
+    (a second place to edit).
+  - `.nc`, decided by the agent, under the principles of R-078, R-261, R-116, R-081 and R-349: any order of
+    declarations, as a scope's constants have; a stated type is checked; no effects, so the environment is laid over the
+    file by `std/config`; one evaluator in `std` that the compiler runs too, held to the compiler by the `nc_expression`
+    fuzz target and refusing where it cannot be exact; bounds on steps, bytes and depth, since shared strings can double
+    per line even without loops; polling at the program's own safe point through `context.files` and `context.clock`.
+    `serde.nc_write` is dropped and programs write `.ns`, never `.nc`, since a rewrite would lose what makes the file an
+    `.nc`. Rejected: a second evaluator in the compiler (two to keep alike), shipping the frontend in the program
+    (R-011's one small executable), a watcher thread or inotify (a value could change in the middle of a frame, and the
+    simulation would need a second model), keeping defaults for missing fields (R-177's rule that a file holds every
+    value, which also catches a half-written file).
+  - Decided by the designer, four points the agent recommended: `.nc` has expressions, `if` as a value and `let`, and no
+    functions or loops for now; no `.nc` file imports another in v1; a declaration's type is optional; and `.ns` is the
+    one extension of its text and its binary form. Rejected: functions and `for`, closer to Lua (a step budget would
+    then end real files), leaving out `let` (a theme could not name its base colour), an import (cycles and a watch over
+    many files), a required type (the struct gives it), bare `width = 800;` (not nya's syntax), a second extension for
+    binary.
   - Inspection, asked for by the designer, "We focus on extreme inspectability, traceability, and logging, as well as
     simulation testing", its form decided by the agent, R-177, R-340, R-409, R-411, R-412: every setting says where its
     value comes from and what the last reload changed, every load, reload and refusal is logged, a watched file is a
@@ -6422,15 +6421,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   = .skip` and `skipped`, the lenient reads off unless asked for. Under the principles of R-133, its module alone making
   a value: an `@opaque` type is read and written only through its own `Serializable` or its own `parse` and `format`,
   and does not compile without them, R-177; the plain form, which goes through neither, takes none but a set of `flags`,
-  whose names or bits the library checks itself. Under R-130: `wire`, which the code has as `std/net/wire`, is
-  `std/wire`, since it reaches no network, and a pure module that writes a document would otherwise need the network's
-  grant. Under R-409's "Hostile input costs no more than its size": `ns_dump` stops past 256 bytes of text for each byte
-  of the file and 65,536 more, since a small file can name a long field once and hold very many values of it; `ns_parse`
-  still reads such a file as its type. Under R-177's one form for each value: `text.Fixed` is written as the `String` it
-  holds, so a field may change between the two, and a text too long for it is refused, since a cut one would be written
-  back over the whole. Rejected: an exemption for `std/wire` in R-130 (a list of exceptions to read before a grant can
-  be trusted), one form for messages and files (a schema per message costs more than most messages, and a file without
-  one cannot be read after its type changes), and a redacted plain form (a message is only ever read back).
+  whose names or bits the library checks itself. Under R-130: `wire`, first written as `std/net/wire`, is `std/wire`,
+  since it reaches no network, and a pure module that writes a document would otherwise need the network's grant. Under
+  R-409's "Hostile input costs no more than its size": `ns_dump` stops past 256 bytes of text for each byte of the file
+  and 65,536 more, since a small file can name a long field once and hold very many values of it; `ns_parse` still reads
+  such a file as its type. Under R-177's one form for each value: `text.Fixed` is written as the `String` it holds, so a
+  field may change between the two, and a text too long for it is refused, since a cut one would be written back over
+  the whole. Rejected: an exemption for `std/wire` in R-130 (a list of exceptions to read before a grant can be
+  trusted), one form for messages and files (a schema per message costs more than most messages, and a file without one
+  cannot be read after its type changes), and a redacted plain form (a message is only ever read back).
 - 2026-12-23, a `Keyed` in a document, decided by the agent under the principles of R-177 and R-408, found by the review
   of the engine's port: `std/keyed`'s table is written by the names of its keys, as a struct is, in all but the plain
   form, whose two ends run one build. By position, a value added to the enum in the middle would hand every later value
