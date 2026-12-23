@@ -1483,3 +1483,38 @@ fn parse_reads_with_inside_a_form_as_its_word_whatever_stands_before_it() {
     let shape = tree_shape(b"scope main;\nif a { with x { c(); } }\n");
     assert_eq!(shape.matches("form\n").count(), 2, "a form in a block is no part of the outer one:\n{shape}");
 }
+
+/// R-270, R-141, R-142: a name on the line of a form's closing `}` goes on with the form, so an assignment there is one
+/// error, a line break its certain fix where the form is a statement and no fix where it is a value or assigns itself.
+#[test]
+fn parse_reports_an_assignment_on_the_line_of_a_form_s_block_once() {
+    let statements = [
+        ("if a { b }§ c = 1;", "if a { b }\n c = 1;"),
+        ("if a { b } else if d { e }§ c += 1;", "if a { b } else if d { e }\n c += 1;"),
+        ("defer if a { b }§ c = 1;", "defer if a { b }\n c = 1;"),
+        ("loop { if a { b }§ c = if d { 1 } else { 2 }; }", "loop { if a { b }\n c = if d { 1 } else { 2 }; }"),
+    ];
+    for (marked, expected) in statements {
+        let source = format!("scope main;\n{}\n", marked.replace('§', ""));
+        let name = "scope main;\n".len() + marked.find('§').unwrap_or(0) + 1;
+        let fix = vec![(Applicability::Certain, "\n".to_owned())];
+        assert_eq!(problems(source.as_bytes()), [(Code::UnexpectedToken, name as u32, fix)], "{source:?}");
+        let fixed = certain_edits_apply(source.as_bytes(), &parse(source.as_bytes(), FileId(0), "main"));
+        let expected = format!("scope main;\n{}\n", expected.replace("\n c", " \nc"));
+        assert_eq!(String::from_utf8_lossy(&fixed), expected);
+        assert_eq!(problems(&fixed), [], "{expected:?} parses clean");
+    }
+    for text in [
+        "let x := if a { 1 } else { 2 } c = 3;",
+        "let p := P.{ a = if x { 1 } else { 2 } b = 2 };",
+        "x = if a { 1 } c = 3;",
+        "g(if a { 1 } c = 3);",
+        "with x = 1 { b } y = 2 { c }",
+        "retry { a(); } catch(e) { b(); }",
+        "if a { b } c.d();",
+    ] {
+        let found = problems(format!("scope main;\n{text}\n").as_bytes());
+        assert_eq!(found.len(), 1, "{text:?}: {found:?}");
+        assert!(found[0].2.iter().all(|edit| edit.0 != Applicability::Certain), "{text:?}: {found:?}");
+    }
+}

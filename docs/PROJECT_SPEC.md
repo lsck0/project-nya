@@ -5765,3 +5765,15 @@ confirmed it. Requirement ids point to where the rule lives now.
   put between a `///` and its declaration (`N0006`'s own certain fix then turned the documentation into the file's), the
   block after `-> fn(x: u32) -> u32` read as the inner function's (the outer one had no body), and silence about a `;`
   after any failed statement (an error inside a block hid the independent one after it).
+
+- 2026-12-23, the statement after a form's block, R-270, and the clause after a result, R-240, decided by the designer.
+  R-270's rule stays: a name after a block on the closing `}`'s line continues the form. Its example, which said that
+  `if a { b } c = 1;` ends the form before `c`, now stands on two lines. The hand parser follows the rule and reports
+  the one-line text at the name with a certain line break, where the form is a statement; a form that is a value ends
+  there, as what holds it reports, and a form that assigns itself, `with x = 1 { b } y = 2 { c }`, gets no such fix. The
+  parser differential no longer skips an assignment after a block, both parsers refusing it. A clause after a signature
+  belongs to the function: a type in result position, after prefix operators and `distinct` too, takes no `requires` or
+  `limit` of its own, and one that needs it stands in a `const` or in parentheses. Everywhere else a type keeps its
+  clauses. Rejected: a name on the `}`'s line ending the form when an assignment follows it, which the grammar could
+  read only through an external scanner, and the clause belonging to the nearest type, which hides what a caller must
+  bring. No hashed test changes.

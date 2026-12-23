@@ -64,6 +64,9 @@ const NESTED_FORM_WORDS = ["if", "for", "while", "tail"];
 /** The reserved leading words that open a form where a statement or a value starts, R-270. */
 const LEADING_FORM_WORDS = [...NESTED_FORM_WORDS, "with"];
 
+/** The precedence of a type that ends a result over the same type as an operand, which takes its clauses, R-240. */
+const RESULT = 3;
+
 module.exports = grammar({
   name: "nya",
 
@@ -215,15 +218,7 @@ module.exports = grammar({
 
     // ----------------------------------------------------------------------------------------------------- types
 
-    struct_type: ($) =>
-      prec.right(seq(
-        "struct",
-        optional(field("parameters", alias($._parameters_immediate, $.parameters))),
-        "{",
-        repeat($.field_declaration),
-        "}",
-        optional($._clauses),
-      )),
+    struct_type: ($) => prec.right(seq(structBody($), optional($._clauses))),
 
     field_declaration: ($) =>
       seq(
@@ -235,31 +230,12 @@ module.exports = grammar({
         ";",
       ),
 
-    union_type: ($) =>
-      prec.right(seq(
-        "union",
-        optional(field("parameters", alias($._parameters_immediate, $.parameters))),
-        optional(field("tag", $.identifier)),
-        "{",
-        repeat($.variant_declaration),
-        "}",
-        optional($._clauses),
-      )),
+    union_type: ($) => prec.right(seq(unionBody($), optional($._clauses))),
 
     variant_declaration: ($) =>
       seq(repeat($._annotation), field("name", $.identifier), optional(seq(":", field("payload", $._type))), ";"),
 
-    enum_type: ($) =>
-      prec.right(
-        seq(
-          "enum",
-          optional(choice(field("backing", $.identifier), seq("open", field("backing", $.identifier)))),
-          "{",
-          repeat($.enumerator),
-          "}",
-          optional($._clauses),
-        ),
-      ),
+    enum_type: ($) => prec.right(seq(enumBody($), optional($._clauses))),
 
     enumerator: ($) =>
       seq(repeat($._annotation), field("name", $.identifier), optional(seq("=", field("value", $._value))), ";"),
@@ -268,9 +244,7 @@ module.exports = grammar({
     distinct_type: ($) =>
       prec.right(
         seq(
-          "distinct",
-          optional(field("parameters", alias($._parameters_immediate, $.parameters))),
-          field("base", choice($._operand, alias($._prefix_chain, $.operator_chain))),
+          distinctBody($, choice($._operand, alias($._prefix_chain, $.operator_chain))),
           optional($._clauses),
         ),
       ),
@@ -312,10 +286,39 @@ module.exports = grammar({
           choice(
             $._operand,
             alias($._result_chain, $.operator_chain),
-            alias($._function_type, $.function_literal),
+            $._result_type,
           ),
         ),
       ),
+
+    /**
+     * What ends a result: a function type, or a type without the clauses after it, which are the function's, R-240.
+     */
+    _result_type: ($) => choice(alias($._function_type, $.function_literal), $._type_unbounded),
+    _type_unbounded: ($) =>
+      choice(
+        alias($._result_struct, $.struct_type),
+        alias($._result_union, $.union_type),
+        alias($._result_enum, $.enum_type),
+        alias($._result_distinct, $.distinct_type),
+      ),
+    _result_struct: ($) => prec.right(RESULT, structBody($)),
+    _result_union: ($) => prec.right(RESULT, unionBody($)),
+    _result_enum: ($) => prec.right(RESULT, enumBody($)),
+    _result_distinct: ($) =>
+      prec.right(
+        RESULT,
+        distinctBody(
+          $,
+          choice(
+            $._operand,
+            $._type_unbounded,
+            alias($._prefix_chain, $.operator_chain),
+            alias($._result_prefix_chain, $.operator_chain),
+          ),
+        ),
+      ),
+    _result_prefix_chain: ($) => prec.right(RESULT, seq(repeat1(seq($.operator, optional("mut"))), $._type_unbounded)),
 
     /** A function type as another's result: the clauses and the body after it are the outer function's. */
     _function_type: ($) =>
@@ -675,7 +678,7 @@ module.exports = grammar({
       "_result_chain",
       ($) => $._operand,
       ["and", "or", "is", "in"],
-      ($) => alias($._function_type, $.function_literal),
+      ($) => $._result_type,
     ),
     ...chainRules("_form_chain", ($) => choice($._operand, $.let_condition), ["and", "or", "is"]),
     _form_chain_unnamed: ($) => chainStart($, "_form_chain", choice($._operand_unnamed, $.let_condition)),
@@ -826,6 +829,46 @@ module.exports = grammar({
     _hole_braces: ($) => seq(token.immediate("{"), repeat($._hole_piece), token.immediate("}")),
   },
 });
+
+/** A type without its clauses, as an operand and as the end of a result. */
+function structBody($) {
+  return seq(
+    "struct",
+    optional(field("parameters", alias($._parameters_immediate, $.parameters))),
+    "{",
+    repeat($.field_declaration),
+    "}",
+  );
+}
+
+function unionBody($) {
+  return seq(
+    "union",
+    optional(field("parameters", alias($._parameters_immediate, $.parameters))),
+    optional(field("tag", $.identifier)),
+    "{",
+    repeat($.variant_declaration),
+    "}",
+  );
+}
+
+function enumBody($) {
+  return seq(
+    "enum",
+    optional(choice(field("backing", $.identifier), seq("open", field("backing", $.identifier)))),
+    "{",
+    repeat($.enumerator),
+    "}",
+  );
+}
+
+function distinctBody($, base) {
+  return seq(
+    "distinct",
+    optional(field("parameters", alias($._parameters_immediate, $.parameters))),
+    field("base", base),
+  );
+}
 
 /** `rule` one or more times, separated by commas, a trailing comma allowed. */
 function commaSeparated(rule) {

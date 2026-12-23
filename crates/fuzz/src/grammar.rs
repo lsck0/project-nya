@@ -1343,8 +1343,6 @@ pub enum Agreement {
     SkippedSlashRun,
     /// `if a { b(); } return 1;`: a reserved word follows a form's block on its line, a word to the grammar.
     SkippedReservedAfterBlock,
-    /// `if a { b } c = 1;`: an assignment follows a form's block on its line, a word to the grammar.
-    SkippedAssignmentAfterBlock,
     /// The hand parser alone bounds nesting, R-378, and reports nothing else in it.
     SkippedNesting,
 }
@@ -1428,14 +1426,10 @@ fn question_settle(tree: &SyntaxTree, source: &[u8]) -> Option<Settled> {
         if !tree.ends_in_block(form) || gap.contains(&b'\n') {
             continue;
         }
-        let after = tokens.significant(TokenIndex((next.0 + 1).min(tokens.count() - 1)));
-        let assigns = ASSIGNMENTS.contains(&tokens.text(after, source));
-        let described = match tokens.kind(next) {
-            TokenKind::Identifier if assigns => Agreement::SkippedAssignmentAfterBlock,
-            kind if kind.is_keyword() => Agreement::SkippedReservedAfterBlock,
-            _ => continue,
-        };
-        question.get_or_insert(described);
+        if !tokens.kind(next).is_keyword() {
+            continue;
+        }
+        question.get_or_insert(Agreement::SkippedReservedAfterBlock);
         breaks.push(start);
     }
     // From the end, so that no break moves the next.

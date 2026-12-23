@@ -462,14 +462,6 @@ examples/hello/main.nl`, prints `hello, world`.
     - Expressions and literals, R-281: a lone `}` in an f-string. Recommended: text; only `{` opens a hole and `{{`
       writes `{`: `io.print_line(f"a}b {x}");` prints `a}b 7`. Alternatives: `}}` writes `}` and a lone `}` is an error
       at its byte, `f"{{{x}}}"` printing `{7}` (the porting-support gap below); or both `}` and `}}` write `}`.
-    - Operators, R-270: the example `if a { b } c = 1;` contradicts its rule. Recommended: keep the rule, the example
-    rewritten onto two lines:
-    ```nya
-    if a { b }
-    c = 1;
-    ```
-    Alternatives: a statement may follow a `}` on its line, `if a { b } c = 1;`, which needs `} else {` as a special
-    case; or a `;` required after the `if`, `if a { b }; c = 1;`.
     - Operators, R-270, R-269: a declared group on a mixfix operator with a trailing hole. Recommended: `@precedence`
     allowed there; after the fold a hole whose loosest operator is of a group not
       tighter than it is an error whose fix parenthesizes the hole, stated in R-269:
@@ -1167,23 +1159,14 @@ examples/hello/main.nl`, prints `hello, world`.
   and outside the reserved list, so a word's range also starts at its first letter; COMPILER_SPEC, Dependencies, and
   R-402 then name it; (b) two dated exceptions: the grammar splits a run before a `/` that no symbol character follows,
   and reads a reserved word after a block on the `}`'s line as a word, the differential skipping inputs with either,
-  which `nya format` never writes. Recommended: (a), one file closing both and able to carry option (b) of the `if a { b
-  } c = 1;` question below, the differential then comparing tokens exactly. Until then the grammar does (b).
+  which `nya format` never writes. Recommended: (a), one file closing both, the differential then comparing tokens
+  exactly. Until then the grammar does (b).
 - 2026-12-23, statements without `;` in two gate tests: `while (if round == 1 { break } else { steps < two })` in P1b's
   `r271_break_in_code_operand_reaches_caller_loop`, and `{ return 0 }`, `{ break }` and `{ continue }` in P6's
   `r060_return_break_and_continue_are_noreturn_values`. R-027 refuses them, so neither frozen test can pass. The
   designer's decision of 2026-12-23 on the same rule names the golden document's two cases and not these. Options: (a)
   add the `;` and rehash both by a dated decision; (b) exempt a `noreturn` statement that ends a block. Recommended:
   (a), as decided for the document.
-- 2026-12-23, `requires` after an anonymous struct result. In `fn() -> struct { a: u32; } requires a > 0 { ... }` a
-  clause may belong to the struct or to the function, R-240, and both parsers give it to the struct, the nearest.
-  Options: (a) keep that, and write the struct in a `const` or parentheses to bound the function; (b) a type in a result
-  takes no clause. Recommended: (b), since a signature's clause is read as the function's; no source writes one today.
-- 2026-12-22, R-270's example `if a { b } c = 1;`: the text says a name after a block continues the form on the
-  closing `}`'s line, and the example, on one line, says the form ends before `c`. The grammar follows the text, since
-  its tokens cannot look past `c` for the `=`; the hand parser can do either. Options: (a) the example is written on
-  two lines, `if a { b }` and `c = 1;`; (b) a same-line name continues the form only when no `=` or compound
-  assignment follows it, which the grammar then reads through an external scanner. Recommended: (a).
 
 - The `crates/fuzz/src/**` row of COMPILER_SPEC's size table plans 5k for the whole language's generator and typed
   model, on a basis of 1.2k for the prototypes' P1a generator and model. This repository's P1a generator alone measures

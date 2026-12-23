@@ -1460,7 +1460,10 @@ requires divisor > 0 and quotient * divisor + remainder == dividend and remainde
       entry, R-084. A clause is pure by `std/check`'s rule, R-391, one of the checks every build runs, R-138: it takes
       no `*mut` and writes no context. On a function it stands on its own line between the signature and the body, where
       Rust puts `where`, so the head says everything a caller must bring before the body begins; everywhere else it
-      trails what it constrains, after the body where there is one. So it covers a type's parameters and fields,
+      trails what it constrains, after the body where there is one. A signature's clause, `limit` included, is the
+      function's, whatever type its result is: in `fn() -> struct { a: u32; } requires a > 0 { ... }` the function
+      requires. A type written in a result takes no clause of its own; one that needs it stands in a `const` or in
+      parentheses, `fn() -> (struct { a: u32; } requires a > 0) { ... }`. So it covers a type's parameters and fields,
       `struct(T: type, capacity: u64) { ... } requires capacity > 0 and count <= capacity;`, its parameter entries
       checked when the type is instantiated and its field entries when the struct is built, at the end of the outermost
       statement or bare block that writes into it, in any frame, so a callee writing through a `*mut` into it is checked
@@ -3297,12 +3300,14 @@ let ready := (count > 0 and open) or forced;
       scrutinee, a `case` pattern and a function type's result. There a `{` at depth zero ends the expression and only
       a reserved leading word opens a form, so `switch shape {` and `-> u32 {` open none. Beside the reserved words of
       R-122, `limit` among them, only a leading word is reserved, so in `while count < bound {}` `bound` is a variable.
-      After a block, a name continues the form only on the line of the closing `}`, as in `} else {`, so
-      `if a { b } c = 1;` ends the form before `c`. Inside a form only a reserved leading word, `switch`, `loop`, `if`,
-      `for`, `while`, `unroll` or `tail`, opens a nested form; any other name is a word of the outer form, so `else if`
-      nests and `while … limit iterations 8 {` has `iterations` as a word. `in` ends an operand inside a form and is a
-      word there; elsewhere it is the operator `(_ in _)`, so a membership test in a `for` operand takes parentheses,
-      `for x in (a in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let` and
+      After a block, a name continues the form only on the line of the closing `}`, as in `} else {`, and any
+      name there does, so the next statement starts on a line of its own, `if a { b }` and below it `c = 1;`; both on
+      one line are an error, at `c` with a fix that breaks the line unless the form assigns itself, `with x = 1 { b }`.
+      Inside a form only a reserved leading word, `switch`, `loop`, `if`, `for`, `while`, `unroll` or `tail`, opens a
+      nested form; any other name is a word of the outer form, so `else if` nests and
+      `while … limit iterations 8 {` has `iterations` as a word. `in` ends an operand inside a
+      form and is a word there; elsewhere it is the operator `(_ in _)`, so a membership test in a `for` operand takes
+      parentheses, `for x in (a in b) {`. `let` starts an operand in a form and in a value, for `if let`, `while let` and
       `let … else`, and `requires` may follow a binding's value.
       A use's skeleton writes `{_}` for a block and `_` for any other operand. A block also matches a declared `_`, so
       `} else { … }` uses `(if _ {_} else _)`; a declared `{_}` matches only a block. The longest declared skeleton

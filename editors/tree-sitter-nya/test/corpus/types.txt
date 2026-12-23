@@ -329,3 +329,72 @@ limit depth 8
       (block
         (return_statement
           (identifier))))))
+
+================================================================================
+clauses after a result are the function's
+================================================================================
+
+scope t;
+const bounded := fn() -> ?struct { a: u32; } requires a > 0 {
+    return f;
+};
+const own := fn() -> (struct { a: u32; } requires a > 0) {
+    return f;
+};
+const wrapped := fn() -> distinct u8 limit depth 3 {
+    return f;
+};
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (scope_line
+    (identifier))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (operator_chain
+        (operator)
+        (struct_type
+          (field_declaration
+            (identifier)
+            (identifier))))
+      (requires_clause
+        (operator_chain
+          (identifier)
+          (operator)
+          (number)))
+      (block
+        (return_statement
+          (identifier)))))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (parenthesized_expression
+        (struct_type
+          (field_declaration
+            (identifier)
+            (identifier))
+          (requires_clause
+            (operator_chain
+              (identifier)
+              (operator)
+              (number)))))
+      (block
+        (return_statement
+          (identifier)))))
+  (const_declaration
+    (identifier)
+    (function_literal
+      (parameters)
+      (distinct_type
+        (identifier))
+      (limit_clause
+        (limit_entry
+          (identifier)
+          (number)))
+      (block
+        (return_statement
+          (identifier))))))

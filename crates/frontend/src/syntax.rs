@@ -1255,6 +1255,8 @@ struct Context {
     interfaces: bool,
     /// The expression is a whole statement, so a form that ends in a block ends the statement, R-027.
     statement: bool,
+    /// A type here takes its own `requires` and `limit`, as none in a function's result does, R-240.
+    clauses: bool,
 }
 
 const OPERAND: Context = Context {
@@ -1265,12 +1267,13 @@ const OPERAND: Context = Context {
     bindings: false,
     interfaces: false,
     statement: false,
+    clauses: true,
 };
 const NORMAL: Context = Context { whole: Whole::All, ..OPERAND };
 const STATEMENT: Context = Context { assigns: Assigns::Statement, statement: true, ..NORMAL };
 const FIELD: Context = Context { assigns: Assigns::Field, ..NORMAL };
 const TYPE: Context = Context { whole: Whole::Function, ..OPERAND };
-const RESULT: Context = Context { whole: Whole::FunctionType, ..OPERAND };
+const RESULT: Context = Context { whole: Whole::FunctionType, clauses: false, ..OPERAND };
 const RESTRICTED: Context = Context { whole: Whole::Reserved, ..OPERAND };
 const FORM: Context = Context { in_ends: true, assigns: Assigns::Form, bindings: true, ..RESTRICTED };
 const GUARD: Context = Context { and_ends: true, ..RESTRICTED };
@@ -2297,7 +2300,7 @@ impl Parser<'_> {
         let first = self.token(0);
         match self.peek() {
             TokenKind::Let => self.binding(),
-            TokenKind::Mut => self.bounded(|parser| parser.nested(Self::mutable)),
+            TokenKind::Mut => self.bounded(|parser| parser.nested(|parser| parser.mutable(context))),
             _ => {
                 let operand = self.operand(context);
                 if !context.interfaces || operand == 0 || !self.eat(TokenKind::Colon) {
@@ -2318,20 +2321,25 @@ impl Parser<'_> {
     }
 
     /// `mut` and what it stands before, `x` or, in `*mut *T`, a chain of prefix operators and their operand.
-    fn mutable(&mut self) -> u32 {
+    fn mutable(&mut self, context: Context) -> u32 {
         let first = self.advance();
-        let inner = self.prefixed("an operand after `mut`");
+        let inner = self.prefixed("an operand after `mut`", context);
         self.node(NodeKind::Mut, first, [inner, 0])
     }
 
     /// An operand or a chain of prefix operators before one, `*mut u8`, which no infix operator goes on.
-    fn prefixed(&mut self, what: &str) -> u32 {
+    fn prefixed(&mut self, what: &str, context: Context) -> u32 {
         let first = self.token(0);
         let mark = self.stack.len();
         while self.operator_at(0) && !self.spaced_right(0) {
             self.prefix_operator();
         }
-        let operand = if self.mutable_starts(mark) { self.nested(Self::mutable) } else { self.operand(OPERAND) };
+        let context = Context { clauses: context.clauses, ..OPERAND };
+        let operand = if self.mutable_starts(mark) {
+            self.nested(|parser| parser.mutable(context))
+        } else {
+            self.operand(context)
+        };
         if operand == 0 {
             self.operand_expected(what);
         }
@@ -2507,7 +2515,7 @@ impl Parser<'_> {
     fn operand(&mut self, context: Context) -> u32 {
         self.bounded(|parser| {
             let whole = context.whole != Whole::None && parser.whole_starts(0, context);
-            let primary = if whole { parser.whole(context) } else { parser.primary() };
+            let primary = if whole { parser.whole(context) } else { parser.primary(context) };
             if whole || primary == 0 || parser.limit_reached { primary } else { parser.suffixes(primary) }
         })
     }
@@ -2642,7 +2650,7 @@ impl Parser<'_> {
         }
     }
 
-    fn primary(&mut self) -> u32 {
+    fn primary(&mut self, context: Context) -> u32 {
         let first = self.token(0);
         match self.peek() {
             TokenKind::Identifier => self.leaf(NodeKind::Identifier),
@@ -2677,8 +2685,8 @@ impl Parser<'_> {
                 };
                 self.node(NodeKind::CompileTime, first, [name, 0])
             }
-            TokenKind::Struct | TokenKind::Union | TokenKind::Enum => self.nested(Self::aggregate),
-            TokenKind::Distinct => self.nested(Self::distinct),
+            TokenKind::Struct | TokenKind::Union | TokenKind::Enum => self.nested(|parser| parser.aggregate(context)),
+            TokenKind::Distinct => self.nested(|parser| parser.distinct(context)),
             TokenKind::Scope => self.nested(Self::scope_value),
             _ => {
                 self.expected("an expression");
@@ -3042,7 +3050,7 @@ impl Parser<'_> {
 
     /// `struct(parameters) { members } requires ...`, and `union` and `enum` with a head type, `enum u8 { ... }` or
     /// `enum open u8 { ... }`, R-037.
-    fn aggregate(&mut self) -> u32 {
+    fn aggregate(&mut self, context: Context) -> u32 {
         let kind = match self.peek() {
             TokenKind::Struct => NodeKind::Struct,
             TokenKind::Union => NodeKind::Union,
@@ -3083,14 +3091,14 @@ impl Parser<'_> {
             0
         };
         self.stack.push(members);
-        let (requires, limit) = self.clauses();
+        let (requires, limit) = if context.clauses { self.clauses() } else { (0, 0) };
         self.stack.push(requires);
         self.stack.push(limit);
         self.list_node(kind, first, mark)
     }
 
     /// `distinct(parameters) T requires ...`.
-    fn distinct(&mut self) -> u32 {
+    fn distinct(&mut self, context: Context) -> u32 {
         let first = self.advance();
         let mark = self.stack.len();
         let parameters = if self.peek() == TokenKind::ParenOpen && self.adjacent(0) {
@@ -3099,12 +3107,12 @@ impl Parser<'_> {
             0
         };
         self.stack.push(parameters);
-        let base = self.prefixed("a type");
+        let base = self.prefixed("a type", context);
         if self.operator_at(0) {
             self.expected("no operator after a distinct type");
         }
         self.stack.push(base);
-        let (requires, limit) = self.clauses();
+        let (requires, limit) = if context.clauses { self.clauses() } else { (0, 0) };
         self.stack.push(requires);
         self.stack.push(limit);
         self.list_node(NodeKind::Distinct, first, mark)
@@ -3278,6 +3286,7 @@ impl Parser<'_> {
         }
         let opening = self.stack.len();
         let mut previous = Element::Word;
+        let mut assigns = false;
         loop {
             let after_word = previous == Element::Word;
             let (element, next) = match self.peek() {
@@ -3290,6 +3299,13 @@ impl Parser<'_> {
                 }
                 _ if previous == Element::Block && self.newline_before(0) => break,
                 TokenKind::In | TokenKind::Else | TokenKind::With => (self.word(false), Element::Word),
+                // `if a { } c = 1;`: a form that assigns itself, `with x = 1 { }`, may have meant another assignment.
+                TokenKind::Identifier if previous == Element::Block && !assigns && self.assignment_follows() => {
+                    if context.statement {
+                        self.statement_joined();
+                    }
+                    break;
+                }
                 TokenKind::Identifier if !self.hole_at(0) && self.word_at(previous) => {
                     (self.word(false), Element::Word)
                 }
@@ -3335,6 +3351,7 @@ impl Parser<'_> {
                 break;
             }
             self.stack.push(element);
+            assigns |= next == Element::Operand && self.is_assignment(element);
             if next == Element::Block && previous == Element::OperandFailed {
                 self.guessed_end = self.position;
             }
@@ -3349,11 +3366,10 @@ impl Parser<'_> {
     }
 
     /// Whether the name here is a word of the form: any after an operand; after another word one that cannot be an
-    /// operand, since what follows it is an operand and no word; and any on the closing `}`'s line but one an
-    /// assignment follows, `if a { b } c = 1;`, R-270.
+    /// operand, since what follows it is an operand and no word; and any on the closing `}`'s line, R-270.
     fn word_at(&self, previous: Element) -> bool {
         match previous {
-            Element::Operand | Element::OperandFailed => true,
+            Element::Operand | Element::OperandFailed | Element::Block => true,
             Element::Word => {
                 let suffixed =
                     matches!(self.kind_at(2), TokenKind::Dot | TokenKind::ParenOpen | TokenKind::BracketOpen)
@@ -3362,7 +3378,25 @@ impl Parser<'_> {
                 let next_is_word = next == TokenKind::Limit || (next == TokenKind::Identifier && !suffixed);
                 !next_is_word && self.form_goes_on(1, FORM)
             }
-            Element::Block => !(self.kind_at(1) == TokenKind::Symbol && is_assignment(self.text_at(1))),
+        }
+    }
+
+    fn assignment_follows(&self) -> bool {
+        self.kind_at(1) == TokenKind::Symbol && is_assignment(self.text_at(1))
+    }
+
+    /// Reports the name an assignment follows for standing on the line of the closing `}` before it, where it goes on
+    /// with the form, R-270; it starts the statement that a line break before it makes it.
+    fn statement_joined(&mut self) {
+        if self.report_begins() {
+            let range = self.tree.tokens.range(TokenIndex(self.token(0)));
+            let found = self.found_describe();
+            let message = format!("{found} goes on with the form before it, being on the line of its `}}`");
+            let diagnostic = Diagnostic::error(Code::UnexpectedToken, message)
+                .with_primary(Span::new(self.file, range.start, range.end), "a word of the form, not a new statement")
+                .with_help("start the statement on a line of its own")
+                .with_edit(Applicability::Certain, Span::new(self.file, range.start, range.start), "\n");
+            self.tree.diagnostics.push(diagnostic);
         }
     }
 
@@ -3919,9 +3953,9 @@ mod tests {
 
     #[test]
     fn after_a_block_only_a_word_on_its_line_goes_on() {
-        for body in ["if a { b }\nc = 1;", "if a { b } c = 1;"] {
+        for (body, expected) in [("if a { b }\nc = 1;", &[][..]), ("if a { b } c = 1;", &[Code::UnexpectedToken])] {
             let (statements, codes) = statements(body);
-            assert!(codes.is_empty(), "{body:?}: {codes:?}");
+            assert_eq!(codes, expected, "{body:?}");
             assert_eq!(statements.len(), 2, "{body:?}: {statements:?}");
         }
         assert_eq!(statement("if a { b } else { c }").matches("word:").count(), 2);

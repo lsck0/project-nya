@@ -15,6 +15,21 @@ fn agreement(body: &str) -> Agreement {
 }
 
 const ACCEPTED: &[&str] = &[
+    "if a { b } c d = 1;",
+    "const f := fn() -> struct { a: u32; } requires a > 0 { return x; };",
+    "const f := fn() -> struct { a: u32; } requires a > 0 limit depth 3 { return x; };",
+    "const f := fn() -> ?struct { a: u32; } requires a > 0 { return x; };",
+    "const f := fn() -> union { a; b; } limit depth 3 { return x; };",
+    "const f := fn() -> enum u8 { a; b; } requires a > 0 { return x; };",
+    "const f := fn() -> distinct u8 requires a > 0 { return x; };",
+    "const f := fn() -> distinct *struct { a: u32; } requires a > 0 { return x; };",
+    "const f := fn() -> *mut struct { a: u32; } requires a > 0 { return x; };",
+    "const f := fn() -> made: fn() -> struct { a: u32; } requires a > 0 { return x; };",
+    "const f := fn() -> (struct { a: u32; } requires a > 0) requires b > 0 { return x; };",
+    "const f := fn(a: struct { b: u32; } requires b > 0) -> u32 { return x; };",
+    "const f: fn() -> struct { a: u32; } requires a > 0;",
+    "const S := struct { a: struct { b: u32; } requires b > 0; } requires a.b > 1;",
+    "const D := distinct u8 requires value > 0;",
     "open path with options { go(); }",
     "open f(x) with -y { go(); }",
     "switch with a { } { case _ {} }",
@@ -228,6 +243,14 @@ const ACCEPTED: &[&str] = &[
 ];
 
 const REFUSED: &[&str] = &[
+    "const f := fn() -> distinct fn() -> u32 { return x; };",
+    "const f := fn() -> distinct *fn() -> u32 { return x; };",
+    "with x = 1 { b } y = 2;",
+    "let x := if a { 1 } else { 2 } c = 3;",
+    "if a { b } c = 1;",
+    "if a { b } c += 1;",
+    "if a { b } c.d = 1;",
+    "const f := fn() -> (struct { a: u32; } limit depth 3) requires a requires b { return x; };",
     "f with a {}",
     "if a with limit depth 3 {}",
     "switch fn(x: u32) { case _ {} }",
@@ -317,11 +340,10 @@ fn both_parsers_refuse_what_the_spec_refuses() {
 fn only_the_open_questions_inputs_are_skipped() {
     assert_eq!(agreement("x +/ y;"), Agreement::SkippedSlashRun);
     assert_eq!(agreement("if a { b(); } return 1;"), Agreement::SkippedReservedAfterBlock);
-    assert_eq!(agreement("if a { b } c = 1;"), Agreement::SkippedAssignmentAfterBlock);
     let deep = format!("x = {}1{};", "(".repeat(300), ")".repeat(300));
     assert_eq!(agreement(&deep), Agreement::SkippedNesting);
     // An excused input beside another disagreement excuses nothing.
-    for excused in ["x +/ y;", "if a { b } return 1;", "if a { b } c += 1;"] {
+    for excused in ["x +/ y;", "if a { b } return 1;"] {
         let body = format!("f x! t y! u;\n{excused}");
         assert!(parse_compare(body_source(&body).as_bytes()).is_err(), "{body:?}");
     }
