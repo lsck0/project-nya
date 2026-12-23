@@ -1,7 +1,14 @@
-//! The instruction counts of `cargo xtask bench`: each gate bench under gungraun, as many at once as cargo runs jobs,
-//! since a count does not depend on load. A count is a function of the bench executable, what it reads while it runs,
-//! valgrind and the runner, so each is kept under `target/` with the hash of all of them, and a run takes a kept count
-//! only when that hash is the same: a changed instruction or compiler flag is in the executable's bytes.
+//! The instruction counts of `cargo xtask bench`: each gate bench run under gungraun, many at once, since a count does
+//! not depend on load.
+//!
+//! In go the benches and gungraun's runner; out comes the count of each bench, or why it has none, by `counts_measure`:
+//!
+//! 1. `executable_build` builds each gate bench.
+//! 2. `SharedInputs::hash` hashes what every count depends on, and `count_key` adds the bench's executable.
+//! 3. `kept_read` reads the counts earlier runs kept under `target/`. One is taken only when its key is the same: a
+//!    changed instruction or compiler flag is in the executable's bytes.
+//! 4. `gungraun_run` counts the others.
+//! 5. `kept_write` keeps every count with its key.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -32,62 +39,7 @@ pub struct Counts {
     pub reused: usize,
 }
 
-/// A bench to count, its executable built; `key` is the hash of all its count depends on.
-struct Job<'a> {
-    bench: &'a RowBench,
-    id: String,
-    executable: &'a Path,
-    key: String,
-}
-
-/// What every count depends on beside its executable.
-struct Shared {
-    /// This executable, which says how to count.
-    xtask: PathBuf,
-    valgrind: PathBuf,
-    runner: PathBuf,
-    /// The directory the benches read while they run.
-    inputs: PathBuf,
-    /// The options gungraun takes from the environment.
-    options: BTreeMap<OsString, OsString>,
-}
-
-impl Shared {
-    fn of_process(runner: &Path) -> Result<Self, String> {
-        let xtask = std::env::current_exe().map_err(|error| format!("the xtask executable has no path: {error}"))?;
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut places = std::env::split_paths(&path).map(|directory| directory.join("valgrind"));
-        let valgrind = places.find(|file| file.is_file()).ok_or("valgrind is not on PATH")?;
-        let options = std::env::vars_os()
-            .filter(|(name, _)| name.as_encoded_bytes().starts_with(OPTION_PREFIX.as_bytes()))
-            .collect();
-        Ok(Self { xtask, valgrind, runner: runner.to_path_buf(), inputs: RUN_TIME_INPUTS.into(), options })
-    }
-
-    /// Of valgrind its version and where it is installed, which in Nix's store names one build of it.
-    fn hash(&self) -> Result<u128, String> {
-        let mut hasher = Xxh3::new();
-        hash_part(&mut hasher, &file_bytes(&self.xtask)?);
-        let failure = |error| format!("{}: {error}", self.valgrind.display());
-        let version = Command::new(&self.valgrind).arg("--version").output().map_err(failure)?;
-        hash_part(&mut hasher, &version.stdout);
-        let installed = fs::canonicalize(&self.valgrind).map_err(failure)?;
-        hash_part(&mut hasher, installed.as_os_str().as_encoded_bytes());
-        hash_part(&mut hasher, &file_bytes(&self.runner)?);
-        let mut files = Vec::new();
-        files_list(&self.inputs, &mut files)?;
-        files.sort();
-        for file in files {
-            hash_part(&mut hasher, file.as_os_str().as_encoded_bytes());
-            hash_part(&mut hasher, &file_bytes(&file)?);
-        }
-        for (name, value) in &self.options {
-            hash_part(&mut hasher, name.as_encoded_bytes());
-            hash_part(&mut hasher, value.as_encoded_bytes());
-        }
-        Ok(hasher.digest128())
-    }
-}
+// ------------------------------------------------------------------------------------------------------------ counting
 
 /// Builds the gate benches and counts each of `benches`.
 pub fn counts_measure(benches: &[&RowBench], runner: &Path) -> Result<Counts, String> {
@@ -97,20 +49,34 @@ pub fn counts_measure(benches: &[&RowBench], runner: &Path) -> Result<Counts, St
         let executable = executable_build(&gate);
         executables.insert(gate, executable);
     }
-    let shared = Shared::of_process(runner)?;
+    let shared = SharedInputs::of_process(runner)?;
     let kept_path = target_directory().join(KEPT_FILE);
-    counts_take(benches, &executables, &shared, &kept_path, |job| gungraun_run(job, runner))
+    counts_reuse_or_measure(benches, &executables, &shared, &kept_path, |job| gungraun_run(job, runner))
+}
+
+/// Builds `benches/<gate>.rs` and returns its executable.
+fn executable_build(gate: &str) -> Result<PathBuf, String> {
+    let messages = cargo_run(&["bench", "--locked", "--bench", gate, "--no-run", "--message-format", "json"])?;
+    for line in messages.lines() {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if message["target"]["name"] == gate
+            && let Some(executable) = message["executable"].as_str()
+        {
+            return Ok(PathBuf::from(executable));
+        }
+    }
+    Err(format!("cargo bench names no executable of {gate}"))
 }
 
 /// The count of each of `benches`: the kept one where nothing it depends on changed, and else what `count` gives, which
 /// is kept. An executable or input that changed while `count` ran is a failure, since the count would be kept under the
 /// hash of what it was.
-fn counts_take(
+fn counts_reuse_or_measure(
     benches: &[&RowBench],
     executables: &BTreeMap<String, Result<PathBuf, String>>,
-    shared: &Shared,
+    shared: &SharedInputs,
     kept_path: &Path,
-    count: impl Fn(&Job) -> Counted + Sync,
+    count: impl Fn(&BenchJob) -> Counted + Sync,
 ) -> Result<Counts, String> {
     let common = shared.hash()?;
     let mut kept = kept_read(kept_path);
@@ -139,7 +105,7 @@ fn counts_take(
     }
     let measured = parallel_map(&jobs, jobs_at_once(), |job| {
         let counted = count(job)?;
-        if shared.hash()? != common || key(&job.id, job.executable, common)? != job.key {
+        if shared.hash()? != common || count_key(&job.id, job.executable, common)? != job.key {
             return Err(format!("{} changed while it was counted", job.id));
         }
         Ok(counted)
@@ -154,16 +120,24 @@ fn counts_take(
     Ok(counts)
 }
 
+/// A bench to count, its executable built; `key` is the hash of all its count depends on.
+struct BenchJob<'a> {
+    bench: &'a RowBench,
+    id: String,
+    executable: &'a Path,
+    key: String,
+}
+
 /// The job of a bench whose gate `built` holds, or why it has none.
 fn job_prepare<'a>(
     id: &str,
     bench: &'a RowBench,
     built: &'a Result<PathBuf, String>,
     common: u128,
-) -> Result<Job<'a>, String> {
+) -> Result<BenchJob<'a>, String> {
     let executable = built.as_ref().map_err(String::clone)?;
-    let key = key(id, executable, common)?;
-    Ok(Job { bench, id: id.to_owned(), executable, key })
+    let key = count_key(id, executable, common)?;
+    Ok(BenchJob { bench, id: id.to_owned(), executable, key })
 }
 
 /// The bench's name in gungraun's filter, `<file>_ir::<file>::input::<input>`.
@@ -200,32 +174,69 @@ fn parallel_map<Item: Sync, Output: Send>(
     done.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()).into_values().collect()
 }
 
-/// Builds `benches/<gate>.rs` and returns its executable.
-fn executable_build(gate: &str) -> Result<PathBuf, String> {
-    let messages = cargo_run(&["bench", "--locked", "--bench", gate, "--no-run", "--message-format", "json"])?;
-    for line in messages.lines() {
-        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        if message["target"]["name"] == gate
-            && let Some(executable) = message["executable"].as_str()
-        {
-            return Ok(PathBuf::from(executable));
-        }
+// --------------------------------------------------------------------------------------------- what a count depends on
+
+/// What every count depends on beside its executable.
+struct SharedInputs {
+    /// This executable, which says how to count.
+    xtask: PathBuf,
+    valgrind: PathBuf,
+    runner: PathBuf,
+    /// The directory the benches read while they run.
+    inputs: PathBuf,
+    /// The options gungraun takes from the environment.
+    options: BTreeMap<OsString, OsString>,
+}
+
+impl SharedInputs {
+    fn of_process(runner: &Path) -> Result<Self, String> {
+        let xtask = std::env::current_exe().map_err(|error| format!("the xtask executable has no path: {error}"))?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut places = std::env::split_paths(&path).map(|directory| directory.join("valgrind"));
+        let valgrind = places.find(|file| file.is_file()).ok_or("valgrind is not on PATH")?;
+        let options = std::env::vars_os()
+            .filter(|(name, _)| name.as_encoded_bytes().starts_with(OPTION_PREFIX.as_bytes()))
+            .collect();
+        Ok(Self { xtask, valgrind, runner: runner.to_path_buf(), inputs: RUN_TIME_INPUTS.into(), options })
     }
-    Err(format!("cargo bench names no executable of {gate}"))
+
+    /// Of valgrind its version and where it is installed, which in Nix's store names one build of it.
+    fn hash(&self) -> Result<u128, String> {
+        let mut hasher = Xxh3::new();
+        hash_field_add(&mut hasher, &file_bytes(&self.xtask)?);
+        let failure = |error| format!("{}: {error}", self.valgrind.display());
+        let version = Command::new(&self.valgrind).arg("--version").output().map_err(failure)?;
+        hash_field_add(&mut hasher, &version.stdout);
+        let installed = fs::canonicalize(&self.valgrind).map_err(failure)?;
+        hash_field_add(&mut hasher, installed.as_os_str().as_encoded_bytes());
+        hash_field_add(&mut hasher, &file_bytes(&self.runner)?);
+        let mut files = Vec::new();
+        files_list(&self.inputs, &mut files)?;
+        files.sort();
+        for file in files {
+            hash_field_add(&mut hasher, file.as_os_str().as_encoded_bytes());
+            hash_field_add(&mut hasher, &file_bytes(&file)?);
+        }
+        for (name, value) in &self.options {
+            hash_field_add(&mut hasher, name.as_encoded_bytes());
+            hash_field_add(&mut hasher, value.as_encoded_bytes());
+        }
+        Ok(hasher.digest128())
+    }
+}
+
+fn count_key(id: &str, executable: &Path, common: u128) -> Result<String, String> {
+    let mut hasher = Xxh3::new();
+    hash_field_add(&mut hasher, id.as_bytes());
+    hash_field_add(&mut hasher, &xxh3_128(&file_bytes(executable)?).to_le_bytes());
+    hash_field_add(&mut hasher, &common.to_le_bytes());
+    Ok(format!("{:032x}", hasher.digest128()))
 }
 
 /// Adds the part and its length, so that two lists of parts never hash alike by running together.
-fn hash_part(hasher: &mut Xxh3, part: &[u8]) {
+fn hash_field_add(hasher: &mut Xxh3, part: &[u8]) {
     hasher.update(&part.len().to_le_bytes());
     hasher.update(part);
-}
-
-fn key(id: &str, executable: &Path, common: u128) -> Result<String, String> {
-    let mut hasher = Xxh3::new();
-    hash_part(&mut hasher, id.as_bytes());
-    hash_part(&mut hasher, &xxh3_128(&file_bytes(executable)?).to_le_bytes());
-    hash_part(&mut hasher, &common.to_le_bytes());
-    Ok(format!("{:032x}", hasher.digest128()))
 }
 
 fn file_bytes(path: &Path) -> Result<Vec<u8>, String> {
@@ -241,11 +252,13 @@ fn files_list(directory: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> 
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------------------ gungraun
+
 /// Runs the bench alone under gungraun and reads the callgrind `Ir` of its summary. The bench finds the runner on `PATH`:
 /// gungraun reads `GUNGRAUN_RUNNER` while it compiles, so setting it for some cargo calls alone compiles the bench again
 /// at each change. gungraun hands `LD_*` on to the bench, whose stack they move, and LLVM's count follows its addresses,
 /// so none is passed.
-fn gungraun_run(job: &Job, runner: &Path) -> Counted {
+fn gungraun_run(job: &BenchJob, runner: &Path) -> Counted {
     let home = std::path::absolute(target_directory().join("gungraun")).map_err(|error| error.to_string())?;
     let bench_directory = home.join(BENCH_PACKAGE).join(job.bench.gate_bench()).join(&job.bench.file);
     let summary = bench_directory.join(format!("input.{}", job.bench.input)).join("summary.json");
@@ -292,6 +305,8 @@ fn summary_count(path: &Path) -> Counted {
     let count = callgrind.and_then(|profile| profile["data"]["total"]["metrics"]["Ir"]["values"]["new"].as_u64());
     count.ok_or_else(|| format!("{} holds no callgrind Ir", path.display()))
 }
+
+// --------------------------------------------------------------------------------------------------------- kept counts
 
 /// The kept counts, none when the file is missing or is not what `kept_write` writes: they are then measured.
 fn kept_read(path: &Path) -> BTreeMap<String, (String, u64)> {
@@ -343,14 +358,14 @@ mod tests {
     fn key_changes_with_the_executable_the_bench_and_what_all_counts_share() {
         let path = std::env::temp_dir().join(format!("nya-xtask-counts-{}", std::process::id()));
         fs::write(&path, "one").expect("the scratch file is written");
-        let first = key("a", &path, 1);
-        assert_eq!(first, key("a", &path, 1));
-        assert_ne!(first, key("b", &path, 1), "another bench");
-        assert_ne!(first, key("a", &path, 2), "another std, runner or valgrind");
+        let first = count_key("a", &path, 1);
+        assert_eq!(first, count_key("a", &path, 1));
+        assert_ne!(first, count_key("b", &path, 1), "another bench");
+        assert_ne!(first, count_key("a", &path, 2), "another std, runner or valgrind");
         fs::write(&path, "two").expect("the scratch file is written");
-        assert_ne!(first, key("a", &path, 1), "another executable");
+        assert_ne!(first, count_key("a", &path, 1), "another executable");
         fs::remove_file(&path).expect("the scratch file is removed");
-        assert!(key("a", &path, 1).is_err(), "no executable has no key");
+        assert!(count_key("a", &path, 1).is_err(), "no executable has no key");
     }
 
     /// Counts one bench again and again over scratch files, where `count` gives the next number at each run: a reused
@@ -370,7 +385,7 @@ mod tests {
         program("valgrind-again", "valgrind-1");
         let bench = RowBench::parse("compile_frontend::lex").expect("a bench");
         let executables = BTreeMap::from([(bench.gate_bench(), Ok(root.join("bench")))]);
-        let mut shared = Shared {
+        let mut shared = SharedInputs {
             xtask: root.join("xtask"),
             valgrind: root.join("valgrind"),
             runner: root.join("runner"),
@@ -378,16 +393,16 @@ mod tests {
             options: BTreeMap::new(),
         };
         let runs = AtomicUsize::new(0);
-        let count = |_: &Job| Ok(runs.fetch_add(1, Ordering::Relaxed) as u64 + 1);
-        let taken = |shared: &Shared| {
-            let counts = counts_take(&[&bench], &executables, shared, &root.join("kept.json"), count);
+        let count = |_: &BenchJob| Ok(runs.fetch_add(1, Ordering::Relaxed) as u64 + 1);
+        let taken = |shared: &SharedInputs| {
+            let counts = counts_reuse_or_measure(&[&bench], &executables, shared, &root.join("kept.json"), count);
             let counts = counts.expect("the bench is counted");
             (counts.by_id[&bench_id(&bench)].clone(), counts.reused)
         };
         assert_eq!(taken(&shared), (Ok(1), 0), "nothing is kept yet");
         assert_eq!(taken(&shared), (Ok(1), 1), "nothing changed");
         // Each is one byte of the file or one word of the environment, and each is counted once and then kept.
-        type Edit<'a> = &'a dyn Fn(&mut Shared);
+        type Edit<'a> = &'a dyn Fn(&mut SharedInputs);
         let changes: [(&str, Edit); 10] = [
             ("an instruction or a flag of the build, in the executable", &|_| write("bench", "two")),
             ("how xtask counts", &|_| write("xtask", "two")),
@@ -410,7 +425,7 @@ mod tests {
         }
         // A count taken while its input changed belongs to neither, and none is kept.
         write("bench", "three");
-        let counts = counts_take(&[&bench], &executables, &shared, &root.join("kept.json"), |_| {
+        let counts = counts_reuse_or_measure(&[&bench], &executables, &shared, &root.join("kept.json"), |_| {
             write("std/io.nl", "changed");
             Ok(0)
         });
