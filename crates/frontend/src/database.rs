@@ -956,6 +956,8 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, Option
 struct PlacedDeclaration {
     declaration: Declaration,
     start: u32,
+    /// `DeclarationEntry::is_bodiless`.
+    is_bodiless: bool,
     /// `DeclarationEntry::has_constants`.
     has_constants: bool,
     /// `DeclarationEntry::has_chains`.
@@ -1131,7 +1133,8 @@ impl Database {
     /// program with it once nothing else is wrong.
     pub fn phase_awaited(&self) -> Option<&'static str> {
         self.files().iter().find_map(|&file| {
-            self.declarations(file).into_iter().find_map(|declaration| self.body_check(declaration).waits_for)
+            let mut with_body = self.declarations_placed(file).into_iter().filter(|placed| !placed.is_bodiless);
+            with_body.find_map(|placed| self.body_check(placed.declaration).waits_for)
         })
     }
 
@@ -1259,11 +1262,14 @@ impl Database {
             diagnostics.extend(run(at, step)?.unwrap_or_default().diagnostics);
             Ok(())
         };
-        for &PlacedDeclaration { declaration, start, .. } in &declarations {
+        for &PlacedDeclaration { declaration, start, is_bodiless, .. } in &declarations {
             step_run(start, &mut |database| {
                 let signature = database.declaration_signature(declaration);
                 signature.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect()
             })?;
+            if is_bodiless {
+                continue;
+            }
             step_run(start, &mut |database| {
                 let body = database.body_check(declaration);
                 let found = body.diagnostics.iter().map(|found| database.diagnostic_moved(found, start)).collect();
@@ -1309,6 +1315,7 @@ impl Database {
             stack.extend(entries.map(|(&declaration, entry)| PlacedDeclaration {
                 declaration,
                 start: start + entry.start,
+                is_bodiless: entry.is_bodiless,
                 has_constants: entry.has_constants,
                 has_chains: entry.has_chains,
             }));
@@ -1804,6 +1811,8 @@ pub struct DeclarationEntry {
     pub kind: DeclarationKind,
     /// Whether it is `pub`, which an import's member names need, R-021.
     pub public: bool,
+    /// Whether it is a function written by its type alone, `const write: fn(...);`, which has no body to check.
+    pub is_bodiless: bool,
     /// Whether it is a function whose body declares constants, which `body_summary` then holds, and holds no syntax
     /// error, which skips the body with them.
     pub has_constants: bool,
@@ -2367,6 +2376,7 @@ fn entry_push<'source>(
     let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
     let start = tree.byte_range(statement).start;
     let (kind, body) = declaration_shape(tree, declaration);
+    let is_bodiless = kind == DeclarationKind::Function && tree.slot(declaration, 2).is_none();
     let (first, last) = (tree.main_token(statement).0, tree.last_token(statement).0);
     let fault = fault_within(faults, first, last, body_tokens(tree, body));
     let has_chains = chains.get(chains.partition_point(|&chain| chain < first)).is_some_and(|&chain| chain <= last);
@@ -2387,6 +2397,7 @@ fn entry_push<'source>(
                 start,
                 kind,
                 public,
+                is_bodiless,
                 has_constants,
                 has_chains,
                 fault,
