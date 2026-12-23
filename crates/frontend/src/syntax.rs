@@ -1346,18 +1346,19 @@ impl SyntaxTree {
         self.data.get(node.0 as usize).copied().unwrap_or_default()
     }
 
+    /// The node's child slots as they are stored, 0 for an absent child: a pair's in its data, a range's in `extra`.
+    pub(crate) fn slot_words(&self, node: NodeIndex) -> &[u32] {
+        let Some(data) = self.data.get(node.0 as usize) else { return &[] };
+        match self.kind(node).shape() {
+            Shape::Leaf => &[],
+            Shape::Pair => data,
+            Shape::Range => self.extra.get(data[0] as usize..data[1] as usize).unwrap_or_default(),
+        }
+    }
+
     /// The node's child slots, absent ones as `None`, in source order.
     pub fn slots(&self, node: NodeIndex) -> impl DoubleEndedIterator<Item = Option<NodeIndex>> + '_ {
-        let data = self.data(node);
-        let (pair_count, range): (usize, &[u32]) = match self.kind(node).shape() {
-            Shape::Leaf => (0, &[]),
-            Shape::Pair => (2, &[]),
-            Shape::Range => (0, self.extra.get(data[0] as usize..data[1] as usize).unwrap_or_default()),
-        };
-        data.into_iter()
-            .take(pair_count)
-            .chain(range.iter().copied())
-            .map(|slot| (slot != 0).then_some(NodeIndex(slot)))
+        self.slot_words(node).iter().map(|&word| (word != 0).then_some(NodeIndex(word)))
     }
 
     /// The child at slot `slot`, if present.
@@ -1367,15 +1368,7 @@ impl SyntaxTree {
 
     /// The word at slot `slot`, 0 for an absent child, `None` past the node's last slot.
     fn slot_word(&self, node: NodeIndex, slot: usize) -> Option<u32> {
-        let data = self.data(node);
-        match self.kind(node).shape() {
-            Shape::Leaf => None,
-            Shape::Pair => data.get(slot).copied(),
-            Shape::Range => {
-                let index = (data[0] as usize).checked_add(slot).filter(|&index| index < data[1] as usize)?;
-                self.extra.get(index).copied()
-            }
-        }
+        self.slot_words(node).get(slot).copied()
     }
 
     /// A `Range` node's children lie inside `extra`.
