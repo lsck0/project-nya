@@ -77875,6 +77875,24 @@ stdout:
 | true
 ```
 
+### A bound enum keeps C's names
+
+The binding of this header names the value `.GPU_FILLMODE_LINE`, as C does.
+
+<!-- case: s22_r304_bound_enum_names_stay_whole | requires: R-001, R-304, R-227 | phase: P8 | kind: command -->
+```c path=fill.h
+typedef enum FillMode {
+    GPU_FILLMODE_FILL,
+    GPU_FILLMODE_LINE
+} FillMode;
+```
+```expected
+command: nya bind fill.h
+exit: 0
+artifacts:
+| vendor/fill.ni
+```
+
 ## Diagnostics
 
 ### Clean program gives no diagnostics

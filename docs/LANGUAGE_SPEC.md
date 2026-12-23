@@ -3859,11 +3859,13 @@ pub const version_get := fn() -> Version {
       Field offsets, bit-fields and `@c_union` layouts are clang's for the target, never computed by nya. C's `int`,
       `long`, `unsigned long` and `char` bind to the distinct types `c_int`, `c_long`, `c_ulong` and `c_char` of
       `std/core`, beside `c_fn`, R-201, whose width and signedness are the target's: `c_long` is 32-bit on Windows,
-      `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. An object-like
-      macro binds as a constant when clang evaluates it; a function-like macro is not bound, and the binder reports each
-      one it skipped as a `warning` diagnostic on standard error, R-336. Each field of a struct it writes has its zero
-      as its default, so `.{ target_unit_meters = 1.0 }` builds a struct of sixty fields as C's designated initializers
-      do, and `.{}` is C's `= {0}`, R-117. The default is a literal: `0` for an integer or a bit-field, `0.0`, `false`,
+      `c_char` is unsigned on `aarch64` and `riscv64` Linux and Android, never a fixed `s64` or `u8`. An enum's names
+      stay whole, `.SDL_GPU_FILLMODE_FILL`, never cut by a common prefix, so C's documentation and a search find them;
+      one that is a word of nya's gets a trailing `_`, and one that is then taken gets another. An object-like macro
+      binds as a constant when clang evaluates it; a function-like macro is not bound, and the binder reports each one
+      it skipped as a `warning` diagnostic on standard error, R-336. Each field of a struct it writes has its zero as
+      its default, so `.{ target_unit_meters = 1.0 }` builds a struct of sixty fields as C's designated initializers do,
+      and `.{}` is C's `= {0}`, R-117. The default is a literal: `0` for an integer or a bit-field, `0.0`, `false`,
       `.none` for an optional pointer, the name an enum gives zero, and `.{}` for a struct and for an array of any
       length, R-280. A field whose zero has no such literal has no default, so a literal names it, R-049: a `@c_union`,
       an enum that names no zero, and a struct or an array that holds one of these; `meta.zero(T)` gives such a struct

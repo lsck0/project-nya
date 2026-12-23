@@ -7256,3 +7256,6 @@ confirmed it. Requirement ids point to where the rule lives now.
   function judged by all that its type admits, so no path is missed; a trap and an atomic allowed; `trusted` with its
   reason; and a span that never locks. It takes the place of the engine's own `#realtime.RealTime`. New golden cases:
   `s30_realtime_reaches_an_allocation_error`, `s30_realtime_computes_checks`, `s30_realtime_trusted_function_checks`.
+- 2026-12-23, the names of a bound C enum, decided by the designer: "C enum names stay whole in bindings:
+  `.SDL_GPU_FILLMODE_FILL`." R-304, P8. Taken with it by the agent, under the principles of R-304 and R-122: a reserved
+  word gets a trailing `_`, and a taken name one more. New golden case: `s22_r304_bound_enum_names_stay_whole`.
