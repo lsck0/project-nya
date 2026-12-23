@@ -350,7 +350,9 @@ fn c_import_prototypes(module: &Module, order: &[u32], c_signatures: &CSignature
         let Some(symbol) = function.c_symbol.and_then(|symbol| module.symbols.get(symbol)) else { continue };
         let Some(signature) = c_signatures.wrapper(index) else { continue };
         let name = module.symbols.symbol_bytes(symbol);
-        prototypes.insert(name.into(), ImportSignature { signature: signature.prototype.clone(), agreed: true });
+        let called = prototypes.get(name);
+        let agreed = called.is_none_or(|called| called.agreed && called.signature.has_same_type(signature.prototype));
+        prototypes.insert(name.into(), ImportSignature { signature: signature.prototype.clone(), agreed });
     }
     prototypes
 }

@@ -196,9 +196,7 @@ public:
                 if (answer.error.empty()) refuse(index, "clang has no C type of its kind and size on this target");
                 return false;
             }
-            bool is_sized = type.kind != VOID;
-            if (is_sized && (ast.getTypeSizeInChars(built).getQuantity() != static_cast<int64_t>(type.size_bytes) ||
-                             ast.getTypeAlignInChars(built).getQuantity() != type.align_bytes)) {
+            if (type.kind != VOID && !is_laid_out_alike(type, built)) {
                 refuse(index, "clang gives it another size or alignment");
                 return false;
             }
@@ -212,6 +210,14 @@ public:
 private:
     void refuse(size_t index, const char *reason) {
         answer.error = "C type " + std::to_string(index) + ": " + reason;
+    }
+
+    bool is_laid_out_alike(const Type &type, clang::QualType built) {
+        int64_t align = ast.getTypeAlignInChars(built).getQuantity();
+        // `aarch64` aligns no vector over 16 bytes, nya by the vector's size. A passing states the alignment clang
+        // relies on, and in a record the difference shows in the record's own layout.
+        bool is_aligned = type.kind == VECTOR ? align <= type.align_bytes : align == type.align_bytes;
+        return is_aligned && ast.getTypeSizeInChars(built).getQuantity() == static_cast<int64_t>(type.size_bytes);
     }
 
     clang::QualType type_build(const Type &type) {

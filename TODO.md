@@ -1565,10 +1565,11 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
   lowering of a function whose integer and pointer parameters, the context and a result address among them, pass 6 on
   `x86_64` or 8 on `aarch64`; every row over a 128-bit class; the scalar float instructions COMPILER_SPEC lists per
   architecture, of which every conversion from or to an integer but the 64-bit unsigned ones could run at a wider signed
-  integer that FastISel selects; and vectors, `f16` and atomics, but for the few of COMPILER_SPEC's list that FastISel
-  selects. The parameters, measured with `llc` on `x86_64` over 4000 functions that sum their `u64` parameters, in thousands
-  of instructions per function, against the same function taking the ones past the registers from a stack slot of its
-  caller, which does not fall back:
+  integer that FastISel selects; vectors, `f16` and atomics, but for the few of COMPILER_SPEC's list that FastISel
+  selects; and the C calls and the wrappers C calls nya through that COMPILER_SPEC lists, whose LLVM types R-303 takes
+  from clang, so no other form exists. The parameters, measured with `llc` on `x86_64` over 4000 functions that sum
+  their `u64` parameters, in thousands of instructions per function, against the same function taking the ones past the
+  registers from a stack slot of its caller, which does not fall back:
 
   | `u64` parameters | definition, falling back | from a slot | per call, on the stack | to a slot |
   |------------------|--------------------------|-------------|------------------------|-----------|

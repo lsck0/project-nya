@@ -8186,5 +8186,11 @@ confirmed it. Requirement ids point to where the rule lives now.
     call; until then code generation alone does.
   - `tests/c_abi/c_call.rs` holds it over the signatures `classifier.rs` generates: on every target row each LLVM
     declaration, definition and variadic call equals the one clang writes for the same C, and on the host the calls run
-    in both directions at `-O0` and `-O2` with every byte of a field compared. Controls leave out a mark or change a
-    field's class and must fail.
+    in both directions at `-O0` and `-O2` with every byte of a field compared. Left out are what the IR cannot state,
+    bit-fields and arrays of one element, and a variadic `f16` on `aarch64-windows`. Controls leave out a mark or change
+    a field's class and must fail by that comparison.
+  - `aarch64` aligns no vector over 16 bytes, nya each by its size. The classifier takes the lesser alignment, which the
+    passing states, and nya copies a vector that C hands it aligned less. A record that holds one is laid out otherwise
+    by C and stays an error.
+  - A call of a C function that the module itself defines is held to the definition on `wasm64`, as two calls are to
+    each other, since WebAssembly types a function.

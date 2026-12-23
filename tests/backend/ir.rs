@@ -1092,6 +1092,18 @@ fn a_frame_counts_a_slot_for_each_value_a_c_call_may_pass_in_memory() {
     assert_eq!(module.functions[0].frame_bytes(), 16 + 16);
 }
 
+#[test]
+fn a_c_calls_slot_past_a_u64_counts_as_the_most() {
+    let module = function_module(&[Type::layout(0)], Type::VOID, |builder, symbols| {
+        builder.layout_add(u64::MAX - 7, 8, &[]);
+        let address = builder.address(symbols.add(SymbolKind::CFunction, b"c_function"));
+        builder.call_c(address, Type::VOID, &[builder.parameter(0)]);
+        None
+    });
+    assert_eq!(module.functions[0].frame_bytes(), u64::MAX);
+    assert!(module_verify(&module).is_err(), "no frame holds it");
+}
+
 /// A function over a layout of one field, marked as a C union or not and its field aligned by itself or not, alone or
 /// as the field of another layout.
 fn marked_module(is_union: bool, align: u32, is_nested: bool) -> Module {

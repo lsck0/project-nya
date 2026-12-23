@@ -18,7 +18,7 @@ use nya_native::TargetOptions;
 use nya_native::c_abi::{CField, CType, CTypeKind, NONE};
 
 use super::classifier::{
-    Case, TARGETS, Target, align_of, case_draw, clang_ir, result_leaves, top_level_split, type_split,
+    Case, FLOAT, TARGETS, Target, align_of, case_draw, clang_ir, result_leaves, top_level_split, type_split,
 };
 
 /// The classes of the scalar rows of `classifier.rs`'s table, in its order.
@@ -41,8 +41,8 @@ const CLASSES: [Class; 16] = [
     Class::F16,
 ];
 /// Rows of that table: an argument after a variadic function's own is promoted to `int` or `double`.
+const UNSIGNED_LONG_LONG: u32 = 5;
 const INT: u32 = 9;
-const FLOAT: u32 = 12;
 const DOUBLE: u32 = 13;
 const POINTER: u32 = 14;
 const HALF: u32 = 15;
@@ -152,7 +152,11 @@ fn fixed_draw(case: &Case, target: &Target, index: usize, parameters: &[u32]) ->
 fn covered_mark(case: &Case, type_id: u32, offset: u64, covered: &mut [bool]) {
     let row = case.signatures.types[type_id as usize];
     if !is_record(row) {
-        covered[offset as usize..][..row.size_bytes as usize].fill(true);
+        // A third lane is followed by bytes that are none of C's vector.
+        let is_vector = row.kind == CTypeKind::Vector;
+        let lane_size = case.signatures.types[row.first as usize].size_bytes;
+        let size = if is_vector { lane_size * u64::from(row.count) } else { row.size_bytes };
+        covered[offset as usize..][..size as usize].fill(true);
         return;
     }
     for field in fields_of(case, row) {
@@ -230,7 +234,7 @@ impl<'case> Writer<'case> {
         }
         let row = self.case.signatures.types[type_id as usize];
         let ir_type = match row.kind {
-            CTypeKind::Vector => Type::vector(Class::F32, row.count),
+            CTypeKind::Vector => Type::vector(CLASSES[self.scalar_row(row.first) as usize], row.count),
             CTypeKind::Record | CTypeKind::Union => self.record_type(row),
             _ => Type::class(CLASSES[self.scalar_row(type_id) as usize]),
         };
@@ -728,18 +732,23 @@ fn nya_ir(module: Module, triple: &str) -> Result<String, String> {
     Ok(ir)
 }
 
+/// What a comparison's error says and no other.
+const DIFFERS: &str = "codegen and clang differ, nya";
+
 /// Fails at the first function or call whose LLVM type or attributes differ from clang's.
-fn target_check(platform: &Platform, seed: Seed, target: &Target, misdescribed: Misdescribed) -> Result<(), String> {
+fn case_compare(
+    platform: &Platform,
+    name: &str,
+    target: &Target,
+    case: &Case,
+    misdescribed: Misdescribed,
+) -> Result<(), String> {
     let triple = target.triple;
-    let case = case_draw(seed, target);
-    let signatures = signatures_stated(&case, target, true);
-    let source = crossing_source(&case, &signatures);
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("c_abi_crossings")
-        .join(format!("{}_{misdescribed:?}", seed.0))
-        .join(triple);
+    let signatures = signatures_stated(case, target, true);
+    let source = crossing_source(case, &signatures);
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_abi_crossings").join(name).join(triple);
     let clang = clang_ir(platform, &directory, target, &source)?;
-    let nya = nya_ir(case_module(&case, &signatures, misdescribed), triple)?;
+    let nya = nya_ir(case_module(case, &signatures, misdescribed), triple)?;
 
     let clang_functions = crossing_texts(&clang, "declare ", "function_");
     let clang_calls = crossing_texts(&clang, "call ", "variadic_");
@@ -754,7 +763,7 @@ fn target_check(platform: &Platform, seed: Seed, target: &Target, misdescribed: 
             if given == expected {
                 return Ok(());
             }
-            Err(format!("{triple}, {kind}_{index}: nya {given:?}, clang {expected:?}\n{source}"))
+            Err(format!("{triple}, {kind}_{index}: {DIFFERS} {given:?}, clang {expected:?}\n{source}"))
         };
         compare("function", &nya_functions, &clang_functions)?;
         compare("exported", &nya_exported, &clang_functions)?;
@@ -775,22 +784,30 @@ fn every_generated_call_is_written_as_clang_writes_it() {
         seeds_full: 4,
     };
     seeded_run(&test, |seed| {
-        TARGETS.iter().try_for_each(|target| target_check(&platform, seed, target, Misdescribed::Nothing))
+        for target in &TARGETS {
+            let case = case_draw(seed, target);
+            case_compare(&platform, &seed.0.to_string(), target, &case, Misdescribed::Nothing)?;
+        }
+        Ok(())
     });
 }
 
-/// The control of the comparison: a layout that leaves out what R-303's classification reads beside the bytes is found,
-/// a union on `riscv64` and a field aligned by itself on `aarch64`.
+/// The control of the comparison: a record of the same bytes without the mark that R-303's classification reads beside
+/// them differs from clang's, a union of one `float` on `riscv64` and a field aligned by itself on `aarch64`.
 #[test]
 fn a_layout_without_its_marks_is_found_by_the_comparison() {
     let platform = Platform::real();
-    let found = |triple: &str, misdescribed: Misdescribed| {
+    let field = |type_id, align_bytes| CField { offset_bits: 0, type_id, count: 0, bits: NONE, align_bytes };
+    let controls = [
+        ("riscv64-unknown-linux-gnu", CTypeKind::Union, field(FLOAT, 0), Misdescribed::UnionMark),
+        ("aarch64-unknown-linux-gnu", CTypeKind::Record, field(UNSIGNED_LONG_LONG, 16), Misdescribed::FieldAlign),
+    ];
+    for (triple, kind, field, misdescribed) in controls {
         let target = TARGETS.iter().find(|target| target.triple == triple).expect("a target row");
-        (0..4).any(|seed| {
-            target_check(&platform, Seed(seed), target, Misdescribed::Nothing).expect("the case itself agrees");
-            target_check(&platform, Seed(seed), target, misdescribed).is_err()
-        })
-    };
-    assert!(found("riscv64-unknown-linux-gnu", Misdescribed::UnionMark));
-    assert!(found("aarch64-unknown-linux-gnu", Misdescribed::FieldAlign));
+        let case = Case::with_one_field(target, kind, field);
+        case_compare(&platform, "control", target, &case, Misdescribed::Nothing).expect("the case itself agrees");
+        let found = case_compare(&platform, "control", target, &case, misdescribed);
+        let found = found.expect_err("the missing mark is found");
+        assert!(found.contains(DIFFERS), "{misdescribed:?} on {triple}: {found}");
+    }
 }

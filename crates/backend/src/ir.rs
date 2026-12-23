@@ -715,7 +715,8 @@ impl IrFunction {
             return None;
         }
         let (size, align) = self.size_align(c_type)?;
-        Some(CSlot { size: size.next_multiple_of(u64::from(C_SLOT_ALIGN)), align: align.max(C_SLOT_ALIGN) })
+        let size = size.checked_next_multiple_of(C_SLOT_ALIGN.into()).unwrap_or(u64::MAX);
+        Some(CSlot { size, align: align.max(C_SLOT_ALIGN) })
     }
 
     /// The slots of a C call's arguments and result, the most any target takes.

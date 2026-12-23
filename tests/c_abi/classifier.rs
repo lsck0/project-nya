@@ -73,10 +73,35 @@ const SCALARS: [(&str, CTypeKind, u32); 16] = [
 ];
 /// The first of the four unsigned types a bit-field is drawn of, `unsigned char` to `unsigned long long`.
 const UNSIGNED_CHAR: u32 = 2;
-const FLOAT: u32 = 12;
+const VOID: u32 = 0;
+pub(super) const FLOAT: u32 = 12;
 const HALF: u32 = 15;
-/// `F32x4`, the row after the scalars.
-const VECTOR: u32 = 16;
+/// The vectors, whose rows follow the scalars': C's name, the row of the lanes' type, the lanes and the size. Each
+/// target passes some of them as another type or in memory.
+const VECTORS: [Vector; 9] = [
+    vector("F32x4", FLOAT, 4, 16),
+    vector("F32x3", FLOAT, 3, 16),
+    vector("F32x2", FLOAT, 2, 8),
+    vector("U8x2", UNSIGNED_CHAR, 2, 2),
+    vector("U8x4", UNSIGNED_CHAR, 4, 4),
+    vector("U32x2", UNSIGNED_CHAR + 2, 2, 8),
+    vector("U32x3", UNSIGNED_CHAR + 2, 3, 16),
+    vector("F64x4", FLOAT + 1, 4, 32),
+    vector("F16x4", HALF, 4, 8),
+];
+/// The first row of a record.
+const RECORDS_START: u32 = (SCALARS.len() + VECTORS.len()) as u32;
+
+struct Vector {
+    name: &'static str,
+    lane: u32,
+    lanes: u32,
+    size_bytes: u32,
+}
+
+const fn vector(name: &'static str, lane: u32, lanes: u32, size_bytes: u32) -> Vector {
+    Vector { name, lane, lanes, size_bytes }
+}
 
 /// The table's types with C's name for each row, and the C that declares them.
 pub(super) struct Case {
@@ -85,26 +110,49 @@ pub(super) struct Case {
     pub(super) source: String,
 }
 
-/// The scalars, a target without `_Float16` holding a second `float` in its row.
-fn scalar_rows(target: &Target) -> (Vec<CType>, Vec<String>) {
-    let mut scalars = SCALARS;
-    if !target.has_half {
-        scalars[HALF as usize] = SCALARS[FLOAT as usize];
+impl Case {
+    /// The scalars and vectors alone. A target without `_Float16` holds a second `float` in its row.
+    pub(super) fn without_records(target: &Target) -> Self {
+        let mut case = Self { signatures: CSignatures::default(), names: Vec::new(), source: String::new() };
+        let mut scalars = SCALARS;
+        if !target.has_half {
+            scalars[HALF as usize] = SCALARS[FLOAT as usize];
+        }
+        for (name, kind, bytes) in scalars {
+            let row = CType { kind, align_bytes: bytes, size_bytes: bytes.into(), first: 0, count: 0 };
+            case.signatures.types.push(row);
+            case.names.push(name.to_owned());
+        }
+        for Vector { name, lane, lanes, size_bytes } in VECTORS {
+            // As many bytes on a target without `_Float16`.
+            let is_second_float = lane == HALF && !target.has_half;
+            let lanes = if is_second_float { lanes / 2 } else { lanes };
+            let row = CType {
+                kind: CTypeKind::Vector,
+                align_bytes: size_bytes,
+                size_bytes: size_bytes.into(),
+                first: lane,
+                count: lanes,
+            };
+            case.signatures.types.push(row);
+            case.names.push(name.to_owned());
+            let lane = scalars[lane as usize].0;
+            writeln!(case.source, "typedef {lane} {name} __attribute__((ext_vector_type({lanes})));")
+                .expect("a String writes");
+        }
+        case
     }
-    let mut types: Vec<CType> = scalars
-        .iter()
-        .map(|(_, kind, bytes)| CType {
-            kind: *kind,
-            align_bytes: *bytes,
-            size_bytes: u64::from(*bytes),
-            first: 0,
-            count: 0,
-        })
-        .collect();
-    types.push(CType { kind: CTypeKind::Vector, align_bytes: 16, size_bytes: 16, first: FLOAT, count: 4 });
-    let mut names: Vec<String> = scalars.iter().map(|(name, ..)| (*name).to_owned()).collect();
-    names.push("F32x4".to_owned());
-    (types, names)
+
+    /// One record of one field, passed by one function and returned by another.
+    pub(super) fn with_one_field(target: &Target, kind: CTypeKind, field: CField) -> Self {
+        let mut case = Self::without_records(target);
+        let align_bytes = field.align_bytes.max(case.signatures.types[field.type_id as usize].align_bytes);
+        let end = field_end(&case.signatures.types, field);
+        record_add(&mut case, "Record", kind, vec![field], end, align_bytes);
+        signature_add(&mut case, 0, VOID, &[RECORDS_START]);
+        signature_add(&mut case, 1, RECORDS_START, &[]);
+        case
+    }
 }
 
 /// A field `count` long, 0 for no array, and aligned by `align_bytes`, 0 for its type's, at the next place C gives it.
@@ -153,11 +201,11 @@ fn record_draw(random: &mut Random, target: &Target, case: &mut Case, name: &str
         (fields, end) = bit_fields_draw(random, target);
     } else {
         for _ in 0..1 + random.below(FIELDS_MAX) {
-            let records = VECTOR as u64 + 1..types.len() as u64;
+            let records = u64::from(RECORDS_START)..types.len() as u64;
             let type_id = match random.below(4) {
                 0 if !records.is_empty() => (records.start + random.below(records.end - records.start)) as u32,
                 _ if floats => FLOAT + u32::from(random.happens(300)),
-                _ => 1 + random.below(u64::from(VECTOR)) as u32,
+                _ => 1 + random.below(u64::from(RECORDS_START) - 1) as u32,
             };
             let count = if random.happens(250) { 1 + random.below(4) as u32 } else { 0 };
             let align = types[type_id as usize].align_bytes;
@@ -177,8 +225,17 @@ fn record_draw(random: &mut Random, target: &Target, case: &mut Case, name: &str
     let natural = |field: &CField| field.align_bytes.max(types[field.type_id as usize].align_bytes);
     let natural = fields.iter().map(natural).max().unwrap_or(1);
     let align_bytes = if natural < 16 && random.happens(100) { natural * 2 } else { natural };
+    let kind = if is_union { CTypeKind::Union } else { CTypeKind::Record };
+    record_add(case, name, kind, fields, end, align_bytes);
+}
+
+/// Adds a record of `fields` whose last byte lies before `end` and that is aligned to `align_bytes`, and C's declaration of it.
+fn record_add(case: &mut Case, name: &str, kind: CTypeKind, fields: Vec<CField>, end: u64, align_bytes: u32) {
+    let types = &case.signatures.types;
+    let natural = |field: &CField| field.align_bytes.max(types[field.type_id as usize].align_bytes);
+    let natural = fields.iter().map(natural).max().unwrap_or(1);
     let size_bytes = end.next_multiple_of(u64::from(align_bytes));
-    let (keyword, kind) = if is_union { ("union", CTypeKind::Union) } else { ("struct", CTypeKind::Record) };
+    let keyword = if kind == CTypeKind::Union { "union" } else { "struct" };
     let align = if align_bytes > natural { format!("__attribute__((aligned({align_bytes}))) ") } else { String::new() };
     writeln!(case.source, "typedef {keyword} {align}{{").expect("a String writes");
     for (index, field) in fields.iter().enumerate() {
@@ -199,16 +256,14 @@ fn record_draw(random: &mut Random, target: &Target, case: &mut Case, name: &str
 
 pub(super) fn case_draw(seed: Seed, target: &Target) -> Case {
     let mut random = Random::from_seed(seed);
-    let (types, names) = scalar_rows(target);
-    let source = "typedef float F32x4 __attribute__((vector_size(16)));\n".to_owned();
-    let mut case = Case { signatures: CSignatures { types, ..CSignatures::default() }, names, source };
+    let mut case = Case::without_records(target);
     for index in 0..RECORDS_PER_CASE {
         record_draw(&mut random, target, &mut case, &format!("Record{index}"));
     }
     let rows = case.signatures.types.len() as u64;
     let type_draw = |random: &mut Random, first: u64| {
         // Half the values are records, the rows after the scalars.
-        let records = u64::from(VECTOR) + 1;
+        let records = u64::from(RECORDS_START);
         if random.happens(500) { records + random.below(rows - records) } else { first + random.below(rows - first) }
     };
     for index in 0..SIGNATURES_PER_CASE {

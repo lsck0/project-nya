@@ -1,7 +1,7 @@
 //! The scalar C calls of `codegen_llvm/c_call.rs` as instructions, beside the pinned clang's for the same calls in C.
 //! `tests/c_abi/c_call.rs` holds the aggregates and both directions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use backend::ir::{Class, FunctionBuilder, Module, SymbolKind, Symbols, Type, Val
 use fuzz::differential::clang_version_check;
 use harness::sim::{Platform, ProcessCommand};
 
-use super::target_object;
+use super::{fastisel_fallbacks, target_object};
 use crate::{BUILD_DIRECTORY, arguments};
 
 /// A triple of each target row of R-012.
@@ -172,4 +172,147 @@ fn c_calls_compile_to_clangs_instructions_on_every_target() {
             assert_eq!(given.get(name), Some(instructions), "`{name}` on {triple}, nya left and clang right");
         }
     }
+}
+
+// -------------------------------------------------------------------------------------------- what FastISel selects
+
+/// A layout each architecture passes in another way.
+struct Shape {
+    name: &'static str,
+    size: u64,
+    fields: &'static [(u64, Class)],
+}
+
+const SHAPES: [Shape; 6] = [
+    Shape { name: "word", size: 8, fields: &[(0, Class::U64)] },
+    Shape { name: "words", size: 16, fields: &[(0, Class::U64), (8, Class::U64)] },
+    Shape { name: "floats", size: 8, fields: &[(0, Class::F32), (4, Class::F32)] },
+    Shape { name: "mixed", size: 16, fields: &[(0, Class::U64), (8, Class::F64)] },
+    Shape { name: "large", size: 24, fields: &[(0, Class::U64), (8, Class::U64), (16, Class::U64)] },
+    Shape {
+        name: "huge",
+        size: 40,
+        fields: &[(0, Class::U64), (8, Class::U64), (16, Class::U64), (24, Class::U64), (32, Class::U64)],
+    },
+];
+
+fn shape_type(builder: &mut FunctionBuilder, shape: &Shape) -> Type {
+    let fields: Vec<(u64, Type)> = shape.fields.iter().map(|(offset, class)| (*offset, Type::class(*class))).collect();
+    builder.layout_add(shape.size, 8, &fields)
+}
+
+/// Of each shape a function that passes it to C, one that takes it from C and one that C calls with it and that gives
+/// it back; beside them a variadic call.
+fn shapes_module() -> Module {
+    let pointer = Type::class(Class::Pointer);
+    let mut symbols = Symbols::default();
+    let mut functions = Vec::new();
+    for shape in &SHAPES {
+        let name = shape.name;
+        let symbol = symbols.add(SymbolKind::Function, format!("unit.argument_{name}").as_bytes());
+        let take = symbols.add(SymbolKind::CFunction, format!("take_{name}").as_bytes());
+        let mut builder = FunctionBuilder::new(symbol, &[pointer], Type::VOID);
+        let aggregate = shape_type(&mut builder, shape);
+        let value = builder.load(aggregate, builder.parameter(0));
+        let take = builder.address(take);
+        builder.call_c(take, Type::VOID, &[value]);
+        builder.return_value(None);
+        functions.push(builder.finish());
+
+        let symbol = symbols.add(SymbolKind::Function, format!("unit.result_{name}").as_bytes());
+        let give = symbols.add(SymbolKind::CFunction, format!("give_{name}").as_bytes());
+        let mut builder = FunctionBuilder::new(symbol, &[pointer], Type::VOID);
+        let aggregate = shape_type(&mut builder, shape);
+        let give = builder.address(give);
+        let value = builder.call_c(give, aggregate, &[]);
+        builder.copy(aggregate, builder.parameter(0), value);
+        builder.return_value(None);
+        functions.push(builder.finish());
+
+        let symbol = symbols.add(SymbolKind::Function, format!("unit.wrapped_{name}").as_bytes());
+        let mut builder = FunctionBuilder::new(symbol, &[Type::layout(0)], Type::layout(0));
+        shape_type(&mut builder, shape);
+        builder.c_symbol_set(symbols.add(SymbolKind::CFunction, format!("wrapper_{name}").as_bytes()));
+        builder.return_value(Some(builder.parameter(0)));
+        functions.push(builder.finish());
+    }
+    let symbol = symbols.add(SymbolKind::Function, b"unit.variadic");
+    let print = symbols.add(SymbolKind::CFunction, b"printf");
+    let mut builder = FunctionBuilder::new(symbol, &[pointer], Type::VOID);
+    let print = builder.address(print);
+    let number = builder.integer(Class::S32, 1);
+    builder.call_c_variadic(print, Type::class(Class::S32), 1, &[builder.parameter(0), number]);
+    builder.return_value(None);
+    functions.push(builder.finish());
+    Module { name: "unit".to_owned(), symbols, functions, entry: None }
+}
+
+/// The C calls and wrappers that leave FastISel, COMPILER_SPEC, Backends, linking and targets, are these and no other.
+#[test]
+fn c_values_fall_back_only_where_the_spec_says() {
+    let platform = Platform::real();
+    let expected: [(&str, &[&str]); 2] = [
+        (
+            "x86_64-unknown-linux-gnu",
+            &[
+                "argument_floats",
+                "argument_huge",
+                "result_floats",
+                "wrapper_floats",
+                "wrapper_huge",
+                "wrapper_large",
+                "wrapper_mixed",
+                "wrapper_words",
+            ],
+        ),
+        (
+            "aarch64-unknown-linux-gnu",
+            &[
+                "argument_floats",
+                "argument_mixed",
+                "argument_words",
+                "result_huge",
+                "result_large",
+                "variadic",
+                "wrapper_floats",
+                "wrapper_huge",
+                "wrapper_large",
+                "wrapper_mixed",
+                "wrapper_words",
+            ],
+        ),
+    ];
+    for (triple, expected) in expected {
+        let mut found = BTreeSet::new();
+        for (_, definition) in fastisel_fallbacks(&platform, triple, shapes_module()) {
+            let name = definition.split_once('@').and_then(|(_, rest)| rest.split('(').next());
+            found.insert(name.unwrap_or_default().trim_start_matches("unit.").to_owned());
+        }
+        let expected: BTreeSet<String> = expected.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(found, expected, "on {triple}");
+    }
+}
+
+/// WebAssembly types a function, so calls of a function the module defines for C have to agree with its definition.
+#[test]
+fn a_call_unlike_the_modules_own_c_function_is_refused_on_wasm64() {
+    let module = |argument: Class| {
+        let mut symbols = Symbols::default();
+        let exported = symbols.add(SymbolKind::CFunction, b"exported");
+        let symbol = symbols.add(SymbolKind::Function, b"unit.exported");
+        let mut callee = FunctionBuilder::new(symbol, &[Type::class(Class::U32)], Type::VOID);
+        callee.c_symbol_set(exported);
+        callee.return_value(None);
+        let symbol = symbols.add(SymbolKind::Function, b"unit.caller");
+        let mut caller = FunctionBuilder::new(symbol, &[], Type::VOID);
+        let address = caller.address(exported);
+        let value = caller.integer(argument, 1);
+        caller.call_c(address, Type::VOID, &[value]);
+        caller.return_value(None);
+        let functions = vec![callee.finish(), caller.finish()];
+        Module { name: "unit".to_owned(), symbols, functions, entry: None }
+    };
+    target_object("wasm64-unknown-unknown", module(Class::U32)).expect("the call and the definition agree");
+    let refused = target_object("wasm64-unknown-unknown", module(Class::U64)).expect_err("they differ");
+    assert!(refused.to_string().contains("`exported`"), "{refused}");
 }
