@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::signatures::prelude_operator_read;
 use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, path_within, scope_path, type_symbol};
 use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
 use crate::lang::Scalar;
@@ -108,25 +109,39 @@ pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
 /// A declaration's symbol up to its parameter types, `<scope path>.<name>`, an operator's signature alone read for the
 /// type its name holds.
 pub fn declaration_path(db: Db<'_>, declaration: Declaration) -> String {
-    declaration_path_within(db, &scope_path(db, declaration.file(db)), declaration)
+    let scope = scope_path(db, declaration.file(db));
+    let name = declaration_name(db, declaration);
+    if !name.is_empty() {
+        return path_within(db, &scope, declaration, name);
+    }
+    match &queries::declaration_signature(db, declaration).kind {
+        SignatureKind::Operator(operator) => {
+            let name = operator_name(db, operator.owner, name_text(db, operator.operator));
+            path_within(db, &scope, declaration, &name)
+        }
+        _ => path_within(db, &scope, declaration, name),
+    }
 }
 
-/// `declaration_path` with the scope path of the declaration's file at hand, for a caller that asks a whole file's.
+/// `declaration_path` for a caller that lists a whole file's, whose scope path is at hand: an operator of the prelude
+/// is named without the rest of its signature.
 pub fn declaration_path_within(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
     let name = declaration_name(db, declaration);
     if !name.is_empty() {
         return path_within(db, scope, declaration, name);
     }
-    match &queries::declaration_signature(db, declaration).kind {
-        SignatureKind::Operator(operator) => {
-            let owner = type_symbol(db, operator.owner);
-            let name = match name_text(db, operator.operator) {
-                "" => format!("{owner}.(_)"),
-                symbol => format!("{owner}.(_ {symbol} _)"),
-            };
-            path_within(db, scope, declaration, &name)
-        }
-        _ => path_within(db, scope, declaration, name),
+    match prelude_operator_read(db, declaration) {
+        Some((owner, operator)) => path_within(db, scope, declaration, &operator_name(db, owner, &operator)),
+        None => declaration_path(db, declaration),
+    }
+}
+
+/// An operator's name after its scope path, `u64.(_ + _)`, and a conversion's, which has no operator, `u64.(_)`.
+fn operator_name(db: Db<'_>, owner: Type, operator: &str) -> String {
+    let owner = type_symbol(db, owner);
+    match operator {
+        "" => format!("{owner}.(_)"),
+        symbol => format!("{owner}.(_ {symbol} _)"),
     }
 }
 

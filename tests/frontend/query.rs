@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use frontend::check::type_symbol;
+use frontend::check::{declaration_path, declaration_path_within, type_symbol};
 use frontend::database::{SourceFile, supported};
 use frontend::loader::{self, Layout, Loaded};
 use frontend::query::{
@@ -220,6 +220,23 @@ fn members_are_the_fields_of_the_value_before_the_dot_complete_or_not() {
     for written in ["let wide := 1;", "let wide := box.width.", "let wide := box", "let wide := shapes.", "missing."] {
         assert_eq!(members_after(written), [], "after `{written}`");
     }
+}
+
+/// `symbols` names an operator of the prelude without its whole signature, by the path the signature gives.
+#[test]
+fn symbols_name_each_operator_as_its_signature_does() {
+    let loaded = shapes_program();
+    let database = &loaded.database;
+    let mut operators = 0;
+    for &file in database.files() {
+        let scope = database.scope_path(file);
+        for &declaration in &database.file_summary(file).declarations {
+            let listed = declaration_path_within(database, &scope, declaration);
+            assert_eq!(listed, declaration_path(database, declaration));
+            operators += usize::from(listed.ends_with("_)"));
+        }
+    }
+    assert!(operators > 100, "the prelude's operators and conversions are among them: {operators}");
 }
 
 /// A file that does not parse answers nothing and names why; the others answer still.

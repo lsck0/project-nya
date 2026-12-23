@@ -854,6 +854,36 @@ pub(super) fn type_read<'read>(
     (written, reader.diagnostics)
 }
 
+/// The operator between the blanks of `Owner.(_ + _)`; `None` for any other form.
+fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -> Option<&'syntax str> {
+    let form = view.slot(name, 1).map_or("", |node| view.text(node));
+    let mut words = form.trim().trim_start_matches('(').trim_end_matches(')').split_whitespace();
+    let (Some("_"), Some(operator), Some("_"), None) = (words.next(), words.next(), words.next(), words.next()) else {
+        return None;
+    };
+    Some(operator)
+}
+
+/// The owner and the operator of a prelude's `Owner.(_ + _)`, or of its conversion, `Owner.(_)`, whose operator is
+/// empty, read from the declaration's name alone. `None` for any other declaration and where the name does not tell,
+/// which the signature then answers.
+pub(super) fn prelude_operator_read(db: Db<'_>, declaration: Declaration) -> Option<(Type, String)> {
+    if prelude(db) != Some(declaration.file(db)) {
+        return None;
+    }
+    let syntax = queries::signature_syntax(db, declaration).filter(|syntax| syntax.fault == SyntaxFault::None)?;
+    let view = View::new(&syntax);
+    let name = view.declaration().and_then(|node| view.slot(node, 0))?;
+    let operator = match view.kind(name) {
+        NodeKind::Convert => "",
+        NodeKind::MemberOperator => operator_written(&view, name)?,
+        _ => return None,
+    };
+    let scope = Scope::of(db, declaration);
+    let (owner, _) = type_read(db, scope, view, &[], view.slot(name, 0)?, Seen::NOTHING);
+    (!owner.is_error()).then(|| (owner, operator.to_owned()))
+}
+
 /// `declaration_signature`'s body.
 pub(crate) fn signature_build(db: Db<'_>, declaration: Declaration) -> Signature {
     signature_read(db, declaration, Seen::NOTHING)
@@ -1143,13 +1173,8 @@ impl SignatureReader<'_> {
             }
             _ if prelude(self.db) != Some(self.scope.file) => harness::not_supported("P2"),
             _ => {
-                let operator_name = self.view.slot(name, 1).map_or("", |node| self.view.text(node));
-                let inner = operator_name.trim().trim_start_matches('(').trim_end_matches(')');
-                let words: Vec<&str> = inner.split_whitespace().collect();
-                match words.as_slice() {
-                    ["_", operator, "_"] if function.parameters.len() == 2 => name_intern(self.db, operator),
-                    _ => harness::not_supported("P1b"),
-                }
+                let operator = operator_written(&self.view, name).filter(|_| function.parameters.len() == 2);
+                name_intern(self.db, operator.unwrap_or_else(|| harness::not_supported("P1b")))
             }
         };
         SignatureKind::Operator(OperatorSignature { owner, operator, group, function })
