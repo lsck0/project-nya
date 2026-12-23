@@ -18,7 +18,7 @@ use harness::jobs::{Executor, map};
 use harness::log::Level;
 use harness::sim::{FileSystem, Platform};
 
-use crate::database::{CheckRun, Database, FileSummary, Import, SourceFile, SourceText};
+use crate::database::{CheckRun, Database, FileHead, SourceFile, SourceText};
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 
 /// The variable that names the toolchain's `std/` for tests, over both other places.
@@ -256,8 +256,8 @@ pub fn import_text(layout: &Layout, path: &Path) -> Option<String> {
 }
 
 /// The one diagnostic of an import that names no file, at its path literal, R-143.
-fn import_diagnostic(problem: &ImportProblem, text: &str, import: &Import) -> Diagnostic {
-    let span = Span::new(FileId(0), import.span[0], import.span[1]);
+fn import_diagnostic(problem: &ImportProblem, text: &str, [start, end]: [u32; 2]) -> Diagnostic {
+    let span = Span::new(FileId(0), start, end);
     match problem {
         ImportProblem::NotAPath => {
             Diagnostic::error(Code::ImportUnresolved, format!("`{text}` is no path from the project root or `std/`"))
@@ -304,7 +304,8 @@ pub struct Loaded {
 impl Loaded {
     /// The program of `roots` before its first `refresh`: it holds nothing. `threads` is `Database::new`'s.
     pub fn new(layout: Layout, threads: usize, roots: &[PathBuf]) -> Self {
-        let database = Database::new(layout, threads);
+        let mut database = Database::new(layout, threads);
+        database.roots_set(roots.to_vec());
         Self { database, files: Vec::new(), import_diagnostics: Vec::new(), roots: roots.to_vec() }
     }
 
@@ -466,7 +467,7 @@ impl Loaded {
                             Err((_, error)) if is_absent(&error) => ImportProblem::Missing(path),
                             Err((unread, error)) => ImportProblem::Unreadable(unread, error.to_string()),
                         };
-                        import_diagnostics.push((file, import_diagnostic(&problem, &text, &import)));
+                        import_diagnostics.push((file, import_diagnostic(&problem, &text, import)));
                     }
                     (read, _) => {
                         paths.push(path);
@@ -479,15 +480,14 @@ impl Loaded {
             }
             database.apply_edit(&paths, texts);
             let read: Vec<SourceFile> = paths.iter().filter_map(|path| database.file(path)).collect();
-            let summaries = files_summarize(database, executor, &read);
+            let heads = files_read(database, executor, &read);
             let held = held.keys().filter_map(|path| database.file(path));
-            let mut reached: Vec<(SourceFile, Arc<FileSummary>)> =
-                held.map(|file| (file, database.file_summary(file))).chain(read.into_iter().zip(summaries)).collect();
+            let mut reached: Vec<(SourceFile, FileHead)> =
+                held.map(|file| (file, database.file_head(file))).chain(read.into_iter().zip(heads)).collect();
             reached.sort_by(|left, right| database.path(left.0).cmp(database.path(right.0)));
-            for (file, summary) in reached {
+            for (file, head) in reached {
                 files.push(LoadedFile { file, round });
-                for import in &summary.imports {
-                    let text = summary.import_path(import);
+                for (text, span) in &head.imports {
                     let resolved = import_resolve(database.layout(), text)
                         .and_then(|path| Ok((binding_find(platform.files.as_ref(), &path)?, path)));
                     match resolved {
@@ -498,12 +498,12 @@ impl Loaded {
                         }
                         Ok((None, path)) => {
                             if known.insert(path.file.clone()) {
-                                next.insert(path.file, Some((file, *import, text.to_owned(), path.directory)));
+                                next.insert(path.file, Some((file, *span, text.clone(), path.directory)));
                             }
                         }
                         Err(problem) => {
-                            if refused.insert(text.to_owned()) {
-                                import_diagnostics.push((file, import_diagnostic(&problem, text, import)));
+                            if refused.insert(text.clone()) {
+                                import_diagnostics.push((file, import_diagnostic(&problem, text, *span)));
                             }
                         }
                     }
@@ -523,9 +523,9 @@ impl Loaded {
     }
 }
 
-/// The first import that named a pending file: its importing file, the import, its text and the directory it names when
-/// the file does not exist.
-type Importer = (SourceFile, Import, String, PathBuf);
+/// The first import that named a pending file: its importing file, the bytes of its string, its text and the directory
+/// it names when the file does not exist.
+type Importer = (SourceFile, [u32; 2], String, PathBuf);
 
 /// The directories no walk enters, R-228's layout: what `nya` generates and the dependencies' own checkouts.
 const DIRECTORIES_SKIPPED: &[&str] = &["out", VENDOR_DIRECTORY];
@@ -641,36 +641,42 @@ pub fn load_roots(platform: &Platform, executor: &dyn Executor, layout: Layout, 
     loaded
 }
 
-/// Each file's summary, in the files' order, through `jobs::map` in batches of one file per thread, the trees past
+/// Each file's head, in the files' order, through `jobs::map` in batches of one file per thread, the trees past
 /// `file_parse`'s LRU dropped after each batch. The files go largest first, so a batch's files are of like size and
 /// its threads finish together at the barrier the eviction needs.
-fn files_summarize(database: &mut Database, executor: &dyn Executor, files: &[SourceFile]) -> Vec<Arc<FileSummary>> {
+fn files_read(database: &mut Database, executor: &dyn Executor, files: &[SourceFile]) -> Vec<FileHead> {
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&index| std::cmp::Reverse(database.text(files[index]).bytes().len()));
-    let mut summaries: Vec<Option<Arc<FileSummary>>> = vec![None; files.len()];
+    let mut heads: Vec<Option<FileHead>> = vec![None; files.len()];
     for batch in order.chunks(executor.thread_count().max(1)) {
         let jobs: Vec<(Database, SourceFile)> = batch.iter().map(|&index| (database.clone(), files[index])).collect();
-        let batch_summaries = results(map(executor, jobs, Arc::new(|(database, file)| file_load(&database, file))));
-        for (&index, summary) in batch.iter().zip(batch_summaries) {
-            summaries[index] = Some(summary);
+        let batch_heads = results(map(executor, jobs, Arc::new(|(database, file)| file_load(&database, file))));
+        for (&index, head) in batch.iter().zip(batch_heads) {
+            heads[index] = Some(head);
         }
         database.trees_evict();
     }
-    summaries.into_iter().flatten().collect()
+    heads.into_iter().flatten().collect()
 }
 
-/// One file's job: its summary, its diagnostics and each declaration's copies, so its tree is read while it is the
-/// thread's one cached tree and evicting it later costs no second parse.
-fn file_load(database: &Database, file: SourceFile) -> Arc<FileSummary> {
-    let summary = database.file_summary(file);
+/// One file's job: its head, its diagnostics and each declaration's copies, so its tree is read while it is the
+/// thread's one cached tree and evicting it later costs no second parse. An outlined file has no tree and its
+/// declarations wait for their first use.
+fn file_load(database: &Database, file: SourceFile) -> FileHead {
+    let declarations = match database.file_outline(file) {
+        Some(outline) => outline.entries.len(),
+        None => {
+            let summary = database.file_summary(file);
+            for &declaration in &summary.declarations {
+                database.signature_syntax(declaration);
+            }
+            summary.declarations.len()
+        }
+    } as u64;
     database.file_diagnostics(file);
-    for &declaration in &summary.declarations {
-        database.signature_syntax(declaration);
-    }
-    let declarations = summary.declarations.len() as u64;
     harness::log!(Level::Debug, "load.file", database.text(file).bytes().len() as u64, declarations);
     harness::counter!("load.declarations", declarations);
-    summary
+    database.file_head(file)
 }
 
 /// Each path's bytes, read through `FileSystem`, one job per path.

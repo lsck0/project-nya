@@ -10,7 +10,8 @@ use std::path::Path;
 
 use crate::check::{self, SignatureKind, Type, TypeKey};
 use crate::database::{
-    Database, Declaration, DeclarationKind, DeclarationSyntax, ScopeTarget, SourceFile, declaration_name, name_text,
+    Database, Declaration, DeclarationKind, DeclarationSyntax, ScopeTarget, SourceFile, declaration_name,
+    declarations_within, name_text, scope_entries,
 };
 use crate::layout::LayoutKind;
 use crate::loader::import_text;
@@ -194,7 +195,7 @@ pub fn declaration_written(database: &Database, file: SourceFile, declaration: D
     if let Some(import) = import_of(database, file, scope) {
         return Written::Here(format!("{import}.{name}"));
     }
-    match import_edit(database, file, database.path(scope), database.file_summary(scope).scope_name()) {
+    match import_edit(database, file, database.path(scope), &database.file_head(scope).scope_name) {
         Some(import) => {
             let written = format!("{}.{name}", import.name);
             Written::Through(import, written)
@@ -204,28 +205,23 @@ pub fn declaration_written(database: &Database, file: SourceFile, declaration: D
 }
 
 fn is_public(database: &Database, declaration: Declaration) -> bool {
-    let summary = database.file_summary(declaration.file(database));
-    let index = summary.declarations.iter().position(|&other| other == declaration);
-    index.is_some_and(|index| summary.entries[index].public)
+    let entries = scope_entries(database, declaration.file(database));
+    entries.iter().any(|entry| entry.declaration == declaration && entry.is_public)
 }
 
 fn declares(database: &Database, file: SourceFile, name: &str) -> bool {
-    let summary = database.file_summary(file);
-    summary.entries.iter().any(|entry| summary.text_of(entry.name) == name)
+    scope_entries(database, file).iter().any(|entry| entry.name == name)
 }
 
 /// The name under which `file` imports the scope of `imported`.
 pub fn import_of(database: &Database, file: SourceFile, imported: SourceFile) -> Option<String> {
-    let summary = database.file_summary(file);
-    let imports =
-        summary.entries.iter().zip(&summary.declarations).filter(|(entry, _)| entry.kind == DeclarationKind::Import);
-    for (entry, &declaration) in imports {
-        if database.declaration_signature(declaration).kind == SignatureKind::Import(Some(ScopeTarget::File(imported)))
-        {
-            return Some(summary.text_of(entry.name).to_owned());
-        }
-    }
-    None
+    let entries = scope_entries(database, file).into_iter();
+    let mut imports = entries.filter(|entry| entry.kind == DeclarationKind::Import);
+    let import = imports.find(|import| {
+        let signature = database.declaration_signature(import.declaration);
+        signature.kind == SignatureKind::Import(Some(ScopeTarget::File(imported)))
+    });
+    import.map(|import| import.name.to_owned())
 }
 
 /// An import a file lacks: the name it takes there and the text to insert.
@@ -411,7 +407,7 @@ pub fn hints(database: &Database, file: SourceFile, range: [u32; 2], kinds: Hint
         return Vec::new();
     }
     let mut hints = Vec::new();
-    for placed in query::declarations_within(database, file, range) {
+    for placed in declarations_within(database, file, range) {
         if placed.kind != DeclarationKind::Function {
             continue;
         }

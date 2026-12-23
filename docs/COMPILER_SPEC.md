@@ -105,6 +105,7 @@ nya <command>
        file_precedence -> precedence_table -> expression_fold per declaration, syntax only  R-269 R-270
        file_summary -> declaration_syntax -> signature_syntax -> declaration_signature -> constant_value
        file_summary -> scope_declarations, names resolved per scope
+       file_outline -> outline_named, for a file of std/: a declaration parsed when the program first names it
        body_check per instance, compile time interpreter called from checking            R-077 to R-081
        expansion per use: templates copied in body_check, macro code native, cached     R-268 R-345
   -> @check functions and the build's message loop over the typed program                R-246 R-260
@@ -122,6 +123,8 @@ so an inserted line leaves every result below it equal and salsa backdates it.
 | load             | inputs `SourceFile`, `EmbeddedFile`  | bytes through `FileSystem`, git clones through `GitRemote`   | per file         |
 | lex and parse    | `file_parse(file)`                   | `SyntaxTree`: token and node arrays, `extra: Vec<u32>`       | per file         |
 | summary          | `file_summary(file)`                 | scope line, declaration names and kinds (type, function, constant, import), signature syntax hashes, tags | per file         |
+| outline          | `file_outline(file)`, `is_outlined(file)` | of a file of `std/` the command does not name: each top level declaration's name, kind and bytes, without a token or a tree | per file |
+| outlined names   | `outline_named(file, key)`, `outlined_attached(program, key)` | the `DeclarationTable` of one name of an outlined file, and what the outlined files attach under one name | per name the program looks up |
 | declaration syntax | `declaration_syntax(declaration)`  | the declaration's tokens and nodes copied out, position-free, R-381, compared by value | per declaration |
 | signature syntax | `signature_syntax(declaration)`      | the copy with its body removed, the one input of `declaration_signature`, R-381 | per declaration |
 | scopes and names | `scope_declarations(scope)`          | `DeclarationTable` sorted by name, overload sets as ranges   | per scope        |
@@ -333,8 +336,8 @@ commit, R-286, R-291. `scope "github.com/someone/thing/parse"` reads `vendor/git
 is no registry, no lock file beside git and no version solver: the root's import of a repository decides its commit for
 the whole program. The path in `scope "..."` is a string literal, so the import graph comes from syntax alone, R-024,
 before any checking. The loader is a fixpoint over the database: it sets the root as an input, reads `file_summary` for
-its imports, adds each new file as an input and repeats until no import is new, so each file parses once, in
-`file_parse`, and the loader parses nothing itself. An edit re-reads only the paths the watcher reported and runs the
+its imports, or `file_outline` of a file of `std/`, adds each new file as an input and repeats until no import is new,
+so each file parses once, in `file_parse`, and the loader parses nothing itself. An edit re-reads only the paths the watcher reported and runs the
 fixpoint again only when a summary's imports or a directory's listing changed: `Loaded::refresh` lists the directories
 anew, reads what the database does not hold and drops what no import leads to any more, and each import's path is a
 query of its own, so what names neither the directory nor the file executes nothing. Measured 2026-12-22 (design repo:
@@ -448,18 +451,33 @@ per line, a 2.2 GB peak to about 1.7 GB.
 
 Revalidation costs about 200 ns per memo the asked query reaches, so the edit path never asks a whole-program query: a
 body's operators and conversions are looked up in `file_operators(file)` of `std/core` and of the scopes declaring its
-operands' types, never in an index of the program. A body's chains fold by `precedence_table(program)`, which reads
-every file, so a program that stays open for edits holds what each file declares of precedence as one input of high
-durability: `precedence_hold` writes it between the load and the first check, and `apply_edit` writes it again only when
-an edited file's `file_precedence` differs from the held one. A load of a held program takes the files that left out of
-it and reads those it adds in its jobs, and the `precedence_hold` after it adds them. A body edit then visits the
-table's memo and no file's, and a memo of `std` that folds a chain verifies in O(1) after a project edit. Without the
-hold, as in a command that checks once, the table asks each file's query and holds the same. The scheduler asks the
-edited files' declaration queries and, through its reverse index of `callees` and resolutions, the dependants of a
-changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off the edit path.
-The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads from it beside
-the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26 ms, a
-whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
+operands' types, and what is attached to a type in `file_attachments(file)` of the same scopes and, by name, in
+`outlined_attached` of `std/`, never in an index of the program. A body's chains fold by `precedence_table(program)`,
+which reads every file, so a program that stays open for edits holds what each file declares of precedence as one input
+of high durability: `precedence_hold` writes it between the load and the first check, and `apply_edit` writes it again
+only when an edited file's `file_precedence` differs from the held one. A load of a held program takes the files that
+left out of it and reads those it adds in its jobs, and the `precedence_hold` after it adds them. A body edit then
+visits the table's memo and no file's, and a memo of `std` that folds a chain verifies in O(1) after a project edit.
+Without the hold, as in a command that checks once, the table asks each file's query and holds the same. The scheduler
+asks the edited files' declaration queries and, through its reverse index of `callees` and resolutions, the dependants
+of a changed summary; `call_graph`, `tagged`, `build_loop` and the link reach every declaration and run off the edit
+path. The trace counter `schedule.asked` counts the declarations the scheduler asks, so a revision's work reads from it
+beside the query spans. Measured 2026-12-22 at 100k declarations: a body edit's own queries revalidate in 0.21 to 0.26
+ms, a whole-program root in 243 to 287 ms (design repo: `notes/2026-12-22-spikes/salsa.md`).
+
+A program pays for what it uses of `std/`, not for what `std/` holds. `file_outline` reads a file of `std/` in one pass
+over its bytes, a bit per byte and class in blocks of 64, into 40 bytes per declaration: its name, kind and place. A
+name the program looks up, a member or operator of a type it has or a form by its first word is found by the hash of the
+whole name; the declaration found is parsed from its own bytes, its signature read at that first use and its body
+checked at the first instance the program reaches. Every query below `declaration_syntax` is the one a project's file
+has. A mistake in `std/` is reported where a program reads it, at its own place, and nothing is said of a declaration
+no program names, but one the precedence table reads for every program and that does not parse, an import, the
+constants of groups and the first operator of each symbol and mark: each name found is noted beside the queries, a set that may hold a name an edit has since removed, so
+where a noted name is mistaken a database built anew from the same files says whether the program still reads it, and the
+answer after an edit is a fresh database's. An operator is looked up at the types
+of its operands, so one of `std/` is attached to the type of one of them, which a test holds; `nya check std/core.nl` reads the file it is given whole, as a test does with every file of
+`std/`, and a file whose shape the pass does not know is read whole too. The bench `check_grown_std` checks the program of the
+`check` bench over a `std/core` of ten times the size, so its budget is what an unused declaration costs.
 
 The `scope name;` first line, R-238, is part of `file_summary`. A directory's scope reads the stated names of its files'
 summaries, R-021, so renaming a scope is a summary change and a body edit never is.
@@ -774,7 +792,7 @@ untrapped beside the checked `add`; `and`, `or` and `not` are the logical operat
 | `float_add`, `float_subtract`, `float_multiply`, `float_divide`, `float_multiply_add` | `f32`, `f64` or vectors of one type | IEEE 754, round to nearest even, subnormals kept; `float_multiply_add` always fused, never by a libm | none |
 | `float_negate`                          | an `f32`, `f64` or vector of one  | the sign bit flipped, NaN included, per lane              | none |
 | `convert`                               | a value and a target type         | exact: widening, or narrowing, float to integer and integer to float whose value the target holds | `overflow` when it does not |
-| `convert_wrap`                          | an integer and a narrower integer type | the low bits                                         | none |
+| `convert_wrap`                          | an integer and an integer type no wider | the low bits                                         | none |
 | `convert_round`                         | a value and a float type, or a float and an integer type | to nearest, ties to even           | `overflow` on NaN, an infinity or a value past an integer target |
 | `convert_truncate`                      | a float and an integer type       | toward zero                                               | `overflow` on NaN, an infinity or a value past the target |
 | `convert_saturate`                      | a float or integer and an integer type | clamped to the target's range, NaN to zero           | none |
@@ -1992,6 +2010,7 @@ same change, a ratchet that needs no decision, and only a rise needs one.
 | `build_loop`                 | generated program, job orders | message order equals canonical order         |
 | `incremental_edit`           | program plus edit script      | incremental equals fresh                     |
 | `language_server`            | a document's text before and after an edit | the session's answers equal a fresh open's, the formatting's edits give `nya format`'s text, never a panic, R-005, R-081 |
+| `outline`                    | bytes as a file of `std/`     | its outline and its slices equal its tree    |
 | `fold`                       | chains over random group graphs | equals precedence climbing over the graph  |
 | `hygiene`                    | templates and callers         | alpha-equivalent under renames in the caller |
 | `expand`                     | bytes                         | no panic; the core tree's spans hold, a user's token stands at its origin, every jump has a target or a diagnostic, the core text parses to the core tree, and the reference evaluator runs the body as written and in core forms alike, R-268, R-271, R-273 |

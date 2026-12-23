@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use frontend::completion::{Outside, OutsideScope};
-use frontend::database::{Database, FileSummary, ReadStop, ReadToken, SourceFile, SourceText};
+use frontend::database::{Database, FileHead, ReadStop, ReadToken, SourceFile, SourceText};
 use frontend::diagnostic::{self, Applicability, Code, Diagnostic, FileId, Severity};
 use frontend::editor::HintKinds;
 use frontend::format::tree_format;
@@ -407,7 +407,7 @@ struct Check {
     targets: std::vec::IntoIter<Target>,
 }
 
-const _: () = assert!(size_of::<Check>() == 240);
+const _: () = assert!(size_of::<Check>() == 248);
 
 impl Check {
     /// Publishes the next target's diagnostics, and goes on in the background, until an edit ends its revision. A
@@ -1392,7 +1392,7 @@ impl Program {
         }
         let loaded = &mut self.loaded;
         let moved = shared.catch(|| {
-            let before: Vec<Arc<FileSummary>> = files.iter().map(|&file| loaded.database.file_summary(file)).collect();
+            let before: Vec<FileHead> = files.iter().map(|&file| loaded.database.file_head(file)).collect();
             loaded.database.apply_edit(&paths, texts);
             files.iter().zip(before).all(|(&file, before)| imports_move(loaded, file, &before))
         });
@@ -1442,9 +1442,8 @@ fn loaded_empty(shared: &Shared, layout: Layout, executor: &dyn Executor, roots:
 fn imports_unfiled(database: &Database) -> BTreeSet<ImportPath> {
     let mut unfiled = BTreeSet::new();
     for &file in database.files() {
-        let summary = database.file_summary(file);
-        for import in &summary.imports {
-            if let Ok(path) = loader::import_resolve(database.layout(), summary.import_path(import))
+        for (import, _) in &database.file_head(file).imports {
+            if let Ok(path) = loader::import_resolve(database.layout(), import)
                 && database.file(&path.file).is_none()
             {
                 unfiled.insert(path);
@@ -1456,22 +1455,17 @@ fn imports_unfiled(database: &Database) -> BTreeSet<ImportPath> {
 
 /// Moves the loader's diagnostics of `file`'s imports to where the edit left them; false when the file no longer names
 /// the same imports in the same order.
-fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileSummary) -> bool {
-    let after = loaded.database.file_summary(file);
-    let same = before.imports.len() == after.imports.len()
-        && before
-            .imports
-            .iter()
-            .zip(&after.imports)
-            .all(|(old, new)| before.import_path(old) == after.import_path(new));
-    if !same {
+fn imports_move(loaded: &mut Loaded, file: SourceFile, before: &FileHead) -> bool {
+    let after = loaded.database.file_head(file);
+    let before_paths = before.imports.iter().map(|(path, _)| path);
+    if !before_paths.eq(after.imports.iter().map(|(path, _)| path)) {
         return false;
     }
     let mut diagnostics = loaded.import_diagnostics.iter_mut().filter(|(importer, _)| *importer == file);
     for label in diagnostics.by_ref().flat_map(|(_, diagnostic)| &mut diagnostic.labels) {
-        let moved = before.imports.iter().position(|import| import.span == [label.span.start, label.span.end]);
+        let moved = before.imports.iter().position(|(_, span)| *span == [label.span.start, label.span.end]);
         if let Some(index) = moved {
-            [label.span.start, label.span.end] = after.imports[index].span;
+            [label.span.start, label.span.end] = after.imports[index].1;
         }
     }
     true

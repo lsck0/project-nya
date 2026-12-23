@@ -118,6 +118,20 @@ fn a_switch_binds_a_variant_s_payload_and_a_guard_reads_it() {
     );
 }
 
+/// The variants of a generic union are its declaration's, whatever its arguments.
+#[test]
+fn a_switch_matches_the_variants_of_an_option() {
+    answers(
+        "lower_switch_option",
+        "const doubled := fn(found: ?s32) -> s32 {\n    return switch found {\n        case .some(value) { value * 2 }\n        \
+         case .none { 1 }\n    };\n};\n\n\
+         const answer := fn() -> s32 {\n    let mut total: s32 = 0;\n    if let .some(value) := wrapped(5) { total = value; }\n    \
+         return total + doubled(.some(20)) + doubled(.none);\n};\n\n\
+         const wrapped := fn(value: s32) -> ?s32 {\n    return .some(value);\n};\n",
+        5 + 40 + 1,
+    );
+}
+
 /// An aggregate cannot cross an edge between blocks, so each arm writes it into one slot.
 #[test]
 fn a_switch_and_a_labelled_block_give_aggregates() {
@@ -270,9 +284,16 @@ const main := fn() {
     show(pick(true, true, .none));
     show(always(42));
     show(rows(10));
+    for:outer x in u64.(0)..5 {
+        for y in u64.(0)..5 {
+            if y > x { continue outer; }
+            if x == 3 { break outer; }
+            byte_put(97 + y);
+        }
+    }
 };
 ";
-    assert_eq!(program_run("lower_prelude_forms", source), (0, "78 164 9 60 42 266 ".to_owned()));
+    assert_eq!(program_run("lower_prelude_forms", source), (0, "78 164 9 60 42 266 aababc".to_owned()));
 }
 
 /// A pointer read as its pointee, R-283, is a condition, and an eager operand is of the type its parameter declares, so

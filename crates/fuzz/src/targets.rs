@@ -204,9 +204,13 @@ fn body_constants_seen(database: &Database, file: SourceFile) -> Vec<BodyConstan
 }
 
 fn database_fresh(text: &[u8]) -> (Database, SourceFile) {
+    database_fresh_at(INCREMENTAL_PATH, text)
+}
+
+fn database_fresh_at(path: &str, text: &[u8]) -> (Database, SourceFile) {
     let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
     let mut database = Database::new(layout, 1);
-    let edit = database.apply_edit(&[PathBuf::from(INCREMENTAL_PATH)], vec![SourceText::read(text.to_vec())]);
+    let edit = database.apply_edit(&[PathBuf::from(path)], vec![SourceText::read(text.to_vec())]);
     (database, edit.added[0])
 }
 
@@ -257,6 +261,42 @@ pub fn incremental_edit(bytes: &[u8]) {
     differing.dedup();
     assert_eq!(changed, differing, "the edit names exactly the declarations whose copies differ");
     assert_eq!(edited.path(file), Path::new(INCREMENTAL_PATH));
+}
+
+const OUTLINE_PATH: &str = "/toolchain/std/outlined.nl";
+
+/// The outline of a file of `std/` says of it what its tree does: the same scope name and imports, the same
+/// declarations in the same order with their names, kinds, marks and places, and a declaration parsed from its own bytes
+/// is the copy taken from the whole tree. A file that does not parse whole is held to bounds alone, since its
+/// mistakes are reported where a declaration is read.
+pub fn outline(bytes: &[u8]) {
+    let (outlined, file) = database_fresh_at(OUTLINE_PATH, bytes);
+    let Some(outline) = outlined.file_outline(file) else { return };
+    let mut before = 0;
+    for entry in &outline.entries {
+        let ordered = [before, entry.span[0], entry.name[0], entry.owner_end, entry.name[1], entry.span[1]];
+        assert!(ordered.is_sorted(), "an entry's places are in order: {entry:?}");
+        assert_eq!(bytes.get(entry.span[1] as usize - 1), Some(&b';'), "a declaration ends at its `;`");
+        assert_eq!(outline.find(entry.key, entry.ordinal), Some(entry), "an entry is found by its name");
+        before = entry.span[1];
+    }
+    let (whole, whole_file) = database_fresh_at(INCREMENTAL_PATH, bytes);
+    if !whole.file_diagnostics(whole_file).is_empty() {
+        return;
+    }
+    assert_eq!(outlined.file_head(file), whole.file_head(whole_file), "the scope name and the imports");
+    let (named, summary) = (outlined.file_summary(file), whole.file_summary(whole_file));
+    assert_eq!(outline.entries.len(), summary.entries.len(), "as many declarations");
+    for (index, entry) in outline.entries.iter().enumerate() {
+        let (declaration, copied) = (named.declarations[index], summary.declarations[index]);
+        let read = &summary.entries[index];
+        assert_eq!((entry.kind, entry.public, entry.span[0]), (read.kind, read.public, read.start), "{entry:?}");
+        let key = outlined.declaration_key(declaration);
+        assert_eq!((key.signature, key.ordinal), (u128::from(entry.key), entry.ordinal), "{entry:?}");
+        assert_eq!(key.name, whole.declaration_key(copied).name, "{entry:?}");
+        assert_eq!(outlined.declaration_syntax(declaration), whole.declaration_syntax(copied), "{entry:?}");
+        assert_eq!(outlined.signature_syntax(declaration), whole.signature_syntax(copied), "{entry:?}");
+    }
 }
 
 /// No panic; the hand parser and the tree-sitter grammar of R-007 accept alike: a tree without an error node from one
@@ -522,7 +562,7 @@ fn integer_literal_oracle(scalar: Scalar, negative: bool, magnitude: u128) -> Op
         Scalar::S32 => signed.and_then(|value| i32::try_from(value).ok()).map(|value| u128::from(value as u32)),
         Scalar::S64 => signed.and_then(|value| i64::try_from(value).ok()).map(|value| u128::from(value as u64)),
         Scalar::S128 => signed.map(|value| value as u128),
-        Scalar::B8 | Scalar::F32 | Scalar::F64 => None,
+        Scalar::B1 | Scalar::B8 | Scalar::F32 | Scalar::F64 => None,
     }
 }
 
@@ -540,7 +580,7 @@ fn integer_bounds_oracle(scalar: Scalar) -> (String, String) {
         Scalar::S32 => pair(&i32::MIN, &i32::MAX),
         Scalar::S64 => pair(&i64::MIN, &i64::MAX),
         Scalar::S128 => pair(&i128::MIN, &i128::MAX),
-        Scalar::B8 | Scalar::F32 | Scalar::F64 => pair(&0, &0),
+        Scalar::B1 | Scalar::B8 | Scalar::F32 | Scalar::F64 => pair(&0, &0),
     }
 }
 
@@ -803,6 +843,14 @@ fn query_run(loaded: &loader::Loaded, bytes: &[u8]) {
         let uses = query::references(database, target);
         uses.iter().copied().for_each(within);
         assert!(declared == location || uses.contains(&location), "{location:?} is no use of {target:?}");
+    }
+    #[cfg(feature = "backend")]
+    for &(_, instance) in database.program_instances().iter() {
+        let Some(input) = database.instance_input(instance) else { continue };
+        let module = backend::lower::module_lower("check", &[input], None);
+        if let Err(error) = backend::ir::module_verify(&module) {
+            panic!("an instance that checked lowers to IR the verifier refuses: {error}");
+        }
     }
 }
 

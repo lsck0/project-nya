@@ -515,6 +515,29 @@ No file of `engine/` has been type checked, compiled or run: it is read, formatt
 - `world`, `event.nl`, projectiles and checkpoints: their copies do not note whose they are, as `rewind/kept.nl` asks.
 - `world/value.nl`, `handles_replace`: converts into a distinct type of another module, which R-044 mostly refuses.
 
+- `CheckedBody::callees` keeps the reading `(_[_])` of a receiver that was then reached to be written, so a function
+  nothing calls is lowered beside the one that is, `call_push` in `crates/frontend/src/check/calls.rs`.
+- A template's operand that is an element is reached to be read, so a quote that writes it, `$a = 1` over `values[0]`,
+  is an error where the code written by hand is none, R-268. Expansion knows whether a quote writes an operand, and the
+  checker then reaches it to be written.
+- An argument that never gives a value fits no overload: `values[{ stop(1); 0 }]`, `stop` returning `noreturn`, is "no
+  overload takes `noreturn`". A `noreturn` value agrees with any type, R-060, so such a call ends its path unjudged.
+- A generator of sources for indexes, judged by a reference evaluator over output, exit code and trap site: struct
+  literal and union indexes, blocks, `let`, loops and labels in them, over types whose reading and writing `(_[_])` take
+  different index types. Neither `generate_body.rs` nor `generate.rs` of `crates/fuzz` writes such sources.
+- An index's trap names the user's line, R-121. A trap of `std/core`'s indexes and slices prints std's own line, `trap:
+  bounds at std/core.nl:760:22`, and R-121 wants the operation in the innermost frame outside `std`, an index's `[`
+  included, and the `for` word for a walk's check. The site is an offset in the declaration that holds `meta.trap`, so
+  the caller's site has to reach it with no cost on the path that does not trap. std's line may stand beneath the first,
+  whose later lines R-121 leaves open. `tests/backend/lower/indexing.rs::assert_stops` holds std's line until then.
+- `values[index] += 1` over a type that attaches `(_[_] = _)` is "not supported yet: P2", R-116, `check/places.rs`. By
+  R-326 the receiver and the index are evaluated once, the element is read through `(_[_])`, then the right side, then
+  one write goes through `(_[_] = _)`. The way agreed: the receiver's address, reached to be written, and the index each
+  go into a local, both calls read these locals, and a conversion stands after the read, since the two overloads may
+  take different types. The rows this adds count in `rows_extra`, or `rows_complete_assert` stops a debug build.
+- The gate `r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix` is listed for P1b and builds its array
+  from the list literal `.{ 10, 20, 30, 40 }`, P5's. Its 14 cases hold with the array built by `meta.storage_literal`.
+
 ## Spec gaps decided by the agent
 
 - 2026-12-23, nya IR's remaining rows: vectors as type words, where `f16` stands, the module's own fused multiply-add,

@@ -176,6 +176,61 @@ fn incremental_target_holds_over_mutated_edits() {
     assert!(messages.is_empty(), "the incremental_edit target panicked: {messages:?}");
 }
 
+/// Files at the edges of what the outline's pass knows: each has an outline that agrees with its tree, or none.
+const OUTLINE_INPUTS: &[&str] = &[
+    "",
+    "scope outlined;",
+    "scope outlined;\nconst x := 1",
+    "scope outlined;\nconst .{ a } := scope \"std/io\";\n",
+    "scope outlined;\nconst a := scope \"std/io\"; const b := a.print_line; const c := (a.x); const d: u8 = a.x;\n",
+    "scope outlined;\nconst a := scope \"std/io\".print_line;\n",
+    "scope outlined;\nconst f := fn() { const inner := scope \"std/io\"; }; const g := fn() -> u8 { return 1; }();\n",
+    "scope outlined;\n@lang(.x) pub const T.( _ [ _ ] ) := fn(a: T) {}; const T . (_[_]) := fn(b: T) {};\n",
+    "scope outlined;\nconst (_ // _) := fn(a: T) {};\n",
+    "scope outlined;\nconst text := \"; } \\\" \"; const byte := ';'; const raw := raw\"\\\"; // ; }\nconst x := 1;\n",
+    "scope outlined;\nconst S := struct(T: type) { a: T = 1; } requires T is .x; const f: fn(a: u8) -> u8;\n",
+    "scope outlined;\nconst x: u8[3] = .{ 1, 2, 3 }; const y := if a == b { 1 } else { 2 };\n",
+    "scope outlined;\nconst f := fn() { ) };\n",
+    "scope outlined;\n@single const x := 1;\n",
+    "scope outlined;\nconst a := f(1, // outside the scope\n    \"message\");\n",
+    "scope outlined;\nconst a := // no scope\n    \"message\"; const b := scope // no path\n    \"std/io\";\n",
+    "scope outlined;\n@intrinsic(\"copy\") pub const T.f: fn(value: $T) -> T requires T != b1; const g: b8 = a == b;\n",
+    "scope outlined;\npub const Sum := pub distinct(T: type) T; const Own := distinct u8;\n",
+    "scope outlined;\nconst T.a := b; const (_ <+> _) := join; const plain := join;\n",
+    "scope outlined;\nconst origin := struct { x: u8; }.{ x = 1 };\n",
+    "scope outlined;\nconst same := struct { x: u8; } == struct { x: u8; }; const f := fn() { } == fn() { };\n",
+];
+
+fn outline_corpus() -> Vec<Vec<u8>> {
+    let files = RealFileSystem::new();
+    let std = files.read_dir(Path::new("std")).expect("std/ lists");
+    let std = std.iter().map(|path| files.read(path).expect("a std file reads"));
+    OUTLINE_INPUTS.iter().map(|text| text.as_bytes().to_vec()).chain(std).collect()
+}
+
+#[test]
+fn outline_target_holds_on_edges_and_std() {
+    for input in outline_corpus() {
+        fuzz::targets::outline(&input);
+    }
+}
+
+const OUTLINE_MUTATIONS: u64 = 5_000;
+const OUTLINE_INPUT_NS_LIMIT: u64 = 10_000_000_000;
+
+#[test]
+fn outline_target_holds_over_mutations() {
+    let run = MutationRun {
+        seed: Seed(0x6f75_746c),
+        inputs: OUTLINE_MUTATIONS,
+        corpus: outline_corpus(),
+        input_ns_limit: OUTLINE_INPUT_NS_LIMIT,
+    };
+    let report = mutation_run(fuzz::targets::outline, &run, Platform::real().clock.as_ref());
+    let messages: Vec<&str> = report.findings.iter().map(|finding| finding.message.as_str()).collect();
+    assert!(messages.is_empty(), "the outline target panicked: {messages:?}");
+}
+
 /// Seeds at the edges: none, the zero seed with every function count, the all-ones seed, and one byte short of a seed;
 /// last one the fuzzer found, whose module calls through a text's address for `aarch64-windows`.
 const CODEGEN_INPUTS: &[&[u8]] = &[
@@ -429,6 +484,42 @@ fn query_target_holds_over_line_prefixes_of_hello() {
     fuzz::targets::query(&hello);
     for (end, _) in hello.iter().enumerate().filter(|(_, byte)| **byte == b'\n') {
         fuzz::targets::query(&hello[..end]);
+    }
+}
+
+/// Arrays, slices, ranges, generics and a walk, whose instances the target lowers as well.
+const INDEXING_INPUT: &str = "scope main;
+const meta := scope \"std/meta\";
+const Pair := struct(T: type) { first: T; second: T; };
+const sum := fn(values: Slice(*$T), pair: Pair(T)) -> T requires T: Integer {
+    let mut total: T = pair.first;
+    let mut walk := values.walk();
+    loop limit none {
+        switch walk.next() { case .some(value) { total = total + *value; } case .none { break; } }
+    }
+    return total;
+};
+const main := fn() {
+    let mut values: s32[2] = meta.storage_literal(s32[2], .{ items = meta.storage_literal(meta.storage(s32, 2), .{ 1, 2 }) });
+    values[0] = values[1];
+    let last := &mut values[1];
+    let total := sum(values[0..1], Pair(s32).{ first = 1, second = 2 });
+    let mut flags: b1[2] = meta.storage_literal(b1[2], .{ items = meta.storage_literal(meta.storage(b1, 2), .{ true, false }) });
+    flags[1] = flags[0];
+};
+";
+
+/// The program cut after each word, and each word taken out of it.
+#[test]
+fn check_target_holds_over_cut_and_gapped_indexing_programs() {
+    let words: Vec<&str> = INDEXING_INPUT.split_inclusive(' ').collect();
+    for index in 0..=words.len() {
+        fuzz::targets::check(words[..index].concat().as_bytes());
+        let mut gapped = words.clone();
+        if index < gapped.len() {
+            gapped.remove(index);
+        }
+        fuzz::targets::check(gapped.concat().as_bytes());
     }
 }
 

@@ -35,6 +35,11 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    /// A file's scope, outside any body.
+    pub(super) fn whole(db: Db<'_>, file: SourceFile) -> Self {
+        Self { file, prelude: prelude(db), block: None, constant: None }
+    }
+
     /// The scope a declaration's body looks names up in, past the locals of its own: no local of a body around it.
     pub(super) fn around(db: Db<'_>, declaration: Declaration) -> Self {
         Self { constant: None, ..Self::of(db, declaration) }
@@ -118,7 +123,7 @@ impl Positions {
 impl Named {
     /// The declarations of `name` in a file; `None` when it has none.
     pub(super) fn find(db: Db<'_>, file: SourceFile, name: &str, public_only: bool) -> Option<Self> {
-        let names = queries::scope_declarations(db, file);
+        let names = queries::names_of(db, file, name);
         let positions = names.named(name);
         let first = positions.clone().find(|&position| names.ordered(position).public || !public_only)?;
         Some(Self { positions: Positions::Run(first..positions.end), names, public_only })
@@ -371,7 +376,7 @@ fn type_member(
     followed: Followed<'_>,
 ) -> Result<Found, Declaration> {
     let positions = type_members(db, owner, name, followed)?;
-    let table = declaration_table(db, owner);
+    let table = member_table(db, owner, name);
     let declared = owner.file(db);
     let seen = Named::listed(table.clone(), &positions, declared != file);
     Ok(match (seen, Named::listed(table, &positions, false)) {
@@ -381,8 +386,17 @@ fn type_member(
     })
 }
 
-/// The positions in the order of a type's scope of its members named `name`, in source order: those declared by the
-/// type's own name or by any alias of it.
+/// The declarations a type's members named `name` stand among: its scope's or, in an outlined file, those of the member's
+/// whole name, `Counter.doubled`.
+pub(super) fn member_table(db: Db<'_>, owner: Declaration, name: &str) -> Arc<DeclarationTable> {
+    match owner.owner(db) {
+        None => queries::names_of(db, owner.file(db), &format!("{}.{name}", declaration_name(db, owner))),
+        Some(function) => queries::body_declarations(db, function).names.clone(),
+    }
+}
+
+/// The positions in `member_table` of a type's members named `name`, in source order: those declared by the type's own
+/// name or, in a file read whole, by any alias of it.
 pub(super) fn type_members(
     db: Db<'_>,
     owner: Declaration,
@@ -390,7 +404,7 @@ pub(super) fn type_members(
     followed: Followed<'_>,
 ) -> Result<Vec<u32>, Declaration> {
     let scope = Scope::around(db, owner);
-    let table = declaration_table(db, owner);
+    let table = member_table(db, owner, name);
     let blocks = scope.block.map(|(function, block)| (queries::body_declarations(db, function), block));
     let mut members = Vec::new();
     for &position in table.members_named(name) {
@@ -437,11 +451,21 @@ pub(super) fn path_walk(db: Db<'_>, scope: Scope, names: &[&str]) -> Walk {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct MacroNames {
     paths: Vec<(String, Declaration)>,
+    /// The names of the scopes it binds whose files are outlined, where `queries::macro_at` looks up each name called.
+    unread_scopes: Vec<String>,
+    /// Whether the file is outlined itself, so that no path is known here.
+    is_unread: bool,
 }
 
 impl MacroNames {
     pub(crate) fn is_empty(&self) -> bool {
-        self.paths.is_empty()
+        self.paths.is_empty() && self.unread_scopes.is_empty() && !self.is_unread
+    }
+
+    /// Whether a path leads into an outlined file.
+    pub(crate) fn is_unread(&self, path: &str) -> bool {
+        let scope = path.split_once('.').map(|(scope, _)| scope);
+        self.is_unread || scope.is_some_and(|scope| self.unread_scopes.iter().any(|unread| unread == scope))
     }
 
     pub(crate) fn find(&self, path: &str) -> Option<Declaration> {
@@ -456,18 +480,26 @@ pub(crate) fn macro_names_build(db: Db<'_>, file: SourceFile) -> MacroNames {
     if prelude(db) == Some(file) {
         return MacroNames::default();
     }
+    if queries::is_outlined(db, file) {
+        return MacroNames { is_unread: true, ..MacroNames::default() };
+    }
     let mut paths = Vec::new();
+    let mut unread_scopes = Vec::new();
     macros_add(db, file, None, &mut paths);
     let names = queries::scope_declarations(db, file);
     for entry in &names.entries {
-        if let Some(Some(ScopeTarget::File(target))) = scope_bound(db, entry) {
-            macros_add(db, target, Some(names.text_of(entry.name)), &mut paths);
+        let Some(Some(ScopeTarget::File(target))) = scope_bound(db, entry) else { continue };
+        let scope = names.text_of(entry.name);
+        if queries::is_outlined(db, target) {
+            unread_scopes.push(scope.to_owned());
+        } else {
+            macros_add(db, target, Some(scope), &mut paths);
         }
     }
     paths.sort_by(|left, right| left.0.cmp(&right.0));
     // A name bound twice means its first, and its second is an error of its own.
     paths.dedup_by(|later, earlier| later.0 == earlier.0);
-    MacroNames { paths }
+    MacroNames { paths, unread_scopes, is_unread: false }
 }
 
 /// Adds the macros of a file as it calls them itself, or as another file does that binds its scope as `scope`.
@@ -496,8 +528,7 @@ fn macro_found(found: &Found) -> Option<Declaration> {
 /// `macro_at`'s body.
 pub(crate) fn macro_at_build(db: Db<'_>, file: SourceFile, path: &str) -> Option<Declaration> {
     let names: Vec<&str> = path.split('.').collect();
-    let scope = Scope { file, prelude: prelude(db), block: None, constant: None };
-    macro_found(&path_walk(db, scope, &names).found)
+    macro_found(&path_walk(db, Scope::whole(db, file), &names).found)
 }
 
 /// Records the macros a declaration calls, whose callees its core tree no longer holds, R-340.
@@ -773,7 +804,7 @@ pub(crate) fn function_duplicated(db: Db<'_>, declaration: Declaration) -> Optio
             let (_, member) = name.rsplit_once('.')?;
             let owner = member_owner(db, declaration)?;
             let positions = type_members(db, owner, member, &|alias| Some(queries::alias_target(db, alias))).ok()?;
-            Named::listed(declaration_table(db, owner), &positions, false)
+            Named::listed(member_table(db, owner, member), &positions, false)
         }
         _ => match declaration.owner(db) {
             Some(_) => Scope::of(db, declaration).constants_find(db, name),
@@ -826,6 +857,12 @@ impl<'checker> BodyChecker<'checker> {
     /// the file.
     pub(super) fn seen_at(&self, node: NodeIndex) -> Seen<'checker> {
         if self.view.is_written(node) { self.seen } else { Seen::NOTHING }
+    }
+
+    /// The name the user wrote for a local, `None` for one of a template's.
+    pub(super) fn local_name(&self, local: u32) -> Option<&str> {
+        let bound = self.names.iter().rev().find(|bound| matches!(bound.binding, Binding::Local(at) if at == local))?;
+        (bound.mark == 0).then_some(bound.text)
     }
 
     /// Binds a name in the block being checked, a parameter's in the function's own. What R-210 refuses is an error
@@ -1017,7 +1054,7 @@ impl<'checker> BodyChecker<'checker> {
         if !matches!(run, Some(Statement::Let { value, .. }) if value == checked) {
             self.unreached.push(checked);
         }
-        self.places_named += usize::from(run.is_none());
+        self.rows_extra.statements -= isize::from(run.is_none());
         self.operands.push(HeldOperand { root, fields });
         self.name_bind(name, Binding::Operand(self.operands.len() as u32 - 1));
         run
@@ -1075,6 +1112,14 @@ impl<'checker> BodyChecker<'checker> {
         self.names.iter().rev().find(|bound| bound.text == text && bound.mark == mark).map(|bound| bound.binding)
     }
 
+    /// The argument a compile time parameter in scope has in the instance being checked, R-051, and whether it is a
+    /// value.
+    pub(super) fn parameter_find(&self, node: NodeIndex) -> Option<(Type, bool)> {
+        let name = self.view.token_text(node);
+        let index = self.parameters.iter().position(|parameter| name_text(self.db, parameter.name) == name)?;
+        Some((*self.arguments.get(index)?, self.parameters[index].is_value))
+    }
+
     pub(super) fn identifier_check(&mut self, node: NodeIndex) -> u32 {
         let name = self.view.token_text(node);
         if let Some(binding) = self.local_find(node) {
@@ -1086,6 +1131,14 @@ impl<'checker> BodyChecker<'checker> {
             self.seen_at(node).local(self.view.token_span(node), local, local_type, false);
             let place = self.local_place(local);
             return self.push(Expression::Read(place), local_type);
+        }
+        if let Some((argument, is_value)) = self.parameter_find(node) {
+            let Some(value) = argument.as_value(self.db).filter(|_| is_value) else {
+                let message = format!("`{name}` is a type, used as a value");
+                self.error(Code::KindWrong, message, self.view.token_span(node), "a value goes here");
+                return self.error_expression();
+            };
+            return self.literal_push(u128::from(value), Type::scalar(Scalar::U64));
         }
         let found = self.name_resolve(node);
         self.declaration_value(found, name, node)
@@ -1126,11 +1179,11 @@ impl<'checker> BodyChecker<'checker> {
             SignatureKind::Error | SignatureKind::Alias(_) => self.error_expression(),
             SignatureKind::Integer { value, declared } => self.integer_into(*value, self.view.span(node), *declared),
             SignatureKind::Float { literal, declared } => {
-                self.number_into(queries::name_text(self.db, *literal), self.view.span(node), *declared)
+                self.number_into(name_text(self.db, *literal), self.view.span(node), *declared)
             }
             SignatureKind::Boolean(truth) => self.push(Expression::Boolean(*truth), Type::scalar(Scalar::B8)),
             SignatureKind::Text { bytes, declared } => self.text_into(bytes, node, *declared),
-            SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Primitive(_) => {
+            SignatureKind::Function(_) | SignatureKind::Operator(_) | SignatureKind::Attached(_) => {
                 self.value_waits("P3")
             }
             SignatureKind::Skipped if queries::is_macro(self.db, named.first()) => {
@@ -1142,6 +1195,7 @@ impl<'checker> BodyChecker<'checker> {
                 self.error(Code::KindWrong, message, span, "only a call of it expands");
                 self.error_expression()
             }
+            SignatureKind::Primitive(_) | SignatureKind::TypeFunction | SignatureKind::Hook => self.value_waits("P5"),
             SignatureKind::Struct(_) | SignatureKind::Union(_) | SignatureKind::Skipped => {
                 let message = format!("`{name}` is a type, used as a value");
                 self.error(Code::KindWrong, message, span, "a value goes here");
@@ -1159,6 +1213,10 @@ impl<'checker> BodyChecker<'checker> {
     /// other expression.
     fn path_follow(&self, node: NodeIndex) -> Option<(Vec<(&'checker str, Span)>, Walk)> {
         let names = path_names(&self.view, node).filter(|_| self.local_find(node).is_none())?;
+        let is_parameter = |name: &str| self.parameters.iter().any(|found| name_text(self.db, found.name) == name);
+        if is_parameter(names[0].0) {
+            return None;
+        }
         let texts: Vec<&str> = names.iter().map(|(text, _)| *text).collect();
         let walk = path_walk(self.db, self.scope_at(node), &texts);
         Some((names, walk))

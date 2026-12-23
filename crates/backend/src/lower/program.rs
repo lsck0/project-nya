@@ -1,16 +1,16 @@
 //! A checked program's modules: which functions each file's module holds, the entry among them, and where their trap
 //! sites stand.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use frontend::check::Implementation;
-use frontend::database::{Database, Declaration, name_text};
+use frontend::database::{Database, Declaration, Instance, SourceFile, name_text};
 use frontend::diagnostic::LineIndex;
 use frontend::loader::{self, Layout, Loaded};
 
-use super::{module_lower, module_sites_place};
+use super::{functions_sites_place, module_lower};
 use crate::ir::Module;
 
 /// The function the root file's module enters, until the `root` item lands at P5.
@@ -35,54 +35,73 @@ pub fn entry_declared(loaded: &Loaded, root: &Path) -> bool {
     database.file_summary(file).declarations.iter().any(|&declaration| is_entry(database, declaration))
 }
 
-/// One module per file that declares a function to lower, in load order, its functions in source order; the root
-/// file's module carries the entry, its `main`. Each function's `function_code` is asked first, so the trace counts
-/// the query the build loop keys on, COMPILER_SPEC, Salsa. A trap names its file by what `path_shown` gives its path.
+/// One module per file that declares a function to lower, in load order, its functions in source order and after them
+/// the generic instances it reaches first; the root file's module carries the entry, its `main`. Each function's
+/// `function_code` is asked first, so the trace counts the query the build loop keys on, COMPILER_SPEC, Salsa. A trap
+/// names its file by what `path_shown` gives its path.
 pub fn program_lower(loaded: &Loaded, root: &Path, path_shown: impl Fn(&Path) -> String) -> Vec<Arc<Module>> {
     let database = &loaded.database;
+    let instances = database.program_instances();
+    let mut lines: BTreeMap<&Path, LineIndex> = BTreeMap::new();
     let mut modules = Vec::new();
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
         let mut inputs = Vec::new();
-        let mut starts = Vec::new();
+        let mut origins: Vec<(&Path, u32)> = Vec::new();
         let mut entry = None;
-        for declaration in database.declarations(file) {
-            if database.function_code(declaration).is_none() {
+        for instance in file_instances(database, file, &instances) {
+            if database.instance_code(instance).is_none() {
+                instance_assert_checked(database, instance);
                 continue;
             }
-            let Some(input) = database.function_input(declaration) else { continue };
+            let Some(input) = database.instance_input(instance) else { continue };
+            let declaration = instance.declaration(database);
             if database.path(file) == root && entry.is_none() && is_entry(database, declaration) {
                 entry = Some(inputs.len() as u32);
             }
             inputs.push(input);
-            starts.push(database.declaration_start(declaration).expect("a lowered declaration stands in its file"));
+            let start = database.declaration_start(declaration).expect("a lowered declaration stands in its file");
+            let origin = declaration.file(database);
+            lines.entry(database.path(origin)).or_insert_with(|| LineIndex::new(database.text(origin).bytes()));
+            origins.push((database.path(origin), start));
         }
         if inputs.is_empty() {
             continue;
         }
         let name = module_name(database.layout(), database.path(file));
         let mut module = module_lower(&name, &inputs, entry);
-        let lines = LineIndex::new(database.text(file).bytes());
-        module_sites_place(&mut module, &path_shown(database.path(file)), |function, offset| {
-            let position = lines.position(starts[function] + offset);
-            (position.line, position.column)
+        functions_sites_place(&mut module, |function, offset| {
+            let (path, start) = origins[function];
+            let position = lines[path].position(start + offset);
+            (path_shown(path), position.line, position.column)
         });
         modules.push(Arc::new(module));
     }
     modules
 }
 
+/// What the module of `file` lowers, those that lower to nothing among them: the declarations of the file, then what
+/// it reaches first of the program's `instances`. An outlined file's own are lowered where the program reaches them, as
+/// instances are.
+fn file_instances(database: &Database, file: SourceFile, instances: &[(SourceFile, Instance)]) -> Vec<Instance> {
+    let own = if database.is_outlined(file) { Vec::new() } else { database.declarations(file) };
+    let own = own.into_iter().map(|declaration| Instance::of(database, declaration));
+    let reached = instances.iter().filter(|(reaching, _)| *reaching == file).map(|&(_, instance)| instance);
+    own.chain(reached).collect()
+}
+
 /// The C libraries the lowered functions call into, R-057, by the name their `@c_import` states: what the link takes,
 /// R-403, since an object names the C symbols of every function in it.
 pub fn program_libraries(loaded: &Loaded) -> BTreeSet<String> {
     let database = &loaded.database;
+    let instances = database.program_instances();
     let mut libraries = BTreeSet::new();
-    for declaration in loaded.files.iter().flat_map(|loaded_file| database.declarations(loaded_file.file)) {
-        if database.function_code(declaration).is_none() {
+    for instance in loaded.files.iter().flat_map(|loaded_file| file_instances(database, loaded_file.file, &instances)) {
+        if database.instance_code(instance).is_none() {
             continue;
         }
-        for &callee in &database.body_check(declaration).callees {
-            let signature = database.declaration_signature(callee);
+        for &callee in &database.instance_check(instance).callees {
+            let signature = database.declaration_signature(callee.declaration(database));
             let Some(function) = signature.function() else { continue };
             if let Implementation::CImport { library, .. } = &function.implementation {
                 libraries.insert(name_text(database, *library).to_owned());
@@ -98,13 +117,21 @@ const MODULE_NAME_BYTES_MAX: usize = 255 - ".12345678.o".len();
 /// `-h` and the 32 hexadecimal digits that end the name of a path too long for one.
 const MODULE_NAME_HASH_BYTES: usize = 2 + 32;
 
+/// Panics on an instance of a generic function that the program reaches and that did not check: a program's own was
+/// reported before anything lowers, and a `std` one is a mistake of `std`, never of the program, R-337.
+fn instance_assert_checked(database: &Database, instance: Instance) {
+    if let Some(diagnostic) = database.instance_check(instance).diagnostics.first() {
+        panic!("`{}` does not check: {}", database.instance_symbol(instance), diagnostic.message);
+    }
+}
+
 /// The module name of the file at `path`, its object's file name, in the letters, digits, `_` and `-` a module name
 /// takes: its path under the project root without `.nl`, `--` for each `/`, and `-` with two hexadecimal digits for any
 /// other byte; a file of the toolchain's `std/` opens with `std-_`, one of its `bindings/` with `bindings-_`, and one
 /// not ending in `.nl` ends in `-_`. No two paths share a name, `a/b.nl` giving `a--b` and `a-b.nl` `a-2db`. One over
 /// `MODULE_NAME_BYTES_MAX` keeps its start, cut between two bytes of the path, then `-h`, which no shorter name holds
 /// there, and the 128-bit hash of all of it.
-fn module_name(layout: &Layout, path: &Path) -> String {
+pub fn module_name(layout: &Layout, path: &Path) -> String {
     let (mut name, relative) = if let Ok(relative) = path.strip_prefix(&layout.std) {
         (format!("{}-_", loader::STD_DIRECTORY), relative)
     } else if let Ok(relative) = path.strip_prefix(layout.bindings()) {

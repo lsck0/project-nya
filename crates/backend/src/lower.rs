@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use frontend::check::{Conversion, Expression, FunctionInput, Shape};
 use frontend::database::FunctionCode;
-use frontend::lang::Scalar;
+use frontend::lang::{self, Scalar};
 use harness::log::Level;
 
 use crate::ir::opcode::TrapKind;
@@ -23,13 +23,14 @@ mod places;
 mod program;
 mod scalars;
 
-pub use program::{entry_declared, program_libraries, program_lower};
+pub use program::{entry_declared, module_name, program_libraries, program_lower};
 pub use scalars::opcode_of;
 
 /// The machine class of a scalar.
 pub fn class_of(scalar: Scalar) -> Class {
     match scalar {
-        Scalar::B8 => Class::B8,
+        // A `b1` alone is a byte, as a `b8` is.
+        Scalar::B1 | Scalar::B8 => Class::B8,
         Scalar::U8 => Class::U8,
         Scalar::U16 => Class::U16,
         Scalar::U32 => Class::U32,
@@ -87,6 +88,19 @@ pub fn module_sites_place(module: &mut Module, path: &str, position: impl Fn(usi
     let path = module.symbols.add(SymbolKind::Text, path.as_bytes());
     for (index, function) in module.functions.iter_mut().enumerate() {
         function.sites_place(path, |offset| position(index, offset));
+    }
+}
+
+/// `module_sites_place` of a module whose functions come from several files, as a generic instance does: `position`
+/// also gives each function's path.
+pub fn functions_sites_place(module: &mut Module, position: impl Fn(usize, u32) -> (String, u32, u32)) {
+    for index in 0..module.functions.len() {
+        let Some(first) = module.functions[index].sites.first().map(|site| site.offset) else { continue };
+        let path = module.symbols.add(SymbolKind::Text, position(index, first).0.as_bytes());
+        module.functions[index].sites_place(path, |offset| {
+            let (_, line, column) = position(index, offset);
+            (line, column)
+        });
     }
 }
 
@@ -178,7 +192,12 @@ impl Lowerer<'_, '_> {
             Expression::Call { callee, arguments } => self.call(callee, arguments),
             Expression::CallValue { callee, arguments } => self.call_value(shape, callee, arguments),
             Expression::Intrinsic { intrinsic, arguments } => self.intrinsic(intrinsic, arguments, site),
-            Expression::Element { place, index } => self.element(place, index),
+            Expression::Element { pointer, index } => self.element(expression, pointer, index),
+            Expression::Elements { elements } => self.elements_make(shape, elements),
+            Expression::Bit { storage, index } => self.bit_read(storage, index, site),
+            Expression::BitSet { arguments } => self.bit_write(arguments, site),
+            Expression::Dangling => Some(self.dangling(self.input.pointee(expression))),
+            Expression::Trap { kind, start, end } => self.trap(kind, start, end, site),
             Expression::Switch { scrutinee, arms } => self.switch(shape, scrutinee, arms, site),
             Expression::Loop { block, target } => self.repeat(block, target, site),
             Expression::Block { block, target } => self.block_value(shape, block, target),
@@ -198,6 +217,37 @@ impl Lowerer<'_, '_> {
             Conversion::Pointee(pointee) => self.pointee_read(value, pointee),
             Conversion::Widen(scalar) => self.widen(value, scalar),
         })
+    }
+
+    /// `meta.trap`, whose message is a string's bytes, R-121.
+    fn trap(&mut self, kind: lang::TrapKind, start: u32, end: u32, site: u32) -> Option<Value> {
+        let kind = match kind {
+            lang::TrapKind::Bounds => TrapKind::Bounds,
+            lang::TrapKind::Overflow => TrapKind::Overflow,
+            lang::TrapKind::Shift => TrapKind::Shift,
+            lang::TrapKind::Division => TrapKind::Division,
+            lang::TrapKind::Tag => TrapKind::Tag,
+            lang::TrapKind::Limit => TrapKind::Limit,
+            lang::TrapKind::Unreachable => TrapKind::Unreachable,
+            lang::TrapKind::Uninitialized => TrapKind::Uninitialized,
+            lang::TrapKind::Stack => TrapKind::Stack,
+            // The kinds only `std` raises, with their handler's report.
+            _ => harness::not_supported("P7"),
+        };
+        let message = self.table.add(SymbolKind::Text, &self.input.body.text[start as usize..end as usize]);
+        let outer = self.builder.site_set(site);
+        self.builder.trap(kind, Some(message));
+        self.builder.site_set(outer);
+        None
+    }
+
+    /// The shape of the value an expression's place wants, after its conversion.
+    fn wanted_shape(&self, expression: u32) -> Shape {
+        match self.input.conversions[expression as usize] {
+            Conversion::Same => self.input.shapes[expression as usize],
+            Conversion::Pointee(pointee) => pointee,
+            Conversion::Widen(scalar) => Shape::Scalar(scalar),
+        }
     }
 
     /// The expressions of a list, lowered in order, `None` once one ended the path.
@@ -222,7 +272,9 @@ mod tests {
     #[test]
     fn classes_follow_the_scalars() {
         for &scalar in Scalar::ALL.iter().filter(|scalar| !scalar.is_float()) {
-            assert_eq!(class_of(scalar).bits(), scalar.bits(), "{scalar}");
+            // One slot of `b1` alone is a byte; only a storage of them packs, R-277.
+            let bits = if scalar == Scalar::B1 { 8 } else { scalar.bits() };
+            assert_eq!(class_of(scalar).bits(), bits, "{scalar}");
             assert_eq!(class_of(scalar).is_signed(), scalar.is_signed(), "{scalar}");
         }
     }

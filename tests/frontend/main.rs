@@ -18,6 +18,7 @@ mod layout;
 mod lines;
 mod loader;
 mod meta;
+mod outline;
 mod precedence;
 mod query;
 mod resolve;

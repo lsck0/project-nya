@@ -3061,7 +3061,7 @@ fn r278_range_literals_take_one_type_from_their_operands() {
     let bare := 0..4;
     let over_s32: Range(s32) = bare;
     let bytes: RangeInclusive(u8) = 0..=255;
-    let all: Range(u64) = ..;
+    let all: RangeFull = ..;
     let unit: Range(f32) = 0.0..1.0;
 }};
 "

@@ -18,12 +18,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use backend::codegen_llvm::{self, CodegenError, CodegenOptions, Object, REPORT_OBJECT, modules_generate};
-use backend::ir::Module;
 use backend::link::{self, LinkError, executable_link, objects_write};
 use backend::lower;
 
 use frontend::check::Implementation;
-use frontend::database::{self, Database, SourceFile, SourceText, supported};
+use frontend::database::{self, Database, DeclarationKind, SourceFile, SourceText, supported};
 use frontend::diagnostic::{
     Code, Diagnostic, FileId, LineIndex, Position, Severity, SourceView, Span, diagnostic_render, span_json,
 };
@@ -900,7 +899,7 @@ fn build(
     assert!(modules.iter().any(|module| module.entry.is_some()), "the `main` of a program that checked lowers");
     let llvm_stage = invocation.text("compiler_dump").filter(|stage| matches!(*stage, "llvm" | "llvm_passes"));
     let options = CodegenOptions { target: row.options(), passes: llvm_stage.is_some(), ..CodegenOptions::host() };
-    let llvm_dumped = llvm_stage.map(|stage| (stage, module_paths(&loaded, &modules)));
+    let llvm_dumped = llvm_stage.map(|stage| (stage, module_paths(&loaded)));
     let objects = objects_or_crash(modules_generate(executor, modules, &options));
     if let Some((stage, paths)) = llvm_dumped {
         llvm_dump(stage, &paths, &objects, row, &options, output);
@@ -969,16 +968,14 @@ fn link_failure(error: &LinkError) -> (Code, u8) {
     }
 }
 
-/// The path of the file each module lowers, by the module's name: `program_lower` gives one module per loaded file that
-/// declares a function with code, in load order.
-fn module_paths(loaded: &Loaded, modules: &[Arc<Module>]) -> BTreeMap<String, String> {
+/// The path of each loaded file by the name of the module that lowers it.
+fn module_paths(loaded: &Loaded) -> BTreeMap<String, String> {
     let database = &loaded.database;
-    let has_code =
-        |file| database.declarations(file).iter().any(|&function| database.function_code(function).is_some());
-    let files = loaded.files.iter().map(|loaded_file| loaded_file.file).filter(|&file| has_code(file));
-    let paths: Vec<String> = files.map(|file| database.path(file).to_string_lossy().into_owned()).collect();
-    assert_eq!(paths.len(), modules.len(), "each file with code lowers to one module");
-    modules.iter().map(|module| module.name.clone()).zip(paths).collect()
+    let named = loaded.files.iter().map(|loaded_file| {
+        let path = database.path(loaded_file.file);
+        (lower::module_name(database.layout(), path), path.to_string_lossy().into_owned())
+    });
+    named.collect()
 }
 
 /// `-compiler_dump llvm`: one event per LLVM module, in the order generated, with the file it lowers, the target row,
@@ -1234,30 +1231,36 @@ fn format_refusal_log(refusal: &Refusal) {
 }
 
 /// `-compiler_dump load`: one event per loaded file, in load order, with its round, read outcome, scope name,
-/// declarations and imports.
+/// declarations and imports, those of its outline where a program reads it declaration by declaration, and whether it does.
 fn load_dump(loaded: &Loaded, output: &Output<'_>) {
     let database = &loaded.database;
     for loaded_file in &loaded.files {
         let file = loaded_file.file;
-        let summary = database.file_summary(file);
+        let head = database.file_head(file);
         let (status, bytes) = match database.text(file) {
             SourceText::Read(bytes) => ("read", bytes.len()),
             SourceText::Failed(_) => ("failed", 0),
         };
-        let declarations: Vec<Value> = summary
-            .entries
-            .iter()
-            .map(|entry| {
-                let name = summary.text_of(entry.name);
-                json!({ "name": name, "kind": entry.kind.name(), "ordinal": entry.ordinal })
-            })
-            .collect();
-        let imports: Vec<Value> = summary.imports.iter().map(|import| summary.import_path(import).into()).collect();
+        let declared = |name: &str, kind: DeclarationKind, ordinal: u32| json!({ "name": name, "kind": kind.name(), "ordinal": ordinal });
+        let outline = database.file_outline(file);
+        let declarations: Vec<Value> = match &outline {
+            Some(outline) => {
+                let source = database.text(file).bytes();
+                let text = |[start, end]: [u32; 2]| String::from_utf8_lossy(&source[start as usize..end as usize]);
+                outline.entries.iter().map(|entry| declared(&text(entry.name), entry.kind, entry.ordinal)).collect()
+            }
+            None => {
+                let summary = database.file_summary(file);
+                let entries = summary.entries.iter();
+                entries.map(|entry| declared(summary.text_of(entry.name), entry.kind, entry.ordinal)).collect()
+            }
+        };
+        let imports: Vec<Value> = head.imports.iter().map(|(path, _)| path.as_str().into()).collect();
         let path = database.path(file).to_string_lossy().into_owned();
         let line = format!(
             "{path} round {} {status} bytes {bytes} scope {} declarations {} imports {}",
             loaded_file.round,
-            summary.scope_name(),
+            head.scope_name.as_str(),
             declarations.len(),
             imports.len()
         );
@@ -1266,7 +1269,8 @@ fn load_dump(loaded: &Loaded, output: &Output<'_>) {
         fields.insert("round".to_owned(), loaded_file.round.into());
         fields.insert("status".to_owned(), status.into());
         fields.insert("bytes".to_owned(), bytes.into());
-        fields.insert("scope".to_owned(), summary.scope_name().into());
+        fields.insert("outlined".to_owned(), outline.is_some().into());
+        fields.insert("scope".to_owned(), head.scope_name.as_str().into());
         fields.insert("declarations".to_owned(), Value::Array(declarations));
         fields.insert("imports".to_owned(), Value::Array(imports));
         output.event(&dump_event("load", fields, &line));
@@ -1745,6 +1749,8 @@ impl<'console> Output<'console> {
 
 #[cfg(test)]
 mod tests {
+    use backend::ir::Module;
+
     use super::*;
 
     #[test]

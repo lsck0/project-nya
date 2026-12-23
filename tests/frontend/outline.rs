@@ -1,0 +1,261 @@
+//! `crates/frontend/src/outline.rs`: `std/` read declaration by declaration as a program names it: what a program does
+//! not name costs and says nothing, what it names is reported where it is wrong, and a file of `std/` given to the
+//! command is read whole.
+
+use std::path::{Path, PathBuf};
+
+use frontend::database::SourceText;
+use frontend::diagnostic::Code;
+use frontend::loader::{self, Layout, Loaded};
+use harness::jobs::SimulatedExecutor;
+use harness::sim::{Platform, Seed};
+
+use super::build_loop::primary_place;
+use super::check::{STD_PATH, check_events, check_existing, check_run, codes_and_lines, platform_with_std};
+use super::lines::line_of;
+
+pub(super) const MAIN_PATH: &str = "/project/main.nl";
+const PROGRAM: &str =
+    "scope main;\n\nconst io := scope \"std/io\";\n\nconst main := fn() {\n    io.CALLED(\"hello\");\n};\n";
+
+/// The checkout's `std/` with `added` at the end of `std/io`, and the file's text.
+fn platform_with_io(added: &str) -> (Platform, String) {
+    let platform = platform_with_std(Seed(0));
+    let path = Path::new(STD_PATH).join("io.nl");
+    let text = String::from_utf8(platform.files.read(&path).expect("std/io reads")).expect("std/io is UTF-8");
+    let text = format!("{text}\n{added}");
+    platform.files.write(&path, text.as_bytes()).expect("the simulated file system writes");
+    (platform, text)
+}
+
+fn program_calling(function: &str) -> String {
+    PROGRAM.replace("CALLED", function)
+}
+
+/// Mistakes of each stage: in a signature, a body, a chain and the syntax.
+const MISTAKES: &[(&str, &str)] = &[
+    ("pub const broken := fn(text: Absent) { };\n", "text: Absent"),
+    ("pub const broken := fn(text: String) {\n    write(1, text.start, missing);\n};\n", "missing"),
+    ("pub const broken := fn(text: String) {\n    let same: b8 = 1 == 2 == 3;\n};\n", "1 == 2"),
+    ("pub const broken := fn(text: String) {\n    let = 1;\n};\n", "let = 1"),
+    (
+        "const within := fn(text: Absent) { };\n\npub const broken := fn(text: String) {\n    within(text);\n};\n",
+        "text: Absent",
+    ),
+    ("pub const broken := fn(text: String) { };\n\npub const broken := 5;\n", "broken := 5"),
+];
+
+#[test]
+fn a_mistake_in_std_is_reported_where_a_program_reads_it() {
+    for (declaration, place) in MISTAKES {
+        let (platform, text) = platform_with_io(declaration);
+        let (_, code, diagnostics) = check_run(&platform, program_calling("println").as_bytes());
+        assert_eq!((code, diagnostics.len()), (0, 0), "{declaration} is not named: {diagnostics:?}");
+        let (_, code, diagnostics) = check_run(&platform, program_calling("broken").as_bytes());
+        let of_std = diagnostics.iter().map(primary_place).find(|(file, _)| file.ends_with("std/io.nl"));
+        let line = of_std.map(|(_, line)| line);
+        assert_eq!((code, line), (1, Some(line_of(text.as_bytes(), place))), "{declaration}: {diagnostics:?}");
+        let (code, diagnostics) = check_existing(&platform, &format!("{STD_PATH}/io.nl"));
+        assert_eq!(code, 1, "the file read whole reports {declaration}: {diagnostics:?}");
+    }
+}
+
+/// Instances without an end are R-311's error, of a later phase, and hide no other mistake of the program, R-142.
+#[test]
+fn an_endless_instantiation_hides_no_mistake_of_the_program() {
+    let source = "scope main;\n\nconst grow := fn(value: $T) { grow(&value); };\n\n\
+                  const main := fn() {\n    let wrong: u8 = true;\n    grow(1);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source.as_bytes());
+    assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![("N0009".to_owned(), 6)]), "{diagnostics:?}");
+}
+
+#[test]
+fn a_form_of_a_later_phase_hides_no_mistake_of_std() {
+    let (platform, text) = platform_with_io(MISTAKES[1].0);
+    let later = "\nconst waits := fn() {\n    defer io.println(\"later\");\n};\n";
+    for program in [program_calling("broken") + later, program_calling("println") + later] {
+        let is_named = program.contains("broken");
+        let (_, _, diagnostics) = check_run(&platform, program.as_bytes());
+        let lines: Vec<u64> = diagnostics.iter().map(primary_place).map(|(_, line)| line).collect();
+        let expected: Vec<u64> = is_named.then(|| line_of(text.as_bytes(), MISTAKES[1].1)).into_iter().collect();
+        assert_eq!(lines, expected, "{diagnostics:?}");
+    }
+}
+
+/// Mistakes in what the compiler itself names of `std/core` for a program: a form's template, one that does not parse,
+/// a shape's requirement.
+#[test]
+fn a_mistake_in_std_core_is_reported_where_a_program_uses_it() {
+    let path = format!("{STD_PATH}/core.nl");
+    let form = "pub const (if _ {_}) := fn(condition: b8, $then: meta.Code) -> meta.Code {\n    return quote {\n        \
+                switch $condition {";
+    let lazy = "pub const (_ and _) := fn(";
+    let used_lazy = "scope main;\n\nconst both := fn(left: b8, right: b8) -> b8 {\n    return left and right;\n};\n";
+    let requirement = "const Integer.offset: fn(value: Self) -> u64;";
+    let offset = "u32.offset: fn(value: u32) -> u64;";
+    let sum = "s32.(_ + _): fn(left: s32, right: s32) -> s32;";
+    let used_range = "scope main;\n\nconst main := fn() {\n    let count: s32 = 4;\n    let all := 0..count;\n};\n";
+    let used_sum = "scope main;\n\nconst next := fn(count: s32) -> s32 {\n    return count + 1;\n};\n";
+    let range = "pub const (_ .. _) := fn(start:";
+    let option = "type.(?_) := fn(T:";
+    let used_pointers = "scope main;\n\nconst sum := fn(a: *s32, b: *s32) -> s32 {\n    return a + b;\n};\n";
+    let used_method = "scope main;\n\nconst at := fn(index: u32) -> u64 {\n    return index.offset();\n};\n";
+    let used_option = "scope main;\n\nconst same := fn(value: ?u8) -> ?u8 {\n    return value;\n};\n";
+    let fields = "pub const Range := struct(T: type) {\n    start: T;";
+    let used_type = "scope main;\n\nconst first := fn(run: Range(s32)) -> s32 {\n    return run.start;\n};\n";
+    let used_form = "scope main;\n\nconst main := fn() {\n    if true { }\n};\n";
+    let used_shape =
+        "scope main;\n\nconst at := fn(values: *u8[4], index: u32) -> u8 {\n    return values[index];\n};\n";
+    for (from, to, place, used) in [
+        (form, form.replace("$condition", "$absent"), "$absent", used_form),
+        (form, form.replace("$then: meta.Code", "$then: = meta.Code"), "$then: =", used_form),
+        (lazy, format!("{lazy}$more: = 1, "), "$more: =", used_lazy),
+        (offset, offset.replace("u64", "Absent"), "u32.offset: fn(value: u32) -> Absent", used_shape),
+        (offset, offset.replace("value: u32", "value: = u32"), "u32.offset: fn(value: = u32", used_shape),
+        (sum, sum.replace("right: s32", "right: Absent"), "s32.(_ + _): fn(left: s32, right: Absent", used_range),
+        (sum, sum.replace("right: s32", "right: Absent"), "s32.(_ + _): fn(left: s32, right: Absent", used_sum),
+        (sum, sum.replace("right: s32", "right: = s32"), "s32.(_ + _): fn(left: s32, right: = s32", used_sum),
+        (sum, sum.replace("right: s32", "right: Absent"), "s32.(_ + _): fn(left: s32, right: Absent", used_pointers),
+        (sum, sum.replace("right: s32", "right: = s32"), "s32.(_ + _): fn(left: s32, right: = s32", used_pointers),
+        (offset, offset.replace("value: u32", "value: = u32"), "u32.offset: fn(value: = u32", used_method),
+        (range, range.replace("start:", "start: ="), "(_ .. _) := fn(start: =", used_range),
+        (option, option.replace("(T:", "(T: ="), "type.(?_) := fn(T: =", used_option),
+        (fields, fields.replace("start: T", "start: = T"), "start: = T", used_type),
+        (requirement, requirement.replace("u64", "Absent"), "-> Absent", used_shape),
+    ] {
+        let platform = platform_with_std(Seed(0));
+        let core = String::from_utf8(platform.files.read(Path::new(&path)).expect("core reads")).expect("UTF-8");
+        assert_eq!(core.matches(from).count(), 1, "std/core declares {from}");
+        let core = core.replace(from, &to);
+        platform.files.write(Path::new(&path), core.as_bytes()).expect("the simulated file system writes");
+        let (_, code, diagnostics) = check_run(&platform, b"scope main;\n");
+        // Every chain folds by the heads of operators, so one that does not parse is read by every program.
+        let errors = usize::from(place.ends_with(": ="));
+        assert_eq!((usize::from(code), diagnostics.len()), (errors, errors), "{to} is not used: {diagnostics:?}");
+        let (_, code, diagnostics) = check_run(&platform, used.as_bytes());
+        let places: Vec<_> = diagnostics.iter().map(primary_place).collect();
+        assert_eq!(code, 1, "{to}: {diagnostics:?}");
+        assert!(places.contains(&(path.clone(), line_of(core.as_bytes(), place))), "{to}: {places:?}");
+        assert!(places.iter().all(|(file, _)| file == &path), "{to} is the one mistake: {diagnostics:?}");
+    }
+}
+
+/// The same for a form an imported file of `std/` declares.
+#[test]
+fn a_mistake_in_a_form_of_an_imported_std_file_is_reported_where_a_program_uses_it() {
+    let form = "\nconst meta := scope \"std/meta\";\n\npub const (retry _ {_}) := fn(count: b8, $body: meta.Code) -> \
+                meta.Code {\n    return quote {\n        switch $count {\n            case true { $body }\n            \
+                case false {}\n        }\n    };\n};\n";
+    let used = program_calling("println").replace("};\n", "    retry true { }\n};\n");
+    for (added, place) in [
+        (form.to_owned(), None),
+        (form.replace("$count {", "$absent {"), Some("$absent")),
+        (form.replace("$body: meta", "$body: = meta"), Some("$body: =")),
+    ] {
+        let (platform, text) = platform_with_io(&added);
+        let (_, code, diagnostics) = check_run(&platform, program_calling("println").as_bytes());
+        let errors = usize::from(place.is_some_and(|place| place.ends_with(": =")));
+        assert_eq!((usize::from(code), diagnostics.len()), (errors, errors), "{added} is not used: {diagnostics:?}");
+        let (_, code, diagnostics) = check_run(&platform, used.as_bytes());
+        let places: Vec<_> = diagnostics.iter().map(primary_place).collect();
+        let expected = place.map(|place| (format!("{STD_PATH}/io.nl"), line_of(text.as_bytes(), place)));
+        assert_eq!(code, u8::from(place.is_some()), "{added}: {diagnostics:?}");
+        assert!(places.iter().all(|found| Some(found) == expected.as_ref()), "{added}: {diagnostics:?}");
+    }
+}
+
+/// A cycle through a declaration that also names something of `std/` is the one error of R-198.
+#[test]
+fn a_cycle_that_names_std_is_one_error() {
+    let source = b"scope main;\n\nconst Node := struct {\n    next: Node;\n    text: String;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform_with_std(Seed(0)), source);
+    let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+    assert_eq!((code, codes), (1, vec![Code::NeedsItself.to_string()]), "{diagnostics:?}");
+}
+
+pub(super) fn program_load(platform: &Platform) -> Loaded {
+    let layout = Layout { std: PathBuf::from(STD_PATH), project: PathBuf::from("/project") };
+    loader::load(platform, &SimulatedExecutor::new(Seed(0)), layout, Path::new(MAIN_PATH))
+}
+
+/// The answer after an edit is that of a database built from the same files, COMPILER_SPEC, Live invariants: a
+/// mistake in `std/` is reported while the program names it, whichever file is asked first.
+#[test]
+fn an_edit_that_names_a_mistake_no_longer_does_not_report_it() {
+    let (platform, _) = platform_with_io(MISTAKES[0].0);
+    let [clean, broken] = ["println", "broken"].map(program_calling);
+    platform.files.write(Path::new(MAIN_PATH), clean.as_bytes()).expect("the simulated file system writes");
+    let mut loaded = program_load(&platform);
+    for (text, errors) in [(&clean, 0), (&broken, 1), (&clean, 0), (&broken, 1)] {
+        let read = SourceText::read(text.as_bytes().to_vec());
+        loaded.database.apply_edit(&[PathBuf::from(MAIN_PATH)], vec![read]);
+        let files = loaded.database.files();
+        let of_std = files.iter().filter(|&&file| loaded.database.path(file).starts_with(STD_PATH));
+        let found: usize = of_std.map(|&file| loaded.database.file_check_diagnostics(file).len()).sum();
+        assert_eq!(found, errors, "{text}");
+    }
+}
+
+/// A type of `std/` that an operator, a member and a field reach is read through them.
+#[test]
+fn what_a_program_reads_reaches_further_declarations() {
+    let added = "pub const Count := struct {\n    value: u64;\n};\n\npub const Count.next := fn(count: Count) -> Count \
+                 {\n    return .{ value = count.value + STEP };\n};\n\nconst STEP: u64 = 2;\n";
+    let (platform, _) = platform_with_io(added);
+    let source = "scope main;\n\nconst io := scope \"std/io\";\n\nconst after := fn(count: io.Count) -> u64 {\n    \
+                  return count.next().value;\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source.as_bytes());
+    assert_eq!((code, diagnostics.len()), (0, 0), "{diagnostics:?}");
+    let missing = source.replace(".next()", ".before()");
+    let (_, code, diagnostics) = check_run(&platform, missing.as_bytes());
+    let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+    assert_eq!((code, codes), (1, vec![Code::NameUnknown.to_string()]), "{diagnostics:?}");
+}
+
+/// What a file of `std/` attaches to a type of another scope is found by no file that does not import it, R-222, though
+/// the program holds the file.
+#[test]
+fn what_an_unimported_std_file_attaches_is_not_found() {
+    let (platform, _) =
+        platform_with_io("pub const u16.tripled := fn(value: u16) -> u16 {\n    return value * 3;\n};\n");
+    let library = "scope library;\n\nconst io := scope \"std/io\";\n\npub const greet := fn() {\n    \
+                   io.println(\"hello\");\n};\n";
+    platform.files.write(Path::new("/project/library.nl"), library.as_bytes()).expect("the file system writes");
+    let source = b"scope main;\n\nconst library := scope \"library\";\n\nconst main := fn() {\n    \
+                   library.greet();\n};\n\nconst nine := fn(value: u16) -> u16 {\n    \
+                   return value.tripled();\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, source);
+    let codes: Vec<String> = codes_and_lines(&diagnostics).into_iter().map(|(code, _)| code).collect();
+    assert_eq!((code, codes), (1, vec![Code::NameUnknown.to_string()]), "{diagnostics:?}");
+}
+
+/// What no program names is held to the rules here: the files every program reads, each read whole.
+#[test]
+fn the_files_of_std_a_program_reads_check_clean_as_the_one_given() {
+    let platform = platform_with_std(Seed(0));
+    for name in ["core", "io", "meta"] {
+        let (code, diagnostics) = check_existing(&platform, &format!("{STD_PATH}/{name}.nl"));
+        assert_eq!((code, diagnostics.len()), (0, 0), "{name}: {diagnostics:?}");
+    }
+}
+
+/// The load's dump says which files are read by their outline: `std/`, and none of the project.
+#[test]
+fn the_load_dump_names_the_outlined_files() {
+    let platform = platform_with_std(Seed(0));
+    let source = program_calling("println");
+    let (_, code, events) = check_events(&platform, source.as_bytes(), &["-compiler_dump", "load"]);
+    assert_eq!(code, 0, "{events:?}");
+    let files = events.iter().filter(|event| event["event"] == "dump");
+    let outlined: Vec<bool> = files
+        .map(|event| {
+            let path = event["path"].as_str().unwrap_or_default();
+            assert_eq!(event["outlined"], path.starts_with(STD_PATH), "{event}");
+            event["outlined"] == true
+        })
+        .collect();
+    let io = events.iter().find(|event| event["path"] == format!("{STD_PATH}/io.nl")).expect("io loads");
+    let named = io["declarations"].as_array().expect("a list").iter().any(|named| named["name"] == "println");
+    assert!(named, "an outline's names are dumped: {io}");
+    assert_eq!(outlined.iter().filter(|&&outlined| outlined).count(), 3, "core, io and meta: {outlined:?}");
+}

@@ -45,6 +45,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "outline"
+path = "fuzz_targets/outline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "parse_differential"
 path = "fuzz_targets/parse_differential.rs"
 required-features = ["tree_sitter"]

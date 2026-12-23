@@ -626,3 +626,333 @@ pub const (not _) := fn(value: b8) -> meta.Code {
         }
     };
 };
+
+/// A value or none, R-034, which `?T` names.
+@lang(.option)
+pub const Option := union(T: type) {
+    none;
+    @implicit some: T;
+};
+
+/// `count` values of `T` in the value itself, R-277, which `T[count]` names. Its parameters read as fields.
+pub const Array := struct(T: type, count: u64) {
+    items: meta.storage(T, count);
+};
+
+/// A run of `count` values from `start`, which `P`, a `*T` or a `*mut T`, says how to reach, R-277.
+@lang(.slice)
+pub const Slice := struct(P: type) {
+    start: P = meta.dangling(P);
+    count: u64 = 0;
+} requires meta.kind(P) is .pointer;
+
+/// The struct hook of literals, `.{ name = value }`, R-280.
+@lang(.literal_struct)
+pub const type.(.{ _ }) := fn(T: type, literal: meta.Literal) -> meta.Code {
+    return meta.storage_literal(T, literal);
+};
+
+// The type operators, R-034, R-277: `u8[3][4]` is three rows of four, up to four sizes.
+pub const type.(?_) := fn(T: type) -> type { return Option(T); };
+pub const type.(_[_]) := fn(T: type, a: u64) -> type { return Array(T, a); };
+pub const type.(_[_][_]) := fn(T: type, a: u64, b: u64) -> type { return Array(Array(T, b), a); };
+pub const type.(_[_][_][_]) := fn(T: type, a: u64, b: u64, c: u64) -> type {
+    return Array(Array(Array(T, c), b), a);
+};
+pub const type.(_[_][_][_][_]) := fn(T: type, a: u64, b: u64, c: u64, d: u64) -> type {
+    return Array(Array(Array(Array(T, d), c), b), a);
+};
+
+/// The types that add, R-223, whose ranges `(_ .. _)` builds.
+pub const Addable := struct {};
+const Addable.(_ + _): fn(left: Self, right: Self) -> Self;
+
+/// The integer types, R-223, which index: `offset` is the value where a `u64` holds it, and otherwise, a negative one
+/// included, a number past any count.
+pub const Integer := struct {};
+const Integer.offset: fn(value: Self) -> u64;
+
+@intrinsic("u8.convert.u64") pub const u8.offset: fn(value: u8) -> u64;
+@intrinsic("u16.convert.u64") pub const u16.offset: fn(value: u16) -> u64;
+@intrinsic("u32.convert.u64") pub const u32.offset: fn(value: u32) -> u64;
+pub const u64.offset := fn(value: u64) -> u64 { return value; };
+pub const u128.offset := fn(value: u128) -> u64 {
+    return switch value > 18446744073709551615 {
+        case true { 18446744073709551615 }
+        case false { u128_low(value) }
+    };
+};
+pub const s8.offset := fn(value: s8) -> u64 { return s64_bits(s64.(value)); };
+pub const s16.offset := fn(value: s16) -> u64 { return s64_bits(s64.(value)); };
+pub const s32.offset := fn(value: s32) -> u64 { return s64_bits(s64.(value)); };
+@intrinsic("s64.convert_wrap.u64") pub const s64.offset: fn(value: s64) -> u64;
+pub const s128.offset := fn(value: s128) -> u64 {
+    return switch value < 0 {
+        case true { 18446744073709551615 }
+        case false {
+            switch value > 18446744073709551615 {
+                case true { 18446744073709551615 }
+                case false { s128_low(value) }
+            }
+        }
+    };
+};
+@intrinsic("s64.convert_wrap.u64") const s64_bits: fn(value: s64) -> u64;
+@intrinsic("u128.convert_wrap.u64") const u128_low: fn(value: u128) -> u64;
+@intrinsic("s128.convert_wrap.u64") const s128_low: fn(value: s128) -> u64;
+
+/// The values from `start` up to `end`, `end` not among them, R-278.
+pub const Range := struct(T: type) {
+    start: T;
+    end: T;
+};
+
+/// The values from `start` up to `end`, `end` among them, so `0..=255` fits a `u8`, R-278.
+pub const RangeInclusive := struct(T: type) {
+    start: T;
+    end: T;
+};
+
+/// The values from `start` on, `start..`, R-278.
+pub const RangeFrom := struct(T: type) {
+    start: T;
+};
+
+/// The whole of what it indexes, `..`, R-278: without bounds of its own it slices and never walks.
+pub const RangeFull := struct {};
+
+@precedence(.range)
+pub const (_ .. _) := fn(start: $T, end: T) -> Range(T)
+requires T: Addable
+{
+    return Range(T).{ start = start, end = end };
+};
+@precedence(.range)
+pub const (_ ..= _) := fn(start: $T, end: T) -> RangeInclusive(T)
+requires T: Addable
+{
+    return RangeInclusive(T).{ start = start, end = end };
+};
+@precedence(.range)
+pub const (_ ..) := fn(start: $T) -> RangeFrom(T)
+requires T: Addable
+{
+    return RangeFrom(T).{ start = start };
+};
+@precedence(.range)
+pub const (.. _) := fn(end: $T) -> Range(T)
+requires T: Integer
+{
+    return Range(T).{ start = T.(0), end = end };
+};
+@precedence(.range)
+pub const (..) := fn() -> RangeFull {
+    return .{};
+};
+
+/// The offset an index stands for, below `count` or a trap: `0 <= index and index < count` in one unsigned compare,
+/// since a negative index is past any count, R-278.
+const bound := fn(index: $I, count: u64) -> u64
+requires I: Integer
+{
+    let at := index.offset();
+    switch at < count {
+        case true {}
+        case false { meta.trap(.bounds, "index out of bounds"); }
+    }
+    return at;
+};
+
+/// The offset a slice's start or end stands for, `count` at most or a trap.
+const edge := fn(index: $I, count: u64) -> u64
+requires I: Integer
+{
+    let at := index.offset();
+    switch at <= count {
+        case true {}
+        case false { meta.trap(.bounds, "slice out of bounds"); }
+    }
+    return at;
+};
+
+/// The run of values a range takes.
+const Span := struct {
+    start: u64;
+    count: u64;
+};
+
+/// The ranges that slice, R-223: `within` is the run they take of `count` values, or a trap, R-278.
+const Slicing := struct {};
+const Slicing.within: fn(range: Self, count: u64) -> Span;
+
+const Range.within := fn(range: Range($T), count: u64) -> Span
+requires T: Integer
+{
+    let end := edge(range.end, count);
+    let start := edge(range.start, end);
+    return Span.{ start = start, count = end - start };
+};
+
+const RangeInclusive.within := fn(range: RangeInclusive($T), count: u64) -> Span
+requires T: Integer
+{
+    let last := bound(range.end, count);
+    let end := last + 1;
+    let start := bound(range.start, end);
+    return Span.{ start = start, count = end - start };
+};
+
+const RangeFrom.within := fn(range: RangeFrom($T), count: u64) -> Span
+requires T: Integer
+{
+    let start := edge(range.start, count);
+    return Span.{ start = start, count = count - start };
+};
+
+const RangeFull.within := fn(range: RangeFull, count: u64) -> Span {
+    return Span.{ start = 0, count = count };
+};
+
+// Indexing and slicing, R-278: a place through the pointer `(_[_])` returns, reading or writing as the place needs, and
+// a run of values as a `Slice`.
+pub const Array.(_[_]) := fn(array: *Array($T, $count), index: $I) -> *T
+requires T != b1 and I: Integer
+{
+    let values := Slice(*T).{ start = meta.storage_start(&array.items), count = count };
+    return &values[index];
+};
+pub const Array.(_[_]) := fn(array: *mut Array($T, $count), index: $I) -> *mut T
+requires T != b1 and I: Integer
+{
+    let values := Slice(*mut T).{ start = meta.storage_start(&mut array.items), count = count };
+    return &mut values[index];
+};
+pub const Array.(_[_]) := fn(array: *Array($T, $count), range: $R) -> Slice(*T)
+requires T != b1 and R: Slicing
+{
+    let taken := range.within(count);
+    let start := meta.element(meta.storage_start(&array.items), taken.start);
+    return Slice(*T).{ start = start, count = taken.count };
+};
+pub const Array.(_[_]) := fn(array: *mut Array($T, $count), range: $R) -> Slice(*mut T)
+requires T != b1 and R: Slicing
+{
+    let taken := range.within(count);
+    let start := meta.element(meta.storage_start(&mut array.items), taken.start);
+    return Slice(*mut T).{ start = start, count = taken.count };
+};
+pub const Slice.(_[_]) := fn(slice: Slice($P), index: $I) -> P
+requires I: Integer
+{
+    let at := index.offset();
+    switch at < slice.count {
+        case true {}
+        case false { meta.trap(.bounds, "index out of bounds"); }
+    }
+    return meta.element(slice.start, at);
+};
+pub const Slice.(_[_]) := fn(slice: Slice($P), range: $R) -> Slice(P)
+requires R: Slicing
+{
+    let taken := range.within(slice.count);
+    return Slice(P).{ start = meta.element(slice.start, taken.start), count = taken.count };
+};
+
+// An array of `b1` is packed, R-277: its bits have no address, so it is read and written by value and has no slice.
+pub const Array.(_[_]) := fn(array: *Array(b1, $count), index: $I) -> b1
+requires I: Integer
+{
+    return meta.storage_bit(&array.items, bound(index, count));
+};
+pub const Array.(_[_] = _) := fn(array: *mut Array(b1, $count), index: $I, value: b1)
+requires I: Integer
+{
+    meta.storage_bit_set(&mut array.items, bound(index, count), value);
+};
+
+// Walking, R-194: `walk` gives the iterator a `for` drives, whose `next` gives a value or `none` once it is done.
+
+/// The walk of a slice or array, a pointer to each value in order.
+pub const SliceWalk := struct(P: type) {
+    at: P;
+    left: u64;
+} requires meta.kind(P) is .pointer;
+
+pub const Slice.walk := fn(slice: Slice($P)) -> SliceWalk(P) {
+    return SliceWalk(P).{ at = slice.start, left = slice.count };
+};
+pub const Array.walk := fn(array: *Array($T, $count)) -> SliceWalk(*T)
+requires T != b1
+{
+    return SliceWalk(*T).{ at = meta.storage_start(&array.items), left = count };
+};
+pub const Array.walk := fn(array: *mut Array($T, $count)) -> SliceWalk(*mut T)
+requires T != b1
+{
+    return SliceWalk(*mut T).{ at = meta.storage_start(&mut array.items), left = count };
+};
+pub const SliceWalk.next := fn(walk: *mut SliceWalk($P)) -> Option(P) {
+    switch walk.left {
+        case 0 { return .none; }
+        case _ {}
+    }
+    let value := walk.at;
+    walk.at = meta.element(value, 1);
+    walk.left = walk.left - 1;
+    return .some(value);
+};
+
+/// A range of integers walks itself, from its start up.
+pub const Range.walk := fn(range: Range($T)) -> Range(T)
+requires T: Integer
+{ return range; };
+pub const Range.next := fn(range: *mut Range($T)) -> Option(T)
+requires T: Integer
+{
+    switch range.start < range.end {
+        case true {}
+        case false { return .none; }
+    }
+    let value := range.start;
+    range.start = value + 1;
+    return .some(value);
+};
+
+/// The walk of a range whose end is in it, which stops at the end without passing it, so `0..=255` ends over a `u8`.
+pub const RangeInclusiveWalk := struct(T: type) {
+    at: T;
+    end: T;
+    done: b8;
+};
+pub const RangeInclusive.walk := fn(range: RangeInclusive($T)) -> RangeInclusiveWalk(T)
+requires T: Integer
+{
+    return RangeInclusiveWalk(T).{ at = range.start, end = range.end, done = range.start > range.end };
+};
+pub const RangeInclusiveWalk.next := fn(walk: *mut RangeInclusiveWalk($T)) -> Option(T)
+requires T: Integer
+{
+    switch walk.done {
+        case true { return .none; }
+        case false {}
+    }
+    let value := walk.at;
+    switch value == walk.end {
+        case true { walk.done = true; }
+        case false { walk.at = value + 1; }
+    }
+    return .some(value);
+};
+
+/// A range without an end walks until its type holds no next value, an `overflow` trap.
+pub const RangeFrom.walk := fn(range: RangeFrom($T)) -> RangeFrom(T)
+requires T: Integer
+{ return range; };
+pub const RangeFrom.next := fn(range: *mut RangeFrom($T)) -> Option(T)
+requires T: Integer
+{
+    let value := range.start;
+    range.start = value + 1;
+    return .some(value);
+};
+

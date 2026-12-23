@@ -45,6 +45,8 @@ pub enum Opcode {
     GreaterOrEqual,
     /// `a = b` as `target`, exact or an `overflow` trap.
     Convert,
+    /// `a =` the low bits of `b` that `target` holds.
+    ConvertWrap,
     /// `a =` the address of the constant bytes `c`.
     Text,
     /// `a =` the address of the callee `c`.
@@ -131,7 +133,7 @@ impl Bytecode {
             .map(|(index, instruction)| {
                 let Instruction { opcode, scalar, target, immediate, a, b, c } = *instruction;
                 let mut line = format!("{index} {opcode:?} {scalar}");
-                if opcode == Opcode::Convert {
+                if matches!(opcode, Opcode::Convert | Opcode::ConvertWrap) {
                     let _ = write!(line, " {target}");
                 }
                 let _ = write!(line, " {a} {b} {}{c}", if immediate { "constant " } else { "" });
@@ -186,6 +188,7 @@ fn opcode_of(operation: Operation) -> Opcode {
         Operation::CompareGreater => Opcode::Greater,
         Operation::CompareGreaterEqual => Opcode::GreaterOrEqual,
         Operation::Convert => Opcode::Convert,
+        Operation::ConvertWrap => Opcode::ConvertWrap,
     }
 }
 
@@ -268,7 +271,24 @@ struct Compiler<'input> {
     site: u32,
 }
 
-/// The bytecode of a function whose body checked clean.
+/// The phase a body that checked clean waits for before it has bytecode: it holds storage of a counted type, traps by
+/// name or calls an instance with arguments, whose functions the interpreter does not tell apart.
+pub fn phase_awaited(db: Db<'_>, input: &FunctionInput) -> Option<&'static str> {
+    let is_awaited = |expression: &Expression| {
+        matches!(
+            expression,
+            Expression::Bit { .. }
+                | Expression::BitSet { .. }
+                | Expression::Elements { .. }
+                | Expression::Dangling
+                | Expression::Trap { .. }
+        )
+    };
+    let calls_instance = input.body.callees.iter().any(|callee| !callee.arguments(db).is_empty());
+    (calls_instance || input.body.expressions.iter().any(is_awaited)).then_some("P3")
+}
+
+/// The bytecode of a function whose body checked clean and awaits no phase, `phase_awaited`.
 pub fn bytecode_build(db: Db<'_>, declaration: Declaration, input: &FunctionInput) -> Bytecode {
     let body = input.body.as_ref();
     let mut compiler = Compiler {
@@ -282,7 +302,7 @@ pub fn bytecode_build(db: Db<'_>, declaration: Declaration, input: &FunctionInpu
             constants: Vec::new(),
             texts: Vec::new(),
             text: Vec::new(),
-            callees: body.callees.clone(),
+            callees: body.callees.iter().map(|callee| callee.declaration(db)).collect(),
             parameters: Vec::new(),
             result: Class::Nothing,
             registers: 0,
@@ -357,8 +377,8 @@ fn contents_find(body: &CheckedBody) -> Vec<Contents> {
                 of(&mut found, callee);
                 body.list(arguments).iter().for_each(|&argument| of(&mut found, argument));
             }
-            Expression::Element { place, index } => {
-                of_place(&mut found, place);
+            Expression::Element { pointer, index } => {
+                of(&mut found, pointer);
                 of(&mut found, index);
             }
             Expression::Switch { scrutinee, arms } => {
@@ -379,6 +399,11 @@ fn contents_find(body: &CheckedBody) -> Vec<Contents> {
                 of_block(&mut found, block);
             }
             Expression::Block { block, .. } => of_block(&mut found, block),
+            Expression::Bit { .. }
+            | Expression::BitSet { .. }
+            | Expression::Elements { .. }
+            | Expression::Dangling
+            | Expression::Trap { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
         contents.push(found);
     }
@@ -712,7 +737,7 @@ impl Compiler<'_> {
     fn tail_call(&mut self, value: u32) -> bool {
         let Expression::Call { callee, arguments } = self.body.expressions[value as usize] else { return false };
         let arguments = self.body.list(arguments);
-        if self.body.callees[callee as usize] != self.declaration
+        if self.bytecode.callees[callee as usize] != self.declaration
             || self.input.conversions[value as usize] != Conversion::Same
             || arguments.iter().any(|&argument| self.contents[argument as usize].addresses)
         {
@@ -1018,13 +1043,12 @@ impl Compiler<'_> {
                 }
             }
             Expression::Intrinsic { .. } => self.intrinsic(expression, shape, destination),
-            Expression::Element { place, index } => {
+            Expression::Element { pointer, index } => {
                 let register = self.register_for(destination);
                 let guarded = self.contents[index as usize].statements;
-                let stride = type_layout(self.db, self.body.place_types[place as usize]).size;
-                let Location::Memory(Address { pointer: from, offset: 0 }) = self.place(place, guarded) else {
-                    panic!("the first element is what a pointer points to");
-                };
+                let element = self.body.types[pointer as usize].pointee(self.db);
+                let stride = element.map_or(0, |(element, _)| type_layout(self.db, element).size);
+                let from = self.operand(pointer, guarded);
                 let count = self.operand(index, false);
                 let bytes = self.temporary_register();
                 let stride = self.constant(u128::from(stride));
@@ -1040,6 +1064,11 @@ impl Compiler<'_> {
                 self.block(self.body.blocks[block as usize], destination);
                 self.open_pop(target);
             }
+            Expression::Bit { .. }
+            | Expression::BitSet { .. }
+            | Expression::Elements { .. }
+            | Expression::Dangling
+            | Expression::Trap { .. } => panic!("a body that awaits a phase has no bytecode"),
         }
     }
 

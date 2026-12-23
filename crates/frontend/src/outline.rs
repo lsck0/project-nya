@@ -1,0 +1,632 @@
+//! The outline of a file of `std/`: where each top level declaration stands, what it is named and what kind it is, read
+//! in one pass over the bytes without a token or a tree, so a program pays for the declarations it uses and the rest of
+//! `std/` costs its bytes alone, COMPILER_SPEC, Salsa. A file whose shape the pass does not know has no outline and is
+//! parsed whole; a declaration whose inside does not parse says so where it is first read.
+
+use std::collections::BTreeSet;
+
+use crate::database::DeclarationKind;
+use crate::syntax::{
+    SOURCE_LENGTH_MAX, TokenKind, character_scan, is_identifier_continue, is_identifier_start, is_symbol,
+    is_whitespace, run_end, string_scan,
+};
+
+/// The function of `std/meta` a constant that declares precedence groups calls.
+const GROUPS_FUNCTION: &[u8] = b"precedence_groups";
+
+/// No entry, at the end of a chain.
+const ENTRY_NONE: u32 = u32::MAX;
+
+/// One top level declaration.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OutlineEntry {
+    /// `name_key` of its name, which is its `Declaration::signature` too.
+    pub key: u64,
+    /// The declaration's bytes, its marks first and its `;` last.
+    pub span: [u32; 2],
+    /// The name as written, `Slice.(_[_])`.
+    pub name: [u32; 2],
+    /// Where the owner's spelling ends, the name's start for a name without one.
+    pub owner_end: u32,
+    /// Its place among the declarations of its name, in source order.
+    pub ordinal: u32,
+    /// The next entry of its bucket, in source order.
+    next: u32,
+    pub kind: DeclarationKind,
+    pub public: bool,
+    /// Whether it declares an operator, attached or free.
+    pub operator: bool,
+}
+const _: () = assert!(size_of::<OutlineEntry>() == 40);
+
+impl OutlineEntry {
+    /// Whether it is a free operator's function, `(_ and _)`, which may be a template.
+    pub fn is_free_operator(&self) -> bool {
+        self.operator && self.owner_end == self.name[0] && self.kind == DeclarationKind::Function
+    }
+}
+
+/// What one pass over a file finds. Every range is one of the file's bytes, every list in source order.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Outline {
+    /// The scope line's stated name.
+    pub scope_name: [u32; 2],
+    pub entries: Vec<OutlineEntry>,
+    /// Each `scope "path"` anywhere in the file, the string with its quotes.
+    pub imports: Vec<[u32; 2]>,
+    /// The entries with a `@lang` mark.
+    pub marked: Vec<u32>,
+    /// The operators whose heads say what a symbol folds as: one for each symbol under one mark, whatever its owner.
+    pub heads: Vec<u32>,
+    /// The constants that call `precedence_groups`.
+    pub groups: Vec<u32>,
+    /// The first entry of each bucket, their count a power of two.
+    buckets: Vec<u32>,
+}
+
+/// The hash of a name, given in parts, without its whitespace, so no spelling of an operator differs: FNV-1a, whose one
+/// multiplication a byte beats a wider hash's setup on names this short.
+pub fn name_key<'part>(parts: impl IntoIterator<Item = &'part [u8]>) -> u64 {
+    let bytes = parts.into_iter().flatten().filter(|&&byte| !is_whitespace(byte));
+    bytes.fold(0xCBF2_9CE4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3))
+}
+
+impl Outline {
+    /// The free operators that are functions, the forms among them.
+    pub fn free_operators(&self) -> impl Iterator<Item = &OutlineEntry> {
+        self.entries.iter().filter(|entry| entry.is_free_operator())
+    }
+
+    /// The entries of a name, by its key, in source order.
+    pub fn named(&self, key: u64) -> impl Iterator<Item = &OutlineEntry> {
+        let first = self.buckets.get(self.bucket(key)).copied().unwrap_or(ENTRY_NONE);
+        let entry = |index: u32| self.entries.get(index as usize);
+        std::iter::successors(entry(first), move |before| entry(before.next)).filter(move |entry| entry.key == key)
+    }
+
+    /// The entry of a declaration, by its name's key and its ordinal.
+    pub fn find(&self, key: u64, ordinal: u32) -> Option<&OutlineEntry> {
+        self.named(key).find(|entry| entry.ordinal == ordinal)
+    }
+
+    fn bucket(&self, key: u64) -> usize {
+        // The high half folded in, since a multiplication carries upwards alone.
+        (key ^ (key >> 32)) as usize & self.buckets.len().saturating_sub(1)
+    }
+
+    /// Links each entry behind those of its bucket and counts the ones of its name before it.
+    fn index_build(&mut self) {
+        self.buckets = vec![ENTRY_NONE; self.entries.len().next_power_of_two()];
+        for index in 0..self.entries.len() {
+            let key = self.entries[index].key;
+            let bucket = self.bucket(key);
+            let (mut before, mut at, mut ordinal) = (ENTRY_NONE, self.buckets[bucket], 0);
+            while at != ENTRY_NONE {
+                let entry = &self.entries[at as usize];
+                ordinal += u32::from(entry.key == key);
+                (before, at) = (at, entry.next);
+            }
+            match before {
+                ENTRY_NONE => self.buckets[bucket] = index as u32,
+                _ => self.entries[before as usize].next = index as u32,
+            }
+            self.entries[index].ordinal = ordinal;
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------------------- the pass
+
+/// How many bytes one `Marks` is of.
+const BLOCK: usize = 64;
+
+/// What the bytes of one block are, a bit each, so a search passes over a whole block of others at once.
+#[derive(Clone, Copy, Default)]
+struct Marks {
+    /// The bytes of `is_structural`.
+    structural: u64,
+    /// The bytes no identifier holds.
+    word_end: u64,
+    newline: u64,
+}
+
+/// A byte that opens or closes a bracket, a string, a character or a comment, or ends a statement or its head, and the
+/// zero byte, which no declaration holds.
+fn is_structural(byte: u8) -> bool {
+    // `[` and `{`, `]` and `}` differ in one bit, `(` and `)` in another.
+    (byte | 0x20 == b'{')
+        | (byte | 0x20 == b'}')
+        | (byte & 0xFE == b'(')
+        | (byte == b'"')
+        | (byte == b'\'')
+        | (byte == b'/')
+        | (byte == b';')
+        | (byte == b'=')
+        | (byte == 0)
+}
+
+/// `!is_identifier_continue` without a branch.
+fn is_word_end(byte: u8) -> bool {
+    !(((byte | 0x20).wrapping_sub(b'a') < 26) | (byte.wrapping_sub(b'0') < 10) | (byte == b'_'))
+}
+
+/// A bit for each byte `holds` accepts, the first byte's the lowest.
+fn bits_of(block: &[u8; BLOCK], holds: impl Fn(u8) -> bool) -> u64 {
+    let held = block.map(|byte| u8::from(holds(byte)));
+    let (eights, _) = held.as_chunks::<8>();
+    // The multiplication moves the low bit of byte `n` to bit `56 + n`.
+    let gathered = |eight: &[u8; 8]| u64::from_le_bytes(*eight).wrapping_mul(0x0102_0408_1020_4080) >> 56;
+    eights.iter().rev().fold(0, |bits, eight| bits << 8 | gathered(eight))
+}
+
+/// The marks of every block, the last one filled up with zeros, which end every search.
+fn marks_read(source: &[u8]) -> Vec<Marks> {
+    let marks = |block: &[u8; BLOCK]| Marks {
+        structural: bits_of(block, is_structural),
+        word_end: bits_of(block, is_word_end),
+        newline: bits_of(block, |byte| byte == b'\n'),
+    };
+    let (blocks, rest) = source.as_chunks::<BLOCK>();
+    let mut last = [0; BLOCK];
+    last[..rest.len()].copy_from_slice(rest);
+    blocks.iter().chain([&last]).map(marks).collect()
+}
+
+struct Pass<'source> {
+    source: &'source [u8],
+    position: usize,
+    marks: Vec<Marks>,
+    outline: Outline,
+    /// The hashes of the heads `Outline::heads` holds.
+    heads_known: BTreeSet<u64>,
+    /// Where the last comment ends.
+    comment_end: usize,
+}
+
+/// What stands before a declaration's `:`.
+#[derive(Default)]
+struct Head {
+    name: [usize; 2],
+    owner_end: usize,
+    operator: bool,
+    public: bool,
+    /// Whether it has a `@lang` mark.
+    marked: bool,
+    /// The argument of its `@precedence`, empty without one.
+    group: [usize; 2],
+}
+
+/// The `}` of a declaration's value that stand outside brackets: where the last one ends and how many there are.
+#[derive(Clone, Copy)]
+struct Closed {
+    end: usize,
+    count: u32,
+}
+
+/// The outline of a file, `None` for one the pass does not know, which its tree then says all about: a text that is not
+/// UTF-8, a file without a scope line, a top level item that is no `const`, a pattern, a bracket too many or too few.
+pub fn outline_read(source: &[u8]) -> Option<Outline> {
+    if source.len() > SOURCE_LENGTH_MAX || std::str::from_utf8(source).is_err() {
+        return None;
+    }
+    // A declaration of `std/` takes about 140 bytes, its documentation among them.
+    let outline = Outline { entries: Vec::with_capacity(source.len() / 128 + 1), ..Outline::default() };
+    let mut pass =
+        Pass { source, position: 0, marks: marks_read(source), outline, heads_known: BTreeSet::new(), comment_end: 0 };
+    pass.scope_line()?;
+    while pass.trivia_skip() {
+        pass.declaration()?;
+    }
+    pass.outline.index_build();
+    Some(pass.outline)
+}
+
+impl<'source> Pass<'source> {
+    fn peek(&self) -> Option<u8> {
+        self.source.get(self.position).copied()
+    }
+
+    /// The first byte from `position` that is marked, or the source's end.
+    fn marked_find(&self, position: usize, marked: impl Fn(&Marks) -> u64) -> usize {
+        let mut block = position / BLOCK;
+        let mut before = u64::MAX << (position % BLOCK);
+        while let Some(marks) = self.marks.get(block) {
+            let bits = marked(marks) & before;
+            if bits != 0 {
+                return (block * BLOCK + bits.trailing_zeros() as usize).min(self.source.len());
+            }
+            (block, before) = (block + 1, u64::MAX);
+        }
+        self.source.len()
+    }
+
+    /// The end of the identifier's bytes from `position`.
+    fn word_end(&self, position: usize) -> usize {
+        self.marked_find(position, |marks| marks.word_end)
+    }
+
+    fn line_end(&self, position: usize) -> usize {
+        self.marked_find(position, |marks| marks.newline)
+    }
+
+    fn text(&self, [from, to]: [usize; 2]) -> &'source [u8] {
+        self.source.get(from..to).unwrap_or_default()
+    }
+
+    /// Skips whitespace and comments; whether anything follows.
+    fn trivia_skip(&mut self) -> bool {
+        while let Some(byte) = self.peek() {
+            if is_whitespace(byte) {
+                self.position += 1;
+            } else if self.source[self.position..].starts_with(b"//") {
+                self.comment_skip(self.position);
+            } else {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn comment_skip(&mut self, at: usize) {
+        self.comment_end = self.line_end(at);
+        self.position = self.comment_end;
+    }
+
+    /// Skips the word here and returns it, empty for anything else.
+    fn word(&mut self) -> &'source [u8] {
+        let start = self.position;
+        if self.peek().is_some_and(is_identifier_start) {
+            self.position = self.word_end(start);
+        }
+        self.text([start, self.position])
+    }
+
+    /// `word`, empty for a reserved one.
+    fn name(&mut self) -> &'source [u8] {
+        let word = self.word();
+        if TokenKind::keyword(word).is_some() { &[] } else { word }
+    }
+
+    fn eat(&mut self, expected: u8) -> bool {
+        let found = self.peek() == Some(expected);
+        self.position += usize::from(found);
+        found
+    }
+
+    /// `scope name;`, one without parameters.
+    fn scope_line(&mut self) -> Option<()> {
+        self.trivia_skip();
+        if self.word() != b"scope" {
+            return None;
+        }
+        self.trivia_skip();
+        let start = self.position;
+        if self.name().is_empty() {
+            return None;
+        }
+        self.outline.scope_name = [start as u32, self.position as u32];
+        self.trivia_skip();
+        self.eat(b';').then_some(())
+    }
+
+    /// Moves to the next structural byte and past what it starts; the byte and the bracket depth after it. `None` where
+    /// a bracket closes that never opened, a string does not end or the file does.
+    fn structural_step(&mut self, depth: u32) -> Option<(u8, u32)> {
+        let source = self.source;
+        let at = self.marked_find(self.position, |marks| marks.structural);
+        let byte = *source.get(at)?;
+        self.position = at + 1;
+        let depth = match byte {
+            b'(' | b'[' | b'{' => depth + 1,
+            b')' | b']' | b'}' => depth.checked_sub(1)?,
+            0 => return None,
+            b'"' => {
+                self.position = self.string_end(at)?;
+                depth
+            }
+            b'\'' => {
+                let character = character_scan(source, at);
+                self.position = character.end;
+                return (character.kind == TokenKind::Character).then_some((byte, depth));
+            }
+            b'/' if source.get(at + 1) == Some(&b'/') => {
+                // A comment between an import's `scope` and its path hides the path from the pass.
+                if self.follows_scope(at) {
+                    return None;
+                }
+                self.comment_skip(at);
+                depth
+            }
+            _ => depth,
+        };
+        Some((byte, depth))
+    }
+
+    /// The end of the string whose `"` stands at `at`, an import's path noted.
+    fn string_end(&mut self, at: usize) -> Option<usize> {
+        let source = self.source;
+        let before = source[..at].iter().rev();
+        let word = at - before.take_while(|&&byte| is_identifier_continue(byte)).count();
+        // `name"text"` is raw, R-195; a reserved word before a `"` is a word of its own.
+        let is_prefix = is_identifier_start(source[word]) && TokenKind::keyword(&source[word..at]).is_none();
+        let string = string_scan(source, at + 1, TokenKind::String, TokenKind::StringUnterminated, !is_prefix);
+        if !is_prefix && self.follows_scope(at) {
+            self.outline.imports.push([at as u32, string.end as u32]);
+        }
+        (string.kind == TokenKind::String).then_some(string.end)
+    }
+
+    /// Whether the last word before `at`, whitespace alone between, is `scope` and no comment's.
+    fn follows_scope(&self, at: usize) -> bool {
+        let before = self.source[..at].trim_ascii_end();
+        let rest = before.strip_suffix(b"scope");
+        before.len() > self.comment_end
+            && rest.is_some_and(|rest| rest.last().is_none_or(|&byte| !is_identifier_continue(byte)))
+    }
+
+    /// Skips the brackets that open here with all they hold.
+    fn brackets_skip(&mut self) -> Option<()> {
+        let mut depth = 0;
+        loop {
+            depth = self.structural_step(depth)?.1;
+            if depth == 0 {
+                return Some(());
+            }
+        }
+    }
+
+    /// `@mark(arguments) pub const name := value;`, or with a type and then with a value or without.
+    fn declaration(&mut self) -> Option<()> {
+        let start = self.position;
+        let head = self.head()?;
+        if !self.eat(b':') {
+            return None;
+        }
+        let typed = !self.eat(b'=');
+        self.trivia_skip();
+        let first = self.position;
+        let mut value = (!typed).then_some(first);
+        let (mut depth, mut closed) = (0, Closed { end: first, count: 0 });
+        loop {
+            let (byte, after) = self.structural_step(depth)?;
+            depth = after;
+            match byte {
+                b';' if depth == 0 => break,
+                b'}' if depth == 0 => closed = Closed { end: self.position, count: closed.count + 1 },
+                // The first `=` outside brackets that is no comparison of a `requires` starts the value.
+                b'=' if depth == 0 && value.is_none() && !self.is_comparison()? => {
+                    self.trivia_skip();
+                    value = Some(self.position);
+                    closed.count = 0;
+                }
+                _ => {}
+            }
+        }
+        let end = self.position;
+        let kind = match value {
+            Some(value) => self.value_kind(&head, [value, end], closed, typed)?,
+            None if self.word_at(first) == b"fn" => DeclarationKind::Function,
+            None => DeclarationKind::Constant,
+        };
+        self.entry_push([start, end], &head, kind);
+        Some(())
+    }
+
+    /// Whether the `=` just passed is of a `==`, `!=`, `<=` or `>=`, itself passed whole; `None` for one of another
+    /// symbol, which only the lexer takes apart.
+    fn is_comparison(&mut self) -> Option<bool> {
+        let at = self.position - 1;
+        let start = at - self.source[..at].iter().rev().take_while(|&&byte| is_symbol(byte)).count();
+        let end = run_end(self.source, at, is_symbol);
+        self.position = end;
+        match &self.source[start..end] {
+            b"=" => Some(false),
+            b"==" | b"!=" | b"<=" | b">=" => Some(true),
+            _ => None,
+        }
+    }
+
+    /// The marks, `pub`, `const` and the name.
+    fn head(&mut self) -> Option<Head> {
+        let mut head = Head::default();
+        while self.eat(b'@') {
+            let mark = self.word();
+            let arguments = self.position;
+            if self.peek() == Some(b'(') {
+                self.brackets_skip()?;
+            }
+            match mark {
+                // A mark of the scope line, or none.
+                b"single" | b"override_syntax" | b"" => return None,
+                b"lang" => head.marked = true,
+                b"precedence" => head.group = [arguments, self.position],
+                _ => {}
+            }
+            self.trivia_skip();
+        }
+        let mut word = self.word();
+        if word == b"pub" {
+            head.public = true;
+            self.trivia_skip();
+            word = self.word();
+        }
+        if word != b"const" {
+            return None;
+        }
+        self.trivia_skip();
+        let start = self.position;
+        head.owner_end = start;
+        if self.peek() != Some(b'(') {
+            // `type.(?_)` is the one name whose owner is a reserved word.
+            if self.word().is_empty() {
+                return None;
+            }
+            if self.peek() == Some(b'.') {
+                head.owner_end = self.position;
+                self.position += 1;
+            }
+        }
+        head.operator = self.peek() == Some(b'(');
+        if head.operator {
+            self.brackets_skip()?;
+        } else if head.owner_end > start && self.word().is_empty() {
+            return None;
+        }
+        head.name = [start, self.position];
+        // `(_ // _)` is a comment, which the pass took for a part of the name.
+        if self.text(head.name).windows(2).any(|pair| pair == b"//") {
+            return None;
+        }
+        self.trivia_skip();
+        Some(head)
+    }
+
+    /// What the value from `start` to its `;` before `end` declares; `None` where only a tree tells.
+    fn value_kind(
+        &mut self,
+        head: &Head,
+        [start, end]: [usize; 2],
+        closed: Closed,
+        typed: bool,
+    ) -> Option<DeclarationKind> {
+        // `fn() { ... }()`, `struct { ... }.name` and `struct { ... }.{ ... }` are values, no functions and types.
+        let closed = || {
+            let rest = self.text([closed.end, end - 1]).trim_ascii();
+            closed.count == 1 && (rest.is_empty() || rest.starts_with(b"requires"))
+        };
+        // An attached name or an operator over a path is a constant of its own.
+        let names = !(typed || head.operator || head.owner_end > head.name[0]);
+        let kind = match TokenKind::keyword(self.word_at(start)) {
+            Some(TokenKind::Fn) => return closed().then_some(DeclarationKind::Function),
+            Some(TokenKind::Struct | TokenKind::Union | TokenKind::Enum) => {
+                return closed().then_some(DeclarationKind::Type);
+            }
+            Some(TokenKind::Distinct) => DeclarationKind::Type,
+            Some(TokenKind::Pub) => {
+                self.position = start + b"pub".len();
+                self.trivia_skip();
+                let kind = TokenKind::keyword(self.word_at(self.position));
+                self.position = end;
+                return (kind == Some(TokenKind::Distinct)).then_some(DeclarationKind::Type);
+            }
+            Some(TokenKind::Scope) => {
+                // `scope "path"` and no more; a member of it is another name.
+                self.outline.imports.last().filter(|import| import[1] as usize == end - 1)?;
+                DeclarationKind::Import
+            }
+            Some(_) => DeclarationKind::Constant,
+            None if self.is_path(start, end) && names => DeclarationKind::Alias,
+            None => DeclarationKind::Constant,
+        };
+        Some(kind)
+    }
+
+    /// The word at a position, empty for anything else.
+    fn word_at(&self, at: usize) -> &'source [u8] {
+        self.text([at, self.word_end(at)])
+    }
+
+    /// Whether the value from `start` to its `;` before `end` is a path of names, in parentheses or not, the position
+    /// left at `end`; one that calls `precedence_groups` is noted.
+    fn is_path(&mut self, start: usize, end: usize) -> bool {
+        self.position = start;
+        let mut opened = 0;
+        while self.eat(b'(') {
+            opened += 1;
+            self.trivia_skip();
+        }
+        let mut last = self.name();
+        self.trivia_skip();
+        while !last.is_empty() && self.eat(b'.') {
+            self.trivia_skip();
+            last = self.word();
+            self.trivia_skip();
+        }
+        if last == GROUPS_FUNCTION && self.peek() == Some(b'(') {
+            self.outline.groups.push(self.outline.entries.len() as u32);
+        }
+        while opened > 0 && self.eat(b')') {
+            opened -= 1;
+            self.trivia_skip();
+        }
+        let is_path = !last.is_empty() && opened == 0 && self.position == end - 1;
+        self.position = end;
+        is_path
+    }
+
+    fn entry_push(&mut self, span: [usize; 2], head: &Head, kind: DeclarationKind) {
+        let index = self.outline.entries.len() as u32;
+        if head.marked {
+            self.outline.marked.push(index);
+        }
+        if head.operator {
+            let symbol = self.text([head.owner_end, head.name[1]]);
+            if self.heads_known.insert(name_key([symbol, self.text(head.group)])) {
+                self.outline.heads.push(index);
+            }
+        }
+        self.outline.entries.push(OutlineEntry {
+            key: name_key([self.text(head.name)]),
+            span: span.map(|at| at as u32),
+            name: head.name.map(|at| at as u32),
+            owner_end: head.owner_end as u32,
+            ordinal: 0,
+            next: ENTRY_NONE,
+            kind,
+            public: head.public,
+            operator: head.operator,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CORE: &str = include_str!("../../../std/core.nl");
+
+    fn names(source: &str) -> Option<Vec<String>> {
+        let outline = outline_read(source.as_bytes())?;
+        let name = |entry: &OutlineEntry| source[entry.name[0] as usize..entry.name[1] as usize].to_owned();
+        Some(outline.entries.iter().map(name).collect())
+    }
+
+    #[test]
+    fn std_core_has_an_outline_that_finds_every_name() {
+        let outline = outline_read(CORE.as_bytes()).expect("std/core has an outline");
+        assert_eq!(&CORE[outline.scope_name[0] as usize..outline.scope_name[1] as usize], "core");
+        let bounds = outline.named(name_key([b"u8.(_+_)".as_slice()])).collect::<Vec<_>>();
+        assert_eq!(bounds.len(), 1, "an operator is found without its spaces");
+        assert!(bounds[0].operator && bounds[0].public);
+        for entry in &outline.entries {
+            assert_eq!(outline.find(entry.key, entry.ordinal), Some(entry));
+        }
+        assert_eq!(outline.named(name_key([b"absent".as_slice()])).count(), 0);
+        assert_eq!(outline.groups.len(), 1, "one constant calls precedence_groups");
+    }
+
+    #[test]
+    fn declarations_end_at_the_semicolon_outside_strings_comments_and_brackets() {
+        let source = "scope a;\nconst b := \"; }\"; // ;\nconst c := fn() { ';'; }; const d: u8[2];";
+        assert_eq!(names(source), Some(["b", "c", "d"].map(str::to_owned).to_vec()));
+    }
+
+    #[test]
+    fn a_file_the_pass_does_not_know_has_no_outline() {
+        for source in [
+            "",
+            "const a := 1;",
+            "scope a;\nconst b := 1",
+            "scope a;\nconst .{ b } := c;",
+            "scope a;\nconst b := (1;",
+            "scope a;\nconst b := fn() { }();",
+            "scope a;\nlet b := 1;",
+            "scope a;\nconst b := \"open;",
+            "scope a;\nconst b := struct { c: u8; }.{ c = 1 };",
+            "scope a;\nconst b := struct { } == struct { };",
+            "scope a;\nconst b: fn() requires c <=> d;",
+        ] {
+            assert_eq!(names(source), None, "{source:?}");
+        }
+    }
+}

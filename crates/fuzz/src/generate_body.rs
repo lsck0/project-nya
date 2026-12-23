@@ -11,7 +11,7 @@ use frontend::check::{
     Arm, Block, CheckedBody, Db, Expression, Local, Pattern, Place, SITE_NONE, Statement, Target, Type,
     function_input_of,
 };
-use frontend::database::{Database, Declaration, SourceText};
+use frontend::database::{Database, Declaration, Instance, SourceText};
 use frontend::interpret::{
     Budget, Bytecode, Cause, Code, Functions, Limits, TrapKind, Value, arguments_join, bytecode_build, evaluate,
 };
@@ -22,17 +22,18 @@ use harness::sim::Random;
 // ------------------------------------------------------------------------------------------------------------- rows
 
 /// A checked body written row by row, each expression's operands before it.
-pub struct Rows {
+pub struct Rows<'database> {
+    database: &'database Database,
     pub body: CheckedBody,
     /// The type of a row without a value.
     pub void: Type,
 }
 
-impl Rows {
+impl<'database> Rows<'database> {
     /// A body whose first locals are parameters of these types.
-    pub fn new(database: &Database, parameters: &[Type]) -> Self {
+    pub fn new(database: &'database Database, parameters: &[Type]) -> Self {
         let void = Type::named(database, database.language_items().void.expect("the prelude marks `void`"));
-        let mut rows = Self { body: CheckedBody::default(), void };
+        let mut rows = Self { database, body: CheckedBody::default(), void };
         for &parameter in parameters {
             rows.local(parameter, false);
         }
@@ -131,6 +132,7 @@ impl Rows {
     }
 
     pub fn callee(&mut self, callee: Declaration) -> u32 {
+        let callee = Instance::of(self.database, callee);
         match self.body.callees.iter().position(|&known| known == callee) {
             Some(index) => index as u32,
             None => {
@@ -197,7 +199,8 @@ impl<'database> Written<'database> {
 
     /// Gives a declared function this body in place of its own.
     pub fn write(&mut self, declaration: Declaration, body: CheckedBody) {
-        let input = function_input_of(self.database, declaration, Arc::new(body)).expect("the body is a function's");
+        let input = function_input_of(self.database, Instance::of(self.database, declaration), Arc::new(body));
+        let input = input.expect("the body is a function's");
         self.functions.push((declaration, Arc::new(bytecode_build(self.database, declaration, &input))));
     }
 
@@ -877,7 +880,7 @@ struct Writer<'program> {
     program: &'program Program,
     /// `Pair` and `Shape`.
     types: [Type; 2],
-    rows: Rows,
+    rows: Rows<'program>,
 }
 
 impl Writer<'_> {
@@ -1264,7 +1267,7 @@ fn operate(operation: Operation, scalar: Scalar, left: u128, right: u128) -> Res
                 Operation::CompareLessEqual => answer(left <= right),
                 Operation::CompareGreater => answer(left > right),
                 Operation::CompareGreaterEqual => answer(left >= right),
-                Operation::Convert => panic!("a conversion has one operand"),
+                Operation::Convert | Operation::ConvertWrap => panic!("a conversion has one operand"),
             }
         }};
     }
@@ -1279,7 +1282,7 @@ fn operate(operation: Operation, scalar: Scalar, left: u128, right: u128) -> Res
         Scalar::S32 => of!(i32, u32),
         Scalar::S64 => of!(i64, u64),
         Scalar::S128 => of!(i128, u128),
-        Scalar::F32 | Scalar::F64 => panic!("no program is generated over {scalar}"),
+        Scalar::B1 | Scalar::F32 | Scalar::F64 => panic!("no program is generated over {scalar}"),
     }
 }
 
@@ -1289,7 +1292,7 @@ fn converted(from: Scalar, to: Scalar, bits: u128) -> Option<u128> {
         ($value:expr) => {{
             let value = $value;
             match to {
-                Scalar::B8 | Scalar::F32 | Scalar::F64 => None,
+                Scalar::B1 | Scalar::B8 | Scalar::F32 | Scalar::F64 => None,
                 Scalar::U8 => u8::try_from(value).ok().map(u128::from),
                 Scalar::U16 => u16::try_from(value).ok().map(u128::from),
                 Scalar::U32 => u32::try_from(value).ok().map(u128::from),

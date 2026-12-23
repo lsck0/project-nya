@@ -56,16 +56,7 @@ pub(crate) struct ImportedFiles {
 /// What a file's imports and its scope patterns over an import name, R-021.
 pub(crate) fn imported_files(db: Db<'_>, file: SourceFile) -> ImportedFiles {
     let mut imported = ImportedFiles::default();
-    let names = queries::scope_declarations(db, file);
-    for entry in &names.entries {
-        let target = match entry.kind {
-            DeclarationKind::Import => scope_bound(db, entry).flatten(),
-            DeclarationKind::Alias => match import_split(names.text_of(entry.target)) {
-                Some((path, bound)) => pattern_scope(db, path, bound),
-                None => continue,
-            },
-            _ => continue,
-        };
+    for target in import_targets(db, file) {
         match target {
             Some(ScopeTarget::File(target)) if target != file && !imported.files.contains(&target) => {
                 imported.files.push(target);
@@ -76,6 +67,29 @@ pub(crate) fn imported_files(db: Db<'_>, file: SourceFile) -> ImportedFiles {
         }
     }
     imported
+}
+
+/// What each import of a file names, `None` for one that names no scope of the program.
+fn import_targets(db: Db<'_>, file: SourceFile) -> Vec<Option<ScopeTarget>> {
+    // An outlined file is not read whole for its imports; none of `std/` writes a pattern or a path over one.
+    if queries::is_outlined(db, file) {
+        let imports = queries::import_declarations(db, file).into_iter();
+        let target = |import| match queries::declaration_signature(db, import).kind {
+            SignatureKind::Import(target) => target,
+            _ => None,
+        };
+        return imports.map(target).collect();
+    }
+    let names = queries::scope_declarations(db, file);
+    let targets = names.entries.iter().filter_map(|entry| match entry.kind {
+        DeclarationKind::Import => Some(scope_bound(db, entry).flatten()),
+        DeclarationKind::Alias => {
+            let (path, bound) = import_split(names.text_of(entry.target))?;
+            Some(pattern_scope(db, path, bound))
+        }
+        _ => None,
+    });
+    targets.collect()
 }
 
 /// The scope a name of a pattern over `scope "path"` imports: `.{ io = .{ println } }` over a directory's scope is as
@@ -112,11 +126,11 @@ pub(crate) fn directory_scopes_build(db: Db<'_>, directory: SourceDirectory) -> 
     let mut table = DirectoryTable::default();
     for &held in directory.held(db) {
         let ScopeTarget::File(file) = held else { continue };
-        let summary = queries::file_summary(db, file);
-        if summary.scope_name().is_empty() {
+        let head = queries::file_head(db, file);
+        if head.scope_name.is_empty() {
             table.name_lost = true;
         } else {
-            table.push(summary.scope_name(), held);
+            table.push(&head.scope_name, held);
         }
     }
     for &held in directory.held(db) {
@@ -138,8 +152,8 @@ pub(crate) fn directory_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<Diagnos
     };
     let Some(directory) = around.filter(is_held) else { return Vec::new() };
     let table = queries::directory_scopes(db, directory);
-    let summary = queries::file_summary(db, file);
-    let name = summary.scope_name();
+    let head = queries::file_head(db, file);
+    let name = head.scope_name.as_str();
     let named = table.named(name);
     // A directory's name is its own, and a file whose name is the stated one keeps it before any other.
     let keeper = named
@@ -152,13 +166,13 @@ pub(crate) fn directory_diagnostics(db: Db<'_>, file: SourceFile) -> Vec<Diagnos
     };
     let span = |file_id: FileId, range: [u32; 2]| Span::new(file_id, range[0], range[1]);
     let message = format!("two scopes of `{}` are named `{name}`", directory.path(db).display());
-    let error = Diagnostic::error(Code::NameTaken, message)
-        .with_primary(span(FileId(0), summary.scope_name_span), "stated here");
+    let error =
+        Diagnostic::error(Code::NameTaken, message).with_primary(span(FileId(0), head.scope_name_span), "stated here");
     vec![match directory_of(db, keeper, name) {
         Some(held) => error.with_note(format!("the directory `{}` stands under its own name", held.display())),
         None => match file_of(keeper) {
             Some(first) => {
-                let stated = queries::file_summary(db, first).scope_name_span;
+                let stated = queries::file_head(db, first).scope_name_span;
                 error.with_secondary(span(queries::file_id(first), stated), "and here")
             }
             None => error,
@@ -310,10 +324,14 @@ pub(super) fn signature_told(db: Db<'_>, declaration: Declaration) -> Option<Opt
 
 /// `scope_diagnostics`'s body.
 pub(crate) fn scope_diagnostics_build(db: Db<'_>, file: SourceFile) -> Vec<Diagnostic> {
-    let names = queries::scope_declarations(db, file);
+    name_diagnostics(db, file, &queries::scope_declarations(db, file))
+}
+
+/// The errors of the names `names` holds of a file's scope: all of a file read whole, one of an outlined file.
+pub(crate) fn name_diagnostics(db: Db<'_>, file: SourceFile, names: &DeclarationTable) -> Vec<Diagnostic> {
     let mut diagnostics =
-        names_diagnostics(db, &names, |name| names.named(name), |name, span| outer_error(db, file, name, span));
-    diagnostics.extend(member_diagnostics(db, file, &names));
+        names_diagnostics(db, names, |name| names.named(name), |name, span| outer_error(db, file, name, span));
+    diagnostics.extend(member_diagnostics(db, file, names));
     diagnostics
 }
 
@@ -412,7 +430,11 @@ fn needs_of(db: Db<'_>, declaration: Declaration, needs: Needs) -> Arc<Vec<Decla
 /// `needs_past`' body: a declaration's run is one longer than the longest of what it needs, each found once, and what a
 /// cycle keeps waiting has no end.
 pub(crate) fn needs_past_build(db: Db<'_>, program: Program, needs: Needs) -> BTreeSet<u32> {
-    let graph = NeedsGraph::build(db, program, needs);
+    runs_past(&NeedsGraph::of_whole_files(db, program, needs))
+}
+
+/// The declarations of a graph whose runs are longer than `NEEDS_MAX`.
+fn runs_past(graph: &NeedsGraph) -> BTreeSet<u32> {
     let count = graph.declarations.len();
     let mut users: Vec<(u32, u32)> = Vec::with_capacity(graph.needs.len());
     let (mut waiting, mut runs) = (vec![0u32; count], vec![0u32; count]);
@@ -460,7 +482,11 @@ pub(super) fn needs_run_past(db: Db<'_>, declaration: Declaration, needs: Needs)
             return false;
         }
     }
-    queries::needs_past(db, Program::get(db), needs).contains(&declaration_index(declaration))
+    let index = declaration_index(declaration);
+    match queries::is_outlined(db, declaration.file(db)) {
+        true => runs_past(&NeedsGraph::build(db, vec![declaration], needs)).contains(&index),
+        false => queries::needs_past(db, Program::get(db), needs).contains(&index),
+    }
 }
 
 /// `needs_too_long`'s body.
@@ -471,7 +497,10 @@ pub(crate) fn needs_too_long_build(db: Db<'_>, declaration: Declaration) -> bool
 /// The errors of a declaration `needs_too_long` holds for: the cycles that start at it and, where each of its own needs
 /// is still computed, that it is the first one too far. Any other says nothing: what it needs is the error.
 pub(super) fn needs_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<Diagnostic> {
-    let cycles = queries::cycles(db);
+    let cycles = match queries::is_outlined(db, declaration.file(db)) {
+        true => queries::outlined_cycles(db, declaration),
+        false => queries::cycles(db),
+    };
     let own = cycles.get(&declaration_index(declaration)).map(Vec::as_slice).unwrap_or_default();
     let mut diagnostics: Vec<Diagnostic> = own.iter().map(|steps| cycle_diagnostic(db, steps)).collect();
     let is_first = !queries::declaration_needs(db, declaration).iter().any(|&step| queries::needs_too_long(db, step));
@@ -493,8 +522,7 @@ type Step = (Declaration, u32);
 /// The cycles by the declaration each starts at, its index the key.
 pub(crate) type Cycles = BTreeMap<u32, Vec<Vec<Step>>>;
 
-/// Every constant, alias and type of the program, those of bodies among them, with its needs as indices into the list;
-/// the aliases alone with `Needs::FirstNames`.
+/// Constants, aliases and types with their needs as indices into the list, the aliases alone with `Needs::FirstNames`.
 struct NeedsGraph {
     declarations: Vec<Declaration>,
     /// The needs of declaration `i` are `needs[starts[i]..starts[i + 1]]`; `NONE` is one that needs nothing itself.
@@ -505,33 +533,36 @@ struct NeedsGraph {
 impl NeedsGraph {
     const NONE: u32 = u32::MAX;
 
-    fn build(db: Db<'_>, program: Program, needs: Needs) -> Self {
-        let mut declarations = Vec::new();
-        let mut open: Vec<(Declaration, bool)> = Vec::new();
-        for &file in program.files(db) {
-            let summary = queries::file_summary(db, file);
-            open.extend(summary.declared_constants());
-            while let Some((declaration, has_constants)) = open.pop() {
-                if has_constants {
-                    open.extend(queries::body_summary(db, declaration).names.declared_constants());
-                }
-                let is_listed = match declaration_kind(db, declaration) {
-                    Some(DeclarationKind::Alias) => true,
-                    Some(DeclarationKind::Constant | DeclarationKind::Type) => needs == Needs::All,
-                    _ => false,
-                };
-                if is_listed {
-                    declarations.push(declaration);
-                }
-            }
-        }
-        let indices: BTreeMap<u32, u32> =
+    /// The graph of what the files read whole declare and all it leads to; aliases alone with `Needs::FirstNames`.
+    fn of_whole_files(db: Db<'_>, program: Program, needs: Needs) -> Self {
+        let whole = program.files(db).iter().filter(|&&file| !queries::is_outlined(db, file));
+        let declared = whole.flat_map(|&file| queries::declarations_placed(db, file));
+        let is_listed = |kind: DeclarationKind| match kind {
+            DeclarationKind::Alias => true,
+            DeclarationKind::Constant | DeclarationKind::Type => needs == Needs::All,
+            _ => false,
+        };
+        let listed = declared.filter(|placed| is_listed(placed.kind));
+        Self::build(db, listed.map(|placed| placed.declaration).collect(), needs)
+    }
+
+    /// The graph of `declarations` and all they lead to.
+    fn build(db: Db<'_>, mut declarations: Vec<Declaration>, needs: Needs) -> Self {
+        let mut indices: BTreeMap<u32, u32> =
             declarations.iter().zip(0..).map(|(&declaration, index)| (declaration_index(declaration), index)).collect();
         let (mut listed, mut starts) = (Vec::new(), vec![0]);
-        for &declaration in &declarations {
-            let steps = needs_of(db, declaration, needs);
-            listed.extend(steps.iter().map(|&s| indices.get(&declaration_index(s)).copied().unwrap_or(Self::NONE)));
+        let mut looked = 0;
+        while let Some(&declaration) = declarations.get(looked) {
+            for &need in needs_of(db, declaration, needs).iter() {
+                let next = declarations.len() as u32;
+                let index = *indices.entry(declaration_index(need)).or_insert(next);
+                if index == next {
+                    declarations.push(need);
+                }
+                listed.push(index);
+            }
             starts.push(listed.len() as u32);
+            looked += 1;
         }
         Self { declarations, needs: listed, starts }
     }
@@ -643,7 +674,15 @@ impl NeedsGraph {
 /// cycle by each use through which it needs itself, the shortest way back, R-198; then what the others still are
 /// without it. So each cycle is found once, whatever query met it first.
 pub(crate) fn cycles_build(db: Db<'_>) -> Cycles {
-    let graph = NeedsGraph::build(db, Program::get(db), Needs::All);
+    cycles_of(db, &NeedsGraph::of_whole_files(db, Program::get(db), Needs::All))
+}
+
+/// `outlined_cycles`' body. The cycle's other declarations find the same one, since each leads to all of them.
+pub(crate) fn outlined_cycles_build(db: Db<'_>, declaration: Declaration) -> Cycles {
+    cycles_of(db, &NeedsGraph::build(db, vec![declaration], Needs::All))
+}
+
+fn cycles_of(db: Db<'_>, graph: &NeedsGraph) -> Cycles {
     let key = |index: &u32| {
         let declaration = graph.declarations[*index as usize];
         let name = declaration_name(db, declaration);
@@ -703,7 +742,7 @@ pub(crate) fn scope_path_diagnostics(db: Db<'_>, file: SourceFile) -> Option<Dia
     let path = scope_path(db, file);
     let first = queries::scope_paths(db).get(&path).copied().filter(|&first| first != file)?;
     let stated = |id: FileId, file: SourceFile| {
-        let [start, end] = queries::file_summary(db, file).scope_name_span;
+        let [start, end] = queries::file_head(db, file).scope_name_span;
         Span::new(id, start, end)
     };
     let message = format!("the scope of `{}` is `{path}`, as another file's is", file.path(db).display());

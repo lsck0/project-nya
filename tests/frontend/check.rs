@@ -15,8 +15,11 @@
 mod calls;
 mod control;
 mod dump;
+mod generics;
+mod indexing;
 mod input;
 mod integers;
+mod literals;
 mod names;
 mod operators;
 mod patterns;

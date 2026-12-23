@@ -22,7 +22,7 @@ pub struct Type(TypeId);
 pub struct TypeList(TypeId);
 
 /// What a type is, its canonical key. A declared type is its declaration, R-030; a pointer and a function type are
-/// structural, equal when their parts are. The last two keys are lists, no types; every key is its node's bytes alone.
+/// structural, equal when their parts are. `ListEnd` and `List` are lists, no types; every key is its node's bytes alone.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TypeKey {
     /// The type of what a diagnostic already reported; every operation over it is silent.
@@ -44,7 +44,25 @@ pub enum TypeKey {
         first: Type,
         rest: TypeList,
     },
+    /// A generic struct or union over its arguments, one for each of its parameters, R-051.
+    Instance {
+        declaration: Declaration,
+        arguments: TypeList,
+    },
+    /// The compile time parameter at an index of the declaration whose signature names it: no type outside one.
+    Parameter(u32),
+    /// A `u64` compile time argument, its low word first, which stands beside types in an instance's arguments, R-051.
+    Value([u32; 2]),
+    /// `meta.storage(element, count)`, R-277: `count` is a `Value`, or a `Parameter` in a signature.
+    Storage {
+        element: Type,
+        count: Type,
+    },
 }
+
+/// The most parts a type an instantiation gives may have, itself included, so a generic declaration that instantiates
+/// itself over an ever larger type ends in an error.
+pub const TYPE_PARTS_MAX: usize = 256;
 
 const _: () = assert!(size_of::<Type>() == 4);
 const _: () = assert!(size_of::<TypeList>() == 4);
@@ -62,6 +80,10 @@ impl TypeList {
     pub fn of(db: Db<'_>, types: &[Type]) -> Self {
         let pool = type_pool(db);
         types.iter().rev().fold(Self::EMPTY, |rest, &first| Self(pool.intern(TypeKey::List { first, rest })))
+    }
+
+    pub fn to_vec(self, db: Db<'_>) -> Vec<Type> {
+        self.types(db).collect()
     }
 
     pub fn types(self, db: Db<'_>) -> impl Iterator<Item = Type> + '_ {
@@ -100,12 +122,42 @@ impl Type {
         Self::of(db, TypeKey::Function { parameters: TypeList::of(db, parameters), result })
     }
 
+    /// A declared type: a generic one over its arguments, any other without.
+    pub fn declared(db: Db<'_>, declaration: Declaration, arguments: &[Type]) -> Self {
+        match arguments {
+            [] => Self::named(db, declaration),
+            arguments => Self::of(db, TypeKey::Instance { declaration, arguments: TypeList::of(db, arguments) }),
+        }
+    }
+
+    pub fn parameter(db: Db<'_>, index: u32) -> Self {
+        Self::of(db, TypeKey::Parameter(index))
+    }
+
+    pub fn value(db: Db<'_>, value: u64) -> Self {
+        Self::of(db, TypeKey::Value([value as u32, (value >> 32) as u32]))
+    }
+
+    pub fn storage(db: Db<'_>, element: Type, count: Type) -> Self {
+        Self::of(db, TypeKey::Storage { element, count })
+    }
+
     pub fn key(self, db: Db<'_>) -> &TypeKey {
         type_pool(db).key(self.0)
     }
 
+    /// The type's index in its pool: a key within one run, never an order.
+    pub(crate) fn index(self) -> u32 {
+        self.0.0
+    }
+
     pub fn is_error(self) -> bool {
         self == Self::ERROR
+    }
+
+    /// Whether it is written over an error, `*Absent`, or is one.
+    pub(super) fn holds_error(self, db: Db<'_>) -> bool {
+        self.is_error() || self.parts(db).any(|part| part.holds_error(db))
     }
 
     pub fn as_scalar(self) -> Option<Scalar> {
@@ -129,6 +181,126 @@ impl Type {
             TypeKey::Named(declaration) => Some(declaration),
             _ => None,
         }
+    }
+
+    /// A struct's or union's declaration and its arguments, none when it is not generic.
+    pub fn as_declared(self, db: Db<'_>) -> Option<(Declaration, TypeList)> {
+        match *self.key(db) {
+            TypeKey::Named(declaration) => Some((declaration, TypeList::EMPTY)),
+            TypeKey::Instance { declaration, arguments } => Some((declaration, arguments)),
+            _ => None,
+        }
+    }
+
+    /// The spelling an attachment names the type by, R-185: a scalar's or a declaration's name, empty for a type
+    /// nothing attaches to.
+    pub(super) fn owner(self, db: Db<'_>) -> String {
+        match (self.as_scalar(), self.as_declared(db)) {
+            (Some(scalar), _) => scalar.name().to_owned(),
+            (None, Some((declaration, _))) => declaration_name(db, declaration).to_owned(),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// A compile time argument's value, R-051.
+    pub fn as_value(self, db: Db<'_>) -> Option<u64> {
+        match *self.key(db) {
+            TypeKey::Value([low, high]) => Some(u64::from(high) << 32 | u64::from(low)),
+            _ => None,
+        }
+    }
+
+    /// The types this one is written over, in order.
+    fn parts(self, db: Db<'_>) -> impl Iterator<Item = Type> {
+        let (list, rest) = match *self.key(db) {
+            TypeKey::Error | TypeKey::Scalar(_) | TypeKey::Named(_) | TypeKey::Parameter(_) | TypeKey::Value(_) => {
+                (TypeList::EMPTY, [None; 2])
+            }
+            TypeKey::Pointer { pointee, .. } => (TypeList::EMPTY, [Some(pointee), None]),
+            TypeKey::Function { parameters, result } => (parameters, [Some(result), None]),
+            TypeKey::Instance { arguments, .. } => (arguments, [None; 2]),
+            TypeKey::Storage { element, count } => (TypeList::EMPTY, [Some(element), Some(count)]),
+            TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
+        };
+        list.types(db).chain(rest.into_iter().flatten())
+    }
+
+    /// The type and all it is written over, outermost first, up to `TYPE_PARTS_MAX` and one more.
+    fn all_parts(self, db: Db<'_>) -> Vec<Type> {
+        let mut found = vec![self];
+        let mut next = 0;
+        while next < found.len() && found.len() <= TYPE_PARTS_MAX {
+            let parts = found[next].parts(db);
+            found.extend(parts);
+            next += 1;
+        }
+        found
+    }
+
+    /// Whether the type names a compile time parameter, as a generic signature's does.
+    pub fn is_generic(self, db: Db<'_>) -> bool {
+        self.all_parts(db).iter().any(|part| matches!(part.key(db), TypeKey::Parameter(_)))
+    }
+
+    /// Whether the type nests types deeper than `depth`, each level's types looked at once.
+    pub(crate) fn nests_past(self, db: Db<'_>, depth: usize) -> bool {
+        let mut level = vec![self];
+        for _ in 0..=depth {
+            level = level.iter().flat_map(|written| written.parts(db)).collect();
+            level.sort_unstable_by_key(|written| written.index());
+            level.dedup();
+            if level.is_empty() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the type has more parts than an instantiation may give.
+    pub fn is_too_large(self, db: Db<'_>) -> bool {
+        self.all_parts(db).len() > TYPE_PARTS_MAX
+    }
+
+    /// The type with each parameter replaced by its argument; a parameter without one stays.
+    pub fn substitute(self, db: Db<'_>, arguments: &[Type]) -> Self {
+        let of = |part: Type| part.substitute(db, arguments);
+        let list = |parts: TypeList| parts.types(db).map(of).collect::<Vec<Type>>();
+        match *self.key(db) {
+            _ if arguments.is_empty() => self,
+            TypeKey::Error | TypeKey::Scalar(_) | TypeKey::Named(_) | TypeKey::Value(_) => self,
+            TypeKey::Parameter(index) => arguments.get(index as usize).copied().unwrap_or(self),
+            TypeKey::Pointer { pointee, mutable } => of(pointee).pointer_to(db, mutable),
+            TypeKey::Function { parameters, result } => Self::function(db, &list(parameters), of(result)),
+            TypeKey::Instance { declaration, arguments } => Self::declared(db, declaration, &list(arguments)),
+            TypeKey::Storage { element, count } => Self::storage(db, of(element), of(count)),
+            TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
+        }
+    }
+
+    /// Whether `given` is this type once each of its parameters is `bound`, binding those that are not yet: R-051's
+    /// binding of `$T` from an argument's type, by equality.
+    pub fn bind(self, db: Db<'_>, given: Type, bound: &mut [Option<Type>]) -> bool {
+        if let TypeKey::Parameter(index) = *self.key(db) {
+            return match bound.get_mut(index as usize) {
+                Some(slot) => *slot.get_or_insert(given) == given,
+                None => false,
+            };
+        }
+        if self == given {
+            return true;
+        }
+        let same_outermost = match (self.key(db), given.key(db)) {
+            (TypeKey::Pointer { mutable: left, .. }, TypeKey::Pointer { mutable: right, .. }) => left == right,
+            (TypeKey::Function { parameters: left, .. }, TypeKey::Function { parameters: right, .. }) => {
+                left.types(db).count() == right.types(db).count()
+            }
+            (TypeKey::Instance { declaration: left, .. }, TypeKey::Instance { declaration: right, .. }) => {
+                left == right
+            }
+            (TypeKey::Storage { .. }, TypeKey::Storage { .. }) => true,
+            _ => false,
+        };
+        same_outermost && self.parts(db).zip(given.parts(db)).all(|(part, given)| part.bind(db, given, bound))
     }
 
     /// A function type's parameters and result.
@@ -173,10 +345,28 @@ impl Type {
             || self.is_never(db)
     }
 
-    /// Whether this is `*mut T` and `to` the `*T` it passes as without code, R-047, R-283.
+    /// What this type passes as without code, R-047, R-283: `*T` for a `*mut T`, `Slice(*T)` for a `Slice(*mut T)`.
+    pub fn narrowed(self, db: Db<'_>) -> Option<Type> {
+        match *self.key(db) {
+            TypeKey::Pointer { pointee, mutable: true } => Some(pointee.pointer_to(db, false)),
+            TypeKey::Instance { declaration, arguments } if queries::language_items(db).slice == Some(declaration) => {
+                let pointer = arguments.types(db).next()?;
+                Some(Self::declared(db, declaration, &[pointer.narrowed(db)?]))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this narrows to `to`.
     pub fn narrows_to(self, db: Db<'_>, to: Type) -> bool {
-        let pointers = self.pointee(db).zip(to.pointee(db));
-        pointers.is_some_and(|((from, from_mutable), (to, to_mutable))| from == to && from_mutable && !to_mutable)
+        self.narrowed(db) == Some(to)
+    }
+
+    /// Whether a place wanting this type wants a writing pointer or a slice of one, so an index in it takes the
+    /// writing overload, R-278.
+    pub fn wants_writing(self, db: Db<'_>) -> bool {
+        let writes = |written: Type| matches!(written.key(db), TypeKey::Pointer { mutable: true, .. });
+        writes(self) || self.as_declared(db).is_some_and(|(_, arguments)| arguments.types(db).any(writes))
     }
 }
 
@@ -185,6 +375,16 @@ enum TypePart {
     Text(&'static str),
     /// A type under so many others.
     Type(Type, u32),
+}
+
+/// Has `types` written next, first to last with commas between them.
+fn type_list_push(parts: &mut Vec<TypePart>, types: &[Type], depth: u32) {
+    for (index, &written) in types.iter().enumerate().rev() {
+        parts.push(TypePart::Type(written, depth));
+        if index > 0 {
+            parts.push(TypePart::Text(", "));
+        }
+    }
 }
 
 /// The type as it is written, a declared type as `declared` writes it, and `...` for what stands under `depth_max`
@@ -215,13 +415,20 @@ pub(crate) fn type_text(db: Db<'_>, written: Type, depth_max: u32, declared: &dy
             TypeKey::Function { parameters, result } => {
                 text.push_str("fn(");
                 parts.extend([TypePart::Type(*result, depth), TypePart::Text(") -> ")]);
-                let parameters: Vec<Type> = parameters.types(db).collect();
-                for (index, &parameter) in parameters.iter().enumerate().rev() {
-                    parts.push(TypePart::Type(parameter, depth));
-                    if index > 0 {
-                        parts.push(TypePart::Text(", "));
-                    }
-                }
+                type_list_push(&mut parts, &parameters.to_vec(db), depth);
+            }
+            TypeKey::Instance { declaration, arguments } => {
+                text.push_str(&declared(*declaration));
+                text.push('(');
+                parts.push(TypePart::Text(")"));
+                type_list_push(&mut parts, &arguments.to_vec(db), depth);
+            }
+            TypeKey::Parameter(index) => text.push_str(&format!("${index}")),
+            TypeKey::Value(_) => text.push_str(&written.as_value(db).unwrap_or_default().to_string()),
+            TypeKey::Storage { element, count } => {
+                text.push_str("meta.storage(");
+                parts.push(TypePart::Text(")"));
+                type_list_push(&mut parts, &[*element, *count], depth);
             }
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         }

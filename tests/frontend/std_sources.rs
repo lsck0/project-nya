@@ -166,6 +166,11 @@ fn std_core_marks_each_language_item_once() {
         "@ lang ( . void ) pub const void := struct { }",
         "@ lang ( . noreturn ) pub const noreturn := union { }",
         "@ lang ( . string ) pub const String := struct { start : * u8 ; count : u64 ; }",
+        "@ lang ( . option ) pub const Option := union ( T : type ) { none ; @ implicit some : T ; }",
+        "@ lang ( . slice ) pub const Slice := struct ( P : type ) { start : P = meta . dangling ( P ) ; \
+         count : u64 = 0 ; } requires meta . kind ( P ) is . pointer",
+        "@ lang ( . literal_struct ) pub const type . ( . { _ } ) := fn ( T : type , literal : meta . Literal ) -> \
+         meta . Code { return meta . storage_literal ( T , literal ) ; }",
     ];
     for item in expected {
         assert_eq!(marked.iter().filter(|text| *text == item).count(), 1, "std/core.nl declares `{item}` once");
@@ -200,6 +205,19 @@ fn std_core_declares_integer_operators_and_widening_conversions_exactly() {
     for &equality in &COMPARISONS[..2] {
         expected.push(operator_declaration("b8", equality, "b8"));
     }
+    // What an index reads as a `u64` through, R-278.
+    for source in ["u8", "u16", "u32"] {
+        expected.push(format!(
+            "@ intrinsic ( \"{source}.convert.u64\" ) pub const {source} . offset : fn ( value : {source} ) -> u64"
+        ));
+    }
+    expected
+        .push("@ intrinsic ( \"s64.convert_wrap.u64\" ) pub const s64 . offset : fn ( value : s64 ) -> u64".to_owned());
+    for (name, source) in [("s64_bits", "s64"), ("u128_low", "u128"), ("s128_low", "s128")] {
+        expected.push(format!(
+            "@ intrinsic ( \"{source}.convert_wrap.u64\" ) const {name} : fn ( value : {source} ) -> u64"
+        ));
+    }
     let mut declared: Vec<String> = declarations(&std_source("core"))
         .into_iter()
         .filter(|text| text.starts_with("@ precedence") || text.starts_with("@ intrinsic"))
@@ -207,6 +225,8 @@ fn std_core_declares_integer_operators_and_widening_conversions_exactly() {
         .map(|text| text.replace(" , )", " )"))
         // `and`, `or` and `not` are templates over `b8`, R-101.
         .filter(|text| !text.contains("-> meta . Code"))
+        // The ranges are nya, not intrinsics, R-278.
+        .filter(|text| !text.starts_with("@ precedence ( . range )"))
         .collect();
     expected.sort();
     declared.sort();

@@ -406,8 +406,8 @@ fn r238_the_file_is_its_scope_body_and_its_name_binds_nothing_inside() {
 
 #[test]
 fn r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix() {
-    let declarations = "const counts := fn(values: u32[4], first: Range(u64), second: Range(u64)) -> u64 {\n    \
-                        return values[first].count + values[second].count;\n};\n\n";
+    let declarations = "const counts := fn(a: RangeFull, b: RangeFull, values: u32[4], c: RangeFull) -> u64 {\n    \
+                        return values[a].count + values[b].count + values[c].count;\n};\n\n";
     let locals = "    let values: u32[4] = .{ 10, 20, 30, 40 };\n    let middle := values[1..3];\n    \
                   let start: u64 = 1;\n    let two: u32 = 2;\n    let three: u32 = 3;\n    let four: u32 = 4;\n    \
                   let last := (1..);\n    let head := (..3);\n    let rest := 2..;\n";
@@ -425,8 +425,7 @@ fn r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix() {
         ("values[last].count == 3", "postfix before a closing parenthesis"),
         ("values[head].count == 3", "prefix after an opening parenthesis"),
         ("values[rest].count == 2", "postfix before a semicolon"),
-        ("values[(..)].count == 4", "nullary between parentheses"),
-        ("counts(values,..,..) == 8", "nullary after a comma, before a comma and before a parenthesis"),
+        ("counts(..,..,values,..) == 12", "nullary after a parenthesis, between commas and before a parenthesis"),
     ];
     let (source, expected) = report_program(declarations, locals, cases);
     let run = program_run("r257_fixity", &source);

@@ -25,8 +25,8 @@ use harness::log::Level;
 
 use crate::check::{self, Found, SignatureKind, Type, type_symbol};
 use crate::database::{
-    Database, Declaration, DeclarationEntry, DeclarationKind, ScopeTarget, SourceFile, alias_target, directory_scopes,
-    name_text, supported, text_summary,
+    Database, Declaration, DeclarationKind, ScopeTarget, SourceFile, alias_target, directory_scopes, name_text,
+    scope_entries, supported, text_summary,
 };
 use crate::editor::{ImportEdit, documentation_above, import_edit, import_of, token_at, type_spelled};
 use crate::lang::Scalar;
@@ -117,7 +117,7 @@ impl OutsideScope {
         let mut names = Vec::new();
         for entry in &summary.entries {
             let name = summary.text_of(entry.name);
-            if is_name_of_scope(entry, name) {
+            if entry.public && is_name_of_scope(name, entry.kind) {
                 names.push(OutsideName { name: name.to_owned(), kind: entry.kind });
             }
         }
@@ -125,9 +125,10 @@ impl OutsideScope {
     }
 }
 
-/// Whether a declaration is one of its scope's names to other files. An import is not, since each file writes its own.
-fn is_name_of_scope(entry: &DeclarationEntry, name: &str) -> bool {
-    entry.public && entry.kind != DeclarationKind::Import && is_written_name(name)
+/// Whether a public declaration is one of its scope's names to other files. An import is not, since each file writes
+/// its own.
+fn is_name_of_scope(name: &str, kind: DeclarationKind) -> bool {
+    kind != DeclarationKind::Import && is_written_name(name)
 }
 
 // ------------------------------------------------------------------------------------------------------- completion
@@ -518,16 +519,15 @@ const _: () = assert!(size_of::<NamedDeclaration>() == 32);
 
 /// A file's declarations with a name one can write: no operator, no pattern and no `_`.
 fn named_declarations(database: &Database, file: SourceFile, visibility: Visibility) -> Vec<NamedDeclaration> {
-    let summary = database.file_summary(file);
     let mut names = Vec::new();
-    for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
-        let name = summary.text_of(entry.name);
-        let is_seen = entry.public || visibility == Visibility::All;
-        if !is_seen || !is_written_name(name) {
+    for entry in scope_entries(database, file) {
+        let is_seen = entry.is_public || visibility == Visibility::All;
+        if !is_seen || !is_written_name(entry.name) {
             continue;
         }
-        for meant in declarations_meant(database, declaration, entry.kind) {
-            names.push(NamedDeclaration { name: name.to_owned(), declaration: meant.declaration, kind: meant.kind });
+        for meant in declarations_meant(database, entry.declaration, entry.kind) {
+            let name = entry.name.to_owned();
+            names.push(NamedDeclaration { name, declaration: meant.declaration, kind: meant.kind });
         }
     }
     names
@@ -641,20 +641,18 @@ fn public_names_find(
         if held == file || Some(held) == prelude {
             continue;
         }
-        let summary = database.file_summary(held);
         let mut names = Vec::new();
-        for (entry, &declaration) in summary.entries.iter().zip(&summary.declarations) {
-            let name = summary.text_of(entry.name);
-            if !is_name_of_scope(entry, name) {
+        for entry in scope_entries(database, held) {
+            if !entry.is_public || !is_name_of_scope(entry.name, entry.kind) {
                 continue;
             }
-            let meant = declarations_meant(database, declaration, entry.kind);
-            let wanted = meant.iter().find(|meant| is_wanted(name, meant.kind));
-            names.extend(wanted.map(|meant| OutsideName { name: name.to_owned(), kind: meant.kind }));
+            let meant = declarations_meant(database, entry.declaration, entry.kind);
+            let wanted = meant.iter().find(|meant| is_wanted(entry.name, meant.kind));
+            names.extend(wanted.map(|meant| OutsideName { name: entry.name.to_owned(), kind: meant.kind }));
         }
         if !names.is_empty() {
             names_found += names.len();
-            let stated = summary.scope_name().to_owned();
+            let stated = database.file_head(held).scope_name;
             scopes.push(OutsideScope { path: database.path(held).to_path_buf(), stated, names });
         }
     }

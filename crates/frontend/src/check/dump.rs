@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{CheckedBody, Db, SITE_NONE, SignatureKind, Target, Type, function_symbol, type_name};
-use crate::database::{self as queries, Declaration, declaration_name};
+use crate::database::{self as queries, Declaration, Instance, declaration_name};
 use crate::layout::{LayoutKind, TypeLayout, type_layout};
 
 /// The layout's fields and its line, `size 16 align 8 offsets [0, 8]`.
@@ -26,6 +26,7 @@ fn layout_item(layout: &TypeLayout) -> (Value, String) {
         | LayoutKind::Never
         | LayoutKind::Scalar(_)
         | LayoutKind::Pointer
+        | LayoutKind::Storage
         | LayoutKind::Cyclic
         | LayoutKind::TooLarge => String::new(),
     };
@@ -46,6 +47,18 @@ fn expression_item(db: Db<'_>, body: &CheckedBody, index: usize) -> Value {
         fields.insert("site".to_owned(), site.into());
     }
     Value::Object(fields)
+}
+
+/// A callee's name, a generic one's with the types it is called over, `sum(s32)`.
+fn instance_name(db: Db<'_>, instance: Instance) -> String {
+    let name = declaration_name(db, instance.declaration(db));
+    match instance.arguments(db).as_slice() {
+        [] => name.to_owned(),
+        arguments => {
+            let arguments: Vec<String> = arguments.iter().map(|&argument| type_name(db, argument)).collect();
+            format!("{name}({})", arguments.join(", "))
+        }
+    }
 }
 
 /// The body's arrays by name, each row at its index.
@@ -78,7 +91,7 @@ fn body_fields(db: Db<'_>, body: &CheckedBody, fields: &mut Map<String, Value>) 
         |local| json!({ "type": type_of(local.local_type), "mutable": local.mutable, "addressed": local.addressed }),
     );
     rows("locals", locals.collect());
-    rows("callees", body.callees.iter().map(|&callee| declaration_name(db, callee).into()).collect());
+    rows("callees", body.callees.iter().map(|&callee| instance_name(db, callee).into()).collect());
     if let Some(phase) = body.waits_for {
         fields.insert("waits_for".to_owned(), phase.into());
     }
@@ -87,7 +100,7 @@ fn body_fields(db: Db<'_>, body: &CheckedBody, fields: &mut Map<String, Value>) 
 /// The fields and the line of a declaration's `dump` event.
 pub(crate) fn declaration_item(db: Db<'_>, declaration: Declaration) -> (Map<String, Value>, String) {
     let signature = queries::declaration_signature(db, declaration);
-    let body = queries::body_check(db, declaration);
+    let body = queries::body_check(db, Instance::of(db, declaration));
     let name = declaration_name(db, declaration);
     let described = signature.describe(db);
     let (statements, expressions) = (body.statements.len(), body.expressions.len());

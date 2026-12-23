@@ -12,6 +12,7 @@ pub mod interpret;
 pub mod lang;
 pub mod layout;
 pub mod loader;
+pub mod outline;
 pub mod precedence;
 pub mod query;
 pub mod syntax;

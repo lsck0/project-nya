@@ -45,7 +45,8 @@ fn scalar_conversion_operator_widens_only() {
     let mut core = platform.files.read(&core_path).expect("the copied core reads");
     core.extend_from_slice(b"\n@intrinsic(\"u64.convert.u8\") pub const u8.(_): fn(value: u64) -> u8;\n");
     platform.files.write(&core_path, &core).expect("the simulated file system writes");
-    let (_, code, diagnostics) = check_run(&platform, b"scope main;\n");
+    let used = b"scope main;\n\nconst low := fn(count: u64) -> u8 {\n    return u8.(count);\n};\n";
+    let (_, code, diagnostics) = check_run(&platform, used);
     assert_eq!(code, 1, "{diagnostics:?}");
     assert_eq!(diagnostics.len(), 1, "a narrowing u8.(_) is one error: {diagnostics:?}");
     assert_eq!(diagnostics[0]["code"], "N0013", "at its intrinsic mark");
@@ -180,7 +181,6 @@ fn the_float_types_are_known_and_a_later_type_names_its_phase() {
     let (code, errors) = check_error_text(&platform, known);
     assert_eq!((code, errors.as_str()), (2, "nya check: not supported yet: P3\n"), "it checks, and lowers at P3");
     for (declaration, phase) in [
-        ("const f := fn(flag: b1) { };", "P3"),
         ("const P := struct { half: f16; };", "P3"),
         ("const P := struct { position: f32x3; };", "P3"),
         ("const f := fn(letter: char) { };", "P3"),

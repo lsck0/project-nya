@@ -25,6 +25,9 @@ pub(super) struct Join {
     /// Whether a block that reaches it ends in an expression a diagnostic reported, which may be the one that never
     /// returns or gives the value, so its end is not judged, R-380.
     reported: bool,
+    /// Whether a path to it ended at a call a diagnostic refused, which only may have been one of `noreturn`: when no
+    /// path reaches the join, it has the error's type, R-380.
+    refused: bool,
 }
 
 /// A loop or labelled block around the statement being checked, which a `break` in it leaves.
@@ -93,25 +96,47 @@ impl BodyChecker<'_> {
     // Joins.
 
     pub(super) fn join_open(&mut self, wanted: Wanted) -> usize {
-        self.joins.push(Join { wanted, found: None, reached: false, reported: false });
+        self.joins.push(Join { wanted, found: None, reached: false, reported: false, refused: false });
         self.joins.len() - 1
     }
 
     /// Closes the join opened last and gives the expression whose paths met there its type: `noreturn` when none did.
     pub(super) fn join_close(&mut self, row: Expression, node: NodeIndex) -> u32 {
-        let join = self.joins.pop();
+        let join = self.join_pop();
         let joined = match join {
-            Some(Join { reached: true, wanted, found, reported }) => match wanted {
+            Some(Join { reached: true, wanted, found, reported, .. }) => match wanted {
                 Wanted::Nothing if reported => None,
                 Wanted::Nothing => self.void().or_else(|| self.item_missing(node, "void")),
                 Wanted::Value(expected) => expected.or(found.map(|(found, _)| found)),
             },
+            Some(Join { refused: true, .. }) => {
+                self.path_ended = true;
+                None
+            }
             _ => {
                 self.path_ended = true;
                 self.noreturn().or_else(|| self.item_missing(node, "noreturn"))
             }
         };
         self.push_at(row, joined.unwrap_or(Type::ERROR), self.view.start(node))
+    }
+
+    /// Takes the join opened last away. A refused path that ended before it ended before the join around it too, while
+    /// another path may have reached both.
+    fn join_pop(&mut self) -> Option<Join> {
+        let join = self.joins.pop();
+        if let Some(around) = self.joins.last_mut() {
+            around.refused |= join.is_some_and(|join| join.refused);
+        }
+        join
+    }
+
+    /// Ends the path at a call a diagnostic refused, which may have been one of `noreturn`, R-380.
+    pub(super) fn path_refused(&mut self) {
+        self.path_ended = true;
+        if let Some(join) = self.joins.last_mut() {
+            join.refused = true;
+        }
     }
 
     /// The error of a block, a `loop` or a `switch` whose type the prelude does not mark, which gives it none. A result
@@ -283,7 +308,7 @@ impl BodyChecker<'_> {
         let target = self.target_open(Target::Loop { limit }, node, join);
         let repeated = self.join_open(Wanted::Nothing);
         let block = self.block_check(block, repeated);
-        self.joins.pop();
+        self.join_pop();
         self.open_targets.pop();
         self.join_close(Expression::Loop { block, target }, node)
     }
@@ -431,14 +456,28 @@ impl BodyChecker<'_> {
 
 /// How many rows a clean body has of what each node of its syntax gives one of.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-struct RowCount {
-    blocks: usize,
+pub(super) struct RowCount {
+    pub(super) blocks: isize,
     /// The statements that run, a block's value among them.
-    statements: usize,
-    arms: usize,
-    patterns: usize,
-    guards: usize,
-    targets: usize,
+    pub(super) statements: isize,
+    arms: isize,
+    patterns: isize,
+    guards: isize,
+    targets: isize,
+}
+
+impl RowCount {
+    /// `self` and `times` times `other`.
+    pub(super) fn with(self, other: Self, times: isize) -> Self {
+        Self {
+            blocks: self.blocks + times * other.blocks,
+            statements: self.statements + times * other.statements,
+            arms: self.arms + times * other.arms,
+            patterns: self.patterns + times * other.patterns,
+            guards: self.guards + times * other.guards,
+            targets: self.targets + times * other.targets,
+        }
+    }
 }
 
 impl BodyChecker<'_> {
@@ -447,8 +486,7 @@ impl BodyChecker<'_> {
     pub(super) fn rows_complete_assert(&self, block: NodeIndex) {
         let body = &self.body;
         let held = body.rows_held();
-        let mut written = self.view.rows_written(block);
-        written.statements -= self.places_named;
+        let written = self.view.rows_written(block).with(self.rows_extra, 1);
         assert_eq!(held, written, "the rows of `{}`", self.view.text(block));
         let uses = body.expression_uses(&self.unreached);
         for (index, (&uses, expression)) in uses.iter().zip(&body.expressions).enumerate() {
@@ -471,15 +509,15 @@ enum Operand {
 }
 
 impl CheckedBody {
-    fn rows_held(&self) -> RowCount {
+    pub(super) fn rows_held(&self) -> RowCount {
         let values = self.blocks.iter().filter(|block| block.value.is_some()).count();
         RowCount {
-            blocks: self.blocks.len(),
-            statements: self.statements.len() + values,
-            arms: self.arms.len(),
-            patterns: self.patterns.len(),
-            guards: self.guards.len(),
-            targets: self.targets.len(),
+            blocks: self.blocks.len() as isize,
+            statements: (self.statements.len() + values) as isize,
+            arms: self.arms.len() as isize,
+            patterns: self.patterns.len() as isize,
+            guards: self.guards.len() as isize,
+            targets: self.targets.len() as isize,
         }
     }
 
@@ -546,7 +584,9 @@ impl CheckedBody {
                     | Expression::Float(_)
                     | Expression::Boolean(_)
                     | Expression::Text { .. }
-                    | Expression::Function(_) => {}
+                    | Expression::Function(_)
+                    | Expression::Dangling
+                    | Expression::Trap { .. } => {}
                     Expression::Block { block, .. } => stack.push(Operand::Block(block)),
                     Expression::Loop { block, target } => {
                         stack.push(Operand::Block(block));
@@ -557,15 +597,16 @@ impl CheckedBody {
                     Expression::Read(place) | Expression::Address(place) => stack.push(Operand::Place(place)),
                     Expression::Struct { fields } => stack.extend(values(fields).skip(1).step_by(2)),
                     Expression::Variant { payload, .. } => stack.extend(payload.map(Operand::Value)),
-                    Expression::Call { arguments, .. } | Expression::Intrinsic { arguments, .. } => {
-                        stack.extend(values(arguments));
-                    }
+                    Expression::Call { arguments, .. }
+                    | Expression::Intrinsic { arguments, .. }
+                    | Expression::BitSet { arguments }
+                    | Expression::Elements { elements: arguments } => stack.extend(values(arguments)),
                     Expression::CallValue { callee, arguments } => {
                         stack.push(Operand::Value(callee));
                         stack.extend(values(arguments));
                     }
-                    Expression::Element { place, index } => {
-                        stack.extend([Operand::Place(place), Operand::Value(index)]);
+                    Expression::Element { pointer, index } | Expression::Bit { storage: pointer, index } => {
+                        stack.extend([Operand::Value(pointer), Operand::Value(index)]);
                     }
                     Expression::Switch { scrutinee, arms: [start, end] } => {
                         stack.push(Operand::Value(scrutinee));
@@ -608,16 +649,16 @@ impl View<'_> {
                 NodeKind::Block => {
                     children.retain(|&statement| !self.is_constant(statement));
                     count.blocks += 1;
-                    count.statements += children.len();
+                    count.statements += children.len() as isize;
                 }
                 NodeKind::Loop | NodeKind::LabeledBlock => count.targets += 1,
                 NodeKind::Case => {
                     count.arms += 1;
-                    count.patterns += children.len() - 1;
+                    count.patterns += children.len() as isize - 1;
                 }
                 NodeKind::Guard => {
                     count.patterns -= 1;
-                    count.guards += children.len();
+                    count.guards += children.len() as isize;
                 }
                 _ => {}
             }

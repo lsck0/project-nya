@@ -37,6 +37,9 @@ pub enum TrapKind {
 
 const _: () = assert!(size_of::<TrapKind>() == 1);
 
+const _: () = assert!(size_of::<Opcode>() == 2);
+const _: () = assert!(OPCODES.len() == Opcode::ALL.len());
+
 impl TrapKind {
     pub const ALL: &[TrapKind] = &[
         Self::Assert,
@@ -272,7 +275,7 @@ opcodes! {
         with its signedness",
         "exact: widening, or narrowing, float to integer and integer to float whose value the target holds",
         [Overflow];
-    ConvertWrap = "convert_wrap", "type: a narrower integer class or a vector; first: an integer of as many lanes",
+    ConvertWrap = "convert_wrap", "type: an integer class no wider, or a vector; first: an integer of as many lanes",
         "the low bits", [];
     ConvertRound = "convert_round", "type: a float class or a vector; first: an integer or float of as many lanes; or \
         an integer class and a float", "to nearest, ties to even; NaN, an infinity or a value past an integer target \
@@ -340,9 +343,6 @@ opcodes! {
     Return = "return", "type: void; first: the returned value, or none from a function returning void",
         "control transfer out of the function", [];
 }
-
-const _: () = assert!(size_of::<Opcode>() == 2);
-const _: () = assert!(OPCODES.len() == Opcode::ALL.len());
 
 impl Opcode {
     pub fn row(self) -> &'static OpcodeRow {

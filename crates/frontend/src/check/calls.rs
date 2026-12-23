@@ -1,20 +1,27 @@
 //! Functions and calls: what a callee names, the choice of an overload, R-186, and the call itself. The item "functions
 //! and calls" of P1a is this file's.
 
-use super::names::{Found, path_names};
+use std::sync::Arc;
+
+use super::generics::{function_substitute, instance_function, pattern_name, requirement_missed};
+use super::names::{Found, name_find, path_names};
+use super::operators::attached_find;
 use super::{
-    BodyChecker, Db, Expression, FunctionSignature, Implementation, Place, SignatureKind, Type, declaration_span,
-    name_lost,
+    BodyChecker, Db, Expression, FunctionSignature, Implementation, Owner, Signature, SignatureKind, Type, TypeKey,
+    declaration_kind, declaration_span, name_lost, prelude, prelude_broken,
 };
-use crate::database::{self as queries, Declaration, DeclarationKind, declaration_name};
+use crate::database::{self as queries, Declaration, DeclarationKind, Instance, declaration_name, instance_index};
 use crate::diagnostic::{Code, Label, Span};
-use crate::lang::{Primitive, Scalar};
+use crate::lang::Scalar;
+use crate::precedence::FoldRef;
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
 /// What a callee names: functions to choose among, a function no declaration tells of, or, once reported, what is none.
 pub(super) enum Callees {
     Functions(Vec<Declaration>),
+    /// `object.name`, a call of what is attached to the object's type, R-185.
+    Method(Receiver),
     Unknown,
     NoFunction,
 }
@@ -27,6 +34,57 @@ fn parameter_span(db: Db<'_>, declaration: Declaration, index: usize) -> Option<
         let parameters = view.slot(function?, 1)?;
         view.children(parameters).get(index).map(|&parameter| view.span(parameter))
     })
+}
+
+/// The first argument of an attached function, written before its name or its `[`.
+#[derive(Clone, Copy)]
+pub(super) struct Receiver {
+    pub(super) place: u32,
+    pub(super) node: NodeIndex,
+    /// The expressions that reaching the place added.
+    pub(super) reached: [u32; 2],
+    /// Whether the place was reached to be written, which an index's overload tells from one to be read, R-278.
+    pub(super) writing: bool,
+}
+const _: () = assert!(size_of::<Receiver>() == 20);
+
+/// Where a call stands: the node that names the function, the span its errors point at and the byte its traps do.
+#[derive(Clone, Copy)]
+struct CallSite {
+    named: NodeIndex,
+    span: Span,
+    trap: u32,
+}
+const _: () = assert!(size_of::<CallSite>() == 20);
+
+/// What a function takes of its receiver, R-185.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReceiverForm {
+    Value,
+    Pointer { mutable: bool },
+}
+
+/// A function that may be called, with its signature.
+pub(super) struct Candidate {
+    declaration: Declaration,
+    signature: Arc<Signature>,
+}
+
+/// A candidate that takes a call's arguments: its own compile time arguments, and whether each value stands exactly,
+/// no `*mut T` as a `*T`, R-282.
+struct Fit {
+    candidate: usize,
+    arguments: Vec<Type>,
+    exact: bool,
+    form: ReceiverForm,
+}
+
+/// Why a candidate does not take a call's arguments.
+enum Misfit {
+    Count,
+    /// An argument that its parameter does not take, by its index.
+    Argument(usize),
+    Requirement(String),
 }
 
 impl BodyChecker<'_> {
@@ -59,11 +117,28 @@ impl BodyChecker<'_> {
                 (self.name_resolve(callee), name, span)
             }
             NodeKind::Member => {
+                let Some(object) = self.view.slot(callee, 0) else { return Callees::Unknown };
                 let (name, span) = self.member_name(callee);
                 match self.member_named(callee) {
+                    // A name its scope does not hold may be one that this file attaches.
+                    Some(Found::Nothing { silent: false }) | None if self.names_type(object) => {
+                        let attached = self.type_functions(object, name);
+                        if attached.is_empty() {
+                            let message = format!("nothing named `{name}` is attached to `{}`", self.view.text(object));
+                            self.error(Code::NameUnknown, message, span, "not found");
+                            return Callees::NoFunction;
+                        }
+                        return Callees::Functions(attached);
+                    }
                     Some(found) => (found, name, span),
                     None if self.object_failed(callee) => return Callees::Unknown,
-                    None => harness::not_supported("P5"),
+                    None => {
+                        let receiver = self.receiver_reach(object, false);
+                        if self.receiver_type(receiver).is_error() {
+                            return Callees::Unknown;
+                        }
+                        return Callees::Method(receiver);
+                    }
                 }
             }
             NodeKind::Paren => match self.view.slot(callee, 0) {
@@ -109,6 +184,442 @@ impl BodyChecker<'_> {
         }
     }
 
+    /// The functions attached to the type a node names, `Range.walk` or `u8.offset`; none for any other node.
+    fn type_functions(&self, object: NodeIndex, name: &str) -> Vec<Declaration> {
+        let text = self.view.token_text(object);
+        if self.view.kind(object) != NodeKind::Identifier || self.parameter_find(object).is_some() {
+            return Vec::new();
+        }
+        let owner = match name_find(self.db, self.scope_at(object), text) {
+            Found::Scalar(scalar) => Owner::Scalar(scalar),
+            Found::Declarations(named) if declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type) => {
+                Owner::Declared(named.first())
+            }
+            _ => return Vec::new(),
+        };
+        self.attached_candidates(owner, name).into_iter().map(|candidate| candidate.declaration).collect()
+    }
+
+    /// The functions attached to a type under a name that a call here finds. One with an error of its own that hides
+    /// which type it is attached to is among them, so a call of it says nothing more.
+    fn attached_candidates(&self, owner: Owner, name: &str) -> Vec<Candidate> {
+        let found = attached_find(self.db, self.scope.file, owner, name).into_iter();
+        let mut candidates = self.candidates_of(found.map(|attached| attached.declaration));
+        // A shape's requirement is called through a type that meets it alone.
+        candidates.retain(|candidate| {
+            candidate.signature.function().is_none_or(|function| function.implementation != Implementation::Requirement)
+        });
+        candidates
+    }
+
+    /// The functions with their signatures, each once: no call tells a duplicate from the first, R-186, whose one error
+    /// is the duplicate's own.
+    fn candidates_of(&self, declarations: impl Iterator<Item = Declaration>) -> Vec<Candidate> {
+        let mut candidates: Vec<Candidate> = Vec::new();
+        for declaration in declarations {
+            let signature = queries::declaration_signature(self.db, declaration);
+            let told = |signature: &Signature| {
+                let function = signature.function()?;
+                Some((function.parameters.clone(), function.result, signature.requirements.clone()))
+            };
+            let own = told(&signature);
+            if own.is_none() || !candidates.iter().any(|earlier| told(&earlier.signature) == own) {
+                candidates.push(Candidate { declaration, signature });
+            }
+        }
+        candidates
+    }
+
+    /// `node` as the first argument of an attached function, `writing` when its place is to be written, as it is where
+    /// the call was found to write it before: the receiver's type and the arguments choose the function, never the
+    /// place of the call, so a second look chooses the same.
+    pub(super) fn receiver_reach(&mut self, node: NodeIndex, writing: bool) -> Receiver {
+        let writing = writing || self.receivers_written.contains(&node);
+        let start = self.body.expressions.len() as u32;
+        let place = self.place_check(node, writing);
+        Receiver { place, node, reached: [start, self.body.expressions.len() as u32], writing }
+    }
+
+    /// The type a receiver's attached functions are found by: its own or, of a pointer, what it points to.
+    fn receiver_base(&self, receiver: Receiver) -> Type {
+        let written = self.receiver_type(receiver);
+        written.pointee(self.db).map_or(written, |(pointee, _)| pointee)
+    }
+
+    /// The functions a receiver's type, or what it points to, has attached under a name.
+    pub(super) fn receiver_candidates(&self, receiver: Receiver, name: &str) -> Vec<Candidate> {
+        let owner = Owner::of(self.db, self.receiver_base(receiver));
+        owner.map(|owner| self.attached_candidates(owner, name)).unwrap_or_default()
+    }
+
+    /// Whether a syntax error could have lost a function attached to the receiver's type under a name.
+    fn attached_lost(&self, receiver: Receiver, name: &str) -> bool {
+        let is_word = !name.starts_with('_') || name.bytes().all(|byte| byte == b'_' || byte.is_ascii_alphanumeric());
+        let name = if is_word { name } else { "_" };
+        let declaring = match Owner::of(self.db, self.receiver_base(receiver)) {
+            Some(Owner::Declared(declared)) => Some(declared.file(self.db)),
+            Some(Owner::Scalar(_) | Owner::Free) => prelude(self.db),
+            None => None,
+        };
+        declaring.is_some_and(|file| name_lost(self.db, file, name)) || name_lost(self.db, self.scope.file, name)
+    }
+
+    /// Whether a function attached under `name` takes the receiver's type, so its family is the receiver's.
+    pub(super) fn receiver_has(&self, receiver: Receiver, name: &str) -> bool {
+        let base = self.receiver_base(receiver);
+        self.receiver_candidates(receiver, name).iter().any(|candidate| {
+            let first = candidate.signature.function().and_then(|function| function.parameters.first().copied());
+            let mut bound = vec![None; candidate.signature.parameters.len()];
+            first.is_none_or(|first| self.receiver_form(first).1.bind(self.db, base, &mut bound))
+        })
+    }
+
+    /// `object.name(arguments)`, `object[index]` or `object[index] = value`: a call of what the receiver's type has
+    /// attached under `name`, its first argument the receiver, its address or what it points to, R-185. `writing`
+    /// picks the writing one of a pair, R-278. An error stands at `span`, and so does a trap of the call.
+    pub(super) fn attached_call(
+        &mut self,
+        name: &str,
+        receiver: Receiver,
+        arguments: &[FoldRef],
+        writing: bool,
+        span: Span,
+    ) -> u32 {
+        let written = self.receiver_type(receiver);
+        if written.is_error() {
+            return self.folds_alone(arguments);
+        }
+        // A receiver that never returns leaves nothing to call.
+        if written.is_never(self.db) {
+            for &argument in arguments {
+                let unreached = self.fold_check(argument, None);
+                self.unreached.push(unreached);
+            }
+            return self.place_value(receiver.place);
+        }
+        let candidates = self.receiver_candidates(receiver, name);
+        if candidates.is_empty() && self.attached_lost(receiver, name) {
+            return self.folds_alone(arguments);
+        }
+        if candidates.is_empty() {
+            let written = self.name(self.receiver_type(receiver));
+            let (code, message) = match name {
+                "_[_]" => (Code::OperatorUnknown, format!("`{written}` has no index operator `(_[_])`")),
+                name => (Code::NameUnknown, format!("nothing named `{name}` is attached to `{written}`")),
+            };
+            self.error(code, message, span, "not found");
+            return self.folds_alone(arguments);
+        }
+        let site = CallSite { named: receiver.node, span, trap: span.start };
+        self.candidates_call(&candidates, Some((receiver, writing)), arguments, None, site)
+    }
+
+    /// How a parameter takes the receiver, with the pattern its type is matched against.
+    fn receiver_form(&self, parameter: Type) -> (ReceiverForm, Type) {
+        match parameter.pointee(self.db) {
+            Some((pointee, mutable)) => (ReceiverForm::Pointer { mutable }, pointee),
+            None => (ReceiverForm::Value, parameter),
+        }
+    }
+
+    /// Whether a value of `given` stands where the pattern `parameter` is wanted, exactly or as R-283 narrows it,
+    /// `None` when it does not; binds the parameters it names.
+    fn value_bind(&self, parameter: Type, given: Type, bound: &mut Vec<Option<Type>>) -> Option<bool> {
+        let narrowed = given.narrowed(self.db);
+        for (given, exact) in [Some((given, true)), narrowed.map(|narrowed| (narrowed, false))].into_iter().flatten() {
+            let mut tried = bound.clone();
+            if parameter.bind(self.db, given, &mut tried) {
+                *bound = tried;
+                return Some(exact);
+            }
+        }
+        given.is_never(self.db).then_some(true)
+    }
+
+    /// Whether a candidate takes the arguments: values bind its parameters first, then the expected type through its
+    /// result, then a literal binds the default of R-261 where nothing else did.
+    fn candidate_fit(
+        &self,
+        signature: &Signature,
+        receiver: Option<Receiver>,
+        values: &[Option<u32>],
+        nodes: &[FoldRef],
+        expected: Option<Type>,
+    ) -> Result<(Vec<Type>, bool, ReceiverForm), Misfit> {
+        let Some(function) = signature.function() else { return Err(Misfit::Count) };
+        let mut bound: Vec<Option<Type>> = vec![None; signature.parameters.len()];
+        let mut parameters = function.parameters.as_slice();
+        let (mut exact, mut form) = (true, ReceiverForm::Value);
+        if let Some(receiver) = receiver {
+            let Some((&first, rest)) = parameters.split_first() else { return Err(Misfit::Count) };
+            parameters = rest;
+            let written = self.receiver_type(receiver);
+            let (base, reads_only) = match written.pointee(self.db) {
+                Some((pointee, mutable)) => (pointee, !mutable),
+                None => (written, false),
+            };
+            let (taken, pattern) = self.receiver_form(first);
+            form = taken;
+            let fits = match form {
+                ReceiverForm::Pointer { mutable: true } if reads_only => false,
+                ReceiverForm::Pointer { .. } => pattern.bind(self.db, base, &mut bound),
+                ReceiverForm::Value => self.value_bind(pattern, base, &mut bound).is_some(),
+            };
+            if !fits {
+                return Err(Misfit::Argument(0));
+            }
+        }
+        if parameters.len() != nodes.len() {
+            return Err(Misfit::Count);
+        }
+        let shift = usize::from(receiver.is_some());
+        let each = || parameters.iter().copied().zip(values).zip(nodes).enumerate();
+        for (index, ((parameter, value), _)) in each() {
+            if let Some(value) = value {
+                match self.value_bind(parameter, self.type_of(*value), &mut bound) {
+                    Some(exactly) => exact &= exactly,
+                    None => return Err(Misfit::Argument(index + shift)),
+                }
+            }
+        }
+        if let Some(expected) = expected {
+            let mut tried = bound.clone();
+            if function.result.bind(self.db, expected, &mut tried) {
+                bound = tried;
+            }
+        }
+        for ((parameter, value), &node) in each().map(|(_, row)| row) {
+            if let (None, TypeKey::Parameter(index)) = (value, parameter.key(self.db))
+                && let Some(slot @ None) = bound.get_mut(*index as usize)
+            {
+                *slot = self.node_named(node).and_then(|node| self.literal_default(node));
+            }
+        }
+        // A parameter that no argument binds, a literal's or a result's alone, is R-282's hole, P2's.
+        let Some(arguments) = bound.into_iter().collect::<Option<Vec<Type>>>() else { harness::not_supported("P2") };
+        for (index, ((parameter, value), &node)) in each() {
+            if value.is_none() && !self.untyped_fits(node, parameter.substitute(self.db, &arguments)) {
+                return Err(Misfit::Argument(index + shift));
+            }
+        }
+        match requirement_missed(self.db, &signature.requirements, &arguments) {
+            Some(missed) => Err(Misfit::Requirement(missed)),
+            None => Ok((arguments, exact, form)),
+        }
+    }
+
+    /// Whether an argument without a type of its own may take one: a literal by R-261, a boolean by R-115, and `.{ ... }`
+    /// or `.name` any declared type, whose own check follows.
+    fn untyped_fits(&self, argument: FoldRef, parameter: Type) -> bool {
+        let Some(node) = self.node_named(argument) else { return false };
+        // The default of a literal is what its class takes first, a float's too, R-261.
+        if self.literal_default(node) == Some(parameter) {
+            return true;
+        }
+        if self.is_literal(node) {
+            return self.literal_fits(node, parameter);
+        }
+        if self.view.kind(node) == NodeKind::Boolean {
+            return parameter.as_scalar().is_some_and(Scalar::is_boolean);
+        }
+        parameter.as_declared(self.db).is_some()
+    }
+
+    /// Whether an argument takes its type from its place, so it is checked after the candidate is chosen.
+    fn is_untyped_argument(&self, argument: FoldRef) -> bool {
+        let Some(node) = self.node_named(argument) else { return false };
+        self.is_literal(node) || self.takes_its_type(node) || self.view.kind(node) == NodeKind::Boolean
+    }
+
+    /// A call of the one candidate that takes the arguments, generic ones instantiated, R-051, R-186. Every value is
+    /// checked once, before the choice, and each untyped argument into its parameter's type after it.
+    fn candidates_call(
+        &mut self,
+        candidates: &[Candidate],
+        receiver: Option<(Receiver, bool)>,
+        arguments: &[FoldRef],
+        expected: Option<Type>,
+        site: CallSite,
+    ) -> u32 {
+        let values: Vec<Option<u32>> = arguments
+            .iter()
+            .map(|&argument| (!self.is_untyped_argument(argument)).then(|| self.fold_check(argument, None)))
+            .collect();
+        let mut failed = values.iter().flatten().any(|&value| self.type_of(value).is_error());
+        for &argument in arguments {
+            failed |= self.literal_refused(argument);
+        }
+        if failed {
+            return self.error_expression();
+        }
+        if candidates.iter().any(|candidate| candidate.signature.function().is_none()) {
+            return self.error_expression();
+        }
+        let first = receiver.map(|(receiver, _)| receiver);
+        let mut fits = Vec::new();
+        let mut misfits = Vec::new();
+        for (index, candidate) in candidates.iter().enumerate() {
+            match self.candidate_fit(&candidate.signature, first, &values, arguments, expected) {
+                Ok((arguments, exact, form)) => fits.push(Fit { candidate: index, arguments, exact, form }),
+                Err(misfit) => misfits.push(misfit),
+            }
+        }
+        if fits.iter().any(|fit| fit.exact) {
+            fits.retain(|fit| fit.exact);
+        }
+        // Of a pair that differs only in what its pointer writes, the place picks, and a `*mut` receiver is a writing
+        // place, R-278, R-282.
+        if let Some((receiver, writing)) = receiver {
+            let pointer = self.receiver_type(receiver).pointee(self.db);
+            let wanted = ReceiverForm::Pointer { mutable: writing || pointer.is_some_and(|(_, mutable)| mutable) };
+            if fits.iter().any(|fit| fit.form == wanted) {
+                fits.retain(|fit| fit.form == wanted);
+            }
+        }
+        let [fit] = fits.as_slice() else {
+            if fits.is_empty() {
+                // A parameter of a mistaken type has its own error, and what it takes is not known.
+                let is_unknown = |(candidate, misfit): (&Candidate, &Misfit)| match *misfit {
+                    Misfit::Argument(index) => {
+                        let parameters = candidate.signature.function().map(|function| &function.parameters);
+                        parameters.is_some_and(|parameters| parameters[index].holds_error(self.db))
+                    }
+                    Misfit::Count | Misfit::Requirement(_) => false,
+                };
+                let is_lost = || {
+                    candidates.first().is_some_and(|candidate| self.overload_lost(site.named, candidate.declaration))
+                };
+                if !candidates.iter().zip(&misfits).any(is_unknown) && !is_lost() {
+                    self.misfit_report(candidates, &misfits, first, &values, arguments, site.span);
+                }
+                return self.error_expression();
+            }
+            harness::not_supported("P2");
+        };
+        let candidate = &candidates[fit.candidate];
+        let Some(function) = candidate.signature.function() else { return self.error_expression() };
+        let function = function_substitute(self.db, function, &fit.arguments);
+        let mut parameters = function.parameters.as_slice();
+        let mut checked = Vec::with_capacity(parameters.len());
+        if let Some(receiver) = first {
+            checked.push(self.receiver_value(receiver, fit.form, parameters[0]));
+            parameters = &parameters[1..];
+        }
+        for ((&argument, value), &parameter) in arguments.iter().zip(&values).zip(parameters) {
+            checked.push(match value {
+                Some(value) => {
+                    self.coerce_at(*value, self.fold_span(argument), parameter);
+                    *value
+                }
+                None => self.fold_check(argument, Some(parameter)),
+            });
+        }
+        self.seen_at(site.named).uses(site.span, Target::Declaration(candidate.declaration));
+        let instance = Instance::new(self.db, candidate.declaration, fit.arguments.clone());
+        self.call_push(instance, &function, checked, site.trap)
+    }
+
+    fn receiver_type(&self, receiver: Receiver) -> Type {
+        self.body.place_types[receiver.place as usize]
+    }
+
+    /// The receiver as its parameter takes it, R-185: a value, a pointer already, or the address of its place.
+    fn receiver_value(&mut self, receiver: Receiver, form: ReceiverForm, parameter: Type) -> u32 {
+        let is_pointer = self.receiver_type(receiver).is_pointer(self.db);
+        let value = match form {
+            ReceiverForm::Value => {
+                let place = self.place_through(receiver.place);
+                self.place_value(place)
+            }
+            ReceiverForm::Pointer { .. } if is_pointer => self.place_value(receiver.place),
+            ReceiverForm::Pointer { mutable } => self.receiver_address(receiver, mutable),
+        };
+        self.coerce(value, receiver.node, parameter);
+        value
+    }
+
+    /// The one error of a call no candidate takes: at the argument when there is one candidate, else at the call.
+    fn misfit_report(
+        &mut self,
+        candidates: &[Candidate],
+        misfits: &[Misfit],
+        receiver: Option<Receiver>,
+        values: &[Option<u32>],
+        arguments: &[FoldRef],
+        span: Span,
+    ) {
+        let given = |checker: &Self, value: &Option<u32>| match value {
+            Some(value) => format!("`{}`", checker.name(checker.type_of(*value))),
+            None => "a literal".to_owned(),
+        };
+        if let ([candidate], [misfit]) = (candidates, misfits)
+            && let Some(function) = candidate.signature.function()
+        {
+            let shift = usize::from(receiver.is_some());
+            let (code, message, at) = match misfit {
+                Misfit::Count => {
+                    let takes = function.parameters.len() - shift.min(function.parameters.len());
+                    let message = format!("this function takes {takes} arguments, given {}", arguments.len());
+                    (Code::ArgumentsInvalid, message, span)
+                }
+                Misfit::Argument(index) => {
+                    let wanted = pattern_name(self.db, function.parameters[*index], &candidate.signature.parameters);
+                    let (found, at) = match (receiver, index.checked_sub(shift)) {
+                        (Some(receiver), None) => {
+                            let given = self.name(self.receiver_type(receiver));
+                            let found = match self.root_name(receiver.place) {
+                                Some(name) => format!("`{name}`, a `{given}`"),
+                                None => format!("`{given}`"),
+                            };
+                            (found, self.view.span(receiver.node))
+                        }
+                        (_, position) => {
+                            let position = position.unwrap_or(*index);
+                            (given(self, &values[position]), self.fold_span(arguments[position]))
+                        }
+                    };
+                    (Code::TypeMismatch, format!("expected `{wanted}`, found {found}"), at)
+                }
+                Misfit::Requirement(missed) => (Code::ArgumentsInvalid, format!("this function {missed}"), span),
+            };
+            self.error(code, message, at, "called here");
+            return;
+        }
+        let given: Vec<String> = values.iter().map(|value| given(self, value)).collect();
+        let message = match receiver {
+            Some(receiver) => {
+                format!("no overload for `{}` takes {}", self.name(self.receiver_type(receiver)), given.join(", "))
+            }
+            None => format!("no overload of this function takes ({})", given.join(", ")),
+        };
+        self.error(Code::ArgumentsInvalid, message, span, "called here");
+    }
+
+    /// A free operator of the prelude by its name, `_.._`, over its operands, R-278.
+    pub(super) fn operator_name_call(
+        &mut self,
+        name: &str,
+        operands: &[FoldRef],
+        operator: NodeIndex,
+        expected: Option<Type>,
+    ) -> u32 {
+        let candidates = self.attached_candidates(Owner::Free, name);
+        let span = self.view.token_span(operator);
+        if candidates.is_empty() {
+            if !prelude_broken(self.db) {
+                self.error(Code::OperatorUnknown, format!("no operator `({name})` is declared"), span, "not found");
+            }
+            return self.folds_alone(operands);
+        }
+        self.candidates_call(
+            &candidates,
+            None,
+            operands,
+            expected,
+            CallSite { named: operator, span, trap: span.start },
+        )
+    }
+
     /// The step of `value |> step`, R-218, which P6 expands to the call with `value` as its first argument. Until then
     /// its function is found, so that its name leads there, and its written arguments are checked alone; that the call
     /// lacks one is no error.
@@ -134,84 +645,103 @@ impl BodyChecker<'_> {
         self.path_ended = true;
     }
 
-    pub(super) fn call_check(&mut self, node: NodeIndex) -> u32 {
+    pub(super) fn call_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
         let Some(callee) = self.view.slot(node, 0) else { return self.error_expression() };
         let arguments = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
-        let candidates = match self.callees_find(callee) {
+        let operands: Vec<FoldRef> = arguments.iter().copied().map(FoldRef::syntax).collect();
+        let functions = match self.callees_find(callee) {
             Callees::Functions(functions) => functions,
+            Callees::Method(receiver) => {
+                let (name, span) = self.member_name(callee);
+                // A `mut` place picks the writing one of a pair, R-194.
+                let writing = self.is_writable(receiver.place);
+                return self.attached_call(name, receiver, &operands, writing, span);
+            }
             Callees::Unknown => return self.arguments_alone(&arguments, true),
             Callees::NoFunction => return self.arguments_alone(&arguments, false),
         };
-        if let [declaration] = candidates.as_slice()
-            && let SignatureKind::Primitive(primitive) = queries::declaration_signature(self.db, *declaration).kind
+        let candidates = self.candidates_of(functions.into_iter());
+        let site = CallSite { named: callee, span: self.callee_span(callee), trap: self.view.start(node) };
+        if let [Candidate { declaration, signature }, ..] = candidates.as_slice()
+            && let SignatureKind::Primitive(primitive) = signature.kind
         {
-            return self.primitive_call(primitive, &arguments, self.callee_span(callee));
+            self.seen_at(callee).uses(site.span, Target::Declaration(*declaration));
+            return self.primitive_call(primitive, &arguments, node, site.span);
         }
         let mut signatures: Vec<(Declaration, FunctionSignature)> = Vec::with_capacity(candidates.len());
-        for declaration in candidates {
-            let signature = queries::declaration_signature(self.db, declaration);
-            let Some(function) = signature.function() else {
+        for candidate in &candidates {
+            let Some(function) = candidate.signature.function() else {
                 // A macro still called here is a constant of the body, the prelude's, or one whose error is given.
-                if queries::is_macro(self.db, declaration) && !self.view.is_incomplete() {
+                if queries::is_macro(self.db, candidate.declaration) && !self.view.is_incomplete() {
                     self.value_waits("P5");
                 }
                 return self.arguments_alone(&arguments, true);
             };
-            // No call tells a duplicate from the first, R-186, whose one error is the duplicate's own.
-            let is_duplicate = signatures
-                .iter()
-                .any(|(_, earlier)| (&earlier.parameters, earlier.result) == (&function.parameters, function.result));
-            if !is_duplicate {
-                signatures.push((declaration, function.clone()));
-            }
+            signatures.push((candidate.declaration, function.clone()));
         }
-        // A call of `noreturn` ends the path whatever its arguments are, so a wrong one misses no `return`, R-380.
-        self.path_ended |= signatures.iter().all(|(_, function)| function.result.is_never(self.db));
-        let span = self.callee_span(callee);
-        if let [(declaration, function)] = signatures.as_slice() {
-            self.seen_at(callee).uses(span, Target::Declaration(*declaration));
-            if self.seen.is_recording() {
-                // A call being written may lack arguments still, and is then checked without its parameters' types.
-                for (&argument, &parameter) in arguments.iter().zip(&function.parameters) {
-                    self.wanted_record(argument, Some(parameter));
-                }
-            }
-            if function.parameters.len() != arguments.len() {
-                if self.overload_lost(callee, *declaration) {
-                    return self.arguments_alone(&arguments, true);
-                }
-                let message =
-                    format!("this function takes {} arguments, given {}", function.parameters.len(), arguments.len());
-                self.error(Code::ArgumentsInvalid, message, span, "called here");
-                return self.arguments_alone(&arguments, false);
-            }
-            let mut checked: Vec<u32> = Vec::with_capacity(arguments.len());
-            for (index, (&argument, &parameter)) in arguments.iter().zip(&function.parameters).enumerate() {
-                if self.is_literal(argument)
-                    && !self.literal_argument_fits(argument, parameter)
-                    && self.overload_lost(callee, *declaration)
-                {
-                    return self.arguments_alone(&arguments[index..], true);
-                }
-                let reported = self.body.diagnostics.len();
-                let value = self.expression_check(argument, Some(parameter));
-                let mismatch = self.mismatch_find(reported, argument);
-                if !self.value_argument_fits(argument, value, parameter) && self.overload_lost(callee, *declaration) {
-                    mismatch.map(|mismatch| self.body.diagnostics.remove(mismatch));
-                    return self.arguments_alone(&arguments[index + 1..], true);
-                }
-                if let Some(mismatch) = mismatch {
-                    self.parameter_label(mismatch, *declaration, index);
-                }
-                checked.push(value);
-            }
-            return self.call_push(*declaration, function, checked, self.view.start(node));
+        let reported = self.body.diagnostics.len();
+        let is_generic = candidates.iter().any(|candidate| !candidate.signature.parameters.is_empty());
+        let called = match signatures.as_slice() {
+            _ if is_generic => self.candidates_call(&candidates, None, &operands, expected, site),
+            [(declaration, function)] => self.function_call(*declaration, function, &arguments, site),
+            _ => self.overload_call(&signatures, &arguments, callee, site.trap),
+        };
+        // A call of `noreturn` ends the path whatever its arguments are, so a wrong one misses no `return`, R-380. With
+        // no overload chosen, one of `noreturn` may have been meant.
+        let mut never = signatures.iter().map(|(_, function)| function.result.is_never(self.db));
+        let ends = if self.type_of(called).is_error() { never.any(|never| never) } else { never.all(|never| never) };
+        if ends && self.body.diagnostics.len() > reported {
+            self.path_refused();
         }
-        let called = self.overload_call(&signatures, &arguments, callee, self.view.start(node));
-        // With no overload chosen, one of `noreturn` may have been meant.
-        self.path_ended |=
-            self.type_of(called).is_error() && signatures.iter().any(|(_, function)| function.result.is_never(self.db));
+        self.path_ended |= ends;
         called
+    }
+
+    /// A call of the one function its callee names, each argument checked into its parameter's type.
+    fn function_call(
+        &mut self,
+        declaration: Declaration,
+        function: &FunctionSignature,
+        arguments: &[NodeIndex],
+        site: CallSite,
+    ) -> u32 {
+        self.seen_at(site.named).uses(site.span, Target::Declaration(declaration));
+        if self.seen.is_recording() {
+            // A call being written may lack arguments still, and is then checked without its parameters' types.
+            for (&argument, &parameter) in arguments.iter().zip(&function.parameters) {
+                self.wanted_record(argument, Some(parameter));
+            }
+        }
+        if function.parameters.len() != arguments.len() {
+            if self.overload_lost(site.named, declaration) {
+                return self.arguments_alone(arguments, true);
+            }
+            let message =
+                format!("this function takes {} arguments, given {}", function.parameters.len(), arguments.len());
+            self.error(Code::ArgumentsInvalid, message, site.span, "called here");
+            return self.arguments_alone(arguments, false);
+        }
+        let mut checked: Vec<u32> = Vec::with_capacity(arguments.len());
+        for (index, (&argument, &parameter)) in arguments.iter().zip(&function.parameters).enumerate() {
+            if self.is_literal(argument)
+                && !self.literal_argument_fits(argument, parameter)
+                && self.overload_lost(site.named, declaration)
+            {
+                return self.arguments_alone(&arguments[index..], true);
+            }
+            let reported = self.body.diagnostics.len();
+            let value = self.expression_check(argument, Some(parameter));
+            let mismatch = self.mismatch_find(reported, argument);
+            if !self.value_argument_fits(argument, value, parameter) && self.overload_lost(site.named, declaration) {
+                mismatch.map(|mismatch| self.body.diagnostics.remove(mismatch));
+                return self.arguments_alone(&arguments[index + 1..], true);
+            }
+            if let Some(mismatch) = mismatch {
+                self.parameter_label(mismatch, declaration, index);
+            }
+            checked.push(value);
+        }
+        self.call_push(Instance::of(self.db, declaration), function, checked, site.trap)
     }
 
     /// The mismatch an argument was reported with, past the first `reported` diagnostics: the one at the argument
@@ -259,11 +789,46 @@ impl BodyChecker<'_> {
     /// others is then no error, R-380. Read only by such a call, so a call that fits depends on no lost name.
     fn overload_lost(&self, callee: NodeIndex, found: Declaration) -> bool {
         let name = declaration_name(self.db, found);
-        // A type's member, `Counter.doubled`, is lost by its own name.
-        let name = name.rsplit_once('.').map_or(name, |(_, member)| member);
+        // A type's member, `Counter.doubled`, is lost by its own name, an operator by `_`.
+        let name = match name.rsplit_once('.') {
+            Some((_, member)) => member,
+            None if name.is_empty() => "_",
+            None => name,
+        };
         let (declaring, own) = (found.file(self.db), self.scope_at(callee).file);
         let is_bare = self.view.kind(callee) == NodeKind::Identifier;
         name_lost(self.db, declaring, name) || is_bare && declaring != own && name_lost(self.db, own, name)
+    }
+
+    /// Whether a node writes a type: a type's name, its constructor over arguments, or either beside `*`, `?` or `[n]`.
+    fn names_type(&self, node: NodeIndex) -> bool {
+        match self.view.kind(node) {
+            NodeKind::Identifier => {
+                if self.local_find(node).is_some() {
+                    return false;
+                }
+                if let Some((_, is_value)) = self.parameter_find(node) {
+                    return !is_value;
+                }
+                match name_find(self.db, self.scope_at(node), self.view.token_text(node)) {
+                    Found::Scalar(_) => true,
+                    Found::Declarations(named) => {
+                        declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type)
+                    }
+                    Found::Scope(_) | Found::Private(_) | Found::Nothing { .. } => false,
+                }
+            }
+            NodeKind::Call | NodeKind::Index => {
+                self.view.slot(node, 0).is_some_and(|constructor| self.names_type(constructor))
+            }
+            NodeKind::Chain => {
+                let children = self.view.children(node);
+                let is_prefix = |&child: &NodeIndex| matches!(self.view.token_text(child), "*" | "?");
+                let written = children.split_last().filter(|(_, before)| before.iter().all(is_prefix));
+                written.is_some_and(|(last, _)| self.names_type(*last))
+            }
+            _ => false,
+        }
     }
 
     /// The arguments of a call that chose no function, each checked alone so its own mistakes are reported once: a
@@ -272,14 +837,38 @@ impl BodyChecker<'_> {
     /// `return` is no second mistake, R-380.
     pub(super) fn arguments_alone(&mut self, arguments: &[NodeIndex], ends: bool) -> u32 {
         for &argument in arguments {
-            if !self.is_literal(argument) {
-                self.expression_check(argument, Some(Type::ERROR));
-            } else if !Self::literal_reads(&self.view, argument) {
-                self.literal_check(argument, Some(Type::ERROR));
+            // A type is an argument like any other, for a parameter the call did not find.
+            if !self.names_type(argument) {
+                self.fold_alone(FoldRef::syntax(argument));
             }
         }
-        self.path_ended |= ends;
+        if ends {
+            self.path_refused();
+        }
         self.error_expression()
+    }
+
+    /// `arguments_alone` of operands, which name no types.
+    fn folds_alone(&mut self, arguments: &[FoldRef]) -> u32 {
+        for &argument in arguments {
+            self.fold_alone(argument);
+        }
+        self.error_expression()
+    }
+
+    fn fold_alone(&mut self, argument: FoldRef) {
+        if !self.node_named(argument).is_some_and(|node| self.is_literal(node)) {
+            self.fold_check(argument, Some(Type::ERROR));
+        } else {
+            self.literal_refused(argument);
+        }
+    }
+
+    /// Whether an argument is a literal whose text is malformed, which is then reported.
+    fn literal_refused(&mut self, argument: FoldRef) -> bool {
+        let literal = self.node_named(argument).filter(|&node| self.is_literal(node));
+        let malformed = literal.filter(|&node| !Self::literal_reads(&self.view, node));
+        malformed.map(|node| self.literal_check(node, Some(Type::ERROR))).is_some()
     }
 
     /// A call of the one overload whose parameters take the arguments, R-186: each value of its parameter's type,
@@ -330,7 +919,7 @@ impl BodyChecker<'_> {
                         None => self.literal_check(argument, Some(parameter)),
                     })
                     .collect();
-                self.call_push(*declaration, function, checked, site)
+                self.call_push(Instance::of(self.db, *declaration), function, checked, site)
             }
             (None, _) if signatures.first().is_some_and(|(found, _)| self.overload_lost(callee, *found)) => {
                 self.path_ended = true;
@@ -366,33 +955,6 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// A call of a `meta` primitive, typed by its arguments: `meta.element(pointer, index)` keeps its pointer's type,
-    /// `mut` included, R-247.
-    fn primitive_call(&mut self, primitive: Primitive, arguments: &[NodeIndex], span: Span) -> u32 {
-        let Primitive::Element = primitive;
-        let &[pointer_node, index] = arguments else {
-            let message = format!("this function takes 2 arguments, given {}", arguments.len());
-            self.error(Code::ArgumentsInvalid, message, span, "called here");
-            return self.arguments_alone(arguments, false);
-        };
-        let pointer = self.expression_check(pointer_node, None);
-        let index = self.expression_check(index, Some(Type::scalar(Scalar::U64)));
-        let written = self.type_of(pointer);
-        if written.is_never(self.db) {
-            self.unreached.push(index);
-            return pointer;
-        }
-        let Some((pointee, _)) = written.pointee(self.db) else {
-            if !written.is_error() {
-                let message = format!("expected a pointer, found `{}`", self.name(written));
-                self.error(Code::TypeMismatch, message, self.view.span(pointer_node), "no pointer");
-            }
-            return self.error_expression();
-        };
-        let place = self.place_push(Place::Pointee(pointer), pointee);
-        self.push(Expression::Element { place, index }, written)
-    }
-
     pub(super) fn callee_span(&self, callee: NodeIndex) -> Span {
         match self.view.kind(callee) {
             NodeKind::Member => self.member_name(callee).1,
@@ -407,11 +969,15 @@ impl BodyChecker<'_> {
     /// at the copy's byte `site`, R-121.
     pub(super) fn call_push(
         &mut self,
-        declaration: Declaration,
+        instance: Instance,
         function: &FunctionSignature,
         checked: Vec<u32>,
         site: u32,
     ) -> u32 {
+        // A shape's requirement is called through a type that meets it alone.
+        if function.implementation == Implementation::Requirement {
+            harness::not_supported("P5");
+        }
         if function.implementation == Implementation::Missing
             || checked.iter().any(|&argument| self.body.expressions[argument as usize] == Expression::Error)
         {
@@ -424,18 +990,18 @@ impl BodyChecker<'_> {
             return self.push_at(Expression::Intrinsic { intrinsic, arguments }, function.result, site);
         }
         let next = self.body.callees.len() as u32;
-        let callee = *self.callee_indices.entry(queries::declaration_index(declaration)).or_insert(next);
+        let callee = *self.callee_indices.entry(instance_index(instance)).or_insert(next);
         if callee == next {
-            self.body.callees.push(declaration);
+            self.body.callees.push(instance);
         }
         self.push_at(Expression::Call { callee, arguments }, function.result, site)
     }
 
     /// The call of an operator or conversion declaration over its checked operands.
     pub(super) fn operator_call(&mut self, declaration: Declaration, operands: Vec<u32>, site: u32) -> u32 {
-        let signature = queries::declaration_signature(self.db, declaration);
-        match signature.function() {
-            Some(function) => self.call_push(declaration, function, operands, site),
+        let instance = Instance::of(self.db, declaration);
+        match instance_function(self.db, instance) {
+            Some(function) => self.call_push(instance, &function, operands, site),
             None => self.error_expression(),
         }
     }

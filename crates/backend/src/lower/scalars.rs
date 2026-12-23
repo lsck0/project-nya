@@ -26,6 +26,7 @@ pub const fn opcode_of(operation: Operation) -> Opcode {
         Operation::CompareGreater => Opcode::CompareGreater,
         Operation::CompareGreaterEqual => Opcode::CompareGreaterEqual,
         Operation::Convert => Opcode::Convert,
+        Operation::ConvertWrap => Opcode::ConvertWrap,
     }
 }
 
@@ -42,8 +43,8 @@ impl Lowerer<'_, '_> {
         let opcode = opcode_of(intrinsic.operation);
         let outer = self.builder.site_set(site);
         let value = match (intrinsic.operation, values.as_slice()) {
-            (Operation::Convert, [operand]) => {
-                self.builder.unary(Opcode::Convert, Type::class(class_of(intrinsic.target)), *operand)
+            (operation, [operand]) if operation.is_conversion() => {
+                self.builder.unary(opcode, Type::class(class_of(intrinsic.target)), *operand)
             }
             (operation, [left, right]) if operation.is_compare() => {
                 let truth = self.builder.compare(opcode, *left, *right);

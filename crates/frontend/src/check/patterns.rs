@@ -6,8 +6,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::control::Wanted;
+use super::generics::{Members, members_of};
 use super::names::{Binding, Found, name_find};
-use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, Signature, SignatureKind, Type, VariantSignature};
+use super::{Arm, BodyChecker, Db, Expression, Guard, Pattern, SignatureKind, Type, VariantSignature};
 use crate::database::{self as queries, Declaration, name_text};
 use crate::diagnostic::{Code, Diagnostic, Span};
 use crate::lang::{Integer, Scalar};
@@ -23,17 +24,14 @@ enum Matched {
     Integer(Scalar),
     /// A float, which no constant is a pattern of.
     Float,
-    /// The signature of a union's declaration.
-    Union(Arc<Signature>),
+    /// A union's variants, their payloads of the scrutinee's own arguments.
+    Union(Arc<[VariantSignature]>),
 }
 
 impl Matched {
     fn variants(&self) -> &[VariantSignature] {
         match self {
-            Self::Union(signature) => match &signature.kind {
-                SignatureKind::Union(variants) => variants,
-                _ => &[],
-            },
+            Self::Union(variants) => variants,
             _ => &[],
         }
     }
@@ -112,14 +110,11 @@ impl Coverage {
 /// The first value of a type as a pattern writes it, R-046's order; `_` for a type whose patterns are P6's.
 fn value_first(db: Db<'_>, written: Type) -> String {
     match written.as_scalar() {
-        Some(Scalar::B8) => return "false".to_owned(),
+        Some(scalar) if scalar.is_boolean() => return "false".to_owned(),
         Some(scalar) if scalar.is_integer() => return scalar.range().0.to_string(),
         _ => {}
     }
-    let Some(declaration) = written.as_named(db) else { return "_".to_owned() };
-    let SignatureKind::Union(variants) = &queries::declaration_signature(db, declaration).kind else {
-        return "_".to_owned();
-    };
+    let Members::Variants(variants) = members_of(db, written) else { return "_".to_owned() };
     // A union that holds itself by value has no first value, and its declaration reports it.
     if matches!(type_layout(db, written).kind, LayoutKind::Cyclic | LayoutKind::TooLarge) {
         return "_".to_owned();
@@ -164,17 +159,15 @@ impl BodyChecker<'_> {
         }
         if let Some(scalar) = scrutinee.as_scalar() {
             return match scalar {
-                Scalar::B8 => Matched::Boolean,
+                _ if scalar.is_boolean() => Matched::Boolean,
                 _ if scalar.is_integer() => Matched::Integer(scalar),
                 _ => Matched::Float,
             };
         }
-        let Some(declaration) = scrutinee.as_named(self.db) else { return self.match_waits() };
-        let signature = queries::declaration_signature(self.db, declaration);
-        match signature.kind {
-            SignatureKind::Union(_) => Matched::Union(signature),
-            SignatureKind::Error => Matched::Unknown,
-            _ => self.match_waits(),
+        match members_of(self.db, scrutinee) {
+            Members::Variants(variants) => Matched::Union(variants.into()),
+            Members::Error => Matched::Unknown,
+            Members::Fields(_) | Members::None => self.match_waits(),
         }
     }
 
@@ -431,7 +424,8 @@ impl BodyChecker<'_> {
             return refused;
         }
         let variants = matched.variants();
-        let Some(index) = scrutinee.as_named(self.db).and_then(|union| variant_find(self.db, union, name)) else {
+        let index = scrutinee.as_declared(self.db).and_then(|(union, _)| variant_find(self.db, union, name));
+        let Some(index) = index else {
             let message = format!("`{}` has no variant `{name}`", self.name(scrutinee));
             self.error(Code::PatternInvalid, message, span, "no such variant");
             return refused;

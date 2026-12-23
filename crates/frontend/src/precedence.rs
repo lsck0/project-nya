@@ -28,6 +28,7 @@ use crate::database::{
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, Span};
 use crate::lang;
+use crate::outline::{self, Outline};
 use crate::syntax::{Fixity, NodeIndex, NodeKind, SyntaxTree, TokenIndex, TokenKind};
 
 /// The import and the name that make a call a group literal, `meta.precedence_groups(.{ ... })`.
@@ -41,12 +42,8 @@ const ASSIGNMENTS: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^
 const BUILT_IN_PREFIXES: &[&str] = &["&", "*"];
 /// The infixes of R-269's table that `std/core` declares only with what they are built of, each with its group there.
 /// Until `std/core` declares one, a chain with it folds by this group, and the checker reports the phase.
-const LATER_OPERATORS: &[LaterOperator] = &[
-    LaterOperator { symbol: "..", group: "range" },
-    LaterOperator { symbol: "..=", group: "range" },
-    LaterOperator { symbol: "is", group: "test" },
-    LaterOperator { symbol: "|>", group: "pipe" },
-];
+const LATER_OPERATORS: &[LaterOperator] =
+    &[LaterOperator { symbol: "is", group: "test" }, LaterOperator { symbol: "|>", group: "pipe" }];
 
 struct LaterOperator {
     symbol: &'static str,
@@ -147,7 +144,7 @@ const _: () = assert!(size_of::<Problem>() == 72);
 /// What a file declares of precedence, position-free, so a body edit leaves it equal and the table unread.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FilePrecedence {
-    /// The file did not read, or a syntax error in it could have lost an operator, a group or an import,
+    /// The file did not read, a declaration of an outlined file did not parse, or a syntax error in it could have lost an operator, a group or an import,
     /// `NamesLost::precedence`; it declares nothing here and what it would declare is not missed aloud, R-380. A
     /// mistake inside one body leaves the file whole here, whatever the body declares.
     broken: bool,
@@ -508,16 +505,26 @@ fn text_push(text: &mut String, pushed: &str) -> TextRange {
     [start, text.len() as u32]
 }
 
+/// The declaration under a copy's root, its marks passed over.
+fn declaration_in(syntax: &DeclarationSyntax) -> Option<NodeIndex> {
+    let root = SyntaxTree::ROOT;
+    if syntax.tree.kind(root) == NodeKind::Annotated { syntax.tree.slot(root, 1) } else { Some(root) }
+}
+
 /// `file_precedence`'s body.
 pub(crate) fn file_precedence_build(db: Db<'_>, file: SourceFile) -> FilePrecedence {
     let lost = queries::names_lost(db, file);
     let broken = lost.every || lost.precedence;
     let mut read = FilePrecedence { broken, ..FilePrecedence::default() };
-    let summary = queries::file_summary(db, file);
-    read.scope = text_push(&mut read.text, summary.scope_name());
+    read.scope = text_push(&mut read.text, &queries::file_head(db, file).scope_name);
     if read.broken {
         return read;
     }
+    if let Some(outline) = queries::file_outline(db, file) {
+        read.outline_read(db, file, &outline);
+        return read;
+    }
+    let summary = queries::file_summary(db, file);
     // A declaration names what it binds, or an operator or a pattern, whose entry has no name.
     let is_nameless = |entry: &DeclarationEntry| entry.name[0] == entry.name[1];
     let copies = |selected: &dyn Fn(&DeclarationEntry) -> bool| -> Vec<DeclarationCopy<'_>> {
@@ -577,12 +584,60 @@ struct DeclarationCopy<'summary> {
 impl<'summary> DeclarationCopy<'summary> {
     fn read(db: Db<'_>, entry: &'summary DeclarationEntry, declaration: Declaration) -> Option<Self> {
         let syntax = queries::signature_syntax(db, declaration)?;
-        let root = SyntaxTree::ROOT;
-        let node = match syntax.tree.kind(root) {
-            NodeKind::Annotated => syntax.tree.slot(root, 1)?,
-            _ => root,
-        };
+        let node = declaration_in(&syntax)?;
         Some(Self { entry, declaration, syntax, node })
+    }
+}
+
+impl FilePrecedence {
+    /// Runs `read` over the declaration's copy without its body.
+    fn declaration_read(
+        &mut self,
+        db: Db<'_>,
+        declaration: Declaration,
+        read: impl FnOnce(&mut Self, &CopyView<'_>, NodeIndex),
+    ) {
+        let Some(syntax) = queries::signature_syntax(db, declaration) else {
+            // Every chain folds by what is declared here, so the program reads the declaration whether it uses it.
+            queries::name_note(db, declaration.file(db), declaration.signature(db) as u64);
+            self.broken = true;
+            return;
+        };
+        if let Some(node) = declaration_in(&syntax) {
+            read(self, &CopyView::new(&syntax), node);
+        }
+    }
+
+    fn import_read(&mut self, db: Db<'_>, declaration: Declaration, name: &str) {
+        self.declaration_read(db, declaration, |read, view, node| {
+            let path = view.tree.slot(node, 2).and_then(|import| view.tree.slot(import, 0));
+            let path = path.map(|path| lang::string_text(view.first_text(path).as_bytes()).unwrap_or_default());
+            let name = text_push(&mut read.text, name);
+            let path = text_push(&mut read.text, &path.unwrap_or_default());
+            read.imports.push(ImportBinding { name, path });
+        });
+    }
+
+    /// What an outlined file declares: its imports, one head for each symbol under one mark, since a head says nothing
+    /// of its owner, and its groups.
+    fn outline_read(&mut self, db: Db<'_>, file: SourceFile, outline: &Outline) {
+        for import in queries::import_declarations(db, file) {
+            self.import_read(db, import, queries::declaration_name(db, import));
+        }
+        let entry = |&index: &u32| &outline.entries[index as usize];
+        for head in outline.heads.iter().map(entry) {
+            let declaration = queries::outline_declaration(db, file, head);
+            self.declaration_read(db, declaration, |read, view, node| {
+                read.operator_declaration_read(view, declaration, node)
+            });
+        }
+        for groups in outline.groups.iter().map(entry) {
+            let declaration = queries::outline_declaration(db, file, groups);
+            let declares = |name: &str| outline.named(outline::name_key([name.as_bytes()])).next().is_some();
+            self.declaration_read(db, declaration, |read, view, node| {
+                read.group_constant_read(view, declaration, node, groups.public, declares);
+            });
+        }
     }
 }
 
@@ -1411,6 +1466,12 @@ impl FoldRef {
         Self(index as u32 | Self::OPERATOR_BIT)
     }
 
+    /// An operand written as one node, which is no tree's root, `ABSENT`'s index.
+    pub fn syntax(node: NodeIndex) -> Self {
+        assert!(node != SyntaxTree::ROOT && node.0 < Self::OPERATOR_BIT, "an operand stands below its declaration");
+        Self(node.0)
+    }
+
     pub fn get(self) -> Folded {
         match self {
             Self::ABSENT => Folded::Absent,
@@ -1605,7 +1666,8 @@ struct ChainFolder<'fold> {
     folded: FoldedChains,
 }
 
-/// `expression_fold`'s body: every chain of the copy folded by the table, nested chains each on its own.
+/// `expression_fold`'s body: every chain of the copy folded by the table, nested chains each on its own. A `requires`
+/// clause has none: its entries are read by their shape until P5 evaluates them, R-051.
 ///
 /// The fold is precedence climbing with an explicit stack over a partial order, one comparison per operator pushed and
 /// one per operator popped, so a chain of any length folds in linear time and without recursion. The trees are
@@ -1633,8 +1695,15 @@ pub fn chains_fold(syntax: &DeclarationSyntax, table: &PrecedenceTable) -> Folde
             diagnostics: Vec::new(),
         },
     };
-    for (index, _) in kinds.iter().enumerate().filter(|&(_, &kind)| kind == NodeKind::Chain) {
-        let chain = NodeIndex(index as u32);
+    let of_kind = |wanted: NodeKind| {
+        let nodes = kinds.iter().enumerate().filter(move |&(_, &kind)| kind == wanted);
+        nodes.map(|(index, _)| NodeIndex(index as u32))
+    };
+    let clauses: Vec<_> = of_kind(NodeKind::Requires)
+        .map(|clause| syntax.tree.main_token(clause)..=syntax.tree.last_token(clause))
+        .collect();
+    let is_read = |chain: &NodeIndex| !clauses.iter().any(|clause| clause.contains(&syntax.tree.main_token(*chain)));
+    for chain in of_kind(NodeKind::Chain).filter(is_read) {
         let nodes_before = folder.folded.nodes.len();
         let root = match folder.items_fold(chain_items(view, table, chain)) {
             Ok(root) => Some(root),

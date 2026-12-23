@@ -2053,7 +2053,7 @@ impl<'module> FunctionVerifier<'module> {
                     Opcode::Convert => {
                         (source.is_bit_pattern() && target.is_bit_pattern()) || (number(source) && number(target))
                     }
-                    Opcode::ConvertWrap => source.is_integer() && target.is_integer() && target.bits() < source.bits(),
+                    Opcode::ConvertWrap => source.is_integer() && target.is_integer() && target.bits() <= source.bits(),
                     Opcode::ConvertRound => {
                         (number(source) && target.is_float()) || (source.is_float() && target.is_integer())
                     }
@@ -2062,7 +2062,7 @@ impl<'module> FunctionVerifier<'module> {
                 };
                 if !valid {
                     return fail(
-                        "a convert_wrap's target is a narrower integer, and each row converts between its classes",
+                        "a convert_wrap's target is an integer no wider, and each row converts between its classes",
                     );
                 }
                 Ok(())

@@ -39,7 +39,7 @@ fn a_chain_that_does_not_fold_is_one_error_of_the_program() {
 }
 
 /// An operator `std/core` declares in a later phase reports that phase in every chain, after the errors of its operands:
-/// the ranges, R-278, and `|>`, R-218, whose step is a call without its first argument, which is no error of it.
+/// `|>`, R-218, whose step is a call without its first argument, which is no error of it.
 #[test]
 fn an_operator_of_a_later_phase_reports_it_in_every_chain() {
     let platform = platform_with_std(Seed(0));
@@ -49,16 +49,13 @@ fn an_operator_of_a_later_phase_reports_it_in_every_chain() {
              const f := fn(size: u32) {{\n    let x := {value};\n}};\n"
         )
     };
-    for (value, phase) in [
-        ("0..size", "P1b"),
-        ("0..size + 1", "P1b"),
-        ("0..=3", "P1b"),
-        ("size |> count", "P6"),
-        ("size |> count()", "P6"),
-        ("size |> count() == 0", "P6"),
-    ] {
+    for value in ["size |> count", "size |> count()", "size |> count() == 0"] {
         let (code, errors) = check_error_text(&platform, source(value).as_bytes());
-        assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "`{value}`");
+        assert_eq!((code, errors), (2, "nya check: not supported yet: P6\n".to_owned()), "`{value}`");
+    }
+    for value in ["0..size", "0..size + 1", "0..=3"] {
+        let (code, errors) = check_error_text(&platform, source(value).as_bytes());
+        assert_eq!((code, errors), (0, String::new()), "`{value}` is a range, R-278");
     }
     for (value, expected) in [
         ("0..missing", "N0008"),

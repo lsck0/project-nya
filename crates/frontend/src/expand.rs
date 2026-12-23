@@ -30,7 +30,9 @@ use crate::database::{
 };
 use crate::diagnostic::{Applicability, Code, Diagnostic, FileId, LineIndex, Position, Span};
 use crate::format;
-use crate::syntax::{NESTING_MAX, NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, lex};
+use crate::syntax::{
+    NESTING_MAX, NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, lex, tokens_scan,
+};
 
 type Db<'db> = &'db dyn salsa::Database;
 
@@ -111,6 +113,11 @@ impl Skeleton {
         self.parts.is_empty()
     }
 
+    /// The word it is known by, `while` of `(while:_ _ {_})` and `and` of `(_ and _)`.
+    fn first_word(&self) -> &[u8] {
+        self.parts.iter().find(|part| part.kind == PartKind::Word).map_or(&[], |&part| self.word_of(part))
+    }
+
     fn leading(&self) -> &[u8] {
         self.parts.first().map_or(&[], |&part| self.word_of(part))
     }
@@ -121,13 +128,18 @@ impl Skeleton {
         words.next().is_some_and(|word| matches!(word, b"and" | b"or" | b"not")) && words.next().is_none()
     }
 
-    /// The order of what `fit` compares but the `{_}`s: skeletons of one leading word stand together, and one alone is
-    /// equal to those that may fit it.
-    fn shape_order(&self, other: &Self) -> Ordering {
-        fn key(skeleton: &Skeleton) -> impl Iterator<Item = (bool, &[u8])> {
-            skeleton.parts.iter().map(|&part| (part.kind == PartKind::Word, skeleton.word_of(part)))
-        }
-        key(self).cmp(key(other))
+    /// The order of what `fit` compares but the `{_}`s, so that a skeleton is equal to those that may fit it: by the
+    /// word it is known by, the count of parts, which of them are words, which tells most apart, and last the words.
+    fn order(&self, other: &Self) -> Ordering {
+        let parts = || self.parts.iter().zip(&other.parts);
+        let is_word = |part: &Part| part.kind == PartKind::Word;
+        let by_kind = || parts().map(|(own, others)| is_word(own).cmp(&is_word(others))).find(|order| order.is_ne());
+        let by_word = || parts().map(|(&own, &others)| self.word_of(own).cmp(other.word_of(others)));
+        self.first_word()
+            .cmp(other.first_word())
+            .then_with(|| self.parts.len().cmp(&other.parts.len()))
+            .then_with(|| by_kind().unwrap_or(Ordering::Equal))
+            .then_with(|| by_word().find(|order| order.is_ne()).unwrap_or(Ordering::Equal))
     }
 
     /// How many of the use's blocks this declared skeleton takes as `{_}`, `None` when it does not fit: a block also
@@ -221,61 +233,92 @@ pub struct Temporary {
 
 const _: () = assert!(size_of::<Temporary>() == 32);
 
-/// The free operators a file's forms and operators expand through, in declaration order: its own, the public ones of
-/// the scopes it imports, R-192, and behind them the prelude's.
+/// The free operators a file's forms and operators expand through: its own, the public ones of the scopes it imports,
+/// R-192, and behind them the prelude's. It holds their names alone, so what a template says is read, and its reader
+/// asked again, only where a use fits it.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct TemplateTable {
-    pub entries: Vec<TemplateEntry>,
-    /// The entries by `Skeleton::shape_order`, those of one shape in declaration order.
-    by_shape: Vec<u32>,
-    /// The words of the entries that open with an operand, sorted.
+    /// By `Skeleton::order`, those of one shape in declaration order.
+    declared: Vec<DeclaredTemplate>,
+    /// The words of those that open with an operand, sorted.
     symbols: Vec<Vec<u8>>,
     pub prelude: Option<Arc<TemplateTable>>,
 }
 
+/// A free operator by its name.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct TemplateEntry {
-    pub declaration: Declaration,
-    pub template: Arc<Template>,
+pub struct DeclaredTemplate {
+    declaration: Declaration,
+    skeleton: Skeleton,
+}
+
+/// The template a use is of.
+struct TemplateEntry {
+    declaration: Declaration,
+    template: Arc<Template>,
 }
 
 impl TemplateTable {
-    fn new(entries: Vec<TemplateEntry>) -> Self {
-        let skeleton = |index: u32| &entries[index as usize].template.skeleton;
-        let mut by_shape: Vec<u32> = (0..entries.len() as u32).collect();
-        by_shape.sort_by(|&left, &right| skeleton(left).shape_order(skeleton(right)));
-        let opened = entries.iter().map(|entry| &entry.template.skeleton).filter(|it| it.leading().is_empty());
+    /// A table of what one file and its imports declare, in declaration order.
+    fn new(mut declared: Vec<DeclaredTemplate>) -> Self {
+        declared.sort_by(|left, right| left.skeleton.order(&right.skeleton));
+        let opened = declared.iter().map(|known| &known.skeleton).filter(|it| it.leading().is_empty());
         let words = opened.flat_map(|it| it.parts.iter().map(|&part| it.word_of(part)).filter(|word| !word.is_empty()));
         let mut symbols: Vec<Vec<u8>> = words.map(<[u8]>::to_vec).collect();
         symbols.sort_unstable();
         symbols.dedup();
-        Self { entries, by_shape, symbols, ..Self::default() }
+        Self { declared, symbols, prelude: None }
     }
 
-    /// The entries of this table and then of the prelude's that `order` calls equal, each table's by shape.
-    fn ordered(&self, order: impl Fn(&Skeleton) -> Ordering + Copy) -> impl Iterator<Item = &TemplateEntry> {
-        [Some(self), self.prelude.as_deref()].into_iter().flatten().flat_map(move |table| {
-            let order_of = move |&index: &u32| order(&table.entries[index as usize].template.skeleton);
-            let from = table.by_shape.partition_point(|index| order_of(index) == Ordering::Less);
-            let equal = table.by_shape[from..].iter().take_while(move |index| order_of(index) == Ordering::Equal);
-            equal.map(|&index| &table.entries[index as usize])
+    /// The file's own table and the prelude's.
+    fn tables(&self) -> impl Iterator<Item = &Self> {
+        [Some(self), self.prelude.as_deref()].into_iter().flatten()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.declared.is_empty()
+    }
+
+    /// The templates known by a word, `Skeleton::first_word`, the file's own and its imports' before the prelude's.
+    fn known_by<'a>(&'a self, word: &'a [u8]) -> impl Iterator<Item = &'a DeclaredTemplate> + 'a {
+        self.tables().flat_map(move |table| {
+            let from = table.declared.partition_point(|known| known.skeleton.first_word() < word);
+            table.declared[from..].iter().take_while(move |known| known.skeleton.first_word() == word)
         })
     }
 
     /// The template whose skeleton fits the use, taking the most of its blocks as `{_}`; a form is matched whole, so
     /// the longest skeleton that fits, R-270, is the one of the form's own length.
-    fn find(&self, used: &Skeleton) -> Option<&TemplateEntry> {
-        let mut best: Option<(usize, &TemplateEntry)> = None;
-        for entry in self.ordered(|skeleton| skeleton.shape_order(used)) {
-            let Some(blocks) = entry.template.skeleton.fit(used) else { continue };
-            match best {
-                Some((most, _)) if blocks < most => {}
-                // Two declarations of one shape are overloads or the conflict of two imports, R-270, R-186.
-                Some((most, _)) if blocks == most => harness::not_supported("P2"),
-                _ => best = Some((blocks, entry)),
+    fn template_fitting(&self, used: &Skeleton) -> Option<Declaration> {
+        let mut fitting: Option<Declaration> = None;
+        let mut most_blocks = 0;
+        for table in self.tables() {
+            let from = table.declared.partition_point(|known| known.skeleton.order(used) == Ordering::Less);
+            for known in &table.declared[from..] {
+                let Some(blocks) = known.skeleton.fit(used) else {
+                    if known.skeleton.order(used) == Ordering::Equal {
+                        continue;
+                    }
+                    break;
+                };
+                if fitting.is_some() && blocks < most_blocks {
+                    continue;
+                }
+                if fitting.is_some() && blocks == most_blocks {
+                    // Two declarations of one shape are overloads or the conflict of two imports, R-270, R-186.
+                    harness::not_supported("P2");
+                }
+                fitting = Some(known.declaration);
+                most_blocks = blocks;
             }
         }
-        best.map(|(_, entry)| entry)
+        fitting
+    }
+
+    /// Whether a form of a word may be missing since its declaration in an outlined file did not parse, whose own error
+    /// says so.
+    fn is_unparsed(&self, db: Db<'_>, word: &[u8]) -> bool {
+        self.known_by(word).any(|known| queries::declaration_syntax(db, known.declaration).is_none())
     }
 
     /// Whether a symbol of the file's own or its imports is this operator's.
@@ -301,18 +344,16 @@ fn token_text(syntax: &DeclarationSyntax, token: TokenIndex) -> &[u8] {
     syntax.tree.tokens.text(token, &syntax.source)
 }
 
-/// The skeleton of an operator's name, `(while:_ _ limit _ {_})`.
-fn skeleton_read(syntax: &DeclarationSyntax, name: NodeIndex) -> Skeleton {
-    let tree = &syntax.tree;
-    let inside = tree.main_token(name).0 + 1..tree.last_token(name).0;
+/// The skeleton of an operator's name, `(while:_ _ limit _ {_})`, by the tokens inside its parentheses.
+fn skeleton_read(tokens: &Tokens, source: &[u8], inside: Range<u32>) -> Skeleton {
     let mut skeleton = Skeleton::default();
     for token in inside.map(TokenIndex) {
-        match tree.tokens.kind(token) {
+        match tokens.kind(token) {
             kind if kind.is_trivia() => {}
             TokenKind::BraceOpen => skeleton.hole(PartKind::Block),
             TokenKind::BraceClose => {}
-            _ => match token_text(syntax, token) {
-                b"_" if skeleton_in_block(tree, token) => {}
+            _ => match tokens.text(token, source) {
+                b"_" if skeleton_in_block(tokens, token) => {}
                 b"_" => skeleton.hole(PartKind::Operand),
                 word => skeleton.word(word),
             },
@@ -322,8 +363,8 @@ fn skeleton_read(syntax: &DeclarationSyntax, name: NodeIndex) -> Skeleton {
 }
 
 /// Whether the `_` stands in `{_}`.
-fn skeleton_in_block(tree: &SyntaxTree, hole: TokenIndex) -> bool {
-    let before = (0..hole.0).rev().map(|token| tree.tokens.kind(TokenIndex(token))).find(|kind| !kind.is_trivia());
+fn skeleton_in_block(tokens: &Tokens, hole: TokenIndex) -> bool {
+    let before = (0..hole.0).rev().map(|token| tokens.kind(TokenIndex(token))).find(|kind| !kind.is_trivia());
     before == Some(TokenKind::BraceOpen)
 }
 
@@ -335,13 +376,18 @@ pub(crate) fn template_read(db: Db<'_>, declaration: Declaration) -> Option<Temp
     let node = declaration_in(tree)?;
     let name = tree.slot(node, 0)?;
     let function = tree.slot(node, 2).filter(|&value| tree.kind(value) == NodeKind::Function)?;
-    let skeleton = if tree.kind(name) == NodeKind::OperatorName {
-        skeleton_read(&syntax, name)
-    } else {
-        // The text first, so that no other function asks what its file binds.
-        let result = tree.slot(function, 2).filter(|&it| token_text(&syntax, tree.last_token(it)) == b"Code")?;
-        meta_type(db, file, &syntax, result)?;
-        Skeleton::default()
+    let skeleton = match tree.kind(name) {
+        NodeKind::OperatorName => {
+            skeleton_read(&tree.tokens, &syntax.source, tree.main_token(name).0 + 1..tree.last_token(name).0)
+        }
+        // An operator of a type, `type.(.{ _ })` among them, is found by the types of its operands and never by name.
+        NodeKind::MemberOperator => return None,
+        _ => {
+            // The text first, so that no other function asks what its file binds.
+            let result = tree.slot(function, 2).filter(|&it| token_text(&syntax, tree.last_token(it)) == b"Code")?;
+            meta_type(db, file, &syntax, result)?;
+            Skeleton::default()
+        }
     };
     let mut template = Template {
         skeleton,
@@ -371,7 +417,7 @@ fn meta_type<'syntax>(
 ) -> Option<&'syntax [u8]> {
     let object = syntax.tree.slot(declared, 0).filter(|_| syntax.tree.kind(declared) == NodeKind::Member)?;
     let scope = std::str::from_utf8(node_text(syntax, object)).ok()?;
-    let names = queries::scope_declarations(db, file);
+    let names = queries::names_of(db, file, scope);
     let mut declared_so = names.named(scope).map(|position| names.ordered(position));
     let import = declared_so.find(|entry| match check::scope_bound(db, entry) {
         Some(Some(ScopeTarget::File(target))) => check::is_meta(db, target),
@@ -405,7 +451,8 @@ fn macro_called(
     let names = queries::path_tokens(tree, callee)?;
     let names: Vec<_> = names.into_iter().map(|name| String::from_utf8_lossy(token_text(syntax, name))).collect();
     let path = names.join(".");
-    if names.len() > 2 { queries::macro_at(db, file, path) } else { macros.find(&path) }
+    let is_unknown = names.len() > 2 || macros.is_unread(&path);
+    if is_unknown { queries::macro_at(db, file, path) } else { macros.find(&path) }
 }
 
 impl Template {
@@ -669,24 +716,33 @@ fn error_at(
     Diagnostic::error(code, message).with_primary(Span::new(FileId(0), range.start, range.end), label)
 }
 
-/// The free operators of one file.
-fn templates_of(db: Db<'_>, file: SourceFile, public: bool, entries: &mut Vec<TemplateEntry>) {
+/// Adds the free operators of one file, the skeletons of an outlined one read from their names alone.
+fn templates_of(db: Db<'_>, file: SourceFile, public: bool, declared: &mut Vec<DeclaredTemplate>) {
+    if let Some(outline) = queries::file_outline(db, file) {
+        declared.extend(outline.free_operators().filter(|entry| entry.public || !public).map(|entry| {
+            let name = queries::outline_text(db, file, entry.name).as_bytes();
+            let tokens = tokens_scan(name);
+            // Between its parentheses, the last before the end of the text.
+            let skeleton = skeleton_read(&tokens, name, 1..tokens.count().saturating_sub(2));
+            DeclaredTemplate { declaration: queries::outline_declaration(db, file, entry), skeleton }
+        }));
+        return;
+    }
     for entry in queries::scope_declarations(db, file).entries.iter().filter(|it| it.expands == Expands::Operator) {
         if let Some(template) = queries::template(db, entry.declaration).filter(|_| entry.public || !public) {
-            entries.push(TemplateEntry { declaration: entry.declaration, template });
+            declared.push(DeclaredTemplate { declaration: entry.declaration, skeleton: template.skeleton.clone() });
         }
     }
 }
 
 /// Every free operator of `std/core`.
 pub(crate) fn prelude_templates_build(db: Db<'_>) -> TemplateTable {
-    let mut entries = Vec::new();
+    let mut declared = Vec::new();
     if let Some(prelude) = queries::prelude(db) {
-        templates_of(db, prelude, false, &mut entries);
+        templates_of(db, prelude, false, &mut declared);
     }
-    let table = TemplateTable::new(entries);
-    harness::log!(Level::Debug, "expand.templates", table.entries.len() as u64, 0);
-    table
+    harness::log!(Level::Debug, "expand.templates", declared.len() as u64, 0);
+    TemplateTable::new(declared)
 }
 
 /// What a file sees: the prelude's table itself when neither it nor its imports add to it.
@@ -695,17 +751,17 @@ pub(crate) fn template_table_build(db: Db<'_>, file: SourceFile) -> Arc<Template
     if queries::prelude(db) == Some(file) {
         return prelude;
     }
-    let mut entries = Vec::new();
-    templates_of(db, file, false, &mut entries);
+    let mut declared = Vec::new();
+    templates_of(db, file, false, &mut declared);
     for target in check::imported_files(db, file).files {
         if queries::prelude(db) != Some(target) {
-            templates_of(db, target, true, &mut entries);
+            templates_of(db, target, true, &mut declared);
         }
     }
-    if entries.is_empty() {
+    if declared.is_empty() {
         return prelude;
     }
-    Arc::new(TemplateTable { prelude: Some(prelude), ..TemplateTable::new(entries) })
+    Arc::new(TemplateTable { prelude: Some(prelude), ..TemplateTable::new(declared) })
 }
 
 /// Whether a syntax error or a failed read may have lost a form that `file` would see, so that one its table lacks is
@@ -784,7 +840,7 @@ impl TemplateCycles {
     }
 }
 
-/// The templates of the program whose quotes hold forms, and which of them each needs.
+/// Templates whose quotes hold forms, and which of them each needs.
 struct NeedGraph {
     declarations: Vec<Declaration>,
     needs: Vec<Arc<TemplateNeeds>>,
@@ -795,9 +851,26 @@ struct NeedGraph {
     group: Vec<u32>,
 }
 
-/// Which templates need themselves, over the whole program at once, so each is read once.
+/// Which templates of the files read whole need themselves, over all of them at once, so each is read once.
 pub(crate) fn template_cycles_build(db: Db<'_>) -> TemplateCycles {
-    let mut graph = NeedGraph::read(db);
+    let files = Program::get(db).files(db).iter().filter(|&&file| !queries::is_outlined(db, file));
+    let declared = files.flat_map(|&file| {
+        let names = queries::scope_declarations(db, file);
+        let templates = names.entries.iter().filter(|entry| entry.expands != Expands::No);
+        templates.map(|entry| entry.declaration).collect::<Vec<Declaration>>()
+    });
+    cycles_find(db, declared)
+}
+
+/// Whether a template of an outlined file needs itself, over the templates it needs alone, since the program reads no
+/// other of its file.
+pub(crate) fn outlined_cycle_build(db: Db<'_>, declaration: Declaration) -> TemplateCycle {
+    cycles_find(db, [declaration].into_iter()).of(declaration)
+}
+
+/// Which of the templates `declared`, and of those they need, need themselves.
+fn cycles_find(db: Db<'_>, declared: impl Iterator<Item = Declaration>) -> TemplateCycles {
+    let mut graph = NeedGraph::read(db, declared);
     let mut cycles = TemplateCycles::default();
     let mut stays = vec![false; graph.declarations.len()];
     let mut awaits: Vec<Option<&'static str>> = graph.needs.iter().map(|needs| needs.awaits).collect();
@@ -834,23 +907,29 @@ pub(crate) fn template_cycles_build(db: Db<'_>) -> TemplateCycles {
 }
 
 impl NeedGraph {
-    fn read(db: Db<'_>) -> Self {
+    /// The graph of `declared` and of every template they need.
+    fn read(db: Db<'_>, declared: impl Iterator<Item = Declaration>) -> Self {
+        let holds_uses = |declaration: Declaration| {
+            queries::template(db, declaration).is_some_and(|template| template.fault.is_none() && template.holds_uses)
+        };
         let mut graph = Self {
-            declarations: Vec::new(),
+            declarations: declared.filter(|&declaration| holds_uses(declaration)).collect(),
             needs: Vec::new(),
             ranges: Vec::new(),
             targets: Vec::new(),
             group: Vec::new(),
         };
-        let mut positions = BTreeMap::new();
-        for &file in Program::get(db).files(db) {
-            for entry in queries::scope_declarations(db, file).entries.iter().filter(|it| it.expands != Expands::No) {
-                if queries::template(db, entry.declaration).is_some_and(|it| it.fault.is_none() && it.holds_uses) {
-                    positions.insert(queries::declaration_index(entry.declaration), graph.declarations.len() as u32);
-                    graph.declarations.push(entry.declaration);
-                    graph.needs.push(queries::template_needs(db, entry.declaration));
+        let mut positions: BTreeMap<u32, u32> =
+            graph.declarations.iter().map(|&declaration| queries::declaration_index(declaration)).zip(0..).collect();
+        while let Some(&declaration) = graph.declarations.get(graph.needs.len()) {
+            let needs = queries::template_needs(db, declaration);
+            for needed in needs.needs.iter().map(|need| need.template).filter(|&needed| holds_uses(needed)) {
+                let position = graph.declarations.len() as u32;
+                if *positions.entry(queries::declaration_index(needed)).or_insert(position) == position {
+                    graph.declarations.push(needed);
                 }
             }
+            graph.needs.push(needs);
         }
         for needs in &graph.needs {
             let from = graph.targets.len() as u32;
@@ -1353,6 +1432,7 @@ const _: () = assert!(size_of::<ParameterKind>() == 1);
 const _: () = assert!(size_of::<Part>() == 12);
 const _: () = assert!(size_of::<Splice>() == 8);
 const _: () = assert!(size_of::<TemplateEntry>() == 16);
+const _: () = assert!(size_of::<DeclaredTemplate>() == 56);
 const _: () = assert!(size_of::<Site>() == 12);
 const _: () = assert!(size_of::<Root>() == 8);
 const _: () = assert!(size_of::<Need>() == 12);
@@ -1471,6 +1551,10 @@ fn declares_mutable(tree: &SyntaxTree, declaration: NodeIndex) -> bool {
 /// aliases.
 pub(crate) fn destructured_names_build(db: Db<'_>, file: SourceFile) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
+    // An outline holds no pattern.
+    if queries::is_outlined(db, file) {
+        return found;
+    }
     for entry in &queries::scope_declarations(db, file).entries {
         if entry.name[0] != entry.name[1] || entry.kind == DeclarationKind::Function {
             continue;
@@ -1579,7 +1663,7 @@ pub(crate) fn expansion_build(db: Db<'_>, declaration: Declaration) -> Option<Ex
 
 /// The uses in a copy without a syntax error of a declaration of `file`, one the database need not hold.
 pub(crate) fn copy_expansion_build(db: Db<'_>, file: SourceFile, syntax: &DeclarationSyntax) -> Expansion {
-    if queries::prelude_templates(db).entries.is_empty() {
+    if queries::prelude_templates(db).is_empty() {
         // `std/core` did not load, which is its one diagnostic, R-380.
         return Expansion { incomplete: true, ..Expansion::default() };
     }
@@ -1726,6 +1810,13 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         self.awaits.get_or_insert(phase);
     }
 
+    /// The template the use read last is of, by the table of the scope that wrote its word.
+    fn template_of_use(&self, table: &TemplateTable) -> Option<TemplateEntry> {
+        let declaration = table.template_fitting(&self.scratch.used)?;
+        let template = queries::template(self.db, declaration)?;
+        Some(TemplateEntry { declaration, template })
+    }
+
     /// A chain that uses a symbol a program's own operator declares folds by its precedence group first, R-269.
     fn symbols_check(&mut self, chain: NodeIndex) {
         let tree = &self.syntax.tree;
@@ -1860,12 +1951,12 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         }
         let scope = self.scope_of(tree.main_token(name));
         let text = std::str::from_utf8(text).unwrap_or_default();
-        !queries::scope_declarations(self.db, scope).named(text).is_empty()
+        !queries::names_of(self.db, scope, text).named(text).is_empty()
             || queries::destructured_names(self.db, scope)
                 .binary_search_by(|known| known.as_slice().cmp(text.as_bytes()))
                 .is_ok()
             || queries::prelude(self.db).is_some_and(|prelude| {
-                let names = queries::scope_declarations(self.db, prelude);
+                let names = queries::names_of(self.db, prelude, text);
                 names.named(text).any(|position| names.ordered(position).public)
             })
     }
@@ -1938,13 +2029,14 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
     /// Records the use begun of the template that fits, or reports that none does.
     fn record(&mut self, piece: Piece, word: TokenIndex) {
         let table = self.table_at(word);
+        let found = self.template_of_use(&table);
         let used = &self.scratch.used;
-        let Some(entry) = table.find(used) else {
+        let Some(entry) = found else {
             // A scope that did not load may declare it, and what a template wrote is its declaration's error.
             // But a `let` it was handed makes the form another.
             let is_written = !matches!(self.reading, Reading::Again(..));
             let is_missed = is_written || self.lets_handed(piece.node, word);
-            if is_missed && !form_lost(self.db, self.scope_of(word)) {
+            if is_missed && !table.is_unparsed(self.db, used.first_word()) && !form_lost(self.db, self.scope_of(word)) {
                 match self.undeclared(&table, word) {
                     Ok(diagnostic) => self.expansion.diagnostics.push(diagnostic),
                     Err(phase) => self.waits(phase),
@@ -2110,13 +2202,11 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
     fn undeclared(&self, table: &TemplateTable, word: TokenIndex) -> Result<Diagnostic, &'static str> {
         let used = &self.scratch.used;
         let name = String::from_utf8_lossy(used.leading()).into_owned();
-        let leading = |skeleton: &Skeleton| skeleton.leading().cmp(used.leading());
-        let opened = |skeleton: &Skeleton| {
-            let is_word = |it: &Skeleton| it.parts.first().is_some_and(|part| part.kind == PartKind::Word);
-            is_word(skeleton).cmp(&is_word(used)).then_with(|| leading(skeleton))
-        };
-        let declared: Vec<String> =
-            table.ordered(opened).map(|entry| format!("`{}`", entry.template.skeleton.written())).collect();
+        let declared: Vec<String> = table
+            .known_by(used.first_word())
+            .filter(|known| known.skeleton.leading() == used.leading())
+            .map(|known| format!("`{}`", known.skeleton.written()))
+            .collect();
         if declared.is_empty() && self.syntax.tree.tokens.kind(word).is_keyword() {
             // `unroll for` is a macro and `tail` a call the backend holds to its promise.
             return Err("P5");
@@ -3798,7 +3888,13 @@ mod tests {
     fn std_core_declares_every_control_form_once() {
         let (database, _) = program("");
         let table = queries::prelude_templates(&database);
-        let mut written: Vec<String> = table.entries.iter().map(|entry| entry.template.skeleton.written()).collect();
+        let mut written: Vec<String> = Vec::new();
+        for known in &table.declared {
+            let Some(template) = queries::template(&database, known.declaration) else { continue };
+            assert_eq!(template.skeleton, known.skeleton, "read from the name alone");
+            // The operators of ranges are functions, no template.
+            written.extend(template.fault.is_none().then(|| template.skeleton.written()));
+        }
         written.sort_unstable();
         let expected = [
             "(_ and _)",

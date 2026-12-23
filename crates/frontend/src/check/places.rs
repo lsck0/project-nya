@@ -1,14 +1,13 @@
-//! Places and structs: a struct or union value built by its literal, R-102, R-118, a member of a value or an import,
-//! and the place an expression names, which it reads, writes or points to, R-047, R-113. The item "structs and places"
-//! of P1a is this file's.
+//! Places and structs: a member of a value or an import, an index, and the place an expression names, which it reads,
+//! writes or points to, R-047, R-113, R-278. The item "structs and places" of P1a is this file's.
 
-use std::collections::BTreeMap;
-
+use super::calls::Receiver;
+use super::generics::{Members, members_of, parameter_field};
 use super::integers::Operand;
-use super::patterns::variant_find;
-use super::{BodyChecker, Expression, Place, SignatureKind, Statement, Type};
-use crate::database::{self as queries, name_text};
-use crate::diagnostic::{Code, Span};
+use super::{Block, BodyChecker, Expression, Place, Statement, Type};
+use crate::database::name_text;
+use crate::diagnostic::{Code, Diagnostic, Span};
+use crate::lang::Scalar;
 use crate::precedence::{FoldRef, Folded};
 use crate::query::Target;
 use crate::syntax::{Fixity, NodeIndex, NodeKind, number_fault};
@@ -21,7 +20,51 @@ fn is_malformed_number(name: &str) -> bool {
     name.starts_with(|first: char| first.is_ascii_digit()) && number_fault(name.as_bytes()).is_some()
 }
 
+/// The assignment shape `(_[_] = _)`, by the name `Attachments` finds it by.
+const INDEX_ASSIGN: &str = "_[_]=_";
+
 impl BodyChecker<'_> {
+    /// The place a node names, a value's own where it names none; `writing` when it is to be written or pointed to by a
+    /// `*mut`, which picks an index's writing overload, R-278.
+    pub(super) fn place_check(&mut self, node: NodeIndex, writing: bool) -> u32 {
+        match self.view.kind(node) {
+            NodeKind::Paren => match self.view.slot(node, 0) {
+                Some(inner) => self.place_check(inner, writing),
+                None => self.error_place(),
+            },
+            NodeKind::Member => self.member_place(node, writing),
+            NodeKind::Index => self.index_place(node, writing),
+            _ => {
+                let checked = self.expression_check(node, None);
+                self.place_of(checked)
+            }
+        }
+    }
+
+    fn error_place(&mut self) -> u32 {
+        let checked = self.error_expression();
+        self.place_of(checked)
+    }
+
+    /// The value a place holds.
+    pub(super) fn place_value(&mut self, place: u32) -> u32 {
+        match self.body.places[place as usize] {
+            Place::Value(value) => value,
+            _ => self.push(Expression::Read(place), self.body.place_types[place as usize]),
+        }
+    }
+
+    /// The place itself, or what it points to when it holds a pointer, R-283.
+    pub(super) fn place_through(&mut self, place: u32) -> u32 {
+        match self.body.place_types[place as usize].pointee(self.db) {
+            Some((pointee, _)) => {
+                let pointer = self.place_value(place);
+                self.place_push(Place::Pointee(pointer), pointee)
+            }
+            None => place,
+        }
+    }
+
     /// The place an expression names, for a part of it: the place a read is of, or else the value itself.
     fn place_of(&mut self, checked: u32) -> u32 {
         match self.body.expressions[checked as usize] {
@@ -30,62 +73,103 @@ impl BodyChecker<'_> {
         }
     }
 
-    pub(super) fn member_check(&mut self, node: NodeIndex) -> u32 {
-        let Some(object) = self.view.slot(node, 0) else { return self.error_expression() };
+    /// `object.name`: a declaration of a scope or a type, a field, or a type's parameter read as one, R-277.
+    fn member_place(&mut self, node: NodeIndex, writing: bool) -> u32 {
+        let Some(object) = self.view.slot(node, 0) else { return self.error_place() };
         let (name, span) = self.member_name(node);
         if let Some(found) = self.member_named(node) {
-            return self.declaration_value(found, name, node);
+            let checked = self.declaration_value(found, name, node);
+            return self.place_of(checked);
         }
-        let checked = self.expression_check(object, None);
-        let written = self.type_of(checked);
-        if written.is_error() {
-            return self.error_expression();
-        }
+        let start = self.body.expressions.len() as u32;
+        let object = self.place_check(object, writing);
+        let written = self.body.place_types[object as usize];
         if written.is_never(self.db) {
-            return checked;
+            return object;
         }
         // `.` reads through one pointer level, R-113.
         let pointee = written.pointee(self.db).map(|(pointee, _)| pointee);
         let object_type = pointee.unwrap_or(written);
-        let owner = object_type.as_named(self.db);
-        let signature = owner.map(|declaration| queries::declaration_signature(self.db, declaration));
-        let fields = match signature.as_ref().map(|signature| &signature.kind) {
-            Some(SignatureKind::Struct(fields)) => Some(fields),
-            Some(SignatureKind::Error) => return self.error_expression(),
-            _ => None,
-        };
+        if let Some(argument) = parameter_field(self.db, object_type, name) {
+            let Some(value) = argument.as_value(self.db) else { harness::not_supported("P5") };
+            let reached = [start, self.body.expressions.len() as u32];
+            let checked = self.literal_push(u128::from(value), Type::scalar(Scalar::U64));
+            let checked = self.value_after(object, reached, checked);
+            return self.place_of(checked);
+        }
         let two_pointers = pointee.is_some_and(|pointee| pointee.is_pointer(self.db));
         if is_malformed_number(name) && !two_pointers {
-            return self.error_expression();
+            return self.error_place();
         }
-        let Some(fields) = fields else {
-            let message = if two_pointers {
-                format!("`.` reads through one pointer, and `{}` has two", self.name(written))
-            } else {
-                format!("`{}` has no fields", self.name(object_type))
-            };
-            self.error(Code::FieldUnknown, message, span, "no field");
-            return self.error_expression();
-        };
-        match fields.iter().position(|field| name_text(self.db, field.name) == name) {
-            Some(index) => {
-                let field_type = fields[index].field_type;
-                if let Some(owner) = owner {
-                    self.seen.uses(span, Target::Field { owner, index: index as u32 });
+        let message = match members_of(self.db, object_type) {
+            Members::Error => return self.error_place(),
+            Members::Fields(fields) => {
+                if let Some(index) = fields.iter().position(|field| name_text(self.db, field.name) == name) {
+                    if let Some((owner, _)) = object_type.as_declared(self.db) {
+                        self.seen_at(node).uses(span, Target::Field { owner, index: index as u32 });
+                    }
+                    let place = self.place_through(object);
+                    return self.place_push(Place::Field { place, index: index as u32 }, fields[index].field_type);
                 }
-                let object = match pointee {
-                    Some(pointee) => self.place_push(Place::Pointee(checked), pointee),
-                    None => self.place_of(checked),
-                };
-                let place = self.place_push(Place::Field { place: object, index: index as u32 }, field_type);
-                self.push(Expression::Read(place), field_type)
+                format!("`{}` has no field `{name}`", self.name(object_type))
             }
-            None => {
-                let message = format!("`{}` has no field `{name}`", self.name(object_type));
-                self.error(Code::FieldUnknown, message, span, "no such field");
-                self.error_expression()
+            _ if two_pointers => {
+                format!("`.` reads through one pointer, and `{}` has two", self.name(written))
             }
+            Members::Variants(_) | Members::None => format!("`{}` has no fields", self.name(object_type)),
+        };
+        self.error(Code::FieldUnknown, message, span, "no such field");
+        self.error_place()
+    }
+
+    /// `value`, which the type of `place` alone gives, once what `reached` the place has run, R-326: a call or an index
+    /// before the name may write or trap. A place that only locals and what they point to reach needs nothing run.
+    fn value_after(&mut self, place: u32, reached: [u32; 2], value: u32) -> u32 {
+        let mut root = self.place_root(place);
+        let runs = loop {
+            let (Place::Pointee(holder) | Place::Value(holder)) = root else { break None };
+            match self.body.expressions[holder as usize] {
+                Expression::Read(place) => root = self.place_root(place),
+                _ => break Some(holder),
+            }
+        };
+        let Some(runs) = runs else {
+            self.unreached.extend(reached[0]..reached[1]);
+            return value;
+        };
+        let start = self.body.statements.len() as u32;
+        self.body.statements.push(Statement::Expression(runs));
+        self.body.blocks.push(Block { statements: [start, start + 1], value: Some(value) });
+        self.rows_extra.blocks += 1;
+        self.rows_extra.statements += 2;
+        self.unreached.extend(reached[0]..reached[1]);
+        let block = (self.body.blocks.len() - 1) as u32;
+        self.push(Expression::Block { block, target: None }, self.type_of(value))
+    }
+
+    /// `object[index]`, R-278: the place the pointer `(_[_])` returns points to, or the value it returns.
+    fn index_place(&mut self, node: NodeIndex, writing: bool) -> u32 {
+        match self.index_parts(node, writing) {
+            Some((receiver, arguments)) => self.index_reached(node, receiver, &arguments, writing),
+            None => self.error_place(),
         }
+    }
+
+    /// The indexed object as a receiver, and the index.
+    fn index_parts(&mut self, node: NodeIndex, writing: bool) -> Option<(Receiver, Vec<FoldRef>)> {
+        let object = self.view.slot(node, 0)?;
+        let arguments = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
+        if arguments.len() != 1 {
+            harness::not_supported("P5");
+        }
+        let receiver = self.receiver_reach(object, writing);
+        Some((receiver, arguments.into_iter().map(FoldRef::syntax).collect()))
+    }
+
+    fn index_reached(&mut self, node: NodeIndex, receiver: Receiver, index: &[FoldRef], writing: bool) -> u32 {
+        let checked = self.attached_call("_[_]", receiver, index, writing, self.view.token_span(node));
+        let place = self.place_of(checked);
+        self.place_through(place)
     }
 
     /// Whether a node of a chain is `=` or a compound assignment.
@@ -93,7 +177,9 @@ impl BodyChecker<'_> {
         self.view.is_infix(node) && ASSIGNMENTS.contains(&self.view.token_text(node))
     }
 
-    /// `place = value`, R-047, the place before the value, R-326; `None` for an expression that assigns nothing.
+    /// `place = value`, R-047, the place before the value, R-326, or `place op= value`, which reads the place it writes,
+    /// evaluated once, R-116; `None` for an expression that assigns nothing. The assignment shape `(_[_] = _)` takes the
+    /// rightmost index where the type declares one, R-278.
     pub(super) fn assignment_check(&mut self, node: NodeIndex) -> Option<Statement> {
         if self.view.kind(node) != NodeKind::Chain {
             return None;
@@ -102,26 +188,43 @@ impl BodyChecker<'_> {
         let folded = self.folded;
         let assigned = match folded.root(node).map(FoldRef::get) {
             Some(Folded::Operator(root)) => folded.nodes[root as usize],
-            _ => return Some(Statement::Expression(self.chain_check(node))),
+            _ => return Some(Statement::Expression(self.chain_check(node, None))),
         };
         // `=` binds loosest and never chains, so any other root stands beside a second one, the parser's error, R-116.
         if assigned.operator != operator {
             return Some(Statement::Expression(self.error_expression()));
         }
-        let written = self.fold_check(assigned.left, None);
-        if self.view.token_text(operator) != "=" {
-            self.fold_check(assigned.right, None);
-            return Some(Statement::Expression(self.value_waits("P2")));
-        }
-        let never = self.type_of(written).is_never(self.db);
-        let place = self.place_named(written, Self::node_named(assigned.left), self.fold_span(assigned.left));
-        let writable = place.is_some_and(|place| self.place_writable(place, self.fold_span(assigned.left)));
-        // A target that never returns gives the value no type to take, and one in error takes any without a word.
-        let place_type = match place {
-            Some(place) => Some(self.body.place_types[place as usize]),
-            None => (!never).then_some(Type::ERROR),
+        let symbol = self.view.token_text(operator).strip_suffix('=').unwrap_or_default();
+        let (named, span) = (self.node_named(assigned.left), self.fold_span(assigned.left));
+        let written = match named.filter(|&node| self.view.kind(node) == NodeKind::Index) {
+            Some(index) => {
+                let Some((receiver, arguments)) = self.index_parts(index, true) else {
+                    return Some(Statement::Expression(self.error_expression()));
+                };
+                if self.receiver_has(receiver, INDEX_ASSIGN) {
+                    let checked = self.index_assign(index, receiver, arguments, assigned.right, symbol);
+                    return Some(Statement::Expression(checked));
+                }
+                let place = self.index_reached(index, receiver, &arguments, true);
+                self.place_value(place)
+            }
+            None => match named {
+                Some(node) => {
+                    let place = self.place_check(node, true);
+                    self.place_value(place)
+                }
+                None => self.fold_check(assigned.left, None),
+            },
         };
-        let value = self.fold_check(assigned.right, place_type);
+        let never = self.type_of(written).is_never(self.db);
+        let place = self.place_named(written, named, span);
+        let writable = place.is_some_and(|place| self.place_writable(place, span));
+        let value = match place {
+            Some(place) if !symbol.is_empty() => self.compound_check(place, assigned.right, symbol, operator, span),
+            Some(place) => self.fold_check(assigned.right, Some(self.body.place_types[place as usize])),
+            // A target that never returns gives the value no type to take, and one in error takes any without a word.
+            None => self.fold_check(assigned.right, (!never).then_some(Type::ERROR)),
+        };
         Some(match place {
             Some(place) if writable => Statement::Assign { place, value },
             None if never => {
@@ -132,12 +235,41 @@ impl BodyChecker<'_> {
         })
     }
 
-    /// The node an operand is written as, `None` for an operator's result.
-    fn node_named(operand: FoldRef) -> Option<NodeIndex> {
-        match operand.get() {
-            Folded::Syntax(node) => Some(node),
-            Folded::Absent | Folded::Operator(_) => None,
+    /// `object[index] = value` through the assignment shape its type declares, R-278.
+    fn index_assign(
+        &mut self,
+        node: NodeIndex,
+        receiver: Receiver,
+        mut arguments: Vec<FoldRef>,
+        value: FoldRef,
+        symbol: &str,
+    ) -> u32 {
+        if !symbol.is_empty() {
+            // One that reads the element first, R-116, comes with the operators of declared types.
+            self.fold_check(value, None);
+            return self.value_waits("P2");
         }
+        arguments.push(value);
+        self.attached_call(INDEX_ASSIGN, receiver, &arguments, true, self.view.token_span(node))
+    }
+
+    /// The value `place op= right` writes: the operator over the place read and `right`, R-116.
+    fn compound_check(&mut self, place: u32, right: FoldRef, symbol: &str, operator: NodeIndex, span: Span) -> u32 {
+        let place_type = self.body.place_types[place as usize];
+        let read = self.push(Expression::Read(place), place_type);
+        let right = self.fold_operand(right, None);
+        let joined = self.binary_symbol_check(Operand::Checked(read), right, symbol, operator);
+        self.coerce_at(joined, span, place_type);
+        joined
+    }
+
+    /// The node an operand is written as, the parentheses around it unwrapped; `None` for an operator's result.
+    pub(super) fn node_named(&self, operand: FoldRef) -> Option<NodeIndex> {
+        let Folded::Syntax(mut node) = operand.get() else { return None };
+        while let Some(inner) = self.view.slot(node, 0).filter(|_| self.view.kind(node) == NodeKind::Paren) {
+            node = inner;
+        }
+        Some(node)
     }
 
     /// The local, constant or value a place is a part of, or the pointee it is a part of.
@@ -181,23 +313,51 @@ impl BodyChecker<'_> {
         }
     }
 
-    /// Whether `mut` marks a place, R-047: a `let mut` local, the pointee of a `*mut T`, or a field of either. The error
-    /// of one it does not stands at `span`.
+    /// The local a place is a part of or reached through, by the name the user gave it.
+    pub(super) fn root_name(&self, place: u32) -> Option<&str> {
+        let local = match self.place_root(place) {
+            Place::Pointee(pointer) => match self.body.expressions[pointer as usize] {
+                Expression::Read(place) => self.place_root(place),
+                _ => return None,
+            },
+            root => root,
+        };
+        if let Place::Local(local) = local { self.local_name(local) } else { None }
+    }
+
+    /// Whether `mut` marks a place, R-047: a `let mut` local, the pointee of a `*mut T`, or a field of either.
+    pub(super) fn is_writable(&self, place: u32) -> bool {
+        match self.place_root(place) {
+            Place::Local(local) => self.body.locals[local as usize].mutable,
+            Place::Pointee(pointer) => self.type_of(pointer).pointee(self.db).is_some_and(|(_, mutable)| mutable),
+            Place::Constant(_) | Place::Value(_) | Place::Field { .. } => false,
+        }
+    }
+
+    /// `is_writable`, with an error at `span` for a place that is not.
     fn place_writable(&mut self, place: u32, span: Span) -> bool {
+        if self.is_writable(place) {
+            return true;
+        }
         let message = match self.place_root(place) {
-            Place::Local(local) if self.body.locals[local as usize].mutable => return true,
-            Place::Local(_) => "only a local declared `let mut` is written, and a parameter never is".to_owned(),
+            Place::Local(local) => match self.local_name(local) {
+                Some(name) => format!("`{name}` must be `let mut`"),
+                None => "only a local declared `let mut` is written, and a parameter never is".to_owned(),
+            },
             Place::Pointee(pointer) => {
-                let written = self.type_of(pointer);
-                if written.pointee(self.db).is_some_and(|(_, mutable)| mutable) {
-                    return true;
-                }
-                format!("`{}` only reads what it points to; writing takes a `*mut` pointer", self.name(written))
+                let written = self.name(self.type_of(pointer));
+                let holder = self
+                    .root_name(place)
+                    .map_or(format!("`{written}`"), |name| format!("`{name}` is a `{written}`, which"));
+                format!("{holder} only reads what it points to; writing takes a `*mut` pointer")
             }
             Place::Constant(_) => "a constant is read-only memory".to_owned(),
             Place::Value(_) | Place::Field { .. } => panic!("a place's root is a local, a pointee or a constant"),
         };
-        self.error(Code::PlaceInvalid, message, span, "not marked `mut`");
+        let error = Diagnostic::error(Code::PlaceInvalid, message).with_primary(span, "not marked `mut`").with_help(
+            "a parameter is never written: a `let mut` holds a copy of it, and a `*mut` writes its caller's",
+        );
+        self.body.diagnostics.push(error);
         false
     }
 
@@ -206,7 +366,7 @@ impl BodyChecker<'_> {
     /// R-192's.
     pub(super) fn prefix_check(&mut self, operator: NodeIndex, side: FoldRef, operand: Operand) -> Operand {
         let symbol = self.view.token_text(operator);
-        let written = Self::node_named(side);
+        let written = self.node_named(side);
         if let ("-", Some(number)) = (symbol, written.filter(|&node| self.view.kind(node) == NodeKind::Number)) {
             return Operand::Negated { operator, number };
         }
@@ -221,8 +381,11 @@ impl BodyChecker<'_> {
         let marked = written
             .filter(|&node| symbol.ends_with('&') && self.view.kind(node) == NodeKind::Mut)
             .and_then(|node| self.view.slot(node, 0));
-        let mut checked = match marked {
-            Some(place) => self.expression_check(place, None),
+        let mut checked = match marked.or(written.filter(|_| symbol.ends_with('&'))) {
+            Some(node) => {
+                let place = self.place_check(node, marked.is_some());
+                self.place_value(place)
+            }
             None => self.operand_value(operand, None),
         };
         let span = marked.map_or_else(|| self.fold_span(side), |place| self.view.span(place));
@@ -242,10 +405,6 @@ impl BodyChecker<'_> {
     pub(super) fn operator_alone(&mut self, operator: NodeIndex) -> u32 {
         let symbol = self.view.token_text(operator);
         if self.view.fixity(operator) == Fixity::Nullary {
-            // `..`, every element of what it indexes, is R-298's.
-            if symbol.starts_with("..") {
-                return self.value_waits("P1b");
-            }
             let message = match symbol {
                 "&" => "`&` points to the place after it, `&x`, and none stands there".to_owned(),
                 "*" => "`*` reads the pointer after it, `*x`, and none stands there".to_owned(),
@@ -265,6 +424,34 @@ impl BodyChecker<'_> {
         if mutable && !self.place_writable(place, span) {
             return self.error_expression();
         }
+        self.address_push(place, mutable)
+    }
+
+    /// `address_of` for a receiver, whose value without storage a reading pointer may hold for the call.
+    pub(super) fn receiver_address(&mut self, receiver: Receiver, mutable: bool) -> u32 {
+        if !mutable {
+            return self.address_push(receiver.place, false);
+        }
+        let place = if receiver.writing { receiver.place } else { self.receiver_again(receiver) };
+        let checked = self.place_value(place);
+        let named = self.node_named(FoldRef::syntax(receiver.node));
+        self.address_of(checked, named, self.view.span(receiver.node), true)
+    }
+
+    /// The place of a receiver that was reached to be read, reached to be written; nothing uses its first rows. Each
+    /// receiver is reached again once, those inside it being known by then, so nesting costs its square at most.
+    fn receiver_again(&mut self, receiver: Receiver) -> u32 {
+        self.receivers_written.insert(receiver.node);
+        self.unreached.extend(receiver.reached[0]..receiver.reached[1]);
+        let (extra, held) = (self.rows_extra, self.body.rows_held());
+        let place = self.place_check(receiver.node, true);
+        // What a receiver inside this one added counts among these rows.
+        self.rows_extra = extra.with(self.body.rows_held(), 1).with(held, -1);
+        place
+    }
+
+    /// The address of a place, whose local then keeps storage of its own.
+    fn address_push(&mut self, place: u32, mutable: bool) -> u32 {
         if let Place::Local(local) = self.place_root(place) {
             self.body.locals[local as usize].addressed = true;
         }
@@ -289,162 +476,5 @@ impl BodyChecker<'_> {
                 self.error_expression()
             }
         }
-    }
-
-    /// `.idle`, or `.counted(25)` with its `arguments`, where a union is wanted, R-118: the variant of that name, given
-    /// a payload exactly when it carries one.
-    pub(super) fn variant_check(
-        &mut self,
-        name_node: NodeIndex,
-        arguments: Option<&[NodeIndex]>,
-        expected: Option<Type>,
-    ) -> u32 {
-        // The fix that writes the type, `T.name`, is R-102's at P3.
-        let Some(written) = expected else {
-            self.arguments_alone(arguments.unwrap_or_default(), false);
-            return self.value_waits("P3");
-        };
-        let (name, span) = self.member_name(name_node);
-        let signature =
-            written.as_named(self.db).map(|declaration| queries::declaration_signature(self.db, declaration));
-        let found = match signature.as_deref().map(|signature| &signature.kind) {
-            Some(SignatureKind::Union(variants)) => {
-                let index = written.as_named(self.db).and_then(|union| variant_find(self.db, union, name));
-                if index.is_none() {
-                    let message = format!("`{}` has no variant `{name}`", self.name(written));
-                    self.error(Code::FieldUnknown, message, span, "no such variant");
-                }
-                index.map(|index| (index as u32, variants[index].payload))
-            }
-            kind => {
-                if !written.is_error() && kind != Some(&SignatureKind::Error) {
-                    let message = format!("expected `{}`, found the variant `.{name}`", self.name(written));
-                    self.error(Code::TypeMismatch, message, span, "a union's variant");
-                }
-                None
-            }
-        };
-        match (found, arguments) {
-            (Some((index, None)), None) => self.push(Expression::Variant { index, payload: None }, written),
-            (Some((index, Some(payload))), Some([argument])) => {
-                let checked = self.expression_check(*argument, Some(payload));
-                self.push(Expression::Variant { index, payload: Some(checked) }, written)
-            }
-            (found, arguments) => {
-                if let Some((_, payload)) = found {
-                    let message = match payload {
-                        Some(payload) => format!("the variant `.{name}` takes one `{}`", self.name(payload)),
-                        None => format!("the variant `.{name}` takes no payload and is written without `()`"),
-                    };
-                    self.error(Code::ArgumentsInvalid, message, span, "this variant");
-                }
-                self.arguments_alone(arguments.unwrap_or_default(), false)
-            }
-        }
-    }
-
-    /// `.{ x = 1, y = 2 }` where a struct is wanted and `T.{ ... }` anywhere, R-102: every field by its name, R-049,
-    /// each value of its field's type, in written order, R-326. A mistake in the names gives one error and no value.
-    pub(super) fn struct_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
-        let written = match self.view.slot(node, 0) {
-            Some(type_node) => self.type_read(type_node),
-            // The fix that writes the type, `T.{ ... }`, is R-102's at P3.
-            None => match expected {
-                Some(expected) => expected,
-                None => return self.value_waits("P3"),
-            },
-        };
-        let items = self.view.slot(node, 1).map(|items| self.view.children(items)).unwrap_or_default();
-        let signature =
-            written.as_named(self.db).map(|declaration| queries::declaration_signature(self.db, declaration));
-        let fields = match signature.as_deref().map(|signature| &signature.kind) {
-            Some(SignatureKind::Struct(fields)) => fields.as_slice(),
-            kind => {
-                if !written.is_error() && kind != Some(&SignatureKind::Error) {
-                    let message = format!("expected `{}`, found a `.{{ ... }}` literal", self.name(written));
-                    self.error(Code::TypeMismatch, message, self.view.span(node), "builds a struct");
-                }
-                &[]
-            }
-        };
-        let is_struct = matches!(signature.as_deref().map(|signature| &signature.kind), Some(SignatureKind::Struct(_)));
-        // By name, so a literal's check grows with its fields and not with their square; a twice named field is the first.
-        let mut indices: BTreeMap<&str, usize> = BTreeMap::new();
-        for (index, field) in fields.iter().enumerate() {
-            indices.entry(name_text(self.db, field.name)).or_insert(index);
-        }
-        let mut pairs: Vec<u32> = Vec::with_capacity(2 * items.len());
-        let mut given = vec![false; fields.len()];
-        let mut names_valid = is_struct;
-        for item in items {
-            let children = self.view.children(item);
-            let named = match children.as_slice() {
-                [key, operator, ..]
-                    if self.view.kind(item) == NodeKind::Chain
-                        && self.view.kind(*key) == NodeKind::Identifier
-                        && self.view.token_text(*operator) == "=" =>
-                {
-                    Some((*key, *operator))
-                }
-                _ => None,
-            };
-            let Some((key, operator)) = named else {
-                // `x` for `x = x`, R-102, and a positional value, R-118.
-                if is_struct {
-                    self.value_waits("P3");
-                    names_valid = false;
-                }
-                self.expression_check(item, Some(Type::ERROR));
-                continue;
-            };
-            let name = self.view.token_text(key);
-            let index = indices.get(name).copied();
-            let span = self.view.token_span(key);
-            match index {
-                None if is_struct => {
-                    let message = format!("`{}` has no field `{name}`", self.name(written));
-                    self.error(Code::FieldUnknown, message, span, "no such field");
-                    names_valid = false;
-                }
-                Some(index) if std::mem::replace(&mut given[index], true) => {
-                    self.error(Code::NameTaken, format!("this literal gives `{name}` twice"), span, "given twice");
-                    names_valid = false;
-                }
-                _ => {}
-            }
-            if let (Some(owner), Some(index)) = (written.as_named(self.db), index) {
-                self.seen_at(key).uses(span, Target::Field { owner, index: index as u32 });
-            }
-            let field_type = index.map_or(Type::ERROR, |index| fields[index].field_type);
-            let folded = self.folded;
-            let checked = match folded.root(item).map(FoldRef::get) {
-                Some(Folded::Operator(root)) if folded.nodes[root as usize].operator == operator => {
-                    self.fold_check(folded.nodes[root as usize].right, Some(field_type))
-                }
-                _ => self.chain_check(item),
-            };
-            pairs.extend([index.unwrap_or_default() as u32, checked]);
-        }
-        if !names_valid {
-            return self.error_expression();
-        }
-        let missing: Vec<String> = fields
-            .iter()
-            .zip(&given)
-            .filter(|(_, given)| !**given)
-            .map(|(field, _)| format!("`{}`", name_text(self.db, field.name)))
-            .collect();
-        if !missing.is_empty() {
-            let message = format!(
-                "this literal of `{}` leaves out {}; it names every field without a default",
-                self.name(written),
-                missing.join(", ")
-            );
-            self.error(Code::FieldMissing, message, self.view.span(node), "a field is missing");
-            return self.error_expression();
-        }
-        let start = self.body.arguments.len() as u32;
-        self.body.arguments.extend(pairs);
-        self.push(Expression::Struct { fields: [start, self.body.arguments.len() as u32] }, written)
     }
 }

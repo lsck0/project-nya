@@ -26,7 +26,7 @@ use crate::layout::{LayoutKind, type_layout};
 mod bytecode;
 mod memory;
 
-pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build};
+pub use bytecode::{Bytecode, Instruction, Opcode, bytecode_build, phase_awaited};
 use memory::{Arena, FRAME_COST, Frame, REGISTER_COST, Register};
 pub use memory::{Class, Object, Pointer, Value};
 
@@ -609,6 +609,7 @@ impl Interpreter<'_> {
                 Opcode::Convert => {
                     register!(a) = Register(convert(scalar, target, register!(b).0).map_err(Cause::Trap)?);
                 }
+                Opcode::ConvertWrap => register!(a) = Register(register!(b).0 & mask(target)),
                 Opcode::Text => register!(a) = self.text(frame.function, bytecode, c)?,
                 Opcode::Function => {
                     let function = self.link(frame.function, bytecode, c);

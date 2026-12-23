@@ -517,7 +517,7 @@ fn verifier_rejects_a_narrowing_convert_wrap_that_widens() {
         builder.unary(Opcode::ConvertWrap, Type::class(Class::U32), value);
         None
     });
-    assert!(rule_broken(&module).contains("narrower"));
+    assert!(rule_broken(&module).contains("no wider"));
 }
 
 #[test]

@@ -18,17 +18,18 @@ use std::convert::Infallible;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use harness::NotSupported;
 use harness::intern::{NameId, NameInterner, TypePool};
+use harness::log::Level;
 use salsa::{Durability, Setter as _};
 use serde_json::{Map, Value};
 
 use crate::check::{
-    self, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs, Operators, Signature,
-    SignatureKind, Type, TypeKey,
+    self, Attached, Attachments, CheckedBody, Cycles, Found, FunctionInput, LanguageItems, MacroNames, Needs,
+    Operators, Signature, SignatureKind, Type, TypeKey, TypeParameters,
 };
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::expand::{
@@ -39,11 +40,12 @@ use crate::interpret::{self, Bytecode, Evaluation, Functions, Limits};
 use crate::lang::{self, Scalar, name_prefix};
 use crate::layout::{self, FRAME_BYTES_MAX, TypeLayout};
 use crate::loader::Layout;
+use crate::outline::{self, Outline, OutlineEntry};
 use crate::precedence::{self, FilePrecedence, FoldedChains, GROUPS_FUNCTION, PrecedenceTable};
 use crate::query::{self, DeclarationNames};
 use crate::syntax::{
     NodeIndex, NodeKind, Shape, SyntaxTree, TokenIndex, TokenKind, Tokens, names_bound, parse, pattern_names_check,
-    tokens_scan,
+    statement_parse, tokens_scan,
 };
 
 // ----------------------------------------------------------------------------------------------------------- inputs
@@ -114,30 +116,49 @@ pub struct Program {
     pub directories: Vec<SourceDirectory>,
     #[returns(ref)]
     pub layout: Layout,
+    /// The files a command names, read whole though they stand in `std/`.
+    #[returns(ref)]
+    pub roots: Vec<PathBuf>,
 }
 
-/// A declaration's id: the index of its interned key. The interner never collects, so every generation stays 0 and
-/// the index alone is the id, COMPILER_SPEC, Interned ids and arenas. It has no `Ord`, since ids differ between runs;
-/// order is the stable key's, `Database::declaration_key`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct DeclarationId(u32);
+/// An id of an interner that never collects, so every generation stays 0 and the index alone is the id,
+/// COMPILER_SPEC, Interned ids and arenas. It has no `Ord`, since ids differ between runs; order is the stable key's,
+/// `Database::declaration_key`.
+macro_rules! immortal_id {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        pub struct $name(u32);
 
-impl salsa::plumbing::AsId for DeclarationId {
-    fn as_id(&self) -> salsa::Id {
-        salsa::Id::from_index(self.0)
-    }
+        impl salsa::plumbing::AsId for $name {
+            fn as_id(&self) -> salsa::Id {
+                salsa::Id::from_index(self.0)
+            }
+        }
+
+        impl salsa::plumbing::FromId for $name {
+            fn from_id(id: salsa::Id) -> Self {
+                assert_eq!(id.generation(), 0, "an interner of `revisions = usize::MAX` reused a slot");
+                Self(id.index())
+            }
+        }
+    };
 }
 
-impl salsa::plumbing::FromId for DeclarationId {
-    fn from_id(id: salsa::Id) -> Self {
-        assert_eq!(id.generation(), 0, "an interner of `revisions = usize::MAX` reused a declaration's slot");
-        Self(id.index())
-    }
+immortal_id! {
+    /// A declaration's id: the index of its interned key.
+    DeclarationId
+}
+
+immortal_id! {
+    /// An instance's id: the index of its interned key.
+    InstanceId
 }
 
 /// A declaration by its stable symbol, R-025: its file, the function whose body declares it, `None` for one of the file's
 /// scope, its name, its signature syntax hash when it is a function, 0 otherwise, and its ordinal among the
-/// declarations of an equal key, R-186.
+/// declarations of an equal key, R-186. One of `std/` has `outline::name_key` of its name in the hash's place, so that
+/// its key is known before its signature is read.
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = DeclarationId, debug)]
 pub struct Declaration {
     #[returns(copy)]
@@ -201,10 +222,33 @@ pub fn declaration_file_id(declaration: Declaration) -> FileId {
     FileId(DECLARATION_FILE_BIT | index)
 }
 
+/// A declaration with its compile time arguments, one for each of its parameters, R-051; none for one that is not
+/// generic, which is its own one instance.
+#[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, id = InstanceId, debug)]
+pub struct Instance {
+    #[returns(copy)]
+    pub declaration: Declaration,
+    #[returns(ref)]
+    pub arguments: Vec<Type>,
+}
+
+impl Instance {
+    /// The one instance of a declaration without parameters.
+    pub fn of(db: &dyn salsa::Database, declaration: Declaration) -> Self {
+        Self::new(db, declaration, Vec::new())
+    }
+}
+
+/// The instance's index in its interner, as `declaration_index`.
+pub fn instance_index(instance: Instance) -> u32 {
+    salsa::plumbing::AsId::as_id(&instance).index()
+}
+
 const _: () = assert!(size_of::<SourceText>() == 24);
 const _: () = assert!(size_of::<SourceFile>() == 8);
 const _: () = assert!(size_of::<Declaration>() == 4);
 const _: () = assert!(size_of::<TemplateCopyId>() == 4);
+const _: () = assert!(size_of::<Instance>() == 4);
 
 /// The names every declaration's key holds, interned once per database, COMPILER_SPEC, Interned ids and arenas; set
 /// once by `Database::new` and never written again, so no query reading it ever re-executes for it.
@@ -307,6 +351,28 @@ pub fn declaration_name(db: &dyn salsa::Database, declaration: Declaration) -> &
     name_text(db, declaration.name(db))
 }
 
+/// The names of outlined files looked up and found so far, by file and key: bookkeeping, as the count of trees is, and
+/// never read inside a query. It holds every name the program reads and may hold more, one an edit has since removed or
+/// a dump asked for, so `Database::outline_diagnostics` reports none of it unchecked. Salsa's accumulators would say it
+/// exactly, but none may stand below a `cycle_result`, R-198.
+#[derive(Debug, Default)]
+struct NamesFound {
+    keys: Mutex<BTreeSet<(u32, u64)>>,
+}
+
+#[salsa::input(singleton)]
+struct NameLedger {
+    #[returns(ref)]
+    found: Arc<NamesFound>,
+}
+
+/// Notes that a query read what an outlined file declares under a name.
+pub(crate) fn name_note(db: &dyn salsa::Database, file: SourceFile, key: u64) {
+    let file = salsa::plumbing::AsId::as_id(&file).index();
+    let found = NameLedger::get(db).found(db);
+    found.keys.lock().unwrap_or_else(PoisonError::into_inner).insert((file, key));
+}
+
 /// Where `file_parse` counts the trees it holds, set once by `Database::new` and never written again, so no query
 /// reading it ever re-executes for it.
 #[salsa::input(singleton)]
@@ -330,12 +396,173 @@ pub(crate) fn file_parse(db: &dyn salsa::Database, file: SourceFile) -> Arc<Held
 pub(crate) fn file_summary(db: &dyn salsa::Database, file: SourceFile) -> Arc<FileSummary> {
     let _span = harness::probe!("file_summary");
     let parsed = file_parse(db, file);
-    let mut summary = summary_build(&parsed.tree, file.text(db).bytes());
+    let mut summary = summary_build(&parsed.tree, file.text(db).bytes(), check::file_is_std(db, file));
     if let SourceText::Failed(_) = file.text(db) {
         summary.names_lost = Arc::new(NamesLost { every: true, ..NamesLost::default() });
     }
     summary.declarations_intern(db, file, None);
     Arc::new(summary)
+}
+
+/// The outline of a file of `std/`, whose declarations are read one by one where the program uses them; `None` for a
+/// project's file, for the one a command names and for one the outline's pass does not know, which are read whole.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn file_outline(db: &dyn salsa::Database, file: SourceFile) -> Option<Arc<Outline>> {
+    let is_root = || Program::get(db).roots(db).contains(file.path(db));
+    if !check::file_is_std(db, file) || is_root() {
+        return None;
+    }
+    let _span = harness::probe!("file_outline");
+    let SourceText::Read(source) = file.text(db) else { return None };
+    let outline = outline::outline_read(source)?;
+    harness::log!(Level::Debug, "outline.file", outline.entries.len() as u64, source.len() as u64);
+    harness::counter!("outline.declarations", outline.entries.len() as u64);
+    Some(Arc::new(outline))
+}
+
+/// Whether the file has an outline, which no edit inside its declarations changes.
+#[salsa::tracked(returns(copy))]
+pub(crate) fn is_outlined(db: &dyn salsa::Database, file: SourceFile) -> bool {
+    file_outline(db, file).is_some()
+}
+
+/// The declarations of one name of an outlined file, by its `outline::name_key`: the part of `scope_declarations` a
+/// lookup needs, position-free as that is.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn outline_named(db: &dyn salsa::Database, file: SourceFile, key: u64) -> Arc<DeclarationTable> {
+    let _span = harness::probe!("outline_named");
+    let Some(outline) = file_outline(db, file) else { return Arc::default() };
+    let mut table = DeclarationTable::default();
+    for entry in outline.named(key) {
+        let declaration = outline_declaration(db, file, entry);
+        let name = text_push(&mut table.text, declaration_name(db, declaration));
+        // The paths of aliases are read with their declarations.
+        let alias = || {
+            let syntax = declaration_syntax(db, declaration)?;
+            let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
+            aliases_of(&syntax.tree, &syntax.source, node).into_iter().next()
+        };
+        let target = if entry.kind == DeclarationKind::Alias { alias() } else { None };
+        let expands = || {
+            let syntax = declaration_syntax(db, declaration)?;
+            let node = declaration_node(&syntax.tree, SyntaxTree::ROOT)?;
+            Some(declaration_expands(&syntax.tree, &syntax.source, node))
+        };
+        let expands = match entry.kind {
+            DeclarationKind::Function if entry.is_free_operator() => Expands::Operator,
+            DeclarationKind::Function if !entry.operator => expands().unwrap_or(Expands::No),
+            _ => Expands::No,
+        };
+        table.entries.push(NameEntry {
+            declaration,
+            name,
+            target: text_push(&mut table.text, &target.map_or(String::new(), |alias| alias.target)),
+            binding: 0,
+            kind: entry.kind,
+            public: entry.public,
+            // One that does not parse is reported where the program reads it.
+            faulty: false,
+            expands,
+        });
+    }
+    // Of one name, so in source order.
+    table.order_set((0..table.entries.len() as u32).collect());
+    if !table.entries.is_empty() {
+        name_note(db, file, key);
+    }
+    Arc::new(table)
+}
+
+/// The declaration an outline's entry stands for.
+pub(crate) fn outline_declaration(db: &dyn salsa::Database, file: SourceFile, entry: &OutlineEntry) -> Declaration {
+    let name = match entry.operator {
+        true => String::new(),
+        false => outline_text(db, file, entry.name).split_whitespace().collect(),
+    };
+    Declaration::new(db, file, None, name_intern(db, &name), u128::from(entry.key), entry.ordinal)
+}
+
+/// The text of a range of an outline.
+pub(crate) fn outline_text(db: &dyn salsa::Database, file: SourceFile, range: [u32; 2]) -> &str {
+    let bytes = file.text(db).bytes().get(range[0] as usize..range[1] as usize).unwrap_or_default();
+    std::str::from_utf8(bytes).unwrap_or_default()
+}
+
+/// The table in which a name of a file's scope is looked up: the whole scope's, or an outlined file's of the name alone.
+pub(crate) fn names_of(db: &dyn salsa::Database, file: SourceFile, name: &str) -> Arc<DeclarationTable> {
+    match is_outlined(db, file) {
+        true => outline_named(db, file, outline::name_key([name.as_bytes()])),
+        false => scope_declarations(db, file),
+    }
+}
+
+/// The declarations of a file that import a scope under a name, in source order.
+pub(crate) fn import_declarations(db: &dyn salsa::Database, file: SourceFile) -> Vec<Declaration> {
+    match file_outline(db, file) {
+        Some(outline) => {
+            let imports = outline.entries.iter().filter(|entry| entry.kind == DeclarationKind::Import);
+            imports.map(|entry| outline_declaration(db, file, entry)).collect()
+        }
+        None => {
+            let names = scope_declarations(db, file);
+            let imports = names.entries.iter().filter(|entry| entry.kind == DeclarationKind::Import);
+            imports.map(|entry| entry.declaration).collect()
+        }
+    }
+}
+
+/// A top level declaration by what its file's text says of it, its copy not read.
+pub(crate) struct ScopeEntry<'database> {
+    pub declaration: Declaration,
+    /// Empty for an operator or a pattern without a name.
+    pub name: &'database str,
+    pub kind: DeclarationKind,
+    pub is_public: bool,
+}
+
+/// The top level declarations of a file in source order, off its outline where it has one.
+pub(crate) fn scope_entries(db: &dyn salsa::Database, file: SourceFile) -> Vec<ScopeEntry<'_>> {
+    let entry_of = |declaration: Declaration, kind: DeclarationKind, is_public: bool| ScopeEntry {
+        declaration,
+        name: declaration_name(db, declaration),
+        kind,
+        is_public,
+    };
+    if let Some(outline) = file_outline(db, file) {
+        let outlined = outline.entries.iter();
+        return outlined
+            .map(|entry| entry_of(outline_declaration(db, file, entry), entry.kind, entry.public))
+            .collect();
+    }
+    let summary = file_summary(db, file);
+    let declared = summary.entries.iter().zip(&summary.declarations);
+    declared.map(|(entry, &declaration)| entry_of(declaration, entry.kind, entry.public)).collect()
+}
+
+/// What a file says of itself without its declarations: its stated name, empty without one, where it stands, and its
+/// imports, each a path without its quotes and the bytes of its string.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct FileHead {
+    pub scope_name: String,
+    pub scope_name_span: [u32; 2],
+    pub imports: Vec<(String, [u32; 2])>,
+}
+
+pub(crate) fn file_head(db: &dyn salsa::Database, file: SourceFile) -> FileHead {
+    if let Some(outline) = file_outline(db, file) {
+        let path = |&[start, end]: &[u32; 2]| (outline_text(db, file, [start + 1, end - 1]).to_owned(), [start, end]);
+        return FileHead {
+            scope_name: outline_text(db, file, outline.scope_name).to_owned(),
+            scope_name_span: outline.scope_name,
+            imports: outline.imports.iter().map(path).collect(),
+        };
+    }
+    let summary = file_summary(db, file);
+    FileHead {
+        scope_name: summary.scope_name().to_owned(),
+        scope_name_span: summary.scope_name_span,
+        imports: summary.imports.iter().map(|import| (summary.import_path(import).to_owned(), import.span)).collect(),
+    }
 }
 
 /// The constants a function's body declares, R-050, R-210, with their positions in the function's copy: `file_summary`'s
@@ -364,6 +591,8 @@ pub(crate) fn file_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> Ar
         SourceText::Failed(error) => {
             Arc::new(vec![Diagnostic::read_failed(FileId(0), &file.path(db).to_string_lossy(), error)])
         }
+        // A declaration that does not parse is reported where the program reads it.
+        SourceText::Read(_) if is_outlined(db, file) => Arc::default(),
         SourceText::Read(_) => file_summary(db, file).diagnostics.clone(),
     }
 }
@@ -378,6 +607,13 @@ pub(crate) fn declaration_syntax(db: &dyn salsa::Database, declaration: Declarat
         return Some(Arc::new(subtree_copy(&syntax.tree, &syntax.source, entry.node, None)));
     }
     let file = declaration.file(db);
+    if let Some(outline) = file_outline(db, file) {
+        let [start, end] = outline.find(declaration.signature(db) as u64, declaration.ordinal(db))?.span;
+        let source = file.text(db).bytes().get(start as usize..end as usize)?;
+        let tree = statement_parse(source).filter(|tree| tree.diagnostics.is_empty())?;
+        let statement = tree.children(SyntaxTree::ROOT).next()?;
+        return Some(Arc::new(subtree_copy(&tree, source, statement, None)));
+    }
     let summary = file_summary(db, file);
     let entry = summary.declared(declaration)?;
     let parsed = file_parse(db, file);
@@ -432,12 +668,20 @@ pub(crate) fn needs_too_long(db: &dyn salsa::Database, declaration: Declaration)
     check::needs_too_long_build(db, declaration)
 }
 
-/// The cycles of the program's constants, aliases and types, R-198, found by one search over all of them; asked only
-/// once a declaration cannot be computed.
+/// The cycles of the constants, aliases and types of the files read whole, R-198, found by one search over all of them;
+/// asked only once a declaration cannot be computed.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn cycles(db: &dyn salsa::Database) -> Arc<Cycles> {
     let _span = harness::probe!("cycles");
     Arc::new(check::cycles_build(db))
+}
+
+/// `cycles` among what a declaration of an outlined file needs, the only ones it can be on, asked once it cannot be
+/// computed.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn outlined_cycles(db: &dyn salsa::Database, declaration: Declaration) -> Arc<Cycles> {
+    let _span = harness::probe!("outlined_cycles");
+    Arc::new(check::outlined_cycles_build(db, declaration))
 }
 
 /// The program's files by scope path, R-025, the first by path of several with one.
@@ -476,6 +720,10 @@ pub(crate) fn scope_diagnostics(db: &dyn salsa::Database, file: SourceFile) -> A
 #[salsa::tracked(returns(clone))]
 pub(crate) fn names_lost(db: &dyn salsa::Database, file: SourceFile) -> Arc<NamesLost> {
     let _span = harness::probe!("names_lost");
+    // A declaration of an outlined file that does not parse keeps its name.
+    if is_outlined(db, file) {
+        return Arc::default();
+    }
     file_summary(db, file).names_lost.clone()
 }
 
@@ -506,7 +754,7 @@ pub(crate) fn declaration_signature(db: &dyn salsa::Database, declaration: Decla
         // A template has no code of its own: a use's copy is what the checker types, R-268.
         Some(_) => {
             let diagnostics = expand::template_diagnostics(db, declaration);
-            return Arc::new(Signature { kind: SignatureKind::Skipped, item: None, diagnostics });
+            return Arc::new(Signature { kind: SignatureKind::Skipped, diagnostics, ..Signature::error() });
         }
     }
     Arc::new(check::signature_build(db, declaration))
@@ -520,16 +768,47 @@ fn declaration_signature_cyclic(
     Arc::new(Signature::error())
 }
 
+/// The compile time parameters of a struct or union and what they require, R-051, from its syntax alone, so a type may
+/// name itself over its own parameters.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn type_parameters(db: &dyn salsa::Database, declaration: Declaration) -> Arc<TypeParameters> {
+    let _span = harness::probe!("type_parameters");
+    Arc::new(check::type_parameters_build(db, declaration))
+}
+
+/// The attached functions and free operators of one file read whole by their names, from syntax alone, R-185; the edit
+/// path asks for no other file's than `file_operators` does.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn file_attachments(db: &dyn salsa::Database, file: SourceFile) -> Arc<Attachments> {
+    let _span = harness::probe!("file_attachments");
+    Arc::new(check::attachments_build(db, file))
+}
+
+/// The functions the outlined files attach under one name, by `outline::name_key` of the whole of it, in file and source
+/// order; `file_attachments` for the files that are read name by name.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn outlined_attached(db: &dyn salsa::Database, program: Program, key: u64) -> Arc<Vec<Attached>> {
+    let _span = harness::probe!("outlined_attached", program.files(db).len() as u64);
+    Arc::new(check::outlined_attached_build(db, key))
+}
+
+/// The functions the file of a shape attaches to it, what it requires of a type among them, R-223, by name.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn shape_functions(db: &dyn salsa::Database, shape: Declaration) -> Arc<Vec<(Declaration, String)>> {
+    let _span = harness::probe!("shape_functions");
+    Arc::new(check::shape_functions_build(db, shape))
+}
+
 /// The layout of a declared type, R-330, the memo of `layout::type_layout`, whose other types need none. A type that
 /// holds itself by value has `LayoutKind::Cyclic`, wherever the cycle was entered, R-198.
 #[salsa::tracked(returns(clone), cycle_result = declaration_layout_cyclic)]
-pub(crate) fn declaration_layout(db: &dyn salsa::Database, declaration: Declaration) -> Arc<TypeLayout> {
+pub(crate) fn declaration_layout(db: &dyn salsa::Database, instance: Instance) -> Arc<TypeLayout> {
     let _span = harness::probe!("declaration_layout");
     harness::counter!("check.layouts", 1);
-    Arc::new(layout::declaration_layout_build(db, declaration))
+    Arc::new(layout::declaration_layout_build(db, instance))
 }
 
-fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _declaration: Declaration) -> Arc<TypeLayout> {
+fn declaration_layout_cyclic(_db: &dyn salsa::Database, _id: salsa::Id, _instance: Instance) -> Arc<TypeLayout> {
     Arc::new(TypeLayout::cyclic())
 }
 
@@ -548,7 +827,8 @@ pub(crate) fn macro_names(db: &dyn salsa::Database, file: SourceFile) -> Arc<Mac
     Arc::new(check::macro_names_build(db, file))
 }
 
-/// The macro a file calls by a longer path, `std.io.println`.
+/// The macro a file calls by a path that `macro_names` does not hold: a longer one, `std.io.println`, and one into an
+/// outlined file, whose declarations are read by name.
 #[salsa::tracked(returns(copy))]
 pub(crate) fn macro_at(db: &dyn salsa::Database, file: SourceFile, path: String) -> Option<Declaration> {
     let _span = harness::probe!("macro_at");
@@ -556,9 +836,14 @@ pub(crate) fn macro_at(db: &dyn salsa::Database, file: SourceFile, path: String)
 }
 
 /// The declaration as a template, R-268, `None` for any but a free operator's function and one returning `meta.Code`.
+/// What reads it found its name.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn template(db: &dyn salsa::Database, declaration: Declaration) -> Option<Arc<Template>> {
     let _span = harness::probe!("template");
+    let file = declaration.file(db);
+    if is_outlined(db, file) {
+        name_note(db, file, declaration.signature(db) as u64);
+    }
     expand::template_read(db, declaration).map(Arc::new)
 }
 
@@ -588,7 +873,7 @@ pub(crate) fn template_needs(db: &dyn salsa::Database, declaration: Declaration)
     Arc::new(expand::template_needs_build(db, declaration))
 }
 
-/// The templates of the program that need themselves, R-198, or one that does.
+/// The templates of the program's files read whole that need themselves, R-198, or one that does.
 #[salsa::tracked(returns(clone))]
 pub(crate) fn template_cycles(db: &dyn salsa::Database) -> Arc<TemplateCycles> {
     let _span = harness::probe!("template_cycles");
@@ -599,7 +884,10 @@ pub(crate) fn template_cycles(db: &dyn salsa::Database) -> Arc<TemplateCycles> {
 #[salsa::tracked(returns(clone))]
 pub(crate) fn template_cycle(db: &dyn salsa::Database, declaration: Declaration) -> Arc<TemplateCycle> {
     let _span = harness::probe!("template_cycle");
-    Arc::new(template_cycles(db).of(declaration))
+    Arc::new(match is_outlined(db, declaration.file(db)) {
+        true => expand::outlined_cycle_build(db, declaration),
+        false => template_cycles(db).of(declaration),
+    })
 }
 
 /// The names the patterns of a file's declarations declare, sorted.
@@ -697,9 +985,9 @@ pub(crate) fn expression_fold(db: &dyn salsa::Database, declaration: Declaration
 }
 
 #[salsa::tracked(returns(clone))]
-pub(crate) fn body_check(db: &dyn salsa::Database, declaration: Declaration) -> Arc<CheckedBody> {
+pub(crate) fn body_check(db: &dyn salsa::Database, instance: Instance) -> Arc<CheckedBody> {
     let _span = harness::probe!("body_check");
-    let body = check::body_build(db, declaration);
+    let body = check::body_build(db, instance);
     harness::counter!("check.expressions", body.expressions.len() as u64);
     harness::counter!("check.blocks", body.blocks.len() as u64);
     harness::counter!("check.arms", body.arms.len() as u64);
@@ -762,10 +1050,13 @@ pub(crate) fn function_bytecode(db: &dyn salsa::Database, declaration: Declarati
             interpret::Code::Bytecode(Arc::new(Bytecode::of_intrinsic(*intrinsic)))
         }
         _ => {
-            let Some(input) = check::function_input_build(db, declaration) else {
-                let waits_for = body_check(db, declaration).waits_for;
+            let Some(input) = check::function_input_build(db, Instance::of(db, declaration)) else {
+                let waits_for = body_check(db, Instance::of(db, declaration)).waits_for;
                 return waits_for.map_or(interpret::Code::Broken, interpret::Code::Awaits);
             };
+            if let Some(phase) = interpret::phase_awaited(db, &input) {
+                return interpret::Code::Awaits(phase);
+            }
             let bytecode = interpret::bytecode_build(db, declaration, &input);
             harness::counter!("interpret.instructions", bytecode.instructions.len() as u64);
             interpret::Code::Bytecode(Arc::new(bytecode))
@@ -791,13 +1082,155 @@ impl Functions for QueriedFunctions<'_> {
     }
 }
 
-/// The hash and the stack of the function's lowered code, `None` for a declaration that lowers to no function or when
+/// A declaration of a file or of a function's body in it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PlacedDeclaration {
+    pub declaration: Declaration,
+    /// Where its copy starts in the file.
+    pub start: u32,
+    /// Where it ends in an outlined file, whose text alone says so; 0 for any other.
+    pub end: u32,
+    pub kind: DeclarationKind,
+    /// Whether it is an alias whose path starts from an import, `scope "std".io`.
+    pub imports: bool,
+    /// `DeclarationEntry::is_bodiless`, false for a function of an outlined file.
+    pub is_bodiless: bool,
+    /// `DeclarationEntry::has_constants`, true where the text of an outlined file's spells a `const`.
+    pub has_constants: bool,
+    /// `DeclarationEntry::has_chains`, true in an outlined file.
+    pub has_chains: bool,
+}
+
+const _: () = assert!(size_of::<PlacedDeclaration>() == 20);
+
+impl PlacedDeclaration {
+    /// The declaration at `index` of a summary whose copy starts at `base` of the file.
+    pub(crate) fn of(summary: &FileSummary, index: usize, base: u32) -> Self {
+        let entry = &summary.entries[index];
+        Self {
+            declaration: summary.declarations[index],
+            start: base + entry.start,
+            end: 0,
+            kind: entry.kind,
+            imports: summary.text_of(entry.target).starts_with('"'),
+            is_bodiless: entry.is_bodiless,
+            has_constants: entry.has_constants,
+            has_chains: entry.has_chains,
+        }
+    }
+
+    /// The declaration of an outline's entry, which is not parsed.
+    pub(crate) fn outlined(db: &dyn salsa::Database, file: SourceFile, entry: &OutlineEntry) -> Self {
+        let [start, end] = entry.span;
+        let behind_name = file.text(db).bytes().get(entry.name[1] as usize..end as usize).unwrap_or_default();
+        Self {
+            declaration: outline_declaration(db, file, entry),
+            start,
+            end,
+            kind: entry.kind,
+            imports: entry.kind == DeclarationKind::Import,
+            is_bodiless: false,
+            has_constants: entry.kind == DeclarationKind::Function
+                && behind_name.windows(b"const".len()).any(|word| word == b"const"),
+            has_chains: true,
+        }
+    }
+}
+
+/// Every declaration of a file in source order, a function's before those of its body, R-050.
+pub(crate) fn declarations_placed(db: &dyn salsa::Database, file: SourceFile) -> Vec<PlacedDeclaration> {
+    declarations_within(db, file, [0, u32::MAX])
+}
+
+/// Those of the file's own declarations that reach into `range` of it, each before those of its body.
+pub(crate) fn declarations_within(
+    db: &dyn salsa::Database,
+    file: SourceFile,
+    range: [u32; 2],
+) -> Vec<PlacedDeclaration> {
+    let of_file: Vec<PlacedDeclaration> = match file_outline(db, file) {
+        Some(outline) => {
+            let first = outline.entries.partition_point(|entry| entry.span[1] <= range[0]);
+            let end = outline.entries.partition_point(|entry| entry.span[0] < range[1]).max(first);
+            outline.entries[first..end].iter().map(|entry| PlacedDeclaration::outlined(db, file, entry)).collect()
+        }
+        None => {
+            let summary = file_summary(db, file);
+            let first = summary.declaration_at(range[0]).unwrap_or(0);
+            let end = summary.entries.partition_point(|entry| entry.start < range[1]).max(first);
+            (first..end).map(|index| PlacedDeclaration::of(&summary, index, 0)).collect()
+        }
+    };
+    let mut found = Vec::with_capacity(of_file.len());
+    let mut open: Vec<PlacedDeclaration> = Vec::new();
+    for of_scope in of_file {
+        open.push(of_scope);
+        while let Some(placed) = open.pop() {
+            found.push(placed);
+            if placed.has_constants {
+                let body = body_summary(db, placed.declaration);
+                let inner = (0..body.names.entries.len()).rev();
+                open.extend(inner.map(|index| PlacedDeclaration::of(&body.names, index, placed.start)));
+            }
+        }
+    }
+    found
+}
+
+/// The file's declarations in source order, each followed by the constants of its body.
+pub(crate) fn declarations(db: &dyn salsa::Database, file: SourceFile) -> Vec<Declaration> {
+    declarations_placed(db, file).into_iter().map(|placed| placed.declaration).collect()
+}
+
+/// Asks all a check of the program reads: the files read whole, what the language items name and the functions reached.
+#[salsa::tracked]
+fn program_read(db: &dyn salsa::Database, program: Program) {
+    precedence_table(db);
+    for &file in program.files(db) {
+        if let Some(outline) = file_outline(db, file) {
+            for &index in &outline.marked {
+                outline_named(db, file, outline.entries[index as usize].key);
+            }
+            continue;
+        }
+        scope_diagnostics(db, file);
+        for placed in declarations_placed(db, file) {
+            declaration_signature(db, placed.declaration);
+            if !placed.is_bodiless {
+                body_check(db, Instance::of(db, placed.declaration));
+            }
+        }
+    }
+    for &(_, instance) in program_instances(db).iter() {
+        body_check(db, instance);
+    }
+}
+
+/// The instances with arguments that the program's functions reach, each with the file of the function that reaches it
+/// first, in path and source order, COMPILER_SPEC, Code generation.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn program_instances(db: &dyn salsa::Database) -> Arc<Vec<(SourceFile, Instance)>> {
+    let _span = harness::probe!("program_instances");
+    let found = check::program_instances_build(db, |instance, depth| Some(reached_body(db, instance, depth)));
+    harness::counter!("check.instances", found.len() as u64);
+    Arc::new(found)
+}
+
+/// The body of an instance the program reaches `depth` calls deep; one past the depth is R-311's error.
+fn reached_body(db: &dyn salsa::Database, instance: Instance, depth: usize) -> Arc<CheckedBody> {
+    if depth > check::INSTANCE_DEPTH_MAX {
+        harness::not_supported("P5");
+    }
+    body_check(db, instance)
+}
+
+/// The hash and the stack of the function's lowered code, `None` for an instance that lowers to no function or when
 /// no lowering is installed, as on the check-only path.
 #[salsa::tracked(returns(copy))]
-pub(crate) fn function_code(db: &dyn salsa::Database, declaration: Declaration) -> Option<FunctionCode> {
+pub(crate) fn function_code(db: &dyn salsa::Database, instance: Instance) -> Option<FunctionCode> {
     let _span = harness::probe!("function_code");
     let hash = (*CodeHasher::get(db).hash(db))?;
-    check::function_input_build(db, declaration).map(|input| hash(&input))
+    check::function_input_build(db, instance).map(|input| hash(&input))
 }
 
 /// The trees `file_parse` holds across every handle of one database: how many and their bytes now, and the peak of
@@ -891,8 +1324,9 @@ fn tree_bytes(tree: &SyntaxTree) -> u64 {
 
 // --------------------------------------------------------------------------------------------------------- database
 
-/// The database: salsa's storage, the layout the loader found and the count of cache hits over every handle. A clone
-/// is a reader's handle; a job holds one and drops it when it ends, since the writer waits for every clone.
+/// The database: salsa's storage, the layout the loader found, the count of cache hits over every handle and what the
+/// program reads of outlined files. A clone is a reader's handle; a job holds one and drops it when it ends, since the
+/// writer waits for every clone.
 #[salsa::db]
 #[derive(Clone)]
 pub struct Database {
@@ -900,6 +1334,18 @@ pub struct Database {
     cache_hits: Arc<AtomicU64>,
     /// The files that left the program, by path: an input is never freed, so a file that comes back takes its own.
     files_left: Arc<BTreeMap<PathBuf, SourceFile>>,
+    outlined: Arc<Mutex<Option<(salsa::Revision, OutlinedReads)>>>,
+}
+
+/// What the program reads of its outlined files, found once a revision, since each file's check asks it.
+#[derive(Clone, Default)]
+struct OutlinedReads {
+    /// The names found, by file and key.
+    names: Option<Arc<BTreeSet<(u32, u64)>>>,
+    /// Those a database that nothing else was asked finds, by the file's path: `names` may hold one the program no
+    /// longer reads.
+    names_read: Option<Arc<BTreeMap<PathBuf, BTreeSet<u64>>>>,
+    instances: Option<Arc<Vec<(SourceFile, Instance)>>>,
 }
 
 #[salsa::db]
@@ -990,21 +1436,6 @@ pub fn supported<Answer>(work: impl FnOnce() -> Answer) -> Result<Answer, Option
     })
 }
 
-/// A declaration of a file and where its copy starts in it.
-#[derive(Clone, Copy)]
-pub struct PlacedDeclaration {
-    pub declaration: Declaration,
-    pub start: u32,
-    /// `DeclarationEntry::is_bodiless`.
-    pub is_bodiless: bool,
-    /// `DeclarationEntry::has_constants`.
-    pub has_constants: bool,
-    /// `DeclarationEntry::has_chains`.
-    pub has_chains: bool,
-}
-
-const _: () = assert!(size_of::<PlacedDeclaration>() == 12);
-
 impl Database {
     /// An empty program over `layout`; `file_parse` keeps the trees of `threads` files, one per thread.
     pub fn new(layout: Layout, threads: usize) -> Self {
@@ -1013,12 +1444,15 @@ impl Database {
 
     /// `new` over `events` as salsa's event hook.
     fn with_events(layout: Layout, threads: usize, events: Box<dyn Fn(salsa::Event) + Send + Sync>) -> Self {
+        let storage = salsa::Storage::new(Some(events));
         let mut database =
-            Self { storage: salsa::Storage::new(Some(events)), cache_hits: Arc::default(), files_left: Arc::default() };
-        let _program = Program::builder(Vec::new(), Vec::new(), layout).durability(Durability::HIGH).new(&database);
+            Self { storage, cache_hits: Arc::default(), files_left: Arc::default(), outlined: Arc::default() };
+        let _program =
+            Program::builder(Vec::new(), Vec::new(), layout, Vec::new()).durability(Durability::HIGH).new(&database);
         let _names = Names::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _types = Types::builder(Arc::new(check::type_pool_new())).durability(Durability::HIGH).new(&database);
         let _ledger = TreeLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
+        let _found = NameLedger::builder(Arc::default()).durability(Durability::HIGH).new(&database);
         let _hasher = CodeHasher::builder(None).durability(Durability::HIGH).new(&database);
         let _precedence = PrecedenceHeld::builder(None).durability(Durability::HIGH).new(&database);
         let _libraries = ShippedLibraries::builder(BTreeSet::new()).durability(Durability::HIGH).new(&database);
@@ -1028,6 +1462,11 @@ impl Database {
 
     pub fn layout(&self) -> &Layout {
         Program::get(self).layout(self)
+    }
+
+    /// Names the file a command reads, before any query asks for it: one of `std/` is then checked whole.
+    pub fn roots_set(&mut self, roots: Vec<PathBuf>) {
+        Program::get(self).set_roots(self).with_durability(Durability::HIGH).to(roots);
     }
 
     /// Installs the lowering whose hash `function_code` answers, once, before any query asks it.
@@ -1059,7 +1498,8 @@ impl Database {
     }
 
     /// The precedence stage's diagnostics of a file, its groups' and operator heads' and its chains', in position
-    /// order; none for a file that did not read or parse, R-380.
+    /// order; none for a file that did not read or parse, R-380. The chains of an outlined file are reported with the
+    /// functions the program reaches, by `file_check_diagnostics`.
     pub fn file_fold_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         if check::file_broken(self, file) {
             return Vec::new();
@@ -1070,10 +1510,9 @@ impl Database {
                 diagnostics.push(self.precedence_diagnostic(problem));
             }
         }
-        for placed in self.declarations_placed(file).into_iter().filter(|placed| placed.has_chains) {
-            let folded = self.expression_fold(placed.declaration);
-            let moved = |diagnostic: &Diagnostic| self.diagnostic_moved(diagnostic, placed.start);
-            diagnostics.extend(folded.diagnostics.iter().map(moved));
+        for declaration in self.functions_reached(file, |placed| placed.has_chains) {
+            let folded = self.expression_fold(declaration);
+            diagnostics.extend(self.diagnostics_move(declaration, folded.diagnostics.iter()));
         }
         diagnostics.sort_by_key(|diagnostic| diagnostic.primary().map_or(0, |label| label.span.start));
         diagnostics
@@ -1092,7 +1531,7 @@ impl Database {
     }
 
     pub fn body_check(&self, declaration: Declaration) -> Arc<CheckedBody> {
-        self.asked(|database| body_check(database, declaration))
+        self.instance_check(Instance::of(self, declaration))
     }
 
     pub fn declaration_names(&self, declaration: Declaration) -> Arc<DeclarationNames> {
@@ -1137,39 +1576,56 @@ impl Database {
         expand::expanded_build(self, declaration)
     }
 
+    pub fn instance_check(&self, instance: Instance) -> Arc<CheckedBody> {
+        self.asked(|database| body_check(database, instance))
+    }
+
+    /// The instances with arguments that the program's functions reach, each with the file that reaches it first.
+    pub fn program_instances(&self) -> Arc<Vec<(SourceFile, Instance)>> {
+        self.asked(|database| program_instances(database))
+    }
+
     /// The hash of the function's lowered code.
     pub fn function_code(&self, declaration: Declaration) -> Option<u128> {
-        self.asked(|database| function_code(database, declaration)).map(|code| code.hash)
+        self.instance_code(Instance::of(self, declaration))
+    }
+
+    pub fn instance_code(&self, instance: Instance) -> Option<u128> {
+        self.asked(|database| function_code(database, instance)).map(|code| code.hash)
+    }
+
+    /// The bodies the program reads: those of the declarations of every file read whole, in load order, then of the
+    /// instances reached.
+    fn instances_read(&self) -> Vec<Instance> {
+        let whole = self.files().iter().filter(|&&file| !is_outlined(self, file));
+        let declared = whole.flat_map(|&file| self.declarations(file));
+        let mut instances: Vec<Instance> = declared.map(|declaration| Instance::of(self, declaration)).collect();
+        instances.extend(self.program_instances().iter().map(|&(_, instance)| instance));
+        instances
     }
 
     /// Panics when a program no diagnostic reports holds a body that did not check, which a declaration in error
     /// elsewhere or a value that waits for a later phase would explain and nothing here does.
     pub fn bodies_clean_assert(&self) {
-        for &file in self.files() {
-            for declaration in self.declarations(file) {
-                let name = self.declaration_key(declaration).name;
-                let body = self.body_check(declaration);
-                assert!(
-                    body.is_clean() || body.waits_for.is_some(),
-                    "the body of `{name}` is in error and none is reported"
-                );
-            }
+        for instance in self.instances_read() {
+            let body = self.instance_check(instance);
+            assert!(
+                body.is_clean() || body.waits_for.is_some(),
+                "the body of `{}` is in error and none is reported",
+                self.declaration_key(instance.declaration(self)).name
+            );
         }
     }
 
-    /// Asks every declaration's `function_code`, which lowers each function of a program that checked to nya IR and
-    /// hashes it, PROJECT_SPEC, Week 4; returns how many lowered.
+    /// Asks the `function_code` of every declaration and every instance reached, which lowers each function of a
+    /// program that checked to nya IR and hashes it, PROJECT_SPEC, Week 4; returns how many lowered.
     pub fn functions_lower(&self) -> u64 {
         let _span = harness::probe!("functions_lower");
         if cfg!(debug_assertions) {
             self.bodies_clean_assert();
         }
-        let mut lowered = 0;
-        for &file in self.files() {
-            for placed in self.declarations_placed(file).into_iter().filter(|placed| !placed.is_bodiless) {
-                lowered += u64::from(self.function_code(placed.declaration).is_some());
-            }
-        }
+        let read = self.instances_read().into_iter();
+        let lowered = read.filter(|&instance| self.instance_code(instance).is_some()).count() as u64;
         harness::counter!("check.functions_lowered", lowered);
         lowered
     }
@@ -1177,32 +1633,214 @@ impl Database {
     /// The phase the first body holding a value this one cannot check waits for, in load order; the driver refuses the
     /// program with it once nothing else is wrong.
     pub fn phase_awaited(&self) -> Option<&'static str> {
-        self.files().iter().find_map(|&file| {
-            let mut with_body = self.declarations_placed(file).into_iter().filter(|placed| !placed.is_bodiless);
-            with_body.find_map(|placed| self.body_check(placed.declaration).waits_for)
-        })
+        self.instances_read().into_iter().find_map(|instance| self.instance_check(instance).waits_for)
     }
 
-    /// Counts what a check read, the declarations of every file and the cache hits so far; returns the declarations.
+    /// Counts what a check read, the declarations of every file, of an outlined one those whose names were looked up, and
+    /// the cache hits so far; returns the declarations.
     pub fn check_count(&self) -> u64 {
-        let declarations: u64 = self.files().iter().map(|&file| self.declarations(file).len() as u64).sum();
+        let read = |file: SourceFile| match file_outline(self, file) {
+            Some(outline) => self.names_found(file).into_iter().map(|key| outline.named(key).count()).sum::<usize>(),
+            None => self.declarations(file).len(),
+        };
+        let declarations: u64 = self.files().iter().map(|&file| read(file) as u64).sum();
         harness::counter!("check.declarations", declarations);
         harness::counter!("check.cache_hits", self.cache_hits());
         declarations
     }
 
+    /// Asks all a check of the program reads. A form of a later phase stops the one query that asks it all, and each
+    /// part is then asked alone, so that such a form in one body hides no mistake of `std/` that another reads.
+    fn program_ask(&self) {
+        let whole = supported(|| {
+            self.asked(|database| {
+                program_read(database, Program::get(database));
+            });
+        });
+        if whole.is_ok() {
+            return;
+        }
+        for &file in self.files() {
+            if let Some(outline) = self.file_outline(file) {
+                for &index in &outline.marked {
+                    outline_named(self, file, outline.entries[index as usize].key);
+                }
+                continue;
+            }
+            // The part's own check reports the form it stops at.
+            let _ = supported(|| scope_diagnostics(self, file).len());
+            for declaration in self.declarations(file) {
+                let _ = supported(|| self.declaration_signature(declaration));
+                let _ = supported(|| self.body_check(declaration));
+            }
+        }
+        self.instances_found();
+    }
+
+    /// One part of what the program reads of its outlined files, held for the revision once `find` found it. Two threads
+    /// may both find it, and find the same.
+    fn outlined_held<Part>(
+        &self,
+        part: impl Fn(&mut OutlinedReads) -> &mut Option<Arc<Part>>,
+        find: impl FnOnce() -> Part,
+    ) -> Arc<Part> {
+        let revision = salsa::plumbing::current_revision(self);
+        let held = |found: Option<Arc<Part>>| {
+            let mut outlined = self.outlined.lock().unwrap_or_else(PoisonError::into_inner);
+            if outlined.as_ref().is_none_or(|(of, _)| *of != revision) {
+                *outlined = Some((revision, OutlinedReads::default()));
+            }
+            let (_, reads) = outlined.as_mut()?;
+            let slot = part(reads);
+            if slot.is_none() {
+                *slot = found;
+            }
+            slot.clone()
+        };
+        if let Some(found) = held(None) {
+            return found;
+        }
+        let found = Arc::new(find());
+        held(Some(found.clone())).unwrap_or(found)
+    }
+
+    /// `program_instances`, past the bodies that hold a form of a later phase and past the depth.
+    fn instances_found(&self) -> Arc<Vec<(SourceFile, Instance)>> {
+        supported(|| self.program_instances()).unwrap_or_else(|_| {
+            self.outlined_held(
+                |reads| &mut reads.instances,
+                || {
+                    let body_of = |instance, depth| supported(|| reached_body(self, instance, depth)).ok();
+                    check::program_instances_build(self, body_of)
+                },
+            )
+        })
+    }
+
+    /// The keys of the names found in an outlined file.
+    fn names_found(&self, file: SourceFile) -> BTreeSet<u64> {
+        let found = self.outlined_held(|reads| &mut reads.names, || self.names_find());
+        let file = salsa::plumbing::AsId::as_id(&file).index();
+        found.range((file, 0)..=(file, u64::MAX)).map(|&(_, key)| key).collect()
+    }
+
+    /// The names a database of the same files finds in an outlined file when nothing else was asked of it.
+    fn names_read(&self, file: SourceFile) -> BTreeSet<u64> {
+        let read = self.outlined_held(
+            |reads| &mut reads.names_read,
+            || {
+                let rebuilt = self.rebuilt();
+                let outlined = rebuilt.files().iter().filter(|&&file| is_outlined(&rebuilt, file));
+                outlined.map(|&file| (file.path(&rebuilt).clone(), rebuilt.names_found(file))).collect()
+            },
+        );
+        read.get(file.path(self)).cloned().unwrap_or_default()
+    }
+
+    /// The names found in every outlined file, by file and key, once all the program reads has been asked for: what its
+    /// queries looked up and what the signatures of that name in turn.
+    fn names_find(&self) -> BTreeSet<(u32, u64)> {
+        self.program_ask();
+        let mut known: BTreeSet<(u32, u64)> = BTreeSet::new();
+        loop {
+            let found = NameLedger::get(self).found(self).keys.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if found.len() == known.len() {
+                return known;
+            }
+            for &(id, key) in found.difference(&known) {
+                let named: SourceFile = salsa::plumbing::FromId::from_id(salsa::Id::from_index(id));
+                let outline = self.file_outline(named);
+                for entry in outline.iter().flat_map(|outline| outline.named(key)) {
+                    // Its own file reports the form it stops at.
+                    let _ = supported(|| self.declaration_signature(outline_declaration(self, named, entry)));
+                }
+            }
+            known = found;
+        }
+    }
+
+    /// A database of the same files that nothing was asked yet.
+    fn rebuilt(&self) -> Self {
+        let mut database = Self::new(self.layout().clone(), 1);
+        database.roots_set(Program::get(self).roots(self).clone());
+        let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
+            self.files().iter().map(|&file| (file.path(self).clone(), file.text(self).clone())).unzip();
+        database.apply_edit(&paths, texts);
+        let path_of = |held: &ScopeTarget| match held {
+            ScopeTarget::File(file) => file.path(self).clone(),
+            ScopeTarget::Directory(directory) => directory.path(self).clone(),
+        };
+        let directories = self.directories().iter();
+        let listed = directories
+            .map(|directory| (directory.path(self).clone(), directory.held(self).iter().map(path_of).collect()))
+            .collect();
+        let files = paths.iter().filter_map(|path| database.file(path)).collect();
+        database.program_set(files, listed);
+        database
+    }
+
+    /// The diagnostics of the names the program looks up in an outlined file, of their signatures and what those name in
+    /// turn, and of the language items, which the compiler itself names, R-401; the file's own report where a name of it
+    /// does not parse.
+    fn outline_diagnostics(&self, file: SourceFile, outline: &Outline) -> Vec<Diagnostic> {
+        let mut names = self.names_found(file);
+        // Every program reads the language items; another name found may be one the program no longer reads.
+        let items: BTreeSet<u64> = outline.marked.iter().map(|&index| outline.entries[index as usize].key).collect();
+        let others: BTreeSet<u64> = names.difference(&items).copied().collect();
+        if !self.names_diagnostics(file, outline, &others).is_empty() {
+            let read = self.names_read(file);
+            names.retain(|key| items.contains(key) || read.contains(key));
+        }
+        self.names_diagnostics(file, outline, &names)
+    }
+
+    /// The functions of an outlined file that the program reaches and whose mistakes are theirs: one in an instance
+    /// with arguments is the compiler's own, since its `requires` let the call in.
+    fn outlined_functions(&self, file: SourceFile) -> Vec<Instance> {
+        let reached = self.instances_found();
+        let reached = reached.iter().map(|&(_, instance)| instance);
+        reached
+            .filter(|instance| instance.declaration(self).file(self) == file && instance.arguments(self).is_empty())
+            .collect()
+    }
+
+    /// The diagnostics of an outlined file's names and their signatures, the file's own report where one does not parse.
+    fn names_diagnostics(&self, file: SourceFile, outline: &Outline, names: &BTreeSet<u64>) -> Vec<Diagnostic> {
+        let mut diagnostics = Vec::new();
+        for &key in names {
+            for entry in outline.named(key) {
+                let declaration = outline_declaration(self, file, entry);
+                if self.declaration_syntax(declaration).is_none() {
+                    return file_parse(self, file).tree.diagnostics.clone();
+                }
+                let signature = self.declaration_signature(declaration);
+                diagnostics.extend(self.diagnostics_move(declaration, signature.diagnostics.iter()));
+                if !entry.operator {
+                    diagnostics.extend(self.duplicate_diagnostic(declaration));
+                }
+            }
+            let bound =
+                self.asked(|database| check::name_diagnostics(database, file, &outline_named(database, file, key)));
+            diagnostics.extend(bound.iter().map(|diagnostic| self.diagnostic_moved(diagnostic, 0)));
+        }
+        diagnostics
+    }
+
     /// What the lowering reads for a function whose body checked clean, outside salsa, for the driver's module jobs,
     /// which lower again what `function_code` hashed, COMPILER_SPEC, Salsa.
     pub fn function_input(&self, declaration: Declaration) -> Option<FunctionInput> {
-        check::function_input_build(self, declaration)
+        self.instance_input(Instance::of(self, declaration))
+    }
+
+    pub fn instance_input(&self, instance: Instance) -> Option<FunctionInput> {
+        check::function_input_build(self, instance)
     }
 
     /// One error, N0045, per `@c_import` the program calls that gives a C function another signature than the first
     /// called one does, for a target whose objects type each import, each with its files, which its spans index.
     pub fn c_imports_check(&self) -> Vec<(Diagnostic, Vec<SourceFile>)> {
         let _span = harness::probe!("c_imports_check", self.files().len() as u64);
-        let declarations: Vec<Declaration> = self.files().iter().flat_map(|&file| self.declarations(file)).collect();
-        let clashing = check::c_imports_clashing(self, &declarations);
+        let clashing = check::c_imports_clashing(self, &self.instances_read());
         clashing
             .into_iter()
             .map(|(first, second)| {
@@ -1232,11 +1870,9 @@ impl Database {
 
     /// The declaration's diagnostics from its signature and its body, moved from its copy into its file.
     pub fn declaration_diagnostics(&self, declaration: Declaration) -> Vec<Diagnostic> {
-        let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
         let signature = self.declaration_signature(declaration);
         let body = self.body_check(declaration);
-        let moved = |diagnostic: &Diagnostic| self.diagnostic_moved(diagnostic, start);
-        signature.diagnostics.iter().chain(&body.diagnostics).map(moved).collect()
+        self.diagnostics_move(declaration, signature.diagnostics.iter().chain(&body.diagnostics))
     }
 
     /// The error of an import declaration's path literal that does not decode, R-106, a pattern's import among them.
@@ -1245,17 +1881,80 @@ impl Database {
         Some(self.diagnostic_moved(&error, self.declaration_start(declaration)?))
     }
 
-    /// The errors of a file's lowered functions: each whose stack slots pass `layout::FRAME_BYTES_MAX`, R-330.
+    /// Diagnostics positioned in a declaration's copy, moved into its file.
+    fn diagnostics_move<'moved>(
+        &self,
+        declaration: Declaration,
+        diagnostics: impl Iterator<Item = &'moved Diagnostic>,
+    ) -> Vec<Diagnostic> {
+        let Some(start) = self.declaration_start(declaration) else { return Vec::new() };
+        diagnostics.map(|found| self.diagnostic_moved(found, start)).collect()
+    }
+
+    /// The errors of a file's lowered functions, a generic one's in its instances: each whose stack slots pass
+    /// `layout::FRAME_BYTES_MAX`, R-330.
     pub fn file_code_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         let mut diagnostics = Vec::new();
-        for PlacedDeclaration { declaration, start, is_bodiless, .. } in self.declarations_placed(file) {
-            if is_bodiless {
+        let instances = self.program_instances();
+        for declaration in self.functions_reached(file, |placed| !placed.is_bodiless) {
+            let of_declaration =
+                instances.iter().map(|&(_, instance)| instance).filter(|given| given.declaration(self) == declaration);
+            let frame_bytes = [Instance::of(self, declaration)]
+                .into_iter()
+                .chain(of_declaration)
+                .filter_map(|instance| self.asked(|database| function_code(database, instance)))
+                .map(|code| code.frame_bytes)
+                .max();
+            let Some(frame_bytes) = frame_bytes.filter(|&bytes| bytes > FRAME_BYTES_MAX) else { continue };
+            let error = check::frame_diagnostic(self, declaration, frame_bytes);
+            diagnostics.extend(self.diagnostics_move(declaration, error.iter()));
+        }
+        diagnostics
+    }
+
+    /// The declarations of a file that `wanted` takes, of an outlined file the functions the program reaches.
+    fn functions_reached(&self, file: SourceFile, wanted: impl Fn(&PlacedDeclaration) -> bool) -> Vec<Declaration> {
+        if !is_outlined(self, file) {
+            let declared = self.declarations_placed(file).into_iter().filter(wanted);
+            return declared.map(|placed| placed.declaration).collect();
+        }
+        let instances = self.instances_found();
+        let mut reached: Vec<Declaration> = Vec::new();
+        for declaration in instances.iter().map(|&(_, instance)| instance.declaration(self)) {
+            if declaration.file(self) == file && !reached.contains(&declaration) {
+                reached.push(declaration);
+            }
+        }
+        reached
+    }
+
+    /// The diagnostics of the instances the program reaches of the file's generic functions, each once however many
+    /// instances give it. A mistake in a `std` instance is the compiler's own: its `requires` let the call in.
+    fn instance_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
+        let is_generic = |&declaration: &Declaration| {
+            // One of a later phase reports it itself.
+            let signature = supported(|| self.declaration_signature(declaration));
+            signature.is_ok_and(|signature| signature.function().is_some() && !signature.parameters.is_empty())
+        };
+        if check::file_is_std(self, file) || !self.declarations(file).iter().any(is_generic) {
+            return Vec::new();
+        }
+        let mut diagnostics: Vec<Diagnostic> = Vec::new();
+        for &(_, instance) in self.instances_found().iter() {
+            let declaration = instance.declaration(self);
+            if declaration.file(self) != file {
                 continue;
             }
-            let code = self.asked(|database| function_code(database, declaration));
-            let Some(code) = code.filter(|code| code.frame_bytes > FRAME_BYTES_MAX) else { continue };
-            let error = check::frame_diagnostic(self, declaration, code.frame_bytes);
-            diagnostics.extend(error.map(|error| self.diagnostic_moved(&error, start)));
+            let Ok(body) = supported(|| self.instance_check(instance)) else { continue };
+            for diagnostic in self.diagnostics_move(declaration, body.diagnostics.iter()) {
+                let known = diagnostics.iter().any(|known| {
+                    known.code == diagnostic.code
+                        && known.primary().map(|label| label.span) == diagnostic.primary().map(|label| label.span)
+                });
+                if !known {
+                    diagnostics.push(diagnostic);
+                }
+            }
         }
         diagnostics
     }
@@ -1278,7 +1977,8 @@ impl Database {
     }
 
     /// The checker's diagnostics of a file, in position order, R-142: a declaration with a syntax error gives none for
-    /// the part it stands in, whose one report is the file's own, and every other declaration gives its own.
+    /// the part it stands in, whose one report is the file's own, and every other declaration gives its own. Of an
+    /// outlined file those of what the program reads of it.
     pub fn file_check_diagnostics(&self, file: SourceFile) -> Vec<Diagnostic> {
         match self.file_check(file) {
             (diagnostics, None) => diagnostics,
@@ -1300,9 +2000,13 @@ impl Database {
     /// `file_check` in steps, for a caller that goes on past one that fails: `run` gets the byte a step's failure
     /// belongs to and the step, and answers what it found, `None` when it failed, or why to stop.
     pub fn file_check_by<Stop>(&self, file: SourceFile, run: CheckRun<'_, Stop>) -> Result<Vec<Diagnostic>, Stop> {
+        let mut outline = None;
         let mut declarations: Vec<PlacedDeclaration> = Vec::new();
         run(0, &mut |database| {
-            declarations = database.declarations_placed(file);
+            outline = file_outline(database, file);
+            if outline.is_none() {
+                declarations = database.declarations_placed(file);
+            }
             StepFound::default()
         })?;
         let mut diagnostics: Vec<Diagnostic> = Vec::new();
@@ -1310,6 +2014,21 @@ impl Database {
             diagnostics.extend(run(at, step)?.unwrap_or_default().diagnostics);
             Ok(())
         };
+        if let Some(outline) = &outline {
+            step_run(0, &mut |database| database.outline_diagnostics(file, outline).into_iter().collect())?;
+            let mut instances: Vec<Instance> = Vec::new();
+            step_run(0, &mut |database| {
+                instances = database.outlined_functions(file);
+                StepFound::default()
+            })?;
+            for instance in instances {
+                step_run(0, &mut |database| {
+                    let body = database.instance_check(instance);
+                    let found = database.diagnostics_move(instance.declaration(database), body.diagnostics.iter());
+                    StepFound { diagnostics: found, waits_for: body.waits_for }
+                })?;
+            }
+        }
         for &PlacedDeclaration { declaration, start, is_bodiless, .. } in &declarations {
             step_run(start, &mut |database| {
                 let signature = database.declaration_signature(declaration);
@@ -1324,10 +2043,13 @@ impl Database {
                 StepFound { diagnostics: found, waits_for: body.waits_for }
             })?;
         }
-        step_run(0, &mut |database| {
-            let found = database.asked(|database| scope_diagnostics(database, file));
-            found.iter().map(|found| database.diagnostic_moved(found, 0)).collect()
-        })?;
+        if outline.is_none() {
+            step_run(0, &mut |database| {
+                let found = database.asked(|database| scope_diagnostics(database, file));
+                found.iter().map(|found| database.diagnostic_moved(found, 0)).collect()
+            })?;
+            step_run(0, &mut |database| database.instance_diagnostics(file).into_iter().collect())?;
+        }
         // It reads the signatures of every function of the name, so its failure is the file's and not the declaration's.
         for &PlacedDeclaration { declaration, .. } in &declarations {
             step_run(0, &mut |database| database.duplicate_diagnostic(declaration).into_iter().collect())?;
@@ -1352,32 +2074,12 @@ impl Database {
 
     /// The file's declarations in source order, each followed by the constants of its body.
     pub fn declarations(&self, file: SourceFile) -> Vec<Declaration> {
-        self.declarations_placed(file).into_iter().map(|placed| placed.declaration).collect()
+        declarations(self, file)
     }
 
     /// `declarations`, each with where its copy starts in the file.
     pub fn declarations_placed(&self, file: SourceFile) -> Vec<PlacedDeclaration> {
-        /// Pushes the entries of a summary whose own text starts at `start` of the file.
-        fn stack_push(stack: &mut Vec<PlacedDeclaration>, summary: &FileSummary, start: u32) {
-            let entries = summary.declarations.iter().zip(&summary.entries).rev();
-            stack.extend(entries.map(|(&declaration, entry)| PlacedDeclaration {
-                declaration,
-                start: start + entry.start,
-                is_bodiless: entry.is_bodiless,
-                has_constants: entry.has_constants,
-                has_chains: entry.has_chains,
-            }));
-        }
-        let mut declarations = Vec::new();
-        let mut stack = Vec::new();
-        stack_push(&mut stack, &self.file_summary(file), 0);
-        while let Some(placed) = stack.pop() {
-            declarations.push(placed);
-            if placed.has_constants {
-                stack_push(&mut stack, &body_summary(self, placed.declaration).names, placed.start);
-            }
-        }
-        declarations
+        declarations_placed(self, file)
     }
 
     /// The error of a declaration that duplicates one above it, R-186, at the later name and naming the earlier. It is
@@ -1406,7 +2108,15 @@ impl Database {
                 let start = body_summary(self, owner).names.declared(declaration)?.start;
                 Some(self.declaration_start(owner)? + start)
             }
-            None => self.file_summary(declaration.file(self)).declared(declaration).map(|entry| entry.start),
+            None => {
+                let file = declaration.file(self);
+                match file_outline(self, file) {
+                    Some(outline) => outline
+                        .find(declaration.signature(self) as u64, declaration.ordinal(self))
+                        .map(|entry| entry.span[0]),
+                    None => self.file_summary(file).declared(declaration).map(|entry| entry.start),
+                }
+            }
         }
     }
 
@@ -1416,6 +2126,10 @@ impl Database {
     }
 
     /// The function's stable symbol, R-025.
+    pub fn instance_symbol(&self, instance: Instance) -> String {
+        check::instance_symbol(self, instance)
+    }
+
     pub fn function_symbol(&self, declaration: Declaration) -> String {
         check::function_symbol(self, declaration)
     }
@@ -1509,6 +2223,22 @@ impl Database {
         read(&self.asked(|database| file_parse(database, file)).tree)
     }
 
+    /// Whether the program reads the file declaration by declaration, as it uses them.
+    pub fn is_outlined(&self, file: SourceFile) -> bool {
+        is_outlined(self, file)
+    }
+
+    /// The file's stated name and its imports, without its declarations, read off its outline or its summary.
+    pub fn file_head(&self, file: SourceFile) -> FileHead {
+        file_head(self, file)
+    }
+
+    /// The outline of a file of `std/` that is not read whole.
+    pub fn file_outline(&self, file: SourceFile) -> Option<Arc<Outline>> {
+        self.asked(|database| file_outline(database, file))
+    }
+
+    /// The file's whole summary, read from its tree though the file may have an outline.
     pub fn file_summary(&self, file: SourceFile) -> Arc<FileSummary> {
         self.asked(|database| file_summary(database, file))
     }
@@ -2277,7 +3007,7 @@ pub(crate) fn declaration_edited(
 ) -> Option<EditedDeclaration> {
     let text = SourceText::read(text);
     let tree = tree_of(file.path(db), &text);
-    let edited = summary_build(&tree, text.bytes());
+    let edited = summary_build(&tree, text.bytes(), check::file_is_std(db, file));
     let edited_index = edited.declaration_at(offset)?;
     let entry = &edited.entries[edited_index];
     // An error before the edit was there already; one behind it says that the edit does not fit there.
@@ -2307,7 +3037,7 @@ pub(crate) fn declaration_edited(
 /// The summary of a text the database does not hold, its declarations not interned.
 pub(crate) fn text_summary(path: &Path, text: Vec<u8>) -> FileSummary {
     let text = SourceText::read(text);
-    summary_build(&tree_of(path, &text), text.bytes())
+    summary_build(&tree_of(path, &text), text.bytes(), false)
 }
 
 /// The tree of a file's text; a file that did not read is an empty file without diagnostics, R-380.
@@ -2495,7 +3225,7 @@ fn text_push(text: &mut String, pushed: &str) -> [u32; 2] {
 type Ordinals<'source> = BTreeMap<(Cow<'source, str>, u128), u32>;
 
 /// Adds the declaration `statement` holds to a summary, or each name its scope pattern binds, in source order; `faults`
-/// are the tree's `fault_tokens`.
+/// are the tree's `fault_tokens`, and `by_name` is for a file of `std/`, whose declarations' key is their name's.
 fn entry_push<'source>(
     summary: &mut FileSummary,
     ordinals: &mut Ordinals<'source>,
@@ -2504,6 +3234,7 @@ fn entry_push<'source>(
     faults: &[u32],
     chains: &[u32],
     statement: NodeIndex,
+    by_name: bool,
 ) {
     let Some(declaration) = declaration_node(tree, statement) else { return };
     let public = tree.tokens.kind(tree.main_token(declaration)) == TokenKind::Pub;
@@ -2517,6 +3248,14 @@ fn entry_push<'source>(
     let expands = declaration_expands(tree, source, declaration);
     let mut push =
         |name_text: Cow<'source, str>, (target, binding): (&str, u32), kind, signature: u128, has_constants| {
+            let written = match tree.slot(declaration, 0).filter(|_| by_name && name_text.is_empty()) {
+                Some(name) => source.get(tree.byte_range(name).start as usize..tree.byte_range(name).end as usize),
+                None => Some(name_text.as_bytes()),
+            };
+            let signature = match by_name {
+                true => u128::from(outline::name_key([written.unwrap_or_default()])),
+                false => signature,
+            };
             let name = text_push(&mut summary.text, &name_text);
             let target = text_push(&mut summary.text, target);
             let ordinal = ordinals.entry((name_text, signature)).or_insert(0);
@@ -2602,7 +3341,7 @@ fn body_summary_build(syntax: &DeclarationSyntax) -> BodySummary {
     for (node, block) in constants {
         let first = summary.names.entries.len() as u32;
         // A body is read only when it holds no syntax error.
-        entry_push(&mut summary.names, &mut ordinals, tree, source, &[], &chains, node);
+        entry_push(&mut summary.names, &mut ordinals, tree, source, &[], &chains, node, false);
         summary.entry_blocks.resize(summary.names.entries.len(), block);
         let entries = [first, summary.names.entries.len() as u32];
         let Some(constant) = declaration_node(tree, node) else { continue };
@@ -2902,8 +3641,8 @@ fn names_swallowed_push(tree: &SyntaxTree, source: &[u8], lost: &mut NamesLost) 
     }
 }
 
-/// The summary of a file's tree, its declarations not yet interned.
-fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
+/// The summary of a file's tree, its declarations not yet interned; `by_name` for a file of `std/`.
+fn summary_build(tree: &SyntaxTree, source: &[u8], by_name: bool) -> FileSummary {
     let mut summary = FileSummary::default();
     let mut ordinals = Ordinals::new();
     let faults = fault_tokens(tree);
@@ -2918,7 +3657,7 @@ fn summary_build(tree: &SyntaxTree, source: &[u8]) -> FileSummary {
             }
             continue;
         }
-        entry_push(&mut summary, &mut ordinals, tree, source, &faults, &chains, statement);
+        entry_push(&mut summary, &mut ordinals, tree, source, &faults, &chains, statement, by_name);
     }
     summary.entries_order();
     let mut imports: Vec<(u32, Import)> = Vec::new();
@@ -3135,9 +3874,11 @@ mod tests {
         file_codes([CORE, text], MAIN)
     }
 
-    /// The codes of the check of `path`, the prelude or the main file of those two texts, each with its line.
+    /// The codes of the check of `path`, the prelude or the main file of those two texts, each with its line. It is the
+    /// file a command names, so it is read whole.
     fn file_codes(texts: [&str; 2], path: &str) -> Vec<(Code, usize)> {
         let mut database = database();
+        database.roots_set(vec![PathBuf::from(path)]);
         let paths = ["/std/core.nl", MAIN];
         let edit = database.apply_edit(&paths.map(PathBuf::from), texts.map(read).into());
         let file = edit.added.into_iter().find(|&file| database.path(file) == Path::new(path)).expect("it is added");
@@ -3287,9 +4028,10 @@ mod tests {
         pub const twice := fn(value: u8) -> u8 {\n    return value + value;\n};\n";
 
     /// The memos salsa verified or executed, as `query(id)`, while `after` ran, once `before` had run over `files` and
-    /// `edited` had replaced `main.nl`.
+    /// `edited` had replaced `main.nl`; `roots` are the files a command names, read whole.
     fn memos_visited(
         files: &[(&str, &str)],
+        roots: &[&str],
         edited: &str,
         before: impl Fn(&Database),
         after: impl Fn(&Database),
@@ -3305,6 +4047,7 @@ mod tests {
             }
         };
         let mut database = Database::with_events(layout, 8, Box::new(events));
+        database.roots_set(roots.iter().map(PathBuf::from).collect());
         let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
             files.iter().map(|(path, text)| (PathBuf::from(path), read(text))).unzip();
         database.apply_edit(&paths, texts);
@@ -3334,7 +4077,7 @@ mod tests {
             file_ask(database, "/std/core.nl");
             file_ask(database, MAIN);
         };
-        let visited = memos_visited(&files, &edited, ask, ask);
+        let visited = memos_visited(&files, &["/std/core.nl"], &edited, ask, ask);
         let count = |query: &str| visited.iter().filter(|key| key.starts_with(&format!("{query}("))).count();
         assert_eq!(count("file_parse"), 0, "apply_edit parsed main.nl, and nothing reads a std tree: {visited:?}");
         assert_eq!(count("language_items"), 1, "verified once, by itself: {visited:?}");
@@ -3356,7 +4099,7 @@ mod tests {
             let mut files = vec![(MAIN, USER), ("/std/core.nl", OPERATORS_CORE)];
             files.extend(texts.iter().map(|(path, text)| (path.as_str(), text.as_str())));
             let before = |database: &Database| files.iter().for_each(|(path, _)| file_ask(database, path));
-            memos_visited(&files, &edited, before, |database| file_ask(database, MAIN))
+            memos_visited(&files, &[], &edited, before, |database| file_ask(database, MAIN))
         };
         let (few, many) = (visits(1), visits(20));
         assert_eq!(few.len(), many.len(), "the edit's work grows with the program: {many:?}");

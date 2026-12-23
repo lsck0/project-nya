@@ -4,6 +4,9 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use super::generics::{
+    CompileTimeParameter, Requirement, SIZES_MAX, attached_name, requirement_missed, requirements_read, type_operator,
+};
 use super::integers::{
     LiteralError, LiteralValue, literal_noun, literal_parse, literal_value, number_literal, string_problem_text,
 };
@@ -34,6 +37,8 @@ pub enum Implementation {
         library: NameId,
     },
     Intrinsic(Intrinsic),
+    /// A function a shape requires of its members, whose type mentions `Self`, R-223; nothing calls it.
+    Requirement,
     /// A function without a body or a mark that gives one, its diagnostic reported.
     Missing,
 }
@@ -46,21 +51,55 @@ pub struct FunctionSignature {
     pub implementation: Implementation,
 }
 
-/// A struct field's name and type.
+/// A struct field's name and type, and whether it declares a default, R-049.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FieldSignature {
     pub name: NameId,
     pub field_type: Type,
+    pub has_default: bool,
 }
-const _: () = assert!(size_of::<FieldSignature>() == 8);
+const _: () = assert!(size_of::<FieldSignature>() == 12);
 
-/// A union variant's name and the type it carries, `None` for one that carries nothing.
+/// A union variant's name, the type it carries, `None` for one that carries nothing, and whether it is `@implicit`,
+/// so a value of that type builds it, R-120.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct VariantSignature {
     pub name: NameId,
     pub payload: Option<Type>,
+    pub implicit: bool,
 }
-const _: () = assert!(size_of::<VariantSignature>() == 12);
+const _: () = assert!(size_of::<VariantSignature>() == 16);
+
+/// What an attached function serves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Owner {
+    /// Nothing: a free operator, `(_ .. _)`.
+    Free,
+    Scalar(Scalar),
+    /// A declared type, and every type a constructor builds.
+    Declared(Declaration),
+}
+
+impl Owner {
+    /// The owner of what is attached to a type; `None` for a pointer, a function or a storage, which has nothing.
+    pub(super) fn of(db: Db<'_>, written: Type) -> Option<Self> {
+        match (written.as_scalar(), written.as_declared(db)) {
+            (Some(scalar), _) => Some(Self::Scalar(scalar)),
+            (None, Some((declaration, _))) => Some(Self::Declared(declaration)),
+            (None, None) => None,
+        }
+    }
+}
+
+/// An attached function, `T.name` or `T.(_[_])`, R-185, or a free operator, by the name `Attachments` finds it by.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AttachedSignature {
+    pub owner: Owner,
+    pub name: NameId,
+    /// The precedence group its `@precedence` mark joins, R-269.
+    pub group: Option<NameId>,
+    pub function: FunctionSignature,
+}
 
 /// What an operator declaration declares: `Owner.(_ + _)` or the conversion `Owner.(_)`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -79,8 +118,13 @@ pub enum SignatureKind {
     Error,
     Function(FunctionSignature),
     Operator(OperatorSignature),
+    Attached(AttachedSignature),
     /// A `meta` primitive, whose arguments and result the checker knows.
     Primitive(Primitive),
+    /// A function from types to a type, `type.(_[_])`, evaluated where a type names it.
+    TypeFunction,
+    /// A literal hook, `T.(.{ _ })`, R-280, a macro.
+    Hook,
     Struct(Vec<FieldSignature>),
     /// A union's variants in declaration order, none for `noreturn`, R-060.
     Union(Vec<VariantSignature>),
@@ -115,19 +159,34 @@ pub enum SignatureKind {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Signature {
     pub kind: SignatureKind,
+    /// The compile time parameters, R-051, a type's as declared and a function's `$T` in the order it names them.
+    pub parameters: Vec<CompileTimeParameter>,
+    pub requirements: Vec<Requirement>,
     pub item: Option<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl Signature {
     pub(crate) fn error() -> Self {
-        Self { kind: SignatureKind::Error, item: None, diagnostics: Vec::new() }
+        Self {
+            kind: SignatureKind::Error,
+            parameters: Vec::new(),
+            requirements: Vec::new(),
+            item: None,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    /// Whether it has an error of its own, or its declaration does not parse, so nothing that misses it is a second one.
+    pub(super) fn is_mistaken(&self) -> bool {
+        self.kind == SignatureKind::Error || !self.diagnostics.is_empty()
     }
 
     pub fn function(&self) -> Option<&FunctionSignature> {
         match &self.kind {
             SignatureKind::Function(function) => Some(function),
             SignatureKind::Operator(operator) => Some(&operator.function),
+            SignatureKind::Attached(attached) => Some(&attached.function),
             _ => None,
         }
     }
@@ -152,6 +211,7 @@ impl Signature {
                 Implementation::Intrinsic(intrinsic) => {
                     format!(" intrinsic {} {} {}", intrinsic.operand, intrinsic.operation.name(), intrinsic.target)
                 }
+                Implementation::Requirement => " requirement".to_owned(),
                 Implementation::Missing => " missing".to_owned(),
             };
             format!("fn({}) -> {}{how}", parameters.join(", "), type_name(db, function.result))
@@ -160,6 +220,16 @@ impl Signature {
             SignatureKind::Error => "error".to_owned(),
             SignatureKind::Function(function) => function_line(function),
             SignatureKind::Primitive(primitive) => format!("primitive {primitive:?}").to_lowercase(),
+            SignatureKind::TypeFunction => "type function".to_owned(),
+            SignatureKind::Hook => "literal hook".to_owned(),
+            SignatureKind::Attached(attached) => {
+                let owner = match attached.owner {
+                    Owner::Free => String::new(),
+                    Owner::Scalar(scalar) => format!("{scalar}."),
+                    Owner::Declared(declaration) => format!("{}.", queries::declaration_name(db, declaration)),
+                };
+                format!("{owner}{} {}", name_text(db, attached.name), function_line(&attached.function))
+            }
             SignatureKind::Operator(operator) => {
                 let symbol = name_text(db, operator.operator);
                 let form = if symbol.is_empty() { "(_)".to_owned() } else { format!("(_ {symbol} _)") };
@@ -214,14 +284,45 @@ impl Signature {
 }
 
 /// Reads types and marks out of a signature copy, collecting its diagnostics.
-struct SignatureReader<'reader> {
+pub(super) struct SignatureReader<'reader> {
     db: Db<'reader>,
     scope: Scope,
     view: View<'reader>,
     /// The locals a type written in a body sees, whose names may be the prelude's, R-210; none for a signature.
     locals: &'reader [Bound<'reader>],
-    diagnostics: Vec<Diagnostic>,
     seen: Seen<'reader>,
+    pub(super) diagnostics: Vec<Diagnostic>,
+    /// The compile time parameters in scope, R-051.
+    pub(super) parameters: Vec<CompileTimeParameter>,
+    /// Their arguments in an instance; none in a signature, whose types name them.
+    pub(super) arguments: Vec<Type>,
+    /// What the function read last requires of them.
+    requirements: Vec<Requirement>,
+    /// Whether a `$T` declares a parameter, as in a function's parameter types.
+    declares: bool,
+}
+
+impl<'reader> SignatureReader<'reader> {
+    pub(super) fn new(
+        db: Db<'reader>,
+        scope: Scope,
+        view: View<'reader>,
+        locals: &'reader [Bound<'reader>],
+        seen: Seen<'reader>,
+    ) -> Self {
+        Self {
+            db,
+            scope,
+            view,
+            locals,
+            seen,
+            diagnostics: Vec::new(),
+            parameters: Vec::new(),
+            arguments: Vec::new(),
+            requirements: Vec::new(),
+            declares: false,
+        }
+    }
 }
 
 impl SignatureReader<'_> {
@@ -289,12 +390,27 @@ impl SignatureReader<'_> {
         SignatureKind::Error
     }
 
-    /// The type a type expression names, R-030, R-106: a scalar, a declared type, `*T`, `*mut T`,
-    /// `fn(T) -> U` or `scope.T`.
-    fn type_read(&mut self, node: NodeIndex) -> Type {
+    /// The type a type expression names, R-030, R-106: a scalar, a declared type, a compile time parameter, `*T`,
+    /// `*mut T`, `?T`, `T[count]`, a constructor's `Slice(T)`, `fn(T) -> U` or `scope.T`.
+    pub(super) fn type_read(&mut self, node: NodeIndex) -> Type {
         let view = &self.view;
         match view.kind(node) {
             NodeKind::Error => Type::ERROR,
+            NodeKind::Paren => match view.slot(node, 0) {
+                Some(inner) => self.type_read(inner),
+                None => Type::ERROR,
+            },
+            NodeKind::CompileTime => self.parameter_declare(node, false),
+            NodeKind::Call => self.application_read(node),
+            NodeKind::Index => self.sizes_read(node),
+            NodeKind::Identifier if let Some((bound, is_value)) = self.parameter_find(view.token_text(node)) => {
+                if is_value {
+                    let (name, span) = (self.view.token_text(node), self.view.token_span(node));
+                    self.error(Code::KindWrong, format!("`{name}` is a value, no type"), span, "a type goes here");
+                    return Type::ERROR;
+                }
+                bound
+            }
             NodeKind::Identifier | NodeKind::Member => {
                 let Some(names) = path_names(view, node) else { harness::not_supported("P1a") };
                 let (first, span) = names[0];
@@ -327,6 +443,10 @@ impl SignatureReader<'_> {
                     return Type::ERROR;
                 }
                 let [operator, operand] = children.as_slice() else { harness::not_supported("P1a") };
+                if view.kind(*operator) == NodeKind::Operator && view.token_text(*operator) == "?" {
+                    let payload = self.type_read(*operand);
+                    return self.type_operator_apply("?_", &[payload], *operator);
+                }
                 // Neighbouring `*` are one token, `**T`.
                 let levels = view.token_text(*operator).len();
                 if view.kind(*operator) != NodeKind::Operator
@@ -382,6 +502,12 @@ impl SignatureReader<'_> {
                 let entry = named.first_entry();
                 self.seen.uses(span, Target::Declaration(entry.declaration));
                 if entry.kind == DeclarationKind::Type {
+                    let taken = queries::type_parameters(self.db, entry.declaration).parameters.len();
+                    if taken > 0 {
+                        let message = format!("`{name}` takes {taken} arguments, given none");
+                        self.error(Code::ArgumentsInvalid, message, span, "a constructor of types");
+                        return Type::ERROR;
+                    }
                     let written = Type::named(self.db, entry.declaration);
                     self.seen.typed(|| whole, written);
                     written
@@ -391,6 +517,221 @@ impl SignatureReader<'_> {
                     self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
                     Type::ERROR
                 }
+            }
+        }
+    }
+
+    /// The parameter a name means and whether it is a value: its argument in an instance, itself in a signature.
+    fn parameter_find(&self, name: &str) -> Option<(Type, bool)> {
+        let index = self.parameters.iter().position(|parameter| name_text(self.db, parameter.name) == name)?;
+        let bound = self.arguments.get(index).copied();
+        Some((bound.unwrap_or_else(|| Type::parameter(self.db, index as u32)), self.parameters[index].is_value))
+    }
+
+    /// `$T` or `$count` in a parameter's type, which declares a compile time parameter at its first use, R-051.
+    fn parameter_declare(&mut self, node: NodeIndex, is_value: bool) -> Type {
+        let name = self.view.slot(node, 0).filter(|&name| self.view.kind(name) == NodeKind::Identifier);
+        let Some(name) = name.filter(|_| self.declares) else { harness::not_supported("P5") };
+        let name = self.view.token_text(name);
+        if let Some((bound, known_value)) = self.parameter_find(name) {
+            if known_value == is_value {
+                return bound;
+            }
+            let span = self.view.token_span(node);
+            self.error(Code::KindWrong, format!("`${name}` is both a type and a value"), span, "declared before");
+            return Type::ERROR;
+        }
+        self.parameters.push(CompileTimeParameter { name: name_intern(self.db, name), is_value });
+        Type::parameter(self.db, self.parameters.len() as u32 - 1)
+    }
+
+    /// A value argument, a `u64`: a number, a parameter or a constant; any other value waits for the interpreter.
+    fn value_read(&mut self, node: NodeIndex) -> Type {
+        let span = self.view.span(node);
+        let value = match self.view.kind(node) {
+            NodeKind::CompileTime => return self.parameter_declare(node, true),
+            NodeKind::Paren => {
+                return self.view.slot(node, 0).map_or(Type::ERROR, |inner| self.value_read(inner));
+            }
+            NodeKind::Number => {
+                let written = self.view.number_text(node, false);
+                match self.number_constant_read(&written, Some(Type::scalar(Scalar::U64)), span) {
+                    SignatureKind::Integer { value, .. } => value,
+                    _ => return Type::ERROR,
+                }
+            }
+            NodeKind::Identifier | NodeKind::Member => {
+                let name = self.view.token_text(node);
+                if self.view.kind(node) == NodeKind::Identifier {
+                    match self.parameter_find(name) {
+                        Some((bound, true)) => return bound,
+                        Some((_, false)) => {
+                            let message = format!("`{name}` is a type, no value");
+                            self.error(Code::KindWrong, message, span, "a value goes here");
+                            return Type::ERROR;
+                        }
+                        None if name == "_" => harness::not_supported("P5"),
+                        None => {}
+                    }
+                }
+                let Some(names) = path_names(&self.view, node) else { harness::not_supported("P3") };
+                let Some(found) = self.path_find(&names, "constant") else { return Type::ERROR };
+                let (name, span) = names[names.len() - 1];
+                if let Some(error) = found.missing(self.db, "constant", name, span) {
+                    self.diagnostics.push(error);
+                    return Type::ERROR;
+                }
+                let Some(declaration) = found.declaration() else {
+                    if found != (Found::Nothing { silent: true }) {
+                        self.error(Code::KindWrong, format!("`{name}` is no value"), span, "a value goes here");
+                    }
+                    return Type::ERROR;
+                };
+                match queries::declaration_signature(self.db, declaration).kind {
+                    SignatureKind::Integer { value, .. } => value,
+                    SignatureKind::Error => return Type::ERROR,
+                    _ => harness::not_supported("P3"),
+                }
+            }
+            _ => harness::not_supported("P3"),
+        };
+        match lang::integer_literal(Scalar::U64, value) {
+            Ok(bits) => Type::value(self.db, bits as u64),
+            Err(lang::LiteralError::OutOfRange { minimum, maximum }) => {
+                let message = format!("`{value}` is out of the range of `u64`, {minimum} to {maximum}");
+                self.error(Code::LiteralInvalid, message, span, "out of range");
+                Type::ERROR
+            }
+        }
+    }
+
+    /// The types and values of a constructor's or type operator's arguments, `None` after a mistake.
+    fn arguments_read(&mut self, parameters: &[CompileTimeParameter], nodes: &[NodeIndex]) -> Option<Vec<Type>> {
+        let arguments: Vec<Type> = nodes
+            .iter()
+            .zip(parameters)
+            .map(|(&node, parameter)| if parameter.is_value { self.value_read(node) } else { self.type_read(node) })
+            .collect();
+        (!arguments.contains(&Type::ERROR)).then_some(arguments)
+    }
+
+    /// `Slice(*T)` and `meta.storage(T, count)`: a type constructor over its arguments, R-051.
+    fn application_read(&mut self, node: NodeIndex) -> Type {
+        let Some(callee) = self.view.slot(node, 0) else { return Type::ERROR };
+        let nodes = self.view.slot(node, 1).map(|list| self.view.children(list)).unwrap_or_default();
+        let Some(names) = path_names(&self.view, callee) else { harness::not_supported("P5") };
+        let Some(found) = self.path_find(&names, "type") else { return Type::ERROR };
+        let (name, span) = names[names.len() - 1];
+        let whole = self.view.span(node);
+        let named = match found {
+            Found::Declarations(named) if named.first_entry().faulty => return Type::ERROR,
+            Found::Declarations(named) => named,
+            found => return self.type_of_found(found, name, span, whole),
+        };
+        let declaration = named.first();
+        self.seen.uses(span, Target::Declaration(declaration));
+        let takes = |reader: &mut Self, count: usize| {
+            let message = format!("`{name}` takes {count} arguments, given {}", nodes.len());
+            reader.error(Code::ArgumentsInvalid, message, span, "applied here");
+            Type::ERROR
+        };
+        if declaration_kind(self.db, declaration) == Some(DeclarationKind::Type) {
+            let head = queries::type_parameters(self.db, declaration);
+            if head.is_unparsed {
+                return Type::ERROR;
+            }
+            if head.parameters.len() != nodes.len() || nodes.is_empty() {
+                return takes(self, head.parameters.len());
+            }
+            let Some(arguments) = self.arguments_read(&head.parameters, &nodes) else { return Type::ERROR };
+            if let Some(missed) = requirement_missed(self.db, &head.requirements, &arguments) {
+                self.error(Code::ArgumentsInvalid, format!("`{name}` {missed}"), self.view.span(node), "here");
+                return Type::ERROR;
+            }
+            let written = self.sized(Type::declared(self.db, declaration, &arguments), node);
+            self.seen.typed(|| whole, written);
+            return written;
+        }
+        match queries::declaration_signature(self.db, declaration).kind {
+            SignatureKind::Primitive(Primitive::Storage) => {
+                let [element, count] = nodes.as_slice() else { return takes(self, 2) };
+                let (element, count) = (self.type_read(*element), self.value_read(*count));
+                if element.is_error() || count.is_error() {
+                    return Type::ERROR;
+                }
+                self.sized(Type::storage(self.db, element, count), node)
+            }
+            SignatureKind::Error => Type::ERROR,
+            SignatureKind::Function(_) | SignatureKind::TypeFunction | SignatureKind::Primitive(_) => {
+                harness::not_supported("P3")
+            }
+            _ => {
+                self.error(Code::KindWrong, format!("`{name}` is no type"), span, "a type goes here");
+                Type::ERROR
+            }
+        }
+    }
+
+    /// `written` unless it is past the bound on a type's parts, an error at `node`.
+    fn sized(&mut self, written: Type, node: NodeIndex) -> Type {
+        if !written.is_too_large(self.db) {
+            return written;
+        }
+        let message = format!("this type is built of more than {} types", super::types::TYPE_PARTS_MAX);
+        self.error(Code::ArgumentsInvalid, message, self.view.span(node), "too large");
+        Type::ERROR
+    }
+
+    /// `T[count]` and its composite forms up to four sizes, in index order: `u8[3][4]` is three rows of four, R-277.
+    fn sizes_read(&mut self, node: NodeIndex) -> Type {
+        let mut sizes = Vec::new();
+        let mut element = node;
+        while self.view.kind(element) == NodeKind::Index {
+            let list = self.view.slot(element, 1).map(|list| self.view.children(list)).unwrap_or_default();
+            // `T[]` is a dynamic array.
+            let [size] = list.as_slice() else { harness::not_supported("P5") };
+            sizes.push(*size);
+            match self.view.slot(element, 0) {
+                Some(inner) => element = inner,
+                None => return Type::ERROR,
+            }
+        }
+        sizes.reverse();
+        if sizes.len() > SIZES_MAX {
+            let message =
+                format!("a type takes at most {SIZES_MAX} sizes, given {}; parenthesize the inner array", sizes.len());
+            self.error(Code::ArgumentsInvalid, message, self.view.span(sizes[SIZES_MAX]), "a fifth size");
+            return Type::ERROR;
+        }
+        let mut arguments = vec![self.type_read(element)];
+        for &size in &sizes {
+            arguments.push(self.value_read(size));
+        }
+        self.type_operator_apply(&format!("_{}", "[_]".repeat(sizes.len())), &arguments, node)
+    }
+
+    /// The type an operator of `std/core` on types gives, `type.(?_)` or `type.(_[_])`.
+    fn type_operator_apply(&mut self, name: &str, arguments: &[Type], node: NodeIndex) -> Type {
+        if arguments.contains(&Type::ERROR) {
+            return Type::ERROR;
+        }
+        let span = self.view.token_span(node);
+        if name == "?_" && queries::language_items(self.db).option.is_none() && !prelude_broken(self.db) {
+            let message = "`?T` is an `Option(T)`, and `std/core.nl` marks no `@lang(.option)`".to_owned();
+            self.error(Code::LanguageItemInvalid, message, span, "an option");
+            return Type::ERROR;
+        }
+        match type_operator(self.db, name, arguments) {
+            Some(Ok(written)) => self.sized(written, node),
+            Some(Err(message)) => {
+                self.error(Code::ArgumentsInvalid, message, span, "applied here");
+                Type::ERROR
+            }
+            None if prelude_broken(self.db) => Type::ERROR,
+            None => {
+                let message = format!("`std/core.nl` declares no type operator `type.({name})`");
+                self.error(Code::OperatorUnknown, message, span, "applied here");
+                Type::ERROR
             }
         }
     }
@@ -547,11 +888,11 @@ impl SignatureReader<'_> {
             }
             SignatureKind::Function(_)
             | SignatureKind::Operator(_)
+            | SignatureKind::Attached(_)
             | SignatureKind::Primitive(_)
             | SignatureKind::Skipped => harness::not_supported("P3"),
-            SignatureKind::Error | SignatureKind::Alias(_) => {
-                return SignatureKind::Error;
-            }
+            SignatureKind::TypeFunction | SignatureKind::Hook => harness::not_supported("P5"),
+            SignatureKind::Error | SignatureKind::Alias(_) => return SignatureKind::Error,
         };
         if own == declared {
             return kind;
@@ -575,10 +916,11 @@ impl SignatureReader<'_> {
             let message = "a function type takes no body".to_owned();
             self.error(Code::UnexpectedToken, message, span, "a body");
         }
-        for slot in [0, 3, 4] {
-            if self.view.slot(function, slot).is_some() {
-                harness::not_supported("P1a");
-            }
+        if self.view.slot(function, 0).is_some() {
+            harness::not_supported("P1a");
+        }
+        if self.view.slot(function, 4).is_some() {
+            harness::not_supported("P5");
         }
         let mut names = Vec::new();
         let mut parameters = Vec::new();
@@ -590,6 +932,7 @@ impl SignatureReader<'_> {
                 if self.view.slot(parameter, 2).is_some() {
                     harness::not_supported("P2");
                 }
+                self.declares = !is_type;
                 let first = self.view.slot(parameter, 0);
                 let (name, parameter_type) = match (first, self.view.slot(parameter, 1)) {
                     (name, Some(node)) => (name, self.type_read(node)),
@@ -607,12 +950,20 @@ impl SignatureReader<'_> {
                 }
                 names.push(name_intern(self.db, name.map_or("", |name| self.view.token_text(name))));
                 parameters.push(parameter_type);
+                self.declares = false;
             }
         }
         let result = match self.view.slot(function, 2) {
             Some(node) => self.type_read(node),
             None => self.void_type(function),
         };
+        match self.view.slot(function, 3) {
+            Some(requires) if !is_type => {
+                self.requirements = requirements_read(self.db, self.scope, &self.view, requires, &self.parameters);
+            }
+            Some(_) => harness::not_supported("P5"),
+            None => {}
+        }
         if matches!(implementation, Implementation::CImport { .. }) {
             self.c_import_types_check(&parameters, result);
         }
@@ -747,8 +1098,10 @@ impl SignatureReader<'_> {
                         self.error(Code::MarkInvalid, message, span, "outside `std/`");
                         continue;
                     }
-                    let name = argument.filter(|_| one).and_then(|argument| string_value(&self.view, argument));
-                    let Some(name) = name else {
+                    let effect = matches!(mark.arguments.as_slice(), [_, effect]
+                        if self.view.text(*effect).split_whitespace().eq([".{", "effect", "=", "true", "}"]));
+                    let name = argument.filter(|_| one || effect);
+                    let Some(name) = name.and_then(|argument| string_value(&self.view, argument)) else {
                         let message = "`@intrinsic` takes one name, `@intrinsic(\"u8.add\")`".to_owned();
                         self.error(Code::MarkInvalid, message, span, "no intrinsic named");
                         continue;
@@ -839,21 +1192,6 @@ impl SignatureReader<'_> {
     }
 }
 
-/// The type a type expression of `view` names, with the diagnostics of reading it: for a type written in a body, which
-/// sees `locals`.
-pub(super) fn type_read<'read>(
-    db: Db<'read>,
-    scope: Scope,
-    view: View<'read>,
-    locals: &'read [Bound<'read>],
-    node: NodeIndex,
-    seen: Seen<'read>,
-) -> (Type, Vec<Diagnostic>) {
-    let mut reader = SignatureReader { db, scope, view, locals, diagnostics: Vec::new(), seen };
-    let written = reader.type_read(node);
-    (written, reader.diagnostics)
-}
-
 /// The operator between the blanks of `Owner.(_ + _)`; `None` for any other form.
 fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -> Option<&'syntax str> {
     let form = view.slot(name, 1).map_or("", |node| view.text(node));
@@ -866,7 +1204,7 @@ fn operator_written<'syntax>(view: &View<'syntax>, name: NodeIndex) -> Option<&'
 
 /// The owner and the operator of a prelude's `Owner.(_ + _)`, or of its conversion, `Owner.(_)`, whose operator is
 /// empty, read from the declaration's name alone. `None` for any other declaration and where the name does not tell,
-/// which the signature then answers.
+/// which the signature then answers: an owner that is no plain name among them.
 pub(super) fn prelude_operator_read(db: Db<'_>, declaration: Declaration) -> Option<(Type, String)> {
     if prelude(db) != Some(declaration.file(db)) {
         return None;
@@ -879,8 +1217,8 @@ pub(super) fn prelude_operator_read(db: Db<'_>, declaration: Declaration) -> Opt
         NodeKind::MemberOperator => operator_written(&view, name)?,
         _ => return None,
     };
-    let scope = Scope::of(db, declaration);
-    let (owner, _) = type_read(db, scope, view, &[], view.slot(name, 0)?, Seen::NOTHING);
+    let owner = view.slot(name, 0).filter(|&owner| view.kind(owner) == NodeKind::Identifier)?;
+    let owner = SignatureReader::new(db, Scope::of(db, declaration), view, &[], Seen::NOTHING).type_read(owner);
     (!owner.is_error()).then(|| (owner, operator.to_owned()))
 }
 
@@ -908,7 +1246,7 @@ pub(super) fn signature_copy_read<'read>(
         return Signature::error();
     }
     let scope = Scope::of(db, declaration);
-    let mut reader = SignatureReader { db, scope, view, locals: &[], diagnostics: Vec::new(), seen };
+    let mut reader = SignatureReader::new(db, scope, view, &[], seen);
     for slot in [3, 4] {
         if reader.view.slot(node, slot).is_some() {
             harness::not_supported("P1a");
@@ -936,15 +1274,41 @@ pub(super) fn signature_copy_read<'read>(
         (None, Some((intrinsic, _))) => Implementation::Intrinsic(*intrinsic),
         (None, None) => Implementation::Missing,
     };
-    let function_type = declared_type.filter(|&node| reader.view.kind(node) == NodeKind::Function);
-    if let (Some(primitive), Some(_), None) = (marks.primitive, function_type, value) {
-        return Signature { kind: SignatureKind::Primitive(primitive), item: None, diagnostics: reader.diagnostics };
+    let attached = name_node.and_then(|name| attached_name(&reader.view, name));
+    if let Some(primitive) = marks.primitive {
+        let kind = SignatureKind::Primitive(primitive);
+        return Signature { kind, diagnostics: reader.diagnostics, ..Signature::error() };
     }
+    if let Some((owner, name)) = &attached {
+        let kind = match (owner.as_str(), name.as_str()) {
+            (_, ".{_}") => Some(SignatureKind::Hook),
+            ("type", _) => Some(SignatureKind::TypeFunction),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            if prelude(db) != Some(file) {
+                harness::not_supported("P5");
+            }
+            let item = marks.item.and_then(|(row, mark)| reader.item_check(row, mark, declaration, &kind));
+            return Signature { kind, item, diagnostics: reader.diagnostics, ..Signature::error() };
+        }
+    }
+    let function_type = declared_type.filter(|&node| reader.view.kind(node) == NodeKind::Function);
     let is_alias = value.is_some_and(|value| reader.view.kind(value) != NodeKind::Function)
         && declaration_kind(db, declaration) == Some(DeclarationKind::Alias);
     let named_value = value.and_then(|value| path_names(&reader.view, value));
     let kind = match (function_type, value.map(|value| (value, reader.view.kind(value)))) {
         _ if is_alias => reader.alias_read(declaration, node),
+        // An attachment without a value is a requirement of its shape, R-223, and one whose type does not mention
+        // `Self` a forward declaration, which P5 checks.
+        (Some(function), None) if attached.is_some() && marks.implementation_mark.is_none() => {
+            reader.parameters.push(CompileTimeParameter { name: name_intern(db, "Self"), is_value: false });
+            let read = reader.function_read(function, Implementation::Requirement);
+            if !read.parameters.iter().chain([&read.result]).any(|written| written.is_generic(db)) {
+                harness::not_supported("P5");
+            }
+            SignatureKind::Function(read)
+        }
         (Some(function), None) => {
             // A body on the type, a `:` written for `:=`, is `function_read`'s one error, R-380.
             let bodied = reader.view.slot(function, 5).is_some();
@@ -967,45 +1331,35 @@ pub(super) fn signature_copy_read<'read>(
             SignatureKind::Function(reader.function_read(function, Implementation::Body))
         }
         (None, Some((members, NodeKind::Struct))) => {
-            for slot in [0, 1, 3] {
-                if reader.view.slot(members, slot).is_some() {
-                    harness::not_supported("P5");
-                }
-            }
-            let mut fields = Vec::new();
+            reader.head_read(declaration, members);
+            let mut fields: Vec<FieldSignature> = Vec::new();
             let mut named = BTreeSet::new();
-            if let Some(list) = reader.view.slot(members, 2) {
-                for field in reader.view.children(list) {
-                    // A field's default is a constant the interpreter evaluates, R-049.
-                    if reader.view.slot(field, 2).is_some() {
-                        harness::not_supported("P3");
-                    }
-                    let name = reader.member_name_read(field, &mut named);
-                    let field_type = match reader.view.slot(field, 1) {
-                        Some(node) => reader.type_read(node),
-                        None => harness::not_supported("P1a"),
-                    };
-                    if let Some(name) = reader.view.slot(field, 0) {
-                        seen.field(reader.view.token_span(name), fields.len() as u32, field_type);
-                    }
-                    fields.push(FieldSignature { name, field_type });
+            for field in reader.view.slot(members, 2).map(|list| reader.view.children(list)).unwrap_or_default() {
+                let name = reader.member_name_read(field, &mut named);
+                let Some(node) = reader.view.slot(field, 1) else { harness::not_supported("P1a") };
+                let field_type = reader.type_read(node);
+                if let Some(name) = reader.view.slot(field, 0) {
+                    seen.field(reader.view.token_span(name), fields.len() as u32, field_type);
                 }
+                fields.push(FieldSignature { name, field_type, has_default: reader.view.slot(field, 2).is_some() });
             }
             SignatureKind::Struct(fields)
         }
         (None, Some((members, NodeKind::Union))) => {
-            for (slot, phase) in [(0, "P1b"), (1, "P6"), (3, "P5")] {
-                if reader.view.slot(members, slot).is_some() {
-                    harness::not_supported(phase);
-                }
+            if reader.view.slot(members, 1).is_some() {
+                harness::not_supported("P6");
             }
-            let mut variants = Vec::new();
+            reader.head_read(declaration, members);
+            let mut variants: Vec<VariantSignature> = Vec::new();
             let mut named = BTreeSet::new();
-            let list = reader.view.slot(members, 2).map(|list| reader.view.children(list)).unwrap_or_default();
-            for variant in list {
+            for member in reader.view.slot(members, 2).map(|list| reader.view.children(list)).unwrap_or_default() {
+                let (variant, implicit) = reader.variant_marks(member);
                 let name = reader.member_name_read(variant, &mut named);
+                if reader.view.slot(variant, 2).is_some() {
+                    harness::not_supported("P1a");
+                }
                 let payload = reader.view.slot(variant, 1).map(|node| reader.type_read(node));
-                variants.push(VariantSignature { name, payload });
+                variants.push(VariantSignature { name, payload, implicit });
             }
             SignatureKind::Union(variants)
         }
@@ -1077,10 +1431,14 @@ pub(super) fn signature_copy_read<'read>(
     let kind = match name_node.map(|name| (name, reader.view.kind(name))) {
         Some((_, NodeKind::Identifier)) => kind,
         Some((_, NodeKind::Literal)) if is_alias => kind,
-        Some((name, NodeKind::MemberOperator | NodeKind::Convert)) => {
-            reader.operator_read(name, kind, marks.precedence.as_deref().map(|group| name_intern(db, group)))
+        Some((name, NodeKind::Member)) => match reader.member_owner_check(declaration, name, kind) {
+            kind @ SignatureKind::Function(_) => reader.attached_read(name, attached, kind, None),
+            kind => kind,
+        },
+        Some((name, NodeKind::MemberOperator | NodeKind::Convert | NodeKind::OperatorName)) => {
+            let group = marks.precedence.as_deref().map(|group| name_intern(db, group));
+            reader.attached_read(name, attached, kind, group)
         }
-        Some((name, NodeKind::Member)) => reader.member_owner_check(declaration, name, kind),
         _ => harness::not_supported("P6"),
     };
     let kind = match marks.intrinsic {
@@ -1088,10 +1446,88 @@ pub(super) fn signature_copy_read<'read>(
         None => kind,
     };
     let item = marks.item.and_then(|(row, mark)| reader.item_check(row, mark, declaration, &kind));
-    Signature { kind, item, diagnostics: reader.diagnostics }
+    Signature {
+        kind,
+        parameters: reader.parameters,
+        requirements: reader.requirements,
+        item,
+        diagnostics: reader.diagnostics,
+    }
 }
 
 impl SignatureReader<'_> {
+    /// A struct's or union's compile time parameters, in scope for its members; a head before its members is P5's.
+    fn head_read(&mut self, declaration: Declaration, members: NodeIndex) {
+        if self.view.slot(members, 1).is_some() || self.view.slot(members, 4).is_some() {
+            harness::not_supported("P5");
+        }
+        let head = queries::type_parameters(self.db, declaration);
+        self.parameters.clone_from(&head.parameters);
+        self.requirements.clone_from(&head.requirements);
+    }
+
+    /// A union's member without its marks, and whether `@implicit` is one of them.
+    fn variant_marks(&mut self, member: NodeIndex) -> (NodeIndex, bool) {
+        if self.view.kind(member) != NodeKind::Annotated {
+            return (member, false);
+        }
+        let annotations = self.view.slot(member, 0).map(|list| self.view.children(list)).unwrap_or_default();
+        for mark in annotations {
+            if self.view.text(mark).trim() != "@implicit" {
+                harness::not_supported("P6");
+            }
+        }
+        (self.view.slot(member, 1).unwrap_or(member), true)
+    }
+
+    /// An attached function, `T.name`, `T.(_[_])` or `T.(_[_] = _)`, a shape's requirement or a free operator of the
+    /// prelude, `(_ .. _)`; an operator or conversion of a type is `operator_read`'s.
+    fn attached_read(
+        &mut self,
+        node: NodeIndex,
+        attached: Option<(String, String)>,
+        kind: SignatureKind,
+        group: Option<NameId>,
+    ) -> SignatureKind {
+        let Some((owner_name, name)) = attached else { return self.operator_read(node, kind, group) };
+        let SignatureKind::Function(function) = kind else {
+            return if kind == SignatureKind::Error { kind } else { harness::not_supported("P2") };
+        };
+        let is_requirement = function.implementation == Implementation::Requirement;
+        let is_index = matches!(name.as_str(), "_[_]" | "_[_]=_");
+        let is_function = self.view.kind(node) == NodeKind::Member;
+        if owner_name.is_empty() {
+            if prelude(self.db) != Some(self.scope.file) {
+                harness::not_supported("P2");
+            }
+            let name = name_intern(self.db, &name);
+            return SignatureKind::Attached(AttachedSignature { owner: Owner::Free, name, group, function });
+        }
+        if !is_requirement && !is_index && !is_function {
+            return self.operator_read(node, SignatureKind::Function(function), group);
+        }
+        // An operator attached in a body travels no further than the body, R-192.
+        if is_index && self.scope.block.is_some() {
+            harness::not_supported("P2");
+        }
+        let Some(owner_node) = self.view.slot(node, 0) else { return SignatureKind::Error };
+        let owner = match path_walk(self.db, self.scope, &[&owner_name]).found {
+            Found::Scalar(scalar) => Owner::Scalar(scalar),
+            Found::Declarations(named) if declaration_kind(self.db, named.first()) == Some(DeclarationKind::Type) => {
+                Owner::Declared(named.first())
+            }
+            found => {
+                let (span, whole) = (self.view.token_span(owner_node), self.view.span(owner_node));
+                if !self.type_of_found(found, &owner_name, span, whole).is_error() {
+                    harness::not_supported("P2");
+                }
+                return SignatureKind::Error;
+            }
+        };
+        let name = name_intern(self.db, &name);
+        SignatureKind::Attached(AttachedSignature { owner, name, group, function })
+    }
+
     /// The name of a struct's field or a union's variant, which joins `named`, those of its type before it.
     fn member_name_read(&mut self, member: NodeIndex, named: &mut BTreeSet<String>) -> NameId {
         // A marked or tagged member, `@implicit`, and a declaration in a type.
@@ -1099,13 +1535,17 @@ impl SignatureReader<'_> {
             harness::not_supported("P5");
         }
         let node = self.view.slot(member, 0);
-        let name = node.map_or("", |node| self.view.token_text(node));
-        if !named.insert(name.to_owned()) {
-            let message = format!("this type already has a `{name}`");
-            let span = self.view.token_span(node.unwrap_or(member));
+        let text = node.map_or("", |node| self.view.token_text(node));
+        let span = self.view.token_span(node.unwrap_or(member));
+        if self.parameter_find(text).is_some() {
+            let message = format!("`{text}` is a parameter of this type, which reads as a field already");
+            self.error(Code::NameTaken, message, span, "named like a parameter");
+        }
+        if !named.insert(text.to_owned()) {
+            let message = format!("this type already has a `{text}`");
             self.error(Code::NameTaken, message, span, "named twice");
         }
-        name_intern(self.db, name)
+        name_intern(self.db, text)
     }
 
     /// `Counter.doubled`: a member of a type its own scope declares, R-210, whatever its kind is.
@@ -1115,6 +1555,7 @@ impl SignatureReader<'_> {
         if names.len() > 2 {
             harness::not_supported("P1b");
         }
+        let attaches = matches!(kind, SignatureKind::Function(_));
         let walk = path_walk(self.db, self.scope, &[owner]);
         path_seen(self.db, self.seen, [span].into_iter(), &walk);
         let found = walk.found;
@@ -1124,15 +1565,16 @@ impl SignatureReader<'_> {
         }
         match found.declaration() {
             Some(named) if declaration_kind(self.db, named) == Some(DeclarationKind::Type) => {
-                // A member of another scope's type comes with P1b's attached functions.
-                if Scope::around(self.db, named) != Scope::around(self.db, declaration) {
-                    harness::not_supported("P1b");
+                // Another scope attaches functions to a type, R-185, whose constants are its own scope's.
+                if !attaches && Scope::around(self.db, named) != Scope::around(self.db, declaration) {
+                    harness::not_supported("P3");
                 }
                 self.seen.uses(span, Target::Declaration(named));
                 kind
             }
             _ if found.is_faulty() || found == (Found::Nothing { silent: true }) => SignatureKind::Error,
-            None if matches!(found, Found::Scalar(_)) => harness::not_supported("P1b"),
+            None if matches!(found, Found::Scalar(_)) && attaches => kind,
+            None if matches!(found, Found::Scalar(_)) => harness::not_supported("P3"),
             _ => {
                 self.error(Code::KindWrong, format!("`{owner}` is no type"), span, "a type goes here");
                 SignatureKind::Error
@@ -1185,9 +1627,15 @@ impl SignatureReader<'_> {
     fn owns(&self, written: Type) -> bool {
         match written.key(self.db) {
             TypeKey::Error => true,
-            TypeKey::Named(declaration) => declaration.file(self.db) == self.scope.file,
+            TypeKey::Named(declaration) | TypeKey::Instance { declaration, .. } => {
+                declaration.file(self.db) == self.scope.file
+            }
             TypeKey::Pointer { pointee, .. } => self.owns(*pointee),
-            TypeKey::Scalar(_) | TypeKey::Function { .. } => prelude(self.db) == Some(self.scope.file),
+            TypeKey::Scalar(_)
+            | TypeKey::Function { .. }
+            | TypeKey::Storage { .. }
+            | TypeKey::Parameter(_)
+            | TypeKey::Value(_) => prelude(self.db) == Some(self.scope.file),
             TypeKey::ListEnd | TypeKey::List { .. } => panic!("a list's id is no type"),
         }
     }
@@ -1199,6 +1647,7 @@ impl SignatureReader<'_> {
         let function = match &kind {
             SignatureKind::Function(function) => function,
             SignatureKind::Operator(operator) => &operator.function,
+            SignatureKind::Attached(attached) => &attached.function,
             _ => return kind,
         };
         let wanted: Vec<Type> = parameters.iter().map(|scalar| Type::scalar(*scalar)).collect();
@@ -1249,7 +1698,7 @@ impl SignatureReader<'_> {
         declaration: Declaration,
         kind: &SignatureKind,
     ) -> Option<&'static str> {
-        if row.phase != "P0" {
+        if !matches!(row.phase, "P0" | "P1b") {
             harness::not_supported(row.phase);
         }
         let span = self.view.token_span(mark);
@@ -1275,7 +1724,27 @@ impl SignatureReader<'_> {
                         name_text(self.db, field.name) == name && field.field_type == written
                     })
             }
-            ("precedence", SignatureKind::Skipped) => true,
+            ("precedence", SignatureKind::Skipped) | ("literal_struct", SignatureKind::Hook) => true,
+            ("slice", SignatureKind::Struct(fields)) => {
+                let wanted = [("start", Type::parameter(self.db, 0)), ("count", Type::scalar(Scalar::U64))];
+                self.parameters.len() == 1
+                    && fields.len() == 2
+                    && fields.iter().zip(wanted).all(|(field, (name, written))| {
+                        name_text(self.db, field.name) == name && field.field_type == written
+                    })
+            }
+            ("option", SignatureKind::Union(variants)) => {
+                let wanted = [("none", None, false), ("some", Some(Type::parameter(self.db, 0)), true)];
+                self.parameters.len() == 1
+                    && variants.len() == 2
+                    && wanted.iter().all(|&(name, payload, implicit)| {
+                        variants.iter().any(|variant| {
+                            name_text(self.db, variant.name) == name
+                                && variant.payload == payload
+                                && variant.implicit == implicit
+                        })
+                    })
+            }
             (_, SignatureKind::Error) => return None,
             _ => false,
         };

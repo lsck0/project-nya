@@ -137,7 +137,7 @@ fn an_argument_pointing_to_a_local_keeps_the_frame() {
 const NUMBER: &str = "scope main;\n\nconst f := fn(n: u32) -> u32 {\n    return n;\n};\n";
 
 /// `f` alone, its body written by `write` over its one parameter.
-fn number_function(database: &Database, write: impl FnOnce(&mut Rows) -> Vec<Statement>) -> Written<'_> {
+fn number_function(database: &Database, write: impl FnOnce(&mut Rows<'_>) -> Vec<Statement>) -> Written<'_> {
     let mut rows = Rows::new(database, &[U32]);
     let statements = write(&mut rows);
     let mut written = Written::new(database);
@@ -248,14 +248,27 @@ fn an_element_steps_by_its_pointee_and_stays_in_its_storage() {
     let n = rows.read_local(0);
     let widen = Intrinsic { operation: Operation::Convert, operand: Scalar::U32, target: Scalar::U64 };
     let index = rows.intrinsic(widen, &[n]);
-    let place = rows.place(Place::Pointee(text), byte);
-    let element = rows.push(Expression::Element { place, index }, byte.pointer_to(&database, false));
+    let element = rows.push(Expression::Element { pointer: text, index }, byte.pointer_to(&database, false));
     rows.convert(element, byte);
     let mut written = Written::new(&database);
     written.write(declared(&database, "f"), rows.finish(&[Statement::Return(Some(element))]));
     let at = |index| run(&written, &database, "f", &[index]);
     assert_eq!([0, 1, 2, 3].map(|index| number(&at(index))), [97, 98, 99, 0], "a zero byte follows, R-106");
     assert_eq!(cause(&at(4)), Cause::Trap(TrapKind::Memory));
+}
+
+#[test]
+fn a_wrapping_conversion_keeps_the_low_bits() {
+    let source = "scope main;\n\nconst f := fn(n: u32) -> u8 {\n    return 0;\n};\n";
+    let database = database_of(source);
+    let mut rows = Rows::new(&database, &[U32]);
+    let n = rows.read_local(0);
+    let wrap = Intrinsic { operation: Operation::ConvertWrap, operand: Scalar::U32, target: Scalar::U8 };
+    let low = rows.intrinsic(wrap, &[n]);
+    let mut written = Written::new(&database);
+    written.write(declared(&database, "f"), rows.finish(&[Statement::Return(Some(low))]));
+    let answers = [255, 256, 0x1234].map(|n| number(&run(&written, &database, "f", &[n])));
+    assert_eq!(answers, [255, 0, 0x34]);
 }
 
 #[test]
@@ -553,13 +566,13 @@ fn a_guard_that_fails_falls_to_the_arms_after_it() {
 }
 
 /// `if condition { taken } else { other }`, each a block.
-fn branch(rows: &mut Rows, condition: u32, taken: u32, other: u32) -> Statement {
+fn branch(rows: &mut Rows<'_>, condition: u32, taken: u32, other: u32) -> Statement {
     let arms: [(&[Pattern], _, _); 2] = [(&[Pattern::Boolean(true)], None, taken), (&[Pattern::Any], None, other)];
     Statement::Expression(rows.switch(condition, &arms, rows.void))
 }
 
 /// `f`, of one `u32` and a `Shape`, its body written by `write` given the types `Pair` and `Shape`.
-fn shape_of(write: impl FnOnce(&mut Rows, Declaration, [Type; 2]) -> Vec<Statement>, argument: u128) -> Evaluation {
+fn shape_of(write: impl FnOnce(&mut Rows<'_>, Declaration, [Type; 2]) -> Vec<Statement>, argument: u128) -> Evaluation {
     let database = database_of(&format!("{TYPES}const f := fn(n: u32) -> Shape {{\n    return f(n);\n}};\n"));
     let named = |name| named(&database, name);
     let f = declared(&database, "f");
@@ -571,13 +584,13 @@ fn shape_of(write: impl FnOnce(&mut Rows, Declaration, [Type; 2]) -> Vec<Stateme
 }
 
 /// `.pair({ first, second })`.
-fn pair_of(rows: &mut Rows, [pair, shape]: [Type; 2], first: u128, second: u32) -> u32 {
+fn pair_of(rows: &mut Rows<'_>, [pair, shape]: [Type; 2], first: u128, second: u32) -> u32 {
     let first = rows.integer(Scalar::U8, first);
     let payload = rows.structure(&[(0, first), (1, second)], pair);
     rows.push(Expression::Variant { index: 2, payload: Some(payload) }, shape)
 }
 
-fn block_of(rows: &mut Rows, statements: &[Statement], value: Option<u32>) -> u32 {
+fn block_of(rows: &mut Rows<'_>, statements: &[Statement], value: Option<u32>) -> u32 {
     let block = rows.block(statements, value);
     rows.push(Expression::Block { block, target: None }, U32)
 }

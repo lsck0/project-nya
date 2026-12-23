@@ -137,6 +137,7 @@ crates/
     loader.rs               reading files, the import graph, fetching git imports, R-021, R-024, R-286, R-291
     checkout.rs             writing a fetched tree, `.gitmodules` and the gitlink, refusing unsafe paths, R-292
     syntax.rs               tokens and the flat lossless tree, R-004, R-007
+    outline.rs              the declarations of a file of `std/` by name, kind and place, without a tree
     precedence.rs           the group table read from literals, the fold of flat chains, shape families, R-269, R-270
     expand.rs               templates and macro expansion, hygiene, origins, interned expansions, R-268, R-271 to R-274
     summary.rs              a file's declarations and signatures
@@ -152,6 +153,8 @@ crates/
     check/control.rs        blocks, statements, labels, `loop` and what each gives its place
     check/patterns.rs       `switch`: patterns, guards and the check that the arms cover every value
     check/integers.rs       literals, integer types, conversions and operator chains
+    check/literals.rs       struct, union and storage literals, field defaults and the `meta` primitives a body calls
+    check/generics.rs       compile time parameters, the instances of generics and what `requires` asks
     check/input.rs          the lowering's input: shapes, layouts and conversions
     check/dump.rs           `-compiler_dump check`: a signature, a type's layout, a body's rows
     exact.rs                exact literal arithmetic: big integers, rationals, correctly rounded floats, R-262, R-310
@@ -6104,6 +6107,54 @@ confirmed it. Requirement ids point to where the rule lives now.
   bare run's panics (a spawn path kept per job for what `map` already gives), and hashing the inputs when the report is
   written (the file may have changed since the read).
 
+- 2026-12-23, arrays, slices, ranges and the instances behind them, decided by the agent under the principles of R-277
+  (`std` types, never compiler ones), R-278, R-337 and R-381 (a query per declaration): an instance of a generic is its
+  declaration and its arguments, interned, and `declaration_layout`, `body_check` and `function_code` take one, so a
+  declaration without parameters is its only instance. Until P5's generic checker a generic function's body is checked
+  once per instance the program reaches, and one nothing reaches is not checked; `requires` reads `T: Shape` over a
+  shape of attached functions, `T != b1` and `meta.kind(T) is .pointer`, joined by `and`, and reports P5 for any other
+  entry. An instance is generated in the module of the first file, in load order, that reaches it.
+  `(_ ..)` returns `RangeFrom(T)`, which holds a start alone, since a `Range(T)` would need the largest `T`; its walk
+  ends in the `overflow` trap past it. `(.. _)` is a `Range(T)` from 0 and so takes an integer type. An index becomes a `u64` by
+  its type's `offset`, a negative one landing past any count, so `bound` compares once for an element.
+  `convert_wrap` takes an integer of the same width too, `s64` to `u64`, whose low bits are all of its own; it still
+  never widens. `b1` is a scalar of the checker from P1b, a byte where it stands alone, for R-277's packed arrays; its
+  fields, R-239, stay P6's and its conversions with `b8`, R-115, P2's. A field named like one of its type's parameters
+  is `N0030`. Rejected: an `end: ?T` in `Range` (each step of a walk would test it), indexing as rows of the
+  checker (R-277), and a bounds check in the lowering.
+
+- 2026-12-23, ranges, in `std/core`. R-278. The type of `(..)` is `RangeFull`, ruled by the coordinator, in place of a
+  `Range(u64)` with the largest end, which every reader would have to know as "no end". That a range whose start is past
+  its end traps when it indexes and walks as nothing stood already; that it holds for `..=` too, `values[0..=-1]`
+  included, is decided by the agent, under the principles of R-121. No golden case changes. Rejected: an inclusive range
+  that is empty one step below its start (the only spelling of an empty inclusive run, and reachable for signed indices
+  alone). The gate test `r278_range_literals_take_one_type_from_their_operands` held `let all: Range(u64) = ..;` and
+  holds `let all: RangeFull = ..;` by the same ruling.
+
+- 2026-12-23, the full range in the gate test `r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix`,
+  decided by the agent under the coordinator's rule that a test program which breaks a decided rule is changed. Its
+  `counts` took each `..` as a `Range(u64)` and takes a `RangeFull`, R-278. Its case `values[(..)]` read a value where
+  R-192 and R-257 read the name of the operator `(..)`, and is `values[..]`, which the test held already, so the two
+  are one. The nullary `..` after an opening parenthesis, which that case alone held, stands in `counts(..,..,values,..)`
+  beside the one between commas and the one before a closing parenthesis. No other case changes.
+
+- 2026-12-23, `std/` read declaration by declaration, proposed by the agent, the designer's decision pending: the cost
+  of a check follows what a program uses of `std/` and not what the prelude holds, since `std/` grows many times over
+  and no budget is raised to pass. Open is whether a build may leave declarations of `std/` unchecked that the program
+  does not reach, against LANGUAGE_SPEC's "Every build checks the whole program for its own target". A file of
+  `std/` is outlined, COMPILER_SPEC, Packages and the loader, and a declaration is parsed, typed and checked at its first
+  use. Decided by the agent under the principles of R-381 and R-142: a mistake in a declaration of `std/` that a program
+  does not name is not that program's to report, unless every program reads it: an import, the constants of groups or
+  the first operator of a symbol and mark that does not parse leaves how a chain folds unknown, so its error is each
+  program's. So `nya check` over a file of `std/` itself, which reads it whole, is
+  what holds `std/` to its rules. A name looked up is noted in a set beside salsa, which keeps it after the edit that
+  removed its last use, so a mistake under it is reported only when a database built anew reads it too; that second
+  build is paid only while `std/` has a mistake. Rejected for it: salsa's accumulators, which panic below the
+  `cycle_result` of R-198. A declaration of `std/` has the hash of its whole name as its key's signature and its place among
+  the declarations of that name as its ordinal, so an overload added before another moves it. Rejected: an outline kept
+  on disk or built into the compiler (a second source of what `std/` says, to be kept in step, for the 2% a pass
+  costs), and a pass that trusts the formatter's indentation (an unformatted file would be misread in silence).
+
 - 2026-12-23, edges of the parser, the formatter and the renderer a review found, decided by the agent under the
   principles of R-027, R-122, R-140, R-141, R-142, R-238 and R-270: the `;` after a statement that ends in a block is
   `N0003` at it with a `certain` edit deleting it, the statement keeping the token, so the rest of the block parses.
@@ -7799,14 +7850,16 @@ confirmed it. Requirement ids point to where the rule lives now.
   a row, an arm or an expression only for a diagnostic. The debug build holds each body to it once the body is checked:
   without a diagnostic its rows are as many as the blocks, statements, arms, patterns, guard entries and jump targets
   its core forms write, a `let` of an expansion that only names a place left out, and each expression is evaluated once
-  on a walk from the body's block, but for one no path reaches and the value behind a name of a place, which no row
-  evaluates. A body in error with no diagnostic of its own is explained by another declaration's, so the debug build
-  asks for none of those once a whole program reports nothing. A pattern is a constant of the scrutinee's type and no
-  place that reads a pointer as its pointee, R-283, so a pointer there is the error of R-212 that offers a guard. The
-  pattern of a `let` entry of a guard or a form is a chain of operands, as `case`'s is, so `let -1 := value` reads. The
-  bound of `limit iterations` gives its type to each value of a block or `switch` that stands there, R-061. Rejected:
-  the check in the fuzz target alone (no other test would meet it), and a count of drops at each place that drops one
-  (a new place would forget it).
+  on a walk from the body's block, but for one no path reaches, the value behind a name of a place, a trap's text, which
+  its row holds, and the first rows of a receiver that is reached to be read and then again to be written, R-278: no row
+  evaluates it. What stands before a type's parameter read as a field runs, R-326: `rows[past()].count` calls `past` and
+  traps past the end, though the type alone gives the count. A body in error with no diagnostic of its own is explained
+  by another declaration's, so the debug build asks for none of those once a whole program reports nothing. A pattern is
+  a constant of the scrutinee's type and no place that reads a pointer as its pointee, R-283, so a pointer there is the
+  error of R-212 that offers a guard. The pattern of a `let` entry of a guard or a form is a chain of operands, as
+  `case`'s is, so `let -1 := value` reads. The bound of `limit iterations` gives its type to each value of a block or
+  `switch` that stands there, R-061. Rejected: the check in the fuzz target alone (no other test would meet it), and a
+  count of drops at each place that drops one (a new place would forget it).
 - 2026-12-23, the gate tests of R-035, R-036 and R-060 at P5, decided by the agent, following the designer's decision of
   the same day that `Result`, `!` and `noreturn` move from P6 to P5. The Phases table closes the three requirements at
   P5, so their tests stand there in `tests/requirements.toml` and `benches/budgets.toml`, each with the hash it had:

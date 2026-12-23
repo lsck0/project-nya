@@ -334,9 +334,9 @@ pub(crate) fn tokens_scan(source: &[u8]) -> Tokens {
 }
 
 /// A token as the lexer reads it, from its start to the byte `end`.
-struct ScannedToken {
-    kind: TokenKind,
-    end: usize,
+pub(crate) struct ScannedToken {
+    pub kind: TokenKind,
+    pub end: usize,
 }
 
 impl ScannedToken {
@@ -345,25 +345,25 @@ impl ScannedToken {
     }
 }
 
-fn is_identifier_start(byte: u8) -> bool {
+pub(crate) fn is_identifier_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
-fn is_identifier_continue(byte: u8) -> bool {
+pub(crate) fn is_identifier_continue(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 /// The symbol characters of R-257, whose runs are operator tokens.
-fn is_symbol(byte: u8) -> bool {
+pub(crate) fn is_symbol(byte: u8) -> bool {
     matches!(byte, b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>' | b'=' | b'!' | b'?' | b'&' | b'|' | b'^' | b'~')
 }
 
-fn is_whitespace(byte: u8) -> bool {
+pub(crate) fn is_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
 /// The end of the run from `position` whose bytes `continues` accepts.
-fn run_end(source: &[u8], position: usize, continues: impl Fn(u8) -> bool) -> usize {
+pub(crate) fn run_end(source: &[u8], position: usize, continues: impl Fn(u8) -> bool) -> usize {
     source[position..].iter().position(|&byte| !continues(byte)).map_or(source.len(), |offset| position + offset)
 }
 
@@ -753,7 +753,7 @@ impl MalformedNumber {
 
 /// A string from just past its opening `"`: `escapes` lets `\` take the next byte, R-106; a prefixed literal's raw
 /// text has `\"` as its one escape, R-195. Invalid UTF-8 inside stays in the token, for the checker to report.
-fn string_scan(
+pub(crate) fn string_scan(
     source: &[u8],
     mut position: usize,
     terminated: TokenKind,
@@ -771,7 +771,7 @@ fn string_scan(
 }
 
 /// `'c'`, R-100: to the closing `'`, `\` taking the next byte; a line's end first leaves it unterminated.
-fn character_scan(source: &[u8], mut position: usize) -> ScannedToken {
+pub(crate) fn character_scan(source: &[u8], mut position: usize) -> ScannedToken {
     position += 1;
     while let Some(&byte) = source.get(position) {
         match byte {
@@ -1603,13 +1603,22 @@ pub fn parse(source: &[u8], file: FileId, stem: &str) -> SyntaxTree {
     let bytes = source.len() as u64;
     let _span = harness::probe!("parse", bytes);
     let tokens = lex(source);
-    let tree = tree_build(tokens, source, file, stem);
+    let tree = tree_build(tokens, source, file, Some(stem));
     let nodes = u64::from(tree.count());
     let diagnostics = tree.diagnostics.len() as u64;
     harness::log!(Level::Debug, "parse.file", bytes, nodes);
     harness::counter!("parse.nodes", nodes);
     harness::counter!("parse.diagnostics", diagnostics);
     tree
+}
+
+/// Parses the one top level statement `source` holds, a declaration cut out of a file whose scope line stands
+/// elsewhere, its positions the cut's own; `None` when it holds another number of them.
+pub fn statement_parse(source: &[u8]) -> Option<SyntaxTree> {
+    let _span = harness::probe!("statement_parse", source.len() as u64);
+    let tree = tree_build(tokens_scan(source), source, FileId(0), None);
+    harness::counter!("parse.nodes", u64::from(tree.count()));
+    (tree.children(SyntaxTree::ROOT).count() == 1).then_some(tree)
 }
 
 /// The per-thread scratch of the parser, reused across files: the significant tokens and the stack lists build on.
@@ -1623,10 +1632,12 @@ thread_local! {
     static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
 }
 
-/// The steps behind `parse`, without its probe.
-fn tree_build(tokens: Tokens, source: &[u8], file: FileId, stem: &str) -> SyntaxTree {
+/// The steps behind `parse`, without its probe; a source without a `stem` is no file and has no scope line to miss.
+fn tree_build(tokens: Tokens, source: &[u8], file: FileId, stem: Option<&str>) -> SyntaxTree {
     let mut parser = Parser::new(tokens, source, file);
-    parser.scope_line_check(stem);
+    if let Some(stem) = stem {
+        parser.scope_line_check(stem);
+    }
     parser.lex_errors_report();
     parser.file_read();
     parser.named_items_filter(0);

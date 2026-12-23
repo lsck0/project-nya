@@ -2,12 +2,13 @@
 //! P1a is this file's.
 
 use super::names::Found;
-use super::{BodyChecker, Expression, OperatorMatches, SignatureKind, Type, View, name_lost, prelude, prelude_broken};
-use crate::database::{self as queries, SourceFile};
+use super::operators::operators_find;
+use super::{BodyChecker, Expression, SignatureKind, Type, View, prelude_broken};
+use crate::database as queries;
 use crate::diagnostic::{Code, Diagnostic, FileId, Span};
 use crate::exact::{EXPONENT_MAX, Form, INTEGER_BITS_MAX, Number, NumberFault};
 use crate::lang::{self, Integer, Scalar, StringProblem};
-use crate::precedence::{FoldRef, Folded};
+use crate::precedence::{FoldNode, FoldRef, Folded};
 use crate::query::Target;
 use crate::syntax::{NodeIndex, NodeKind};
 
@@ -151,6 +152,32 @@ impl<'checker> BodyChecker<'checker> {
             }
             _ => false,
         }
+    }
+
+    /// The type a literal has where nothing decides one, R-261; `None` for a node that is none, whose value has its own.
+    pub(super) fn literal_default(&self, node: NodeIndex) -> Option<Type> {
+        let number = |text: &str| {
+            let is_integer = literal_parse(text).ok()?.form == Form::Integer;
+            Some(Type::scalar(if is_integer { Scalar::S32 } else { Scalar::F64 }))
+        };
+        match self.view.kind(node) {
+            NodeKind::Boolean => Some(Type::scalar(Scalar::B8)),
+            NodeKind::String => queries::language_items(self.db).string.map(|string| Type::named(self.db, string)),
+            NodeKind::Paren => self.literal_default(self.view.slot(node, 0)?),
+            NodeKind::Number => number(self.view.token_text(node)),
+            NodeKind::Chain if self.is_literal(node) => number(self.view.token_text(*self.view.children(node).last()?)),
+            _ => match self.untyped_constant(node)? {
+                UntypedNumber::Integer(_) => Some(Type::scalar(Scalar::S32)),
+                UntypedNumber::Written(literal) => number(literal),
+            },
+        }
+    }
+
+    /// `true` or `false`, which take `b1` from their place, R-115.
+    pub(super) fn boolean_check(&mut self, node: NodeIndex, expected: Option<Type>) -> u32 {
+        let bit = Type::scalar(Scalar::B1);
+        let written = expected.filter(|&expected| expected == bit).unwrap_or(Type::scalar(Scalar::B8));
+        self.push(Expression::Boolean(self.view.token_text(node) == "true"), written)
     }
 
     /// Whether a value is untyped in R-261's sense: a literal, an untyped constant, or operators over those alone, which
@@ -395,7 +422,7 @@ impl<'checker> BodyChecker<'checker> {
     }
 
     /// A literal's bits as a value of the number type `target`.
-    fn literal_push(&mut self, bits: u128, target: Type) -> u32 {
+    pub(super) fn literal_push(&mut self, bits: u128, target: Type) -> u32 {
         self.body.integers.push(bits);
         let index = (self.body.integers.len() - 1) as u32;
         let expression = if target.is_float() { Expression::Float(index) } else { Expression::Integer(index) };
@@ -468,23 +495,23 @@ impl<'checker> BodyChecker<'checker> {
         if target.is_error() || source.is_error() {
             return self.error_expression();
         }
-        let (mut found, lost) = self.operators_find("", target, source);
+        let (mut found, lost) = operators_find(self.db, "", target, source);
         if found.count == 0
             && !lost
             && let Some(read) =
-                self.operand_reads(source).find(|&read| self.operators_find("", target, read).0.count > 0)
+                self.operand_reads(source).find(|&read| operators_find(self.db, "", target, read).0.count > 0)
         {
             self.body.converted[checked as usize] = read;
-            (found, _) = self.operators_find("", target, read);
+            (found, _) = operators_find(self.db, "", target, read);
         }
         let span = self.view.token_span(node);
         match (found.first, found.count) {
-            (Some(entry), 1) => {
+            (Some((declaration, _)), 1) => {
                 let form = Span::new(FileId(0), self.view.span(type_node).end, self.view.span(value).start);
-                self.seen_at(node).uses(form, Target::Declaration(entry.declaration));
-                self.operator_call(entry.declaration, vec![checked], self.view.start_after(type_node))
+                self.seen_at(node).uses(form, Target::Declaration(declaration));
+                self.operator_call(declaration, vec![checked], self.view.start_after(type_node))
             }
-            (None, _) if lost => self.error_expression(),
+            (None, _) if lost || found.mistaken => self.error_expression(),
             // `noreturn` is every type's, so the target alone chooses, R-282's; the conversions into a float are P3's.
             (None, _) if source.is_never(self.db) => harness::not_supported("P2"),
             (None, _)
@@ -523,7 +550,7 @@ impl<'checker> BodyChecker<'checker> {
 
     /// An operator chain, R-269, by the tree the precedence stage folded it into. One that did not fold has its error
     /// there and no value here, and its operands are checked alone, so their own mistakes are reported.
-    pub(super) fn chain_check(&mut self, chain: NodeIndex) -> u32 {
+    pub(super) fn chain_check(&mut self, chain: NodeIndex, expected: Option<Type>) -> u32 {
         let Some(root) = self.folded.root(chain) else {
             let mut symbol = "";
             for child in self.view.children(chain) {
@@ -540,12 +567,13 @@ impl<'checker> BodyChecker<'checker> {
             }
             return self.error_expression();
         };
-        self.fold_check(root, None)
+        let operand = self.fold_operand(root, expected);
+        self.operand_value(operand, None)
     }
 
     /// A tree of a folded chain, the whole of it or what stands after its `=`, checked as `expression_check` does.
     pub(super) fn fold_check(&mut self, root: FoldRef, expected: Option<Type>) -> u32 {
-        match self.fold_operand(root) {
+        match self.fold_operand(root, expected) {
             Operand::Checked(checked) => self.value_place(checked, self.fold_span(root), expected),
             Operand::Node(node) | Operand::Literal(node) => self.expression_check(node, expected),
             Operand::Negated { operator, number } => self.negated_check(operator, number, expected),
@@ -563,8 +591,9 @@ impl<'checker> BodyChecker<'checker> {
         edges.map_or(Span::new(FileId(0), 0, 0), |[first, last]| self.view.span(first).joined(self.view.span(last)))
     }
 
-    /// Checks a tree's operators, each after its operands, without recursion, since a chain has any length.
-    fn fold_operand(&mut self, root: FoldRef) -> Operand {
+    /// Checks a tree's operators, each after its operands, without recursion, since a chain has any length; `expected`
+    /// is what the place of the whole wants, which a range may take its type from.
+    pub(super) fn fold_operand(&mut self, root: FoldRef, expected: Option<Type>) -> Operand {
         let last = match root.get() {
             Folded::Operator(last) => last,
             Folded::Syntax(node) => return self.operand_of(node),
@@ -573,19 +602,36 @@ impl<'checker> BodyChecker<'checker> {
         let folded = self.folded;
         let nodes = folded.tree_nodes(last);
         let first = nodes.start;
-        let mut operands: Vec<Operand> = Vec::with_capacity(nodes.len());
-        for node in &folded.nodes[nodes] {
+        // The operators of ranges are nya over any type that adds, chosen by their names, R-278, and check their own
+        // sides, whose trees then have no operand here.
+        let ranges = |index: usize| matches!(self.view.token_text(folded.nodes[index].operator), ".." | "..=");
+        let mut sides = vec![false; nodes.len()];
+        for index in nodes.clone().filter(|&index| ranges(index)) {
+            sides[folded.tree_nodes(index as u32).start - first..index - first].fill(true);
+        }
+        let mut operands: Vec<Option<Operand>> = Vec::with_capacity(nodes.len());
+        for index in nodes {
+            let node = folded.nodes[index];
+            if sides[index - first] {
+                operands.push(None);
+                continue;
+            }
+            let symbol = self.view.token_text(node.operator);
+            if matches!(symbol, ".." | "..=") {
+                let expected = expected.filter(|_| index == last as usize);
+                operands.push(Some(Operand::Checked(self.range_check(node, symbol, expected))));
+                continue;
+            }
             let [left, right] = [node.left, node.right].map(|side| match side.get() {
                 Folded::Absent => None,
                 Folded::Syntax(operand) => Some(self.operand_of(operand)),
-                Folded::Operator(index) => Some(operands[index as usize - first]),
+                Folded::Operator(index) => operands[index as usize - first],
             });
-            let symbol = self.view.token_text(node.operator);
             // An assignment inside an expression is the parser's error, R-116, and a word left as written the
             // expansion's.
             let is_reported = self.assigns(node.operator)
                 || self.view.is_incomplete() && symbol.starts_with(|first: char| first.is_ascii_alphabetic());
-            operands.push(match (left, right) {
+            operands.push(Some(match (left, right) {
                 _ if is_reported => Operand::Checked(self.error_expression()),
                 // `std/core` writes these two as templates, and the right side of neither is a value.
                 (Some(value), Some(_)) if symbol == "is" => {
@@ -602,9 +648,17 @@ impl<'checker> BodyChecker<'checker> {
                 (Some(left), Some(right)) => Operand::Checked(self.binary_check(left, right, node.operator)),
                 (None, Some(operand)) => self.prefix_check(node.operator, node.right, operand),
                 _ => harness::not_supported("P2"),
-            });
+            }));
         }
-        operands[operands.len() - 1]
+        operands.pop().flatten().expect("a tree ends in its root")
+    }
+
+    /// `start..end`, `start..=end`, `start..` or `..end`: a call of the operator of its form, R-278.
+    fn range_check(&mut self, node: FoldNode, symbol: &str, expected: Option<Type>) -> u32 {
+        let sides: Vec<FoldRef> =
+            [node.left, node.right].into_iter().filter(|side| side.get() != Folded::Absent).collect();
+        let [before, after] = [node.left, node.right].map(|side| if side.get() == Folded::Absent { "" } else { "_" });
+        self.operator_name_call(&format!("{before}{symbol}{after}"), &sides, node.operator, expected)
     }
 
     /// An operand of a chain that folds to no value, checked alone so its own mistakes are reported once.
@@ -635,36 +689,20 @@ impl<'checker> BodyChecker<'checker> {
         }
     }
 
-    /// The operators of a key in the files that may declare it, and whether a syntax error could have lost one there:
-    /// `std/core` for the scalars and the scope of each declared type, R-044, a pointer's its pointee's; a foreign
-    /// scope's operators are P2's, R-192, R-222.
-    fn operators_find(&self, symbol: &str, left: Type, right: Type) -> (OperatorMatches, bool) {
-        let declaring = |mut operand: Type| {
-            while let Some((pointee, _)) = operand.pointee(self.db) {
-                operand = pointee;
-            }
-            operand.as_named(self.db).map(|declaration| declaration.file(self.db))
-        };
-        let mut found = OperatorMatches::default();
-        let mut files: Vec<SourceFile> = Vec::with_capacity(3);
-        for file in [prelude(self.db), declaring(left), declaring(right)].into_iter().flatten() {
-            if files.contains(&file) {
-                continue;
-            }
-            files.push(file);
-            let matches = queries::file_operators(self.db, file).find(symbol, left, right);
-            found = OperatorMatches { first: found.first.or(matches.first), count: found.count + matches.count };
-        }
-        let lost = found.count == 0 && files.iter().any(|&file| name_lost(self.db, file, "_"));
-        (found, lost)
-    }
-
     /// `left op right` through the one operator declaration over the operands' types, a literal taking the other
     /// operand's type, R-261.
     pub(super) fn binary_check(&mut self, left: Operand, right: Operand, operator: NodeIndex) -> u32 {
-        let symbol = self.view.token_text(operator);
-        // The ranges come to `std/core` with the types they build, R-278.
-        let is_range = matches!(symbol, ".." | "..=");
+        self.binary_symbol_check(left, right, self.view.token_text(operator), operator)
+    }
+
+    /// `binary_check` of the operator `symbol`, the one before the `=` of a compound assignment, R-116.
+    pub(super) fn binary_symbol_check(
+        &mut self,
+        left: Operand,
+        right: Operand,
+        symbol: &str,
+        operator: NodeIndex,
+    ) -> u32 {
         if left.is_literal() && right.is_literal() {
             // Untyped operands alone fold exactly and take their place's type, never `s32` on the way, R-261; a float's
             // fold is P3's.
@@ -675,9 +713,6 @@ impl<'checker> BodyChecker<'checker> {
                 Operand::Literal(node) | Operand::Negated { number: node, .. } => self.is_float_literal(node),
                 Operand::Node(_) | Operand::Checked(_) => false,
             });
-            if is_range {
-                return self.value_waits("P1b");
-            }
             return self.value_waits(if is_float { "P3" } else { "P2" });
         }
         let literal_first = left.is_literal() && !right.is_literal();
@@ -694,7 +729,7 @@ impl<'checker> BodyChecker<'checker> {
         if left_type.is_error() || right_type.is_error() {
             return self.error_expression();
         }
-        let (mut found, lost) = self.operators_find(symbol, left_type, right_type);
+        let (mut found, lost) = operators_find(self.db, symbol, left_type, right_type);
         let reads = match found.count {
             0 if !lost => self.operands_read(symbol, left_type, right_type),
             _ => Vec::new(),
@@ -707,16 +742,18 @@ impl<'checker> BodyChecker<'checker> {
             self.body.converted[left as usize] = left_read;
             self.body.converted[right as usize] = right_read;
             (left_type, right_type) = (left_read, right_read);
-            (found, _) = self.operators_find(symbol, left_type, right_type);
+            (found, _) = operators_find(self.db, symbol, left_type, right_type);
+        } else if found.count == 0 {
+            let mut pairs = self.operand_pairs(left_type, right_type).into_iter();
+            found.mistaken = pairs.any(|(left, right)| operators_find(self.db, symbol, left, right).0.mistaken);
         }
         let span = self.view.token_span(operator);
         match (found.first, found.count) {
-            (Some(entry), 1) => {
-                self.seen_at(operator).uses(span, Target::Declaration(entry.declaration));
-                self.operator_call(entry.declaration, vec![left, right], self.view.start(operator))
+            (Some((declaration, _)), 1) => {
+                self.seen_at(operator).uses(span, Target::Declaration(declaration));
+                self.operator_call(declaration, vec![left, right], self.view.start(operator))
             }
-            (None, _) if lost => self.error_expression(),
-            (None, _) if is_range => self.value_waits("P1b"),
+            (None, _) if lost || found.mistaken => self.error_expression(),
             // An operand of `noreturn` leaves the choice to the other, R-282's, and the floats' operators are P3's.
             (None, _) if left_type.is_never(self.db) || right_type.is_never(self.db) => harness::not_supported("P2"),
             (None, _)
@@ -788,7 +825,7 @@ impl<'checker> BodyChecker<'checker> {
     /// R-283.
     fn operands_read(&self, symbol: &str, left: Type, right: Type) -> Vec<(Type, Type)> {
         let mut pairs = self.operand_pairs(left, right);
-        pairs.retain(|&(left, right)| self.operators_find(symbol, left, right).0.count > 0);
+        pairs.retain(|&(left, right)| operators_find(self.db, symbol, left, right).0.count > 0);
         pairs
     }
 

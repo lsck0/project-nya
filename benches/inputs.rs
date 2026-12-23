@@ -4,6 +4,7 @@
 //! a test and the bench it gates share one project.
 
 use std::any::Any;
+use std::collections::BTreeSet;
 use std::hint::black_box;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
@@ -15,12 +16,14 @@ use backend::link::{Libraries, executable_link};
 use backend::lower;
 use cli::LanguageServer;
 use frontend::check::{CheckedBody, Expression, Pattern, Statement, Target, Type};
-use frontend::database::{Database, Declaration, SourceText};
+use frontend::database::{Database, Declaration, DeclarationKind, SourceText};
 use frontend::diagnostic::{
     Applicability, Code, Diagnostic, FileId, LineIndex, SourceView, Span, render_human, render_terminal,
 };
 use frontend::interpret::{Limits, evaluate};
 use frontend::lang::{Operation, Scalar};
+use frontend::outline::{OutlineEntry, outline_read};
+use frontend::syntax::lex as tokens_read;
 use fuzz::checkout::std_reached;
 use fuzz::fuzz::Mutator;
 use fuzz::generate::{GenerateOptions, program_generate, program_replay};
@@ -78,21 +81,15 @@ pub const INPUTS: &[Input] = &[
         name: "language_server",
         run: language_server,
         prepare: None,
-        items: SERVER_EDITS
-            * (lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META)),
+        items: SERVER_EDITS * (lines_count(HELLO) + STD_LINES),
     },
     Input {
         name: "language_server_place",
         run: language_server_place,
         prepare: None,
-        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
+        items: lines_count(HELLO) + STD_LINES,
     },
-    Input {
-        name: "editor",
-        run: editor,
-        prepare: None,
-        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
-    },
+    Input { name: "editor", run: editor, prepare: None, items: lines_count(HELLO) + STD_LINES },
     Input { name: "generate", run: generate, prepare: None, items: GENERATED_PROGRAMS },
     Input { name: "load", run: load, prepare: None, items: lines_count(HELLO) + lines_count(&GENERATED) },
     Input { name: "fold", run: fold, prepare: Some(fold_prepare), items: lines_count(&CHAINS) },
@@ -100,7 +97,7 @@ pub const INPUTS: &[Input] = &[
         name: "precedence_table",
         run: precedence_table,
         prepare: Some(precedence_table_prepare),
-        items: lines_count(STD_CORE),
+        items: STD_CORE_LINES,
     },
     Input { name: "expand", run: expand, prepare: Some(expand_prepare), items: lines_count(&FORMS) },
     Input {
@@ -109,12 +106,7 @@ pub const INPUTS: &[Input] = &[
         prepare: Some(expand_nested_prepare),
         items: lines_count(&NESTED_FORMS),
     },
-    Input {
-        name: "check",
-        run: check,
-        prepare: None,
-        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
-    },
+    Input { name: "check", run: check, prepare: None, items: lines_count(HELLO) + STD_LINES },
     Input {
         name: "names",
         run: names,
@@ -122,14 +114,16 @@ pub const INPUTS: &[Input] = &[
         items: lines_count(NAMES_ROOT) + lines_count(NAMES_SHAPES) + NAMES_RING,
     },
     Input { name: "check_literal", run: check_literal, prepare: None, items: LITERAL_FIELD_COUNT },
-    Input {
-        name: "query",
-        run: query,
-        prepare: None,
-        items: lines_count(HELLO) + lines_count(STD_CORE) + lines_count(STD_IO) + lines_count(STD_META),
-    },
+    Input { name: "query", run: query, prepare: None, items: lines_count(HELLO) + STD_LINES },
     Input { name: "names_layers", run: names_layers, prepare: None, items: NAMES_LAYERS * NAMES_LAYER },
     Input { name: "interpret", run: interpret, prepare: None, items: INTERPRET_STEPS },
+    Input { name: "outline", run: outline, prepare: Some(outline_prepare), items: STD_CORE_LINES },
+    Input {
+        name: "check_grown_std",
+        run: check_grown_std,
+        prepare: Some(check_grown_std_prepare),
+        items: lines_count(HELLO),
+    },
 ];
 
 /// What a bench counts and times of `input`: the part its preparation leaves, or the whole run.
@@ -962,11 +956,19 @@ pub fn expand_nested() {
 const STD_CORE: &[u8] = include_bytes!("../std/core.nl");
 const STD_IO: &[u8] = include_bytes!("../std/io.nl");
 const STD_META: &[u8] = include_bytes!("../std/meta.nl");
+/// Counted once here, since each count is one step of the compiler per byte.
+const STD_CORE_LINES: u64 = lines_count(STD_CORE);
+const STD_LINES: u64 = STD_CORE_LINES + lines_count(STD_IO) + lines_count(STD_META);
 
 /// `files`, the first the root, and the checkout's `std/` written on `platform`, the simulated file system.
 fn std_write(platform: &Platform, files: &[(&str, &[u8])]) {
+    std_write_with(platform, files, STD_CORE);
+}
+
+/// `std_write` with `core` in place of the checkout's `std/core`.
+fn std_write_with(platform: &Platform, files: &[(&str, &[u8])], core: &[u8]) {
     let std =
-        [("/toolchain/std/core.nl", STD_CORE), ("/toolchain/std/io.nl", STD_IO), ("/toolchain/std/meta.nl", STD_META)];
+        [("/toolchain/std/core.nl", core), ("/toolchain/std/io.nl", STD_IO), ("/toolchain/std/meta.nl", STD_META)];
     for &(path, bytes) in files.iter().chain(&std) {
         if platform.files.write(Path::new(path), bytes).is_err() {
             panic!("the simulated file system refused {path}");
@@ -977,8 +979,13 @@ fn std_write(platform: &Platform, files: &[(&str, &[u8])]) {
 /// `std_write`'s files loaded.
 fn std_load(platform: &Platform, executor: &ThreadExecutor, files: &[(&str, &[u8])]) -> frontend::loader::Loaded {
     std_write(platform, files);
+    std_written_load(platform, executor, files[0].0)
+}
+
+/// The program of `root` over the `std/` that `platform` holds.
+fn std_written_load(platform: &Platform, executor: &ThreadExecutor, root: &str) -> frontend::loader::Loaded {
     let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
-    frontend::loader::load(platform, executor, layout, black_box(Path::new(files[0].0)))
+    frontend::loader::load(platform, executor, layout, black_box(Path::new(root)))
 }
 
 /// The simulated platform with hello as `/project/main.nl` over the checkout's `std/`.
@@ -1099,7 +1106,7 @@ pub fn query() {
     let names: usize = database
         .files()
         .iter()
-        .flat_map(|&file| database.file_summary(file).declarations.clone())
+        .flat_map(|&file| database.declarations(file))
         .map(|declaration| database.declaration_names(declaration).names.len())
         .sum();
     assert!(names > 0, "hello and std/ write names");
@@ -1119,26 +1126,96 @@ pub fn query() {
     assert!(!black_box(query::symbols(database, "print")).is_empty());
 }
 
-/// Checks hello over the checkout's `std/` on the simulated file system: every declaration's signature and body, the
-/// prelude's hundreds of operators among them, then lowers each of hello's functions to nya IR as `nya check` does,
-/// through `function_code`, and once more into one module per file as `nya build` does.
+/// Checks hello over the checkout's `std/` on the simulated file system: every declaration's signature and body and
+/// what they read of `std/`, then lowers each function the program reaches to nya IR as `nya check` does, through
+/// `function_code`, and once more into one module per file as `nya build` does.
 pub fn check() {
-    let mut loaded = hello_load();
+    check_over(STD_CORE);
+}
+
+/// The measured part reads the outline of `std/core` and what it says of the file.
+fn outline_prepare() -> Measured {
+    let layout = frontend::loader::Layout { std: LOAD_STD.into(), project: "/project".into() };
+    let mut database = Database::new(layout, 1);
+    let added =
+        database.apply_edit(&["/toolchain/std/core.nl".into()], vec![SourceText::read(STD_CORE.to_vec())]).added;
+    Box::new(move || {
+        let outline = database.file_outline(added[0]).expect("std/core has an outline");
+        assert_eq!(database.file_head(added[0]).scope_name, "core");
+        Box::new((outline, database))
+    })
+}
+
+/// `outline_prepare` and its measured part, as `tests/checklist.rs` runs the input.
+pub fn outline() {
+    black_box(outline_prepare()());
+}
+
+/// How many times the size of `std/core` the grown one is at least.
+const GROWN_SIZE: usize = 10;
+
+/// `std/core` with copies of its declarations behind it, the types of each copy, and with them the owners of what they
+/// attach, named for it. A `@lang` item and a free operator, a form among them, are the language's and not copied.
+fn core_grown() -> Vec<u8> {
+    let outline = outline_read(STD_CORE).expect("std/core has an outline");
+    let text = |[start, end]: [u32; 2]| &STD_CORE[start as usize..end as usize];
+    let owners = outline.entries.iter().map(|entry| text([entry.name[0], entry.owner_end]));
+    let names = outline.entries.iter().filter(|entry| !entry.operator && entry.owner_end == entry.name[0]);
+    let renamed: BTreeSet<&[u8]> =
+        owners.chain(names.map(|entry| text(entry.name))).filter(|name| !name.is_empty()).collect();
+    let copied = |entry: &&OutlineEntry| {
+        let is_free = entry.operator && entry.owner_end == entry.name[0];
+        entry.kind != DeclarationKind::Import && !is_free && !text(entry.span).starts_with(b"@lang")
+    };
+    let mut grown = STD_CORE.to_vec();
+    for copy in 0.. {
+        for entry in outline.entries.iter().filter(copied) {
+            if grown.len() >= GROWN_SIZE * STD_CORE.len() {
+                return grown;
+            }
+            let declaration = text(entry.span);
+            for item in tokens_read(declaration).items(declaration) {
+                grown.extend_from_slice(item.text);
+                if renamed.contains(item.text) {
+                    grown.extend_from_slice(format!("_{copy}").as_bytes());
+                }
+            }
+            grown.push(b'\n');
+        }
+    }
+    grown
+}
+
+/// `check` over a `std/core` of ten times the size, of which the program uses what it uses of the real one: what a
+/// declaration no program names costs.
+fn check_grown_std_prepare() -> Measured {
+    let core = core_grown();
+    assert!(outline_read(&core).is_some(), "the grown std/core has an outline");
+    Box::new(move || {
+        check_over(&core);
+        Box::new(core)
+    })
+}
+
+/// `check_grown_std_prepare` and its measured part, as `tests/checklist.rs` runs the input.
+pub fn check_grown_std() {
+    black_box(check_grown_std_prepare()());
+}
+
+fn check_over(core: &[u8]) {
+    let platform = Platform::simulated(Seed(0), Faults::NONE);
+    std_write_with(&platform, &[(LOAD_ROOT, HELLO)], core);
+    let mut loaded = std_written_load(&platform, &ThreadExecutor::new(1), LOAD_ROOT);
     loaded.database.code_hasher_install(lower::function_hash);
     let database = &loaded.database;
     for &file in database.files() {
-        assert!(database.file_check_diagnostics(file).is_empty(), "hello and std/ check clean");
+        assert_eq!(database.file_check_diagnostics(file), [], "hello and std/ check clean");
     }
     database.check_count();
-    assert_eq!(database.functions_lower(), 3, "hello's `main`, `io.println` and `io.print` lower");
-    for &file in database.files() {
-        let declarations = database.file_summary(file).declarations.clone();
-        let inputs: Vec<_> =
-            declarations.iter().filter_map(|&declaration| database.function_input(declaration)).collect();
-        if !inputs.is_empty() {
-            black_box(lower::module_lower(&database.scope_path(file), &inputs, None));
-        }
-    }
+    assert_eq!(database.functions_lower(), 2, "hello's `main` and `io.println` lower, nothing else of std/");
+    let modules = lower::program_lower(&loaded, Path::new(LOAD_ROOT), |path| path.display().to_string());
+    assert_eq!(modules.len(), 2, "one module for each file with a function");
+    black_box(modules);
     black_box(loaded);
 }
 

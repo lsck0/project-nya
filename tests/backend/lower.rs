@@ -30,6 +30,7 @@
 
 mod calls;
 mod control;
+mod indexing;
 mod operands;
 mod places;
 mod program;

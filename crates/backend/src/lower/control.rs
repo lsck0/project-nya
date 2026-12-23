@@ -83,7 +83,9 @@ impl Lowerer<'_, '_> {
             Statement::Expression(expression) => {
                 self.expression(expression);
             }
-            Statement::Assign { place, value } => self.assign(place, value),
+            Statement::Assign { place, value } => {
+                self.assign(place, value);
+            }
             Statement::Return(None) => {
                 self.builder.return_value(None);
             }

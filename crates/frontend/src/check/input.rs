@@ -4,11 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::generics::{Members, instance_function, members_of};
 use super::signatures::prelude_operator_read;
-use super::{CheckedBody, Db, Implementation, SignatureKind, Type, TypeKey, path_within, scope_path, type_symbol};
-use crate::database::{self as queries, Declaration, declaration_index, declaration_name, name_text};
+use super::{
+    CheckedBody, Db, Expression, Implementation, Owner, SignatureKind, Type, TypeKey, file_broken, path_within,
+    scope_path, type_symbol,
+};
+use crate::database::{self as queries, Declaration, Instance, declaration_name, name_text};
 use crate::lang::Scalar;
-use crate::layout::{LayoutKind, declarations_held, type_layout};
+use crate::layout::{LayoutKind, instances_held, type_layout};
 use harness::log::Level;
 
 /// How the lowering lays out a type, the checker's answer so the lowering reads no type.
@@ -75,6 +79,8 @@ pub struct FunctionInput {
     pub places: Vec<Shape>,
     /// Each local's shape, at its index in the body.
     pub locals: Vec<Shape>,
+    /// The shape of what each `Element` and `Dangling` row's pointer points to, by its expression, in order.
+    pub pointees: Vec<(u32, Shape)>,
     pub callees: Vec<CalleeInput>,
     pub aggregates: Vec<AggregateLayout>,
     /// Each part's offset and shape, one aggregate's after another.
@@ -88,17 +94,35 @@ impl FunctionInput {
         &self.text[callee.symbol[0] as usize..callee.symbol[1] as usize]
     }
 
+    /// The shape of what an `Element` or `Dangling` row's pointer points to.
+    pub fn pointee(&self, expression: u32) -> Shape {
+        match self.pointees.binary_search_by_key(&expression, |&(row, _)| row) {
+            Ok(at) => self.pointees[at].1,
+            Err(_) => panic!("only a row that makes a pointer has its pointee's shape"),
+        }
+    }
+
     pub fn aggregate_parts(&self, layout: &AggregateLayout) -> &[(u64, Shape)] {
         &self.parts[layout.parts[0] as usize..layout.parts[1] as usize]
     }
 }
 
 /// The function's stable symbol, R-025: `<scope path>.<name>(<parameter types>) -> <result type>`, a C function's
-/// its C symbol, R-057. A function of a body has the symbol of the function that holds it as its scope path, R-065.
+/// its C symbol, R-057. A function of a body has the symbol of the function that holds it as its scope path, R-065, and
+/// an instance names its compile time arguments after its name.
 pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
-    let signature = queries::declaration_signature(db, declaration);
-    let path = declaration_path(db, declaration);
-    let Some(function) = signature.function() else { return path };
+    instance_symbol(db, Instance::of(db, declaration))
+}
+
+pub fn instance_symbol(db: Db<'_>, instance: Instance) -> String {
+    let declaration = instance.declaration(db);
+    let mut path = declaration_path(db, declaration);
+    let arguments = instance.arguments(db);
+    if !arguments.is_empty() {
+        let written: Vec<String> = arguments.iter().map(|&argument| type_symbol(db, argument)).collect();
+        path.push_str(&format!("[{}]", written.join(", ")));
+    }
+    let Some(function) = instance_function(db, instance) else { return path };
     if let Implementation::CImport { symbol, .. } = &function.implementation {
         return name_text(db, *symbol).to_owned();
     }
@@ -111,28 +135,45 @@ pub fn function_symbol(db: Db<'_>, declaration: Declaration) -> String {
 pub fn declaration_path(db: Db<'_>, declaration: Declaration) -> String {
     let scope = scope_path(db, declaration.file(db));
     let name = declaration_name(db, declaration);
-    if !name.is_empty() {
+    if !name.is_empty() && !is_attached_elsewhere(db, declaration) {
         return path_within(db, &scope, declaration, name);
     }
-    match &queries::declaration_signature(db, declaration).kind {
-        SignatureKind::Operator(operator) => {
-            let name = operator_name(db, operator.owner, name_text(db, operator.operator));
-            path_within(db, &scope, declaration, &name)
-        }
-        _ => path_within(db, &scope, declaration, name),
-    }
+    signature_path(db, &scope, declaration)
 }
 
 /// `declaration_path` for a caller that lists a whole file's, whose scope path is at hand: an operator of the prelude
 /// is named without the rest of its signature.
 pub fn declaration_path_within(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
     let name = declaration_name(db, declaration);
-    if !name.is_empty() {
+    if !name.is_empty() && !is_attached_elsewhere(db, declaration) {
         return path_within(db, scope, declaration, name);
     }
     match prelude_operator_read(db, declaration) {
         Some((owner, operator)) => path_within(db, scope, declaration, &operator_name(db, owner, &operator)),
-        None => declaration_path(db, declaration),
+        None => signature_path(db, scope, declaration),
+    }
+}
+
+/// The path of a declaration whose signature alone tells its name.
+fn signature_path(db: Db<'_>, scope: &str, declaration: Declaration) -> String {
+    match &queries::declaration_signature(db, declaration).kind {
+        SignatureKind::Attached(attached) => {
+            let owner = match attached.owner {
+                Owner::Free => String::new(),
+                Owner::Scalar(scalar) => format!("{scalar}."),
+                // The scope before it is the owner's own, unless another scope attached the function.
+                Owner::Declared(owner) if owner.file(db) == declaration.file(db) => {
+                    format!("{}.", declaration_name(db, owner))
+                }
+                Owner::Declared(owner) => format!("{}.", type_symbol(db, Type::named(db, owner))),
+            };
+            path_within(db, scope, declaration, &format!("{owner}{}", name_text(db, attached.name)))
+        }
+        SignatureKind::Operator(operator) => {
+            let name = operator_name(db, operator.owner, name_text(db, operator.operator));
+            path_within(db, scope, declaration, &name)
+        }
+        _ => path_within(db, scope, declaration, declaration_name(db, declaration)),
     }
 }
 
@@ -162,34 +203,46 @@ pub(crate) fn name_last(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(_, last)| last)
 }
 
+/// Whether a member's name starts with a type of another scope, which may stand there under any name.
+fn is_attached_elsewhere(db: Db<'_>, declaration: Declaration) -> bool {
+    declaration_name(db, declaration).contains('.')
+        && match &queries::declaration_signature(db, declaration).kind {
+            SignatureKind::Attached(attached) => {
+                matches!(attached.owner, Owner::Declared(owner) if owner.file(db) != declaration.file(db))
+            }
+            _ => false,
+        }
+}
+
 /// The input of a function whose body checked clean and whose types have a size, `None` for any other declaration, one
 /// of a file that did not parse, whose text a recovery may have guessed, one duplicating another, one bound to `_` or
 /// within such a one, which nothing can name, R-064, one that calls or holds a declaration whose own signature is an
 /// error, reported where it stands, and one that touches the error type among them: a name an imported file that did not
 /// parse may have declared is an error without a diagnostic.
-pub(crate) fn function_input_build(db: Db<'_>, declaration: Declaration) -> Option<FunctionInput> {
+pub(crate) fn function_input_build(db: Db<'_>, instance: Instance) -> Option<FunctionInput> {
+    let declaration = instance.declaration(db);
     let mut around = std::iter::successors(Some(declaration), |inner| inner.owner(db));
     let is_unnameable = around.any(|outer| declaration_name(db, outer) == "_");
-    // The diagnostics and not the scope's names, so another declaration's new name executes no `function_code`.
-    let is_broken = !queries::file_diagnostics(db, declaration.file(db)).is_empty();
-    if is_unnameable || is_broken {
+    // The file's diagnostics and not its scope's names, so another declaration's new name executes no `function_code`.
+    if is_unnameable || file_broken(db, declaration.file(db)) {
         return None;
     }
     // Most declarations of `std/` end here, before what only a function with a body needs is asked.
     let signature = queries::declaration_signature(db, declaration);
-    if signature.function().is_none_or(|function| function.implementation != Implementation::Body) {
+    let is_written = signature.function().is_some_and(|function| function.implementation == Implementation::Body);
+    if !is_written || !signature.diagnostics.is_empty() || !queries::declaration_lowers(db, declaration) {
         return None;
     }
-    if !queries::declaration_lowers(db, declaration) {
-        return None;
-    }
-    function_input_of(db, declaration, queries::body_check(db, declaration))
+    function_input_of(db, instance, queries::body_check(db, instance))
 }
 
 /// The input of a function whose body is `body`, the checker's or one a test builds from rows.
-pub fn function_input_of(db: Db<'_>, declaration: Declaration, body: Arc<CheckedBody>) -> Option<FunctionInput> {
-    let signature = queries::declaration_signature(db, declaration);
-    let function = signature.function()?;
+pub fn function_input_of(db: Db<'_>, instance: Instance, body: Arc<CheckedBody>) -> Option<FunctionInput> {
+    let signature = queries::declaration_signature(db, instance.declaration(db));
+    if signature.parameters.len() != instance.arguments(db).len() {
+        return None;
+    }
+    let function = instance_function(db, instance)?;
     if function.implementation != Implementation::Body || !signature.diagnostics.is_empty() {
         return None;
     }
@@ -200,15 +253,15 @@ pub fn function_input_of(db: Db<'_>, declaration: Declaration, body: Arc<Checked
     let mut text = String::new();
     let mut callees = Vec::with_capacity(body.callees.len());
     for &callee in &body.callees {
-        let callee_signature = queries::declaration_signature(db, callee);
-        let callee_function = callee_signature.function()?;
+        let callee_signature = queries::declaration_signature(db, callee.declaration(db));
+        let callee_function = instance_function(db, callee)?;
         if !callee_signature.diagnostics.is_empty()
             || callee_function.parameters.iter().any(|written| written.is_error())
         {
             return None;
         }
         let start = text.len() as u32;
-        text.push_str(&function_symbol(db, callee));
+        text.push_str(&instance_symbol(db, callee));
         callees.push(CalleeInput {
             symbol: [start, text.len() as u32],
             c: matches!(callee_function.implementation, Implementation::CImport { .. }),
@@ -221,10 +274,15 @@ pub fn function_input_of(db: Db<'_>, declaration: Declaration, body: Arc<Checked
     let expressions = body.types.iter().map(|&written| shapes.shape(written)).collect();
     let places = body.place_types.iter().map(|&written| shapes.shape(written)).collect();
     let locals = body.locals.iter().map(|local| shapes.shape(local.local_type)).collect();
+    let made = body.expressions.iter().zip(&body.types).enumerate();
+    let pointees = made
+        .filter(|(_, (row, _))| matches!(row, Expression::Element { .. } | Expression::Dangling))
+        .filter_map(|(index, (_, written))| Some((index as u32, shapes.shape(written.pointee(db)?.0))))
+        .collect();
     if !shapes.sized {
         return None;
     }
-    let symbol = function_symbol(db, declaration);
+    let symbol = instance_symbol(db, instance);
     harness::log!(Level::Debug, "check.input", text = &symbol);
     harness::counter!("check.inputs", 1);
     Some(FunctionInput {
@@ -235,6 +293,7 @@ pub fn function_input_of(db: Db<'_>, declaration: Declaration, body: Arc<Checked
         conversions,
         places,
         locals,
+        pointees,
         callees,
         aggregates: shapes.aggregates,
         parts: shapes.parts,
@@ -248,7 +307,7 @@ struct Shapes<'shapes> {
     db: Db<'shapes>,
     aggregates: Vec<AggregateLayout>,
     parts: Vec<(u64, Shape)>,
-    /// Each aggregate's index, by its declaration's index.
+    /// Each aggregate's index, by its type's index.
     known: BTreeMap<u32, u32>,
     /// Whether every type met has a size; the declaration of one without reports it, R-198, R-330, and a type that is
     /// an error, reported where it is written or by its file's own syntax errors, has none.
@@ -258,8 +317,7 @@ struct Shapes<'shapes> {
 impl Shapes<'_> {
     /// A type's shape, adding the layout of an aggregate it is, and before it those of the aggregates it holds.
     fn shape(&mut self, written: Type) -> Shape {
-        let known = |declaration| self.known.contains_key(&declaration_index(declaration));
-        if written.as_named(self.db).is_none_or(known) {
+        if written.as_declared(self.db).is_none() || self.known.contains_key(&written.index()) {
             return self.shape_with_parts(written);
         }
         // The types to add, each above the one that holds it, since a program may nest them deeper than a stack goes.
@@ -280,18 +338,18 @@ impl Shapes<'_> {
 
     /// The aggregates `written` holds by value whose layouts are not added yet; none of a type without a size.
     fn aggregates_unknown(&self, written: Type) -> Vec<Type> {
-        let Some(declaration) = written.as_named(self.db) else { return Vec::new() };
-        if self.known.contains_key(&declaration_index(declaration))
-            || !matches!(type_layout(self.db, written).kind, LayoutKind::Struct { .. } | LayoutKind::Union { .. })
-        {
+        let Some((declaration, arguments)) = written.as_declared(self.db) else { return Vec::new() };
+        let is_unknown = |found: Type| {
+            !self.known.contains_key(&found.index())
+                && matches!(type_layout(self.db, found).kind, LayoutKind::Struct { .. } | LayoutKind::Union { .. })
+        };
+        if !is_unknown(written) {
             return Vec::new();
         }
-        let held = declarations_held(self.db, declaration).into_iter();
-        held.filter(|held| !self.known.contains_key(&declaration_index(*held)))
-            .map(|held| Type::named(self.db, held))
-            .filter(|&held| {
-                matches!(type_layout(self.db, held).kind, LayoutKind::Struct { .. } | LayoutKind::Union { .. })
-            })
+        let held = instances_held(self.db, Instance::new(self.db, declaration, arguments.to_vec(self.db)));
+        held.into_iter()
+            .map(|held| Type::declared(self.db, held.declaration(self.db), held.arguments(self.db)))
+            .filter(|&held| is_unknown(held))
             .collect()
     }
 
@@ -304,27 +362,33 @@ impl Shapes<'_> {
             self.sized = false;
             return Shape::Void;
         }
-        let TypeKey::Named(declaration) = *written.key(self.db) else { return Shape::Pointer };
-        if let Some(&index) = self.known.get(&declaration_index(declaration)) {
+        if matches!(written.key(self.db), TypeKey::Pointer { .. } | TypeKey::Function { .. }) {
+            return Shape::Pointer;
+        }
+        if let Some(&index) = self.known.get(&written.index()) {
             return Shape::Aggregate(index);
         }
-        let signature = queries::declaration_signature(self.db, declaration);
-        if signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty() {
-            self.sized = false;
-            return Shape::Void;
+        if let Some((declaration, _)) = written.as_declared(self.db) {
+            let signature = queries::declaration_signature(self.db, declaration);
+            if signature.kind == SignatureKind::Error || !signature.diagnostics.is_empty() {
+                self.sized = false;
+                return Shape::Void;
+            }
         }
         let layout = type_layout(self.db, written);
         let parts: Vec<(u64, Shape)> = match &layout.kind {
-            LayoutKind::Empty => return Shape::Void,
             LayoutKind::Never => return Shape::Never,
             LayoutKind::Cyclic | LayoutKind::TooLarge => {
                 self.sized = false;
                 return Shape::Void;
             }
+            LayoutKind::Empty => return Shape::Void,
             LayoutKind::Scalar(scalar) => return Shape::Scalar(*scalar),
             LayoutKind::Pointer => return Shape::Pointer,
+            // Its elements are reached by `meta.element`, never as parts.
+            LayoutKind::Storage => Vec::new(),
             LayoutKind::Struct { offsets } => {
-                let SignatureKind::Struct(fields) = &signature.kind else { return Shape::Void };
+                let Members::Fields(fields) = members_of(self.db, written) else { return Shape::Void };
                 offsets
                     .iter()
                     .zip(fields)
@@ -332,13 +396,17 @@ impl Shapes<'_> {
                     .collect()
             }
             LayoutKind::Union { tag, payload_offset } => {
-                let SignatureKind::Union(variants) = &signature.kind else { return Shape::Void };
+                let Members::Variants(variants) = members_of(self.db, written) else { return Shape::Void };
                 let payloads = variants.iter().map(|variant| {
                     (*payload_offset, variant.payload.map_or(Shape::Void, |payload| self.shape_with_parts(payload)))
                 });
                 [(0, Shape::Scalar(*tag))].into_iter().chain(payloads).collect()
             }
         };
+        // After its parts are read, one of which may be an error.
+        if layout.size == 0 {
+            return Shape::Void;
+        }
         let start = self.parts.len() as u32;
         self.parts.extend(parts);
         let index = self.aggregates.len() as u32;
@@ -347,7 +415,7 @@ impl Shapes<'_> {
             parts: [start, self.parts.len() as u32],
             size: layout.size,
         });
-        self.known.insert(declaration_index(declaration), index);
+        self.known.insert(written.index(), index);
         Shape::Aggregate(index)
     }
 
@@ -361,13 +429,13 @@ impl Shapes<'_> {
 }
 
 /// The pairs of `@c_import` declarations the program calls that give one C function two signatures as machine code
-/// types them, each number's width and kind and each pointer: the first of the function in the order of
-/// `declarations`, the program's, and, after it, every one that differs from it.
-pub(crate) fn c_imports_clashing(db: Db<'_>, declarations: &[Declaration]) -> Vec<(Declaration, Declaration)> {
-    let called: BTreeSet<u32> = declarations
+/// types them, each number's width and kind and each pointer: the first of the function in the order of `instances`,
+/// the bodies the program reads, and, after it, every one that differs from it.
+pub(crate) fn c_imports_clashing(db: Db<'_>, instances: &[Instance]) -> Vec<(Declaration, Declaration)> {
+    let mut called: BTreeSet<u32> = instances
         .iter()
-        .flat_map(|&declaration| queries::body_check(db, declaration).callees.clone())
-        .map(declaration_index)
+        .flat_map(|&instance| queries::body_check(db, instance).callees.clone())
+        .map(|callee| queries::declaration_index(callee.declaration(db)))
         .collect();
     let register = |written: &Type| {
         let address = written.is_pointer(db) || written.as_function(db).is_some();
@@ -375,7 +443,10 @@ pub(crate) fn c_imports_clashing(db: Db<'_>, declarations: &[Declaration]) -> Ve
     };
     let mut first_of = BTreeMap::new();
     let mut clashing = Vec::new();
-    for &declaration in declarations.iter().filter(|declaration| called.contains(&declaration_index(**declaration))) {
+    for declaration in instances.iter().map(|instance| instance.declaration(db)) {
+        if !called.remove(&queries::declaration_index(declaration)) {
+            continue;
+        }
         let signature = queries::declaration_signature(db, declaration);
         let Some(function) = signature.function() else { continue };
         let Implementation::CImport { symbol, .. } = &function.implementation else { continue };

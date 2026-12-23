@@ -34,12 +34,24 @@ dump = "tokens"
 sources = ["crates/frontend/src/loader.rs", "crates/frontend/src/database.rs"]
 bench = "compile_frontend::load"
 gate = "compile_frontend::load"
-instructions = 14629840
+instructions = 1217827
 fuzz = "incremental_edit"
 tests = { unit = "crates/frontend/src/database.rs", property = "tests/properties.rs::load_declarations_position_free", simulation = "tests/simulation/main.rs::load_schedules" }
 probes = ["load", "load.round", "load.read", "apply_edit", "file_parse", "file_summary", "file_diagnostics", "declaration_syntax", "signature_syntax"]
 log = ["load.round", "load.file"]
 counters = ["load.files", "load.bytes", "load.declarations", "load.rounds", "load.cache_hits", "load.trees_peak", "load.tree_bytes_peak"]
+dump = "load"
+
+[stage.outline]
+sources = ["crates/frontend/src/outline.rs"]
+bench = "compile_frontend::outline"
+gate = "compile_frontend::outline"
+instructions = 716892
+fuzz = "outline"
+tests = { unit = "crates/frontend/src/outline.rs", property = "tests/properties.rs::outline_agrees_with_the_tree", simulation = "tests/simulation/main.rs::check_schedules" }
+probes = ["file_outline"]
+log = ["outline.file"]
+counters = ["outline.declarations"]
 dump = "load"
 
 [stage.fold]
@@ -53,6 +65,7 @@ probes = ["file_precedence", "precedence_table", "expression_fold"]
 log = ["fold.table"]
 counters = ["fold.groups", "fold.chains", "fold.nodes"]
 dump = "fold"
+
 [stage.expand]
 sources = ["crates/frontend/src/expand.rs"]
 bench = "compile_frontend::expand"
@@ -77,10 +90,10 @@ sources = [
 ]
 bench = "compile_frontend::check"
 gate = "compile_frontend::check"
-instructions = 14233624
+instructions = 7062275
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_literals_take_their_type_or_one_error", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["scope_declarations", "prelude", "language_items", "declaration_signature", "declaration_layout", "body_check", "function_code", "functions_lower", "lower", "lower.module"]
+probes = ["scope_declarations", "outline_named", "statement_parse", "outlined_attached", "body_summary", "body_declarations", "alias_target", "directory_scopes", "scope_diagnostics", "prelude", "language_items", "declaration_signature", "type_parameters", "declaration_layout", "body_check", "program_instances", "function_code", "functions_lower", "lower", "lower.module"]
 log = ["check.input", "lower.function"]
 counters = ["check.expressions", "check.blocks", "check.arms", "check.patterns", "check.guards", "check.targets", "check.layouts", "check.inputs", "check.declarations", "check.cache_hits", "check.functions_lowered", "lower.expressions"]
 dump = "check"
@@ -92,7 +105,7 @@ gate = "compile_frontend::names"
 instructions = 48659612
 fuzz = "check"
 tests = { unit = "crates/frontend/src/lang.rs", property = "tests/properties.rs::check_reports_each_cycle_of_constants_once", simulation = "tests/simulation/main.rs::check_schedules" }
-probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "variant_order"]
+probes = ["scope_declarations", "body_summary", "body_declarations", "alias_target", "macro_names", "macro_at", "import_scope", "directory_scopes", "scope_paths", "scope_diagnostics", "declaration_needs", "needs_past", "needs_too_long", "cycles", "outlined_cycles", "variant_order"]
 log = ["check.input"]
 counters = ["check.declarations", "check.cache_hits"]
 dump = "check"
@@ -197,8 +210,8 @@ lines = 2500
 paths = ["crates/frontend/src/format.rs"]
 [component.scopes]              # Line budgets: scopes, modules, packages, .ni
 lines = 6000
-paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/checkout.rs", "crates/frontend/src/summary.rs",
-         "crates/frontend/src/interface.rs"]
+paths = ["crates/frontend/src/loader.rs", "crates/frontend/src/outline.rs", "crates/frontend/src/checkout.rs",
+         "crates/frontend/src/summary.rs", "crates/frontend/src/interface.rs"]
 [component.type_checker]        # Line budgets: type checker
 lines = 24000
 paths = ["crates/frontend/src/check.rs", "crates/frontend/src/lang.rs", "crates/frontend/src/layout.rs",
@@ -315,7 +328,12 @@ instructions = 34911162
 # The groups and operator heads of `std/core`, beside the `fold` row, whose bench has them read.
 [bench.precedence_table]
 bench = "compile_frontend::precedence_table"
-instructions = 491086
+instructions = 285883
+
+# The `check` row's program over a `std/core` of ten times the size, so what a declaration no program names costs.
+[bench.check_grown_std]
+bench = "compile_frontend::check_grown_std"
+instructions = 15369515
 
 [bench.shader]
 bench = "compile_frontend::shader"
@@ -545,6 +563,8 @@ rename_candidate_rate = 0.0
 "tests/backend/lower.rs::r278_slicing_is_indexing_with_a_range" = "a98f0cbe9b7ffc9fdfbf389164249958"
 "tests/backend/lower.rs::r278_the_assignment_shape_takes_only_the_rightmost_index" = "e0eff3b93663d2aaa7654be6d29d8cc5"
 "tests/backend/lower.rs::r278_the_bound_is_one_unsigned_compare_before_the_bounds_trap" = "cd81baae613d52522744e62f627586a9"
+"tests/backend/lower/indexing.rs::r278_an_index_or_slice_out_of_bounds_stops_the_program" = "0efa3e1b032964a78227beb8eb316090"
+"tests/backend/lower/indexing.rs::r278_what_stands_before_a_count_runs" = "cd301d7dd975283ecb62745c33a0cf14"
 "tests/backend/lower.rs::r280_storage_literal_builds_named_fields_and_a_storage_in_order" = "dd420db536fa8c934590c91a7fbc5765"
 "tests/frontend/check.rs::r034_question_type_is_std_core_option_built_by_variant_and_read_by_switch" = "b04d20eb0a911bb054eaedc7014b328a"
 "tests/frontend/check.rs::r051_dollar_type_in_a_parameter_binds_from_the_argument_type" = "7517377cb99fce884446942f9f068a18"
@@ -622,14 +642,14 @@ rename_candidate_rate = 0.0
 "tests/frontend/resolve.rs::r278_an_index_reads_unless_its_place_writes" = "791dd151678971b7ac082b9f63ce0438"
 "tests/frontend/resolve.rs::r278_an_index_returning_a_value_is_no_place" = "766c988660d41ee3dfa01c9514b18bff"
 "tests/frontend/resolve.rs::r278_an_index_takes_any_integer_type" = "795d348fd659abcc58890e4d4acddec2"
-"tests/frontend/resolve.rs::r278_range_literals_take_one_type_from_their_operands" = "d1c313dd7f798fcab6e38b124b874a47"
+"tests/frontend/resolve.rs::r278_range_literals_take_one_type_from_their_operands" = "c356e555865775b596705b21ca386477"
 "tests/frontend/std_sources.rs::r101_std_core_declares_and_or_as_lazy_templates_and_not_over_b8" = "6564a1cc0233caedc10e9f5728797b56"
 "tests/frontend/std_sources.rs::r257_std_core_names_the_open_ranges_by_the_fixity_rule" = "2c384890b766a4f2ba432a0f82777582"
 "tests/frontend/syntax.rs::r257_a_dot_spaced_on_its_left_starts_an_operand_and_a_touching_one_is_member_access" = "60cc696c9c2b02f39158851985a3f790" # gitleaks:allow, an xxh3 hash its key word trips
 "tests/frontend/syntax.rs::r257_a_symbol_run_is_one_token_resolved_by_its_whole_name" = "6b76e8421232e1fdce5ef362d126e818"
 "tests/frontend/syntax.rs::r257_any_word_after_a_dot_is_a_field_name" = "f103a85affe5f041872fce7669f73e00"
 "tests/frontend/syntax.rs::r257_colon_leads_a_run_only_when_a_symbol_character_touches_it" = "0e54a8c17eddb36ea23d787ef98d2ae0"
-"tests/frontend/syntax.rs::r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix" = "1a9155393bd84f01bb98dc7532597705"
+"tests/frontend/syntax.rs::r257_spacing_decides_fixity_of_ranges_and_unspaced_runs_are_infix" = "827cab02c30845bb64bf478292398598"
 "tests/fuzz/port.rs::r191_random_nyangine_probe_equals_c_twin_for_100_seeds" = "9834da39cdf3231fc9b7f3d10c171904"
 "tests/fuzz/targets.rs::r269_fold_target_equals_precedence_climbing_for_10k_seeds" = "59ff58b4c166e4ba6d03d8fda937e102"
 "tests/fuzz/targets.rs::r269_fold_target_finds_a_planted_associativity_flip" = "d3bfb42acd1b0c9fd02b6b03aea8968c"

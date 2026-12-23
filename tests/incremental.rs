@@ -462,7 +462,8 @@ fn a_line_above_a_declaration_a_diagnostic_names_moves_its_span_and_checks_nothi
         loaded.database.apply_edit(&paths, texts.into());
         after = check_diagnostics(&loaded.database);
     });
-    let expected = BTreeMap::from([("scope_declarations", 2), ("declaration_signature", 0), ("body_check", 0)]);
+    // `std/core` is read by its outline, so only the project's file is listed whole again.
+    let expected = BTreeMap::from([("scope_declarations", 1), ("declaration_signature", 0), ("body_check", 0)]);
     assert_eq!(counts, expected, "no check executes again");
     assert_eq!(after, check_diagnostics(&load(&core, &shapes).database), "a fresh database's diagnostics");
     // Each names its place in the edited file, which moved, and nothing else of it changed.

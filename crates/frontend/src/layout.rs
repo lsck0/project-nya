@@ -8,8 +8,8 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::check::{Db, SignatureKind, Type, TypeKey};
-use crate::database::{Declaration, declaration_index, declaration_layout, declaration_signature};
+use crate::check::{Db, INSTANCE_DEPTH_MAX, Members, Type, TypeKey, members_of};
+use crate::database::{Instance, declaration_layout, instance_index, needs_too_long};
 use crate::lang::Scalar;
 
 /// The size and alignment of a pointer and of a function value, which is a function's address.
@@ -41,6 +41,8 @@ pub enum LayoutKind {
         tag: Scalar,
         payload_offset: u64,
     },
+    /// `meta.storage`, its elements one after another from offset 0, R-277.
+    Storage,
     /// A type that holds itself by value, R-198, which has no size.
     Cyclic,
     /// A type past `SIZE_MAX`, or one that holds such a type by value.
@@ -114,10 +116,32 @@ pub fn union_place(payloads: &[(u64, u32)]) -> TypeLayout {
 /// The layout of a type: a declared type's from its query, any other's here, since it follows from the key alone.
 pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
     match written.key(db) {
-        TypeKey::Named(declaration) => declaration_layout(db, *declaration),
-        TypeKey::Error => Arc::new(TypeLayout::of(0, 1, LayoutKind::Empty)),
+        TypeKey::Named(declaration) => declaration_layout(db, Instance::of(db, *declaration)),
+        TypeKey::Instance { declaration, arguments } => {
+            // A type holding an instance over ever larger types is R-311's error.
+            if written.nests_past(db, INSTANCE_DEPTH_MAX) {
+                harness::not_supported("P5");
+            }
+            declaration_layout(db, Instance::new(db, *declaration, arguments.to_vec(db)))
+        }
+        // One bit a slot, in whole `u64` words, R-277.
+        TypeKey::Storage { element, count } if element.as_scalar() == Some(Scalar::B1) => {
+            let bytes = count.as_value(db).unwrap_or(0).div_ceil(64).checked_mul(8).filter(|&bytes| bytes <= SIZE_MAX);
+            Arc::new(bytes.map_or_else(TypeLayout::too_large, |bytes| TypeLayout::of(bytes, 8, LayoutKind::Storage)))
+        }
+        TypeKey::Storage { element, count } => {
+            let element = type_layout(db, *element);
+            let size = element.size.checked_mul(count.as_value(db).unwrap_or(0)).filter(|&size| size <= SIZE_MAX);
+            Arc::new(match (&element.kind, size) {
+                (LayoutKind::Cyclic, _) => TypeLayout::cyclic(),
+                (LayoutKind::TooLarge, _) | (_, None) => TypeLayout::too_large(),
+                (_, Some(size)) => TypeLayout::of(size, element.align, LayoutKind::Storage),
+            })
+        }
+        // A generic declaration's own types have no layout: its instances' have.
+        TypeKey::Error | TypeKey::Parameter(_) | TypeKey::Value(_) => Arc::new(TypeLayout::of(0, 1, LayoutKind::Empty)),
         TypeKey::Scalar(scalar) => {
-            let bytes = scalar.bits() / 8;
+            let bytes = scalar.bytes();
             Arc::new(TypeLayout::of(u64::from(bytes), bytes, LayoutKind::Scalar(*scalar)))
         }
         TypeKey::Pointer { .. } | TypeKey::Function { .. } => {
@@ -128,11 +152,11 @@ pub fn type_layout(db: Db<'_>, written: Type) -> Arc<TypeLayout> {
 }
 
 /// The types a declared struct or union holds by value, `None` for a variant that carries nothing.
-fn parts_of(kind: &SignatureKind) -> Vec<Option<Type>> {
-    match kind {
-        SignatureKind::Struct(fields) => fields.iter().map(|field| Some(field.field_type)).collect(),
-        SignatureKind::Union(variants) => variants.iter().map(|variant| variant.payload).collect(),
-        _ => Vec::new(),
+fn parts_of(members: &Members) -> Vec<Option<Type>> {
+    match members {
+        Members::Fields(fields) => fields.iter().map(|field| Some(field.field_type)).collect(),
+        Members::Variants(variants) => variants.iter().map(|variant| variant.payload).collect(),
+        Members::Error | Members::None => Vec::new(),
     }
 }
 
@@ -164,46 +188,62 @@ impl Drop for NestedBuild {
     }
 }
 
-/// The declared types `declaration` holds by value, each once, those of one part after another.
-pub(crate) fn declarations_held(db: Db<'_>, declaration: Declaration) -> Vec<Declaration> {
-    let mut met = BTreeSet::new();
-    let parts = parts_of(&declaration_signature(db, declaration).kind).into_iter().flatten();
-    parts.filter_map(|part| part.as_named(db)).filter(|&part| met.insert(declaration_index(part))).collect()
+/// The declared type a part is, or is an array of: the instance whose layout the part's own needs; `None` for a part of
+/// any other type and for an instance nested past `INSTANCE_DEPTH_MAX`, which `type_layout` refuses.
+fn part_instance(db: Db<'_>, mut part: Type) -> Option<Instance> {
+    while let TypeKey::Storage { element, .. } = part.key(db) {
+        part = *element;
+    }
+    let (declaration, arguments) = part.as_declared(db)?;
+    (!part.nests_past(db, INSTANCE_DEPTH_MAX)).then(|| Instance::new(db, declaration, arguments.to_vec(db)))
 }
 
-/// Lays out what `declaration` holds at any depth, the innermost types first, so each finds its parts' layouts built.
-fn layouts_held_build(db: Db<'_>, declaration: Declaration) {
-    let mut met = BTreeSet::from([declaration_index(declaration)]);
-    let mut open = vec![(declaration, declarations_held(db, declaration).into_iter())];
+/// The declared types an instance holds by value, each once, those of one part after another.
+pub(crate) fn instances_held(db: Db<'_>, instance: Instance) -> Vec<Instance> {
+    let mut met = BTreeSet::new();
+    let parts = parts_of(&instance_members(db, instance)).into_iter().flatten();
+    parts.filter_map(|part| part_instance(db, part)).filter(|&part| met.insert(instance_index(part))).collect()
+}
+
+/// Lays out what `instance` holds at any depth, the innermost types first, so each finds its parts' layouts built.
+fn layouts_held_build(db: Db<'_>, instance: Instance) {
+    let mut met = BTreeSet::from([instance_index(instance)]);
+    let mut open = vec![(instance, instances_held(db, instance).into_iter())];
     while let Some((holder, parts)) = open.last_mut() {
         if let Some(part) = parts.next() {
-            if met.insert(declaration_index(part)) {
-                open.push((part, declarations_held(db, part).into_iter()));
+            if met.insert(instance_index(part)) {
+                open.push((part, instances_held(db, part).into_iter()));
             }
             continue;
         }
-        if *holder != declaration {
+        if *holder != instance {
             declaration_layout(db, *holder);
         }
         open.pop();
     }
 }
 
+fn instance_members(db: Db<'_>, instance: Instance) -> Members {
+    members_of(db, Type::declared(db, instance.declaration(db), instance.arguments(db)))
+}
+
 /// `declaration_layout`'s body. A part without a size leaves the whole without one, a cycle's before a size's, so the
 /// answer does not depend on the order of the parts.
-pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> TypeLayout {
+pub(crate) fn declaration_layout_build(db: Db<'_>, instance: Instance) -> TypeLayout {
     let (_nested, around) = NestedBuild::enter();
     if around == NESTED_BUILDS_MAX {
-        layouts_held_build(db, declaration);
+        layouts_held_build(db, instance);
     }
-    let kind = &declaration_signature(db, declaration).kind;
-    if matches!(kind, SignatureKind::Struct(_) | SignatureKind::Union(_))
-        && crate::database::needs_too_long(db, declaration)
-    {
+    let members = instance_members(db, instance);
+    if matches!(members, Members::Fields(_) | Members::Variants(_)) && needs_too_long(db, instance.declaration(db)) {
         return TypeLayout::cyclic();
     }
+    // `b1` fields pack into the bits of one integer, R-239.
+    if parts_of(&members).into_iter().flatten().any(|part| part.as_scalar() == Some(Scalar::B1)) {
+        harness::not_supported("P6");
+    }
     let layouts: Vec<Option<Arc<TypeLayout>>> =
-        parts_of(kind).into_iter().map(|part| part.map(|part| type_layout(db, part))).collect();
+        parts_of(&members).into_iter().map(|part| part.map(|part| type_layout(db, part))).collect();
     let holds = |wanted: &LayoutKind| layouts.iter().flatten().any(|layout| layout.kind == *wanted);
     if holds(&LayoutKind::Cyclic) {
         return TypeLayout::cyclic();
@@ -214,9 +254,9 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> 
     // A struct needs a value of every part, a union one of any variant: a variant that carries nothing is one.
     let is_never =
         |part: &Option<Arc<TypeLayout>>| part.as_ref().is_some_and(|layout| matches!(layout.kind, LayoutKind::Never));
-    let without_value = match kind {
-        SignatureKind::Struct(_) => layouts.iter().any(is_never),
-        SignatureKind::Union(_) => layouts.iter().all(is_never),
+    let without_value = match members {
+        Members::Fields(_) => layouts.iter().any(is_never),
+        Members::Variants(_) => layouts.iter().all(is_never),
         _ => false,
     };
     if without_value {
@@ -224,25 +264,40 @@ pub(crate) fn declaration_layout_build(db: Db<'_>, declaration: Declaration) -> 
     }
     let parts: Vec<(u64, u32)> =
         layouts.iter().map(|part| part.as_ref().map_or((0, 1), |layout| (layout.size, layout.align))).collect();
-    match kind {
-        SignatureKind::Struct(_) if parts.is_empty() => TypeLayout::of(0, 1, LayoutKind::Empty),
-        SignatureKind::Struct(_) => match parts_place(parts) {
+    match members {
+        Members::Fields(_) if parts.is_empty() => TypeLayout::of(0, 1, LayoutKind::Empty),
+        Members::Fields(_) => match parts_place(parts) {
             Some((offsets, size, align)) => TypeLayout::of(size, align, LayoutKind::Struct { offsets }),
             None => TypeLayout::too_large(),
         },
-        SignatureKind::Union(_) => union_place(&parts),
-        _ => TypeLayout::of(0, 1, LayoutKind::Empty),
+        Members::Variants(_) => union_place(&parts),
+        Members::Error | Members::None => TypeLayout::of(0, 1, LayoutKind::Empty),
     }
 }
 
-/// Whether a declared type passes `SIZE_MAX` though every part it holds has a size: the one declaration that reports
-/// it, R-330.
-pub(crate) fn declaration_passes_size_max(db: Db<'_>, declaration: Declaration) -> bool {
-    declaration_layout(db, declaration).kind == LayoutKind::TooLarge
-        && parts_of(&declaration_signature(db, declaration).kind)
+/// Whether a declared type passes `SIZE_MAX` though no declaration it holds by value does: the one that reports it,
+/// R-330.
+pub(crate) fn declaration_passes_size_max(db: Db<'_>, instance: Instance) -> bool {
+    declaration_layout(db, instance).kind == LayoutKind::TooLarge
+        && parts_of(&instance_members(db, instance))
             .into_iter()
             .flatten()
-            .all(|part| type_layout(db, part).kind != LayoutKind::TooLarge)
+            .all(|part| type_layout(db, part).kind != LayoutKind::TooLarge || type_passes_size_max(db, part))
+}
+
+/// Whether a type passes `SIZE_MAX` and no declaration reports it: an instance or a storage, which whatever names it
+/// first reports.
+pub(crate) fn type_passes_size_max(db: Db<'_>, written: Type) -> bool {
+    match written.key(db) {
+        TypeKey::Instance { declaration, arguments } => {
+            declaration_passes_size_max(db, Instance::new(db, *declaration, arguments.to_vec(db)))
+        }
+        TypeKey::Storage { element, .. } => {
+            type_layout(db, written).kind == LayoutKind::TooLarge
+                && (type_layout(db, *element).kind != LayoutKind::TooLarge || type_passes_size_max(db, *element))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

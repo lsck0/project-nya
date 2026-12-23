@@ -904,6 +904,15 @@ fn grammar_passes_its_corpus_and_highlight_assertions() {
 const INSERTED_LINES: &[&str] = &["\n", "// moved\n", "\n\n// moved\n\n", "\t\n"];
 
 #[test]
+fn outline_agrees_with_the_tree() {
+    let test = SeededTest { target: "properties", name: "outline_agrees_with_the_tree", seeds_full: 2_000 };
+    seeded_run(&test, |seed: Seed| {
+        fuzz::targets::outline(&program_generate(seed, &GenerateOptions::STANDARD).source);
+        Ok(())
+    });
+}
+
+#[test]
 fn load_declarations_position_free() {
     let test = SeededTest { target: "properties", name: "load_declarations_position_free", seeds_full: 2_000 };
     seeded_run(&test, |seed: Seed| {

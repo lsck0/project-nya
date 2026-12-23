@@ -1614,6 +1614,8 @@ tests = [
     { test = "tests/backend/lower.rs::r278_a_range_whose_start_passes_its_end_slices_as_a_bounds_trap", phase = "P1b" },
     { test = "tests/backend/lower.rs::r278_the_assignment_shape_takes_only_the_rightmost_index", phase = "P1b" },
     { test = "tests/backend/lower.rs::r278_the_bound_is_one_unsigned_compare_before_the_bounds_trap", phase = "P1b" },
+    { test = "tests/backend/lower/indexing.rs::r278_an_index_or_slice_out_of_bounds_stops_the_program", phase = "P1b" },
+    { test = "tests/backend/lower/indexing.rs::r278_what_stands_before_a_count_runs", phase = "P1b" },
 ]
 
 [R-279]

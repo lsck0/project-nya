@@ -33,6 +33,8 @@ pub(crate) const fn name_prefix(name: &str) -> u64 {
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Scalar {
+    /// A boolean one bit wide, R-239: a byte alone, packed in a `meta.storage`, R-277.
+    B1,
     B8,
     U8,
     U16,
@@ -50,6 +52,7 @@ pub enum Scalar {
 
 impl Scalar {
     pub const ALL: &[Scalar] = &[
+        Self::B1,
         Self::B8,
         Self::U8,
         Self::U16,
@@ -80,6 +83,7 @@ impl Scalar {
 
     pub const fn name(self) -> &'static str {
         match self {
+            Self::B1 => "b1",
             Self::B8 => "b8",
             Self::U8 => "u8",
             Self::U16 => "u16",
@@ -106,6 +110,7 @@ impl Scalar {
     /// The width in bits.
     pub fn bits(self) -> u32 {
         match self {
+            Self::B1 => 1,
             Self::B8 | Self::U8 | Self::S8 => 8,
             Self::U16 | Self::S16 => 16,
             Self::U32 | Self::S32 | Self::F32 => 32,
@@ -115,7 +120,16 @@ impl Scalar {
     }
 
     pub fn is_integer(self) -> bool {
-        self != Self::B8 && !self.is_float()
+        !self.is_boolean() && !self.is_float()
+    }
+
+    pub fn is_boolean(self) -> bool {
+        matches!(self, Self::B1 | Self::B8)
+    }
+
+    /// The bytes a value alone takes, R-080.
+    pub fn bytes(self) -> u32 {
+        self.bits().div_ceil(8)
     }
 
     pub fn is_float(self) -> bool {
@@ -128,7 +142,7 @@ impl Scalar {
 
     /// Whether every value of `self` converts into `to` exactly, R-031: a wider integer of the same signedness, or an
     /// unsigned integer into a strictly wider signed one, an integer into a float that holds each of its values, `f32`
-    /// into `f64`. `b8` widens into nothing.
+    /// into `f64`. A boolean widens into nothing here: `b1` to `b8` is R-115's.
     pub fn widens_to(self, to: Scalar) -> bool {
         if to.is_float() {
             let exact_bits = if to == Self::F32 { 16 } else { 32 };
@@ -412,7 +426,7 @@ pub const ITEMS: &[ItemRow] = &[
     row("void", ItemKind::Type, "struct without fields", "P0"),
     row("noreturn", ItemKind::Type, "union without variants", "P0"),
     row("branch", ItemKind::Type, "union with `.proceed: T` and `.stop: R`", "P6"),
-    row("option", ItemKind::Type, "union `some` (`@implicit`), `none`", "P6"),
+    row("option", ItemKind::Type, "union `some` (`@implicit`), `none`", "P1b"),
     row("result", ItemKind::Type, "union `value` (`@implicit`), `error`", "P6"),
     row("error", ItemKind::Type, "struct; every error union converts to it", "P6"),
     row("trace", ItemKind::Type, "struct of the ring index and generation, R-242", "P10"),
@@ -464,6 +478,7 @@ pub enum Operation {
     CompareGreater,
     CompareGreaterEqual,
     Convert,
+    ConvertWrap,
 }
 
 impl Operation {
@@ -483,6 +498,7 @@ impl Operation {
         Self::CompareGreater,
         Self::CompareGreaterEqual,
         Self::Convert,
+        Self::ConvertWrap,
     ];
 
     /// The opcode's name in nya IR's table.
@@ -503,7 +519,13 @@ impl Operation {
             Self::CompareGreater => "compare_greater",
             Self::CompareGreaterEqual => "compare_greater_equal",
             Self::Convert => "convert",
+            Self::ConvertWrap => "convert_wrap",
         }
+    }
+
+    /// Whether the operation takes one operand of one class into another, its name holding both.
+    pub fn is_conversion(self) -> bool {
+        matches!(self, Self::Convert | Self::ConvertWrap)
     }
 
     pub fn is_compare(self) -> bool {
@@ -525,7 +547,7 @@ impl Operation {
     }
 }
 
-/// A scalar intrinsic: its operation over its operand scalar, and for `convert` the target.
+/// A scalar intrinsic: its operation over its operand scalar, and for a conversion the target.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Intrinsic {
     pub operation: Operation,
@@ -534,11 +556,11 @@ pub struct Intrinsic {
 }
 
 impl Intrinsic {
-    /// The signature its row gives: two operands of the operand scalar, or one for `convert`, and the result, `b8` for
-    /// a compare, R-030.
+    /// The signature its row gives: two operands of the operand scalar, or one for a conversion, and the result, `b8`
+    /// for a compare, R-030.
     pub fn signature(self) -> (Vec<Scalar>, Scalar) {
         match self.operation {
-            Operation::Convert => (vec![self.operand], self.target),
+            operation if operation.is_conversion() => (vec![self.operand], self.target),
             operation if operation.is_compare() => (vec![self.operand, self.operand], Scalar::B8),
             _ => (vec![self.operand, self.operand], self.operand),
         }
@@ -580,7 +602,6 @@ const OPCODES_LATER: &[(&str, &str)] = &[
     ("shift_left", "P5"),
     ("shift_right", "P5"),
     ("bit_not", "P2"),
-    ("convert_wrap", "P2"),
     ("convert_round", "P3"),
     ("convert_truncate", "P3"),
     ("convert_saturate", "P2"),
@@ -589,7 +610,7 @@ const OPCODES_LATER: &[(&str, &str)] = &[
 ];
 
 /// The scalars `Scalar` does not hold yet and the phase each lands.
-const SCALARS_LATER: &[(&str, &str)] = &[("b1", "P3"), ("f16", "P3")];
+const SCALARS_LATER: &[(&str, &str)] = &[("f16", "P3")];
 
 fn later_scalar_phase(name: &str) -> Option<&'static str> {
     SCALARS_LATER.iter().find(|(later, _)| *later == name).map(|(_, phase)| *phase)
@@ -617,6 +638,8 @@ pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
     }
     let parts: Vec<&str> = name.split('.').collect();
     let scalar_of = |part: &str| match Scalar::from_name(part) {
+        // `b1`'s operators are `b8`'s, R-115.
+        Some(Scalar::B1) => Err(IntrinsicProblem::Later("P2")),
         Some(scalar) if scalar.is_float() => Err(IntrinsicProblem::Later("P3")),
         Some(scalar) => Ok(scalar),
         None => Err(later_scalar_phase(part).map_or(IntrinsicProblem::Unknown, IntrinsicProblem::Later)),
@@ -630,45 +653,69 @@ pub fn intrinsic_parse(name: &str) -> Result<Intrinsic, IntrinsicProblem> {
                     None => Err(IntrinsicProblem::Unknown),
                 };
             };
-            if operation == Operation::Convert || !operation.takes(operand) {
+            if operation.is_conversion() || !operation.takes(operand) {
                 return Err(IntrinsicProblem::Unknown);
             }
             Ok(Intrinsic { operation, operand, target: operand })
         }
         [operand, opcode, target] if opcode.starts_with("convert") => {
             let (operand, target) = (scalar_of(operand)?, scalar_of(target)?);
-            if *opcode != "convert" {
+            let conversions = [Operation::Convert, Operation::ConvertWrap];
+            let Some(operation) = conversions.into_iter().find(|operation| operation.name() == *opcode) else {
                 let later = OPCODES_LATER.iter().find(|(later, _)| later == opcode);
                 return later.map_or(Err(IntrinsicProblem::Unknown), |(_, phase)| Err(IntrinsicProblem::Later(phase)));
-            }
-            if !operand.is_integer() || !target.is_integer() || operand == target {
+            };
+            let widens = operation == Operation::ConvertWrap && target.bits() > operand.bits();
+            if !operand.is_integer() || !target.is_integer() || operand == target || widens {
                 return Err(IntrinsicProblem::Unknown);
             }
-            Ok(Intrinsic { operation: Operation::Convert, operand, target })
+            Ok(Intrinsic { operation, operand, target })
         }
         _ => Err(IntrinsicProblem::Unknown),
     }
 }
 
-const _: () = assert!(size_of::<Scalar>() == 1);
-const _: () = assert!(size_of::<Integer>() == 32);
-const _: () = assert!(size_of::<Operation>() == 1);
-const _: () = assert!(size_of::<Intrinsic>() == 3);
-
-// ------------------------------------------------------------------------------------------------- meta primitives
-
-/// A `meta` primitive P1a reaches, the row `meta` primitives of COMPILER_SPEC, Intrinsics: what `std/meta` declares
-/// without a body, and the checker types by its arguments.
+/// A `meta` primitive P1b reaches, the row `meta` primitives of COMPILER_SPEC, Intrinsics, or a compile time type of
+/// the row below it: what `std/meta` declares without a body, and the checker answers.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Primitive {
+    /// `meta.storage(T, count)`, room for `count` values, a type, R-277.
+    Storage,
+    /// `meta.storage_start(storage)`, the pointer to a storage's first element, R-277.
+    StorageStart,
+    /// `meta.storage_bit(storage, index)`, a `b1` of a packed storage, R-277.
+    StorageBit,
+    /// `meta.storage_bit_set(storage, index, value)`, R-277.
+    StorageBitSet,
+    /// `meta.storage_literal(T, literal)`, R-280.
+    StorageLiteral,
     /// `meta.element(pointer, index)`, R-247.
     Element,
+    /// `meta.dangling(P)`, an aligned pointer that is never read, R-277.
+    Dangling,
+    /// `meta.kind(T)`, read by `requires`, R-277.
+    Kind,
+    /// `meta.trap(kind, message)`, R-121.
+    Trap,
+    /// A type whose values exist at compile time alone, `meta.Code` and its like.
+    Handle,
 }
-const _: () = assert!(size_of::<Primitive>() == 1);
 
-/// Each primitive by the name after `meta.`.
-const PRIMITIVES: &[(&str, Primitive)] = &[("element", Primitive::Element)];
+/// Each primitive and compile time type by the name after `meta.`.
+const PRIMITIVES: &[(&str, Primitive)] = &[
+    ("storage", Primitive::Storage),
+    ("storage_start", Primitive::StorageStart),
+    ("storage_bit", Primitive::StorageBit),
+    ("storage_bit_set", Primitive::StorageBitSet),
+    ("storage_literal", Primitive::StorageLiteral),
+    ("element", Primitive::Element),
+    ("dangling", Primitive::Dangling),
+    ("kind", Primitive::Kind),
+    ("trap", Primitive::Trap),
+    ("Literal", Primitive::Handle),
+    ("Code", Primitive::Handle),
+];
 
 impl Primitive {
     /// The primitive `@intrinsic("meta.<name>")` names, `None` for another name or one a later phase brings.
@@ -677,6 +724,87 @@ impl Primitive {
         PRIMITIVES.iter().find(|(known, _)| *known == name).map(|(_, primitive)| *primitive)
     }
 }
+
+/// The kinds of R-121 a program names in `meta.trap`, in its order.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TrapKind {
+    Assert,
+    Bounds,
+    Overflow,
+    Shift,
+    Division,
+    Tag,
+    Alias,
+    Predicate,
+    Limit,
+    Handle,
+    Hole,
+    Unreachable,
+    Unimplemented,
+    Uninitialized,
+    Memory,
+    OutOfMemory,
+    Stack,
+    Fault,
+}
+
+impl TrapKind {
+    pub const ALL: &[TrapKind] = &[
+        Self::Assert,
+        Self::Bounds,
+        Self::Overflow,
+        Self::Shift,
+        Self::Division,
+        Self::Tag,
+        Self::Alias,
+        Self::Predicate,
+        Self::Limit,
+        Self::Handle,
+        Self::Hole,
+        Self::Unreachable,
+        Self::Unimplemented,
+        Self::Uninitialized,
+        Self::Memory,
+        Self::OutOfMemory,
+        Self::Stack,
+        Self::Fault,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Assert => "assert",
+            Self::Bounds => "bounds",
+            Self::Overflow => "overflow",
+            Self::Shift => "shift",
+            Self::Division => "division",
+            Self::Tag => "tag",
+            Self::Alias => "alias",
+            Self::Predicate => "predicate",
+            Self::Limit => "limit",
+            Self::Handle => "handle",
+            Self::Hole => "hole",
+            Self::Unreachable => "unreachable",
+            Self::Unimplemented => "unimplemented",
+            Self::Uninitialized => "uninitialized",
+            Self::Memory => "memory",
+            Self::OutOfMemory => "out_of_memory",
+            Self::Stack => "stack",
+            Self::Fault => "fault",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|kind| kind.name() == name)
+    }
+}
+
+const _: () = assert!(size_of::<Primitive>() == 1);
+const _: () = assert!(size_of::<TrapKind>() == 1);
+const _: () = assert!(size_of::<Scalar>() == 1);
+const _: () = assert!(size_of::<Integer>() == 32);
+const _: () = assert!(size_of::<Operation>() == 1);
+const _: () = assert!(size_of::<Intrinsic>() == 3);
 
 #[cfg(test)]
 mod tests {
@@ -751,7 +879,11 @@ mod tests {
         assert_eq!(intrinsic_parse("meta.fields"), Err(IntrinsicProblem::Later("P5")));
         assert_eq!(Primitive::parse("meta.element"), Some(Primitive::Element));
         assert_eq!((Primitive::parse("meta.fields"), Primitive::parse("element")), (None, None));
-        assert_eq!(intrinsic_parse("u8.convert_wrap.u16"), Err(IntrinsicProblem::Later("P2")));
+        assert_eq!(intrinsic_parse("u8.convert_saturate.u16"), Err(IntrinsicProblem::Later("P2")));
+        let wrap = Intrinsic { operation: Operation::ConvertWrap, operand: Scalar::S64, target: Scalar::U64 };
+        assert_eq!(intrinsic_parse("s64.convert_wrap.u64"), Ok(wrap));
+        assert_eq!(intrinsic_parse("s32.convert_wrap.u64"), Err(IntrinsicProblem::Unknown), "it never widens");
+        assert_eq!(wrap.signature(), (vec![Scalar::S64], Scalar::U64));
     }
 
     #[test]
@@ -768,10 +900,10 @@ mod tests {
 
     #[test]
     fn a_type_of_a_later_phase_is_named_with_it() {
-        for later in ["b1", "f16", "f32x3", "f32x4x4", "b8x64", "b1x8", "char"] {
+        for later in ["f16", "f32x3", "f32x4x4", "b8x64", "b1x8", "char"] {
             assert_eq!(later_type_phase(later), Some("P3"), "{later}");
         }
-        for other in ["f32", "u8", "f32x", "x3", "f32x4x4x4", "f32xa", "max", "Pair"] {
+        for other in ["b1", "f32", "u8", "f32x", "x3", "f32x4x4x4", "f32xa", "max", "Pair"] {
             assert_eq!(later_type_phase(other), None, "{other}");
         }
     }
