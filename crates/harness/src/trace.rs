@@ -92,6 +92,11 @@ fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Where the oldest entry of a ring lies that keeps `kept` of its `written` entries.
+fn ring_start(kept: usize, capacity: usize, written: u64) -> usize {
+    if kept < capacity { 0 } else { (written % capacity as u64) as usize }
+}
+
 /// One thread's events and texts in one session, each a ring overwriting its oldest, and its open spans.
 struct ThreadRing {
     thread: u8,
@@ -130,11 +135,7 @@ impl ThreadRing {
 
     /// The kept events, oldest first.
     fn events_ordered(&self) -> impl Iterator<Item = &Event> {
-        let start = if self.events.len() < self.event_capacity {
-            0
-        } else {
-            (self.events_written % self.event_capacity as u64) as usize
-        };
+        let start = ring_start(self.events.len(), self.event_capacity, self.events_written);
         self.events[start..].iter().chain(&self.events[..start])
     }
 
@@ -156,11 +157,7 @@ impl ThreadRing {
 
     /// The kept text bytes, oldest first, with the offset of the first.
     fn text_ordered(&self) -> TextRing {
-        let start = if self.text.len() < self.text_capacity {
-            0
-        } else {
-            (self.text_written % self.text_capacity as u64) as usize
-        };
+        let start = ring_start(self.text.len(), self.text_capacity, self.text_written);
         let mut bytes = Vec::with_capacity(self.text.len());
         bytes.extend_from_slice(&self.text[start..]);
         bytes.extend_from_slice(&self.text[..start]);
@@ -168,34 +165,41 @@ impl ThreadRing {
     }
 }
 
+type SharedRing = Arc<Mutex<ThreadRing>>;
+
+/// A thread's ring beside its id, so registering a thread searches the ids without locking a ring.
+struct RegisteredRing {
+    thread_id: ThreadId,
+    ring: SharedRing,
+}
+
 /// What every thread recording into one session shares.
 struct SessionShared {
     clock: Arc<dyn Clock>,
     fault_probe: Option<String>,
     log_level: Level,
-    /// Each thread's ring beside its id, so registering a thread searches the ids without locking a ring.
-    rings: Mutex<Vec<(ThreadId, Arc<Mutex<ThreadRing>>)>>,
+    rings: Mutex<Vec<RegisteredRing>>,
     /// The xxh3 of each file's bytes at its last read, for the crash report.
     inputs: Mutex<BTreeMap<PathBuf, u64>>,
 }
 
 impl SessionShared {
     /// The calling thread's ring, registered at its first event; `None` past `SESSION_THREAD_LIMIT` threads.
-    fn ring_register(&self) -> Option<Arc<Mutex<ThreadRing>>> {
+    fn ring_register(&self) -> Option<SharedRing> {
         let thread_id = std::thread::current().id();
         let mut rings = lock(&self.rings);
-        if let Some((_, ring)) = rings.iter().find(|(known, _)| *known == thread_id) {
-            return Some(Arc::clone(ring));
+        if let Some(registered) = rings.iter().find(|registered| registered.thread_id == thread_id) {
+            return Some(Arc::clone(&registered.ring));
         }
         let thread = u8::try_from(rings.len()).ok()?;
         let ring = Arc::new(Mutex::new(ThreadRing::new(thread, RING_CAPACITY, TEXT_CAPACITY)));
-        rings.push((thread_id, Arc::clone(&ring)));
+        rings.push(RegisteredRing { thread_id, ring: Arc::clone(&ring) });
         Some(ring)
     }
 
     /// Every registered thread's ring, in order of first event; the list is free again when this returns.
-    fn rings_registered(&self) -> Vec<Arc<Mutex<ThreadRing>>> {
-        lock(&self.rings).iter().map(|(_, ring)| Arc::clone(ring)).collect()
+    fn rings_registered(&self) -> Vec<SharedRing> {
+        lock(&self.rings).iter().map(|registered| Arc::clone(&registered.ring)).collect()
     }
 }
 
@@ -203,56 +207,60 @@ impl SessionShared {
 #[derive(Clone)]
 struct ThreadSlot {
     session: Arc<SessionShared>,
-    ring: Option<Arc<Mutex<ThreadRing>>>,
+    ring: Option<SharedRing>,
 }
 
 impl ThreadSlot {
-    /// The session and the thread's ring in it, taken from the thread's last ring when that was this session's, so a
-    /// worker running many jobs of one session registers once.
-    fn parts(&mut self) -> Option<(&SessionShared, &Arc<Mutex<ThreadRing>>)> {
+    /// The session and the thread's ring in it, looked up at the slot's first event.
+    fn parts(&mut self) -> Option<(&SessionShared, &SharedRing)> {
         if self.ring.is_none() {
-            let ring = match last_ring_of(&self.session) {
-                Some(ring) => ring,
-                None => {
-                    let ring = self.session.ring_register()?;
-                    last_ring_store(&self.session, &ring);
-                    ring
-                }
-            };
-            self.ring = Some(ring);
+            self.ring = Some(thread_ring_of(&self.session)?);
         }
         Some((&self.session, self.ring.as_ref()?))
     }
 }
 
-/// A thread's last session and its ring in it.
-type LastRing = (Weak<SessionShared>, Weak<Mutex<ThreadRing>>);
+/// The calling thread's ring in `session`, taken from the thread's last ring when that was this session's, so a worker
+/// running many jobs of one session registers once.
+fn thread_ring_of(session: &Arc<SessionShared>) -> Option<SharedRing> {
+    if let Some(ring) = last_ring_of(session) {
+        return Some(ring);
+    }
+    let ring = session.ring_register()?;
+    last_ring_store(session, &ring);
+    Some(ring)
+}
+
+/// The session and ring a thread last registered in, weak so an ended session frees its rings; the weak session keeps
+/// its address from being reused while `last_ring_of` compares against it.
+struct LastRing {
+    session: Weak<SessionShared>,
+    ring: Weak<Mutex<ThreadRing>>,
+}
 
 thread_local! {
     static CURRENT: RefCell<Option<ThreadSlot>> = const { RefCell::new(None) };
-    /// The session and ring the thread last registered in, weak so an ended session frees its rings; the weak session
-    /// keeps its address from being reused while this compares against it.
     static LAST_RING: RefCell<Option<LastRing>> = const { RefCell::new(None) };
 }
 
-fn last_ring_of(session: &Arc<SessionShared>) -> Option<Arc<Mutex<ThreadRing>>> {
+fn last_ring_of(session: &Arc<SessionShared>) -> Option<SharedRing> {
     LAST_RING
         .try_with(|last| {
             let last = last.try_borrow().ok()?;
-            let (last_session, ring) = last.as_ref()?;
-            if !std::ptr::eq(last_session.as_ptr(), Arc::as_ptr(session)) {
+            let last = last.as_ref()?;
+            if !std::ptr::eq(last.session.as_ptr(), Arc::as_ptr(session)) {
                 return None;
             }
-            ring.upgrade()
+            last.ring.upgrade()
         })
         .ok()
         .flatten()
 }
 
-fn last_ring_store(session: &Arc<SessionShared>, ring: &Arc<Mutex<ThreadRing>>) {
+fn last_ring_store(session: &Arc<SessionShared>, ring: &SharedRing) {
     let _ = LAST_RING.try_with(|last| {
         if let Ok(mut last) = last.try_borrow_mut() {
-            *last = Some((Arc::downgrade(session), Arc::downgrade(ring)));
+            *last = Some(LastRing { session: Arc::downgrade(session), ring: Arc::downgrade(ring) });
         }
     });
 }
@@ -269,36 +277,36 @@ struct Record<'text> {
 /// Records the event into the calling thread's session, a log event only at or below the session's level, then
 /// gives `after` the session, the ring and its locked contents; `None` when nothing was recorded.
 fn record<Output>(
-    record: Record<'_>,
-    after: impl FnOnce(&SessionShared, &Arc<Mutex<ThreadRing>>, &mut ThreadRing) -> Output,
+    entry: Record<'_>,
+    after: impl FnOnce(&SessionShared, &SharedRing, &mut ThreadRing) -> Output,
 ) -> Option<Output> {
     CURRENT
         .try_with(|current| {
             let mut current = current.try_borrow_mut().ok()?;
             let slot = current.as_mut()?;
-            if record.kind == EventKind::Log && record.level > slot.session.log_level {
+            if entry.kind == EventKind::Log && entry.level > slot.session.log_level {
                 return None;
             }
             let (session, ring) = slot.parts()?;
             let timestamp_ns = session.clock.now_ns();
             let mut thread_ring = lock(ring);
-            let mut arguments = record.arguments;
-            if let Some(text) = record.text {
+            let mut arguments = entry.arguments;
+            if let Some(text) = entry.text {
                 let (offset, length) = thread_ring.text_push(text);
                 arguments = [length, offset];
             }
             let event = Event {
                 timestamp_ns,
                 arguments,
-                name: record.name,
-                kind: record.kind,
-                level: record.level as u8,
-                has_text: record.text.is_some(),
+                name: entry.name,
+                kind: entry.kind,
+                level: entry.level as u8,
+                has_text: entry.text.is_some(),
                 thread: thread_ring.thread,
             };
             thread_ring.event_push(event);
-            if record.kind == EventKind::SpanBegin {
-                thread_ring.stack.push(record.name);
+            if entry.kind == EventKind::SpanBegin {
+                thread_ring.stack.push(entry.name);
             }
             Some(after(session, ring, &mut thread_ring))
         })
@@ -375,10 +383,12 @@ impl Drop for Session {
 
 /// The calling thread's session, carried into a job spawned from it, `jobs::JobContext`.
 #[derive(Clone)]
-pub(crate) struct Inherited(Option<Arc<SessionShared>>);
+pub(crate) struct Inherited {
+    session: Option<Arc<SessionShared>>,
+}
 
 pub(crate) fn inherited_capture() -> Inherited {
-    Inherited(session_current())
+    Inherited { session: session_current() }
 }
 
 /// Records the calling thread into the inherited session, or into none for a job spawned outside every session, until
@@ -388,21 +398,17 @@ pub(crate) struct InheritedGuard {
 }
 
 pub(crate) fn inherited_enter(inherited: &Inherited) -> InheritedGuard {
-    let same = CURRENT.with(|current| match (current.borrow().as_ref(), &inherited.0) {
-        (Some(slot), Some(session)) => Arc::ptr_eq(&slot.session, session),
-        (None, None) => true,
-        _ => false,
-    });
-    if same {
+    let recording = CURRENT.with(|current| current.borrow().as_ref().map(|slot| Arc::as_ptr(&slot.session)));
+    if recording == inherited.session.as_ref().map(Arc::as_ptr) {
         return InheritedGuard { previous: None };
     }
-    let slot = inherited.0.as_ref().map(|session| ThreadSlot { session: Arc::clone(session), ring: None });
+    let slot = inherited.session.as_ref().map(|session| ThreadSlot { session: Arc::clone(session), ring: None });
     InheritedGuard { previous: Some(current_replace(slot)) }
 }
 
 /// Records the calling thread into no session until the guard drops.
 pub(crate) fn session_leave() -> InheritedGuard {
-    inherited_enter(&Inherited(None))
+    inherited_enter(&Inherited { session: None })
 }
 
 impl Drop for InheritedGuard {
@@ -436,20 +442,20 @@ pub struct Trace {
 }
 
 impl Trace {
-    /// Every thread's events, or its last `last` of them merged by time and cut to the last `last` overall.
-    fn collect(shared: &SessionShared, last: Option<usize>) -> Self {
+    /// Every thread's events, or, with a `limit`, the last that many over all threads, merged by time.
+    fn collect(shared: &SessionShared, limit: Option<usize>) -> Self {
         let rings = shared.rings_registered();
         let mut events: Vec<Event> = Vec::new();
         let mut texts = Vec::with_capacity(rings.len());
         for ring in &rings {
             let ring = lock(ring);
-            let skip = last.map_or(0, |last| ring.events.len().saturating_sub(last));
+            let skip = limit.map_or(0, |limit| ring.events.len().saturating_sub(limit));
             events.extend(ring.events_ordered().skip(skip));
             texts.push(ring.text_ordered());
         }
-        if let Some(last) = last {
+        if let Some(limit) = limit {
             events.sort_by_key(|event| (event.timestamp_ns, event.thread));
-            events.drain(..events.len().saturating_sub(last));
+            events.drain(..events.len().saturating_sub(limit));
         }
         Self { events, names: names_snapshot(), texts }
     }
@@ -473,35 +479,37 @@ impl Trace {
     /// The Chrome trace format, which Perfetto loads: spans as `B` and `E`, log events as thread instants, counters
     /// as `C` events of their running total in time order, `ts` in microseconds.
     pub fn chrome_json(&self) -> String {
-        let totals = self.counter_totals();
-        let events: Vec<serde_json::Value> = self
-            .events
-            .iter()
-            .zip(totals)
-            .map(|(event, total)| {
-                let mut value = serde_json::json!({
-                    "name": self.name(event),
-                    "ts": event.timestamp_ns as f64 / 1000.0,
-                    "pid": 1,
-                    "tid": event.thread,
-                });
-                let (phase, arguments) = match event.kind {
-                    EventKind::SpanBegin => ("B", Some(serde_json::json!({ "argument": event.arguments[0] }))),
-                    EventKind::SpanEnd => ("E", None),
-                    EventKind::Log => ("i", Some(self.log_arguments(event))),
-                    EventKind::Counter => ("C", Some(serde_json::json!({ "value": total }))),
-                };
-                value["ph"] = phase.into();
-                if event.kind == EventKind::Log {
-                    value["s"] = "t".into();
-                }
-                if let Some(arguments) = arguments {
-                    value["args"] = arguments;
-                }
-                value
-            })
-            .collect();
+        let counter_totals = self.counter_totals();
+        let events: Vec<serde_json::Value> =
+            self.events.iter().zip(counter_totals).map(|(event, total)| self.chrome_event(event, total)).collect();
         serde_json::json!({ "traceEvents": events, "displayTimeUnit": "ns" }).to_string()
+    }
+
+    /// One event in the Chrome trace format; `counter_total` is a counter's total once the event was added.
+    fn chrome_event(&self, event: &Event, counter_total: u64) -> serde_json::Value {
+        let mut value = serde_json::json!({
+            "name": self.name(event),
+            "ts": event.timestamp_ns as f64 / 1000.0,
+            "pid": 1,
+            "tid": event.thread,
+        });
+        match event.kind {
+            EventKind::SpanBegin => {
+                value["ph"] = "B".into();
+                value["args"] = serde_json::json!({ "argument": event.arguments[0] });
+            }
+            EventKind::SpanEnd => value["ph"] = "E".into(),
+            EventKind::Log => {
+                value["ph"] = "i".into();
+                value["s"] = "t".into();
+                value["args"] = self.log_fields(event).into();
+            }
+            EventKind::Counter => {
+                value["ph"] = "C".into();
+                value["args"] = serde_json::json!({ "value": counter_total });
+            }
+        }
+        value
     }
 
     /// Beside each event, a counter's total once it was added, over every thread's additions by time, those of one time
@@ -521,13 +529,17 @@ impl Trace {
         totals
     }
 
-    fn log_arguments(&self, event: &Event) -> serde_json::Value {
+    /// A log event's level and its text, null once its ring overwrote it, or its arguments when it has no text.
+    fn log_fields(&self, event: &Event) -> serde_json::Map<String, serde_json::Value> {
         let level = Level::from_index(event.level).map_or("unknown", Level::name);
-        match self.text(event) {
-            Some(text) => serde_json::json!({ "level": level, "text": text }),
-            None if event.has_text => serde_json::json!({ "level": level, "text": null }),
-            None => serde_json::json!({ "level": level, "arguments": event.arguments }),
+        let mut fields = serde_json::Map::new();
+        fields.insert("level".to_owned(), level.into());
+        if event.has_text {
+            fields.insert("text".to_owned(), self.text(event).into());
+        } else {
+            fields.insert("arguments".to_owned(), serde_json::json!(event.arguments));
         }
+        fields
     }
 
     /// One event decoded for the crash report: its kind, name, thread, time, level, arguments and text.
@@ -540,11 +552,8 @@ impl Trace {
         });
         match event.kind {
             EventKind::Log => {
-                value["level"] = Level::from_index(event.level).map_or("unknown", Level::name).into();
-                match self.text(event) {
-                    Some(text) => value["text"] = text.into(),
-                    None if event.has_text => value["text"] = serde_json::Value::Null,
-                    None => value["arguments"] = serde_json::json!(event.arguments),
+                for (key, field) in self.log_fields(event) {
+                    value[key] = field;
                 }
             }
             EventKind::SpanBegin | EventKind::Counter => value["argument"] = event.arguments[0].into(),
@@ -628,20 +637,25 @@ pub(crate) fn inputs_snapshot() -> Vec<(PathBuf, u64)> {
 /// Closes its span when dropped.
 pub struct SpanGuard {
     name: TraceName,
-    /// The thread's open spans below this one; `None` when the span recorded nothing.
-    depth: Option<usize>,
-    ring: Option<Arc<Mutex<ThreadRing>>>,
+    /// `None` when the span recorded nothing.
+    open: Option<OpenSpan>,
+}
+
+struct OpenSpan {
+    /// The thread's open spans below this one.
+    depth: usize,
+    ring: SharedRing,
 }
 
 impl Drop for SpanGuard {
     fn drop(&mut self) {
-        let (Some(depth), Some(ring)) = (self.depth, self.ring.take()) else {
+        let Some(open) = self.open.take() else {
             return;
         };
         let span_end =
             Record { kind: EventKind::SpanEnd, level: Level::Trace, name: self.name, arguments: [0, 0], text: None };
         record(span_end, |_, _, _| ());
-        lock(&ring).stack.truncate(depth);
+        lock(&open.ring).stack.truncate(open.depth);
     }
 }
 
@@ -650,15 +664,13 @@ impl Drop for SpanGuard {
 pub fn span_begin(name: TraceName, argument: u64) -> SpanGuard {
     let span_begin =
         Record { kind: EventKind::SpanBegin, level: Level::Trace, name, arguments: [argument, 0], text: None };
-    let recorded = record(span_begin, |session, ring, thread_ring| {
-        let fault = session.fault_probe.as_deref().is_some_and(|probe| probe == name_text(name));
-        (thread_ring.stack.len() - 1, Arc::clone(ring), fault)
+    let mut is_fault_probe = false;
+    let open = record(span_begin, |session, ring, thread_ring| {
+        is_fault_probe = session.fault_probe.as_deref().is_some_and(|probe| probe == name_text(name));
+        OpenSpan { depth: thread_ring.stack.len() - 1, ring: Arc::clone(ring) }
     });
-    let Some((depth, ring, fault)) = recorded else {
-        return SpanGuard { name, depth: None, ring: None };
-    };
-    let span = SpanGuard { name, depth: Some(depth), ring: Some(ring) };
-    if fault {
+    let span = SpanGuard { name, open };
+    if is_fault_probe {
         panic!("fault injected at probe {}", name_text(name));
     }
     span
