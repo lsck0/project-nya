@@ -304,8 +304,8 @@ operator whose declaration has a body, and for nothing the grammar already colou
 - `crates/frontend/src/query.rs`, `names_build`: a template's quote answers no `definition`, `type` or `references`, so
   a declaration only a quote uses shows no use. The names of a quote belong to the template's scope, R-271.
 - Readability, Luca's order of 2026-12-23 for all of the compiler: a file opens with its steps and the function of each,
-  names say what they do, little is destructured. `crates/frontend/src/expand.rs` and
-  `crates/frontend/src/check/uses.rs`, which comes with the resolver, still owe that pass.
+  names say what they do, little is destructured. `crates/frontend/src/expand.rs`
+  still owes that pass.
 
 Known wrong or unproven in the library of `std/`, found by reading:
 

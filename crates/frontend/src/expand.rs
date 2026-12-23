@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use harness::log::Level;
 
-use crate::check::{self, SignatureKind};
+use crate::check;
 use crate::database::{
     self as queries, Declaration, DeclarationKind, DeclarationSyntax, Program, ScopeTarget, SourceFile, SyntaxFault,
     TemplateCopyId,
@@ -215,8 +215,6 @@ pub struct TemplateTable {
     /// The words of the entries that open with an operand, sorted.
     symbols: Vec<Vec<u8>>,
     pub prelude: Option<Arc<TemplateTable>>,
-    /// A syntax error or a failed read may have lost a form, so one it lacks is not missed aloud, R-380.
-    pub broken: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -350,14 +348,12 @@ fn meta_type<'syntax>(
     let object = syntax.tree.slot(declared, 0).filter(|_| syntax.tree.kind(declared) == NodeKind::Member)?;
     let scope = std::str::from_utf8(node_text(syntax, object)).ok()?;
     let names = queries::scope_declarations(db, file);
-    let import = names.named(scope).map(|position| names.ordered(position)).find(|entry| {
-        entry.kind == DeclarationKind::Import
-            && match queries::declaration_signature(db, entry.declaration).kind {
-                SignatureKind::Import(Some(ScopeTarget::File(target))) => check::is_meta(db, target),
-                // One that did not load is its own diagnostic.
-                SignatureKind::Import(None) => true,
-                _ => false,
-            }
+    let mut declared_so = names.named(scope).map(|position| names.ordered(position));
+    let import = declared_so.find(|entry| match check::scope_bound(db, entry) {
+        Some(Some(ScopeTarget::File(target))) => check::is_meta(db, target),
+        // One that did not load is its own diagnostic.
+        Some(None) => true,
+        _ => false,
     });
     import.map(|_| token_text(syntax, syntax.tree.last_token(declared)))
 }
@@ -589,12 +585,10 @@ fn templates_of(db: Db<'_>, file: SourceFile, public: bool, entries: &mut Vec<Te
 /// Every free operator of `std/core`.
 pub(crate) fn prelude_templates_build(db: Db<'_>) -> TemplateTable {
     let mut entries = Vec::new();
-    let mut broken = false;
     if let Some(prelude) = queries::prelude(db) {
-        broken = check::name_lost(db, prelude, "_");
         templates_of(db, prelude, false, &mut entries);
     }
-    let table = TemplateTable { broken, ..TemplateTable::new(entries) };
+    let table = TemplateTable::new(entries);
     harness::log!(Level::Debug, "expand.templates", table.entries.len() as u64, 0);
     table
 }
@@ -606,32 +600,35 @@ pub(crate) fn template_table_build(db: Db<'_>, file: SourceFile) -> Arc<Template
         return prelude;
     }
     let mut entries = Vec::new();
-    // Any name the file itself lost may be an import's.
-    let mut broken = prelude.broken || !queries::names_lost(db, file).is_empty();
     templates_of(db, file, false, &mut entries);
-    let mut imported: Vec<SourceFile> = Vec::new();
-    for entry in &queries::scope_declarations(db, file).entries {
-        if entry.kind != DeclarationKind::Import {
-            continue;
-        }
-        match queries::declaration_signature(db, entry.declaration).kind {
-            // A directory's scope holds scopes alone.
-            SignatureKind::Import(Some(ScopeTarget::Directory(_))) => {}
-            SignatureKind::Import(Some(ScopeTarget::File(target))) => {
-                broken |= check::name_lost(db, target, "_");
-                // One scope may be imported under two names, and any may import the prelude or itself.
-                if !imported.contains(&target) && target != file && queries::prelude(db) != Some(target) {
-                    imported.push(target);
-                    templates_of(db, target, true, &mut entries);
-                }
-            }
-            _ => broken = true,
+    for target in check::imported_files(db, file).files {
+        if queries::prelude(db) != Some(target) {
+            templates_of(db, target, true, &mut entries);
         }
     }
-    if entries.is_empty() && !broken {
+    if entries.is_empty() {
         return prelude;
     }
-    Arc::new(TemplateTable { prelude: Some(prelude), broken, ..TemplateTable::new(entries) })
+    Arc::new(TemplateTable { prelude: Some(prelude), ..TemplateTable::new(entries) })
+}
+
+/// Whether a syntax error or a failed read may have lost a form that `file` would see, so that one its table lacks is
+/// not missed aloud, R-380. Only a use that found no form asks, so an error elsewhere expands no other declaration
+/// again.
+fn form_lost(db: Db<'_>, file: SourceFile) -> bool {
+    let prelude = queries::prelude(db);
+    if prelude.is_some_and(|prelude| check::name_lost(db, prelude, "_")) {
+        return true;
+    }
+    if prelude == Some(file) {
+        return false;
+    }
+    // Any name the file itself lost may be an import's.
+    if !queries::names_lost(db, file).is_empty() {
+        return true;
+    }
+    let imported = check::imported_files(db, file);
+    imported.incomplete || imported.files.iter().any(|&target| check::name_lost(db, target, "_"))
 }
 
 /// What a template's own quote uses, R-198, and what is wrong with it.
@@ -642,6 +639,9 @@ pub struct TemplateNeeds {
     /// The operands its forms take as patterns, by node, where a pattern the quote hands on stands whole.
     pub patterns: Vec<NodeIndex>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The phase that brings a form its quote uses, which its own declaration reports, so that the other templates
+    /// still report theirs.
+    pub awaits: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -662,7 +662,8 @@ pub(crate) fn template_needs_build(db: Db<'_>, declaration: Declaration) -> Temp
     needs.sort_by_key(|need| need.word);
     let mut patterns = std::mem::take(&mut finder.patterns);
     patterns.sort_unstable();
-    TemplateNeeds { needs, patterns, diagnostics: finder.finish().diagnostics }
+    let awaits = finder.awaits;
+    TemplateNeeds { needs, patterns, diagnostics: finder.finish().diagnostics, awaits }
 }
 
 /// Whether a template whose quote holds forms expands, and the error of a cycle it starts.
@@ -872,7 +873,11 @@ pub(crate) fn template_diagnostics(db: Db<'_>, declaration: Declaration) -> Vec<
             Some(Fault::Broken(diagnostics)) => diagnostics.clone(),
             Some(Fault::Later(_)) => Vec::new(),
             None if template.holds_uses => {
-                let mut diagnostics = queries::template_needs(db, declaration).diagnostics.clone();
+                let needs = queries::template_needs(db, declaration);
+                if let Some(phase) = needs.awaits {
+                    harness::not_supported(phase);
+                }
+                let mut diagnostics = needs.diagnostics.clone();
                 diagnostics.extend(queries::template_cycle(db, declaration).diagnostic.clone());
                 diagnostics
             }
@@ -1344,8 +1349,9 @@ fn declares_mutable(tree: &SyntaxTree, declaration: NodeIndex) -> bool {
     (tree.main_token(declaration).0..name).any(|token| tree.tokens.kind(TokenIndex(token)) == TokenKind::Mut)
 }
 
-/// The names the patterns of a file's declarations declare, `const .{ println as say } := scope "std/io";`, sorted:
-/// what its declaration table, by single names, leaves out.
+/// The names the patterns over a value of a file's declarations bind, `const (width, height) := size;`, sorted: its
+/// declaration table holds none of them, and those of a scope pattern, `const .{ println } := scope "std/io";`, as
+/// aliases.
 pub(crate) fn destructured_names_build(db: Db<'_>, file: SourceFile) -> Vec<Vec<u8>> {
     let mut found = Vec::new();
     for entry in &queries::scope_declarations(db, file).entries {
@@ -1421,6 +1427,8 @@ struct UseFinder<'syntax, 'db> {
     needs: Vec<Need>,
     /// `TemplateNeeds::patterns`.
     patterns: Vec<NodeIndex>,
+    /// `TemplateNeeds::awaits`.
+    awaits: Option<&'static str>,
     scratch: Scratch,
     /// The constants of its blocks and functions, once `scratch.runs` holds this declaration's parents, which only a
     /// pattern asks for.
@@ -1467,6 +1475,7 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             expansion: Expansion::default(),
             needs: Vec::new(),
             patterns: Vec::new(),
+            awaits: None,
             scratch: SCRATCH.take(),
             constants: None,
         }
@@ -1581,13 +1590,21 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
         self.table.1.clone()
     }
 
+    /// Stops at what a later phase brings; a template's quote is read on, whose declaration then reports the phase.
+    fn waits(&mut self, phase: &'static str) {
+        if !matches!(self.reading, Reading::Quote(_)) {
+            harness::not_supported(phase);
+        }
+        self.awaits.get_or_insert(phase);
+    }
+
     /// A chain that uses a symbol a program's own operator declares folds by its precedence group first, R-269.
     fn symbols_check(&mut self, chain: NodeIndex) {
         let tree = &self.syntax.tree;
         for operator in tree.children(chain).filter(|&node| tree.kind(node) == NodeKind::Operator) {
             let token = tree.main_token(operator);
             if self.table_at(token).declares_symbol(token_text(self.syntax, token)) {
-                harness::not_supported("P1b");
+                self.waits("P1b");
             }
         }
     }
@@ -1796,15 +1813,21 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             // A scope that did not load may declare it, and what a template wrote is its declaration's error.
             // But a `let` it was handed makes the form another.
             let is_written = !matches!(self.reading, Reading::Again(..));
-            if !table.broken && (is_written || self.lets_handed(piece.node, word)) {
-                let diagnostic = self.undeclared(&table, word);
-                self.expansion.diagnostics.push(diagnostic);
+            let is_missed = is_written || self.lets_handed(piece.node, word);
+            if is_missed && !form_lost(self.db, self.scope_of(word)) {
+                match self.undeclared(&table, word) {
+                    Ok(diagnostic) => self.expansion.diagnostics.push(diagnostic),
+                    Err(phase) => self.waits(phase),
+                }
             }
             self.expansion.incomplete = true;
             return;
         };
         match &entry.template.fault {
-            Some(Fault::Later(phase)) => harness::not_supported(phase),
+            Some(Fault::Later(phase)) => {
+                self.waits(phase);
+                return;
+            }
             _ if matches!(self.reading, Reading::Quote(_)) => {
                 let range = self.syntax.tree.tokens.range(word);
                 self.needs.push(Need { template: entry.declaration, word: [range.start, range.end] });
@@ -1931,8 +1954,8 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
                 }))
     }
 
-    /// The error of a use no declared form fits.
-    fn undeclared(&self, table: &TemplateTable, word: TokenIndex) -> Diagnostic {
+    /// The error of a use no declared form fits, or the phase that brings its form.
+    fn undeclared(&self, table: &TemplateTable, word: TokenIndex) -> Result<Diagnostic, &'static str> {
         let used = &self.scratch.used;
         let name = String::from_utf8_lossy(used.leading()).into_owned();
         let leading = |skeleton: &Skeleton| skeleton.leading().cmp(used.leading());
@@ -1944,13 +1967,14 @@ impl<'syntax, 'db> UseFinder<'syntax, 'db> {
             table.ordered(opened).map(|entry| format!("`{}`", entry.template.skeleton.written())).collect();
         if declared.is_empty() && self.syntax.tree.tokens.kind(word).is_keyword() {
             // `unroll for` is a macro and `tail` a call the backend holds to its promise.
-            harness::not_supported("P5");
+            return Err("P5");
         }
         let diagnostic = self.error(word, format!("no form `{}` is declared", used.written()), "this form");
         if declared.is_empty() {
-            return diagnostic.with_help(format!("import the scope that declares a form of `{name}`, or declare one"));
+            let help = format!("import the scope that declares a form of `{name}`, or declare one");
+            return Ok(diagnostic.with_help(help));
         }
-        diagnostic.with_note(format!("the forms of `{name}` are {}", declared.join(", ")))
+        Ok(diagnostic.with_note(format!("the forms of `{name}` are {}", declared.join(", "))))
     }
 
     /// `if a { } else { }`, and every form its leading word opens, R-270.
@@ -3899,12 +3923,83 @@ mod tests {
         let (_, diagnostics) = project_core(main, &[("/project/library.nl", &private)]);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         assert_eq!(diagnostics[0].message, "no form `(unless _ {_})` is declared");
+        // A scope pattern imports the scope as its one name does.
+        let library = public.replacen("pub const (", "pub const helper := 1;\npub const (", 1);
+        let main = "const .{ helper } := scope \"library\";\nconst main := fn() { unless ready { go(); } };\n";
+        project_expands(
+            main,
+            &[("/project/library.nl", &library)],
+            "{ switch ready { case true {} case false { go(); } } }",
+        );
         // An import of an import brings nothing.
         let between = "scope between;\n\npub const library := scope \"library\";\n";
         let main = "const between := scope \"between\";\nconst main := fn() { unless ready { go(); } };\n";
         let (_, diagnostics) =
             project_core(main, &[("/project/library.nl", &public), ("/project/between.nl", between)]);
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let main = "const .{ library } := scope \"between\";\nconst main := fn() { unless ready { go(); } };\n";
+        let (_, diagnostics) =
+            project_core(main, &[("/project/library.nl", &public), ("/project/between.nl", between)]);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    }
+
+    #[test]
+    fn a_pattern_over_a_directory_imports_the_scopes_it_reaches() {
+        let forms =
+            format!("scope forms;\n\nconst .{{ meta }} := scope \"std\";\n\npub const helper := 1;\npub {UNLESS}");
+        for pattern in [".{ forms }", ".{ forms as shapes }", ".{ forms = .{ helper } }"] {
+            let main =
+                format!("const {pattern} := scope \"kit\";\nconst main := fn() {{ unless ready {{ go(); }} }};\n");
+            let (mut database, file) = project(&main, &[("/project/kit/forms.nl", &forms)]);
+            let listed = [("/project/kit", vec!["forms.nl"]), ("/std", vec!["core.nl", "meta.nl"])];
+            let listed = listed.map(|(directory, names)| {
+                let directory = PathBuf::from(directory);
+                let held = names.into_iter().map(|name| directory.join(name)).collect();
+                (directory, held)
+            });
+            database.program_set(database.files().to_vec(), listed.into());
+            let declaration = *database.file_summary(file).declarations.last().expect("main");
+            let expanded = database.expanded(declaration).expect("main expands");
+            assert_eq!(expanded.diagnostics, [], "{pattern}");
+            assert!(!expanded.syntax.tree.kinds.contains(&NodeKind::Form), "{pattern}: {:?}", expanded.body_text());
+        }
+    }
+
+    /// The checker's diagnostics of the main file.
+    fn project_checks(main: &str) -> Vec<Diagnostic> {
+        let (database, file) = project(main, &[]);
+        database.file_check_diagnostics(file)
+    }
+
+    #[test]
+    fn a_boolean_operator_gives_a_local_its_value() {
+        for value in ["a and b", "a or b", "not a", "(a and b) or not b"] {
+            let main = format!("const main := fn(a: b8, b: b8) -> b8 {{ let both := {value}; return both; }};\n");
+            assert_eq!(project_checks(&main), [], "{value}");
+        }
+    }
+
+    #[test]
+    fn a_name_a_let_else_may_not_bind_is_one_error() {
+        let main = "const main := fn(found: ?u32) {
+            let mut count: u32 = 1;
+            count = 2;
+            if count == 2 { let .some(count) := found else { return; }; }
+        };\n";
+        let diagnostics = project_checks(main);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].code, Code::NameTaken);
+    }
+
+    #[test]
+    fn a_template_of_a_later_phase_hides_no_other_ones_error() {
+        let waits =
+            used_once("later _", "$v: meta.Code", "unroll for x in $v { }", "a();").replacen("main", "first", 1);
+        let main = format!("{waits}{}", used_once("ping {_}", "$body: meta.Code", "ping { $body }", "b();"));
+        let (database, file) = project(&main, &[]);
+        let (diagnostics, unsupported) = database.file_check(file);
+        assert!(diagnostics.iter().any(|diagnostic| diagnostic.message.contains("ping")), "{diagnostics:?}");
+        assert_eq!(unsupported, Some(NotSupported("P5")));
     }
 
     #[test]

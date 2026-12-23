@@ -535,6 +535,43 @@ fn an_operator_of_a_file_a_body_does_not_reach_executes_no_body_check() {
     );
 }
 
+/// A form is found without asking what a syntax error may have lost, so an error in one signature expands no other
+/// declaration again.
+#[test]
+fn a_syntax_error_in_one_signature_expands_no_other_declaration() {
+    let source = |parameter: &str| {
+        format!(
+            "scope main;\n\nconst first := fn({parameter}) {{ if true {{ second(); }} }};\n\
+             const second := fn() {{ if true {{ third(); }} }};\nconst third := fn() {{ if true {{ second(); }} }};\n"
+        )
+    };
+    let layout = Layout { std: PathBuf::from("/toolchain/std"), project: PathBuf::from("/project") };
+    let mut database = Database::new(layout, 1);
+    let files = [
+        (MAIN_PATH, source("count: u32")),
+        (CORE_PATH, include_str!("../std/core.nl").to_owned()),
+        ("/toolchain/std/meta.nl", include_str!("../std/meta.nl").to_owned()),
+    ];
+    let (paths, texts): (Vec<PathBuf>, Vec<SourceText>) =
+        files.into_iter().map(|(path, text)| (PathBuf::from(path), SourceText::read(text.into_bytes()))).unzip();
+    database.apply_edit(&paths, texts);
+    let expansions_ask = |database: &Database| {
+        let main = database.file(Path::new(MAIN_PATH)).expect("main.nl is loaded");
+        for &declaration in &database.file_summary(main).declarations {
+            database.expansion(declaration);
+        }
+    };
+    expansions_ask(&database);
+    let mut edit = |text: String| {
+        database_executions_of(&["expansion"], || {
+            database.apply_edit(&[PathBuf::from(MAIN_PATH)], vec![SourceText::read(text.into_bytes())]);
+            expansions_ask(&database);
+        })["expansion"]
+    };
+    assert_eq!(edit(source("count: ")), 1, "the declaration that breaks alone");
+    assert_eq!(edit(source("count: u32")), 1, "and once it is whole again");
+}
+
 /// `names_lost` stands apart from `scope_declarations`, so what an edit breaks in one body is read by no check that
 /// found its names, in the file or in an importer.
 #[test]

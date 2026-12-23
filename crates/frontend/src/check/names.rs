@@ -294,6 +294,19 @@ fn alias_of(found: &Found) -> Option<Declaration> {
     }
 }
 
+/// The scope a declaration binds, as an import or as an alias of one, its target `None` when a diagnostic elsewhere
+/// says why it has none; `None` for a declaration of anything else.
+pub(crate) fn scope_bound(db: Db<'_>, entry: &NameEntry) -> Option<Option<ScopeTarget>> {
+    match entry.kind {
+        DeclarationKind::Import => match queries::declaration_signature(db, entry.declaration).kind {
+            SignatureKind::Import(target) => Some(target),
+            _ => Some(None),
+        },
+        DeclarationKind::Alias => queries::alias_target(db, entry.declaration).scope(db),
+        DeclarationKind::Function | DeclarationKind::Constant | DeclarationKind::Type => None,
+    }
+}
+
 /// How far a path of names, `scope.inner.name`, leads.
 pub(super) struct Walk {
     /// What each name reached declares, an alias itself rather than what it names; `None` for one that finds no
@@ -447,14 +460,20 @@ fn alias_open(db: Db<'_>, alias: Declaration) -> (Found, Vec<String>) {
     (found, names.map(str::to_owned).collect())
 }
 
+/// The import an alias's path, `NameEntry::target`, quotes and the names after it; `None` for a path of names alone.
+pub(super) fn import_split(target: &str) -> Option<(&str, std::str::Split<'_, char>)> {
+    let (path, names) = target.strip_prefix('"')?.rsplit_once('"')?;
+    // The names after an import start with a `.`.
+    let mut names = names.split('.');
+    names.next();
+    Some((path, names))
+}
+
 /// What an alias's path, `NameEntry::target`, starts from, the import it quotes or what its first name declares, and
 /// the names after it.
 fn target_open<'target>(db: Db<'_>, scope: Scope, target: &'target str) -> (Found, std::str::Split<'target, char>) {
-    if let Some((path, names)) = target.strip_prefix('"').and_then(|quoted| quoted.rsplit_once('"')) {
+    if let Some((path, names)) = import_split(target) {
         let import = scopes::import_scope(db, path).map_or(Found::Nothing { silent: true }, Found::Scope);
-        // The names after an import start with a `.`.
-        let mut names = names.split('.');
-        names.next();
         return (import, names);
     }
     let mut names = target.split('.');
@@ -706,11 +725,19 @@ impl<'checker> BodyChecker<'checker> {
             let error = Diagnostic::error(Code::NameTaken, message)
                 .with_primary(span, "bound again here")
                 .with_secondary(first, "first bound here");
-            self.body.diagnostics.push(error);
+            self.error_once(error);
         } else if let Some(error) = scopes::local_shadow_error(self.db, self.scope_at(name), text, span) {
-            self.body.diagnostics.push(error);
+            self.error_once(error);
         }
         self.names.push(Bound { text, mark, binding, span });
+    }
+
+    /// Adds an error that a template hands on with what it is about: `let pattern := value else { }` binds the names of
+    /// its pattern in an arm and again in its block, R-212.
+    fn error_once(&mut self, error: Diagnostic) {
+        if !self.body.diagnostics.contains(&error) {
+            self.body.diagnostics.push(error);
+        }
     }
 
     /// `let name := value`, `let mut` when it may be written, R-047.

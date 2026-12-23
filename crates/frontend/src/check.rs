@@ -53,14 +53,14 @@ pub use input::{
     function_symbol,
 };
 pub(crate) use input::{c_imports_clashing, function_input_build, name_last, written_as};
-pub(crate) use names::{Found, alias_target_build, function_duplicated};
+pub(crate) use names::{Found, alias_target_build, function_duplicated, scope_bound};
 pub(crate) use operators::operators_build;
 pub use operators::{OperatorEntry, OperatorMatches, Operators};
 pub(crate) use patterns::variant_order_build;
 pub(crate) use scopes::{
     Cycles, Needs, cycles_build, declaration_needs_build, directory_diagnostics, directory_scopes_build, import_scope,
-    import_scope_find, needs_past_build, needs_too_long_build, scope_diagnostics_build, scope_path_diagnostics,
-    scope_paths_build,
+    import_scope_find, imported_files, needs_past_build, needs_too_long_build, scope_diagnostics_build,
+    scope_path_diagnostics, scope_paths_build,
 };
 pub use signatures::{
     FieldSignature, FunctionSignature, Implementation, OperatorSignature, Signature, SignatureKind, VariantSignature,

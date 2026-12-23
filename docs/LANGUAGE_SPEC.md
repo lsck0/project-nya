@@ -313,7 +313,10 @@ const main := fn() {
       is that file's choice like any other constant's, R-238. `const .{ io, math, meta } := scope "std";` binds several
       of a scope's declarations at once, a directory's modules or a file's symbols, each under its own name or, with
       `as`, a new one, `const .{ println as say } := scope "std/io";`, and nested, `const .{ io = .{ println } }
-      := scope "std";`, with the scope pattern of R-212, so a file's imports are one line.
+      := scope "std";`, with the scope pattern of R-212, so a file's imports are one line. Each scope a name of such a
+      pattern reaches through directories alone is imported as its own path would import it, `scope "std/io"` in the last
+      one, with its operators and attachments, R-192, R-222; a scope that a file on the way binds is that file's import
+      and no other's.
 - [ ] **R-286** A path whose first segment holds a dot names a git repository on any host git clones from over HTTPS:
       GitHub, GitLab with its subgroups, Codeberg, a self-hosted forge. The repository is everything before an `@` that
       names a tag or commit, `scope "gitlab.com/group/sub/engine@v2.1.0"`, and without one the shortest prefix of the

@@ -8341,3 +8341,9 @@ confirmed it. Requirement ids point to where the rule lives now.
   Plan: the form is four templates of `std/core` beside those of `while let`, with a guard and a `limit` as those have
   them, and no code of the compiler, so P1b closes it with `while let` and its row in the Phases table no longer leaves
   it out; its test is `r230_a_labelled_while_let_is_named_by_its_label`.
+- 2026-12-23, what a scope pattern imports, decided by the agent under the principles of R-021 (one line for a file's
+  imports) and R-222 (a foreign attachment is seen in the scopes that import its own directly, never further): `const
+  .{ io = .{ println } } := scope "std";` imports `std/io` as `scope "std/io"` does, since a directory's scope holds
+  only scopes and declares no operator itself, so both spellings of one import show the same forms. A name that a file
+  binds to a scope, its own import made `pub`, imports nothing further. Rejected: importing only the scope the path
+  names, under which `const .{ io } := scope "std";` would lose the operators that `const io := scope "std/io";` gives.

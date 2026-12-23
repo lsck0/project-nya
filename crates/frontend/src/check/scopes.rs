@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::names::{
-    Named, Scope, first_names, member_name, member_owner, path_names, path_walk, target_walk, type_members,
+    Named, Scope, first_names, import_split, member_name, member_owner, path_names, path_walk, scope_bound,
+    target_walk, type_members,
 };
 use super::{
     Db, FunctionSignature, Implementation, NEEDS_MAX, SignatureKind, Type, View, binding_spans, declaration_kind,
@@ -37,6 +38,53 @@ pub(crate) fn import_scope_find(db: Db<'_>, text: &str) -> Option<ScopeTarget> {
     let path = loader::import_resolve(layout(db), text).ok()?;
     let file = file_at(db, &path.file).map(ScopeTarget::File);
     file.or_else(|| Some(directory_scope(db, directory_at(db, &path.directory)?)))
+}
+
+/// The other files a file imports directly, R-222, each once and in the order of its imports.
+#[derive(Default)]
+pub(crate) struct ImportedFiles {
+    pub files: Vec<SourceFile>,
+    /// Whether an import names no scope of the program, which is an error of its own.
+    pub incomplete: bool,
+}
+
+/// What a file's imports and its scope patterns over an import name, R-021.
+pub(crate) fn imported_files(db: Db<'_>, file: SourceFile) -> ImportedFiles {
+    let mut imported = ImportedFiles::default();
+    let names = queries::scope_declarations(db, file);
+    for entry in &names.entries {
+        let target = match entry.kind {
+            DeclarationKind::Import => scope_bound(db, entry).flatten(),
+            DeclarationKind::Alias => match import_split(names.text_of(entry.target)) {
+                Some((path, bound)) => pattern_scope(db, path, bound),
+                None => continue,
+            },
+            _ => continue,
+        };
+        match target {
+            Some(ScopeTarget::File(target)) if target != file && !imported.files.contains(&target) => {
+                imported.files.push(target);
+            }
+            // A directory's scope holds scopes alone.
+            Some(_) => {}
+            None => imported.incomplete = true,
+        }
+    }
+    imported
+}
+
+/// The scope a name of a pattern over `scope "path"` imports: `.{ io = .{ println } }` over a directory's scope is as
+/// `scope "std/io"`. The names of a file are its symbols, and a scope it binds itself is the import of that file alone.
+fn pattern_scope<'name>(db: Db<'_>, path: &str, names: impl Iterator<Item = &'name str>) -> Option<ScopeTarget> {
+    let mut scope = import_scope(db, path)?;
+    for name in names {
+        let ScopeTarget::Directory(directory) = scope else { break };
+        scope = match queries::directory_scopes(db, directory).named(name) {
+            [entry] => entry.target,
+            _ => return None,
+        };
+    }
+    Some(scope)
 }
 
 /// The directory at a path, when the program holds it.
