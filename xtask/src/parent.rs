@@ -546,4 +546,89 @@ mod tests {
         assert_eq!(failures.lines.len(), 1);
         drop(scratch);
     }
+
+    /// `crates/cli/build.rs` runs again for every move of the checked out branch, loose or packed, logged or not, from
+    /// this worktree or another, and never for another ref: a fetch or another worktree's commit must not compile `cli`
+    /// and every bench again.
+    #[test]
+    fn cli_build_script_watches_no_ref_but_the_checked_out_branch() {
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let root = checkout.join("target/xtask-tests").join(format!("build-script-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("the scratch directory is made");
+        let scratch = Scratch(root.clone());
+        let script = root.join("build-script");
+        let compiled = Command::new("rustc")
+            .args(["--edition", "2024", "-C", "linker=clang", "-C", "link-arg=-fuse-ld=mold", "-o"])
+            .args([&script, &checkout.join("crates/cli/build.rs")])
+            .status();
+        assert!(compiled.is_ok_and(|status| status.success()), "the build script compiles");
+        // What cargo compares: each path of git's the script names and when it was last written.
+        let watched = |tree: &Path| {
+            let mut run = Command::new(&script);
+            for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+                run.env_remove(name);
+            }
+            let run = run.current_dir(tree).env("PROFILE", "debug").output().expect("it runs");
+            assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+            let printed = String::from_utf8_lossy(&run.stdout).into_owned();
+            let paths = printed.lines().filter_map(|line| line.strip_prefix("cargo::rerun-if-changed="));
+            let paths = paths.filter(|path| path.contains("/.git/")).map(PathBuf::from);
+            let written = |path: &Path| fs::metadata(path).and_then(|metadata| metadata.modified());
+            paths.map(|path| (written(&path).expect("cargo takes a missing path as changed"), path)).collect::<Vec<_>>()
+        };
+        for (format, logged) in [("files", "true"), ("files", "false"), ("reftable", "true")] {
+            let main = root.join(format!("{format}-{logged}"));
+            fs::create_dir_all(&main).expect("the repository's directory is made");
+            let format = format!("--ref-format={format}");
+            scratch_git(&main, &["init", "--quiet", "--initial-branch=trunk", "--template=", &format]);
+            scratch_git(&main, &["config", "core.hooksPath", "/dev/null"]);
+            scratch_git(&main, &["config", "core.logAllRefUpdates", logged]);
+            scratch_write(&main, "file", "");
+            scratch_git(&main, &["add", "--all"]);
+            for message in ["first", "second", "third", "fourth"] {
+                scratch_git(&main, &["commit", "--quiet", "--allow-empty", "--message", message]);
+            }
+            let linked = root.join(format!("{format}-{logged}-linked"));
+            let linked_name = linked.to_str().expect("a UTF-8 path").to_owned();
+            scratch_git(&main, &["worktree", "add", "--quiet", "-b", "side", &linked_name]);
+            for (tree, other, branch) in [(&main, &linked, "refs/heads/trunk"), (&linked, &main, "refs/heads/side")] {
+                let moves: [(&Path, &[&str]); 7] = [
+                    (tree, &["commit", "--quiet", "--allow-empty", "--message", "loose"]),
+                    (other, &["update-ref", branch, "HEAD~1"]),
+                    (tree, &["reset", "--quiet", "--soft", "HEAD~1"]),
+                    (tree, &["commit", "--quiet", "--allow-empty", "--message", "packed"]),
+                    (tree, &["commit", "--quiet", "--amend", "--allow-empty", "--message", "amended"]),
+                    (tree, &["checkout", "--quiet", "--detach"]),
+                    (tree, &["commit", "--quiet", "--allow-empty", "--message", "detached"]),
+                ];
+                for (index, (from, arguments)) in moves.into_iter().enumerate() {
+                    // The first move finds a loose branch, each later one a packed branch.
+                    if index > 0 {
+                        scratch_git(&main, &["pack-refs", "--all"]);
+                    }
+                    let before = watched(tree);
+                    scratch_git(from, arguments);
+                    let written = |(time, path): &(std::time::SystemTime, PathBuf)| {
+                        fs::metadata(path).and_then(|now| now.modified()).map_or(true, |now| now != *time)
+                    };
+                    assert!(before.iter().any(written), "{format} {logged} {arguments:?} writes none of {before:?}");
+                }
+                scratch_git(tree, &["checkout", "--quiet", branch.trim_start_matches("refs/heads/")]);
+            }
+            if format == "--ref-format=files" && logged == "true" {
+                for packed in [false, true] {
+                    if packed {
+                        scratch_git(&main, &["pack-refs", "--all"]);
+                    }
+                    let before = watched(&main);
+                    scratch_git(&linked, &["commit", "--quiet", "--allow-empty", "--message", "elsewhere"]);
+                    scratch_git(&main, &["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+                    scratch_git(&main, &["update-ref", "refs/tags/tag", "HEAD"]);
+                    assert_eq!(watched(&main), before, "another ref's move writes a watched file, packed {packed}");
+                }
+            }
+        }
+        drop(scratch);
+    }
 }

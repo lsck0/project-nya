@@ -5,6 +5,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, clippy::disallowed_macros)]
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::process::Command;
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -45,12 +46,38 @@ fn rfc3339(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
+/// The files of git's a change of the commit or of the index writes: `HEAD`, the index, and of the refs only the checked
+/// out branch's, since the others move with every fetch and with every commit of another worktree. A packed branch has no
+/// file until it moves, which its reflog records; without one too the directory it will appear in is watched, and a
+/// reftable repository keeps every ref in one directory. cargo takes a missing file as changed, so only those that exist
+/// are named.
+fn git_paths() -> Result<Vec<String>, String> {
+    let path_of = |file: &str| git(&["rev-parse", "--path-format=absolute", "--git-path", file]);
+    let mut paths = vec![path_of("HEAD")?, path_of("index")?];
+    if git(&["rev-parse", "--show-ref-format"])? == "reftable" {
+        // A linked worktree's `HEAD` is in its own directory, the branches in the shared one.
+        for directory in ["--git-dir", "--git-common-dir"] {
+            paths.push(git(&["rev-parse", "--path-format=absolute", directory])? + "/reftable");
+        }
+    } else {
+        paths.push(path_of("logs/HEAD")?);
+        let branch = git(&["rev-parse", "--symbolic-full-name", "HEAD"])?;
+        let refs = [path_of(&branch)?, path_of(&format!("logs/{branch}"))?];
+        if refs.iter().all(|path| !Path::new(path).exists()) {
+            paths.push(path_of("refs/heads")?);
+        }
+        paths.extend(refs);
+    }
+    paths.sort();
+    paths.dedup();
+    paths.retain(|path| Path::new(path).exists());
+    Ok(paths)
+}
+
 fn main() -> Result<(), String> {
     let root = git(&["rev-parse", "--show-toplevel"])?;
-    let git_directory = git(&["rev-parse", "--absolute-git-dir"])?;
-    let common_directory = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
     let commit = git(&["rev-parse", "HEAD"])?;
-    let dirty = !git(&["-C", &root, "status", "--porcelain"])?.is_empty();
+    let dirty = !git(&["-C", &root, "--no-optional-locks", "status", "--porcelain"])?.is_empty();
     let timestamp = match std::env::var("SOURCE_DATE_EPOCH") {
         Ok(text) => text.trim().parse::<i64>().map_err(|error| format!("SOURCE_DATE_EPOCH is `{text}`: {error}"))?,
         Err(_) => {
@@ -65,11 +92,8 @@ fn main() -> Result<(), String> {
     println!("cargo::rustc-env=NYA_BUILD_MODE={mode}");
     println!("cargo::rustc-env=NYA_STD_CHECKOUT={root}/std");
     println!("cargo::rerun-if-env-changed=SOURCE_DATE_EPOCH");
-    for file in ["HEAD", "index"] {
-        println!("cargo::rerun-if-changed={git_directory}/{file}");
-    }
-    for file in ["refs", "packed-refs"] {
-        println!("cargo::rerun-if-changed={common_directory}/{file}");
+    for path in git_paths()? {
+        println!("cargo::rerun-if-changed={path}");
     }
     let tracked = git(&["-C", &root, "ls-files"])?;
     let tops: BTreeSet<&str> = tracked.lines().filter_map(|path| path.split('/').next()).collect();
