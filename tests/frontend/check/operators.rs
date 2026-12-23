@@ -2,7 +2,7 @@
 
 use harness::sim::Seed;
 
-use super::super::check::{check_run, codes_and_lines, platform_with_std};
+use super::super::check::{check_error_text, check_run, codes_and_lines, platform_with_std};
 
 #[test]
 fn non_associative_chain_is_one_error_at_its_second_operator() {
@@ -35,5 +35,34 @@ fn a_chain_that_does_not_fold_is_one_error_of_the_program() {
         );
         let (_, exit, diagnostics) = check_run(&platform, source.as_bytes());
         assert_eq!((exit, codes_and_lines(&diagnostics)), (1, vec![(code.to_owned(), 4)]), "`{chain}`");
+    }
+}
+
+/// An operator `std/core` declares in a later phase reports that phase in every chain, after the errors of its operands:
+/// the ranges, R-278, and `|>`, R-218, whose right side is a call without its first argument and never checked alone.
+#[test]
+fn an_operator_of_a_later_phase_reports_it_in_every_chain() {
+    let platform = platform_with_std(Seed(0));
+    let source = |value: &str| {
+        format!(
+            "scope main;\n\nconst count := fn(value: u32) -> u32 {{\n    return value;\n}};\n\n\
+             const f := fn(size: u32) {{\n    let x := {value};\n}};\n"
+        )
+    };
+    for (value, phase) in [
+        ("0..size", "P1b"),
+        ("0..size + 1", "P1b"),
+        ("0..=3", "P1b"),
+        ("size |> count()", "P6"),
+        ("size |> count() == 0", "P6"),
+    ] {
+        let (code, errors) = check_error_text(&platform, source(value).as_bytes());
+        assert_eq!((code, errors), (2, format!("nya check: not supported yet: {phase}\n")), "`{value}`");
+    }
+    for (value, expected) in
+        [("0..missing", "N0008"), ("missing |> count()", "N0008"), ("size |> count() <+> 1", "N0015")]
+    {
+        let (_, code, diagnostics) = check_run(&platform, source(value).as_bytes());
+        assert_eq!((code, codes_and_lines(&diagnostics)), (1, vec![(expected.to_owned(), 8)]), "`{value}`");
     }
 }
