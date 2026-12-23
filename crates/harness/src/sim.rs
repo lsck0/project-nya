@@ -342,15 +342,17 @@ struct RenameFailure {
 /// and again before its own.
 fn staged_rename(files: &dyn FileSystem, replacements: &[Replacement], new: &[Staged]) -> Result<(), RenameFailure> {
     for (index, replacement) in replacements.iter().enumerate() {
-        unchanged_check(files, replacement).map_err(|error| RenameFailure { renames_tried: 0, index, error })?;
+        if let Err(error) = unchanged_check(files, replacement) {
+            return Err(RenameFailure { renames_tried: 0, index, error });
+        }
     }
-    for (index, (replacement, next)) in replacements.iter().zip(new).enumerate() {
-        unchanged_check(files, replacement).map_err(|error| RenameFailure { renames_tried: index, index, error })?;
-        files.rename(&next.beside, &next.path).map_err(|error| RenameFailure {
-            renames_tried: index + 1,
-            index,
-            error,
-        })?;
+    for (index, next) in new.iter().enumerate() {
+        if let Err(error) = unchanged_check(files, &replacements[index]) {
+            return Err(RenameFailure { renames_tried: index, index, error });
+        }
+        if let Err(error) = files.rename(&next.beside, &next.path) {
+            return Err(RenameFailure { renames_tried: index + 1, index, error });
+        }
     }
     Ok(())
 }
